@@ -258,16 +258,26 @@ _rush_asm_u8_eq:
     cmp x2, x6
     b.hi .Lu8eq_false
     cbz x2, .Lu8eq_true
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
     ldr x4, [x0, #BUF_DATA_OFF]
-    add x0, x4, x1
-    add x1, x3, #STR_DATA_OFF
-    bl _memcmp
-    cmp w0, #0
-    cset x0, eq
-    ldp x29, x30, [sp], #16
-    ret
+    add x4, x4, x1
+    add x5, x3, #STR_DATA_OFF
+.Lu8eq_word:
+    cmp x2, #8
+    b.lo .Lu8eq_byte
+    ldr x6, [x4], #8
+    ldr x7, [x5], #8
+    cmp x6, x7
+    b.ne .Lu8eq_false
+    sub x2, x2, #8
+    b .Lu8eq_word
+.Lu8eq_byte:
+    cbz x2, .Lu8eq_true
+    ldrb w6, [x4], #1
+    ldrb w7, [x5], #1
+    cmp w6, w7
+    b.ne .Lu8eq_false
+    sub x2, x2, #1
+    b .Lu8eq_byte
 .Lu8eq_true:
     mov x0, #1
     ret
@@ -276,7 +286,7 @@ _rush_asm_u8_eq:
     ret
 
 // int64_t _rush_asm_u8_find(const RushAsmBuf *x0_b, int64_t x1_start, int64_t x2_end, const RushAsmStr *x3_needle)
-// NEON 16B first+last byte SIMD scan (leaf for slen >= 2, tail-calls _rush_asm_u8_find_byte for slen == 1).
+// NEON 64B+16B first+last byte SIMD scan (leaf for slen >= 2, tail-calls _rush_asm_u8_find_byte for slen == 1).
 .globl _rush_asm_u8_find
 _rush_asm_u8_find:
     cbz x0, .Lu8f_miss
@@ -317,6 +327,36 @@ _rush_asm_u8_find:
     ldrb w14, [x10, x12]        // last
     dup v0.16b, w13
     dup v1.16b, w14
+
+.Lu8f_vec64_loop:
+    add x9, x7, #64
+    cmp x9, x8
+    b.hi .Lu8f_vec_loop
+    ldp q2, q3, [x7]
+    ldp q4, q5, [x7, #32]
+    add x4, x7, x12
+    ldp q6, q7, [x4]
+    ldp q16, q17, [x4, #32]
+    cmeq v2.16b, v2.16b, v0.16b
+    cmeq v6.16b, v6.16b, v1.16b
+    and v2.16b, v2.16b, v6.16b
+    cmeq v3.16b, v3.16b, v0.16b
+    cmeq v7.16b, v7.16b, v1.16b
+    and v3.16b, v3.16b, v7.16b
+    cmeq v4.16b, v4.16b, v0.16b
+    cmeq v16.16b, v16.16b, v1.16b
+    and v4.16b, v4.16b, v16.16b
+    cmeq v5.16b, v5.16b, v0.16b
+    cmeq v17.16b, v17.16b, v1.16b
+    and v5.16b, v5.16b, v17.16b
+    orr v2.16b, v2.16b, v3.16b
+    orr v4.16b, v4.16b, v5.16b
+    orr v2.16b, v2.16b, v4.16b
+    umaxp v2.16b, v2.16b, v2.16b
+    fmov x15, d2
+    cbnz x15, .Lu8f_vec_loop
+    mov x7, x9
+    b .Lu8f_vec64_loop
 
 .Lu8f_vec_loop:
     add x9, x7, #16
@@ -392,6 +432,7 @@ _rush_asm_u8_find:
     ret
 
 // int64_t _rush_asm_u8_find_byte(const RushAsmBuf *x0_b, int64_t x1_start, int64_t x2_end, int64_t x3_byte)
+// Pure leaf NEON 16B byte scan.
 .globl _rush_asm_u8_find_byte
 _rush_asm_u8_find_byte:
     cbz x0, .Lu8fb_none
@@ -402,22 +443,38 @@ _rush_asm_u8_find_byte:
     csel x2, x4, x2, gt
     cmp x1, x2
     b.ge .Lu8fb_none
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    str x19, [sp, #16]
-    ldr x19, [x0, #BUF_DATA_OFF]
-    add x0, x19, x1
-    sub x2, x2, x1
-    and w1, w3, #0xFF
-    bl _memchr
-    cbz x0, 1f
-    sub x0, x0, x19
-    b 2f
-1:
-    mov x0, #-1
-2:
-    ldr x19, [sp, #16]
-    ldp x29, x30, [sp], #32
+    ldr x6, [x0, #BUF_DATA_OFF]
+    add x7, x6, x1              // cur = base + start
+    add x8, x6, x2              // endp = base + end
+    and w3, w3, #0xFF
+    dup v0.16b, w3
+.Lu8fb_vec:
+    add x9, x7, #16
+    cmp x9, x8
+    b.hi .Lu8fb_tail
+    ld1 {v1.16b}, [x7]
+    cmeq v1.16b, v1.16b, v0.16b
+    shrn v1.8b, v1.8h, #4
+    fmov x15, d1
+    cbnz x15, .Lu8fb_hit_vec
+    mov x7, x9
+    b .Lu8fb_vec
+.Lu8fb_hit_vec:
+    rbit x15, x15
+    clz x15, x15
+    add x0, x7, x15, lsr #2
+    sub x0, x0, x6
+    ret
+.Lu8fb_tail:
+    cmp x7, x8
+    b.hs .Lu8fb_none
+    ldrb w4, [x7]
+    cmp w4, w3
+    b.eq .Lu8fb_hit_tail
+    add x7, x7, #1
+    b .Lu8fb_tail
+.Lu8fb_hit_tail:
+    sub x0, x7, x6
     ret
 .Lu8fb_none:
     mov x0, #-1

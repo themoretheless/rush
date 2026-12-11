@@ -51,16 +51,18 @@
     .asciz "let ch = chan(8)\nlet p1 = spawn { for i in range_iter(1, 101) { send(ch, i) }; 0 }\nlet p2 = spawn { for i in range_iter(101, 201) { send(ch, i) }; 0 }\nlet cons = spawn { let s = 0; let v = recv(ch); while v > 0 { s += v; v = recv(ch) }; s }\nawait p1\nawait p2\nclose(ch)\nawait cons"
 
 .Ls_s9_bufs:
-    .asciz "let ib = i64_buf(8)\nbuf_fill(ib, 10)\nib[0] += 5\nib[1] -= 3\nib[2] *= 4\nib[3] /= 2\nib[4] %= 7\nlet dst = i64_buf(8)\nbuf_copy(dst, 2, ib, 0, 5)\nlet fb = f64_buf(4)\nbuf_fill(fb, 2.5)\nfb[1] += 1.5\nlet ub = u8_buf(6)\nbuf_fill(ub, 65)\nub[2] += 2\nlet bad_n = i64_buf(-5)\nlet bad_hi = i64_buf(1073741825)\nlet ok = (len(ib) == 8 && len(bad_n) == 0 && len(bad_hi) == 0 && dst[2] == 15 && dst[3] == 7 && dst[4] == 40 && dst[5] == 5 && dst[6] == 3 && int(fb[1]) == 4 && ub[0] == 65 && ub[2] == 67 && ib[99] == 0)\nif ok { 900 } else { -1 }"
+    .asciz "let ib = i64_buf(8)\nbuf_fill(ib, 10)\nib[0] += 5\nib[1] -= 3\nib[2] *= 4\nib[3] /= 2\nib[4] %= 7\nlet dst = i64_buf(8)\nbuf_copy(dst, 2, ib, 0, 5)\nlet fb = f64_buf(4)\nbuf_fill(fb, 2.5)\nfb[1] += 1.5\nlet ub = u8_buf(6)\nbuf_fill(ub, 65)\nub[2] += 2\nlet b0 = i64_buf(0)\nbuf_fill(b0, 9)\nlet b1 = i64_buf(1)\nbuf_fill(b1, 11)\nlet b3 = i64_buf(3)\nbuf_fill(b3, 13)\nlet b5 = i64_buf(5)\nbuf_fill(b5, 17)\nlet b17 = i64_buf(17)\nbuf_fill(b17, 19)\nlet f_ok = (b1[0] == 11 && b3[0] == 13 && b3[2] == 13 && b5[0] == 17 && b5[4] == 17 && b17[0] == 19 && b17[15] == 19 && b17[16] == 19)\nlet bad_n = i64_buf(-5)\nlet bad_hi = i64_buf(1073741825)\nlet ok = (f_ok && len(ib) == 8 && len(bad_n) == 0 && len(bad_hi) == 0 && dst[2] == 15 && dst[3] == 7 && dst[4] == 40 && dst[5] == 5 && dst[6] == 3 && int(fb[1]) == 4 && ub[0] == 65 && ub[2] == 67 && ib[99] == 0)\nif ok { 900 } else { -1 }"
 
 .Ls_s10_str:
-    .asciz "let u = u8_buf(64)\nlet w1 = u8_write_str(u, 0, \"d-\")\nlet w2 = u8_write_int(u, w1, -4096)\nlet w3 = u8_write_str(u, w1 + w2, \" wal note\")\nu8_write_int(u, 40, 0)\nu8_write_str(u, 20, \"xyz\")\nlet b2 = u8_buf(48)\nu8_write_str(b2, 5, \"waX_0123456\")\nu8_write_str(b2, 15, \"wal\")\nu8_write_str(b2, 45, \"end\")\nlet ok1 = (w1 == 2 && w2 == 5 && u[40] == 48 && u8_eq(u, 0, w1 + w2, \"d--4096\"))\nlet f1 = u8_find(u, 0, 30, \"wal\")\nlet f2 = u8_find(u, 0, 30, \"nope\")\nlet fb = u8_find_byte(u, 0, 30, 119)\nlet fb_oob = u8_find_byte(u, 3, 18, 122)\nlet fb_in = u8_find_byte(u, 20, 25, 122)\nlet fe_1 = u8_find(b2, 0, 48, \"z\") == -1 && u8_find(b2, 0, 48, \"X\") == 7\nlet fe_2 = u8_find(b2, 0, 48, \"al\") == 16 && u8_find(b2, 0, 48, \"wal\") == 15\nlet fe_3 = u8_find(b2, 0, 48, \"end\") == 45 && u8_find(b2, 0, 47, \"end\") == -1 && u8_find(b2, 3, 10, \"\") == 3\nlet hok = (u8_hash(u, 0, w1 + w2) == str_hash(\"d--4096\") && hash_i64(42) != 0 && hash_i64(42) == hash_i64(42))\nif ok1 && f1 == 8 && f2 == -1 && fb == 8 && fb_oob == -1 && fb_in == 22 && fe_1 && fe_2 && fe_3 && hok { 1000 } else { -1 }"
+    .asciz "let u = u8_buf(64)\nlet w1 = u8_write_str(u, 0, \"d-\")\nlet w2 = u8_write_int(u, w1, -4096)\nlet w3 = u8_write_str(u, w1 + w2, \" wal note\")\nu8_write_int(u, 40, 0)\nu8_write_str(u, 20, \"xyz\")\nlet b2 = u8_buf(48)\nu8_write_str(b2, 5, \"waX_0123456\")\nu8_write_str(b2, 15, \"wal\")\nu8_write_str(b2, 45, \"end\")\nlet b3 = u8_buf(96)\nbuf_fill(b3, 97)\nu8_write_str(b3, 15, \"waZ\")\nu8_write_str(b3, 63, \"waL\")\nu8_write_str(b3, 70, \"wal\")\nb3[31] = 120\nlet eqb = u8_buf(32)\nu8_write_str(eqb, 0, \"0123456789abcdefghij\")\nlet eq_ok = (u8_eq(eqb, 0, 0, \"\") && u8_eq(eqb, 0, 1, \"0\") && !u8_eq(eqb, 0, 1, \"x\") && u8_eq(eqb, 0, 4, \"0123\") && u8_eq(eqb, 0, 7, \"0123456\") && u8_eq(eqb, 0, 8, \"01234567\") && u8_eq(eqb, 0, 9, \"012345678\") && u8_eq(eqb, 0, 15, \"0123456789abcde\") && u8_eq(eqb, 0, 16, \"0123456789abcdef\") && u8_eq(eqb, 0, 20, \"0123456789abcdefghij\") && !u8_eq(eqb, 0, 20, \"X123456789abcdefghij\") && !u8_eq(eqb, 0, 20, \"0123456789Xbcdefghij\") && !u8_eq(eqb, 0, 20, \"0123456789abcdefghiX\"))\nlet f64_ok = (u8_find(b3, 0, 96, \"wal\") == 70 && u8_find(b3, 63, 96, \"waL\") == 63 && u8_find(b3, 15, 96, \"waZ\") == 15 && u8_find(b3, 71, 96, \"wal\") == -1 && u8_find_byte(b3, 0, 96, 120) == 31 && u8_find_byte(b3, 0, 31, 120) == -1 && u8_find_byte(b3, 31, 32, 120) == 31)\nlet ok1 = (w1 == 2 && w2 == 5 && u[40] == 48 && u8_eq(u, 0, w1 + w2, \"d--4096\"))\nlet f1 = u8_find(u, 0, 30, \"wal\")\nlet f2 = u8_find(u, 0, 30, \"nope\")\nlet fb = u8_find_byte(u, 0, 30, 119)\nlet fb_oob = u8_find_byte(u, 3, 18, 122)\nlet fb_in = u8_find_byte(u, 20, 25, 122)\nlet fe_1 = u8_find(b2, 0, 48, \"z\") == -1 && u8_find(b2, 0, 48, \"X\") == 7\nlet fe_2 = u8_find(b2, 0, 48, \"al\") == 16 && u8_find(b2, 0, 48, \"wal\") == 15\nlet fe_3 = u8_find(b2, 0, 48, \"end\") == 45 && u8_find(b2, 0, 47, \"end\") == -1 && u8_find(b2, 3, 10, \"\") == 3\nlet hok = (u8_hash(u, 0, w1 + w2) == str_hash(\"d--4096\") && hash_i64(42) != 0 && hash_i64(42) == hash_i64(42))\nif eq_ok && f64_ok && ok1 && f1 == 8 && f2 == -1 && fb == 8 && fb_oob == -1 && fb_in == 22 && fe_1 && fe_2 && fe_3 && hok { 1000 } else { -1 }"
 
 .Ls_s11_struct:
-    .asciz "struct Item { id: int, score: float, arr: i64_buf }\nfn make_item(n: int, base_s: float) -> Item {\n  let a = i64_buf(n)\n  for i in irange(0, n) { a[i] = (i << 2) ^ (i & 3) }\n  return Item { id: n, score: base_s * 2.0, arr: a }\n}\nfn sum_item(it: Item) -> int {\n  mut acc: int = (it.id >> 1) + int(it.score)\n  for i in irange(0, it.id) { acc += it.arr[i] }\n  return acc\n}\nlet x = make_item(6, 3.5)\nsum_item(x)"
+    .asciz "struct Item { id: int, score: float, arr: i64_buf }\nfn make_item(n: int, base_s: float) -> Item {\n  let a = i64_buf(n)\n  for i in irange(0, n) { a[i] = (i << 2) ^ (i & 3) }\n  return Item { id: n, score: base_s * 2.0, arr: a }\n}\nfn sum_item(it: Item) -> int {\n  mut acc: int = (it.id >> 1) + int(it.score)\n  for i in irange(0, it.id) { acc += it.arr[i] }\n  return acc\n}\nmut zero_trip: int = 0\nfor z in irange(5, 5) { zero_trip += 1 }\nfor z in irange(10, 5) { zero_trip += 1 }\nmut brk_s: int = 0\nfor b in irange(0, 10) { if b == 4 { break }; brk_s += b }\nmut nest_s: int = 0\nfor o in irange(0, 3) { for ii in irange(0, 2) { nest_s += o + ii } }\nlet wings = i64_buf(4); wings[0] = 0; wings[1] = 1; wings[2] = 0; wings[3] = 1\nlet cnts = i64_buf(2)\nfor k in irange(0, 4) { cnts[wings[k]] += 1 }\nlet tots = f64_buf(3); tots[0] = 1.5; tots[1] = 2.5; tots[2] = 3.0\nlet fsums = f64_buf(2)\nfor k in irange(0, 3) { let u: int = k % 2; fsums[u] += tots[k] }\nlet oob = i64_buf(2); oob[0] = 11; oob[99] = 55; oob[-1] = 66\nlet m: int = 3; let pm: int = 2; let pv: int = 6; let mv: int = 4\nlet bp = i64_buf(2); bp[0] = 4; bp[1] = 5\nlet s04_ok = (zero_trip == 0 && brk_s == 6 && nest_s == 9 && cnts[0] == 2 && cnts[1] == 2 && int(fsums[0] * 2.0) == 9 && int(fsums[1] * 2.0) == 5 && oob[0] == 11 && oob[1] == 0 && oob[99] == 0 && (pv & pm) == 2 && (pv & pm + 1) == 2 && bp[0] == mv && bp[1] != mv && bp[0] == m + 1)\nlet x = make_item(6, 3.5)\nif s04_ok { sum_item(x) } else { -1 }"
 
 .Ls_s12_reuse:
-    .asciz "let b = i64_buf(100)\nmut s = 0\nfor i in irange(0, 100) { b[i] = i + 1; s += b[i] }\ns"
+    .asciz "let b = i64_buf(100)\nmut zero_ok: int = 1\nfor i in irange(0, 100) {\n  if b[i] != 0 { zero_ok = 0 }\n  b[i] = i + 1\n}\nmut s = 0\nfor i in irange(0, 100) { s += b[i] }\nif zero_ok { s } else { -1 }"
+.Ls_s12_large:
+    .asciz "let a1 = i64_buf(80000)\nlet a2 = i64_buf(80000)\nlet big = i64_buf(250000)\na1[79999] = 7\na2[0] = 8\nbig[249999] = 9\na1[79999] + a2[0] + big[249999] + a1[0] + big[0]"
 
 .section __TEXT,__const
 .align 3
@@ -756,6 +758,26 @@ _main:
     mov x1, #0
     bl _rush_asm_exec
     cmp w0, #-1
+    b.ne 128f
+
+    // Overflow (>1 MiB) and large (>256 KiB) slab arena test across two evals
+    adrp x0, .Ls_s12_large@PAGE
+    add x0, x0, .Ls_s12_large@PAGEOFF
+    mov x1, sp
+    bl .Leval_cstr
+    cbnz w0, 128f
+    ldr x0, [sp, #RES_VAL_OFF]
+    cmp x0, #24
+    b.ne 128f
+
+    adrp x0, .Ls_s12_reuse@PAGE
+    add x0, x0, .Ls_s12_reuse@PAGEOFF
+    mov x1, sp
+    bl .Leval_cstr
+    cbnz w0, 128f
+    ldr x0, [sp, #RES_VAL_OFF]
+    movz x1, #5050
+    cmp x0, x1
     b.eq 122f
 128:
     mov w21, #0

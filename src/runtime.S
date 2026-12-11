@@ -18,8 +18,14 @@ _g_global_approx:   .quad 0
 _g_atexit_done:     .long 0
 .p2align 2
 _g_exec_lock:       .long 0
+_g_arena_lock:      .long 0
 .p2align 3
 _g_arena_head:      .quad 0
+_g_arena_prim_base: .quad 0
+_g_arena_prim_used: .quad 0
+_g_arena_ovf_base:  .quad 0
+_g_arena_ovf_used:  .quad 0
+_g_arena_ovf_cap:   .quad 0
 .p2align 4
 _g_empty_buf_zero:  .quad 0, 0
 _g_empty_buf:       .quad _g_empty_buf_zero, 0, 0, 0
@@ -1417,58 +1423,206 @@ _rush_asm_exec_unlock:
     b _os_unfair_lock_unlock
 
 // void *_rush_asm_arena_alloc(size_t x0_bytes)
-// Allocates zeroed block prepended to _g_arena_head; returns 16B-aligned user pointer.
+// Lock-free bump-pointer fast path in reusable 1 MiB primary slab, falling back
+// to linked 1 MiB overflow slabs / large blocks freed on _rush_asm_arena_reset.
 .globl _rush_asm_arena_alloc
 _rush_asm_arena_alloc:
-    stp x29, x30, [sp, #-32]!
+    movz x9, #0x4000, lsl #16   // 1 GiB sanity cap
+    cmp x0, x9
+    b.hi .Laa_oob
+    cbnz x0, 1f
+    mov x0, #16
+    b 2f
+1:
+    add x0, x0, #15
+    and x0, x0, #-16
+2:
+    movz x12, #0x4, lsl #16     // 256 KiB inline slab cutoff
+    cmp x0, x12
+    b.hi .Laa_slow
+    adrp x9, _g_arena_prim_base@PAGE
+    add x9, x9, _g_arena_prim_base@PAGEOFF
+    ldar x9, [x9]
+    cbz x9, .Laa_slow
+    adrp x10, _g_arena_prim_used@PAGE
+    add x10, x10, _g_arena_prim_used@PAGEOFF
+    ldr x11, [x10]
+    movz x12, #0x10, lsl #16    // 1 MiB primary slab capacity
+.Laa_prim_cas:
+    add x13, x11, x0
+    cmp x13, x12
+    b.hi .Laa_slow
+    mov x14, x11
+    casal x14, x13, [x10]
+    cmp x14, x11
+    b.eq .Laa_prim_ok
+    mov x11, x14
+    b .Laa_prim_cas
+.Laa_prim_ok:
+    add x0, x9, x11
+    ret
+.Laa_oob:
+    mov x0, #0
+    ret
+
+.Laa_slow:
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
-    str x19, [sp, #16]
-    add x1, x0, #16
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                 // aligned size
+
+    adrp x0, _g_arena_lock@PAGE
+    add x0, x0, _g_arena_lock@PAGEOFF
+    bl _os_unfair_lock_lock
+
+    // Lazily allocate persistent 1 MiB primary slab once.
+    adrp x20, _g_arena_prim_base@PAGE
+    add x20, x20, _g_arena_prim_base@PAGEOFF
+    ldr x9, [x20]
+    cbnz x9, .Laa_check_ovf
+
     mov x0, #1
+    movz x1, #0x10, lsl #16     // 1 MiB
     bl _calloc
-    cbz x0, .Laa_fail
+    cbz x0, .Laa_fail_unlock
+    mov x21, x0
+    movz x12, #0x4, lsl #16
+    cmp x19, x12
+    b.hi .Laa_pub_prim_only
+    adrp x10, _g_arena_prim_used@PAGE
+    add x10, x10, _g_arena_prim_used@PAGEOFF
+    str x19, [x10]
+    stlr x21, [x20]
+    mov x20, x21
+    b .Laa_unlock_ret
+.Laa_pub_prim_only:
+    stlr x21, [x20]
+
+.Laa_check_ovf:
+    movz x12, #0x4, lsl #16
+    cmp x19, x12
+    b.hi .Laa_large
+
+    // Try current overflow slab
+    adrp x20, _g_arena_ovf_base@PAGE
+    add x20, x20, _g_arena_ovf_base@PAGEOFF
+    ldr x9, [x20]
+    cbz x9, .Laa_new_ovf
+    adrp x21, _g_arena_ovf_used@PAGE
+    add x21, x21, _g_arena_ovf_used@PAGEOFF
+    ldr x10, [x21]
+    adrp x22, _g_arena_ovf_cap@PAGE
+    add x22, x22, _g_arena_ovf_cap@PAGEOFF
+    ldr x11, [x22]
+    add x12, x10, x19
+    cmp x12, x11
+    b.hi .Laa_new_ovf
+    str x12, [x21]
+    add x20, x9, x10
+    b .Laa_unlock_ret
+
+.Laa_new_ovf:
+    mov x0, #1
+    movz x1, #0x10, lsl #16     // 1 MiB + 16 header
+    add x1, x1, #16
+    bl _calloc
+    cbz x0, .Laa_fail_unlock
     adrp x9, _g_arena_head@PAGE
     add x9, x9, _g_arena_head@PAGEOFF
     ldr x10, [x9]
-.Laa_cas:
     str x10, [x0]
-    mov x11, x10
-    casal x11, x0, [x9]
-    cmp x11, x10
-    b.eq .Laa_pushed
-    mov x10, x11
-    b .Laa_cas
-.Laa_pushed:
-    add x0, x0, #16
-    b .Laa_ret
-.Laa_fail:
-    mov x0, #0
-.Laa_ret:
-    ldr x19, [sp, #16]
-    ldp x29, x30, [sp], #32
+    str x0, [x9]
+    add x20, x0, #16            // usable base
+    adrp x9, _g_arena_ovf_base@PAGE
+    add x9, x9, _g_arena_ovf_base@PAGEOFF
+    str x20, [x9]
+    adrp x9, _g_arena_ovf_used@PAGE
+    add x9, x9, _g_arena_ovf_used@PAGEOFF
+    str x19, [x9]
+    adrp x9, _g_arena_ovf_cap@PAGE
+    add x9, x9, _g_arena_ovf_cap@PAGEOFF
+    movz x11, #0x10, lsl #16
+    str x11, [x9]
+    b .Laa_unlock_ret
+
+.Laa_large:
+    mov x0, #1
+    add x1, x19, #16
+    bl _calloc
+    cbz x0, .Laa_fail_unlock
+    adrp x9, _g_arena_head@PAGE
+    add x9, x9, _g_arena_head@PAGEOFF
+    ldr x10, [x9]
+    str x10, [x0]
+    str x0, [x9]
+    add x20, x0, #16
+    b .Laa_unlock_ret
+
+.Laa_fail_unlock:
+    mov x20, #0
+.Laa_unlock_ret:
+    adrp x0, _g_arena_lock@PAGE
+    add x0, x0, _g_arena_lock@PAGEOFF
+    bl _os_unfair_lock_unlock
+    mov x0, x20
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // void _rush_asm_arena_reset(void)
 .globl _rush_asm_arena_reset
 _rush_asm_arena_reset:
-    stp x29, x30, [sp, #-32]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
-    str x19, [sp, #16]
+    stp x19, x20, [sp, #16]
+
+    adrp x0, _g_arena_lock@PAGE
+    add x0, x0, _g_arena_lock@PAGEOFF
+    bl _os_unfair_lock_lock
+
+    // Zero used portion of persistent primary slab for next execution
+    adrp x9, _g_arena_prim_base@PAGE
+    add x9, x9, _g_arena_prim_base@PAGEOFF
+    ldr x0, [x9]
+    cbz x0, .Lar_free_ovf
+    adrp x19, _g_arena_prim_used@PAGE
+    add x19, x19, _g_arena_prim_used@PAGEOFF
+    ldr x2, [x19]
+    cbz x2, .Lar_free_ovf
+    mov w1, #0
+    bl _memset
+    str xzr, [x19]
+
+.Lar_free_ovf:
+    adrp x9, _g_arena_ovf_base@PAGE
+    add x9, x9, _g_arena_ovf_base@PAGEOFF
+    str xzr, [x9]
+    adrp x9, _g_arena_ovf_used@PAGE
+    add x9, x9, _g_arena_ovf_used@PAGEOFF
+    str xzr, [x9]
+    adrp x9, _g_arena_ovf_cap@PAGE
+    add x9, x9, _g_arena_ovf_cap@PAGEOFF
+    str xzr, [x9]
+
     adrp x9, _g_arena_head@PAGE
     add x9, x9, _g_arena_head@PAGEOFF
     ldr x19, [x9]
     str xzr, [x9]
 .Lar_loop:
     cbz x19, .Lar_done
-    ldr x10, [x19]
-    stp x10, xzr, [sp, #-16]!
+    ldr x20, [x19]
     mov x0, x19
     bl _free
-    ldp x19, xzr, [sp], #16
+    mov x19, x20
     b .Lar_loop
 .Lar_done:
-    ldr x19, [sp, #16]
-    ldp x29, x30, [sp], #32
+    adrp x0, _g_arena_lock@PAGE
+    add x0, x0, _g_arena_lock@PAGEOFF
+    bl _os_unfair_lock_unlock
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // RushAsmBuf *_rush_asm_buf_alloc(int64_t x0_len, int64_t x1_elem_size)
@@ -1515,20 +1669,27 @@ _rush_asm_struct_alloc:
 // int64_t _rush_asm_buf_fill_i64(RushAsmBuf *x0_b, int64_t x1_val)
 .globl _rush_asm_buf_fill_i64
 _rush_asm_buf_fill_i64:
-    cbz x0, 2f
+    cbz x0, 4f
     ldr x2, [x0, #BUF_DATA_OFF]
     ldr x3, [x0, #BUF_LEN_OFF]
-    mov x4, #0
-1:
-    cmp x4, x3
-    b.hs 3f
-    str x1, [x2, x4, lsl #3]
-    add x4, x4, #1
-    b 1b
-3:
     mov x0, x3
-    ret
+    cbz x3, 3f
+    dup v0.2d, x1
+    mov x4, x3
+1:
+    cmp x4, #4
+    b.lo 2f
+    stp q0, q0, [x2], #32
+    sub x4, x4, #4
+    b 1b
 2:
+    cbz x4, 3f
+    str x1, [x2], #8
+    sub x4, x4, #1
+    b 2b
+3:
+    ret
+4:
     mov x0, #0
     ret
 
