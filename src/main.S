@@ -1,13 +1,23 @@
 // Rush Pure ARM64 ASM CLI Entry Point
 // Usage:
-//   rush-asm --isa
+//   rush-asm --version | --isa
 //   rush-asm [--disasm] [--threads N] -e '<code...>'
-//   rush-asm [--disasm] [--threads N] <script.r>
+//   rush-asm [--disasm] [--threads N] [--io] [--status] [--check | --emit-asm] <script.r> [-- args...]
 
 #include "defs.inc"
 
 .section __TEXT,__cstring,cstring_literals
 .align 2
+.Ls_flag_version:   .asciz "--version"
+.Ls_version:
+    .ascii "rush "
+    .ascii RUSH_VERSION
+    .asciz "\n"
+.Ls_flag_check:     .asciz "--check"
+.Ls_flag_emit:      .asciz "--emit-asm"
+.Ls_flag_io:        .asciz "--io"
+.Ls_flag_status:    .asciz "--status"
+.Ls_flag_args:      .asciz "--"
 .Ls_flag_isa:       .asciz "--isa"
 .Ls_flag_disasm:    .asciz "--disasm"
 .Ls_flag_threads:   .asciz "--threads"
@@ -16,8 +26,9 @@
 .Ls_flag_help:      .asciz "--help"
 
 .Ls_usage:
-    .asciz "Usage:\n  rush-asm --isa\n  rush-asm [--disasm] [--threads N] -e '<expr>'\n  rush-asm [--disasm] [--threads N] <script.r>\n"
+    .asciz "Usage:\n  rush-asm --version\n  rush-asm --isa\n  rush-asm [--disasm] [--threads N] -e '<expr>'\n  rush-asm [--disasm] [--threads N] [--io] [--status] [--check | --emit-asm] <script.r> [-- args...]\n"
 .Ls_err_read:       .asciz "rush-asm: failed to read file\n"
+.Ls_err_check:      .asciz "rush-asm: compilation failed\n"
 .Ls_err_eval:       .asciz "rush-asm: compile/runtime error\n"
 .Ls_nl:             .asciz "\n"
 
@@ -44,12 +55,69 @@ _main:
     cmp w19, #2
     b.lt .Lusage
 
+    cmp w19, #2
+    b.ne 1f
+    ldr x0, [x20, #8]
+    adrp x1, .Ls_flag_version@PAGE
+    add x1, x1, .Ls_flag_version@PAGEOFF
+    bl _strcmp
+    cbnz w0, 1f
+    mov w0, #1
+    adrp x1, .Ls_version@PAGE
+    add x1, x1, .Ls_version@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #0
+    b .Lexit
+1:
     mov w25, #1                 // i = 1
 .Larg_loop:
     cmp w25, w19
     b.hs .Largs_done
     ldr x26, [x20, w25, uxtw #3]
 
+    mov x0, x26
+    adrp x1, .Ls_flag_check@PAGE
+    add x1, x1, .Ls_flag_check@PAGEOFF
+    bl _strcmp
+    cbnz w0, 1f
+    orr w21, w21, #16
+    b .Larg_next
+1:
+    mov x0, x26
+    adrp x1, .Ls_flag_emit@PAGE
+    add x1, x1, .Ls_flag_emit@PAGEOFF
+    bl _strcmp
+    cbnz w0, 1f
+    orr w21, w21, #8
+    b .Larg_next
+1:
+    mov x0, x26
+    adrp x1, .Ls_flag_io@PAGE
+    add x1, x1, .Ls_flag_io@PAGEOFF
+    bl _strcmp
+    cbnz w0, 1f
+    orr w21, w21, #2
+    b .Larg_next
+1:
+    mov x0, x26
+    adrp x1, .Ls_flag_status@PAGE
+    add x1, x1, .Ls_flag_status@PAGEOFF
+    bl _strcmp
+    cbnz w0, 1f
+    orr w21, w21, #4
+    b .Larg_next
+1:
+    mov x0, x26
+    adrp x1, .Ls_flag_args@PAGE
+    add x1, x1, .Ls_flag_args@PAGEOFF
+    bl _strcmp
+    cbnz w0, 1f
+    add w25, w25, #1
+    sub w0, w19, w25
+    add x1, x20, w25, uxtw #3
+    bl _rush_io_args
+    b .Largs_done
+1:
     mov x0, x26
     adrp x1, .Ls_flag_isa@PAGE
     add x1, x1, .Ls_flag_isa@PAGEOFF
@@ -124,6 +192,8 @@ _main:
 
 .Lfrom_file:
     cbz x23, .Lusage
+    mov x0, x23
+    bl _rush_io_set_source
     sub sp, sp, #16
     mov x0, x23
     mov x1, sp
@@ -134,10 +204,46 @@ _main:
     mov x25, #1                 // need_free_src = 1
 
 .Ldo_eval:
-    sub sp, sp, #RES_SIZE
+    tbz w21, #4, .Lmaybe_emit
+    tbnz w21, #3, .Lusage
     mov x0, x22
     mov x1, x24
     mov w2, w21
+    bl _rush_asm_compile
+    cmp x0, #0
+    cset w26, eq
+    bl _rush_asm_free
+    cbz x25, 9f
+    mov x0, x22
+    bl _free
+9:
+    cbz w26, 8f
+    mov w0, #2
+    adrp x1, .Ls_err_check@PAGE
+    add x1, x1, .Ls_err_check@PAGEOFF
+    bl _rush_write_cstr
+8:
+    mov w0, w26
+    b .Lexit
+.Lmaybe_emit:
+    tbz w21, #3, 1f
+    mov x0, x22
+    mov x1, x24
+    orr w2, w21, #32            // CLI may print vectors before releasing the arena
+    bl _rush_asm_emit
+    cmp w0, #0
+    cset w26, eq
+    cbz x25, 2f
+    mov x0, x22
+    bl _free
+2:
+    mov w0, w26
+    b .Lexit
+1:
+    sub sp, sp, #RES_SIZE
+    mov x0, x22
+    mov x1, x24
+    orr w2, w21, #32
     mov x3, sp
     bl _rush_asm_eval
     mov w26, w0
@@ -148,7 +254,18 @@ _main:
 1:
     cbnz w26, .Lerr_eval_sp
 
+    tbz w21, #2, .Lprint_result
+    ldr x26, [sp, #RES_VAL_OFF]
+    add sp, sp, #RES_SIZE
+    bl _rush_pool_shutdown
+    cmp x26, #255
+    mov w0, #1
+    csel w0, w26, w0, ls
+    b .Lexit
+.Lprint_result:
     ldr x0, [sp, #RES_TY_OFF]
+    cmp x0, #TY_CLI_PRINTED
+    b.eq .Lprt_nl
     cmp x0, #TY_FLOAT
     b.ne .Lprt_int
     ldr d0, [sp, #RES_VAL_OFF]

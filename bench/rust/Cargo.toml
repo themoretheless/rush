@@ -1,0 +1,20 @@
+[package]
+name = "rush-vs-rust"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+crossbeam-channel = "0.5"
+rayon = "1"
+
+[dev-dependencies]
+airbug-bench = { path = "/Users/themoretheless/Documents/Sources/airbug/bench" }
+
+[[bench]]
+name = "rust_vs_rush"
+harness = false
+
+[profile.release]
+codegen-units = 1
+lto = "fat"

@@ -1,0 +1,77 @@
+"""The assembler-only compiler output must be deterministic and relocatable."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+build = Path(sys.argv[1]).resolve()
+compiler = build / "rush-asm"
+
+def invoke(args):
+    return subprocess.run(args, capture_output=True, timeout=15)
+
+def compare(root, program, result, *args, status=False):
+    src, asm, exe = root / "script.r", root / "out.s", root / "application"
+    src.write_text(program)
+    flags = ["--io", "--status"] if status else ["--io"]
+    command = [compiler, *flags, "--emit-asm", src]
+    first = invoke(command)
+    assert first.returncode == 0 and first.stdout.startswith(b".text"), first.stderr
+    assert not (root / "created").exists(), "emission executed user code"
+    assert first.stdout == invoke(command).stdout, "non-reproducible relocation"
+    assert b".space" not in first.stdout
+    asm.write_bytes(first.stdout)
+    subprocess.run(["clang", "-arch", "arm64", "-Wl,-dead_strip", asm,
+                    build / "obj/aot_main.o", build / "librush_asm.a", "-o", exe],
+                   check=True, timeout=15)
+    for cmd in ([compiler, *flags, src, "--"], [exe]):
+        p = invoke([*cmd, *args])
+        if status:
+            assert (p.returncode, p.stdout) == result, (p, result)
+        else:
+            assert p.returncode == 0 and p.stdout == (str(result) + "\n").encode(), (p, result)
+        (root / "created").unlink(missing_ok=True)
+
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    compare(root, "7*6", 42)
+    compare(root, "fn f(n) {return n*2.5}; f(2.5)", 6.25)
+    compare(root, "fn f(n) {if n<=1 {return n};return f(n-2)+f(n-1)};f(30)", 832040)
+    compare(root, "async fn square(x) {return x*x}; let t=spawn {7}; await square(12) + await t", 151)
+    compare(root, "fn f(x) {let t=spawn {3};return x+await t}; f(26)", 29)
+    compare(root, "range_iter(0,10000) | map(x => 2*x+1) | par_sum()", 100000000)
+    compare(root, """let b=u8_buf(64)
+let fd=io_open(io_arg(0),2)
+if fd>=0 {io_close(fd)}
+let n=u8_write_str(b,0,"ёж %x; .globl _main")
+io_write(1,b,0,n)
+io_argc()+12""", (14, "ёж %x; .globl _main".encode()), root/"created", "--io", status=True)
+    compare(root, "-1", (1,b""), status=True)
+    compare(root, """let b=u8_buf(16)
+io_ip_bytes("::1",b)==16 && b[15]==1 && io_ip_bytes("127.0.0.5",b)==4 && b[3]==5 &&
+io_ip_bytes("127.0.0.1",u8_buf(4)) == -22 && io_ip_bytes("host",b)== -22""", 1)
+    for path in ["scatter_checks.r","template_checks.r","gather_checks.r","vector_checks.r"]:
+        compare(root, Path(__file__).with_name(path).read_text(), 1337)
+    # Nested specialization expands at its first call. Force both a
+    # forward short circuit and forward/backward loop branches beyond 1 MiB.
+    wide = ("fn wide(n) {mut total=0\nif n {for j in irange(0,n) {\n"
+            + "total+=1\n"*50000 + "}}\nreturn total}\n"
+            + "fn run(n) {return n || wide(0)}\nrun(1)+wide(0)+wide(2)")
+    compare(root, wide, 100001)
+    # Exercise both halves of the specialization key beyond a byte and
+    # beyond the old definition table capacity. Wrong field offsets fail.
+    structs = "".join(f"struct S{i} {{x:int}}\n" for i in range(300))
+    funcs = "".join(f"fn q{i}(x) {{return x+{i}}}\n" for i in range(2100))
+    compare(root, structs + funcs + """
+struct Big { padding: int, x: int }
+fn read(a,b,c,d,e,f,g,h) {return a.x + h[1].x}
+let s = S299{x:11}
+let t = Big{padding:101,x:22}
+let sa = array(3,s)
+let ta = array(2,t)
+q2099(read(s,0,0,0,0,0,0,sa)+read(t,0,0,0,0,0,0,sa)+read(s,0,0,0,0,0,0,ta))""", 2187)
+    for code in ('io_argc()', 'let bad = '):
+        (root/"bad.r").write_text(code)
+        p = invoke([compiler,"--emit-asm",root/"bad.r"])
+        assert p.returncode and not p.stdout, p
+print("AOT deterministic emission, linker relocation, I/O, specialization and parallel calls ok")

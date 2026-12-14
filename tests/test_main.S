@@ -45,6 +45,26 @@
 .Ls_s7_scnt:    .asciz "range_iter(0, 100000) | filter(x => x % 7 == 0) | count()"
 .Ls_s7_pfor:    .asciz "let ch = chan(256); par_for(0, 200, i => { send(ch, i) }); close(ch); let s = 0; let k = 0; while k < 200 { s += recv(ch); k += 1 }; s"
 
+.Ls_period_0: .asciz "range_iter(7, 94) | map(i => i * 4 + 2) | filter(j => j % 6 == 0) | sum()"
+.Ls_period_1: .asciz "range_iter(1, 80) | filter(i => i % 7 != 0) | count()"
+.Ls_period_2: .asciz "range_iter(3, 45) | map(t => t * 3 + 2) | sum()"
+.Ls_period_3: .asciz "range_iter(1, 32) | map(t => t * 9223372036854775807 + 9) | filter(t => t % 3 == 0) | count()"
+.Ls_period_4: .asciz "range_iter(0, 100) | filter(i => i % 5 == 2) | count()"
+
+.Ls_leaf_add: .asciz "fn inc(n) { return n + 1 }; let i = 0; while i < 1000 { i = inc(i) }; i"
+.Ls_leaf_sub: .asciz "fn dec(n) { n - 4095 }; dec(4100)"
+.Ls_leaf_other: .asciz "fn f(n) { return 7 - n }; f(3)"
+.Ls_mod_0: .asciz "fn f(n) { return range_iter(13, n) | map(x => x * 6 + 4) | filter(y => y % 10 == 0) | sum() }; f(100)"
+.Ls_mod_1: .asciz "fn f(n) { return range_iter(17, n) | map(x => x * 6 + 3) | filter(y => y % 10 == 0) | count() }; f(100)"
+.Ls_mod_2: .asciz "fn f(n) { return range_iter(0, n) | map(x => x * 0 + 6) | filter(y => y % 3 == 0) | sum() }; f(100)"
+.Ls_mod_3: .asciz "fn f(n) { return range_iter(0, n) | map(x => x * 2 + 1) | filter(y => y % 251 == 0) | par_count() }; f(5000)"
+.Ls_bound_expr: .asciz "range_iter(1 + 2, 100) | sum()"
+.Ls_folded_fn: .asciz "fn f(n) { return n + (range_iter(3, 100) | sum()) }; f(7)"
+.Ls_nested_sum: .asciz "fn f(n) { return range_iter(0, n) | sum() }; f(10)"
+.Ls_nested_map: .asciz "fn f(n) { return range_iter(0, n) | map(i => i * 2 + 1) | sum() }; f(10)"
+.Ls_nested_short: .asciz "fn f(n) { return range_iter(0, n) | filter(i => i % 3 == 0) | count() }; f(10)"
+.Ls_nested_spawn: .asciz "fn f() { let t = spawn { 12 }; return await t + 3 }; f()"
+.Ls_nested_for: .asciz "fn f() { par_for(0, 4, i => { i + 1 }); return 73 }; f()"
 .Ls_s8_e2e:
     .asciz "let ch = chan(16)\nlet p1 = spawn { for i in range_iter(1, 501) { send(ch, i) }; 0 }\nlet p2 = spawn { for i in range_iter(1, 501) { send(ch, i) }; 0 }\nlet s = 0\nlet n = 0\nwhile n < 1000 { s += recv(ch); n += 1 }\nawait p1\nawait p2\nclose(ch)\nif num_threads() >= 2 { s } else { -1 }"
 .Ls_s8_cons:
@@ -59,10 +79,82 @@
 .Ls_s11_struct:
     .asciz "struct Item { id: int, score: float, arr: i64_buf }\nfn make_item(n: int, base_s: float) -> Item {\n  let a = i64_buf(n)\n  for i in irange(0, n) { a[i] = (i << 2) ^ (i & 3) }\n  return Item { id: n, score: base_s * 2.0, arr: a }\n}\nfn sum_item(it: Item) -> int {\n  mut acc: int = (it.id >> 1) + int(it.score)\n  for i in irange(0, it.id) { acc += it.arr[i] }\n  return acc\n}\nmut zero_trip: int = 0\nfor z in irange(5, 5) { zero_trip += 1 }\nfor z in irange(10, 5) { zero_trip += 1 }\nmut brk_s: int = 0\nfor b in irange(0, 10) { if b == 4 { break }; brk_s += b }\nmut nest_s: int = 0\nfor o in irange(0, 3) { for ii in irange(0, 2) { nest_s += o + ii } }\nlet wings = i64_buf(4); wings[0] = 0; wings[1] = 1; wings[2] = 0; wings[3] = 1\nlet cnts = i64_buf(2)\nfor k in irange(0, 4) { cnts[wings[k]] += 1 }\nlet tots = f64_buf(3); tots[0] = 1.5; tots[1] = 2.5; tots[2] = 3.0\nlet fsums = f64_buf(2)\nfor k in irange(0, 3) { let u: int = k % 2; fsums[u] += tots[k] }\nlet oob = i64_buf(2); oob[0] = 11; oob[99] = 55; oob[-1] = 66\nlet m: int = 3; let pm: int = 2; let pv: int = 6; let mv: int = 4\nlet bp = i64_buf(2); bp[0] = 4; bp[1] = 5\nlet s04_ok = (zero_trip == 0 && brk_s == 6 && nest_s == 9 && cnts[0] == 2 && cnts[1] == 2 && int(fsums[0] * 2.0) == 9 && int(fsums[1] * 2.0) == 5 && oob[0] == 11 && oob[1] == 0 && oob[99] == 0 && (pv & pm) == 2 && (pv & pm + 1) == 2 && bp[0] == mv && bp[1] != mv && bp[0] == m + 1)\nlet x = make_item(6, 3.5)\nif s04_ok { sum_item(x) } else { -1 }"
 
+.Ls_reloc_limit:
+    .ascii "fn f(n) { return n }; "
+    .rept MAX_RELOCS+1
+    .ascii "f(1); "
+    .endr
+    .byte 0
 .Ls_s12_reuse:
     .asciz "let b = i64_buf(100)\nmut zero_ok: int = 1\nfor i in irange(0, 100) {\n  if b[i] != 0 { zero_ok = 0 }\n  b[i] = i + 1\n}\nmut s = 0\nfor i in irange(0, 100) { s += b[i] }\nif zero_ok { s } else { -1 }"
 .Ls_s12_large:
     .asciz "let a1 = i64_buf(80000)\nlet a2 = i64_buf(80000)\nlet big = i64_buf(250000)\na1[79999] = 7\na2[0] = 8\nbig[249999] = 9\na1[79999] + a2[0] + big[249999] + a1[0] + big[0]"
+
+.Lnum_0: .asciz "let i = -7; while i < 27 { i = i + 1 }; i"
+.Lnum_1: .asciz "let i = 11; while i < 9 { i = i + 1 }; i"
+.Lnum_2: .asciz "let i = 9009; while i > 4095 { i = i - 1 }; i"
+.Lnum_3: .asciz "let i = 10; while i > 16 { i = i - 1 }; i"
+.Lnum_4: .asciz "fn down(x) { return x - 1 }; let i = 10; while i > 5 { i = down(i) }; i"
+.Lnum_5: .asciz "fn up(x) { while x < 18 { x = x + 1 }; return x }; up(3) + up(21)"
+.Lnum_6: .asciz "let i = 2; while i < 18 { i = i + 1 }"
+.Lnum_7: .asciz "let i = 1; while i < 8 { i = i + 2 }; i"
+.Lnum_8: .asciz "let i = 1; while i <= 8 { i = i + 1 }; i"
+.Lnum_9: .asciz "let j = 12; let i = 1; while i < 8 { i = j + 1 }; i"
+.Lnum_10: .asciz "let i = 1; while i < 8 { i = i + 1; if i == 4 { break } }; i"
+.Lnum_11: .asciz "let i = 1; let sum = 0; while i < 8 { i = i + 1; sum += i }; sum"
+.Lnum_12: .asciz "let x = 11; if x > 0 { while x < 40 { x = x + 1 } }; x"
+.Lnum_13: .asciz "fn g(n) { if n <= 5 { return n }; return g(n - 2) + g(n - 3) }; g(17)"
+.Lnum_14: .asciz "fn h(k) { if k <= 0 { return k }; return h(k-1) + h(k-3) }; h(12)"
+.Lnum_15: .asciz "fn z(m) { if m <= 1 { return m }; return z(m-1) + z(m-1) }; z(14)"
+.Lnum_16: .asciz "fn r(m) { if m <= 1 { return m }; return r(m-1) + r(m-2) }; r(-2)"
+.Lnum_17: .asciz "fn r(m) { if m <= 1 { return m }; return r(m-1) - r(m-2) }; r(11)"
+.Lnum_18: .asciz "fn f(n) { if n <= 1 { return 2 }; return f(n-1) + f(n-2) }; f(8)"
+.Lnum_19: .asciz "fn f(n) { if n <= 1 { return n }; return f(n-1) + g(n-2) }; fn g(n) { return n + 7 }; f(8)"
+.Lnum_20: .asciz "fn t(n) { if n <= 12 { if n <= 1 { return n }; return t(n-1) + t(n-2) }; return n * 100 }; t(8) + t(13)"
+.Lnum_21: .asciz "fn t(n) { if n <= 1 { return n }; if n <= 12 { return t(n-1) + t(n-2) }; return n + 3 }; t(12) + t(13)"
+.Lnum_22: .asciz "fn t(n) { if n <= 12 { if n <= 1 { return n }; return t(n-1) + t(n-2) }; let task = spawn t(n-1); let b = t(n-2); return await task - b }; t(13)"
+
+.Lnum_records:
+    .ascii "fn test_records() { let b = u8_buf(13); "
+    .ascii "let n = u8_write_str(b,0,\"abaaba||z|aba\"); "
+    .ascii "if u8_count_records(b, n, 124, \"aba\") != 2 { return -1 }; "
+    .ascii "if u8_count_records(b, 6, 124, \"aba\") != 1 { return -2 }; "
+    .ascii "if u8_count_records(b, n, 124, \"a|\") != 0 { return -3 }; "
+    .ascii "if u8_count_records(b, n, 124, \"\") != 4 { return -4 }; "
+    .ascii "if u8_count_records(b, n, 124, \"ba\") != 2 { return -5 }; "
+    .ascii "if u8_count_records(b, n, 124, \"z\") != 1 { return -6 }; "
+    .ascii "if u8_count_records(b, -1, 124, \"\") != 0 { return -7 }; "
+    .ascii "return 7 }; "
+    .asciz "test_records()"
+
+.section __DATA_CONST,__const
+.p2align 3
+.Lnumeric_cases:
+    .quad .Lnum_records, 7
+    .quad .Lnum_0, 27
+    .quad .Lnum_1, 11
+    .quad .Lnum_2, 4095
+    .quad .Lnum_3, 10
+    .quad .Lnum_4, 5
+    .quad .Lnum_5, 39
+    .quad .Lnum_6, 0
+    .quad .Lnum_7, 9
+    .quad .Lnum_8, 9
+    .quad .Lnum_9, 13
+    .quad .Lnum_10, 4
+    .quad .Lnum_11, 35
+    .quad .Lnum_12, 40
+    .quad .Lnum_13, 151
+    .quad .Lnum_14, -110
+    .quad .Lnum_15, 8192
+    .quad .Lnum_16, -2
+    .quad .Lnum_17, -1
+    .quad .Lnum_18, 68
+    .quad .Lnum_19, 71
+    .quad .Lnum_20, 1321
+    .quad .Lnum_21, 160
+    .quad .Lnum_22, 55
+    .quad 0, 0
 
 .section __TEXT,__const
 .align 3
@@ -243,6 +335,35 @@ _main:
     fcmp d0, d1
     b.ne .Lt2_fail
 
+    // HFA return order and aliasing: (a,b), (a,a), (b,b), (a,c).
+    adrp x0, .Lv4_a@PAGE
+    add x0, x0, .Lv4_a@PAGEOFF
+    adrp x1, .Lv4_b@PAGE
+    add x1, x1, .Lv4_b@PAGEOFF
+    mov x2, x0
+    mov x3, x0
+    mov x4, x1
+    mov x5, x1
+    mov x6, x0
+    adrp x7, .Lv4_c@PAGE
+    add x7, x7, .Lv4_c@PAGEOFF
+    bl _rush_simd_vec4_dot4
+    mov x0, #70
+    scvtf d4, x0
+    fcmp d0, d4
+    b.ne .Lt2_fail
+    fmov d4, #30.0
+    fcmp d1, d4
+    b.ne .Lt2_fail
+    mov x0, #174
+    scvtf d4, x0
+    fcmp d2, d4
+    b.ne .Lt2_fail
+    mov x0, #35
+    scvtf d4, x0
+    fcmp d3, d4
+    b.ne .Lt2_fail
+
     // vec4_fma: out[1] = 2.5 + 2.0 * 6.0 = 14.5, out[0] = 1.5 + 1.0*5.0 = 6.5
     sub sp, sp, #32
     mov x0, sp
@@ -416,6 +537,8 @@ _main:
     orr w21, w21, w0            // must still be 0
 
     mov x0, sp
+    bl _rush_group_drain
+    mov x0, sp
     bl _rush_group_free_tasks
     mov x0, x20
     bl _rush_chan_free
@@ -489,7 +612,24 @@ _main:
     ldr x0, [sp, #RES_VAL_OFF]
     movz x1, #6765
     cmp x0, x1
-    b.eq .Lt5_done
+    b.ne .Lt5_fail
+    adrp x21, .Lnumeric_cases@PAGE
+    add x21, x21, .Lnumeric_cases@PAGEOFF
+.Lcheck_numeric:
+    ldp x22, x23, [x21], #16
+    cbz x22, .Lt5_done
+    mov x0, x22
+    mov x1, sp
+    bl .Leval_cstr
+    cbnz w0, .Lnumeric_failure
+    ldp x9, x10, [sp, #RES_TY_OFF]
+    cbnz x9, .Lnumeric_failure
+    cmp x10, x23
+    b.eq .Lcheck_numeric
+.Lnumeric_failure:
+    mov w0, #2
+    mov x1, x22
+    bl _rush_write_cstr
 .Lt5_fail:
     mov w20, #0
 .Lt5_done:
@@ -588,6 +728,38 @@ _main:
     ldr x0, [sp, #RES_VAL_OFF]
     cmp x0, x21
     b.ne .Lt7_fail
+
+    // Independent answers: both execution modes share the same chunk code.
+    .macro check_period script, expected
+    adrp x0, \script@PAGE
+    add x0, x0, \script@PAGEOFF
+    mov x1, sp
+    bl .Leval_cstr
+    cbnz w0, .Lt7_fail
+    ldr x0, [sp, #RES_VAL_OFF]
+    mov x1, #\expected
+    cmp x0, x1
+    b.ne .Lt7_fail
+    .endm
+    check_period .Ls_period_0, 5742
+    check_period .Ls_period_1, 68
+    check_period .Ls_period_2, 3045
+    check_period .Ls_period_3, 11
+    check_period .Ls_period_4, 20
+    check_period .Ls_leaf_add, 1000
+    check_period .Ls_leaf_sub, 5
+    check_period .Ls_leaf_other, 4
+    check_period .Ls_mod_0, 5780
+    check_period .Ls_mod_1, 0
+    check_period .Ls_mod_2, 600
+    check_period .Ls_mod_3, 20
+    check_period .Ls_bound_expr, 4947
+    check_period .Ls_folded_fn, 4954
+    check_period .Ls_nested_sum, 45
+    check_period .Ls_nested_map, 100
+    check_period .Ls_nested_short, 4
+    check_period .Ls_nested_spawn, 15
+    check_period .Ls_nested_for, 73
 
     adrp x0, .Ls_s7_pfor@PAGE
     add x0, x0, .Ls_s7_pfor@PAGEOFF
@@ -726,6 +898,20 @@ _main:
     add x1, x1, .Ls_t12@PAGEOFF
     bl _rush_write_cstr
 
+    // A missing relocation would leave an unpatched call. Never execute it.
+    adrp x20, .Ls_reloc_limit@PAGE
+    add x20, x20, .Ls_reloc_limit@PAGEOFF
+    mov x0, x20
+    bl _strlen
+    mov x1, x0
+    mov x0, x20
+    mov w2, #0
+    bl _rush_asm_compile
+    cbz x0, 120f
+    bl _rush_asm_free
+    mov w21, #0
+    b 129f
+120:
     adrp x20, .Ls_s12_reuse@PAGE
     add x20, x20, .Ls_s12_reuse@PAGEOFF
     mov x0, x20
@@ -758,6 +944,23 @@ _main:
     mov x1, #0
     bl _rush_asm_exec
     cmp w0, #-1
+    b.ne 128f
+
+    // Three dynamic executions must each see fresh zeroed arena data.
+    // Keep the last word as a sentinel for the end of the output slice.
+    str xzr, [sp, #24]
+    mov x0, x20
+    mov x1, sp
+    mov x2, #3
+    bl _rush_asm_exec_i64_many
+    cbnz w0, 128f
+    ldp x0, x1, [sp]
+    ldp x2, x3, [sp, #16]
+    mov x4, #5050
+    cmp x0, x4
+    ccmp x1, x4, #0, eq
+    ccmp x2, x4, #0, eq
+    ccmp x3, #0, #0, eq
     b.ne 128f
 
     // Overflow (>1 MiB) and large (>256 KiB) slab arena test across two evals

@@ -4,7 +4,7 @@
 .p2align 2
 
 // uint64_t _rush_crc32_hash(const char *s, size_t len)
-// Hardware ARMv8 CRC32C (crc32cx + crc32cb) mixed to 64-bit hash
+// Hardware ARMv8 CRC32C in 8/4/2/1-byte chunks mixed to 64-bit hash
 .globl _rush_crc32_hash
 _rush_crc32_hash:
     mvn w8, wzr
@@ -12,25 +12,30 @@ _rush_crc32_hash:
     movk x9, #0x9E37, lsl #16
     eor x9, x1, x9
     crc32cx w8, w8, x9
-    cbz x1, .Lcrc_fin
+    subs x1, x1, #8
+    b.lo .Lcrc_tail
 .Lcrc_8:
-    cmp x1, #8
-    b.lo .Lcrc_1
     ldr x10, [x0], #8
     crc32cx w8, w8, x10
-    sub x1, x1, #8
-    b .Lcrc_8
-.Lcrc_1:
-    cbz x1, .Lcrc_fin
-    ldrb w10, [x0], #1
+    subs x1, x1, #8
+    b.hs .Lcrc_8
+.Lcrc_tail:
+    // On little-endian ARM, each instruction consumes bytes low to high.
+    // The failed subtraction leaves the low three length bits intact.
+    tbz x1, #2, 1f
+    ldr w10, [x0], #4
+    crc32cw w8, w8, w10
+1:
+    tbz x1, #1, 2f
+    ldrh w10, [x0], #2
+    crc32ch w8, w8, w10
+2:
+    tbz x1, #0, 3f
+    ldrb w10, [x0]
     crc32cb w8, w8, w10
-    sub x1, x1, #1
-    b .Lcrc_1
-.Lcrc_fin:
-    mvn w8, w8
-    uxtw x0, w8
-    lsl x9, x0, #32
-    orr x0, x0, x9
+3:
+    mvn w0, w8
+    orr x0, x0, x0, lsl #32
     ret
 
 // size_t _rush_simd_skip_ws(const char *src, size_t len, size_t pos)
@@ -148,11 +153,65 @@ _rush_simd_scan_ident:
 // double _rush_simd_vec4_dot(const double *a, const double *b)
 .globl _rush_simd_vec4_dot
 _rush_simd_vec4_dot:
+#include "vec4_dot.inc"
+    ret
+
+// Four independent vec4 pairs (x0,x1), ... (x6,x7), including aliases.
+// Return a homogeneous aggregate of four doubles in d0...d3 (AAPCS64).
+// Preserve both the lane pairing and fused rounding of the scalar entry.
+.globl _rush_simd_vec4_dot4
+_rush_simd_vec4_dot4:
     ldp q0, q1, [x0]
     ldp q2, q3, [x1]
+    ldp q4, q5, [x2]
+    ldp q6, q7, [x3]
+    ldp q16, q17, [x4]
+    ldp q18, q19, [x5]
+    ldp q20, q21, [x6]
+    ldp q22, q23, [x7]
+    fmul v0.2d, v0.2d, v2.2d
+    fmul v4.2d, v4.2d, v6.2d
+    fmul v16.2d, v16.2d, v18.2d
+    fmul v20.2d, v20.2d, v22.2d
+    fmla v0.2d, v1.2d, v3.2d
+    fmla v4.2d, v5.2d, v7.2d
+    fmla v16.2d, v17.2d, v19.2d
+    fmla v20.2d, v21.2d, v23.2d
+    faddp v0.2d, v0.2d, v4.2d
+    faddp v2.2d, v16.2d, v20.2d
+    dup d1, v0.d[1]
+    dup d3, v2.d[1]
+    ret
+
+// out[i] = vec4_dot(a[i], b[i]), preserving the scalar FMA pairing.
+// a and b contain n contiguous vec4s. out must not overlap either input.
+.globl _rush_simd_vec4_dot_many
+_rush_simd_vec4_dot_many:
+    cmp x3, #2
+    b.lo 2f
+1:
+    ldp q0, q1, [x1], #32
+    ldp q2, q3, [x2], #32
+    ldp q4, q5, [x1], #32
+    ldp q6, q7, [x2], #32
+    fmul v0.2d, v0.2d, v2.2d
+    fmul v4.2d, v4.2d, v6.2d
+    fmla v0.2d, v1.2d, v3.2d
+    fmla v4.2d, v5.2d, v7.2d
+    faddp v0.2d, v0.2d, v4.2d
+    str q0, [x0], #16
+    sub x3, x3, #2
+    cmp x3, #2
+    b.hs 1b
+2:
+    cbz x3, 3f
+    ldp q0, q1, [x1]
+    ldp q2, q3, [x2]
     fmul v0.2d, v0.2d, v2.2d
     fmla v0.2d, v1.2d, v3.2d
     faddp d0, v0.2d
+    str d0, [x0]
+3:
     ret
 
 // void _rush_simd_vec4_add(double *out, const double *a, const double *b)
@@ -271,13 +330,36 @@ _rush_asm_u8_eq:
     sub x2, x2, #8
     b .Lu8eq_word
 .Lu8eq_byte:
-    cbz x2, .Lu8eq_true
-    ldrb w6, [x4], #1
-    ldrb w7, [x5], #1
+    // Compare the head and tail of a short slice. Overlap is harmless,
+    // and no load can go past either end even at an unmapped page.
+    tbz x2, #2, 1f
+    sub x8, x2, #4
+    ldr w6, [x4]
+    ldr w7, [x5]
+    ldr w9, [x4, x8]
+    ldr w10, [x5, x8]
     cmp w6, w7
-    b.ne .Lu8eq_false
-    sub x2, x2, #1
-    b .Lu8eq_byte
+    ccmp w9, w10, #0, eq
+    cset w0, eq
+    ret
+1:
+    tbz x2, #1, 2f
+    sub x8, x2, #2
+    ldrh w6, [x4]
+    ldrh w7, [x5]
+    ldrh w9, [x4, x8]
+    ldrh w10, [x5, x8]
+    cmp w6, w7
+    ccmp w9, w10, #0, eq
+    cset w0, eq
+    ret
+2:
+    cbz x2, .Lu8eq_true
+    ldrb w6, [x4]
+    ldrb w7, [x5]
+    cmp w6, w7
+    cset w0, eq
+    ret
 .Lu8eq_true:
     mov x0, #1
     ret
@@ -477,5 +559,441 @@ _rush_asm_u8_find_byte:
     sub x0, x7, x6
     ret
 .Lu8fb_none:
+    mov x0, #-1
+    ret
+
+#include "records.inc"
+#include "grams.inc"
+
+// uint32_t u8_crc32[c](buffer, offset, length, previous_finalized_crc)
+// -1 is outside the unsigned 32-bit result domain, including for empty spans.
+.text
+.p2align 2
+.globl _rush_asm_u8_crc32c
+_rush_asm_u8_crc32c:
+    mov w4, #1
+    b .Lcrc_begin
+.globl _rush_asm_u8_crc32
+_rush_asm_u8_crc32:
+    mov w4, #0
+.Lcrc_begin:
+    cbz x0, .Lcrc_bad
+    ldr x9, [x0, #BUF_ES_OFF]
+    cmp x9, #1
+    b.ne .Lcrc_bad
+    ldp x8, x9, [x0, #BUF_DATA_OFF]
+    subs x9, x9, x1
+    b.lo .Lcrc_bad
+    cmp x2, x9
+    b.hi .Lcrc_bad
+    add x8, x8, x1
+    mvn w0, w3
+    cbz w4, .Lcrc_ieee
+    cmp x2, #8
+    b.lo 2f
+1:
+    ldr x9, [x8], #8
+    crc32cx w0, w0, x9
+    sub x2, x2, #8
+    cmp x2, #8
+    b.hs 1b
+2:
+    cbz x2, .Lcrc_done
+    ldrb w9, [x8], #1
+    crc32cb w0, w0, w9
+    sub x2, x2, #1
+    b 2b
+.Lcrc_ieee:
+    cmp x2, #8
+    b.lo 2f
+1:
+    ldr x9, [x8], #8
+    crc32x w0, w0, x9
+    sub x2, x2, #8
+    cmp x2, #8
+    b.hs 1b
+2:
+    cbz x2, .Lcrc_done
+    ldrb w9, [x8], #1
+    crc32b w0, w0, w9
+    sub x2, x2, #1
+    b 2b
+.Lcrc_done:
+    mvn w0, w0
+    ret
+.Lcrc_bad:
+    mov x0, #-1
+    ret
+
+// Single unaligned little-endian load/store with one checked span.
+// A narrow load is unsigned, stores return the offset of the next byte.
+.text
+.p2align 2
+.globl _rush_asm_u8_le
+_rush_asm_u8_le:
+    mov w4, #0
+    b .Lle_range
+.globl _rush_asm_u8_put_le
+_rush_asm_u8_put_le:
+    mov w4, #1
+.Lle_range:
+    cbz x0, .Lle_bad
+    ldr x9, [x0, #BUF_ES_OFF]
+    cmp x9, #1
+    b.ne .Lle_bad
+    ldp x8, x9, [x0]
+    subs x9, x9, x1
+    b.lo .Lle_bad
+    cmp x9, x2
+    b.lo .Lle_bad
+    cmp x2, #4
+    b.eq .Lle_four
+    cmp x2, #8
+    b.eq .Lle_eight
+    cmp x2, #2
+    b.ne .Lle_bad
+    cbnz w4, 1f
+    ldrh w0, [x8, x1]
+    ret
+1:
+    strh w3, [x8, x1]
+    b .Lle_stored
+.Lle_four:
+    cbnz w4, 1f
+    ldr w0, [x8, x1]
+    ret
+1:
+    str w3, [x8, x1]
+    b .Lle_stored
+.Lle_eight:
+    cbnz w4, 1f
+    ldr x0, [x8, x1]
+    ret
+1:
+    str x3, [x8, x1]
+.Lle_stored:
+    add x0, x1, x2
+    ret
+.Lle_bad:
+    mov x0, #-1
+    ret
+
+// int64_t _rush_asm_f64_filter_gt(RushAsmBuf *x0_src, uint64_t x1_min_bits, RushAsmBuf *x2_out_idx)
+// Scan f64 elements in src, write matching 0-based indices (> min) into out_idx.
+.text
+.p2align 4
+.globl _rush_asm_f64_filter_gt
+_rush_asm_f64_filter_gt:
+    cbz x0, .Lff_err
+    cbz x2, .Lff_err
+    ldr x9, [x0, #BUF_ES_OFF]
+    cmp x9, #8
+    b.ne .Lff_err
+    ldr x9, [x2, #BUF_ES_OFF]
+    cmp x9, #8
+    b.ne .Lff_err
+    ldp x8, x9, [x0, #BUF_DATA_OFF]
+    ldp x10, x13, [x2, #BUF_DATA_OFF]
+    cmp x13, x9
+    b.lo .Lff_err
+    mov x11, #0
+    mov x12, #0
+    fmov d7, x1
+    dup v7.2d, v7.d[0]
+    cmp x9, #4
+    b.lo .Lff_tail
+    sub x17, x9, #4
+.Lff_loop4:
+    ldp q0, q1, [x8], #32
+    fcmgt v2.2d, v0.2d, v7.2d
+    fcmgt v3.2d, v1.2d, v7.2d
+    orr v4.16b, v2.16b, v3.16b
+    umaxp v4.4s, v4.4s, v4.4s
+    fmov x13, d4
+    cbz x13, .Lff_next4
+    and v5.16b, v2.16b, v3.16b
+    uminv s5, v5.4s
+    fmov w14, s5
+    cbnz w14, .Lff_all4
+    fmov x14, d2
+    cbz x14, 1f
+    str x11, [x10], #8
+    add x12, x12, #1
+1:
+    umov x14, v2.d[1]
+    cbz x14, 2f
+    add x15, x11, #1
+    str x15, [x10], #8
+    add x12, x12, #1
+2:
+    fmov x14, d3
+    cbz x14, 3f
+    add x15, x11, #2
+    str x15, [x10], #8
+    add x12, x12, #1
+3:
+    umov x14, v3.d[1]
+    cbz x14, .Lff_next4
+    add x15, x11, #3
+    str x15, [x10], #8
+    add x12, x12, #1
+    b .Lff_next4
+.Lff_all4:
+    add x14, x11, #1
+    add x15, x11, #2
+    add x16, x11, #3
+    stp x11, x14, [x10], #16
+    stp x15, x16, [x10], #16
+    add x12, x12, #4
+.Lff_next4:
+    add x11, x11, #4
+    cmp x11, x17
+    b.ls .Lff_loop4
+.Lff_tail:
+    cmp x11, x9
+    b.hs .Lff_done
+    ldr d0, [x8], #8
+    fcmp d0, d7
+    b.le 4f
+    str x11, [x10], #8
+    add x12, x12, #1
+4:
+    add x11, x11, #1
+    b .Lff_tail
+.Lff_done:
+    mov x0, x12
+    ret
+.Lff_err:
+    mov x0, #-1
+    ret
+
+// int64_t _rush_asm_buf_gather(RushAsmBuf *x0_dst, RushAsmBuf *x1_src, RushAsmBuf *x2_idx, int64_t x3_cnt)
+// Gather cnt 64-bit elements: dst[i] = src[idx[i]]. Supports dst == idx in-place.
+.p2align 4
+.globl _rush_asm_buf_gather
+_rush_asm_buf_gather:
+    cbz x0, .Lbg_err
+    cbz x1, .Lbg_err
+    cbz x2, .Lbg_err
+    cmp x0, x1
+    b.eq .Lbg_err
+    tbnz x3, #63, .Lbg_err
+    ldr x9, [x0, #BUF_ES_OFF]
+    cmp x9, #8
+    b.ne .Lbg_err
+    ldr x9, [x1, #BUF_ES_OFF]
+    cmp x9, #8
+    b.ne .Lbg_err
+    ldr x9, [x2, #BUF_ES_OFF]
+    cmp x9, #8
+    b.ne .Lbg_err
+    ldp x8, x9, [x0, #BUF_DATA_OFF]
+    cmp x9, x3
+    b.lo .Lbg_err
+    ldp x11, x9, [x2, #BUF_DATA_OFF]
+    cmp x9, x3
+    b.lo .Lbg_err
+    cbz x3, .Lbg_zero
+    ldp x9, x10, [x1, #BUF_DATA_OFF]
+    mov x12, x3
+    cmp x12, #4
+    b.lo .Lbg_tail
+.Lbg_loop4:
+    ldp x13, x14, [x11], #16
+    ldp x15, x16, [x11], #16
+    cmp x13, x10
+    b.hs .Lbg_err
+    cmp x14, x10
+    b.hs .Lbg_err
+    cmp x15, x10
+    b.hs .Lbg_err
+    cmp x16, x10
+    b.hs .Lbg_err
+    ldr x13, [x9, x13, lsl #3]
+    ldr x14, [x9, x14, lsl #3]
+    ldr x15, [x9, x15, lsl #3]
+    ldr x16, [x9, x16, lsl #3]
+    stp x13, x14, [x8], #16
+    stp x15, x16, [x8], #16
+    sub x12, x12, #4
+    cmp x12, #4
+    b.hs .Lbg_loop4
+.Lbg_tail:
+    cbz x12, .Lbg_done
+    ldr x13, [x11], #8
+    cmp x13, x10
+    b.hs .Lbg_err
+    ldr x13, [x9, x13, lsl #3]
+    str x13, [x8], #8
+    sub x12, x12, #1
+    b .Lbg_tail
+.Lbg_done:
+.Lbg_zero:
+    mov x0, x3
+    ret
+.Lbg_err:
+    mov x0, #-1
+    ret
+
+// int64_t _rush_asm_f64_scatter_add(RushAsmBuf *x0_dst, RushAsmBuf *x1_idx, RushAsmBuf *x2_vals, int64_t x3_cnt)
+// Accumulate dst[idx[i]] += vals[i] for i in 0..cnt in exact order.
+.p2align 4
+.globl _rush_asm_f64_scatter_add
+_rush_asm_f64_scatter_add:
+    cbz x0, .Lsa_err
+    cbz x1, .Lsa_err
+    cbz x2, .Lsa_err
+    tbnz x3, #63, .Lsa_err
+    ldr x9, [x0, #BUF_ES_OFF]
+    cmp x9, #8
+    b.ne .Lsa_err
+    ldr x9, [x1, #BUF_ES_OFF]
+    cmp x9, #8
+    b.ne .Lsa_err
+    ldr x9, [x2, #BUF_ES_OFF]
+    cmp x9, #8
+    b.ne .Lsa_err
+    ldp x10, x9, [x1, #BUF_DATA_OFF]
+    cmp x9, x3
+    b.lo .Lsa_err
+    ldp x11, x9, [x2, #BUF_DATA_OFF]
+    cmp x9, x3
+    b.lo .Lsa_err
+    cbz x3, .Lsa_zero
+    ldp x8, x9, [x0, #BUF_DATA_OFF]
+    mov x12, x3
+    cmp x12, #4
+    b.lo .Lsa_tail
+.Lsa_loop4:
+    ldp x13, x14, [x10], #16
+    ldp x15, x16, [x10], #16
+    ldp d0, d1, [x11], #16
+    ldp d2, d3, [x11], #16
+    cmp x13, x9
+    b.hs .Lsa_err
+    cmp x14, x9
+    b.hs .Lsa_err
+    cmp x15, x9
+    b.hs .Lsa_err
+    cmp x16, x9
+    b.hs .Lsa_err
+    ldr d4, [x8, x13, lsl #3]
+    fadd d4, d4, d0
+    str d4, [x8, x13, lsl #3]
+    ldr d5, [x8, x14, lsl #3]
+    fadd d5, d5, d1
+    str d5, [x8, x14, lsl #3]
+    ldr d6, [x8, x15, lsl #3]
+    fadd d6, d6, d2
+    str d6, [x8, x15, lsl #3]
+    ldr d7, [x8, x16, lsl #3]
+    fadd d7, d7, d3
+    str d7, [x8, x16, lsl #3]
+    sub x12, x12, #4
+    cmp x12, #4
+    b.hs .Lsa_loop4
+.Lsa_tail:
+    cbz x12, .Lsa_done
+    ldr x13, [x10], #8
+    ldr d0, [x11], #8
+    cmp x13, x9
+    b.hs .Lsa_err
+    ldr d4, [x8, x13, lsl #3]
+    fadd d4, d4, d0
+    str d4, [x8, x13, lsl #3]
+    sub x12, x12, #1
+    b .Lsa_tail
+.Lsa_done:
+.Lsa_zero:
+    mov x0, x3
+    ret
+.Lsa_err:
+    mov x0, #-1
+    ret
+
+// int64_t _rush_asm_buf_gather2(RushAsmBuf *x0_dst, RushAsmBuf *x1_table, RushAsmBuf *x2_idx1, RushAsmBuf *x3_idx2, int64_t x4_cnt)
+// Two-hop gather: dst[i] = table[idx1[idx2[i]]] for i in 0..cnt.
+.p2align 4
+.globl _rush_asm_buf_gather2
+_rush_asm_buf_gather2:
+    cbz x0, .Lbg2_err
+    cbz x1, .Lbg2_err
+    cbz x2, .Lbg2_err
+    cbz x3, .Lbg2_err
+    cmp x0, x1
+    ccmp x0, x2, #4, ne
+    ccmp x0, x3, #4, ne
+    b.eq .Lbg2_err
+    tbnz x4, #63, .Lbg2_err
+    ldr x9, [x0, #BUF_ES_OFF]
+    cmp x9, #8
+    ldr x9, [x1, #BUF_ES_OFF]
+    ccmp x9, #8, #0, eq
+    ldr x9, [x2, #BUF_ES_OFF]
+    ccmp x9, #8, #0, eq
+    ldr x9, [x3, #BUF_ES_OFF]
+    ccmp x9, #8, #0, eq
+    b.ne .Lbg2_err
+    ldp x8, x9, [x0, #BUF_DATA_OFF]
+    cmp x9, x4
+    b.lo .Lbg2_err
+    ldp x5, x9, [x3, #BUF_DATA_OFF]
+    cmp x9, x4
+    b.lo .Lbg2_err
+    cbz x4, .Lbg2_zero
+    ldp x9, x10, [x1, #BUF_DATA_OFF]
+    ldp x11, x12, [x2, #BUF_DATA_OFF]
+    mov x6, x4
+    cmp x6, #4
+    b.lo .Lbg2_tail
+.Lbg2_loop4:
+    ldp x13, x14, [x5], #16
+    ldp x15, x16, [x5], #16
+    cmp x13, x12
+    b.hs .Lbg2_err
+    cmp x14, x12
+    b.hs .Lbg2_err
+    cmp x15, x12
+    b.hs .Lbg2_err
+    cmp x16, x12
+    b.hs .Lbg2_err
+    ldr x13, [x11, x13, lsl #3]
+    ldr x14, [x11, x14, lsl #3]
+    ldr x15, [x11, x15, lsl #3]
+    ldr x16, [x11, x16, lsl #3]
+    cmp x13, x10
+    b.hs .Lbg2_err
+    cmp x14, x10
+    b.hs .Lbg2_err
+    cmp x15, x10
+    b.hs .Lbg2_err
+    cmp x16, x10
+    b.hs .Lbg2_err
+    ldr x13, [x9, x13, lsl #3]
+    ldr x14, [x9, x14, lsl #3]
+    ldr x15, [x9, x15, lsl #3]
+    ldr x16, [x9, x16, lsl #3]
+    stp x13, x14, [x8], #16
+    stp x15, x16, [x8], #16
+    sub x6, x6, #4
+    cmp x6, #4
+    b.hs .Lbg2_loop4
+.Lbg2_tail:
+    cbz x6, .Lbg2_done
+    ldr x13, [x5], #8
+    cmp x13, x12
+    b.hs .Lbg2_err
+    ldr x13, [x11, x13, lsl #3]
+    cmp x13, x10
+    b.hs .Lbg2_err
+    ldr x13, [x9, x13, lsl #3]
+    str x13, [x8], #8
+    sub x6, x6, #1
+    b .Lbg2_tail
+.Lbg2_done:
+.Lbg2_zero:
+    mov x0, x4
+    ret
+.Lbg2_err:
     mov x0, #-1
     ret

@@ -82,8 +82,17 @@
     add x1, x1, .Lkw_true@PAGEOFF
     mov x2, #4
     bl _memcmp
-    cbnz w0, .Lkw_ident
+    cbnz w0, .Lkw_4_enum
     mov w0, #TOK_KW_TRUE
+    b .Lkw_ret
+.Lkw_4_enum:
+    mov x0, x19
+    adrp x1, .Lkw_enum@PAGE
+    add x1, x1, .Lkw_enum@PAGEOFF
+    mov x2, #4
+    bl _memcmp
+    cbnz w0, .Lkw_ident
+    mov w0, #TOK_KW_ENUM
     b .Lkw_ret
 
 .Lkw_5:
@@ -146,8 +155,17 @@
     add x1, x1, .Lkw_false@PAGEOFF
     mov x2, #5
     bl _memcmp
-    cbnz w0, .Lkw_ident
+    cbnz w0, .Lkw_5_match
     mov w0, #TOK_KW_FALSE
+    b .Lkw_ret
+.Lkw_5_match:
+    mov x0, x19
+    adrp x1, .Lkw_match@PAGE
+    add x1, x1, .Lkw_match@PAGEOFF
+    mov x2, #5
+    bl _memcmp
+    cbnz w0, .Lkw_ident
+    mov w0, #TOK_KW_MATCH
     b .Lkw_ret
 
 .Lkw_6:
@@ -254,7 +272,7 @@ _rush_lex:
 .Llex_bc_loop:
     add x9, x21, #1
     cmp x9, x20
-    b.hs .Llex_err
+    b.hs .Llex_err_free
     ldrb w10, [x19, x21]
     cmp w10, #10
     b.ne .Llex_bc_star
@@ -621,7 +639,14 @@ _rush_lex:
     mov x0, x22
     lsl x1, x24, #5
     bl _realloc
-    cbz x0, .Let_fail
+    cbnz x0, 9f
+    // The previous allocation survives realloc failure. Abort before
+    // the next token can use the inflated capacity on that allocation.
+    ldp x21, x28, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    b .Llex_err_free
+9:
     mov x22, x0
 .Let_write:
     add x9, x22, x23, lsl #5
@@ -632,7 +657,6 @@ _rush_lex:
     str x25, [x9, #TOK_EXTRA_OFF]
     mov x25, #0                 // consume saw_nl
     add x23, x23, #1
-.Let_fail:
     ldp x21, x28, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
@@ -658,6 +682,7 @@ _rush_lex:
 .Lkw_for:    .ascii "for"
 .Lkw_else:   .ascii "else"
 .Lkw_true:   .ascii "true"
+.Lkw_enum:   .ascii "enum"
 .Lkw_async:  .ascii "async"
 .Lkw_await:  .ascii "await"
 .Lkw_spawn:  .ascii "spawn"
@@ -665,5 +690,6 @@ _rush_lex:
 .Lkw_while:  .ascii "while"
 .Lkw_break:  .ascii "break"
 .Lkw_false:  .ascii "false"
+.Lkw_match:  .ascii "match"
 .Lkw_return: .ascii "return"
 .Lkw_struct: .ascii "struct"

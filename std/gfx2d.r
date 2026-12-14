@@ -1,0 +1,200 @@
+// Straight-alpha RGBA8, pixels in row-major order. Integer coordinates
+// are pixel centers. Origin is top left. All drawing clips to the canvas.
+const struct Canvas {width:int, height:int, pixels:u8_buf}
+
+fn canvas(width:int,height:int) -> Canvas {
+  if width>0 && height>0 && width<=8192 && height<=8192 {
+    let data=u8_buf(4*width*height)
+    if len(data)==4*width*height {return Canvas{width:width,height:height,pixels:data}}
+  }
+  return Canvas{width:0,height:0,pixels:u8_buf(0)}
+}
+fn canvas_valid(c:Canvas) -> int {
+  return c.width>0 && c.height>0 && c.width<=8192 && c.height<=8192 && len(c.pixels)==4*c.width*c.height
+}
+fn color_byte(x:int) -> int {
+  if x<0 {return 0}
+  if x>255 {return 255}
+  return x
+}
+fn rgba(r:int,g:int,b:int,a:int) -> int {
+  return color_byte(r)+(color_byte(g)<<8)+(color_byte(b)<<16)+(color_byte(a)<<24)
+}
+fn rgb(r:int,g:int,b:int) -> int {return rgba(r,g,b,255)}
+fn clear(c:Canvas,color:int) -> int {
+  if !canvas_valid(c) {return 0}
+  u8_put_le(c.pixels,0,4,color)
+  mut used=4
+  let n=len(c.pixels)
+  while used<n {
+    let count=if used<n-used {used} else {n-used}
+    if buf_copy(c.pixels,used,c.pixels,0,count)!=count {return 0}
+    used+=count
+  }
+  return 1
+}
+fn pixel(c:Canvas,x:int,y:int) -> int {
+  if x<0 || x>=c.width || y<0 || y>=c.height {return 0}
+  return u8_le(c.pixels,(y*c.width+x)*4,4)
+}
+fn put_pixel(c:Canvas,x:int,y:int,color:int) -> int {
+  if x<0 || x>=c.width || y<0 || y>=c.height {return 0}
+  let data=c.pixels
+  let offset=(y*c.width+x)*4
+  let alpha=(color>>24)&255
+  if alpha==255 || !data[offset+3] {return u8_put_le(data,offset,4,color)==offset+4}
+  if !alpha {return 1}
+  let src=alpha*255
+  let dst=data[offset+3]*(255-alpha)
+  let total=src+dst
+  for i in irange(0,3) {
+    data[offset+i]=(((color>>(8*i))&255)*src+data[offset+i]*dst+total/2)/total
+  }
+  data[offset+3]=(total+127)/255
+  return 1
+}
+
+// Clip the parametric segment before rasterizing. Even an off-screen
+// segment spanning millions of pixels takes at most max(width,height) steps.
+fn line(c:Canvas,a:Vec2,b:Vec2,color:int) -> int {
+  if !canvas_valid(c) {return 0}
+  mut lo=0.0
+  mut hi=1.0
+  for axis in irange(0,2) {
+    let start=if axis {a.y} else {a.x}
+    let end=if axis {b.y} else {b.x}
+    let bound=float(if axis {c.height-1} else {c.width-1})
+    if !(abs(start)<=1000000000000.0 && abs(end)<=1000000000000.0) {return 0}
+    let delta=end-start
+    if delta==0.0 {
+      if start<0.0 || start>bound {return 0}
+    } else {
+      let u= -start/delta
+      let v=(bound-start)/delta
+      let first=if delta>0.0 {u} else {v}
+      let last=if delta>0.0 {v} else {u}
+      if first>lo {lo=first}
+      if last<hi {hi=last}
+      if lo>hi {return 0}
+    }
+  }
+  mut x=int(round(lerp(a.x,b.x,lo)))
+  mut y=int(round(lerp(a.y,b.y,lo)))
+  let ex=int(round(lerp(a.x,b.x,hi)))
+  let ey=int(round(lerp(a.y,b.y,hi)))
+  let dx=abs(ex-x)
+  let dy= -abs(ey-y)
+  let sx=if x<ex {1} else {-1}
+  let sy=if y<ey {1} else {-1}
+  mut err=dx+dy
+  while 1 {
+    put_pixel(c,x,y,color)
+    if x==ex && y==ey {break}
+    let e=err*2
+    if e>=dy {err+=dy;x+=sx}
+    if e<=dx {err+=dx;y+=sy}
+  }
+  return 1
+}
+fn fill_rect(c:Canvas,origin:Vec2,size:Vec2,color:int) -> int {
+  if !canvas_valid(c) || !(size.x>0.0 && size.y>0.0) {return 0}
+  let x0=int(clamp(ceil(origin.x),0,c.width))
+  let y0=int(clamp(ceil(origin.y),0,c.height))
+  let x1=int(clamp(ceil(origin.x+size.x),0,c.width))
+  let y1=int(clamp(ceil(origin.y+size.y),0,c.height))
+  for y in irange(y0,y1) {
+    for x in irange(x0,x1) {put_pixel(c,x,y,color)}
+  }
+  return x1>x0 && y1>y0
+}
+fn fill_circle(c:Canvas,center:Vec2,radius:float,color:int) -> int {
+  if !canvas_valid(c) || !(radius>=0.0 && radius<=1000000000000.0) {return 0}
+  let low=int(clamp(ceil(center.y-radius),0,c.height))
+  let high=int(clamp(floor(center.y+radius)+1.0,0,c.height))
+  mut drawn=0
+  for y in irange(low,high) {
+    let d=float(y)-center.y
+    let sq=radius*radius-d*d
+    if sq>=0.0 {
+      let half=sqrt(sq)
+      let x0=int(clamp(ceil(center.x-half),0,c.width))
+      let x1=int(clamp(floor(center.x+half)+1.0,0,c.width))
+      for x in irange(x0,x1) {drawn=put_pixel(c,x,y,color)}
+    }
+  }
+  return drawn
+}
+
+// Lossless PNG with uncompressed DEFLATE blocks. Works without --io.
+// A row (filter byte and RGBA) always fits in one 65535-byte block.
+fn png_be32(data:u8_buf,p:int,x:int) -> int {
+  data[p]=(x>>24)&255
+  data[p+1]=(x>>16)&255
+  data[p+2]=(x>>8)&255
+  data[p+3]=x&255
+  return p+4
+}
+fn png_chunk(data:u8_buf,p:int,n:int) -> int {
+  png_be32(data,p,n)
+  return png_be32(data,p+n+8,u8_crc32(data,p+4,n+4,0))
+}
+fn png_bytes(c:Canvas) -> u8_buf {
+  if !canvas_valid(c) {return u8_buf(0)}
+  let row=c.width*4+1
+  let step=65535/row
+  let blocks=(c.height+step-1)/step
+  let idat=2+5*blocks+row*c.height+4
+  let out=u8_buf(57+idat)
+  if len(out)!=57+idat {return u8_buf(0)}
+  out[0]=137
+  u8_write_str(out,1,"PNG")
+  out[4]=13;out[5]=10;out[6]=26;out[7]=10
+  u8_write_str(out,12,"IHDR")
+  png_be32(out,16,c.width);png_be32(out,20,c.height)
+  out[24]=8;out[25]=6
+  out[26]=0;out[27]=0;out[28]=0
+  png_chunk(out,8,13)
+  u8_write_str(out,37,"IDAT")
+  out[41]=120;out[42]=1
+  mut p=43
+  mut a=1
+  mut b=0
+  mut y=0
+  while y<c.height {
+    let n=if y+step<c.height {step} else {c.height-y}
+    let bytes=n*row
+    out[p]=y+n==c.height
+    u8_put_le(out,p+1,2,bytes)
+    u8_put_le(out,p+3,2,65535-bytes)
+    p+=5
+    let start=p
+    for j in irange(0,n) {
+      out[p]=0
+      buf_copy(out,p+1,c.pixels,y*(row-1),row-1)
+      p+=row;y+=1
+    }
+    for i in irange(start,p) {a+=out[i];b+=a}
+    a%=65521;b%=65521
+  }
+  png_be32(out,p,(b<<16)+a)
+  let last=png_chunk(out,33,idat)
+  u8_write_str(out,last+4,"IEND")
+  png_chunk(out,last,0)
+  return out
+}
+
+// Create a new file only. Existing output stays untouched on collision.
+fn save_png(c:Canvas,path:str) -> int {
+  let data=png_bytes(c)
+  if !len(data) {return 0}
+  let fd=io_open(path,2)
+  if fd<0 {return 0}
+  mut written=0
+  while written<len(data) {
+    let n=io_write(fd,data,written,len(data)-written)
+    if n<=0 {break}
+    written+=n
+  }
+  let closed=io_close(fd)
+  return written==len(data) && !closed
+}

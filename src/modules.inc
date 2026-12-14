@@ -1,0 +1,161 @@
+// Standard modules are Rush source embedded in the compiler. 'use' is
+// contextual at file start. This never opens a path or grants I/O.
+// Entries are in reverse dependency order because we prepend declarations.
+.section __TEXT,__cstring,cstring_literals
+Lstd_use: .asciz "use"
+Lstd_unknown: .asciz "rush-asm: expected use math, gfx2d, gfx3d or llm on its own line\n"
+.macro STD_MODULE
+.section __TEXT,__cstring,cstring_literals
+Lstd_name_$0: .asciz "$0"
+.section __TEXT,__const
+Lstd_begin_$0:
+    .incbin "std/$0.r"
+    .if $2 == 1
+        .incbin "std/tensor.r"
+        .incbin "std/pipe.r"
+    .elseif $2 == 4
+        .incbin "std/transform3.r"
+        .incbin "std/mesh.r"
+    .elseif $2 == 8
+        .incbin "std/kv.r"
+    .endif
+Lstd_end_$0:
+    .byte 0
+.section __DATA_CONST,__const
+    .quad Lstd_name_$0, Lstd_begin_$0
+    .long Lstd_end_$0-Lstd_begin_$0, $1, $2, $3
+.endm
+.section __DATA_CONST,__const
+.p2align 3
+Lstd_modules:
+    STD_MODULE gfx3d, 5, 4, 7
+    STD_MODULE gfx2d, 5, 2, 3
+    STD_MODULE llm,   3, 8, 9
+    STD_MODULE math,  4, 1, 1
+    .quad 0
+.text
+.p2align 2
+.Lload_modules:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    stp x24, x25, [sp, #48]
+    mov x20, #0
+.Lstd_scan:
+    bl .Lskip_semis
+    bl .Lpeek_kind
+    cmp w0, #TOK_IDENT
+    b.ne .Lstd_scanned
+    bl .Lcur_tok
+    adrp x1, Lstd_use@PAGE
+    add x1, x1, Lstd_use@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbz w0, .Lstd_scanned
+    bl .Lpeek_next_kind
+    cmp w0, #TOK_IDENT
+    b.ne .Lstd_scanned
+    bl .Ladvance
+    bl .Lcur_tok
+    mov x21, x0
+    ldr x9, [x21, #TOK_EXTRA_OFF]
+    cbnz x9, .Lstd_unknown
+    adrp x22, Lstd_modules@PAGE
+    add x22, x22, Lstd_modules@PAGEOFF
+1:
+    ldr x1, [x22]
+    cbz x1, .Lstd_unknown
+    ldr w2, [x22, #20]
+    mov x0, x21
+    bl .Ltok_eq
+    cbnz w0, 2f
+    add x22, x22, #32
+    b 1b
+2:
+    ldr w9, [x22, #28]
+    orr w20, w20, w9
+    bl .Ladvance
+    bl .Lcur_tok
+    ldr w9, [x0, #TOK_KIND_OFF]
+    cbz w9, .Lstd_scanned
+    cmp w9, #TOK_SEMI
+    b.eq .Lstd_scan
+    ldr x9, [x0, #TOK_EXTRA_OFF]
+    cbnz x9, .Lstd_scan
+    b .Lstd_unknown
+.Lstd_scanned:
+    ldr x23, [x19, #COMP_POS]
+    str xzr, [x19, #COMP_POS]
+    cbz x20, .Lstd_ok
+    str x20, [x19, #COMP_MODULES]
+    adrp x21, Lstd_modules@PAGE
+    add x21, x21, Lstd_modules@PAGEOFF
+.Lstd_next:
+    ldr x9, [x21]
+    cbz x9, .Lstd_ok
+    ldr w9, [x21, #24]
+    tst w20, w9
+    b.eq .Lstd_skip
+    ldr x0, [x21, #8]
+    ldr w1, [x21, #16]
+    add x2, sp, #64
+    add x3, sp, #72
+    bl _rush_lex
+    cbnz w0, .Lstd_fail
+    // Keep the original token pointers for byte offsets in diagnostics.
+    // Exclude the imported EOF, retain the single EOF in the user source.
+    ldr x24, [sp, #72]
+    sub x24, x24, #1
+    ldr x25, [x19, #COMP_TOK_CNT]
+    sub x25, x25, x23
+    adds x22, x25, x24
+    b.cs .Lstd_free_fail
+    lsr x9, x22, #59
+    cbnz x9, .Lstd_free_fail
+    lsl x0, x22, #5
+    bl _malloc
+    cbz x0, .Lstd_free_fail
+    mov x22, x0
+    ldr x1, [sp, #64]
+    lsl x2, x24, #5
+    bl _memcpy
+    add x0, x22, x24, lsl #5
+    ldr x1, [x19, #COMP_TOKS]
+    add x1, x1, x23, lsl #5
+    lsl x2, x25, #5
+    bl _memcpy
+    ldr x0, [sp, #64]
+    bl _free
+    ldr x0, [x19, #COMP_TOKS]
+    bl _free
+    add x25, x25, x24
+    str x22, [x19, #COMP_TOKS]
+    str x25, [x19, #COMP_TOK_CNT]
+    ldr x9, [x19, #COMP_USER_TOK]
+    add x9, x9, x24
+    str x9, [x19, #COMP_USER_TOK]
+    mov x23, #0
+.Lstd_skip:
+    add x21, x21, #32
+    b .Lstd_next
+.Lstd_ok:
+    mov w0, #0
+    b .Lstd_return
+.Lstd_unknown:
+    mov w0, #2
+    adrp x1, Lstd_unknown@PAGE
+    add x1, x1, Lstd_unknown@PAGEOFF
+    bl _rush_write_cstr
+    b .Lstd_fail
+.Lstd_free_fail:
+    ldr x0, [sp, #64]
+    bl _free
+.Lstd_fail:
+    mov w0, #-1
+.Lstd_return:
+    ldp x24, x25, [sp, #48]
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret

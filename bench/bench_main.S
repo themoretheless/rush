@@ -5,11 +5,18 @@
 .section __TEXT,__cstring,cstring_literals
 .align 2
 .Ls_hdr:        .asciz "\n=== Rush Pure-ASM Benchmark Suite (Apple M4 Max, 100% ARM64 .S) ===\n"
+.Ls_hot: .asciz "   prepared sum (folded): "
+.Ls_dynamic: .asciz "   prepared sum (fn n):   "
+.Ls_fn_sum: .asciz "fn f(n) { return range_iter(0, n) | map(x => x * 2 + 1) | filter(y => y % 3 != 0) | sum() }; f(1000000)"
+.Ls_wide: .asciz "   prepared sum (d=251):  "
+.Ls_wide_sum: .asciz "fn f(n) { return range_iter(0, n) | map(x => x * 2 + 1) | filter(y => y % 251 != 0) | sum() }; f(1000000)"
+.Ls_hot_ns: .asciz " ns/exec (20,000 runs, compilation excluded)\n"
+.Ls_pipeline_par: .asciz "   par_sum (auto):       "
 .Ls_b1_hdr:     .asciz "1. par_pipeline_sum (1,000,000 items)\n"
 .Ls_b2_hdr:     .asciz "2. par_fib_forkjoin (fib(34) == 5702887)\n"
 .Ls_b3_hdr:     .asciz "3. mpmc_channel_100k (4P/4C, 100,000 msgs)\n"
 .Ls_b4_hdr:     .asciz "4. neon_vec4_dot_1m (1,000,000 vec4 dots)\n"
-.Ls_b5_hdr:     .asciz "5. asm_jit_compile (1,000 JIT builds)\n"
+.Ls_b5_hdr:     .asciz "5. asm_jit_compile (1,000 compile + execute + free cycles)\n"
 
 .Ls_seq:        .asciz "   seq (1T ASM-JIT):     "
 .Ls_par:        .asciz "   par (multi-core):     "
@@ -24,7 +31,7 @@
 .Ls_m_per_s:    .asciz " M msgs/sec, "
 .Ls_ns_msg:     .asciz " ns/msg\n"
 .Ls_ns_dot:     .asciz " ns/dot\n"
-.Ls_us_cmp:     .asciz " us/compile, "
+.Ls_us_cmp:     .asciz " us/cycle, "
 .Ls_bytes_nl:   .asciz " bytes\n"
 .Ls_nl:         .asciz "\n"
 .Ls_parity_err: .asciz "   ERROR: parity mismatch!\n"
@@ -43,10 +50,25 @@
 .Ls_b5_fma:
     .asciz "fn f(a, b, c) { return c + a * b }; f(2.0, 3.0, 5.0)"
 
+.Ls_leaf: .asciz "   prepared inc (1000):   "
+.Ls_leaf_src: .asciz "fn inc(n) { return n + 1 }; let i = 0; while i < 1000 { i = inc(i) }; i"
+
+.section __DATA_CONST,__const
+.p2align 3
+.Lprepared_cases:
+    // Label, source, checked integer result.
+    .quad .Ls_hot,     .Ls_b1_seq,   666667333333
+    .quad .Ls_dynamic, .Ls_fn_sum,   666667333333
+    .quad .Ls_wide,    .Ls_wide_sum, 996016063744
+    .quad .Ls_leaf,    .Ls_leaf_src, 1000
+    .quad 0
+
 .section __TEXT,__const
 .align 3
 .Lv4_a:     .double 1.1, 2.2, 3.3, 4.4
 .Lv4_b:     .double 5.5, 6.6, 7.7, 8.8
+.Lf_dot_total: .double 84700000.0
+.Lf_dot_tol:   .double 0.01
 .Lf_1e6:    .double 1000000.0
 .Lf_1e3:    .double 1000.0
 .Lf_1e5:    .double 100000.0
@@ -137,13 +159,14 @@
 
 .globl _main
 _main:
-    stp x29, x30, [sp, #-80]!
+    stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
 
+    str d8, [sp, #80]
     bl _rush_isa_report
     mov w0, #1
     adrp x1, .Ls_hdr@PAGE
@@ -159,11 +182,19 @@ _main:
     bl _rush_write_cstr
 
     sub sp, sp, #RES_SIZE
+    mov x24, #0                 // no owned program yet
+    movz x25, #14037            // reference sum: 666667333333
+    movk x25, #14456, lsl #16
+    movk x25, #155, lsl #32
     // Warmup
     adrp x0, .Ls_b1_par@PAGE
     add x0, x0, .Ls_b1_par@PAGEOFF
     mov x1, sp
     bl .Leval_cstr
+    cbnz w0, .Lb1_failure
+    ldr x0, [sp, #RES_VAL_OFF]
+    cmp x0, x25
+    b.ne .Lb1_failure
 
     bl _rush_now_ns
     mov x19, x0
@@ -171,6 +202,10 @@ _main:
     add x0, x0, .Ls_b1_seq@PAGEOFF
     mov x1, sp
     bl .Leval_cstr
+    cbnz w0, .Lb1_failure
+    ldr x0, [sp, #RES_VAL_OFF]
+    cmp x0, x25
+    b.ne .Lb1_failure
     bl _rush_now_ns
     sub x20, x0, x19            // seq_ns
     ldr x21, [sp, #RES_VAL_OFF]
@@ -181,6 +216,10 @@ _main:
     add x0, x0, .Ls_b1_par@PAGEOFF
     mov x1, sp
     bl .Leval_cstr
+    cbnz w0, .Lb1_failure
+    ldr x0, [sp, #RES_VAL_OFF]
+    cmp x0, x25
+    b.ne .Lb1_failure
     bl _rush_now_ns
     sub x22, x0, x19            // par_ns
     ldr x23, [sp, #RES_VAL_OFF]
@@ -205,8 +244,8 @@ _main:
     bl _rush_write_cstr
 
     mov w0, #1
-    adrp x1, .Ls_par@PAGE
-    add x1, x1, .Ls_par@PAGEOFF
+    adrp x1, .Ls_pipeline_par@PAGE
+    add x1, x1, .Ls_pipeline_par@PAGEOFF
     bl _rush_write_cstr
     mov x0, x22
     bl .Lprint_ms
@@ -222,27 +261,56 @@ _main:
     add x1, x1, .Ls_rparen_nl@PAGEOFF
     bl _rush_write_cstr
 
-    cmp x21, x23
-    b.eq 1f
+    // Compile once, check every result against the known sum, time execution only.
+    adrp x23, .Lprepared_cases@PAGE
+    add x23, x23, .Lprepared_cases@PAGEOFF
+.Lb1_prepare:
+    ldr x22, [x23], #8
+    cbz x22, .Lb1_done
+    ldp x24, x21, [x23], #16
+    sub sp, sp, #RES_SIZE
+    mov x0, x24
+    bl _strlen
+    mov x1, x0
+    mov x0, x24
+    mov w2, #0
+    bl _rush_asm_compile
+    mov x24, x0
+    cbz x24, .Lb1_failure
+    mov x25, #20000
+    mov x26, x25
+    bl _rush_now_ns
+    mov x19, x0
+.Lb1_hot:
+    mov x0, x24
+    mov x1, sp
+    bl _rush_asm_exec
+    cbnz w0, .Lb1_failure
+    ldr x0, [sp, #RES_VAL_OFF]
+    cmp x0, x21
+    b.ne .Lb1_failure
+    subs x25, x25, #1
+    b.ne .Lb1_hot
+    bl _rush_now_ns
+    sub x20, x0, x19
+    mov x0, x24
+    bl _rush_asm_free
+    add sp, sp, #RES_SIZE
     mov w0, #1
-    adrp x1, .Ls_parity_err@PAGE
-    add x1, x1, .Ls_parity_err@PAGEOFF
-    bl _rush_write_cstr
-1:
-    mov w0, #1
-    adrp x1, .Ls_speedup@PAGE
-    add x1, x1, .Ls_speedup@PAGEOFF
+    mov x1, x22
     bl _rush_write_cstr
     ucvtf d0, x20
-    ucvtf d1, x22
+    ucvtf d1, x26
     fdiv d0, d0, d1
     mov w0, #1
     bl _rush_write_f64
     mov w0, #1
-    adrp x1, .Ls_x_nl@PAGE
-    add x1, x1, .Ls_x_nl@PAGEOFF
+    adrp x1, .Ls_hot_ns@PAGE
+    add x1, x1, .Ls_hot_ns@PAGEOFF
     bl _rush_write_cstr
 
+    b .Lb1_prepare
+.Lb1_done:
     // =================================================================
     // 2. par_fib_forkjoin (fib(34) == 5702887)
     // =================================================================
@@ -258,6 +326,7 @@ _main:
     add x0, x0, .Ls_b2_seq@PAGEOFF
     mov x1, sp
     bl .Leval_cstr
+    cbnz w0, .Lresult_failure
     bl _rush_now_ns
     sub x20, x0, x19            // seq_ns
     ldr x21, [sp, #RES_VAL_OFF]
@@ -268,6 +337,7 @@ _main:
     add x0, x0, .Ls_b2_par@PAGEOFF
     mov x1, sp
     bl .Leval_cstr
+    cbnz w0, .Lresult_failure
     bl _rush_now_ns
     sub x22, x0, x19            // par_ns
     ldr x23, [sp, #RES_VAL_OFF]
@@ -309,13 +379,11 @@ _main:
     add x1, x1, .Ls_rparen_nl@PAGEOFF
     bl _rush_write_cstr
 
-    cmp x21, x23
-    b.eq 2f
-    mov w0, #1
-    adrp x1, .Ls_parity_err@PAGE
-    add x1, x1, .Ls_parity_err@PAGEOFF
-    bl _rush_write_cstr
-2:
+    movz x9, #0x57, lsl #16
+    movk x9, #0x04e7            // fib(34)
+    cmp x21, x9
+    ccmp x23, x9, #0, eq
+    b.ne .Lbench_failure
     mov w0, #1
     adrp x1, .Ls_speedup@PAGE
     add x1, x1, .Ls_speedup@PAGEOFF
@@ -408,10 +476,16 @@ _main:
     add x22, x22, x1
 
     mov x0, sp
+    bl _rush_group_drain
+    mov x0, sp
     bl _rush_group_free_tasks
     mov x0, x20
     bl _rush_chan_free
     add sp, sp, #160
+    movz x9, #0x4a82, lsl #16
+    movk x9, #0x3fd0            // 4 * sum(1..=25000)
+    cmp x22, x9
+    b.ne .Lbench_failure
 
     mov w0, #1
     adrp x1, .Ls_par@PAGE
@@ -488,6 +562,14 @@ _main:
     b.ne .Lb4_loop
     bl _rush_now_ns
     sub x23, x0, x19            // elapsed ns
+    // 1M left-to-right additions of 84.7 incur ~0.0016 rounding error.
+    adrp x9, .Lf_dot_total@PAGE
+    add x9, x9, .Lf_dot_total@PAGEOFF
+    ldp d0, d1, [x9]
+    fsub d0, d8, d0
+    fabs d0, d0
+    fcmp d0, d1
+    b.hi .Lbench_failure
 
     mov w0, #1
     adrp x1, .Ls_dot@PAGE
@@ -517,7 +599,7 @@ _main:
     bl _rush_write_cstr
 
     // =================================================================
-    // 5. asm_jit_compile (1,000 JIT builds)
+    // 5. asm_jit_compile (1,000 compile + execute + free cycles)
     // =================================================================
     mov w0, #1
     adrp x1, .Ls_b5_hdr@PAGE
@@ -539,6 +621,12 @@ _main:
     mov w2, #0
     mov x3, sp
     bl _rush_asm_eval
+    cbnz w0, .Lresult_failure
+    ldp x9, x10, [sp, #RES_TY_OFF]
+    cmp x9, #TY_FLOAT
+    movz x11, #0x4026, lsl #48  // 11.0
+    ccmp x10, x11, #0, eq
+    b.ne .Lresult_failure
     subs x22, x22, #1
     b.ne .Lb5_loop
     bl _rush_now_ns
@@ -581,9 +669,25 @@ _main:
 
     bl _rush_pool_shutdown
     mov w0, #0
+    b .Lbench_return
+.Lb1_failure:
+    cbz x24, .Lresult_failure
+    mov x0, x24
+    bl _rush_asm_free
+.Lresult_failure:
+    add sp, sp, #RES_SIZE
+.Lbench_failure:
+    mov w0, #2
+    adrp x1, .Ls_parity_err@PAGE
+    add x1, x1, .Ls_parity_err@PAGEOFF
+    bl _rush_write_cstr
+    bl _rush_pool_shutdown
+    mov w0, #1
+.Lbench_return:
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #80
+    ldr d8, [sp, #80]
+    ldp x29, x30, [sp], #96
     ret

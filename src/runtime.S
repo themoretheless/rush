@@ -1,5 +1,10 @@
 #include "defs.inc"
 
+// The loader maps zero-filled pages on demand and reclaims them at dlclose.
+// Only the prefix actually touched by an execution needs to be cleared.
+#define ARENA_SLAB_BYTES (32 * 1024 * 1024)
+.zerofill __DATA,__bss,_g_arena_primary,ARENA_SLAB_BYTES,6
+
 .section __DATA,__data
 .p2align 6
 _g_pool_state:      .quad 0     // 0=uninit, 1=initing, 2=ready
@@ -21,7 +26,7 @@ _g_exec_lock:       .long 0
 _g_arena_lock:      .long 0
 .p2align 3
 _g_arena_head:      .quad 0
-_g_arena_prim_base: .quad 0
+// Overflow (base, used, capacity) must remain adjacent for the serial path.
 _g_arena_prim_used: .quad 0
 _g_arena_ovf_base:  .quad 0
 _g_arena_ovf_used:  .quad 0
@@ -499,6 +504,8 @@ _rush_deque_steal:
     mov x1, #0
     bl _pthread_key_create
 
+    bl _rush_fiber_init
+
     bl .Ldetect_workers
     mov w20, w0                 // nw
     adrp x9, _g_num_workers@PAGE
@@ -590,6 +597,8 @@ _rush_pool_shutdown:
     swpal w10, w11, [x9]
     cbnz w11, .Lps_ret          // already shut down
 
+    bl _rush_reactor_shutdown
+
     adrp x0, _g_global_mu@PAGE
     add x0, x0, _g_global_mu@PAGEOFF
     bl _pthread_mutex_lock
@@ -615,6 +624,7 @@ _rush_pool_shutdown:
     b .Lps_join
 
 .Lps_free:
+    bl _rush_fiber_pool_shutdown
     adrp x9, _g_deques_ptr@PAGE
     ldr x0, [x9, _g_deques_ptr@PAGEOFF]
     bl _free
@@ -797,10 +807,13 @@ _rush_group_free_tasks:
 // ---------------- Async JIT Task Spawn / Await / Combinators ----------------
 
 // static void jit_task_run_body(RushJitTask *x0)
+.globl _rush_jit_task_run_body
+_rush_jit_task_run_body:
 .Ljit_task_run_body:
-    stp x29, x30, [sp, #-32]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
     mov x20, x0                 // task ptr
     ldr x19, [x20, #TASK_GROUP_OFF] // keep x19 = group!
 
@@ -825,8 +838,25 @@ _rush_group_free_tasks:
     mov w10, #1
     stlr w10, [x9]
 
+    add x9, x20, #TASK_WAITERS_OFF
+    mov x10, #1
+    swpal x10, x21, [x9]
+.Ljtrb_wake:
+    cbz x21, .Ljtrb_ret
+    cmp x21, #1
+    b.eq .Ljtrb_ret
+    ldr x22, [x21, #FIBER_WAIT_NEXT_OFF]
+    adrp x0, _rush_fiber_resume_job@PAGE
+    add x0, x0, _rush_fiber_resume_job@PAGEOFF
+    mov x1, x21
+    bl _rush_pool_submit
+    mov x21, x22
+    b .Ljtrb_wake
+
+.Ljtrb_ret:
+    ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+    ldp x29, x30, [sp], #48
     ret
 
 // static void jit_task_worker(RushJitTask *x0)
@@ -842,7 +872,10 @@ _rush_group_free_tasks:
     swpal w10, w11, [x9]
     cbnz w11, .Ljtw_end
     mov x0, x20
-    bl .Ljit_task_run_body
+    bl _rush_fiber_start_task
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
 
 .Ljtw_end:
     mov x0, x19
@@ -876,6 +909,7 @@ _rush_jit_spawn:
     stp x21, x22, [x9, #32]     // arg0, arg1
     stp x23, x24, [x9, #48]     // arg2, arg3
     stp xzr, xzr, [x9, #64]
+    stp xzr, xzr, [x9, #80]     // TASK_WAITERS_OFF = 0
 
     // Lock-free LSE casal push onto group->cleanup_head
     add x10, x19, #GRP_CLEANUP_HEAD_OFF
@@ -923,6 +957,12 @@ _rush_jit_await:
     bl .Ljit_task_run_body
     b .Lja_done
 .Lja_spin:
+    bl _rush_fiber_current
+    cbz x0, .Lja_os_spin
+    mov x1, x19
+    bl _rush_fiber_await_task
+    b .Lja_loop
+.Lja_os_spin:
     yield
     add w20, w20, #1
     tst w20, #63
@@ -985,6 +1025,11 @@ _rush_task_race:
     add x9, x9, #1
     b .Ltr_scan
 .Ltr_help:
+    bl _rush_fiber_current
+    cbz x0, 1f
+    bl _rush_fiber_yield
+    b .Ltr_poll
+1:
     yield
     add w21, w21, #1
     tst w21, #63
@@ -1038,8 +1083,8 @@ _rush_chan_create:
     lsl x19, x19, #1
     b .Lcc_pow2
 .Lcc_pow2_ok:
-    mov x0, #64
-    mov x1, #((CH_SIZE + 63) & -64)
+    mov x0, #128
+    mov x1, #CH_SIZE
     bl _aligned_alloc
     mov x20, x0
     mov x1, #0
@@ -1047,10 +1092,22 @@ _rush_chan_create:
     bl _memset
 
     str x19, [x20, #CH_CAP_OFF]
+    str x19, [x20, #CH_LIMIT_OFF]
     sub x9, x19, #1
     str x9, [x20, #CH_MASK_OFF]
+    // Short queues depend on prompt handoff to the opposite side.
+    // Larger rings allow a longer run of operations between retries.
+    cmp x19, #64
+    mov w9, #64
+    mov w10, #1
+    csel w9, w9, w10, hs
+    mov w11, #2048
+    mov w10, #64
+    csel w11, w11, w10, hs
+    str w9, [x20, #CH_PAUSE_OFF]
+    str w11, [x20, #CH_YIELD_OFF]
 
-    lsl x9, x19, #5             // cap * 32
+    lsl x9, x19, #4             // cap * CH_SLOT_SIZE
     add x9, x9, #63
     and x9, x9, #-64
     mov x0, #64
@@ -1063,7 +1120,7 @@ _rush_chan_create:
 .Lcc_init_slots:
     cmp x9, x19
     b.hs .Lcc_done
-    add x10, x0, x9, lsl #5
+    add x10, x0, x9, lsl #4
     str x9, [x10, #CH_SLOT_SEQ_OFF]
     str xzr, [x10, #CH_SLOT_VAL_OFF]
     add x9, x9, #1
@@ -1075,118 +1132,126 @@ _rush_chan_create:
     ldp x29, x30, [sp], #32
     ret
 
+// Space out retries after lost races. The slot sequence is the acquire/release
+// handoff for val. The position CAS only reserves a ticket. Save arguments
+// on the stack only when a prolonged wait requires calling the scheduler.
+.macro channel_pause
+    mov w4, w3
+1:
+    isb
+    subs w4, w4, #1
+    b.ne 1b
+    cmp w3, #2048
+    b.hs 2f
+    lsl w3, w3, #1
+2:
+.endm
+
 // int64_t _rush_chan_send(RushChannel *x0, int64_t x1_val) -> 0=ok, -1=closed
 .globl _rush_chan_send
 _rush_chan_send:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    mov x19, x0                 // ch
-    mov x20, x1                 // val
+    ldr w3, [x0, #CH_PAUSE_OFF]
+    add x9, x0, #CH_CLOSED_OFF
+    ldp x11, x12, [x0, #CH_MASK_OFF]
 .Lcs_loop:
-    add x9, x19, #CH_CLOSED_OFF
     ldar w10, [x9]
     cbnz w10, .Lcs_closed
-
-    add x9, x19, #CH_ENQ_OFF
-    ldar x10, [x9]              // pos
-    ldr x11, [x19, #CH_MASK_OFF]
-    and x12, x10, x11
-    ldr x13, [x19, #CH_SLOTS_OFF]
-    add x13, x13, x12, lsl #5
-    ldar x14, [x13, #CH_SLOT_SEQ_OFF]
-    subs x15, x14, x10
+    ldr x10, [x0, #CH_ENQ_OFF]
+    add x15, x0, #CH_LIMIT_OFF
+    ldar x15, [x15]
+    add x16, x0, #CH_DEQ_OFF
+    ldar x16, [x16]
+    subs x16, x10, x16
+    b.mi 1f
+    cmp x16, x15
+    b.ge .Lcs_full
+1:
+    and x13, x10, x11
+    add x13, x12, x13, lsl #4
+    ldar x14, [x13]
+    cmp x14, x10
     b.lt .Lcs_full
     b.gt .Lcs_contend
-
     mov x16, x10
     add x17, x10, #1
-    casal x16, x17, [x9]
+    casal x16, x17, [x0]
     cmp x16, x10
-    b.ne .Lcs_loop
-
-    str x20, [x13, #CH_SLOT_VAL_OFF]
-    stlr x17, [x13, #CH_SLOT_SEQ_OFF]
+    b.ne .Lcs_contend
+    str x1, [x13, #CH_SLOT_VAL_OFF]
+    stlr x17, [x13]
     mov x0, #0
-    b .Lcs_ret
-
+    ret
 .Lcs_full:
-    yield
+    ldr w5, [x0, #CH_YIELD_OFF]
+    cmp w3, w5
+    b.lo .Lcs_contend
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x0, x1, [sp, #16]
     bl _sched_yield
-    b .Lcs_loop
+    ldp x0, x1, [sp, #16]
+    ldp x29, x30, [sp], #32
+    b _rush_chan_send
 .Lcs_contend:
-    yield
+    channel_pause
     b .Lcs_loop
 .Lcs_closed:
     mov x0, #-1
-.Lcs_ret:
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
     ret
 
 // int64_t _rush_chan_recv(RushChannel *x0, int64_t *x1_out, int64_t x2_block) -> 1=ok, 0=closed/empty
 .globl _rush_chan_recv
 _rush_chan_recv:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
-    mov x19, x0                 // ch
-    mov x20, x1                 // out_val
-    mov x21, x2                 // block
+    ldr w3, [x0, #CH_PAUSE_OFF]
+    add x9, x0, #CH_DEQ_OFF
+    ldp x11, x12, [x0, #CH_MASK_OFF]
 .Lcr_loop:
-    add x9, x19, #CH_DEQ_OFF
-    ldar x10, [x9]              // pos
-    ldr x11, [x19, #CH_MASK_OFF]
-    and x12, x10, x11
-    ldr x13, [x19, #CH_SLOTS_OFF]
-    add x13, x13, x12, lsl #5
-    ldar x14, [x13, #CH_SLOT_SEQ_OFF]
+    ldr x10, [x9]
+    and x13, x10, x11
+    add x13, x12, x13, lsl #4
+    ldar x14, [x13]
     add x15, x10, #1
-    subs x16, x14, x15
+    cmp x14, x15
     b.lt .Lcr_empty
     b.gt .Lcr_contend
-
     mov x17, x10
-    add x8, x10, #1
-    casal x17, x8, [x9]
+    casal x17, x15, [x9]
     cmp x17, x10
-    b.ne .Lcr_loop
-
+    b.ne .Lcr_contend
     ldr x14, [x13, #CH_SLOT_VAL_OFF]
-    cbz x20, .Lcr_skip_store
-    str x14, [x20]
-.Lcr_skip_store:
-    ldr x15, [x19, #CH_CAP_OFF]
-    add x15, x10, x15
-    stlr x15, [x13, #CH_SLOT_SEQ_OFF]
+    cbz x1, 1f
+    str x14, [x1]
+1:
+    add x15, x15, x11           // pos + 1 + mask == pos + capacity
+    stlr x15, [x13]
     mov x0, #1
-    b .Lcr_ret
-
+    ret
 .Lcr_empty:
-    add x9, x19, #CH_CLOSED_OFF
-    ldar w11, [x9]
-    cbz w11, .Lcr_not_closed
-    add x9, x19, #CH_ENQ_OFF
-    ldar x12, [x9]
-    cmp x12, x10
+    add x14, x0, #CH_CLOSED_OFF
+    ldar w14, [x14]
+    cbz w14, .Lcr_not_closed
+    ldar x14, [x0]
+    cmp x14, x10
     b.ls .Lcr_none
-    yield
-    b .Lcr_loop
+    b .Lcr_contend
 .Lcr_not_closed:
-    cbz x21, .Lcr_none
-    yield
+    cbz x2, .Lcr_none
+    ldr w5, [x0, #CH_YIELD_OFF]
+    cmp w3, w5
+    b.lo .Lcr_contend
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x0, x1, [sp, #16]
     bl _sched_yield
-    b .Lcr_loop
+    ldp x0, x1, [sp, #16]
+    ldp x29, x30, [sp], #32
+    mov x2, #1
+    b _rush_chan_recv
 .Lcr_contend:
-    yield
+    channel_pause
     b .Lcr_loop
 .Lcr_none:
     mov x0, #0
-.Lcr_ret:
-    ldr x21, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
     ret
 
 // void _rush_chan_close(RushChannel *x0)
@@ -1195,6 +1260,240 @@ _rush_chan_close:
     add x9, x0, #CH_CLOSED_OFF
     mov w10, #1
     stlr w10, [x9]
+    ret
+
+.globl _rush_chan_cap
+_rush_chan_cap:
+    cbz x0, 1f
+    ldr x0, [x0, #CH_CAP_OFF]
+    ret
+1:
+    mov x0, #-1
+    ret
+
+.globl _rush_chan_len
+_rush_chan_len:
+    cbz x0, 1f
+    ldar x9, [x0]
+    add x10, x0, #CH_DEQ_OFF
+    ldar x10, [x10]
+    subs x0, x9, x10
+    csel x0, x0, xzr, gt
+    ret
+1:
+    mov x0, #-1
+    ret
+
+.globl _rush_chan_limit
+_rush_chan_limit:
+    cbz x0, 1f
+    add x9, x0, #CH_LIMIT_OFF
+    ldar x0, [x9]
+    ret
+1:
+    mov x0, #-1
+    ret
+
+.globl _rush_chan_set_limit
+_rush_chan_set_limit:
+    cbz x0, 1f
+    cmp x1, #1
+    b.lt 1f
+    ldr x9, [x0, #CH_CAP_OFF]
+    cmp x1, x9
+    b.gt 1f
+    add x9, x0, #CH_LIMIT_OFF
+    stlr x1, [x9]
+    mov x0, #1
+    ret
+1:
+    mov x0, #0
+    ret
+
+// uint64_t _rush_clock_ns(void) -> monotonic nanoseconds
+.globl _rush_clock_ns
+_rush_clock_ns:
+    mov w0, #6
+    b _clock_gettime_nsec_np
+
+// int64_t _rush_ct_is_cancelled(CancelToken *x0) -> 1=cancelled/over-budget/expired, 0=ok
+.globl _rush_ct_is_cancelled
+_rush_ct_is_cancelled:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, #32
+.Lct_hop:
+    cbz x19, .Lct_no
+    ldar x10, [x19]
+    cbnz x10, .Lct_yes
+    ldp x10, x11, [x19, #8]
+    cmp x10, #0
+    b.le 1f
+    cmp x11, x10
+    b.gt .Lct_yes
+1:
+    ldr x10, [x19, #40]
+    cmp x10, #0
+    b.le 2f
+    mov w0, #6
+    bl _clock_gettime_nsec_np
+    ldr x10, [x19, #40]
+    cmp x0, x10
+    b.lt 2f
+    mov x10, #1
+    stlr x10, [x19]
+    b .Lct_yes
+2:
+    ldr x12, [x19, #32]
+    cbz x12, .Lct_no
+    ldr x19, [x19, #24]
+    subs x20, x20, #1
+    b.ne .Lct_hop
+.Lct_yes:
+    mov x0, #1
+    b 3f
+.Lct_no:
+    mov x0, #0
+3:
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// int64_t _rush_chan_send_ct(RushChannel *x0, int64_t x1_val, CancelToken *x2_ct) -> 0=ok, -1=closed, -2=cancelled
+.globl _rush_chan_send_ct
+_rush_chan_send_ct:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldr w22, [x19, #CH_PAUSE_OFF]
+.Lcs_ct_loop:
+    mov x0, x21
+    bl _rush_ct_is_cancelled
+    cbnz x0, .Lcs_ct_cancelled
+    add x9, x19, #CH_CLOSED_OFF
+    ldar w10, [x9]
+    cbnz w10, .Lcs_ct_closed
+    ldp x11, x12, [x19, #CH_MASK_OFF]
+    ldr x10, [x19, #CH_ENQ_OFF]
+    add x15, x19, #CH_LIMIT_OFF
+    ldar x15, [x15]
+    add x16, x19, #CH_DEQ_OFF
+    ldar x16, [x16]
+    subs x16, x10, x16
+    b.mi .Lcs_ct_slot
+    cmp x16, x15
+    b.ge .Lcs_ct_full
+.Lcs_ct_slot:
+    and x13, x10, x11
+    add x13, x12, x13, lsl #4
+    ldar x14, [x13]
+    cmp x14, x10
+    b.lt .Lcs_ct_full
+    b.gt .Lcs_ct_contend
+    mov x16, x10
+    add x17, x10, #1
+    casal x16, x17, [x19]
+    cmp x16, x10
+    b.ne .Lcs_ct_contend
+    str x20, [x13, #CH_SLOT_VAL_OFF]
+    stlr x17, [x13]
+    mov x0, #0
+    b .Lcs_ct_ret
+.Lcs_ct_full:
+    ldr w5, [x19, #CH_YIELD_OFF]
+    cmp w22, w5
+    b.lo .Lcs_ct_contend
+    bl _sched_yield
+    ldr w22, [x19, #CH_PAUSE_OFF]
+    b .Lcs_ct_loop
+.Lcs_ct_contend:
+    mov w3, w22
+    channel_pause
+    mov w22, w3
+    b .Lcs_ct_loop
+.Lcs_ct_closed:
+    mov x0, #-1
+    b .Lcs_ct_ret
+.Lcs_ct_cancelled:
+    mov x0, #-2
+.Lcs_ct_ret:
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// int64_t _rush_chan_recv_ct(RushChannel *x0, int64_t *x1_out, CancelToken *x2_ct) -> 1=ok, 0=closed/empty, -2=cancelled
+.globl _rush_chan_recv_ct
+_rush_chan_recv_ct:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldr w22, [x19, #CH_PAUSE_OFF]
+.Lcr_ct_loop:
+    mov x0, x21
+    bl _rush_ct_is_cancelled
+    cbnz x0, .Lcr_ct_cancelled
+    add x9, x19, #CH_DEQ_OFF
+    ldp x11, x12, [x19, #CH_MASK_OFF]
+    ldr x10, [x9]
+    and x13, x10, x11
+    add x13, x12, x13, lsl #4
+    ldar x14, [x13]
+    add x15, x10, #1
+    cmp x14, x15
+    b.lt .Lcr_ct_empty
+    b.gt .Lcr_ct_contend
+    mov x17, x10
+    casal x17, x15, [x9]
+    cmp x17, x10
+    b.ne .Lcr_ct_contend
+    ldr x14, [x13, #CH_SLOT_VAL_OFF]
+    cbz x20, .Lcr_ct_noout
+    str x14, [x20]
+.Lcr_ct_noout:
+    add x15, x15, x11
+    stlr x15, [x13]
+    mov x0, #1
+    b .Lcr_ct_ret
+.Lcr_ct_empty:
+    add x14, x19, #CH_CLOSED_OFF
+    ldar w14, [x14]
+    cbz w14, .Lcr_ct_not_closed
+    ldar x14, [x19]
+    cmp x14, x10
+    b.ls .Lcr_ct_none
+    b .Lcr_ct_contend
+.Lcr_ct_not_closed:
+    ldr w5, [x19, #CH_YIELD_OFF]
+    cmp w22, w5
+    b.lo .Lcr_ct_contend
+    bl _sched_yield
+    ldr w22, [x19, #CH_PAUSE_OFF]
+    b .Lcr_ct_loop
+.Lcr_ct_contend:
+    mov w3, w22
+    channel_pause
+    mov w22, w3
+    b .Lcr_ct_loop
+.Lcr_ct_none:
+    mov x0, #0
+    b .Lcr_ct_ret
+.Lcr_ct_cancelled:
+    mov x0, #-2
+.Lcr_ct_ret:
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // void _rush_chan_free(RushChannel *x0)
@@ -1241,17 +1540,23 @@ _rush_chan_free:
 // int64_t _rush_par_range_exec(group x0, chunk_fn x1, env x2, start x3, end x4, kind x5)
 .globl _rush_par_range_exec
 _rush_par_range_exec:
+    mov x6, #0
+    mov x7, #0
+// int64_t _rush_par_range_exec_cfg(group x0, chunk_fn x1, env x2, start x3, end x4, kind x5, threads x6, chunk x7)
+.globl _rush_par_range_exec_cfg
+_rush_par_range_exec_cfg:
     subs x9, x4, x3
     b.gt .Lpre_nonempty
     mov x0, #0
     ret
 .Lpre_nonempty:
-    stp x29, x30, [sp, #-80]!
+    stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
     mov x19, x0                 // group
     mov x20, x1                 // chunk_fn
     mov x21, x2                 // env_ptr
@@ -1259,10 +1564,22 @@ _rush_par_range_exec:
     mov x23, x4                 // end
     mov x24, x5                 // kind
     mov x25, x9                 // total = end - start
+    mov x27, x6                 // req_threads
+    mov x28, x7                 // req_chunk
 
+    cmp x27, #1
+    b.eq .Lpre_inline
+    cmp x28, #0
+    b.gt 1f
     cmp x25, #256
     b.lo .Lpre_inline
+1:
     bl .Ldetect_workers
+    cmp x27, #0
+    b.le 2f
+    cmp x0, x27
+    csel x0, x0, x27, ls        // nw = min(detected, req_threads)
+2:
     cmp w0, #1
     b.ls .Lpre_inline
     b .Lpre_parallel
@@ -1278,14 +1595,26 @@ _rush_par_range_exec:
     b .Lpre_ret
 
 .Lpre_parallel:
-    lsl w26, w0, #2             // nw * 4 (dynamic load balancing across P/E cores)
-    cmp x26, x25
-    b.ls .Lpre_cap64
-    mov x26, x25
-.Lpre_cap64:
+    lsl w26, w0, #2             // max_chunks = nw * 4 (dynamic load balancing across P/E cores)
     cmp x26, #64
+    b.ls 3f
+    mov x26, #64
+3:
+    cmp x28, #0
+    b.le .Lpre_cap_total
+    sub x9, x25, #1
+    udiv x9, x9, x28
+    add x9, x9, #1
+    cmp x9, #1
+    b.ls .Lpre_inline
+    cmp x9, x26
+    csel x26, x9, x26, ls       // n_chunks = min(ceil(total/req_chunk), max_chunks)
+.Lpre_cap_total:
+    cmp x26, x25
     b.ls .Lpre_alloc_jobs
-    mov x26, #64                // n_chunks in [2..64]
+    mov x26, x25
+    cmp x26, #1
+    b.ls .Lpre_inline
 
 .Lpre_alloc_jobs:
     // Reserve 4096 bytes for 64 jobs + 16 bytes for _Atomic uint32_t done on stack
@@ -1396,11 +1725,12 @@ _rush_par_range_exec:
     add sp, sp, #16
     add sp, sp, #1, lsl #12
 .Lpre_ret:
+    ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #80
+    ldp x29, x30, [sp], #96
     ret
 
 .section __TEXT,__const
@@ -1423,8 +1753,9 @@ _rush_asm_exec_unlock:
     b _os_unfair_lock_unlock
 
 // void *_rush_asm_arena_alloc(size_t x0_bytes)
-// Lock-free bump-pointer fast path in reusable 1 MiB primary slab, falling back
-// to linked 1 MiB overflow slabs / large blocks freed on _rush_asm_arena_reset.
+// Lock-free bump-pointer fast path in reusable 3 MiB primary slab, falling back
+// to 3 MiB overflow slabs / large blocks freed on _rush_asm_arena_reset.
+// Include the list header within the slab to stay in the same allocation class.
 .globl _rush_asm_arena_alloc
 _rush_asm_arena_alloc:
     movz x9, #0x4000, lsl #16   // 1 GiB sanity cap
@@ -1440,14 +1771,10 @@ _rush_asm_arena_alloc:
     movz x12, #0x4, lsl #16     // 256 KiB inline slab cutoff
     cmp x0, x12
     b.hi .Laa_slow
-    adrp x9, _g_arena_prim_base@PAGE
-    add x9, x9, _g_arena_prim_base@PAGEOFF
-    ldar x9, [x9]
-    cbz x9, .Laa_slow
     adrp x10, _g_arena_prim_used@PAGE
     add x10, x10, _g_arena_prim_used@PAGEOFF
     ldr x11, [x10]
-    movz x12, #0x10, lsl #16    // 1 MiB primary slab capacity
+    mov x12, #ARENA_SLAB_BYTES
 .Laa_prim_cas:
     add x13, x11, x0
     cmp x13, x12
@@ -1459,6 +1786,8 @@ _rush_asm_arena_alloc:
     mov x11, x14
     b .Laa_prim_cas
 .Laa_prim_ok:
+    adrp x9, _g_arena_primary@PAGE
+    add x9, x9, _g_arena_primary@PAGEOFF
     add x0, x9, x11
     ret
 .Laa_oob:
@@ -1476,30 +1805,6 @@ _rush_asm_arena_alloc:
     add x0, x0, _g_arena_lock@PAGEOFF
     bl _os_unfair_lock_lock
 
-    // Lazily allocate persistent 1 MiB primary slab once.
-    adrp x20, _g_arena_prim_base@PAGE
-    add x20, x20, _g_arena_prim_base@PAGEOFF
-    ldr x9, [x20]
-    cbnz x9, .Laa_check_ovf
-
-    mov x0, #1
-    movz x1, #0x10, lsl #16     // 1 MiB
-    bl _calloc
-    cbz x0, .Laa_fail_unlock
-    mov x21, x0
-    movz x12, #0x4, lsl #16
-    cmp x19, x12
-    b.hi .Laa_pub_prim_only
-    adrp x10, _g_arena_prim_used@PAGE
-    add x10, x10, _g_arena_prim_used@PAGEOFF
-    str x19, [x10]
-    stlr x21, [x20]
-    mov x20, x21
-    b .Laa_unlock_ret
-.Laa_pub_prim_only:
-    stlr x21, [x20]
-
-.Laa_check_ovf:
     movz x12, #0x4, lsl #16
     cmp x19, x12
     b.hi .Laa_large
@@ -1524,8 +1829,7 @@ _rush_asm_arena_alloc:
 
 .Laa_new_ovf:
     mov x0, #1
-    movz x1, #0x10, lsl #16     // 1 MiB + 16 header
-    add x1, x1, #16
+    mov x1, #ARENA_SLAB_BYTES
     bl _calloc
     cbz x0, .Laa_fail_unlock
     adrp x9, _g_arena_head@PAGE
@@ -1542,7 +1846,8 @@ _rush_asm_arena_alloc:
     str x19, [x9]
     adrp x9, _g_arena_ovf_cap@PAGE
     add x9, x9, _g_arena_ovf_cap@PAGEOFF
-    movz x11, #0x10, lsl #16
+    mov x11, #ARENA_SLAB_BYTES
+    sub x11, x11, #16
     str x11, [x9]
     b .Laa_unlock_ret
 
@@ -1583,14 +1888,12 @@ _rush_asm_arena_reset:
     bl _os_unfair_lock_lock
 
     // Zero used portion of persistent primary slab for next execution
-    adrp x9, _g_arena_prim_base@PAGE
-    add x9, x9, _g_arena_prim_base@PAGEOFF
-    ldr x0, [x9]
-    cbz x0, .Lar_free_ovf
     adrp x19, _g_arena_prim_used@PAGE
     add x19, x19, _g_arena_prim_used@PAGEOFF
     ldr x2, [x19]
     cbz x2, .Lar_free_ovf
+    adrp x0, _g_arena_primary@PAGE
+    add x0, x0, _g_arena_primary@PAGEOFF
     mov w1, #0
     bl _memset
     str xzr, [x19]
@@ -1625,9 +1928,59 @@ _rush_asm_arena_reset:
     ldp x29, x30, [sp], #48
     ret
 
+// JIT programs use x19 as the task group pointer. Only an execution
+// proven synchronous can pass zero. No other group shares the arena
+// until this execution releases the lock. Ordinary calls retain CAS.
+.globl _rush_jit_buf_alloc
+_rush_jit_buf_alloc:
+    cbnz x19, _rush_asm_buf_alloc
+    adr x16, .Lreg_dispatch
+    b .Lba_region
+
+.globl _rush_jit_struct_alloc
+_rush_jit_struct_alloc:
+    cbnz x19, _rush_asm_struct_alloc
+    lsl x0, x0, #3
+    b .Lreg_dispatch
+
+.Laa_serial:
+    cbz x0, _rush_asm_arena_alloc
+    cmp x0, #0x40000
+    b.hi _rush_asm_arena_alloc
+    add x0, x0, #15
+    and x0, x0, #-16
+    adrp x9, _g_arena_prim_used@PAGE
+    ldr x11, [x9, _g_arena_prim_used@PAGEOFF]
+    add x12, x11, x0
+    mov x13, #ARENA_SLAB_BYTES
+    cmp x12, x13
+    b.hi 1f
+    str x12, [x9, _g_arena_prim_used@PAGEOFF]
+    adrp x10, _g_arena_primary@PAGE
+    add x10, x10, _g_arena_primary@PAGEOFF
+    add x0, x10, x11
+    ret
+1:
+    adrp x9, _g_arena_ovf_base@PAGE
+    add x9, x9, _g_arena_ovf_base@PAGEOFF
+    ldp x10, x11, [x9]
+    ldr x13, [x9, #16]
+    add x12, x11, x0
+    cmp x12, x13
+    b.hi .Laa_slow
+    str x12, [x9, #8]
+    add x0, x10, x11
+    ret
+
+#include "region.inc"
+#include "io_regions.inc"
+#include "array_runtime.inc"
+
 // RushAsmBuf *_rush_asm_buf_alloc(int64_t x0_len, int64_t x1_elem_size)
 .globl _rush_asm_buf_alloc
 _rush_asm_buf_alloc:
+    adr x16, _rush_asm_arena_alloc
+.Lba_region:
     tbnz x0, #63, .Lba_bad
     movz x9, #0x4000, lsl #16
     cmp x0, x9
@@ -1642,7 +1995,7 @@ _rush_asm_buf_alloc:
     mov x10, #8
     csel x9, x10, x9, lo
     add x0, x9, #32
-    bl _rush_asm_arena_alloc
+    blr x16                     // allocator selected before entering .Lba_region
     cbz x0, .Lba_oom
     add x9, x0, #32
     str x9, [x0, #BUF_DATA_OFF]
@@ -1669,28 +2022,44 @@ _rush_asm_struct_alloc:
 // int64_t _rush_asm_buf_fill_i64(RushAsmBuf *x0_b, int64_t x1_val)
 .globl _rush_asm_buf_fill_i64
 _rush_asm_buf_fill_i64:
-    cbz x0, 4f
-    ldr x2, [x0, #BUF_DATA_OFF]
-    ldr x3, [x0, #BUF_LEN_OFF]
-    mov x0, x3
-    cbz x3, 3f
-    dup v0.2d, x1
-    mov x4, x3
-1:
-    cmp x4, #4
+    cbz x0, 5f
+    mov x4, x1
+    ldr x1, [x0, #BUF_DATA_OFF]
+    ldr x2, [x0, #BUF_LEN_OFF]
+    mov x0, x2
+
+// Internal tail call for buffers and integer program outputs. x1 = dst,
+// x2 = word count, x4 = bits. Leave the caller's return value in x0.
+.private_extern _rush_fill_i64_words
+_rush_fill_i64_words:
+    dup v0.2d, x4
+    subs x2, x2, #16
     b.lo 2f
-    stp q0, q0, [x2], #32
-    sub x4, x4, #4
-    b 1b
+1:
+    stp q0, q0, [x1]
+    stp q0, q0, [x1, #32]
+    stp q0, q0, [x1, #64]
+    stp q0, q0, [x1, #96]
+    add x1, x1, #128
+    subs x2, x2, #16
+    b.hs 1b
 2:
-    cbz x4, 3f
-    str x1, [x2], #8
-    sub x4, x4, #1
-    b 2b
+    // The failed subtraction preserves the remainder modulo 16.
+    ands x2, x2, #15
+    b.eq 5f
+    tbz x2, #3, 3f
+    stp q0, q0, [x1], #32
+    stp q0, q0, [x1], #32
 3:
-    ret
+    tbz x2, #2, 4f
+    stp q0, q0, [x1], #32
 4:
-    mov x0, #0
+    tbz x2, #1, 6f
+    str q0, [x1], #16
+6:
+    tbz x2, #0, 5f
+    str x4, [x1]
+5:
     ret
 
 // int64_t _rush_asm_buf_fill_f64(RushAsmBuf *x0_b, double d0_val)
@@ -1767,6 +2136,27 @@ _rush_asm_buf_copy:
     mov x0, #-1
     ret
 
+// Copy the low four bits of x10 bytes, without a call or overread.
+// x9 is the source, x11 the destination. Both advance. Clobbers x12.
+.macro RUSH_COPY_SMALL
+    tbz x10, #3, 1f
+    ldr x12, [x9], #8
+    str x12, [x11], #8
+1:
+    tbz x10, #2, 2f
+    ldr w12, [x9], #4
+    str w12, [x11], #4
+2:
+    tbz x10, #1, 3f
+    ldrh w12, [x9], #2
+    strh w12, [x11], #2
+3:
+    tbz x10, #0, 4f
+    ldrb w12, [x9]
+    strb w12, [x11]
+4:
+.endm
+
 // int64_t _rush_asm_u8_write_str(RushAsmBuf *x0_b, int64_t x1_off, RushAsmStr *x2_s)
 .globl _rush_asm_u8_write_str
 _rush_asm_u8_write_str:
@@ -1780,22 +2170,26 @@ _rush_asm_u8_write_str:
     sub x9, x9, x1
     cmp x10, x9
     b.hi .Lws_err
-    cbz x10, .Lws_zero
+    ldr x11, [x0, #BUF_DATA_OFF]
+    add x11, x11, x1
+    add x9, x2, #STR_DATA_OFF
+    cmp x10, #16
+    b.hs .Lws_large
+    RUSH_COPY_SMALL
+    mov x0, x10
+    ret
+.Lws_large:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     str x19, [sp, #16]
     mov x19, x10
-    ldr x11, [x0, #BUF_DATA_OFF]
-    add x0, x11, x1
-    add x1, x2, #STR_DATA_OFF
+    mov x0, x11
+    mov x1, x9
     mov x2, x10
     bl _memcpy
     mov x0, x19
     ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32
-    ret
-.Lws_zero:
-    mov x0, #0
     ret
 .Lws_err:
     mov x0, #-1
@@ -1806,63 +2200,121 @@ _rush_asm_u8_write_str:
 _rush_asm_u8_write_int:
     cbz x0, .Lwi_err
     tbnz x1, #63, .Lwi_err
-    sub sp, sp, #48
-    mov x9, #32                 // write backwards from [sp + 32]
-    mov w10, #0                 // is_neg
+    ldr x3, [x0, #BUF_LEN_OFF]
+    cmp x1, x3
+    b.hs .Lwi_err
+    sub x3, x3, x1
+    // At most two digit pairs, with enough room for any of them.
+    // Unsigned comparison sends negatives to the signed path too.
+    adrp x5, .Ldecimal_pairs@PAGE
+    add x5, x5, .Ldecimal_pairs@PAGEOFF
+    mov x6, #100
+    mov x12, #10000
+    cmp x2, x12
+    ccmp x3, #4, #0, lo
+    b.lo .Lwi_long
+    ldr x4, [x0, #BUF_DATA_OFF]
+    add x4, x4, x1
+    cmp w2, w6
+    b.lo .Lwi_one_pair
+    udiv w7, w2, w6
+    msub w8, w7, w6, w2
+    ldrh w8, [x5, x8, lsl #1]
+    ldrh w9, [x5, x7, lsl #1]
+    cmp w7, #10
+    b.lo .Lwi_three
+    orr w9, w9, w8, lsl #16
+    str w9, [x4]
+    mov w0, #4
+    ret
+.Lwi_three:
+    lsr w9, w9, #8
+    strb w9, [x4]
+    strh w8, [x4, #1]
+    mov w0, #3
+    ret
+.Lwi_one_pair:
+    ldrh w9, [x5, x2, lsl #1]
+    cmp w2, #10
+    b.lo .Lwi_one
+    strh w9, [x4]
+    mov w0, #2
+    ret
+.Lwi_one:
+    lsr w9, w9, #8
+    strb w9, [x4]
+    mov w0, #1
+    ret
+
+.Lwi_long:
+    // Format into scratch space first. A short destination must stay intact.
+    sub sp, sp, #32
+    add x9, sp, #32
+    mov x4, x2
     cmp x2, #0
-    b.ge 1f
-    mov w10, #1
-    neg x2, x2                  // works even for INT64_MIN as unsigned magnitude
+    cneg x2, x2, lt              // unsigned magnitude, including INT64_MIN
+    // Emit zero-padded groups of four before the leading 1..4 digits.
+    cmp x2, x12
+    b.lo .Lwi_leading
 1:
-    cbnz x2, 2f
-    sub x9, x9, #1
-    mov w11, #'0'
-    strb w11, [sp, x9]
-    b 3f
+    udiv x7, x2, x12
+    msub x8, x7, x12, x2
+    udiv w13, w8, w6
+    msub w8, w13, w6, w8
+    ldrh w13, [x5, x13, lsl #1]
+    ldrh w8, [x5, x8, lsl #1]
+    orr w8, w13, w8, lsl #16
+    str w8, [x9, #-4]!
+    mov x2, x7
+    cmp x2, x12
+    b.hs 1b
+.Lwi_leading:
+    cmp x2, x6
+    b.lo 2f
+    udiv w7, w2, w6
+    msub w8, w7, w6, w2
+    ldrh w8, [x5, x8, lsl #1]
+    strh w8, [x9, #-2]!
+    mov x2, x7
 2:
-    mov x12, #10
-.Lwi_dloop:
-    cbz x2, 3f
-    udiv x13, x2, x12
-    msub x14, x13, x12, x2
-    add w14, w14, #'0'
-    sub x9, x9, #1
-    strb w14, [sp, x9]
-    mov x2, x13
-    b .Lwi_dloop
+    cmp x2, #10
+    b.lo 3f
+    ldrh w8, [x5, x2, lsl #1]
+    strh w8, [x9, #-2]!
+    b 4f
 3:
-    cbz w10, 4f
-    sub x9, x9, #1
-    mov w11, #'-'
-    strb w11, [sp, x9]
+    add w8, w2, #'0'
+    strb w8, [x9, #-1]!
 4:
-    mov x12, #32
-    sub x12, x12, x9            // ndigits
-    ldr x13, [x0, #BUF_LEN_OFF]
-    cmp x1, x13
+    tbz x4, #63, 5f
+    mov w8, #'-'
+    strb w8, [x9, #-1]!
+5:
+    add x10, sp, #32
+    sub x10, x10, x9
+    cmp x10, x3
     b.hi .Lwi_err_sp
-    sub x13, x13, x1
-    cmp x12, x13
-    b.hi .Lwi_err_sp
-    ldr x14, [x0, #BUF_DATA_OFF]
-    add x14, x14, x1
-    mov x15, #0
-.Lwi_cp:
-    cmp x15, x12
-    b.hs .Lwi_ok
-    add x16, x9, x15
-    ldrb w17, [sp, x16]
-    strb w17, [x14, x15]
-    add x15, x15, #1
-    b .Lwi_cp
-.Lwi_ok:
-    mov x0, x12
-    add sp, sp, #48
+    ldr x11, [x0, #BUF_DATA_OFF]
+    add x11, x11, x1
+    tbz x10, #4, 6f              // at most 20 bytes with the sign
+    ldr q0, [x9], #16
+    str q0, [x11], #16
+6:
+    RUSH_COPY_SMALL
+    mov x0, x10
+    add sp, sp, #32
     ret
 .Lwi_err_sp:
-    add sp, sp, #48
+    add sp, sp, #32
 .Lwi_err:
     mov x0, #-1
     ret
 
-
+.section __TEXT,__const
+.p2align 1
+.Ldecimal_pairs:
+    .ascii "0001020304050607080910111213141516171819"
+    .ascii "2021222324252627282930313233343536373839"
+    .ascii "4041424344454647484950515253545556575859"
+    .ascii "6061626364656667686970717273747576777879"
+    .ascii "8081828384858687888990919293949596979899"

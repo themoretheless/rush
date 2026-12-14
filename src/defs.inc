@@ -42,20 +42,69 @@
 #define TASK_NEXT_OFF           64
 #define TASK_IS_FLOAT_OFF       72
 #define TASK_CLAIMED_OFF        76
+#define TASK_WAITERS_OFF        80      // atomic head: 0=none, 1=WAITERS_DONE, else Fiber*
 #define TASK_SIZE               128
 
-// Lock-free Vyukov MPMC Channel layout (size = 256 bytes, 64B aligned)
+// Stackful Fiber layout (128 KiB total = 2 * 176B contexts + metadata + downward stack)
+#define FIBER_STACK_SIZE        131072
+#define FIBER_POOL_MAX          64
+#define FIBER_CTX_OFF           0       // 176B: x19..x28, x29, x30, sp, d8..d15
+#define FIBER_SCHED_CTX_OFF     176     // 176B
+#define FIBER_TASK_OFF          352
+#define FIBER_PARK_FN_OFF       360
+#define FIBER_PARK_ARG_OFF      368
+#define FIBER_WAIT_NEXT_OFF     376
+#define FIBER_IO_RES_OFF        384
+#define FIBER_POOL_NEXT_OFF     392
+#define FIBER_WAIT_TASK_OFF     400
+
+// Darwin ARM64 kqueue, pollfd, mmap & errno constants
+#define KEVENT_SIZE             32
+#define KEV_IDENT_OFF           0
+#define KEV_FILTER_OFF          8
+#define KEV_FLAGS_OFF           10
+#define KEV_FFLAGS_OFF          12
+#define KEV_DATA_OFF            16
+#define KEV_UDATA_OFF           24
+#define EVFILT_READ             -1
+#define EVFILT_WRITE            -2
+#define EVFILT_TIMER            -7
+#define EVFILT_USER             -10
+#define EV_ADD                  0x1
+#define EV_DELETE               0x2
+#define EV_ONESHOT              0x10
+#define EV_CLEAR                0x20
+#define EV_EOF                  0x8000
+#define EV_ERROR                0x4000
+#define NOTE_TRIGGER            0x1000000
+#define PROT_RW                 3
+#define MAP_PRIV_ANON           0x1002
+#define EAGAIN                  35
+#define EINTR                   4
+#define ETIMEDOUT               60
+#define POLLIN                  0x1
+#define POLLOUT                 0x4
+#define POLLERR                 0x8
+#define POLLHUP                 0x10
+
+// Separate the two hot counters and read-mostly metadata by 128 bytes.
 #define CH_ENQ_OFF              0
-#define CH_DEQ_OFF              64
-#define CH_CLOSED_OFF           128
-#define CH_CAP_OFF              136
-#define CH_MASK_OFF             144
-#define CH_SLOTS_OFF            152
-#define CH_SIZE                 192
-// Per slot (32 bytes): [0]=seq, [8]=val, [16]=present/tag
-#define CH_SLOT_SIZE            32
+#define CH_DEQ_OFF              128
+#define CH_CLOSED_OFF           256
+#define CH_CAP_OFF              264
+#define CH_MASK_OFF             272
+#define CH_SLOTS_OFF            280
+#define CH_PAUSE_OFF            288     // u32, initial retry delay
+#define CH_YIELD_OFF            292     // u32, delay before sched_yield
+#define CH_LIMIT_OFF            296     // u64, dynamic soft capacity limit [1..cap]
+#define CH_SIZE                 384
+// Per slot (16 bytes): [0]=seq, [8]=val
+#define CH_SLOT_SIZE            16
 #define CH_SLOT_SEQ_OFF         0
 #define CH_SLOT_VAL_OFF         8
+
+#define MAX_RELOCS              65536
+#define MAX_RETURNS             128
 
 // Token layout (32 bytes):
 // [0]=kind (u32), [4]=len (u32), [8]=ptr (const char*), [16]=i64_val / f64_bits (u64), [24]=pad/flags (u64)
@@ -90,6 +139,8 @@
 #define TOK_KW_TRUE             24
 #define TOK_KW_FALSE            25
 #define TOK_KW_STRUCT           26
+#define TOK_KW_ENUM             27
+#define TOK_KW_MATCH            28
 
 #define TOK_LPAREN              30
 #define TOK_RPAREN              31
@@ -131,17 +182,27 @@
 #define TOK_SHR                 66
 #define TOK_PERCENT_EQ          67
 
+// Single-owner session region. Chunks beyond the primary are linked.
+#define REGION_PRIMARY          0
+#define REGION_USED             8
+#define REGION_EXTRA            16
+#define REGION_SIZE             24
+#define REGION_CAPACITY         1048576
+
 // Expression / variable types in direct ARM64 JIT
 #define TY_INT                  0
 #define TY_FLOAT                1
-#define TY_TASK_INT             2
-#define TY_TASK_FLOAT           3
 #define TY_CHAN                 4
 #define TY_I64_BUF              5
 #define TY_F64_BUF              6
 #define TY_U8_BUF               7
 #define TY_STR                  8
+#define TY_CLI_PRINTED          9
 #define TY_STRUCT_BASE          16
+#define TY_TASK                 16384
+#define TY_TASK_INT             (TY_TASK | TY_INT)
+#define TY_TASK_FLOAT           (TY_TASK | TY_FLOAT)
+#define TY_ARRAY                32768
 
 // Typed buffer runtime header (24 bytes): [0]=data, [8]=len, [16]=elem_size
 #define BUF_DATA_OFF            0

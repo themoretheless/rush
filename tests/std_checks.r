@@ -1,0 +1,120 @@
+// Exercise dependency resolution, duplicate imports and integer promotion.
+use llm
+use gfx3d
+use math
+use gfx2d
+
+fn almost(a:float,b:float) -> int {return abs(a-b)<0.000000000001}
+fn mixed8(a:float,b:float,c:float,d:float,e:float,f:float,g:float,h:float) -> float {
+  return a+b+c+d+e+f+g+h
+}
+fn check_math() -> int {
+  if mixed8(1,2.5,-1,3.75,4,0,6.25,7)!=23.5 {return 1}
+  if !almost(radians(180),pi()) || !almost(degrees(pi()/2.0),90) {return 2}
+  let u=unit2(vec2(3,4))
+  if !almost(length2(u),1) || !almost(dot2(u,vec2(5,0)),3) {return 3}
+  let t=rotate2(vec2(0,2),radians(90))
+  if !almost(t.x,-2) || !almost(t.y,0) {return 4}
+  if dot2(sub2(scale2(vec2(1,2),2),vec2(0,4)),vec2(3,2))!=6.0 {return 5}
+  if length3(vec3(2,3,6))!=7.0 || length3(unit3(vec3(0,0,0)))!=0.0 {return 6}
+  let n=cross(vec3(1,0,0),vec3(0,1,0))
+  if n.z!=1.0 || dot3(n,vec3(4,5,0))!=0.0 {return 7}
+  if !almost(rotate_y(n,pi()/2.0).x,1) || add3(n,scale3(n,3)).z!=4.0 {return 8}
+  if vec4(1,2,3,4).w!=4.0 || finite(exp(1000)) || finite(log(-1)) {return 9}
+  let data=f64_buf(6)
+  for i in irange(0,6) {data[i]=float(i+1)}
+  let m=matrix(2,3,data)
+  let p=matmul(m,transpose(m))
+  if p.rows!=2 || p.cols!=2 || p.data[0]!=14.0 || p.data[1]!=32.0 || p.data[3]!=77.0 {return 10}
+  let v=f64_buf(3)
+  buf_fill(v,1.0)
+  let y=matvec(m,v)
+  if len(y)!=2 || y[0]!=6.0 || y[1]!=15.0 || matrix_valid(matmul(m,m)) {return 11}
+  if matrix_valid(matrix(1,2,data)) || len(matvec(m,data)) || matrix_valid(matrix(0,0,f64_buf(0))) {return 12}
+  let a=vec3(2,3,6)
+  let b=a*2+vec3(1,2,3)
+  if b.x!=5.0 || b.y!=8.0 || b.z!=15.0 || a.z!=6.0 {return 13}
+  let h=0.5*(b-a)-2*a
+  if h.x!= -2.5 || h.y!= -3.5 || h.z!= -7.5 {return 14}
+  mut d=vec2(2,4)
+  let old=d
+  d+=vec2(2,6)
+  d*=1.5
+  d-=vec2(2,1)
+  d/=2
+  if d.x!=2.0 || d.y!=7.0 || old.x!=2.0 || old.y!=4.0 {return 15}
+  let e=vec4(1,2,3,4)
+  let f= -(e + e*1.5 - vec4(1,2,3,4))/0.5
+  if f.x!= -3.0 || f.y!= -6.0 || f.z!= -9.0 || f.w!= -12.0 {return 16}
+  if (-a/2).z!= -3.0 || (a*0.5).y!=1.5 || (2*e).w!=8.0 {return 17}
+  return 0
+}
+
+fn check_image() -> int {
+  let c=canvas(65,33)
+  let black=rgb(0,0,0)
+  let red=rgb(255,0,0)
+  if !clear(c,black) || pixel(c,64,32)!=black || pixel(c,65,32)!=0 {return 20}
+  if !line(c,vec2(-100000,8),vec2(100000,8),red) {return 21}
+  for i in irange(0,65) {if pixel(c,i,8)!=red || pixel(c,i,9)!=black {return 22}}
+  if line(c,vec2(-1,4),vec2(-1,12),red) || put_pixel(c,0,-1,red) {return 23}
+  if !fill_rect(c,vec2(-2,-2),vec2(4,4),red) || pixel(c,1,1)!=red || pixel(c,2,1)!=black {return 24}
+  if !fill_circle(c,vec2(4,4),1,red) || pixel(c,4,3)!=red || pixel(c,3,3)!=black {return 25}
+  put_pixel(c,4,4,rgba(0,0,255,128))
+  if pixel(c,4,4)!=rgb(127,0,128) || rgba(-7,0,300,255)!=rgb(0,0,255) {return 26}
+  if fill_circle(c,vec2(0,0),-1,red) || canvas_valid(canvas(0,42)) || len(png_bytes(canvas(8193,2))) {return 27}
+  let origin=vec3(0,0,0)
+  let up=vec3(0,1,0)
+  let cam=look_at(origin,vec3(0,0,-1),up,radians(90),1,9)
+  if !cam.valid || look_at(origin,origin,up,1,1,9).valid || look_at(origin,up,up,1,1,9).valid {return 28}
+  let center=project3(c,cam,vec3(0,0,-1))
+  if !center.visible || center.xy.x!=32.0 || center.xy.y!=16.0 || center.depth!=0.0 {return 29}
+  if !almost(project3(c,cam,vec3(0,0,-9)).depth,1.0) || project3(c,cam,up).visible {return 30}
+  if project3(c,cam,vec3(-45,0,-2)).visible || project3(c,cam,vec3(0,0,1)).visible {return 31}
+  if !line3(c,cam,vec3(0,0,2),vec3(0,0,-12),red) || pixel(c,32,16)!=red {return 32}
+  if line3(c,cam,vec3(0,0,-10),vec3(1,0,-12),red) || line3(c,cam,origin,up,red) {return 33}
+  return 0
+}
+
+fn check_llm() -> int {
+  let x=f64_buf(4)
+  x[0]=10000.0;x[1]=9999.0;x[2]= -10000.0;x[3]=10000.0
+  let ids=top_tokens(x,3)
+  if len(ids)!=3 || ids[0]!=0 || ids[1]!=3 || ids[2]!=1 || argmax(x)!=0 {return 40}
+  let y=softmax(x)
+  if !almost(y[0],1.0/(2.0+exp(-1))) || !almost(y[0]+y[1]+y[2]+y[3],1) || x[0]!=10000.0 {return 41}
+  if !softmax_into(x,x) || !almost(x[1],y[1]) || softmax_into(x,f64_buf(3)) {return 42}
+  if len(softmax(f64_buf(0))) || len(top_tokens(x,5)) || argmax(f64_buf(0))!= -1 {return 43}
+  if !almost(silu(-1), -1.0/(1.0+exp(1))) || !almost(silu(1000),1000) {return 44}
+  let a=f64_buf(2)
+  let weights=f64_buf(2)
+  buf_fill(weights,1.0)
+  if len(rms_norm(a,weights,0)) || len(rms_norm(a,weights,-1)) {return 45}
+  a[0]=3.0;a[1]=4.0
+  if !almost(rms_norm(a,weights,0)[0],3.0/sqrt(12.5)) {return 46}
+  a[0]=exp(600);a[1]= -exp(600)
+  if !almost(rms_norm(a,weights,0)[1],-1.0) {return 47}
+  let k=f64_buf(6)
+  k[0]=1.0;k[3]=1.0;k[4]=exp(1000)
+  let v=f64_buf(3)
+  v[0]=2.0;v[1]=4.0;v[2]=log(-1)
+  let q=f64_buf(2)
+  q[0]=sqrt(2)
+  let keys=matrix(3,2,k)
+  let values=matrix(3,1,v)
+  let result=attention(q,keys,values,2)
+  if len(result)!=1 || !almost(result[0],2.0+2.0/(exp(1)+1.0)) {return 48}
+  if len(attention(q,keys,values,3)) || len(attention(q,keys,values,0)) || len(attention(v,keys,values,1)) {return 49}
+  if argmax(k)!= -1 || len(softmax(v)) || len(top_tokens(v,2)) {return 50}
+  return 0
+}
+fn run_checks() -> int {
+  let a=check_math()
+  if a {return a}
+  let b=check_image()
+  if b {return b}
+  let c=check_llm()
+  if c {return c}
+  return 1337
+}
+run_checks()
