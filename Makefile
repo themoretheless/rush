@@ -127,7 +127,7 @@ dist: all
 	python3 -B tools/std_api.py --check
 	python3 -B tools/dist.py $(BUILD)
 
-.PHONY: test-std test-pkg test-generics test-enum test-tuple test-async test-http
+.PHONY: test-std test-pkg test-generics test-enum test-tuple test-record test-async test-http
 test-generics: all
 	python3 -B tests/test_generics.py $(BUILD)
 
@@ -136,6 +136,9 @@ test-enum: all
 
 test-tuple: all
 	python3 -B tests/test_tuple.py $(BUILD)
+
+test-record: all
+	python3 -B tests/test_record.py $(BUILD)
 
 test-async: all
 	python3 -B tests/test_async_net.py $(BUILD)

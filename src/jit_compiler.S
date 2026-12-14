@@ -143,6 +143,7 @@
 #define SDEF_VPAY_MASK_OFF      1092    // bit i = 1 iff variant i has payload
 #define SDEF_IS_TUPLE_OFF       1096    // 1 = tuple, 0 = struct/enum
 #define SDEF_IS_CONST_OFF       1100    // 1 = const (readonly) struct, 0 = mutable
+#define SDEF_IS_RECORD_OFF      1104    // 1 = anonymous structural record
 
 // GStructDef layout (256B, MAX_GSTRUCTS = 256)
 #define GSDEF_HASH_OFF          0
@@ -1545,6 +1546,7 @@
 #include "generics.inc"
 #include "enum.inc"
 #include "tuple.inc"
+#include "record.inc"
 
 // Skip balanced { ... } starting at cur pos (if at '{', advances past matching '}')
 .Lskip_brace_block:
@@ -1734,6 +1736,7 @@
     str w9, [x23, #SDEF_IS_ENUM_OFF]
     str wzr, [x23, #SDEF_VPAY_MASK_OFF]
     str wzr, [x23, #SDEF_IS_TUPLE_OFF]
+    str wzr, [x23, #SDEF_IS_RECORD_OFF]
     lsr w9, w24, #1
     str w9, [x23, #SDEF_IS_CONST_OFF]
     add x22, x22, #1
@@ -2724,6 +2727,19 @@
 5:
     cmp w0, #TOK_LBRACE
     b.ne 6f
+    mov w0, #1
+    bl .Lpeek_at
+    cbz x0, 51f
+    ldr w9, [x0, #TOK_KIND_OFF]
+    cmp w9, #TOK_IDENT
+    b.ne 51f
+    mov w0, #2
+    bl .Lpeek_at
+    cbz x0, 51f
+    ldr w9, [x0, #TOK_KIND_OFF]
+    cmp w9, #TOK_COLON
+    b.eq .Lp_record_lit
+51:
     bl .Lparse_block
     mov w1, #0
     b .Lp_done
@@ -9129,6 +9145,11 @@
     bl .Lparse_let_tuple
     b .Lpst_done
 10:
+    cmp w0, #TOK_LBRACE
+    b.ne 102f
+    bl .Lparse_let_record
+    b .Lpst_done
+102:
     bl .Lcur_tok
     mov x20, x0
     mov w0, #TOK_IDENT

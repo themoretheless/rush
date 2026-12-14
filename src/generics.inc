@@ -173,8 +173,13 @@
     mov x29, sp
     bl .Lpeek_kind
     cmp w0, #TOK_LPAREN
-    b.ne 0f
+    b.ne 01f
     bl .Lskip_paren_block
+    b 1f
+01:
+    cmp w0, #TOK_LBRACE
+    b.ne 0f
+    bl .Lskip_brace_block
     b 1f
 0:
     cmp w0, #TOK_IDENT
@@ -332,6 +337,8 @@
     bl .Lpeek_kind
     cmp w0, #TOK_LPAREN
     b.eq .Lpt_tuple
+    cmp w0, #TOK_LBRACE
+    b.eq .Lpt_record
     cmp w0, #TOK_IDENT
     b.ne .Lpt_err
     bl .Lcur_tok
@@ -577,6 +584,63 @@
     add w21, w0, #TY_STRUCT_BASE
     b .Lpt_opt_array
 
+.Lpt_record:
+    bl .Ladvance                // consume '{'
+    sub sp, sp, #272            // [0..255] = SFLD[8]
+    mov w22, #0                 // nfields
+.Lpt_rec_loop:
+    bl .Lpeek_kind
+    cmp w0, #TOK_RBRACE
+    b.eq .Lpt_rec_end
+    cmp w22, #8
+    b.hs .Lpt_rec_err
+    cmp w0, #TOK_IDENT
+    b.ne .Lpt_rec_err
+    bl .Lcur_tok
+    mov x23, x0                 // field name tok
+    bl .Ladvance
+    mov w0, #TOK_COLON
+    bl .Lexpect
+    cbnz w0, .Lpt_rec_err2
+    bl .Lparse_type
+    mov w21, w0                 // field ty
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, .Lpt_rec_err2
+    lsl x3, x22, #5
+    add x4, sp, x3
+    ldr x5, [x23, #TOK_VAL_OFF]
+    ldr x6, [x23, #TOK_PTR_OFF]
+    ldr w7, [x23, #TOK_LEN_OFF]
+    str x5, [x4, #SFLD_HASH_OFF]
+    str x6, [x4, #SFLD_PTR_OFF]
+    str w7, [x4, #SFLD_LEN_OFF]
+    str w21, [x4, #SFLD_TY_OFF]
+    str w22, [x4, #SFLD_IDX_OFF]
+    str wzr, [x4, #SFLD_PRIV_OFF]
+    add w22, w22, #1
+    mov w0, #TOK_COMMA
+    bl .Lmatch
+    cbnz w0, .Lpt_rec_loop
+.Lpt_rec_end:
+    mov w0, #TOK_RBRACE
+    bl .Lexpect
+    cbnz w0, .Lpt_rec_err2
+    cbz w22, .Lpt_rec_err
+    mov x0, sp
+    mov w1, w22
+    bl .Lintern_record
+    add sp, sp, #272
+    cmp x0, #0
+    b.lt .Lpt_err_after
+    add w21, w0, #TY_STRUCT_BASE
+    b .Lpt_opt_array
+.Lpt_rec_err:
+    add sp, sp, #272
+    b .Lpt_err_after
+.Lpt_rec_err2:
+    add sp, sp, #272
+    b .Lpt_err_ret_int
+
 .Lpt_done:
     ldp x22, x23, [sp, #32]
     ldp x20, x21, [sp, #16]
@@ -662,6 +726,7 @@
     str w9, [x25, #SDEF_IS_ENUM_OFF]
     str wzr, [x25, #SDEF_VPAY_MASK_OFF]
     str wzr, [x25, #SDEF_IS_TUPLE_OFF]
+    str wzr, [x25, #SDEF_IS_RECORD_OFF]
     ldr w9, [x23, #GSDEF_IS_CONST_OFF]
     str w9, [x25, #SDEF_IS_CONST_OFF]
     ldr x9, [x23, #GSDEF_BODY_TOK_OFF]
@@ -1002,6 +1067,8 @@
     bl .Lpeek_kind
     cmp w0, #TOK_LPAREN
     b.eq .Lutp_tuple
+    cmp w0, #TOK_LBRACE
+    b.eq .Lutp_rec
     cmp w0, #TOK_IDENT
     b.ne .Lutp_fail
     bl .Lcur_tok
@@ -1045,6 +1112,73 @@
     mov w0, #TOK_COMMA
     bl .Lmatch
     mov w0, #TOK_RPAREN
+    bl .Lexpect
+    cbnz w0, .Lutp_fail
+    mov w0, #0
+    mov w1, w20
+    b .Lutp_ret
+
+.Lutp_rec:
+    tbnz w20, #15, .Lutp_fail
+    tbnz w20, #14, .Lutp_fail
+    cmp w20, #TY_STRUCT_BASE
+    b.lt .Lutp_fail
+    sub w26, w20, #TY_STRUCT_BASE
+    add x2, x19, #COMP_STRUCTS_OFF
+    lsl x3, x26, #11
+    add x27, x2, x3
+    ldr w9, [x27, #SDEF_IS_RECORD_OFF]
+    cbz w9, .Lutp_fail
+    bl .Ladvance                // consume '{'
+    ldr w28, [x27, #SDEF_NFIELDS_OFF]
+    mov w26, #0                 // i
+.Lutp_rec_loop:
+    cmp w26, w28
+    b.hs .Lutp_rec_end
+    bl .Lpeek_kind
+    cmp w0, #TOK_IDENT
+    b.ne .Lutp_fail
+    bl .Lcur_tok
+    mov x25, x0                 // pattern field tok
+    bl .Ladvance
+    mov w0, #TOK_COLON
+    bl .Lexpect
+    cbnz w0, .Lutp_fail
+    add x4, x27, #SDEF_FIELDS_OFF
+    lsl x5, x26, #5
+    add x4, x4, x5
+    ldr x9, [x4, #SFLD_HASH_OFF]
+    ldr x10, [x25, #TOK_VAL_OFF]
+    cmp x9, x10
+    b.ne .Lutp_fail
+    ldr w9, [x4, #SFLD_LEN_OFF]
+    ldr w10, [x25, #TOK_LEN_OFF]
+    cmp w9, w10
+    b.ne .Lutp_fail
+    stp x4, xzr, [sp, #-16]!
+    ldr x0, [x4, #SFLD_PTR_OFF]
+    ldr x1, [x25, #TOK_PTR_OFF]
+    uxtw x2, w9
+    bl _memcmp
+    ldp x4, xzr, [sp], #16
+    cbnz w0, .Lutp_fail
+    ldr w0, [x4, #SFLD_TY_OFF]
+    mov x1, x21
+    mov w2, w22
+    mov x3, x23
+    bl .Lunify_type_pattern
+    cbnz w0, .Lutp_fail
+    add w26, w26, #1
+    cmp w26, w28
+    b.hs .Lutp_rec_loop
+    mov w0, #TOK_COMMA
+    bl .Lexpect
+    cbnz w0, .Lutp_fail
+    b .Lutp_rec_loop
+.Lutp_rec_end:
+    mov w0, #TOK_COMMA
+    bl .Lmatch
+    mov w0, #TOK_RBRACE
     bl .Lexpect
     cbnz w0, .Lutp_fail
     mov w0, #0
