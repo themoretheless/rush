@@ -41,7 +41,7 @@
     bl .Lparse_expr
     cmp w0, #TY_STRUCT_BASE
     b.lo .Lp_undef
-    tst w0, #(TY_ARRAY | TY_TASK)
+    tst w0, #(TY_ARRAY | TY_TASK | TY_CONST)
     b.ne .Lp_undef
     mov w21, w0
     mov w0, #TOK_RPAREN
@@ -87,6 +87,8 @@
     sub x0, x0, x21
     cmp x0, #1024
     b.hi 4f
+    tst w20, #(TY_ARRAY | TY_TASK | TY_CONST)
+    b.ne 4f
     cmp w20, #TY_STRUCT_BASE
     b.hs 1f
     cmp w20, #TY_FLOAT

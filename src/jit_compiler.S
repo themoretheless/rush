@@ -79,6 +79,7 @@
 #define LOC_LEN_OFF             16
 #define LOC_TY_OFF              20
 #define LOC_SLOT_OFF            24
+#define LOC_MUT_OFF             28
 #define LOC_SIZE                32
 #define MAX_LOCALS              64
 
@@ -262,6 +263,7 @@
 .Ls_buf_copy:       .asciz "buf_copy"
 .Ls_buf_gather:     .asciz "buf_gather"
 .Ls_buf_gather2:    .asciz "buf_gather2"
+.Ls_buf_gather_join3: .asciz "buf_gather_join3"
 .Ls_f64_filter_gt:  .asciz "f64_filter_gt"
 .Ls_f64_scatter_add: .asciz "f64_scatter_add"
 .Ls_f64_matmul:     .asciz "f64_matmul"
@@ -1310,6 +1312,7 @@
     str w6, [x1, #LOC_LEN_OFF]
     str w21, [x1, #LOC_TY_OFF]
     str w2, [x1, #LOC_SLOT_OFF]
+    str wzr, [x1, #LOC_MUT_OFF]
     cbnz w7, 11f
     add x3, x2, #1
     str x3, [x19, #COMP_SCOPE_N]
@@ -2327,6 +2330,12 @@
     ldr w4, [x3, #LOC_TY_OFF]
     cmp w4, w0
     b.eq 4f
+    orr w9, w4, #TY_CONST
+    cmp w9, w0
+    b.ne 40f
+    str w0, [x3, #LOC_TY_OFF]
+    b 4f
+40:
     cbnz w4, 41f
     cmp w0, #TY_FLOAT
     b.ne 41f
@@ -2566,6 +2575,18 @@
     bl .Lemit_auto_await
     ldp x29, x30, [sp], #16
 0:
+    ldr x9, [x19, #COMP_DECL_RET]
+    cbz x9, 01f
+    sub w9, w9, #1
+    orr w10, w0, #TY_CONST
+    cmp w10, w9
+    b.ne 00f
+    mov w0, w9
+    b 01f
+00:
+    tbz w0, #13, 01f
+    tbz w9, #13, 4f
+01:
     ldr x9, [x19, #COMP_MODULES]
     ldr x10, [x19, #COMP_IS_GENERIC_FN]
     orr x9, x9, x10
@@ -2581,6 +2602,12 @@
 2:
     cmp w0, w9
     b.eq 3f
+    orr w10, w0, #TY_CONST
+    cmp w10, w9
+    b.ne 20f
+    mov w0, w9
+    b 3f
+20:
     cbnz w0, 4f
     cmp w9, #TY_FLOAT
     b.ne 4f
@@ -3082,6 +3109,9 @@
 7:
     cmp w25, w26
     b.eq 1f
+    orr w9, w26, #TY_CONST
+    cmp w9, w25
+    b.eq 1f
     cmp w25, #TY_FLOAT
     b.ne .Lpsl_err
     cbnz w26, .Lpsl_err
@@ -3091,6 +3121,9 @@
     tst w9, #(TY_ARRAY | TY_TASK)
     b.eq 1f
     cmp w25, w26
+    b.eq 1f
+    orr w9, w26, #TY_CONST
+    cmp w9, w25
     b.ne .Lpsl_err
 1:
     cmp w25, #TY_FLOAT
@@ -3737,7 +3770,7 @@
     cbz w0, 19f
     bl .Lparse_expr
     mov w21, w0                 // buf ty
-    tst w21, #(TY_ARRAY | TY_TASK)
+    tst w21, #(TY_ARRAY | TY_TASK | TY_CONST)
     b.ne .Lp_undef
     bl .Lcheck_session_buf
     mov w0, #TY_INT
@@ -3880,9 +3913,14 @@
     mov w2, #9
     bl .Ltok_eq
     cbz w0, .Lp_after_le
+    mov w0, #4
+    orr w0, w0, #(1 << 16)
     adrp x1, _rush_asm_u8_put_le@GOTPAGE
     ldr x1, [x1, _rush_asm_u8_put_le@GOTPAGEOFF]
-    b .Lp_crc_emit
+    mov w2, #TY_U8_BUF
+    movk w2, #1, lsl #16
+    bl .Lemit_checked_gp
+    b .Lp_gp_return
 .Lp_after_le:
     mov x0, x20
     adrp x1, .Ls_u8_eq@PAGE
@@ -3914,6 +3952,7 @@
     bl .Ltok_eq
     cbz w0, .Lp_check_u8_find
     mov w0, #8
+    movk w0, #0xE0, lsl #16
     adrp x1, _rush_asm_u8_gram_add@GOTPAGE
     ldr x1, [x1, _rush_asm_u8_gram_add@GOTPAGEOFF]
     movz w2, #TY_U8_BUF
@@ -3951,6 +3990,7 @@
     bl .Ltok_eq
     cbz w0, 26f
     mov w0, #3
+    movk w0, #1, lsl #16
     adrp x1, _rush_asm_u8_write_str@GOTPAGE
     ldr x1, [x1, _rush_asm_u8_write_str@GOTPAGEOFF]
     b .Lp_gp_helper
@@ -3962,6 +4002,7 @@
     bl .Ltok_eq
     cbz w0, 27f
     mov w0, #3
+    movk w0, #1, lsl #16
     adrp x1, _rush_asm_u8_write_int@GOTPAGE
     ldr x1, [x1, _rush_asm_u8_write_int@GOTPAGEOFF]
     b .Lp_gp_helper
@@ -3973,6 +4014,7 @@
     bl .Ltok_eq
     cbz w0, 28f
     mov w0, #5
+    orr w0, w0, #(1 << 16)
     adrp x1, _rush_asm_buf_copy@GOTPAGE
     ldr x1, [x1, _rush_asm_buf_copy@GOTPAGEOFF]
     b .Lp_gp_helper
@@ -3984,6 +4026,7 @@
     bl .Ltok_eq
     cbz w0, 29f
     mov w0, #4
+    movk w0, #1, lsl #16
     adrp x1, _rush_asm_buf_gather@GOTPAGE
     ldr x1, [x1, _rush_asm_buf_gather@GOTPAGEOFF]
     b .Lp_gp_helper
@@ -3993,10 +4036,23 @@
     add x1, x1, .Ls_buf_gather2@PAGEOFF
     mov w2, #11
     bl .Ltok_eq
-    cbz w0, 30f
+    cbz w0, 290f
     mov w0, #5
+    movk w0, #1, lsl #16
     adrp x1, _rush_asm_buf_gather2@GOTPAGE
     ldr x1, [x1, _rush_asm_buf_gather2@GOTPAGEOFF]
+    b .Lp_gp_helper
+290:
+    mov x0, x20
+    adrp x1, .Ls_buf_gather_join3@PAGE
+    add x1, x1, .Ls_buf_gather_join3@PAGEOFF
+    mov w2, #16
+    bl .Ltok_eq
+    cbz w0, 30f
+    mov w0, #8
+    movk w0, #7, lsl #16
+    adrp x1, _rush_asm_buf_gather_join3@GOTPAGE
+    ldr x1, [x1, _rush_asm_buf_gather_join3@GOTPAGEOFF]
     b .Lp_gp_helper
 30:
     mov x0, x20
@@ -4006,6 +4062,7 @@
     bl .Ltok_eq
     cbz w0, 31f
     mov w0, #3
+    movk w0, #4, lsl #16
     mov w2, #0x516
     adrp x1, _rush_asm_f64_filter_gt@GOTPAGE
     ldr x1, [x1, _rush_asm_f64_filter_gt@GOTPAGEOFF]
@@ -4019,6 +4076,7 @@
     bl .Ltok_eq
     cbz w0, 32f
     mov w0, #4
+    movk w0, #1, lsl #16
     adrp x1, _rush_asm_f64_scatter_add@GOTPAGE
     ldr x1, [x1, _rush_asm_f64_scatter_add@GOTPAGEOFF]
     b .Lp_gp_helper
@@ -4030,6 +4088,7 @@
     bl .Ltok_eq
     cbz w0, .Lp_io
     mov w0, #6
+    orr w0, w0, #(4 << 16)
     adrp x1, _rush_asm_f64_matmul@GOTPAGE
     ldr x1, [x1, _rush_asm_f64_matmul@GOTPAGEOFF]
 .Lp_gp_helper:
@@ -4405,7 +4464,8 @@
     b .Lp_chan_recv_ct_arg
 
 .Lufcs_chk_buf:
-    sub w1, w24, #TY_I64_BUF
+    bic w1, w24, #TY_CONST
+    sub w1, w1, #TY_I64_BUF
     cmp w1, #(TY_U8_BUF - TY_I64_BUF)
     b.hi .Lufcs_fn
     mov x0, x20
@@ -5077,6 +5137,7 @@
     str x0, [sp, #3216]
 
     bl .Lparse_expr             // w0 = buf ty
+    bic w0, w0, #TY_CONST
     cmp w0, #TY_I64_BUF
     b.ne 1f
     mov w20, #1
@@ -6723,8 +6784,10 @@
     mov x29, sp
     stp x20, x21, [sp, #16]
     stp x22, x23, [sp, #32]
+    lsr w9, w0, #16
+    str w9, [sp, #56]
+    and w20, w0, #255           // expected argc
     mov w23, w2
-    mov w20, w0                 // expected argc
     mov x21, x1                 // target fn ptr
     bl .Lcur_word
     mov x24, x0
@@ -6735,10 +6798,18 @@
     b.eq 2f
     bl .Lparse_expr
     bl .Lemit_auto_await
+    ldr w9, [sp, #56]
+    lsr w9, w9, w22
+    tbz w9, #0, 11f
+    tbz w0, #13, 11f
+    mov x1, #-1
+    RUSH_REJECT
+11:
     cbz w23, .Lgp_coerce
     and w1, w23, #15
     lsr w23, w23, #4
-    cmp w0, w1
+    bic w9, w0, #TY_CONST
+    cmp w9, w1
     b.eq .Lgp_typed
     mov x1, #-1
     RUSH_REJECT
@@ -6875,6 +6946,25 @@
     mov w0, #0
     ret
 
+// Propagate TY_CONST from container type w1 onto inner type w0.
+// Only reference/mutable types get TY_CONST: buffers (TY_I64_BUF..TY_U8_BUF),
+// structs/records/tuples/enums (>= TY_STRUCT_BASE), and arrays (TY_ARRAY).
+// Scalars (TY_INT, TY_FLOAT, TY_CHAN, TY_STR) and TY_TASK stay unchanged.
+.Lpropagate_const:
+    tbz w1, #13, 9f
+    tbnz w0, #13, 9f
+    tbnz w0, #14, 9f
+    tbnz w0, #15, 1f
+    cmp w0, #TY_STRUCT_BASE
+    b.hs 1f
+    sub w9, w0, #TY_I64_BUF
+    cmp w9, #(TY_U8_BUF - TY_I64_BUF)
+    b.hi 9f
+1:
+    orr w0, w0, #TY_CONST
+9:
+    ret
+
 // =========================================================================
 // Postfix: .field, [idx]
 // =========================================================================
@@ -6933,11 +7023,13 @@
     mov w20, w0
     b .Lpf_loop
 .Lpf_tuple_idx:
-    cmp w20, #TY_STRUCT_BASE
+    bic w9, w20, #TY_CONST
+    cmp w9, #TY_STRUCT_BASE
     b.lt .Lpf_err
     bl .Lcur_tok
     ldr x22, [x0, #TOK_VAL_OFF] // idx
-    sub w0, w20, #TY_STRUCT_BASE
+    bic w9, w20, #TY_CONST
+    sub w0, w9, #TY_STRUCT_BASE
     add x2, x19, #COMP_STRUCTS_OFF
     lsl x3, x0, #11
     add x2, x2, x3
@@ -6949,20 +7041,27 @@
     add x4, x2, #SDEF_FIELDS_OFF
     lsl x5, x22, #5
     add x4, x4, x5
-    ldr w20, [x4, #SFLD_TY_OFF] // elem ty
+    ldr w0, [x4, #SFLD_TY_OFF]  // elem ty
+    mov w1, w20
+    bl .Lpropagate_const
+    mov w20, w0
     bl .Ladvance                // consume int idx
     b .Lpf_load_idx
 .Lpf_field_read:
-    cmp w20, #TY_STRUCT_BASE
+    bic w9, w20, #TY_CONST
+    cmp w9, #TY_STRUCT_BASE
     b.lt .Lpf_err
-    sub w0, w20, #TY_STRUCT_BASE
+    sub w0, w9, #TY_STRUCT_BASE
     uxtw x0, w0
     mov x1, x22
     bl .Lfind_struct_field      // x0 = field_idx, w1 = field_ty
     cmp x0, #0
     b.lt .Lpf_err
     mov w22, w0                 // field_idx
-    mov w20, w1                 // new ty
+    mov w0, w1
+    mov w1, w20
+    bl .Lpropagate_const
+    mov w20, w0                 // new ty
 .Lpf_load_idx:
     cmp w20, #TY_FLOAT
     b.eq 1f
@@ -6982,6 +7081,9 @@
     mov w0, w20
     bl .Lemit_auto_await
     mov w20, w0
+    and w9, w20, #TY_CONST
+    str w9, [sp, #40]
+    bic w20, w20, #TY_CONST
     ldr x1, [x19, #COMP_SESSION]
     cbz x1, 1f
     sub w1, w20, #TY_I64_BUF
@@ -7091,6 +7193,8 @@
     bl .Lemit
     tbz w20, #15, 7f
     and w20, w20, #32767
+    ldr w9, [sp, #40]
+    orr w20, w20, w9
     b .Lpf_loop
 7:
     mov w20, #TY_INT
@@ -8295,6 +8399,7 @@
     b.eq .Lpe_err
     mov w22, w0                 // slot
     mov w23, w1                 // var_ty (TY_I64_BUF/F64_BUF/U8_BUF)
+    tbnz w23, #13, .Lpe_err
     tbnz w23, #14, .Lpe_err
     ldr x3, [x19, #COMP_SESSION]
     cbz x3, 1f
@@ -8412,6 +8517,7 @@
     mov w1, w23
     bl .Lemit_load_local
 .Lpe_idx_loaded:
+    tbnz w23, #13, .Lpe_err
     mov w0, #TY_INT
     bl .Lemit_push              // [sp] = buf
     bl .Ladvance                // consume '['
@@ -8575,8 +8681,14 @@
     bl .Lresolve_local
     cmp w1, #-1
     b.eq .Lpe_err
+    cbnz w2, .Lpe_err
     mov w22, w0                 // slot
     mov w23, w1                 // var_ty
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    lsl x2, x22, #5
+    add x1, x1, x2
+    ldr w9, [x1, #LOC_MUT_OFF]
+    cbz w9, .Lpe_err
     cmp w21, #TOK_EQ
     b.eq .Lpe_eq
     mov w0, w22
@@ -8693,6 +8805,17 @@
     tbz w0, #14, 91f
     bl .Lemit_auto_await
 91:
+    tbz w23, #13, 92f
+    cmp w0, w23
+    b.eq 93f
+    orr w9, w0, #TY_CONST
+    cmp w9, w23
+    b.ne .Lpe_err
+93:
+    mov w0, w23
+    b 9f
+92:
+    tbnz w0, #13, .Lpe_err
     ldr x9, [x19, #COMP_MODULES]
     cbz x9, 9f
     cmp w23, w0
@@ -8815,6 +8938,13 @@
 3:
     cmp w0, w22
     b.eq 5f
+    orr w9, w0, #TY_CONST
+    orr w10, w22, #TY_CONST
+    cmp w9, w10
+    b.ne 30f
+    mov w22, w9
+    b 5f
+30:
     cbz w23, 6f
     mov x9, #-1
     RUSH_REJECT   // cannot join different register classes
@@ -9072,7 +9202,7 @@
 
 // Parse one statement; returns w0 = last expr ty
 .Lparse_stmt:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x20, x21, [sp, #16]
     stp x22, x23, [sp, #32]
@@ -9125,20 +9255,31 @@
 1:
     // let / mut / const (also skip top-level `const struct ...`)
     cmp w0, #TOK_KW_LET
-    b.eq .Lps_let
+    b.eq .Lps_let_kw
     cmp w0, #TOK_KW_MUT
-    b.eq .Lps_let
+    b.eq .Lps_mut_kw
     cmp w0, #TOK_KW_CONST
     b.ne 2f
     bl .Lpeek_next_kind
     cmp w0, #TOK_KW_STRUCT
-    b.ne .Lps_let
+    b.ne .Lps_const_kw
     bl .Ladvance                // consume 'const'
     b .Lps_skip_struct
-.Lps_let:
+.Lps_mut_kw:
+    bl .Ladvance
+    mov w9, #1
+    b .Lps_let
+.Lps_const_kw:
+    bl .Ladvance
+    mov w9, #0
+    b .Lps_let
+.Lps_let_kw:
     bl .Ladvance
     mov w0, #TOK_KW_MUT
     bl .Lmatch                  // allow `let mut x = ...`
+    mov w9, w0
+.Lps_let:
+    str w9, [sp, #48]
     bl .Lpeek_kind
     cmp w0, #TOK_LPAREN
     b.ne 10f
@@ -9185,6 +9326,12 @@
 14:
     cmp w21, w22
     b.eq 12f
+    orr w9, w21, #TY_CONST
+    cmp w9, w22
+    b.ne 121f
+    mov w21, w22
+    b 12f
+121:
     cbnz w21, 13f
     cmp w22, #TY_FLOAT
     b.ne 13f
@@ -9198,6 +9345,11 @@
     mov x0, x20
     mov w1, w21
     bl .Ladd_local              // w0 = slot
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    lsl x2, x0, #5
+    add x1, x1, x2
+    ldr w9, [sp, #48]
+    str w9, [x1, #LOC_MUT_OFF]
     mov w1, w21
     bl .Lemit_store_local
     mov w0, w21
@@ -9315,7 +9467,7 @@
 .Lpst_done:
     ldp x22, x23, [sp, #32]
     ldp x20, x21, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #64
     ret
 
 // Parse '{ stmt* }' -> returns w0 = last stmt ty

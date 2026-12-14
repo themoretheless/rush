@@ -1,7 +1,7 @@
 struct H2Response { status: int, body: str, err: int }
 
 fn h2_read_exact(tls: int, buf: u8_buf, off: int, want: int, timeout_ms: int) -> int {
-  let got = 0
+  mut got = 0
   while got < want {
     let n = io_tls_net(tls, 1, buf, off + got, want - got, timeout_ms)
     if n <= 0 {
@@ -28,7 +28,7 @@ fn h2_write_frame_hdr(buf: u8_buf, off: int, len: int, ftype: int, flags: int, s
 
 fn h2_write_preface(buf: u8_buf) -> int {
   // PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n (24 bytes)
-  let p = u8_write_str(buf, 0, "PRI * HTTP/2.0")
+  mut p = u8_write_str(buf, 0, "PRI * HTTP/2.0")
   buf[p] = 13
   buf[p + 1] = 10
   buf[p + 2] = 13
@@ -49,8 +49,8 @@ fn hpack_write_int(buf: u8_buf, off: int, prefix_bits: int, prefix_tag: int, val
     return off + 1
   }
   buf[off] = prefix_tag + maxp
-  let p = off + 1
-  let v = val - maxp
+  mut p = off + 1
+  mut v = val - maxp
   while v >= 128 {
     buf[p] = (v & 127) + 128
     v = v >> 7
@@ -62,13 +62,13 @@ fn hpack_write_int(buf: u8_buf, off: int, prefix_bits: int, prefix_tag: int, val
 
 fn hpack_write_str(buf: u8_buf, off: int, s: str) -> int {
   let sl = len(s)
-  let p = hpack_write_int(buf, off, 7, 0, sl)
+  mut p = hpack_write_int(buf, off, 7, 0, sl)
   p += u8_write_str(buf, p, s)
   return p
 }
 
 fn hpack_encode_get(buf: u8_buf, off: int, host: str, path: str) -> int {
-  let p = off
+  mut p = off
   buf[p] = 130                // indexed :method GET (static 2)
   p += 1
   buf[p] = 135                // indexed :scheme https (static 7)
@@ -83,13 +83,13 @@ fn hpack_encode_get(buf: u8_buf, off: int, host: str, path: str) -> int {
 fn hpack_read_int(buf: u8_buf, off: int, end: int, prefix_bits: int, out: i64_buf) -> int {
   if off >= end { return -1 }
   let maxp = (1 << prefix_bits) - 1
-  let v = buf[off] & maxp
-  let p = off + 1
+  mut v = buf[off] & maxp
+  mut p = off + 1
   if v < maxp {
     out[0] = v
     return p
   }
-  let m = 0
+  mut m = 0
   while p < end {
     let b = buf[p]
     p += 1
@@ -123,9 +123,9 @@ fn hpack_static_status(idx: int) -> int {
 }
 
 fn hpack_decode_status(buf: u8_buf, off: int, end: int) -> int {
-  let p = off
+  mut p = off
   let tmp = i64_buf(1)
-  let found = 0
+  mut found = 0
   while p < end {
     let b = buf[p]
     if (b & 128) != 0 {
@@ -137,12 +137,12 @@ fn hpack_decode_status(buf: u8_buf, off: int, end: int) -> int {
       p = hpack_read_int(buf, p, end, 5, tmp)
       if p < 0 { return -1 }
     } else {
-      let pb = 4
+      mut pb = 4
       if (b & 64) != 0 { pb = 6 }
       p = hpack_read_int(buf, p, end, pb, tmp)
       if p < 0 { return -1 }
       let name_idx = tmp[0]
-      let is_status = (name_idx >= 8 && name_idx <= 14)
+      mut is_status = (name_idx >= 8 && name_idx <= 14)
       if name_idx == 0 {
         p = hpack_read_int(buf, p, end, 7, tmp)
         if p < 0 || p + tmp[0] > end { return -1 }
@@ -202,7 +202,7 @@ fn h2_batch_sum(host: str, port: int, count: int, mode: int, ca: str, timeout_ms
   }
 
   let wbuf = u8_buf(4096)
-  let wp = h2_write_preface(wbuf)
+  mut wp = h2_write_preface(wbuf)
   wp = h2_write_frame_hdr(wbuf, wp, 0, 4, 0, 0) // client SETTINGS (empty)
   if io_tls_net(tls, 2, wbuf, 0, wp, timeout_ms) < 0 {
     io_tls_free(tls); io_tls_free(ctx); io_close(fd); return -32
@@ -225,13 +225,13 @@ fn h2_batch_sum(host: str, port: int, count: int, mode: int, ca: str, timeout_ms
   let statuses = i64_buf(64)
   let dlens = i64_buf(64)
   let swin = i64_buf(64)
-  let conn_win = 0
+  mut conn_win = 0
   let slot_cap = 1024
   let bodies = u8_buf(64 * 1024)
   let rhdr = u8_buf(9)
   let fbuf = u8_buf(16384)
-  let done_cnt = 0
-  let total_sum = 0
+  mut done_cnt = 0
+  mut total_sum = 0
 
   while done_cnt < count {
     let rn = h2_read_exact(tls, rhdr, 0, 9, timeout_ms)
@@ -260,8 +260,8 @@ fn h2_batch_sum(host: str, port: int, count: int, mode: int, ca: str, timeout_ms
       }
     } else if ftype == 1 && sid > 0 {
       let idx = (sid - 1) >> 1
-      let off = 0
-      let end = flen
+      mut off = 0
+      mut end = flen
       if (flags & 8) != 0 {
         let pad = fbuf[0]
         off += 1
@@ -273,8 +273,8 @@ fn h2_batch_sum(host: str, port: int, count: int, mode: int, ca: str, timeout_ms
       if (flags & 1) != 0 { done_cnt += 1 }
     } else if ftype == 0 && sid > 0 {
       let idx = (sid - 1) >> 1
-      let off = 0
-      let end = flen
+      mut off = 0
+      mut end = flen
       if (flags & 8) != 0 {
         let pad = fbuf[0]
         off += 1

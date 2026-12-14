@@ -31,8 +31,8 @@
 // Test Rush scripts
 .Ls_s5_arith:   .asciz "1 + 2 * 3 - 4"
 .Ls_s5_fma:     .asciz "fn f(a, b, c) { return c + a * b }; f(2.0, 3.0, 5.0)"
-.Ls_s5_while:   .asciz "let s = 0; let i = 0; while i < 10 { if i % 2 == 0 { s += i }; i += 1 }; s"
-.Ls_s5_for:     .asciz "let s = 0; for i in range_iter(1, 11) { s += i }; s"
+.Ls_s5_while:   .asciz "mut s = 0; mut i = 0; while i < 10 { if i % 2 == 0 { s += i }; i += 1 }; s"
+.Ls_s5_for:     .asciz "mut s = 0; for i in range_iter(1, 11) { s += i }; s"
 .Ls_s5_fib:     .asciz "fn fib(n) { if n <= 1 { return n }; return fib(n-1) + fib(n-2) }; fib(20)"
 
 .Ls_s6_async:   .asciz "async fn sq(x) { return x * x }; await sq(12)"
@@ -43,7 +43,7 @@
 .Ls_s7_ssum:    .asciz "range_iter(0, 100000) | map(x => x * 2 + 1) | filter(y => y % 3 != 0) | sum()"
 .Ls_s7_pcnt:    .asciz "range_iter(0, 100000) | filter(x => x % 7 == 0) | par_count()"
 .Ls_s7_scnt:    .asciz "range_iter(0, 100000) | filter(x => x % 7 == 0) | count()"
-.Ls_s7_pfor:    .asciz "let ch = chan(256); par_for(0, 200, i => { send(ch, i) }); close(ch); let s = 0; let k = 0; while k < 200 { s += recv(ch); k += 1 }; s"
+.Ls_s7_pfor:    .asciz "let ch = chan(256); par_for(0, 200, i => { send(ch, i) }); close(ch); mut s = 0; mut k = 0; while k < 200 { s += recv(ch); k += 1 }; s"
 
 .Ls_period_0: .asciz "range_iter(7, 94) | map(i => i * 4 + 2) | filter(j => j % 6 == 0) | sum()"
 .Ls_period_1: .asciz "range_iter(1, 80) | filter(i => i % 7 != 0) | count()"
@@ -51,7 +51,7 @@
 .Ls_period_3: .asciz "range_iter(1, 32) | map(t => t * 9223372036854775807 + 9) | filter(t => t % 3 == 0) | count()"
 .Ls_period_4: .asciz "range_iter(0, 100) | filter(i => i % 5 == 2) | count()"
 
-.Ls_leaf_add: .asciz "fn inc(n) { return n + 1 }; let i = 0; while i < 1000 { i = inc(i) }; i"
+.Ls_leaf_add: .asciz "fn inc(n) { return n + 1 }; mut i = 0; while i < 1000 { i = inc(i) }; i"
 .Ls_leaf_sub: .asciz "fn dec(n) { n - 4095 }; dec(4100)"
 .Ls_leaf_other: .asciz "fn f(n) { return 7 - n }; f(3)"
 .Ls_mod_0: .asciz "fn f(n) { return range_iter(13, n) | map(x => x * 6 + 4) | filter(y => y % 10 == 0) | sum() }; f(100)"
@@ -66,9 +66,9 @@
 .Ls_nested_spawn: .asciz "fn f() { let t = spawn { 12 }; return await t + 3 }; f()"
 .Ls_nested_for: .asciz "fn f() { par_for(0, 4, i => { i + 1 }); return 73 }; f()"
 .Ls_s8_e2e:
-    .asciz "let ch = chan(16)\nlet p1 = spawn { for i in range_iter(1, 501) { send(ch, i) }; 0 }\nlet p2 = spawn { for i in range_iter(1, 501) { send(ch, i) }; 0 }\nlet s = 0\nlet n = 0\nwhile n < 1000 { s += recv(ch); n += 1 }\nawait p1\nawait p2\nclose(ch)\nif num_threads() >= 2 { s } else { -1 }"
+    .asciz "let ch = chan(16)\nlet p1 = spawn { for i in range_iter(1, 501) { send(ch, i) }; 0 }\nlet p2 = spawn { for i in range_iter(1, 501) { send(ch, i) }; 0 }\nmut s = 0\nmut n = 0\nwhile n < 1000 { s += recv(ch); n += 1 }\nawait p1\nawait p2\nclose(ch)\nif num_threads() >= 2 { s } else { -1 }"
 .Ls_s8_cons:
-    .asciz "let ch = chan(8)\nlet p1 = spawn { for i in range_iter(1, 101) { send(ch, i) }; 0 }\nlet p2 = spawn { for i in range_iter(101, 201) { send(ch, i) }; 0 }\nlet cons = spawn { let s = 0; let v = recv(ch); while v > 0 { s += v; v = recv(ch) }; s }\nawait p1\nawait p2\nclose(ch)\nawait cons"
+    .asciz "let ch = chan(8)\nlet p1 = spawn { for i in range_iter(1, 101) { send(ch, i) }; 0 }\nlet p2 = spawn { for i in range_iter(101, 201) { send(ch, i) }; 0 }\nlet cons = spawn { mut s = 0; mut v = recv(ch); while v > 0 { s += v; v = recv(ch) }; s }\nawait p1\nawait p2\nclose(ch)\nawait cons"
 
 .Ls_s9_bufs:
     .asciz "let ib = i64_buf(8)\nbuf_fill(ib, 10)\nib[0] += 5\nib[1] -= 3\nib[2] *= 4\nib[3] /= 2\nib[4] %= 7\nlet dst = i64_buf(8)\nbuf_copy(dst, 2, ib, 0, 5)\nlet fb = f64_buf(4)\nbuf_fill(fb, 2.5)\nfb[1] += 1.5\nlet ub = u8_buf(6)\nbuf_fill(ub, 65)\nub[2] += 2\nlet b0 = i64_buf(0)\nbuf_fill(b0, 9)\nlet b1 = i64_buf(1)\nbuf_fill(b1, 11)\nlet b3 = i64_buf(3)\nbuf_fill(b3, 13)\nlet b5 = i64_buf(5)\nbuf_fill(b5, 17)\nlet b17 = i64_buf(17)\nbuf_fill(b17, 19)\nlet f_ok = (b1[0] == 11 && b3[0] == 13 && b3[2] == 13 && b5[0] == 17 && b5[4] == 17 && b17[0] == 19 && b17[15] == 19 && b17[16] == 19)\nlet bad_n = i64_buf(-5)\nlet bad_hi = i64_buf(1073741825)\nlet ok = (f_ok && len(ib) == 8 && len(bad_n) == 0 && len(bad_hi) == 0 && dst[2] == 15 && dst[3] == 7 && dst[4] == 40 && dst[5] == 5 && dst[6] == 3 && int(fb[1]) == 4 && ub[0] == 65 && ub[2] == 67 && ib[99] == 0)\nif ok { 900 } else { -1 }"
@@ -90,19 +90,19 @@
 .Ls_s12_large:
     .asciz "let a1 = i64_buf(80000)\nlet a2 = i64_buf(80000)\nlet big = i64_buf(250000)\na1[79999] = 7\na2[0] = 8\nbig[249999] = 9\na1[79999] + a2[0] + big[249999] + a1[0] + big[0]"
 
-.Lnum_0: .asciz "let i = -7; while i < 27 { i = i + 1 }; i"
-.Lnum_1: .asciz "let i = 11; while i < 9 { i = i + 1 }; i"
-.Lnum_2: .asciz "let i = 9009; while i > 4095 { i = i - 1 }; i"
-.Lnum_3: .asciz "let i = 10; while i > 16 { i = i - 1 }; i"
-.Lnum_4: .asciz "fn down(x) { return x - 1 }; let i = 10; while i > 5 { i = down(i) }; i"
-.Lnum_5: .asciz "fn up(x) { while x < 18 { x = x + 1 }; return x }; up(3) + up(21)"
-.Lnum_6: .asciz "let i = 2; while i < 18 { i = i + 1 }"
-.Lnum_7: .asciz "let i = 1; while i < 8 { i = i + 2 }; i"
-.Lnum_8: .asciz "let i = 1; while i <= 8 { i = i + 1 }; i"
-.Lnum_9: .asciz "let j = 12; let i = 1; while i < 8 { i = j + 1 }; i"
-.Lnum_10: .asciz "let i = 1; while i < 8 { i = i + 1; if i == 4 { break } }; i"
-.Lnum_11: .asciz "let i = 1; let sum = 0; while i < 8 { i = i + 1; sum += i }; sum"
-.Lnum_12: .asciz "let x = 11; if x > 0 { while x < 40 { x = x + 1 } }; x"
+.Lnum_0: .asciz "mut i = -7; while i < 27 { i = i + 1 }; i"
+.Lnum_1: .asciz "mut i = 11; while i < 9 { i = i + 1 }; i"
+.Lnum_2: .asciz "mut i = 9009; while i > 4095 { i = i - 1 }; i"
+.Lnum_3: .asciz "mut i = 10; while i > 16 { i = i - 1 }; i"
+.Lnum_4: .asciz "fn down(x) { return x - 1 }; mut i = 10; while i > 5 { i = down(i) }; i"
+.Lnum_5: .asciz "fn up(x) { mut y = x; while y < 18 { y = y + 1 }; return y }; up(3) + up(21)"
+.Lnum_6: .asciz "mut i = 2; while i < 18 { i = i + 1 }"
+.Lnum_7: .asciz "mut i = 1; while i < 8 { i = i + 2 }; i"
+.Lnum_8: .asciz "mut i = 1; while i <= 8 { i = i + 1 }; i"
+.Lnum_9: .asciz "let j = 12; mut i = 1; while i < 8 { i = j + 1 }; i"
+.Lnum_10: .asciz "mut i = 1; while i < 8 { i = i + 1; if i == 4 { break } }; i"
+.Lnum_11: .asciz "mut i = 1; mut sum = 0; while i < 8 { i = i + 1; sum += i }; sum"
+.Lnum_12: .asciz "mut x = 11; if x > 0 { while x < 40 { x = x + 1 } }; x"
 .Lnum_13: .asciz "fn g(n) { if n <= 5 { return n }; return g(n - 2) + g(n - 3) }; g(17)"
 .Lnum_14: .asciz "fn h(k) { if k <= 0 { return k }; return h(k-1) + h(k-3) }; h(12)"
 .Lnum_15: .asciz "fn z(m) { if m <= 1 { return m }; return z(m-1) + z(m-1) }; z(14)"

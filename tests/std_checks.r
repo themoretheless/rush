@@ -108,6 +108,63 @@ fn check_llm() -> int {
   if argmax(k)!= -1 || len(softmax(v)) || len(top_tokens(v,2)) {return 50}
   return 0
 }
+fn check_columnar() -> int {
+  let o_id=i64_buf(6)
+  let o_tot=f64_buf(6)
+  let o_uids=i64_buf(6)
+  let u_mail=i64_buf(3)
+  o_id[0]=10;o_id[1]=20;o_id[2]=30;o_id[3]=40;o_id[4]=50;o_id[5]=60
+  o_tot[0]=1.5;o_tot[1]=5.5;o_tot[2]=2.5;o_tot[3]=6.5;o_tot[4]=7.5;o_tot[5]=3.5
+  o_uids[0]=1;o_uids[1]=2;o_uids[2]=0;o_uids[3]=1;o_uids[4]=2;o_uids[5]=0
+  u_mail[0]=101;u_mail[1]=202;u_mail[2]=303
+
+  let sel=i64_buf(6)
+  if f64_filter_gt(o_tot,2.0,i64_buf(5))!= -1 {return 60}
+  let m=f64_filter_gt(o_tot,2.0,sel)
+  if m!=5 || sel[0]!=1 || sel[1]!=2 || sel[2]!=3 || sel[3]!=4 || sel[4]!=5 {return 61}
+
+  let g1=i64_buf(5)
+  let g2=i64_buf(5)
+  if buf_gather(g1,o_id,sel,5)!=5 || g1[0]!=20 || g1[4]!=60 {return 62}
+  if buf_gather2(g2,u_mail,o_uids,sel,5)!=5 || g2[0]!=303 || g2[4]!=101 {return 63}
+
+  let sums=f64_buf(3)
+  if f64_scatter_add(sums,o_uids,o_tot,6)!=6 || !almost(sums[0],6.0) || !almost(sums[1],8.0) || !almost(sums[2],13.0) {return 64}
+
+  let e0=i64_buf(0)
+  let t0=f64_buf(0)
+  if buf_gather_join3(e0,t0,i64_buf(0),o_id,o_tot,u_mail,o_uids,sel)!=0 {return 65}
+
+  let o1=i64_buf(1)
+  let t1=f64_buf(1)
+  let m1=i64_buf(1)
+  if buf_gather_join3(o1,t1,m1,o_id,o_tot,u_mail,o_uids,sel)!=1 || o1[0]!=20 || !almost(t1[0],5.5) || m1[0]!=303 {return 66}
+
+  let o5=i64_buf(5)
+  let t5=f64_buf(5)
+  let m5=i64_buf(5)
+  if buf_gather_join3(o5,t5,m5,o_id,o_tot,u_mail,o_uids,sel)!=5 {return 67}
+  for k in irange(0,5) {
+    if o5[k]!=g1[k] || m5[k]!=g2[k] || !almost(t5[k],o_tot[sel[k]]) {return 68}
+  }
+
+  if buf_gather_join3(o5,f64_buf(4),m5,o_id,o_tot,u_mail,o_uids,sel)!= -1 {return 69}
+  if buf_gather_join3(o5,t5,i64_buf(4),o_id,o_tot,u_mail,o_uids,sel)!= -1 {return 70}
+  if buf_gather_join3(o5,t5,m5,o_id,o_tot,u_mail,o_uids,i64_buf(4))!= -1 {return 71}
+  if buf_gather_join3(sel,t5,m5,o_id,o_tot,u_mail,o_uids,sel)!= -1 {return 72}
+  if buf_gather_join3(o5,sel,m5,o_id,o_tot,u_mail,o_uids,sel)!= -1 {return 73}
+  if buf_gather_join3(o5,t5,sel,o_id,o_tot,u_mail,o_uids,sel)!= -1 {return 74}
+
+  sel[4]=6
+  if buf_gather_join3(o5,t5,m5,o_id,o_tot,u_mail,o_uids,sel)!= -1 {return 75}
+  sel[4]= -1
+  if buf_gather_join3(o5,t5,m5,o_id,o_tot,u_mail,o_uids,sel)!= -1 {return 76}
+  sel[4]=5
+  o_uids[5]=3
+  if buf_gather_join3(o5,t5,m5,o_id,o_tot,u_mail,o_uids,sel)!= -1 {return 77}
+  o_uids[5]=0
+  return 0
+}
 fn run_checks() -> int {
   let a=check_math()
   if a {return a}
@@ -115,6 +172,8 @@ fn run_checks() -> int {
   if b {return b}
   let c=check_llm()
   if c {return c}
+  let d=check_columnar()
+  if d {return d}
   return 1337
 }
 run_checks()

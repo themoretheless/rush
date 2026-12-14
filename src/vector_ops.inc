@@ -62,6 +62,8 @@ Lvo_tail:
     stp x22, x23, [sp, #16]
     stp x24, x25, [sp, #32]
     mov w22, w0
+    bic w20, w20, #TY_CONST
+    bic w21, w21, #TY_CONST
     mov w24, w20
     mov w25, w21
     cmp w22, #5

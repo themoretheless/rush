@@ -9,6 +9,9 @@ struct MixedCfg { const id:int, priv const secret:int, val:int, priv:int }
 fn make_mixed(id:int,sec:int,val:int,p:int) -> MixedCfg {
   return MixedCfg{id:id,secret:sec,val:val,priv:p}
 }
+fn sum_ro(b: const f64_buf) -> float {
+  return buf_iter(b) | sum()
+}
 fn readonly_checks() -> int {
   let p1=PointR{x:3,y:4}
   let p2=PointR{..p1}
@@ -28,6 +31,18 @@ fn readonly_checks() -> int {
   let mx2=MixedCfg{..mx,id:20}
   if mx.id!=10 || mx.secret!=77 || mx.val!=8 || mx.priv!=22 {return 163}
   if mx2.id!=20 || mx2.secret!=77 || mx2.val!=8 || mx2.priv!=22 {return 164}
+  let ro_x=10
+  mut rw_x=ro_x
+  rw_x+=5
+  let mut rw_y=1
+  rw_y=rw_x+ro_x
+  if rw_y!=25 {return 165}
+  let fb=f64_buf(3); fb[0]=1.5; fb[1]=2.5; fb[2]=3.0
+  let cf: const f64_buf = fb
+  if !near_f64(cf[0],1.5) || len(cf)!=3 || !near_f64(buf_iter(cf) | sum(),7.0) || !near_f64(sum_ro(fb),7.0) {return 166}
+  let va=array(2,vec3(1,2,3)); va[1]=vec3(4,5,6)
+  let ca: const Vec3[] = va
+  if len(ca)!=2 || !near_f64(ca[1].z,6.0) {return 167}
   return 0
 }
 fn tensors() -> int {

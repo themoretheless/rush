@@ -14,6 +14,18 @@ Lname_$0:
     .endif
     .long $1, $2, ($3 | ((1 << (4 * $2)) & 0xffffffff)), $4
 .endm
+// Variant carrying a 16-bit mutating-argument bitmask ($5) that rejects TY_CONST.
+.macro IO_ENTRY_W
+.section __TEXT,__cstring,cstring_literals
+Lname_$0:
+    .asciz "io_$0"
+.section __DATA_CONST,__const
+    .quad Lname_$0, _rush_io_$0
+    .if ($2 == 8) && (($3 >> 28) == 0)
+        .error "8-argument io builtin needs a typed final argument"
+    .endif
+    .long $1, ($2 | (($5) << 16)), ($3 | ((1 << (4 * $2)) & 0xffffffff)), $4
+.endm
 .section __DATA_CONST,__const
 .p2align 3
 .Lio_entries:
@@ -24,13 +36,13 @@ Lname_$0:
     IO_ENTRY mtl_compile,14, 3, 0x880, TY_INT
     IO_ENTRY mtl_buffer,13, 2, 0, TY_INT
     IO_ENTRY mtl_upload,13, 5, 0x700, TY_INT
-    IO_ENTRY mtl_read,  11, 5, 0x700, TY_INT
+    IO_ENTRY_W mtl_read, 11, 5, 0x700, TY_INT, 0x04
     IO_ENTRY mtl_run,   10, 6, 0x50, TY_INT
     IO_ENTRY mtl_error, 12, 0, 0, TY_STR
     IO_ENTRY ort_open, 11, 3, TY_STR, TY_INT
     IO_ENTRY ort_close,12, 1, 0, TY_INT
     IO_ENTRY ort_name, 11, 2, 0, TY_STR
-    IO_ENTRY ort_run,  10, 5, 0x75000, TY_INT
+    IO_ENTRY_W ort_run, 10, 5, 0x75000, TY_INT, 0x10
     IO_ENTRY serial, 9, 0, 0, TY_INT
     IO_ENTRY region,   9, 1, 0, TY_INT
     IO_ENTRY used,     7, 1, 0, TY_INT
@@ -46,38 +58,38 @@ Lname_$0:
     IO_ENTRY string,   9, 3, TY_U8_BUF, TY_STR
     IO_ENTRY realpath, 11, 1, TY_STR, TY_STR
     IO_ENTRY open,     7, 2, TY_STR, TY_INT
-    IO_ENTRY listdir, 10, 2, 0x78, TY_INT
+    IO_ENTRY_W listdir, 10, 2, 0x78, TY_INT, 0x02
     IO_ENTRY stat,     7, 2, TY_STR, TY_INT
-    IO_ENTRY aead,     7, 8, 0x70077770, TY_INT
-    IO_ENTRY sha256,   9, 4, 0x7007, TY_INT
-    IO_ENTRY hmac256, 10, 5, 0x70707, TY_INT
-    IO_ENTRY gzip,     7, 5, 0x70070, TY_INT
-    IO_ENTRY zstd,     7, 5, 0x70070, TY_INT
+    IO_ENTRY_W aead,    7, 8, 0x70077770, TY_INT, 0x80
+    IO_ENTRY_W sha256,  9, 4, 0x7007, TY_INT, 0x08
+    IO_ENTRY_W hmac256,10, 5, 0x70707, TY_INT, 0x10
+    IO_ENTRY_W gzip,    7, 5, 0x70070, TY_INT, 0x10
+    IO_ENTRY_W zstd,    7, 5, 0x70070, TY_INT, 0x10
     IO_ENTRY compare, 10, 5, 0x00707, TY_INT
-    IO_ENTRY mask64,  9, 6, 0x500005, TY_INT
-    IO_ENTRY compact64, 12, 5, 0x55005, TY_INT
+    IO_ENTRY_W mask64,  9, 6, 0x500005, TY_INT, 0x20
+    IO_ENTRY_W compact64,12, 5, 0x55005, TY_INT, 0x10
     IO_ENTRY map,      6, 3, 0, TY_U8_BUF
     IO_ENTRY rmdir,    8, 1, TY_STR, TY_INT
     IO_ENTRY mkdir,    8, 1, TY_STR, TY_INT
     IO_ENTRY rename,   9, 2, 0x88, TY_INT
     IO_ENTRY unlink,   9, 1, TY_STR, TY_INT
-    IO_ENTRY pread,    8, 5, 0x70, TY_INT
-    IO_ENTRY read,     7, 4, 0x70, TY_INT
+    IO_ENTRY_W pread,   8, 5, 0x70, TY_INT, 0x02
+    IO_ENTRY_W read,    7, 4, 0x70, TY_INT, 0x02
     IO_ENTRY write,    8, 4, 0x70, TY_INT
     IO_ENTRY seek,     7, 3, 0, TY_INT
     IO_ENTRY sync,     7, 1, 0, TY_INT
     IO_ENTRY truncate, 11, 2, 0, TY_INT
     IO_ENTRY close,    8, 1, 0, TY_INT
-    IO_ENTRY tokens,   9, 3, 0x507, TY_INT
+    IO_ENTRY_W tokens,  9, 3, 0x507, TY_INT, 0x04
     IO_ENTRY run,      6, 4, TY_U8_BUF, TY_INT
     IO_ENTRY spawn,    8, 3, TY_U8_BUF, TY_INT
     IO_ENTRY tls_make, 11, 3, 0x880, TY_INT
     IO_ENTRY tls_start,12, 3, 0x800, TY_INT
-    IO_ENTRY tls_step, 11, 5, 0x700, TY_INT
+    IO_ENTRY_W tls_step,11, 5, 0x700, TY_INT, 0x04
     IO_ENTRY tls_free, 11, 1, 0, TY_INT
     IO_ENTRY tls_alpn, 11, 2, 0x80, TY_INT
     IO_ENTRY tls_proto,12, 1, 0, TY_STR
-    IO_ENTRY tls_net,  10, 6, 0x700, TY_INT
+    IO_ENTRY_W tls_net, 10, 6, 0x700, TY_INT, 0x04
     IO_ENTRY quic_ctx, 11, 4, 0x8880, TY_INT
     IO_ENTRY quic_listen,14, 3, 0x80, TY_INT
     IO_ENTRY quic_port,12, 1, 0, TY_INT
@@ -85,22 +97,22 @@ Lname_$0:
     IO_ENTRY quic_dial,12, 4, 0x80, TY_INT
     IO_ENTRY quic_stream,14, 2, 0, TY_INT
     IO_ENTRY quic_accept_stream,21, 2, 0, TY_INT
-    IO_ENTRY quic_read,12, 5, 0x70, TY_INT
+    IO_ENTRY_W quic_read,12, 5, 0x70, TY_INT, 0x02
     IO_ENTRY quic_write,13, 6, 0x70, TY_INT
     IO_ENTRY quic_close,13, 1, 0, TY_INT
-    IO_ENTRY ip_bytes,11, 2, 0x78, TY_INT
+    IO_ENTRY_W ip_bytes,11, 2, 0x78, TY_INT, 0x02
     IO_ENTRY listen,   9, 3, TY_STR, TY_INT
     IO_ENTRY dial,     7, 2, TY_STR, TY_INT
     IO_ENTRY accept,   9, 1, 0, TY_INT
     IO_ENTRY socket,   9, 2, 0, TY_INT
     IO_ENTRY shutdown,11, 2, 0, TY_INT
-    IO_ENTRY random,   9, 3, TY_U8_BUF, TY_INT
-    IO_ENTRY poll,     7, 3, TY_U8_BUF, TY_INT
+    IO_ENTRY_W random,  9, 3, TY_U8_BUF, TY_INT, 0x01
+    IO_ENTRY_W poll,    7, 3, TY_U8_BUF, TY_INT, 0x01
     IO_ENTRY wait,     7, 3, 0, TY_INT
     IO_ENTRY sleep,    8, 1, 0, TY_INT
     IO_ENTRY net_dial, 11, 3, TY_STR, TY_INT
     IO_ENTRY net_accept,13, 2, 0, TY_INT
-    IO_ENTRY net_read, 11, 5, 0x70, TY_INT
+    IO_ENTRY_W net_read,11, 5, 0x70, TY_INT, 0x02
     IO_ENTRY net_write,12, 5, 0x70, TY_INT
     IO_ENTRY reap,     7, 2, 0, TY_INT
     IO_ENTRY now_ms,   9, 0, 0, TY_INT
@@ -108,23 +120,23 @@ Lname_$0:
     IO_ENTRY cpu_ns,   9, 0, 0, TY_INT
     IO_ENTRY ln1p32,   9, 1, TY_FLOAT, TY_FLOAT
     IO_ENTRY ln32,     7, 1, TY_FLOAT, TY_FLOAT
-    IO_ENTRY sparse_tile8, 15, 7, 0x7007, TY_FLOAT
-    IO_ENTRY scatter32, 12, 6, 0x7007, TY_INT
-    IO_ENTRY words8, 9, 4, 0x5007, TY_INT
-    IO_ENTRY token8, 9, 4, 0x7007, TY_INT
-    IO_ENTRY concat8,10, 4, 0x5707, TY_INT
-    IO_ENTRY gather8,10, 8, 0x55700557, TY_INT
-    IO_ENTRY ramp64, 9, 6, TY_I64_BUF, TY_INT
-    IO_ENTRY top64, 8, 6, 0x65076, TY_INT
-    IO_ENTRY tile8x4, 10, 6, 0x707, TY_INT
-    IO_ENTRY normalize32, 14, 4, 0x76, TY_INT
-    IO_ENTRY tile8, 8, 6, 0x707, TY_INT
-    IO_ENTRY matvec8, 10, 8, 0x66000707, TY_INT
+    IO_ENTRY_W sparse_tile8, 15, 7, 0x7007, TY_FLOAT, 0x08
+    IO_ENTRY_W scatter32, 12, 6, 0x7007, TY_INT, 0x08
+    IO_ENTRY_W words8,  9, 4, 0x5007, TY_INT, 0x08
+    IO_ENTRY token8,   9, 4, 0x7007, TY_INT
+    IO_ENTRY_W concat8,10, 4, 0x5707, TY_INT, 0x01
+    IO_ENTRY_W gather8,10, 8, 0x55700557, TY_INT, 0xE0
+    IO_ENTRY_W ramp64,  9, 6, TY_I64_BUF, TY_INT, 0x01
+    IO_ENTRY_W top64,   8, 6, 0x65076, TY_INT, 0x18
+    IO_ENTRY_W tile8x4,10, 6, 0x707, TY_INT, 0x04
+    IO_ENTRY_W normalize32, 14, 4, 0x76, TY_INT, 0x02
+    IO_ENTRY_W tile8,   8, 6, 0x707, TY_INT, 0x04
+    IO_ENTRY_W matvec8,10, 8, 0x66000707, TY_INT, 0x80
     IO_ENTRY neumaier,11, 3, TY_F64_BUF, TY_FLOAT
     IO_ENTRY dot32x,   9, 5, 0x707, TY_FLOAT
     IO_ENTRY doti8,    8, 5, 0x707, TY_INT
-    IO_ENTRY unit8,    8, 5, 0x707, TY_FLOAT
-    IO_ENTRY pack_i8, 10, 5, 0x707, TY_INT
+    IO_ENTRY_W unit8,   8, 5, 0x707, TY_FLOAT, 0x04
+    IO_ENTRY_W pack_i8,10, 5, 0x707, TY_INT, 0x04
     IO_ENTRY dot32,    8, 4, TY_U8_BUF, TY_FLOAT
     IO_ENTRY asin,     7, 1, TY_FLOAT, TY_FLOAT
     IO_ENTRY ln,       5, 1, TY_FLOAT, TY_FLOAT
@@ -135,9 +147,9 @@ Lname_$0:
     IO_ENTRY bits32,   9, 1, TY_FLOAT, TY_INT
     IO_ENTRY float32, 10, 1, 0, TY_FLOAT
     IO_ENTRY parse,    8, 1, TY_STR, TY_FLOAT
-    IO_ENTRY format,   9, 3, 0x107, TY_INT
-    IO_ENTRY short32, 10, 3, 0x107, TY_INT
-    IO_ENTRY shortest,11, 3, 0x107, TY_INT
+    IO_ENTRY_W format,  9, 3, 0x107, TY_INT, 0x01
+    IO_ENTRY_W short32,10, 3, 0x107, TY_INT, 0x01
+    IO_ENTRY_W shortest,11, 3, 0x107, TY_INT, 0x01
     .quad 0
 .text
 .p2align 2

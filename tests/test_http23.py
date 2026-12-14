@@ -167,7 +167,7 @@ fn rush_h2_srv(srv: int, cert: str, key: str) -> int {
   let hdr = u8_buf(9)
   let pay = u8_buf(1024)
   let vals = i64_buf(2)
-  let got = 0
+  mut got = 0
   while got < 2 {
     if h2_read_exact(tls, hdr, 0, 9, 3000) != 9 { return -13 }
     let ln = (hdr[0] << 16) + (hdr[1] << 8) + hdr[2]

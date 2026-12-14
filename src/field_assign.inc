@@ -24,7 +24,7 @@
     bl .Lparse_primary
     mov w23, w0
 .Lfield_next:
-    tst w23, #(TY_ARRAY | TY_TASK)
+    tst w23, #(TY_ARRAY | TY_TASK | TY_CONST)
     b.ne .Lpe_err
     cmp w23, #TY_STRUCT_BASE
     b.lt .Lpe_err
@@ -91,7 +91,11 @@
     bl .Lemit_auto_await
 91:
     cmp w0, w23
+    b.eq 92f
+    orr w9, w0, #TY_CONST
+    cmp w9, w23
     b.ne .Lpe_err
+92:
     cmp w21, #TOK_EQ
     b.eq 4f
     cmp w23, #TY_FLOAT

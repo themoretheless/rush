@@ -215,9 +215,10 @@
     mov w20, w0                 // tup_ty
     mov w21, w1                 // tup_slot
     tbnz w20, #15, .Ldt_err
-    cmp w20, #TY_STRUCT_BASE
+    bic w9, w20, #TY_CONST
+    cmp w9, #TY_STRUCT_BASE
     b.lt .Ldt_err
-    sub w9, w20, #TY_STRUCT_BASE
+    sub w9, w9, #TY_STRUCT_BASE
     add x2, x19, #COMP_STRUCTS_OFF
     lsl x3, x9, #11
     add x22, x2, x3             // StructDef*
@@ -235,7 +236,10 @@
     add x4, x22, #SDEF_FIELDS_OFF
     lsl x5, x24, #5
     add x4, x4, x5
-    ldr w25, [x4, #SFLD_TY_OFF] // elem_ty
+    ldr w0, [x4, #SFLD_TY_OFF]  // elem_ty
+    mov w1, w20
+    bl .Lpropagate_const
+    mov w25, w0
 
     bl .Lpeek_kind
     cmp w0, #TOK_LPAREN

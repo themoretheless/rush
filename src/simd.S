@@ -997,3 +997,162 @@ _rush_asm_buf_gather2:
 .Lbg2_err:
     mov x0, #-1
     ret
+
+// int64_t _rush_asm_buf_gather_join3(
+//   RushAsmBuf *x0_out_oid, RushAsmBuf *x1_out_tot, RushAsmBuf *x2_out_email,
+//   RushAsmBuf *x3_o_id,    RushAsmBuf *x4_o_tot,   RushAsmBuf *x5_u_email,
+//   RushAsmBuf *x6_o_uids,  RushAsmBuf *x7_sel)
+// Gathers 3 join columns in a single pass over sel:
+//   out_oid[i]=o_id[s], out_tot[i]=o_tot[s], out_email[i]=u_email[o_uids[s]] where s=sel[i].
+.p2align 4
+.globl _rush_asm_buf_gather_join3
+_rush_asm_buf_gather_join3:
+    cbz x0, .Lbgj3_err_fast
+    cbz x1, .Lbgj3_err_fast
+    cbz x2, .Lbgj3_err_fast
+    cbz x3, .Lbgj3_err_fast
+    cbz x4, .Lbgj3_err_fast
+    cbz x5, .Lbgj3_err_fast
+    cbz x6, .Lbgj3_err_fast
+    cbz x7, .Lbgj3_err_fast
+    cmp x0, x7
+    ccmp x1, x7, #4, ne
+    ccmp x2, x7, #4, ne
+    b.eq .Lbgj3_err_fast
+    ldr x9, [x0, #BUF_ES_OFF]
+    cmp x9, #8
+    ldr x9, [x1, #BUF_ES_OFF]
+    ccmp x9, #8, #0, eq
+    ldr x9, [x2, #BUF_ES_OFF]
+    ccmp x9, #8, #0, eq
+    ldr x9, [x3, #BUF_ES_OFF]
+    ccmp x9, #8, #0, eq
+    ldr x9, [x4, #BUF_ES_OFF]
+    ccmp x9, #8, #0, eq
+    ldr x9, [x5, #BUF_ES_OFF]
+    ccmp x9, #8, #0, eq
+    ldr x9, [x6, #BUF_ES_OFF]
+    ccmp x9, #8, #0, eq
+    ldr x9, [x7, #BUF_ES_OFF]
+    ccmp x9, #8, #0, eq
+    b.ne .Lbgj3_err_fast
+    ldr x9, [x0, #BUF_LEN_OFF]
+    ldr x10, [x1, #BUF_LEN_OFF]
+    cmp x10, x9
+    b.lo .Lbgj3_err_fast
+    ldr x10, [x2, #BUF_LEN_OFF]
+    cmp x10, x9
+    b.lo .Lbgj3_err_fast
+    ldr x10, [x7, #BUF_LEN_OFF]
+    cmp x10, x9
+    b.lo .Lbgj3_err_fast
+    cbz x9, .Lbgj3_zero
+
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    str x9, [sp, #96]
+
+    ldr x19, [x0, #BUF_DATA_OFF]
+    ldr x20, [x1, #BUF_DATA_OFF]
+    ldr x21, [x2, #BUF_DATA_OFF]
+    ldp x22, x27, [x3, #BUF_DATA_OFF]
+    ldp x23, x10, [x4, #BUF_DATA_OFF]
+    cmp x10, x27
+    csel x27, x10, x27, lo
+    ldp x24, x25, [x5, #BUF_DATA_OFF]
+    ldp x26, x10, [x6, #BUF_DATA_OFF]
+    cmp x10, x27
+    csel x27, x10, x27, lo
+    ldr x28, [x7, #BUF_DATA_OFF]
+    mov x8, x9
+    cmp x8, #4
+    b.lo .Lbgj3_tail
+.Lbgj3_loop4:
+    ldp x10, x11, [x28], #16
+    ldp x12, x13, [x28], #16
+    cmp x10, x27
+    b.hs .Lbgj3_err
+    cmp x11, x27
+    b.hs .Lbgj3_err
+    cmp x12, x27
+    b.hs .Lbgj3_err
+    cmp x13, x27
+    b.hs .Lbgj3_err
+
+    ldr x14, [x22, x10, lsl #3]
+    ldr x15, [x22, x11, lsl #3]
+    ldr x16, [x22, x12, lsl #3]
+    ldr x17, [x22, x13, lsl #3]
+    stp x14, x15, [x19], #16
+    stp x16, x17, [x19], #16
+
+    ldr x14, [x23, x10, lsl #3]
+    ldr x15, [x23, x11, lsl #3]
+    ldr x16, [x23, x12, lsl #3]
+    ldr x17, [x23, x13, lsl #3]
+    stp x14, x15, [x20], #16
+    stp x16, x17, [x20], #16
+
+    ldr x10, [x26, x10, lsl #3]
+    ldr x11, [x26, x11, lsl #3]
+    ldr x12, [x26, x12, lsl #3]
+    ldr x13, [x26, x13, lsl #3]
+    cmp x10, x25
+    b.hs .Lbgj3_err
+    cmp x11, x25
+    b.hs .Lbgj3_err
+    cmp x12, x25
+    b.hs .Lbgj3_err
+    cmp x13, x25
+    b.hs .Lbgj3_err
+
+    ldr x14, [x24, x10, lsl #3]
+    ldr x15, [x24, x11, lsl #3]
+    ldr x16, [x24, x12, lsl #3]
+    ldr x17, [x24, x13, lsl #3]
+    stp x14, x15, [x21], #16
+    stp x16, x17, [x21], #16
+
+    sub x8, x8, #4
+    cmp x8, #4
+    b.hs .Lbgj3_loop4
+.Lbgj3_tail:
+    cbz x8, .Lbgj3_done
+    ldr x10, [x28], #8
+    cmp x10, x27
+    b.hs .Lbgj3_err
+    ldr x14, [x22, x10, lsl #3]
+    str x14, [x19], #8
+    ldr x15, [x23, x10, lsl #3]
+    str x15, [x20], #8
+    ldr x10, [x26, x10, lsl #3]
+    cmp x10, x25
+    b.hs .Lbgj3_err
+    ldr x14, [x24, x10, lsl #3]
+    str x14, [x21], #8
+    sub x8, x8, #1
+    b .Lbgj3_tail
+.Lbgj3_done:
+    ldr x0, [sp, #96]
+    b .Lbgj3_ret
+.Lbgj3_err:
+    mov x0, #-1
+.Lbgj3_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+.Lbgj3_zero:
+    mov x0, #0
+    ret
+.Lbgj3_err_fast:
+    mov x0, #-1
+    ret

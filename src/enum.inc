@@ -129,6 +129,9 @@
 1:
     cmp w24, w26
     b.eq 2f
+    orr w9, w26, #TY_CONST
+    cmp w9, w24
+    b.eq 2f
     cmp w24, #TY_FLOAT
     b.ne .Lec_reject
     cbnz w26, .Lec_reject
@@ -286,6 +289,7 @@
     sub x9, x9, #1
     tbnz x9, #14, 71f
     tbnz x9, #15, 71f
+    bic x9, x9, #TY_CONST
     cmp x9, #TY_STRUCT_BASE
     b.lt 71f
     sub x10, x9, #TY_STRUCT_BASE
@@ -587,9 +591,10 @@
 .Lcp_tuple:
     cbz w24, .Lcp_err           // bare tuple at top level of enum match is invalid
     tbnz w20, #15, .Lcp_err
-    cmp w20, #TY_STRUCT_BASE
+    bic w9, w20, #TY_CONST
+    cmp w9, #TY_STRUCT_BASE
     b.lt .Lcp_err
-    sub w26, w20, #TY_STRUCT_BASE
+    sub w26, w9, #TY_STRUCT_BASE
     add x2, x19, #COMP_STRUCTS_OFF
     lsl x3, x26, #11
     add x27, x2, x3             // StructDef*
@@ -605,7 +610,10 @@
     add x4, x27, #SDEF_FIELDS_OFF
     lsl x5, x26, #5
     add x4, x4, x5
-    ldr w9, [x4, #SFLD_TY_OFF]  // elem_ty
+    ldr w0, [x4, #SFLD_TY_OFF]  // elem_ty
+    mov w1, w20
+    bl .Lpropagate_const
+    mov w9, w0
     stp x9, x27, [sp, #-16]!    // preserve elem_ty & sdef temporarily
     mov x0, #0
     mov w1, w9
@@ -667,9 +675,10 @@
 .Lcp_not_wild:
     // Determine if expected_ty is an enum
     tbnz w20, #15, .Lcp_non_enum
-    cmp w20, #TY_STRUCT_BASE
+    bic w9, w20, #TY_CONST
+    cmp w9, #TY_STRUCT_BASE
     b.lt .Lcp_non_enum
-    sub w26, w20, #TY_STRUCT_BASE
+    sub w26, w9, #TY_STRUCT_BASE
     add x2, x19, #COMP_STRUCTS_OFF
     lsl x3, x26, #11
     add x27, x2, x3             // StructDef*
@@ -720,8 +729,11 @@
     cmp x0, #0
     b.lt .Lcp_not_variant
     mov w26, w0                 // tag
-    mov w27, w1                 // pay_ty
     mov w28, w2                 // has_pay
+    mov w0, w1
+    mov w1, w20
+    bl .Lpropagate_const
+    mov w27, w0                 // pay_ty
 
     // Emit tag check: load val_slot -> x0, ldr x0, [x0, #0], cmp x0, #tag, b.ne fail
     ldr w9, [x23]               // fail_n
@@ -867,9 +879,10 @@
     mov w20, w0
 1:
     tbnz w20, #15, .Lm_reject
-    cmp w20, #TY_STRUCT_BASE
+    bic w9, w20, #TY_CONST
+    cmp w9, #TY_STRUCT_BASE
     b.lt .Lm_reject
-    sub w21, w20, #TY_STRUCT_BASE
+    sub w21, w9, #TY_STRUCT_BASE
     str w21, [sp, #108]         // enum_sid
     add x2, x19, #COMP_STRUCTS_OFF
     lsl x3, x21, #11
@@ -905,8 +918,7 @@
     b.hs .Lm_reject_restore
 
     str wzr, [sp, #144]         // arm_fail_n = 0
-    ldr w0, [sp, #108]
-    add w0, w0, #TY_STRUCT_BASE
+    mov w0, w20
     ldr w1, [sp, #112]
     add x2, sp, #360            // arm_fail_patches[16] at [360..487]
     add x3, sp, #144            // &arm_fail_n
@@ -960,6 +972,13 @@
 61:
     cmp w24, w10
     b.eq 7f
+    orr w9, w24, #TY_CONST
+    orr w11, w10, #TY_CONST
+    cmp w9, w11
+    b.ne 62f
+    str w9, [sp, #116]
+    b 7f
+62:
     ldr w9, [sp, #96]           // is_expr
     cbnz w9, .Lm_reject_restore
     mov w10, #TY_INT
@@ -1114,9 +1133,10 @@
     mov w21, w0
 6:
     tbnz w21, #15, .Lil_reject
-    cmp w21, #TY_STRUCT_BASE
+    bic w9, w21, #TY_CONST
+    cmp w9, #TY_STRUCT_BASE
     b.lt .Lil_reject
-    sub w9, w21, #TY_STRUCT_BASE
+    sub w9, w9, #TY_STRUCT_BASE
     add x2, x19, #COMP_STRUCTS_OFF
     lsl x3, x9, #11
     add x2, x2, x3
@@ -1194,6 +1214,13 @@
 9:
     cmp w0, w20
     b.eq 91f
+    orr w9, w0, #TY_CONST
+    orr w10, w20, #TY_CONST
+    cmp w9, w10
+    b.ne 90f
+    mov w20, w9
+    b 91f
+90:
     ldr w9, [sp, #64]
     cbnz w9, .Lil_reject_rest
     mov w20, #TY_INT

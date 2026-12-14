@@ -82,6 +82,7 @@
     str wzr, [x24, #SDEF_IS_TUPLE_OFF]
     mov w9, #1
     str w9, [x24, #SDEF_IS_RECORD_OFF]
+    str wzr, [x24, #SDEF_IS_CONST_OFF]
     str w21, [x24, #SDEF_NFIELDS_OFF]
     add x4, x24, #SDEF_FIELDS_OFF
     mov w5, #0
@@ -279,9 +280,10 @@
     mov w21, w0
 1:
     tbnz w21, #15, .Lplr_reject
-    cmp w21, #TY_STRUCT_BASE
+    bic w9, w21, #TY_CONST
+    cmp w9, #TY_STRUCT_BASE
     b.lt .Lplr_reject
-    sub w25, w21, #TY_STRUCT_BASE
+    sub w25, w9, #TY_STRUCT_BASE
     add x2, x19, #COMP_STRUCTS_OFF
     lsl x3, x25, #11
     add x2, x2, x3
@@ -329,7 +331,10 @@
     cmp x0, #0
     b.lt .Lplr_reject
     mov w24, w0                 // field_idx
-    mov w27, w1                 // field_ty
+    mov w0, w1
+    mov w1, w21
+    bl .Lpropagate_const
+    mov w27, w0                 // field_ty
 
     mov x0, x26
     bl .Lis_wildcard_tok

@@ -190,6 +190,17 @@ def diagnostics():
         "const struct P { x: int }; let p = P { x: 1 }; p.x = 2",
         "struct Mix { const id: int, val: int }; let m = Mix { id: 1, val: 2 }; m.id = 3",
         "const struct P { x: int }; const struct Q { x: int }; let p = P { x: 1 }; Q { ..p }",
+        "let x = 1; x = 2",
+        "let x = 1; x += 1",
+        "const x = 1; x = 2",
+        "fn f(x: int) -> int { x = 2; return x }; f(1)",
+        "let b = f64_buf(2); let c: const f64_buf = b; c[0] = 1.0",
+        "let b = f64_buf(2); let c: const f64_buf = b; c[0] += 1.0",
+        "let b = f64_buf(2); let c: const f64_buf = b; buf_fill(c, 1.0)",
+        "let dst: const i64_buf = i64_buf(2); buf_copy(dst, 0, i64_buf(2), 0, 2)",
+        "fn bad(c: const f64_buf) -> f64_buf { return c }; bad(f64_buf(1))",
+        "fn take_mut(b: f64_buf) -> int { return len(b) }; let c: const f64_buf = f64_buf(1); take_mut(c)",
+        "use math\nlet a = array(2, vec3(0,0,0)); let ca: const Vec3[] = a; ca[0] = vec3(1,1,1)",
         "sin(0)",
     ):
         for flag in ("--check", "--emit-asm"):

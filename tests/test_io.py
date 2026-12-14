@@ -338,7 +338,7 @@ with tempfile.TemporaryDirectory() as root:
     evaluate("""
 let fd=io_open(io_arg(0),0)
 let x=io_map(fd,0,65536)
-let count=0
+mut count=0
 for i in irange(0,2500) {
   io_region(17)
   let a=io_map(fd,i+1,32769)

@@ -199,6 +199,7 @@
 #define TY_STR                  8
 #define TY_CLI_PRINTED          9
 #define TY_STRUCT_BASE          16
+#define TY_CONST                8192
 #define TY_TASK                 16384
 #define TY_TASK_INT             (TY_TASK | TY_INT)
 #define TY_TASK_FLOAT           (TY_TASK | TY_FLOAT)

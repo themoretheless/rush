@@ -171,7 +171,13 @@
 .Lskip_type_annot:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
+02:
     bl .Lpeek_kind
+    cmp w0, #TOK_KW_CONST
+    b.ne 03f
+    bl .Ladvance
+    b 02b
+03:
     cmp w0, #TOK_LPAREN
     b.ne 01f
     bl .Lskip_paren_block
@@ -335,6 +341,25 @@
     stp x22, x23, [sp, #32]
 
     bl .Lpeek_kind
+    cmp w0, #TOK_KW_CONST
+    b.ne 0f
+    bl .Ladvance
+    bl .Lparse_type
+    mov w21, w0
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, .Lpt_err_ret_int
+    tbnz w21, #13, .Lpt_err_after
+    tbnz w21, #14, .Lpt_err_after
+    tbnz w21, #15, 1f
+    cmp w21, #TY_STRUCT_BASE
+    b.hs 1f
+    sub w9, w21, #TY_I64_BUF
+    cmp w9, #(TY_U8_BUF - TY_I64_BUF)
+    b.hi .Lpt_err_after
+1:
+    orr w21, w21, #TY_CONST
+    b .Lpt_ret_w21
+0:
     cmp w0, #TOK_LPAREN
     b.eq .Lpt_tuple
     cmp w0, #TOK_LBRACE
@@ -551,6 +576,7 @@
     RUSH_REJECT
 .Lpt_err_ret_int:
     mov w0, #TY_INT
+    b .Lpt_done
 .Lpt_tuple:
     bl .Ladvance                // consume '('
     mov w22, #0                 // count
@@ -1065,6 +1091,8 @@
     ldr x9, [x19, #COMP_PENDING_GT]
     cbnz x9, .Lutp_fail
     bl .Lpeek_kind
+    cmp w0, #TOK_KW_CONST
+    b.eq .Lutp_const
     cmp w0, #TOK_LPAREN
     b.eq .Lutp_tuple
     cmp w0, #TOK_LBRACE
@@ -1075,7 +1103,31 @@
     mov x25, x0                 // ident tok
     bl .Ladvance
     b .Lutp_ident
+.Lutp_const:
+    bl .Ladvance
+    tbnz w20, #14, .Lutp_fail
+    bic w9, w20, #TY_CONST
+    tbnz w9, #15, 10f
+    cmp w9, #TY_STRUCT_BASE
+    b.hs 10f
+    sub w10, w9, #TY_I64_BUF
+    cmp w10, #(TY_U8_BUF - TY_I64_BUF)
+    b.hi .Lutp_fail
+10:
+    mov w0, w9
+    mov x1, x21
+    mov w2, w22
+    mov x3, x23
+    bl .Lunify_type_pattern
+    cbnz w0, .Lutp_fail
+    cmn w1, #1
+    b.eq 11f
+    orr w1, w1, #TY_CONST
+11:
+    mov w0, #0
+    b .Lutp_ret
 .Lutp_tuple:
+    tbnz w20, #13, .Lutp_fail
     tbnz w20, #15, .Lutp_fail
     tbnz w20, #14, .Lutp_fail
     cmp w20, #TY_STRUCT_BASE
@@ -1119,6 +1171,7 @@
     b .Lutp_ret
 
 .Lutp_rec:
+    tbnz w20, #13, .Lutp_fail
     tbnz w20, #15, .Lutp_fail
     tbnz w20, #14, .Lutp_fail
     cmp w20, #TY_STRUCT_BASE
@@ -1312,6 +1365,7 @@
     ldr x1, [x19, #COMP_PENDING_GT]
     str x0, [sp, #96]           // end_pos
     str x1, [sp, #120]          // end_pending_gt
+    tbnz w20, #13, .Lutp_fail
     tbnz w20, #14, .Lutp_fail
     cbz w28, 2f
     tbz w20, #15, .Lutp_fail
@@ -1383,6 +1437,9 @@
     ldr x9, [x19, #COMP_ERR]
     cbnz x9, .Lutp_fail
     cmp w20, w26
+    b.eq 6f
+    orr w9, w20, #TY_CONST
+    cmp w9, w26
     b.eq 6f
     cbnz w20, .Lutp_fail
     cmp w26, #TY_FLOAT
@@ -1589,7 +1646,7 @@
     tbz w0, #14, 1f
     bl .Lemit_auto_await
 1:
-    tst w0, #(TY_ARRAY | TY_TASK)
+    tst w0, #(TY_ARRAY | TY_TASK | TY_CONST)
     b.ne .Lp_undef
     cmp w0, #TY_STRUCT_BASE
     b.lt .Lp_undef

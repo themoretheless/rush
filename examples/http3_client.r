@@ -41,7 +41,7 @@ fn h3_read_varint(buf: u8_buf, off: int, end: int, out: i64_buf) -> int {
   let tag = (first >> 6) & 3
   let nbytes = 1 << tag
   if off + nbytes > end { return -1 }
-  let v = first & 63
+  mut v = first & 63
   for i in irange(1, nbytes) {
     v = (v << 8) + buf[off + i]
   }
@@ -50,7 +50,7 @@ fn h3_read_varint(buf: u8_buf, off: int, end: int, out: i64_buf) -> int {
 }
 
 fn qpack_encode_get(buf: u8_buf, off: int, host: str, path: str) -> int {
-  let p = off
+  mut p = off
   buf[p] = 0                  // Required Insert Count = 0
   buf[p + 1] = 0              // Delta Base = 0
   p += 2
@@ -93,16 +93,16 @@ fn qpack_static_status(idx: int) -> int {
 
 fn qpack_decode_status(buf: u8_buf, off: int, end: int) -> int {
   if off + 2 > end { return -1 }
-  let p = off + 2             // skip Required Insert Count & Delta Base
-  let found = 0
+  mut p = off + 2             // skip Required Insert Count & Delta Base
+  mut found = 0
   while p < end {
     let b = buf[p]
     if (b & 128) != 0 {
       if (b & 64) == 0 { return -1 }
-      let idx = b & 63
+      mut idx = b & 63
       p += 1
       if idx == 63 {
-        let m = 0
+        mut m = 0
         while p < end {
           let cb = buf[p]
           p += 1
@@ -159,7 +159,7 @@ fn h3_get(qconn: int, host: str, path: str, timeout_ms: int) -> H3Response {
   let hdrs = u8_buf(512)
   let qlen = qpack_encode_get(hdrs, 0, host, path)
   let req = u8_buf(1024)
-  let p = h3_write_varint(req, 0, 1)      // HEADERS frame type 0x01
+  mut p = h3_write_varint(req, 0, 1)      // HEADERS frame type 0x01
   p = h3_write_varint(req, p, qlen)
   for i in irange(0, qlen) { req[p + i] = hdrs[i] }
   let total_req = p + qlen
@@ -172,7 +172,7 @@ fn h3_get(qconn: int, host: str, path: str, timeout_ms: int) -> H3Response {
 
   let cap = 16384
   let raw = u8_buf(cap)
-  let total = 0
+  mut total = 0
   while total < cap {
     let n = io_quic_read(strm, raw, total, cap - total, timeout_ms)
     if n < 0 {
@@ -185,10 +185,10 @@ fn h3_get(qconn: int, host: str, path: str, timeout_ms: int) -> H3Response {
   io_quic_close(strm)
 
   let tmp = i64_buf(1)
-  let rp = 0
-  let status = 0
+  mut rp = 0
+  mut status = 0
   let body_buf = u8_buf(cap)
-  let body_len = 0
+  mut body_len = 0
   while rp < total {
     rp = h3_read_varint(raw, rp, total, tmp)
     if rp < 0 { return H3Response { status: 0, body: "", err: -71 } }
@@ -207,7 +207,7 @@ fn h3_get(qconn: int, host: str, path: str, timeout_ms: int) -> H3Response {
     rp += flen
   }
 
-  let body = ""
+  mut body = ""
   if body_len > 0 { body = io_string(body_buf, 0, body_len) }
   return H3Response { status: status, body: body, err: 0 }
 }
@@ -240,23 +240,23 @@ fn h3_srv_worker(strm: int, ch) -> int {
     send(ch, 0)
     return 0
   }
-  let total = n
+  mut total = n
   while total < 4096 {
     let m = io_quic_read(strm, req, total, 4096 - total, 3000)
     if m <= 0 { break }
     total += m
   }
   let tmp = i64_buf(1)
-  let rp = h3_read_varint(req, 0, total, tmp)
+  mut rp = h3_read_varint(req, 0, total, tmp)
   if rp < 0 || tmp[0] != 1 { io_quic_close(strm); send(ch, -100); return -71 }
   rp = h3_read_varint(req, rp, total, tmp)
   if rp < 0 { io_quic_close(strm); send(ch, -100); return -71 }
   let qlen = tmp[0]
-  let path_val = 0
+  mut path_val = 0
   for i in irange(rp, rp + qlen) {
     if req[i] == 47 {
-      let j = i + 1
-      let v = 0
+      mut j = i + 1
+      mut v = 0
       while j < rp + qlen && req[j] >= 48 && req[j] <= 57 {
         v = v * 10 + (req[j] - 48)
         j += 1
@@ -293,7 +293,7 @@ fn h3_srv_accept_streams(conn: int, count: int) -> int {
     if s < 0 { return s }
     spawn h3_srv_worker(s, ch)
   }
-  let ok = 0
+  mut ok = 0
   for i in irange(0, count + 1) {
     ok += recv(ch)
   }

@@ -46,6 +46,7 @@ Laot_names:
     AOT_HELPER asm_buf_copy
     AOT_HELPER asm_buf_gather
     AOT_HELPER asm_buf_gather2
+    AOT_HELPER asm_buf_gather_join3
     AOT_HELPER asm_f64_filter_gt
     AOT_HELPER asm_f64_scatter_add
     AOT_HELPER asm_f64_matmul

@@ -28,7 +28,7 @@ fn parse_http_status(buf: u8_buf, limit: int) -> int {
 }
 
 fn build_get_req(buf: u8_buf, host: str, path: str) -> int {
-  let p = u8_write_str(buf, 0, "GET ")
+  mut p = u8_write_str(buf, 0, "GET ")
   p += u8_write_str(buf, p, path)
   p += u8_write_str(buf, p, " HTTP/1.1")
   p = write_crlf(buf, p)
@@ -54,7 +54,7 @@ fn http_get(host: str, port: int, path: str, timeout_ms: int) -> HttpResponse {
 
   let cap = 16384
   let resp = u8_buf(cap)
-  let total = 0
+  mut total = 0
   while total < cap {
     let n = io_net_read(fd, resp, total, cap - total, timeout_ms)
     if n < 0 {
@@ -73,7 +73,7 @@ fn http_get(host: str, port: int, path: str, timeout_ms: int) -> HttpResponse {
 
   let body_off = hdr_end + 4
   let body_len = total - body_off
-  let body = ""
+  mut body = ""
   if body_len > 0 { body = io_string(resp, body_off, body_len) }
   return HttpResponse { status: st, body: body, err: 0 }
 }
@@ -84,7 +84,7 @@ fn handle_conn(c: int, val: int) -> int {
   if rn < 0 { io_close(c); return rn }
   io_sleep(25)
   let wbuf = u8_buf(256)
-  let p = u8_write_str(wbuf, 0, "HTTP/1.1 200 OK")
+  mut p = u8_write_str(wbuf, 0, "HTTP/1.1 200 OK")
   p = write_crlf(wbuf, p)
   p += u8_write_str(wbuf, p, "Connection: close")
   p = write_crlf(wbuf, p)
