@@ -16,9 +16,21 @@
     stp x26, x27, [sp, #64]
     str x28, [sp, #80]
 
+    bl .Lcapture_rhs_start
+    str x0, [sp, #120]          // lhs_start
+    str x1, [sp, #128]          // lhs_tok
+    mov w9, #1
+    str w9, [sp, #140]          // has_lhs_start = 1
     bl .Lparse_unary
+    ldr x9, [x19, #COMP_POS]
+    str x9, [sp, #136]          // lhs_end
     mov w20, w0                 // cur_ty
     mov w21, w1                 // is_fmul
+    b .Lpp_loop
+
+.Lpp_loop_next:
+    str wzr, [sp, #140]
+    str xzr, [sp, #128]
 
 .Lpp_loop:
     ldr x9, [x19, #COMP_ERR]
@@ -48,10 +60,10 @@
     bl .Lemit_call_abs
     bic w20, w20, #TY_TASK
     cmp w20, #TY_FLOAT
-    b.ne .Lpp_loop
+    b.ne .Lpp_loop_next
     movz w0, #0x9E67, lsl #16   // fmov d0, x0
     bl .Lemit
-    b .Lpp_loop
+    b .Lpp_loop_next
 
 .Lpp_postfix:
     mov w0, w20
@@ -59,7 +71,7 @@
     mov w20, w0
     ldr x9, [x19, #COMP_ERR]
     cbnz x9, .Lpp_done
-    b .Lpp_loop
+    b .Lpp_loop_next
 
 .Lpp_call:
     bl .Lcur_tok
@@ -91,7 +103,7 @@
     bl .Lemit
 2:
     mov w20, #TY_INT
-    b .Lpp_loop
+    b .Lpp_loop_next
 
 .Lpp_chk_float:
     // Builtin cast: | float / | float()
@@ -116,7 +128,7 @@
     mov w0, w20
     bl .Lcoerce_d0
     mov w20, #TY_FLOAT
-    b .Lpp_loop
+    b .Lpp_loop_next
 
 .Lpp_user_fn:
     mov x0, x28
@@ -124,6 +136,11 @@
     cmp x0, #-1
     b.eq .Lpp_err
     mov w22, w0                 // fn_idx
+    add x2, x19, #COMP_FNS_OFF
+    lsl x3, x22, #6
+    add x2, x2, x3
+    ldr w9, [x2, #FNDEF_ASYNC_OFF]
+    str w9, [sp, #144]          // is_async
     str xzr, [sp, #112]         // has_explicit_targs = 0
 
     // Optional explicit generic type args: only when FnDef is generic and '<Ident'
@@ -161,6 +178,7 @@
     str x0, [sp, #112]
 
 .Lpp_prep_args:
+    str xzr, [sp, #152]         // mut_arg_mask = 0
     tbz w20, #14, 10f
     mov w0, w22
     mov w1, #0
@@ -170,6 +188,77 @@
     bl .Lemit_auto_await
     mov w20, w0
 10:
+    // Record arg 0 in mut_arg_mask if param 0 is `mut` and non-shareable bare ident.
+    mov w0, w20
+    bl .Lis_shareable
+    cbnz w0, 101f
+    ldr x1, [sp, #128]          // lhs_tok
+    cbz x1, 101f
+    ldr x0, [sp, #120]
+    ldr x9, [sp, #136]
+    add x10, x0, #1
+    cmp x9, x10
+    b.ne 101f
+    mov w0, w22
+    mov w1, #0
+    bl .Lfn_param_is_mut
+    cbz w0, 101f
+    ldr x0, [sp, #128]
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    bl .Lfind_local_in
+    cbz x0, 101f
+    ldr w9, [x0, #LOC_SLOT_OFF]
+    mov x10, #1
+    lsl x10, x10, x9
+    str x10, [sp, #152]
+101:
+    ldr w9, [sp, #144]
+    cbz w9, 11f
+    // Region escape check for async piped LHS
+    ldr x9, [x19, #COMP_REGION_DEPTH]
+    cbz x9, 102f
+    cmp w20, #TY_FLOAT
+    b.ls 102f
+    cmp w20, #TY_CHAN
+    b.eq 102f
+    ldr x1, [sp, #128]
+    cbz x1, .Lpp_conc_err
+    ldr x0, [sp, #120]
+    ldr x9, [sp, #136]
+    add x10, x0, #1
+    cmp x9, x10
+    b.ne .Lpp_conc_err
+    mov x0, x1
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    bl .Lfind_local_in
+    cbz x0, 102f
+    ldr w9, [x0, #LOC_MUT_OFF]
+    lsr w9, w9, #8
+    cbnz w9, .Lpp_reg_err
+102:
+    mov w0, w20
+    bl .Lis_shareable
+    cbnz w0, 11f
+    ldr x0, [sp, #120]          // lhs_start
+    ldr x1, [sp, #128]          // lhs_tok
+    ldr x9, [sp, #136]          // lhs_end
+    cbz x1, 12f
+    add x10, x0, #1
+    cmp x9, x10
+    b.ne 12f
+    mov x0, x1
+    mov w1, #-1
+    bl .Ltry_move_ident_tok
+    cbnz w0, .Lpp_done
+    b 11f
+12:
+    ldr w9, [sp, #140]
+    cbz w9, .Lpp_conc_err
+    bl .Lis_fresh_alloc_start
+    cbz w0, .Lpp_conc_err
+11:
     mov w23, #1                 // argc = 1 (piped LHS is arg0)
     and x24, x20, #0xFFFF       // arg_types_lo
     str xzr, [sp, #88]          // arg_types_hi = 0
@@ -188,6 +277,9 @@
     mov w0, w20
     bl .Lemit_push              // push arg0
 .Lpp_extra_args:
+    bl .Lcapture_rhs_start
+    str x0, [sp, #120]
+    str x1, [sp, #128]
     bl .Lparse_expr
     mov w25, w0
     ldr x9, [x19, #COMP_ERR]
@@ -201,6 +293,78 @@
     bl .Lemit_auto_await
     mov w25, w0
 10:
+    // No-alias check for dual-mut bare locals
+    mov w0, w25
+    bl .Lis_shareable
+    cbnz w0, 103f
+    ldr x1, [sp, #128]
+    cbz x1, 103f
+    ldr x0, [sp, #120]
+    ldr x9, [x19, #COMP_POS]
+    add x10, x0, #1
+    cmp x9, x10
+    b.ne 103f
+    mov w0, w22
+    mov w1, w23
+    bl .Lfn_param_is_mut
+    cbz w0, 103f
+    ldr x0, [sp, #128]
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    bl .Lfind_local_in
+    cbz x0, 103f
+    ldr w9, [x0, #LOC_SLOT_OFF]
+    ldr x10, [sp, #152]
+    lsr x11, x10, x9
+    tbnz x11, #0, .Lpp_alias_err
+    mov x11, #1
+    lsl x11, x11, x9
+    orr x10, x10, x11
+    str x10, [sp, #152]
+103:
+    ldr w9, [sp, #144]
+    cbz w9, 100f
+    // Region escape check for async extra arg
+    ldr x9, [x19, #COMP_REGION_DEPTH]
+    cbz x9, 104f
+    cmp w25, #TY_FLOAT
+    b.ls 104f
+    cmp w25, #TY_CHAN
+    b.eq 104f
+    ldr x1, [sp, #128]
+    cbz x1, .Lpp_conc_err
+    ldr x0, [sp, #120]
+    ldr x9, [x19, #COMP_POS]
+    add x10, x0, #1
+    cmp x9, x10
+    b.ne .Lpp_conc_err
+    mov x0, x1
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    bl .Lfind_local_in
+    cbz x0, 104f
+    ldr w9, [x0, #LOC_MUT_OFF]
+    lsr w9, w9, #8
+    cbnz w9, .Lpp_reg_err
+104:
+    mov w0, w25
+    bl .Lis_shareable
+    cbnz w0, 100f
+    ldr x0, [sp, #120]
+    ldr x1, [sp, #128]
+    cbz x1, 101f
+    ldr x9, [x19, #COMP_POS]
+    add x10, x0, #1
+    cmp x9, x10
+    b.ne 101f
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
+    cbnz w0, .Lpp_done
+    b 100f
+101:
+    bl .Lis_fresh_alloc_start
+    cbz w0, .Lpp_err
+100:
     cmp w23, #8
     b.hs .Lpp_err
     and x2, x25, #0xFFFF
@@ -337,8 +501,26 @@
     b.eq .Lpp_postfix
     cmp w0, #TOK_LBRACKET
     b.eq .Lpp_postfix
-    b .Lpp_loop
+    b .Lpp_loop_next
 
+.Lpp_alias_err:
+    mov x0, #-1
+    RUSH_ERR ERR_MUT_ALIAS
+    mov w20, #TY_INT
+    mov w21, #0
+    b .Lpp_done
+.Lpp_reg_err:
+    mov x0, #-1
+    RUSH_ERR ERR_REGION_ESCAPE
+    mov w20, #TY_INT
+    mov w21, #0
+    b .Lpp_done
+.Lpp_conc_err:
+    mov x0, #-1
+    RUSH_ERR ERR_CONCURRENCY
+    mov w20, #TY_INT
+    mov w21, #0
+    b .Lpp_done
 .Lpp_err:
     mov x0, #-1
     RUSH_REJECT

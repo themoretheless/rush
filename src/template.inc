@@ -26,6 +26,7 @@
     tbnz w0, #14, .Lp_undef
     tbz w0, #15, .Lp_undef
     and w21, w0, #32767
+    bic w21, w21, #TY_CONST
     mov w0, #TOK_RPAREN
     bl .Lexpect
     adrp x0, _rush_io_instance@GOTPAGE
@@ -39,10 +40,11 @@
     ldr x9, [x19, #COMP_SESSION]
     cbnz x9, .Lp_undef
     bl .Lparse_expr
+    tst w0, #(TY_ARRAY | TY_TASK)
+    b.ne .Lp_undef
+    bic w0, w0, #TY_CONST
     cmp w0, #TY_STRUCT_BASE
     b.lo .Lp_undef
-    tst w0, #(TY_ARRAY | TY_TASK | TY_CONST)
-    b.ne .Lp_undef
     mov w21, w0
     mov w0, #TOK_RPAREN
     bl .Lexpect

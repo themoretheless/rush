@@ -48,10 +48,11 @@ fn make_user(n: str, a: int) -> { name: str, age: int } {
   return { name: n, age: a }
 }
 
-let u = make_user("Alex", 25)
+mut u = make_user("Alex", 25)
 u.age = 26
 let { name, age } = u
-let { name: alias_n, age: _ } = u
+let u2 = make_user("Alex", 25)
+let { name: alias_n, age: _ } = u2
 let p = Pt { x: 10, y: 2.5 }
 let { x, y } = p
 let nested = { pos: { x: 3, y: 4 }, score: 1.5 }

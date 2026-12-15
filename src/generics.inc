@@ -173,7 +173,7 @@
     mov x29, sp
 02:
     bl .Lpeek_kind
-    cmp w0, #TOK_KW_CONST
+    cmp w0, #TOK_KW_READONLY
     b.ne 03f
     bl .Ladvance
     b 02b
@@ -341,7 +341,7 @@
     stp x22, x23, [sp, #32]
 
     bl .Lpeek_kind
-    cmp w0, #TOK_KW_CONST
+    cmp w0, #TOK_KW_READONLY
     b.ne 0f
     bl .Ladvance
     bl .Lparse_type
@@ -459,6 +459,12 @@
     mov w2, #3
     bl .Ltok_eq
     cbnz w0, .Lpt_is_str
+    mov x0, x20
+    adrp x1, .Ls_atomic_i64@PAGE
+    add x1, x1, .Ls_atomic_i64@PAGEOFF
+    mov w2, #10
+    bl .Ltok_eq
+    cbnz w0, .Lpt_is_atomic
 
     // Task[T] type constructor (nested Task[Task[...]] and Task[...][] rejected)
     mov x0, x20
@@ -555,6 +561,9 @@
     b .Lpt_prim_no_arr
 .Lpt_is_str:
     mov w21, #TY_STR
+    b .Lpt_prim_no_arr
+.Lpt_is_atomic:
+    mov w21, #TY_ATOMIC_I64
 .Lpt_prim_no_arr:
     ldr x9, [x19, #COMP_PENDING_GT]
     cbnz x9, .Lpt_ret_w21
@@ -1000,13 +1009,24 @@
 
 // Check if parameter w1 of FnDef[w0] has type annotation starting with 'Task' -> w0 = 1/0
 .Lfn_param_wants_task:
-    stp x29, x30, [sp, #-64]!
+    mov w2, #0
+    b .Lfn_param_query
+
+// Check if parameter w1 of FnDef[w0] is declared 'mut' -> w0 = 1/0
+.Lfn_param_is_mut:
+    mov w2, #1
+
+// w0 = fn_idx, w1 = param_idx, w2 = mode (0=wants Task, 1=is mut) -> w0 = 1/0
+.Lfn_param_query:
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x20, x21, [sp, #16]
     stp x22, x23, [sp, #32]
     stp x24, x25, [sp, #48]
+    str x26, [sp, #64]
     mov w20, w0                 // fn_idx
     mov w21, w1                 // param_idx
+    mov w26, w2                 // mode
     ldr x22, [x19, #COMP_POS]
     ldr x23, [x19, #COMP_PENDING_GT]
     mov w25, #0                 // res = 0
@@ -1034,11 +1054,21 @@
     cmp w0, #TOK_RPAREN
     b.eq .Lfpwt_done
     cbz w0, .Lfpwt_done
+    mov w0, #TOK_KW_MUT
+    bl .Lmatch
+    cbz w26, 10f
+    cmp w24, w21
+    b.ne 10f
+    mov w25, w0
+    b .Lfpwt_done
+10:
+    bl .Lpeek_kind
     cmp w0, #TOK_IDENT
     b.ne .Lfpwt_done
     bl .Ladvance
     mov w0, #TOK_COLON
     bl .Lmatch
+    cbnz w26, 2f
     cmp w24, w21
     b.ne 2f
     cbz w0, .Lfpwt_done
@@ -1064,10 +1094,11 @@
     str x22, [x19, #COMP_POS]
     str x23, [x19, #COMP_PENDING_GT]
     mov w0, w25
+    ldr x26, [sp, #64]
     ldp x24, x25, [sp, #48]
     ldp x22, x23, [sp, #32]
     ldp x20, x21, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #80
     ret
 
 // Unify type syntax at COMP_POS against actual_ty (w0).
@@ -1091,7 +1122,7 @@
     ldr x9, [x19, #COMP_PENDING_GT]
     cbnz x9, .Lutp_fail
     bl .Lpeek_kind
-    cmp w0, #TOK_KW_CONST
+    cmp w0, #TOK_KW_READONLY
     b.eq .Lutp_const
     cmp w0, #TOK_LPAREN
     b.eq .Lutp_tuple
@@ -1512,6 +1543,10 @@
     bl .Lpeek_kind
     cmp w0, #TOK_RPAREN
     b.eq .Lift_params_done
+    mov w0, #TOK_KW_MUT
+    bl .Lmatch
+    mov w24, w0                 // param_is_mut
+    bl .Lpeek_kind
     cmp w0, #TOK_IDENT
     b.ne .Lift_err
     cmp w23, w21
@@ -1527,7 +1562,17 @@
     cmp w23, #4
     csel x5, x5, x6, lo
     lsr x5, x5, x4
-    and w0, w5, #0xFFFF
+    and w25, w5, #0xFFFF
+    bl .Lpeek_kind
+    cmp w0, #TOK_KW_READONLY
+    b.eq 10f
+    cbz w24, 11f
+    tbnz w25, #13, .Lift_err
+    b 10f
+11:
+    bic w25, w25, #TY_CONST
+10:
+    mov w0, w25
     add x1, sp, #80
     mov w2, w22
     add x3, sp, #144
@@ -1640,7 +1685,14 @@
     b.ne 0f
     bl .Ladvance                // consume first '.'
     bl .Ladvance                // consume second '.'
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
     bl .Lparse_expr             // w0 = base_ty, runtime x0 = base_ptr
+    mov w23, w0
+    ldp x0, x1, [sp], #16
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
+    mov w0, w23
     ldr x9, [x19, #COMP_ERR]
     cbnz x9, .Lp_undef
     tbz w0, #14, 1f
@@ -1696,8 +1748,13 @@
     b.lt .Lpgli_err
     mov w24, w0                 // field_idx
     mov x25, x1                 // field_ty_tok_pos
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
     bl .Lparse_expr
     mov w26, w0                 // val_ty
+    ldp x0, x1, [sp], #16
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
     ldr x9, [x19, #COMP_ERR]
     cbnz x9, .Lpgli_err
     tbz w26, #14, 91f

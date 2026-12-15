@@ -40,14 +40,14 @@ with tempfile.TemporaryDirectory() as temp:
     compare(root, "async fn square(x) {return x*x}; let t=spawn {7}; await square(12) + await t", 151)
     compare(root, "fn f(x) {let t=spawn {3};return x+await t}; f(26)", 29)
     compare(root, "range_iter(0,10000) | map(x => 2*x+1) | par_sum()", 100000000)
-    compare(root, """let b=u8_buf(64)
+    compare(root, """mut b=u8_buf(64)
 let fd=io_open(io_arg(0),2)
 if fd>=0 {io_close(fd)}
 let n=u8_write_str(b,0,"ёж %x; .globl _main")
 io_write(1,b,0,n)
 io_argc()+12""", (14, "ёж %x; .globl _main".encode()), root/"created", "--io", status=True)
     compare(root, "-1", (1,b""), status=True)
-    compare(root, """let b=u8_buf(16)
+    compare(root, """mut b=u8_buf(16)
 io_ip_bytes("::1",b)==16 && b[15]==1 && io_ip_bytes("127.0.0.5",b)==4 && b[3]==5 &&
 io_ip_bytes("127.0.0.1",u8_buf(4)) == -22 && io_ip_bytes("host",b)== -22""", 1)
     for path in ["scatter_checks.r","template_checks.r","gather_checks.r","vector_checks.r"]:
@@ -67,8 +67,8 @@ struct Big { padding: int, x: int }
 fn read(a,b,c,d,e,f,g,h) {return a.x + h[1].x}
 let s = S299{x:11}
 let t = Big{padding:101,x:22}
-let sa = array(3,s)
-let ta = array(2,t)
+let sa = array(3,S299{x:11})
+let ta = array(2,Big{padding:101,x:22})
 q2099(read(s,0,0,0,0,0,0,sa)+read(t,0,0,0,0,0,0,sa)+read(s,0,0,0,0,0,0,ta))""", 2187)
     for code in ('io_argc()', 'let bad = '):
         (root/"bad.r").write_text(code)

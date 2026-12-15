@@ -27,6 +27,7 @@
 #define GRP_CANCEL_OFF          0
 #define GRP_ACTIVE_OFF          4
 #define GRP_CLEANUP_HEAD_OFF    8
+#define GRP_PREV_OFF            16
 #define GRP_SIZE                64
 
 // Async JIT Task layout (size = 128 bytes, 64B aligned)
@@ -128,7 +129,7 @@
 #define TOK_KW_SPAWN            13
 #define TOK_KW_LET              14
 #define TOK_KW_MUT              15
-#define TOK_KW_CONST            16
+#define TOK_KW_READONLY         16
 #define TOK_KW_IF               17
 #define TOK_KW_ELSE             18
 #define TOK_KW_WHILE            19
@@ -141,6 +142,7 @@
 #define TOK_KW_STRUCT           26
 #define TOK_KW_ENUM             27
 #define TOK_KW_MATCH            28
+#define TOK_KW_REGION           29
 
 #define TOK_LPAREN              30
 #define TOK_RPAREN              31
@@ -181,6 +183,7 @@
 #define TOK_SHL                 65
 #define TOK_SHR                 66
 #define TOK_PERCENT_EQ          67
+#define TOK_KW_SCOPE            68
 
 // Single-owner session region. Chunks beyond the primary are linked.
 #define REGION_PRIMARY          0
@@ -192,6 +195,7 @@
 // Expression / variable types in direct ARM64 JIT
 #define TY_INT                  0
 #define TY_FLOAT                1
+#define TY_ATOMIC_I64           3
 #define TY_CHAN                 4
 #define TY_I64_BUF              5
 #define TY_F64_BUF              6
@@ -228,5 +232,19 @@
 #define RES_VAL_OFF             16
 #define RES_BYTES_OFF           24
 #define RES_SIZE                32
+
+// Compiler Diagnostic Error Codes
+#define ERR_GENERIC             0
+#define ERR_SYNTAX              1
+#define ERR_UNDEFINED           10
+#define ERR_USE_AFTER_MOVE      11
+#define ERR_IMMUTABLE           12
+#define ERR_TYPE_MISMATCH       20
+#define ERR_ARITY               21
+#define ERR_FIELD               22
+#define ERR_REGION_ESCAPE       30
+#define ERR_MUT_ALIAS           31
+#define ERR_CONCURRENCY         32
+#define ERR_SCOPE_ESCAPE        33
 
 #endif // RUSH_ASM_DEFS_INC

@@ -4,12 +4,12 @@ use gfx3d
 fn near_f64(a:float,b:float) -> int {return abs(a-b)<0.000000000001}
 fn same3(a:Vec3,b:Vec3) -> int {return length3(a-b)<0.000000000001}
 
-const struct PointR { x:int, y:int }
-struct MixedCfg { const id:int, priv const secret:int, val:int, priv:int }
+readonly struct PointR { x:int, y:int }
+struct MixedCfg { readonly id:int, priv readonly secret:int, val:int, priv:int }
 fn make_mixed(id:int,sec:int,val:int,p:int) -> MixedCfg {
   return MixedCfg{id:id,secret:sec,val:val,priv:p}
 }
-fn sum_ro(b: const f64_buf) -> float {
+fn sum_ro(b: readonly f64_buf) -> float {
   return buf_iter(b) | sum()
 }
 fn readonly_checks() -> int {
@@ -20,16 +20,16 @@ fn readonly_checks() -> int {
   let v1=vec3(1,2,3)
   let v2=Vec3{..v1,z:9.0}
   if !near_f64(v1.z,3.0) || !near_f64(v2.x,1.0) || !near_f64(v2.z,9.0) {return 161}
-  let mb=f64_buf(4)
-  let mat=matrix(2,2,mb)
+  mut mb=f64_buf(4)
+  mut mat=matrix(2,2,mb)
   mat.data[0]=7.5
   let mat2=Matrix{..mat,}
   if !near_f64(mat2.data[0],7.5) || mat2.rows!=2 {return 162}
-  let mx=make_mixed(10,77,5,11)
+  mut mx=make_mixed(10,77,5,11)
   mx.val=8
   mx.priv=22
-  let mx2=MixedCfg{..mx,id:20}
   if mx.id!=10 || mx.secret!=77 || mx.val!=8 || mx.priv!=22 {return 163}
+  let mx2=MixedCfg{..mx,id:20}
   if mx2.id!=20 || mx2.secret!=77 || mx2.val!=8 || mx2.priv!=22 {return 164}
   let ro_x=10
   mut rw_x=ro_x
@@ -37,47 +37,48 @@ fn readonly_checks() -> int {
   let mut rw_y=1
   rw_y=rw_x+ro_x
   if rw_y!=25 {return 165}
-  let fb=f64_buf(3); fb[0]=1.5; fb[1]=2.5; fb[2]=3.0
-  let cf: const f64_buf = fb
-  if !near_f64(cf[0],1.5) || len(cf)!=3 || !near_f64(buf_iter(cf) | sum(),7.0) || !near_f64(sum_ro(fb),7.0) {return 166}
-  let va=array(2,vec3(1,2,3)); va[1]=vec3(4,5,6)
-  let ca: const Vec3[] = va
+  mut fb=f64_buf(3); fb[0]=1.5; fb[1]=2.5; fb[2]=3.0
+  if !near_f64(sum_ro(fb),7.0) {return 166}
+  let cf: readonly f64_buf = fb
+  if !near_f64(cf[0],1.5) || len(cf)!=3 || !near_f64(buf_iter(cf) | sum(),7.0) || !near_f64(sum_ro(cf),7.0) {return 166}
+  mut va=array(2,vec3(1,2,3)); va[1]=vec3(4,5,6)
+  let ca: readonly Vec3[] = va
   if len(ca)!=2 || !near_f64(ca[1].z,6.0) {return 167}
   return 0
 }
 fn tensors() -> int {
-  let x=f64_buf(24)
+  mut x=f64_buf(24)
   for i in irange(0,24) {x[i]=i}
-  let t=tensor3(x,2,3,4)
+  mut t=tensor3(x,2,3,4)
   if !is_contiguous(t) || t.stride[0]!=12 || t.stride[1]!=4 || t.stride[2]!=1 {return 1}
-  let s=slice_axis(swap_axes(t,0,1),0,1,3)
+  mut s=slice_axis(swap_axes(t,0,1),0,1,3)
   if !tensor_valid(s) || s.offset!=4 || is_contiguous(s) || s.count!=16 {return 2}
-  let j=i64_buf(3)
+  mut j=i64_buf(3)
   j[1]=1;j[2]=2
   let k=tensor_offset(s,j)
   if k!=18 || t.shape[0]!=2 || t.offset || t.data[k]!=18.0 {return 3}
   s.data[k]=43.0
-  let packed=pack_tensor(s)
+  mut packed=pack_tensor(s)
   if x[18]!=43.0 || packed.data[6]!=43.0 || packed.data[8]!=8.0 || !is_contiguous(packed) {return 4}
   packed.data[6]=99.0
   if x[18]!=43.0 || tensor_offset(t,i64_buf(4))>=0 {return 5}
   j[1]=2
   if tensor_offset(s,j)!= -1 || swap_axes(s,2,3).count || slice_axis(t,1,-1,1).count {return 6}
-  let dims=i64_buf(2)
+  mut dims=i64_buf(2)
   dims[0]=4;dims[1]=4
-  let v=reshape(packed,dims)
+  mut v=reshape(packed,dims)
   if v.data!=packed.data || reshape(s,dims).count || reshape(t,dims).count {return 7}
   dims[1]=0
   if v.shape[1]!=4 || tensor(x,dims).count || tensor2(x,9223372036854775807,4).count {return 8}
   let m=tensor_matrix(swap_axes(v,0,1))
   if m.rows!=4 || m.cols!=4 || m.data[9]!=99.0 || tensor_matrix(v).data!=v.data {return 9}
-  let b=tensor4(x,1,2,3,4)
+  mut b=tensor4(x,1,2,3,4)
   if !tensor_valid(b) || tensor3(x,1,1,1).count || tensor_view(x,dims,0).count {return 10}
   b.stride[2]=99999
   if tensor_valid(b) || pack_tensor(b).count {return 11}
-  let r=reverse_axis(t,2)
+  mut r=reverse_axis(t,2)
   if !tensor_valid(r) || r.offset!=3 || r.stride[2]!= -1 || is_contiguous(r) {return 12}
-  let rj=i64_buf(3)
+  mut rj=i64_buf(3)
   rj[0]=1;rj[1]=2;rj[2]=0
   if tensor_offset(r,rj)!=23 || !is_contiguous(reverse_axis(r,2)) {return 13}
   let rs=slice_axis(r,2,1,3)
@@ -106,7 +107,7 @@ fn transforms() -> int {
   if !near_f64(length3(n),1) || !near_f64(dot3(n,transform_direction3(total,vec3(2,-1,0))),0) {return 25}
   let flat=transform3(v,q,vec3(0,1,1))
   if inverse3(flat).valid || !same3(transform_normal3(flat,v),vec3(0,0,0)) {return 26}
-  let xyz=f64_buf(300000)
+  mut xyz=f64_buf(300000)
   for i in irange(0,100000) {
     xyz[i*3]=1;xyz[i*3+1]=2;xyz[i*3+2]=3
   }
@@ -125,8 +126,8 @@ fn mesh_checks() -> int {
   let sun=light3(vec3(0,0,1),1)
   let red=rgb(255,0,0)
   let blue=rgb(0,0,255)
-  let box=box3(vec3(2,2,2))
-  let frame=frame3(canvas(65,65))
+  mut box=box3(vec3(2,2,2))
+  mut frame=frame3(canvas(65,65))
   let near=transform3(vec3(0,0,-4),quat(0,0,0,1),vec3(1,1,1))
   let far=transform3(vec3(0,0,-6),quat(0,0,0,1),vec3(1,1,1))
   if !draw_mesh3(frame,cam,box,near,red,sun) || !near_f64(frame.depth[2112],7.0/9.0) {return 31}
@@ -137,11 +138,11 @@ fn mesh_checks() -> int {
   if pixel(frame.color,32,32)!=blue {return 34}
   draw_mesh3(frame,cam,box,near,red,sun)
   if pixel(frame.color,32,32)!=red || !near_f64(frame.depth[2112],7.0/9.0) {return 35}
-  let vertices=f64_buf(9)
+  mut vertices=f64_buf(9)
   vertices[0]= -1;vertices[1]= -1;vertices[2]= -2
   vertices[3]=1;vertices[4]= -1;vertices[5]= -2
   vertices[7]=1;vertices[8]=0
-  let ids=i64_buf(3)
+  mut ids=i64_buf(3)
   ids[1]=1;ids[2]=2
   let tri=mesh_tensor3(tensor2(vertices,3,3),ids)
   clear3(frame,0)
@@ -159,13 +160,13 @@ fn mesh_checks() -> int {
   return 0
 }
 fn cache_checks() -> int {
-  let c=kv_cache(2,2,2,1)
-  let other=kv_cache(2,2,2,1)
+  mut c=kv_cache(2,2,2,1)
+  mut other=kv_cache(2,2,2,1)
   if !kv_valid(c) || kv_valid(kv_cache(0,4,2,2)) || kv_valid(kv_cache(4,4,9999999999,2)) {return 50}
   let q=f64_buf(8)
-  let k=f64_buf(4)
-  let v=f64_buf(2)
-  let out=f64_buf(4)
+  mut k=f64_buf(4)
+  mut v=f64_buf(2)
+  mut out=f64_buf(4)
   v[0]=11;v[1]=23
   if len(kv_attention(c,q)) || !kv_step_into(c,q,k,v,out) {return 51}
   if out[0]!=11.0 || out[1]!=11.0 || out[2]!=23.0 || out[3]!=23.0 {return 52}
@@ -183,28 +184,28 @@ fn cache_checks() -> int {
   return 0
 }
 fn math_ray_llm_checks() -> int {
-  let ad=f64_buf(4)
+  mut ad=f64_buf(4)
   ad[0]=0.0;ad[1]=2.0;ad[2]=1.0;ad[3]=3.0
   let am=matrix(2,2,ad)
-  let rhs=f64_buf(2)
+  mut rhs=f64_buf(2)
   rhs[0]=4.0;rhs[1]=7.0
-  let sol=solve(am,rhs)
+  mut sol=solve(am,rhs)
   if len(sol)!=2 || !near_f64(sol[0],1.0) || !near_f64(sol[1],2.0) {return 70}
-  let mv=f64_buf(2)
+  mut mv=f64_buf(2)
   if !matvec_into(am,sol,mv) || !near_f64(mv[0],4.0) || !near_f64(mv[1],7.0) {return 71}
   if matvec_into(am,sol,sol) || matvec_into(am,sol,ad) {return 72}
-  let mo=matrix(2,2,f64_buf(4))
+  mut mo=matrix(2,2,f64_buf(4))
   if !matmul_into(am,am,mo) || !near_f64(mo.data[0],2.0) || !near_f64(mo.data[3],11.0) {return 73}
-  let ra=matrix(3,5,f64_buf(15))
-  let rb=matrix(5,11,f64_buf(55))
-  let rc=matrix(3,11,f64_buf(33))
+  mut ra=matrix(3,5,f64_buf(15))
+  mut rb=matrix(5,11,f64_buf(55))
+  mut rc=matrix(3,11,f64_buf(33))
   for i in irange(0,15) {ra.data[i]=float(i+1)}
   for i in irange(0,55) {rb.data[i]=float(i%7+1)}
   if !matmul_into(ra,rb,rc) || matmul_into(ra,rb,ra) {return 82}
   mut chk=0.0
   for k in irange(0,5) {chk+=ra.data[2*5+k]*rb.data[k*11+10]}
   if !near_f64(rc.data[2*11+10],chk) {return 83}
-  let sing=f64_buf(4)
+  mut sing=f64_buf(4)
   sing[0]=1.0;sing[1]=2.0;sing[2]=2.0;sing[3]=4.0
   if len(solve(matrix(2,2,sing),rhs)) {return 74}
   let cam=look_at(vec3(0,0,0),vec3(0,0,-1),vec3(0,1,0),radians(90),1,10)
@@ -214,15 +215,15 @@ fn math_ray_llm_checks() -> int {
   let hit=ray_triangle3(r,vec3(-1,-1,-3),vec3(1,-1,-3),vec3(0,1,-3))
   if !near_f64(hit,3.0) {return 76}
   if ray_triangle3(r,vec3(2,2,-3),vec3(3,2,-3),vec3(2,3,-3))>=0.0 {return 77}
-  let rx=f64_buf(4)
+  mut rx=f64_buf(4)
   rx[0]=1.0;rx[1]=0.0;rx[2]=0.0;rx[3]=1.0
   if !rope_into(rx,1,10000.0) || !near_f64(rx[0],cos(1.0)) || !near_f64(rx[1],sin(1.0)) {return 78}
   if rope_into(f64_buf(3),1,10000.0) || rope_into(rx,-1,10000.0) {return 79}
-  let w=f64_buf(4)
+  mut w=f64_buf(4)
   w[0]=1.0;w[1]=1.0;w[2]=1.0;w[3]=1.0
-  let rn=f64_buf(4)
+  mut rn=f64_buf(4)
   if !rms_norm_into(rx,w,0.000001,rn) || !near_f64(rn[0]*rn[0]+rn[1]*rn[1]+rn[2]*rn[2]+rn[3]*rn[3],4.0*2.0/(2.0+0.000004)) {return 80}
-  let sw=f64_buf(4)
+  mut sw=f64_buf(4)
   if !swiglu_into(w,w,sw) || !near_f64(sw[0],silu(1.0)) {return 81}
   return 0
 }
@@ -242,15 +243,15 @@ fn pipeline_checks() -> int {
   let fmin=range_iter(0,10) | map(x => float(x)* -0.5) | min()
   let fmax=range_iter(0,10) | map(x => float(x)* -0.5) | max()
   if !near_f64(fmin,-4.5) || !near_f64(fmax,0.0) {return 101}
-  let ib=i64_buf(6)
+  mut ib=i64_buf(6)
   for i in irange(0,6) {ib[i]=i*3+1}
   let bias=2
   if (buf_iter(ib) | skip(1) | take(4) | map(x => x+bias) | filter(x => x%2==0) | sum())!=18 {return 102}
-  let fb=f64_buf(5)
+  mut fb=f64_buf(5)
   for i in irange(0,5) {fb[i]=float(i)*0.5-1.0}
   if !near_f64(buf_iter(fb) | filter(x => x>=0.0) | sum(),1.5) {return 103}
   if !near_f64(buf_iter(fb) | min(),-1.0) || !near_f64(buf_iter(fb) | max(),1.0) {return 104}
-  let ub=u8_buf(4)
+  mut ub=u8_buf(4)
   ub[0]=10;ub[1]=200;ub[2]=55;ub[3]=250
   if (buf_iter(ub) | filter(x => x>50) | par_sum())!=505 {return 105}
   if (buf_iter(ub) | filter(x => x>100) | first())!=200 || !(buf_iter(ub) | filter(x => x==55) | any()) {return 106}
@@ -258,37 +259,37 @@ fn pipeline_checks() -> int {
   if (range_iter(0,1000000) | all(x => x<50)) {return 108}
   if !(range_iter(0,5) | filter(x => x>10) | all(x => x==0)) {return 109}
   if !(buf_iter(fb) | filter(x => x>=0.0) | all(x => x<=1.0)) {return 110}
-  let out_i=i64_buf(3)
+  mut out_i=i64_buf(3)
   let nw_i=range_iter(1,10) | filter(x => x%2==0) | map(x => x*10) | collect_into(out_i)
   if nw_i!=3 || out_i[0]!=20 || out_i[1]!=40 || out_i[2]!=60 {return 111}
-  let out_f=f64_buf(4)
+  mut out_f=f64_buf(4)
   let nw_f=buf_iter(fb) | map(x => x+1.0) | filter(x => x>1.0) | collect_into(out_f)
   if nw_f!=2 || !near_f64(out_f[0],1.5) || !near_f64(out_f[1],2.0) {return 112}
-  let out_u=u8_buf(2)
+  mut out_u=u8_buf(2)
   let nw_u=buf_iter(ub) | filter(x => x>100) | collect_into(out_u)
   if nw_u!=2 || out_u[0]!=200 || out_u[1]!=250 {return 113}
   if (range_iter(0,10000) | par(4,256) | map(x => x*2) | sum())!=99990000 {return 114}
-  let big=f64_buf(1000)
+  mut big=f64_buf(1000)
   for i in irange(0,1000) {big[i]=float(i)}
   if !near_f64(buf_iter(big) | par(1,64) | par_sum(),499500.0) {return 115}
   if (buf_iter(big) | par(4,128) | filter(x => x>=500.0) | par_count())!=500 {return 116}
-  let tok=cancel_token(100)
+  mut tok=cancel_token(100)
   if tok.cancel_check() || !tok.cancel_charge(60) || tok.cancel_used()!=60 || tok.cancel_budget()!=100 {return 117}
   if !tok.cancel_set_budget(150) || tok.cancel_budget()!=150 || !tok.cancel_charge(50) || tok.cancel_check() || tok.cancel_charge(50) || !tok.cancel_check() {return 118}
-  let tok2=cancel_token(0)
+  mut tok2=cancel_token(0)
   if !tok2.cancel_charge(999) || !tok2.cancel_trigger() || !tok2.cancel_check() {return 119}
-  let q0=pipe_queue(4,0)
-  let tmp=f64_buf(4)
+  mut q0=pipe_queue(4,0)
+  mut tmp=f64_buf(4)
   if q0.pipe_cap()!=4 || q0.pipe_limit()!=4 || !q0.pipe_set_limit(2) || q0.pipe_limit()!=2 || q0.pipe_set_limit(5) {return 120}
   if !q0.pipe_push(1.0) || !q0.pipe_push(2.0) || q0.pipe_push(3.0) || q0.pipe_len()!=2 {return 121}
   if !q0.pipe_set_limit(3) || !q0.pipe_push(3.0) || q0.pipe_push(4.0) {return 122}
   if !q0.pipe_pop_into(tmp,0) || !q0.pipe_pop_into(tmp,1) || !q0.pipe_pop_into(tmp,2) || q0.pipe_pop_into(tmp,0) {return 123}
   if !near_f64(tmp[0],1.0) || !near_f64(tmp[1],2.0) || !near_f64(tmp[2],3.0) {return 124}
-  let q1=pipe_queue(2,1)
+  mut q1=pipe_queue(2,1)
   if !q1.pipe_push(10.0) || !q1.pipe_push(20.0) || !q1.pipe_push(30.0) || q1.pipe_dropped()!=1 {return 125}
   if !q1.pipe_set_policy(2) || q1.pipe_policy()!=2 || !q1.pipe_push(40.0) || q1.pipe_dropped()!=2 {return 126}
   if !q1.pipe_pop_into(tmp,0) || !q1.pipe_pop_into(tmp,1) || !near_f64(tmp[0],20.0) || !near_f64(tmp[1],40.0) {return 127}
-  let q2=pipe_queue(3,2)
+  mut q2=pipe_queue(3,2)
   q2.pipe_push(10.0);q2.pipe_push(20.0);q2.pipe_push(30.0);q2.pipe_push(40.0)
   if q2.pipe_dropped()!=1 || q2.pipe_pushed()!=4 || q2.pipe_len()!=3 {return 128}
   if !q2.pipe_pop_into(tmp,0) || !q2.pipe_pop_into(tmp,1) || !q2.pipe_pop_into(tmp,2) {return 129}
@@ -302,22 +303,22 @@ fn pipeline_checks() -> int {
   if !near_f64(vec3(3.0,4.0,0.0).unit3().length3(),1.0) || tmp.len()!=4 {return 134}
   let tr=tensor2(tmp,2,2).swap_axes(0,1).reverse_axis(1)
   if !tensor_valid(tr) || tr.stride[1]!= -2 {return 135}
-  let root=cancel_token(100)
-  let c1=cancel_child(root,80)
-  let c2=cancel_child(c1,50)
+  mut root=cancel_token(100)
+  mut c1=cancel_child(root,80)
+  mut c2=cancel_child(c1,50)
   if !c2.cancel_charge(40) || root.cancel_used()!=40 || c1.cancel_used()!=40 || c2.cancel_used()!=40 {return 136}
   if c2.cancel_charge(20) || c2.cancel_used()!=40 || c1.cancel_used()!=40 || !c2.cancel_check() {return 137}
-  let r2=cancel_token(0)
-  let ch1=cancel_child(r2,0)
-  let ch2=cancel_child(ch1,0)
+  mut r2=cancel_token(0)
+  mut ch1=cancel_child(r2,0)
+  mut ch2=cancel_child(ch1,0)
   if ch2.cancel_check() || !ch2.cancel_trigger() || !ch2.cancel_check() || r2.cancel_check() || ch1.cancel_check() {return 138}
-  let sub1=cancel_child(r2,0)
+  mut sub1=cancel_child(r2,0)
   let sub2=cancel_child(sub1,0)
   if q2.pipe_push_ct(50.0,sub2)!=1 || !r2.cancel_trigger() || !sub1.cancel_check() || !sub2.cancel_check() {return 139}
   if q2.pipe_push_ct(60.0,sub2)!=0 {return 140}
   if (range_iter(0,100000) | cancel(sub2) | sum())!=0 {return 141}
   if (buf_iter(big) | cancel(sub2) | par(4,128) | par_sum())!=0.0 {return 142}
-  let ok_ct=cancel_token(0)
+  mut ok_ct=cancel_token(0)
   let ok_child=cancel_child(ok_ct,0)
   if (range_iter(1,11) | cancel(ok_child) | sum())!=55 {return 143}
   let cch=chan(2)
@@ -343,7 +344,7 @@ fn pipeline_checks() -> int {
   let t0=clock_ns()
   let tct=cancel_timeout(5)
   if tch.recv_ct(tct)!= -2 || clock_ns()-t0<4000000 || !tct.cancel_check() {return 153}
-  let tp=cancel_token(0)
+  mut tp=cancel_token(0)
   let tc=cancel_after(tp,5000)
   if tc.cancel_check() {return 154}
   tp.cancel_trigger()

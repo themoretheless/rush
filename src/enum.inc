@@ -113,6 +113,8 @@
     mov w0, #TOK_LPAREN
     bl .Lexpect
     cbnz w0, .Lec_err_done
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
     ldr x9, [x19, #COMP_EXPECTED_TY]
     stp x9, xzr, [sp, #-16]!
     add w10, w24, #1
@@ -121,6 +123,9 @@
     mov w26, w0
     ldp x9, xzr, [sp], #16
     str x9, [x19, #COMP_EXPECTED_TY]
+    ldp x0, x1, [sp], #16
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
     tbnz w24, #14, 1f
     tbz w26, #14, 1f
     mov w0, w26
@@ -364,9 +369,14 @@
     ldr w10, [x4, #SFLD_TY_OFF]
     add x10, x10, #1
 73:
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
     str x10, [x19, #COMP_EXPECTED_TY]
     bl .Lparse_expr
     mov w25, w0                 // val_ty
+    ldp x0, x1, [sp], #16
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
     ldp x9, x26, [sp], #16
     str x9, [x19, #COMP_EXPECTED_TY]
 
@@ -571,10 +581,33 @@
     mov x22, x2                 // fail_patches_ptr
     mov x23, x3                 // fail_n_ptr
     mov w24, w4                 // depth
+    str wzr, [sp, #88]          // pat_is_mut = 0
 
     bl .Lpeek_kind
     cmp w0, #TOK_LPAREN
     b.eq .Lcp_tuple
+    cmp w0, #TOK_KW_MUT
+    b.ne 1f
+    cbz w24, .Lcp_err
+    bl .Ladvance                // consume 'mut'
+    mov w9, #1
+    str w9, [sp, #88]
+    bl .Lpeek_kind
+    cmp w0, #TOK_IDENT
+    b.ne .Lcp_err
+    bl .Lcur_tok
+    mov x25, x0
+    bl .Ladvance
+    mov x0, x25
+    bl .Lis_wildcard_tok
+    cbnz w0, .Lcp_err
+    bl .Lpeek_kind
+    cmp w0, #TOK_DOT
+    b.eq .Lcp_err
+    cmp w0, #TOK_LPAREN
+    b.eq .Lcp_err
+    b .Lcp_bind_val
+1:
     cmp w0, #TOK_IDENT
     b.ne .Lcp_err
     bl .Lcur_tok
@@ -821,10 +854,24 @@
     b.eq .Lcp_err
 
 .Lcp_bind_val:
+    ldr w9, [sp, #88]
+    cbnz w9, 1f
+    mov w0, w20
+    mov w1, #TY_CONST
+    bl .Lpropagate_const
+    mov w20, w0
+1:
     mov x0, x25
     mov w1, w20
     bl .Ladd_local
     mov w26, w0                 // bind_slot
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    lsl x2, x26, #5
+    add x1, x1, x2
+    ldr w9, [sp, #88]
+    ldr w10, [x19, #COMP_REGION_DEPTH]
+    orr w9, w9, w10, lsl #8
+    str w9, [x1, #LOC_MUT_OFF]
     mov w0, w21
     mov w1, w20
     bl .Lemit_load_local
@@ -852,7 +899,7 @@
 // Match expression / statement: match expr { Variant => body, ... }
 // w0 = is_expr (1 = expression, 0 = statement) -> returns w0 = result ty
 .Lparse_match:
-    stp x29, x30, [sp, #-496]!
+    stp x29, x30, [sp, #-512]!
     mov x29, sp
     stp x20, x21, [sp, #16]
     stp x22, x23, [sp, #32]
@@ -904,6 +951,9 @@
     mov w0, #TOK_LBRACE
     bl .Lexpect
     cbnz w0, .Lm_err_restore
+    bl .Lsave_moved_mask
+    str x0, [sp, #496]
+    str x0, [sp, #504]
 
 .Lm_arm_loop:
     bl .Lskip_semis
@@ -916,6 +966,8 @@
     ldr w9, [sp, #120]
     cmp w9, #26
     b.hs .Lm_reject_restore
+    ldr x0, [sp, #496]
+    bl .Lrestore_moved_mask
 
     str wzr, [sp, #144]         // arm_fail_n = 0
     mov w0, w20
@@ -956,6 +1008,10 @@
     mov w24, w0                 // arm_ty
     ldr x0, [sp, #136]
     bl .Lretire_match_locals    // hide arm locals without shrinking COMP_SCOPE_N
+    bl .Lsave_moved_mask
+    ldr x9, [sp, #504]
+    orr x9, x9, x0
+    str x9, [sp, #504]
     ldr x9, [x19, #COMP_ERR]
     cbnz x9, .Lm_err_restore
 
@@ -1047,6 +1103,8 @@
     add w24, w24, #1
     b 10b
 11:
+    ldr x0, [sp, #504]
+    bl .Lrestore_moved_mask
     ldr x9, [sp, #488]
     str x9, [x19, #COMP_EXPECTED_TY]
     ldr x0, [sp, #128]
@@ -1078,7 +1136,8 @@
     ldp x24, x25, [sp, #48]
     ldp x22, x23, [sp, #32]
     ldp x20, x21, [sp, #16]
-    ldp x29, x30, [sp], #496
+    ldp x29, x30, [sp]
+    add sp, sp, #512
     ret
 
 // if let Pattern = expr { ... } [else ...] (w0 = is_expr) -> returns w0 = result ty
@@ -1165,7 +1224,8 @@
     cmp w0, #TOK_EQ
     b.ne .Lil_reject_rest
     str x22, [x19, #COMP_POS]
-
+    bl .Lsave_moved_mask
+    str x0, [sp, #216]
     bl .Lparse_block
     mov w20, w0                 // then_ty
     mov x0, x25
@@ -1176,6 +1236,10 @@
     mov w0, #TOK_KW_ELSE
     bl .Lmatch
     cbz w0, .Lil_no_else
+    bl .Lsave_moved_mask
+    str x0, [sp, #224]
+    ldr x0, [sp, #216]
+    bl .Lrestore_moved_mask
 
     ldr x9, [sp, #208]
     cbnz x9, 70f
@@ -1225,6 +1289,8 @@
     cbnz w9, .Lil_reject_rest
     mov w20, #TY_INT
 91:
+    ldr x0, [sp, #224]
+    bl .Lmerge_moved_mask
     bl .Lcur_word
     mov x1, x0
     mov x0, x21

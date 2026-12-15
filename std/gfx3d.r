@@ -1,11 +1,11 @@
 // Right-handed world, Y up. The camera looks in the direction target-eye.
 // In view space positive distance means along the viewing direction.
-const struct Camera3 {
+readonly struct Camera3 {
   eye:Vec3, forward:Vec3, right:Vec3, up:Vec3,
   focal:float, near:float, far:float, valid:int
 }
-const struct Projected3 {xy:Vec2, depth:float, visible:int}
-const struct Ray3 {origin:Vec3, dir:Vec3, valid:int}
+readonly struct Projected3 {xy:Vec2, depth:float, visible:int}
+readonly struct Ray3 {origin:Vec3, dir:Vec3, valid:int}
 
 fn look_at(eye:Vec3,target:Vec3,up:Vec3,fov_y:float,near:float,far:float) -> Camera3 {
   let f=unit3(sub3(target,eye))
@@ -42,7 +42,7 @@ fn project3(c:Canvas,camera:Camera3,p:Vec3) -> Projected3 {
 
 // Intersect with the depth interval before dividing by z. The screen
 // space line handles the remaining four boundaries of the viewport.
-fn line3(c:Canvas,camera:Camera3,a:Vec3,b:Vec3,color:int) -> int {
+fn line3(mut c:Canvas,camera:Camera3,a:Vec3,b:Vec3,color:int) -> int {
   if !camera.valid || !canvas_valid(c) {return 0}
   let x=view3(camera,a)
   let y=view3(camera,b)

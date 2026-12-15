@@ -127,9 +127,17 @@ dist: all
 	python3 -B tools/std_api.py --check
 	python3 -B tools/dist.py $(BUILD)
 
-.PHONY: test-std test-pkg test-generics test-enum test-tuple test-record test-const test-async test-http
+.PHONY: test-std test-pkg test-generics test-enum test-tuple test-record test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-async test-http
 test-const: all
 	python3 -B tests/test_const.py $(BUILD)
+test-region: all
+	python3 -B tests/test_region.py $(BUILD)
+test-concurrency-mut: all
+	python3 -B tests/test_concurrency_mut.py $(BUILD)
+test-diagnostics: all
+	python3 -B tests/test_diagnostics.py $(BUILD)
+test-trace-reflect: all
+	python3 -B tests/test_trace_reflect.py $(BUILD)
 test-generics: all
 	python3 -B tests/test_generics.py $(BUILD)
 

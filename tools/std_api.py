@@ -16,9 +16,9 @@ def describe(name):
     sources = [f"std/{n}.r" for n in [name, *PARTS.get(name, [])]]
     declarations = "\n".join((ROOT / filename).read_text() for filename in sources)
     signatures = re.findall(r"^fn (\w+)\(([^)]*)\) -> (\w+(?:\[\])?) \{", declarations, re.M)
-    structs = re.findall(r"^(const )?struct (\w+) \{([^}]+)\}", declarations, re.M)
+    structs = re.findall(r"^(readonly )?struct (\w+) \{([^}]+)\}", declarations, re.M)
     assert len(signatures) == declarations.count("\nfn "), name
-    assert len(structs) == len(re.findall(r"^(?:const )?struct ", declarations, re.M)), name
+    assert len(structs) == len(re.findall(r"^(?:readonly )?struct ", declarations, re.M)), name
     if name == "math":
         native = (ROOT / "src/math_functions.inc").read_text()
         for fn, arity in re.findall(r"RUSH_MATH (\w+), ([12])", native):
@@ -28,8 +28,8 @@ def describe(name):
         "sources": sources,
         "example": "examples/" + EXAMPLES[name] + ".r",
         "structs": {
-            n: ("const " if is_const else "") + re.sub(r"\s*,\s*", ",", " ".join(fields.split()))
-            for is_const, n, fields in structs
+            n: ("readonly " if is_ro else "") + re.sub(r"\s*,\s*", ",", " ".join(fields.split()))
+            for is_ro, n, fields in structs
         },
         "functions": {fn: f"({args}) -> {result}" for fn, args, result in sorted(signatures)},
         "requires_io": [fn for fn, _, _ in signatures if fn == "save_png"],

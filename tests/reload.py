@@ -13,7 +13,7 @@ PROGRAM = b"""
 fn touch() -> int {
     mut total = 0
     for i in irange(0, 12) {
-        let a = i64_buf(32764)
+        mut a = i64_buf(32764)
         if a[0] != 0 || a[32763] != 0 { return -1 }
         buf_fill(a, i+1)
         total += a[37]

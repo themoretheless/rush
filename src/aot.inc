@@ -81,6 +81,7 @@ Laot_names:
     AOT_HELPER io_instance
     AOT_HELPER io_template
     AOT_HELPER jit_array_alloc
+    AOT_HELPER jit_atomic_alloc
     AOT_HELPER jit_await
     AOT_HELPER jit_buf_alloc
     AOT_HELPER print_vec
@@ -93,6 +94,15 @@ Laot_names:
     AOT_HELPER task_race
     AOT_HELPER sum_recurrence
     AOT_HELPER period_reduce
+    AOT_HELPER scoped_region_enter
+    AOT_HELPER scoped_region_leave
+    AOT_HELPER scope_enter
+    AOT_HELPER scope_leave
+    AOT_HELPER panic
+    AOT_HELPER par_chunks_mut
+    AOT_HELPER mutex_alloc
+    AOT_HELPER mutex_lock
+    AOT_HELPER mutex_unlock
     .quad 0,0
 
 .section __TEXT,__cstring,cstring_literals

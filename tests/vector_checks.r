@@ -1,8 +1,8 @@
 fn check_vectors() -> int {
-  let a=u8_buf(353)
-  let b=u8_buf(355)
-  let u=u8_buf(94)
-  let v=u8_buf(91)
+  mut a=u8_buf(353)
+  mut b=u8_buf(355)
+  mut u=u8_buf(94)
+  mut v=u8_buf(91)
   for i in irange(0,87) {
     let x=if i%3==0 {-1.5} else {if i%3==1 {0.5} else {-0.5}}
     u8_put_le(a,3+i*4,4,io_bits32(x))
@@ -23,11 +23,11 @@ fn check_vectors() -> int {
   if io_pack_i8(a,3,a,4,80)!= -22 || io_pack_i8(a,3,v,10,87)!= -22 {return 4}
   if io_pack_i8(a,3,a,3,87)!=87 || io_doti8(a,3,v,1,87)!=expected {return 5}
   if io_doti8(a,0,v,90,2) || io_dot32x(a,3,b,1,88)!=0.0 || io_pack_i8(b,0,v,1,-1)!= -22 {return 6}
-  let big=u8_buf(262150)
+  mut big=u8_buf(262150)
   buf_fill(big,128)
   if io_doti8(big,0,big,0,len(big))!=16384*len(big) {return 7}
-  let f=u8_buf(521)
-  let z=u8_buf(131)
+  mut f=u8_buf(521)
+  mut z=u8_buf(131)
   if io_unit8(f,1,z,0,130)!=0.0 || io_unit8(f,2,z,0,130)!= -1.0 {return 8}
   u8_put_le(f,1,4,io_bits32(-3.0));u8_put_le(f,5,4,io_bits32(4.0))
   for i in irange(2,131) {
@@ -36,25 +36,25 @@ fn check_vectors() -> int {
   }
   u8_put_le(f,17,4,2139095040)
   if io_unit8(f,1,z,1,130)!=0.0 || z[2]!=0 || io_unit8(f,1,f,2,130)!= -1.0 {return 10}
-  let xs=f64_buf(5)
+  mut xs=f64_buf(5)
   xs[0]=2.0;xs[1]=100000000000000000.0;xs[2]=1.0;xs[3]= -100000000000000000.0;xs[4]= -4.0
   if io_neumaier(xs,0,5)!= -1.0 || io_neumaier(xs,1,3)!=1.0 {return 11}
   if io_neumaier(xs,1,5)!=0.0 || io_neumaier(xs,-1,1)!=0.0 || io_neumaier(xs,0,-1)!=0.0 || io_neumaier(xs,5,0)!=0.0 {return 12}
   for dim in irange(1,24) {
     let m=dim*4
     let pitch=36
-    let vectors=u8_buf(m*35+1)
-    let q=u8_buf(m+7)
-    let mat=u8_buf(pitch*m)
-    let weights=f64_buf(pitch)
-    let scores=f64_buf(pitch)
+    mut vectors=u8_buf(m*35+1)
+    mut q=u8_buf(m+7)
+    mut mat=u8_buf(pitch*m)
+    mut weights=f64_buf(pitch)
+    mut scores=f64_buf(pitch)
     for i in irange(0,m) {if i%11<4 {q[i+7]=(i*177+128)&255}}
     for i in irange(0,35) {
       weights[i]=float(i-12)*0.015625
       for j in irange(0,m) {vectors[1+i*m+j]=(i*51+j*137+128)&255}
       if io_tile8(vectors,1+i*m,mat,i,pitch,m)!=0 {return 13}
     }
-    let bulk=u8_buf(pitch*m)
+    mut bulk=u8_buf(pitch*m)
     for j in irange(0,8) {
       if io_tile8x4(vectors,1+j*4*m,bulk,j*4,pitch,m)!=0 {return 25}
     }
@@ -71,8 +71,8 @@ fn check_vectors() -> int {
     if io_matvec8(q,8,mat,pitch,35,m,weights,scores)!= -22 || io_matvec8(q,7,mat,pitch,35,m,scores,scores)!= -22 || io_tile8(vectors,1,mat,pitch,pitch,m)!= -22 {return 16}
     if io_matvec8(q,7,mat,pitch,35,m,weights,f64_buf(34))!= -22 || io_tile8(vectors,1,mat,0,pitch,m-1)!= -22 {return 17}
   }
-  let points=f64_buf(263)
-  let packed=u8_buf(1055)
+  mut points=f64_buf(263)
+  mut packed=u8_buf(1055)
   mut sum=0.0
   for i in irange(0,264) {
     if i {
@@ -87,10 +87,10 @@ fn check_vectors() -> int {
     }
   }
   if io_normalize32(points,packed,4,263)!= -22 || io_normalize32(points,packed,-1,0)!= -22 || io_normalize32(points,packed,0,264)!= -22 {return 31}
-  let mask=u8_buf(113)
-  let samples=f64_buf(113)
-  let hits=i64_buf(128)
-  let high=f64_buf(128)
+  mut mask=u8_buf(113)
+  mut samples=f64_buf(113)
+  mut hits=i64_buf(128)
+  mut high=f64_buf(128)
   for i in irange(0,113) {mask[i]=(i%7)!=2;samples[i]=float((i*i*937)%31-16)}
   samples[5]=io_double(9221120237041090560)
   for k in irange(0,129) {

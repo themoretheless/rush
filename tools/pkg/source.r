@@ -1,16 +1,16 @@
 // A package imports its direct dependencies explicitly. Version 0.1 has
 // a single global namespace. Fail on collisions before compiling the unit.
 struct Unit {file:str,raw:Bytes,t:i64_buf,n:int,start:int}
-struct Symbol {name:str,where:str}
+readonly struct Symbol {name:str,where:str}
 struct Bundle {units:Unit[],header:Bytes,code:Bytes,defs:Symbol[],problem:str}
-fn unit(file:str,raw:Bytes) -> Unit {
-  let u=Unit{file:file,raw:raw,t:i64_buf(0),n:0,start:0}
-  if !raw.bad && raw.n>0 {
-    u.t=i64_buf(raw.n/3+32)
-    u.n=io_tokens(raw.data,raw.n,u.t)
+fn unit(file:str,mut raw:Bytes) -> Unit {
+  mut u=Unit{file:file,raw:raw,t:i64_buf(0),n:0,start:0}
+  if !u.raw.bad && u.raw.n>0 {
+    u.t=i64_buf(u.raw.n/3+32)
+    u.n=io_tokens(u.raw.data,u.raw.n,u.t)
     if u.n>len(u.t) {
       u.t=i64_buf(u.n)
-      if io_tokens(raw.data,raw.n,u.t)!=u.n || u.n>len(u.t) {u.n= -1}
+      if io_tokens(u.raw.data,u.raw.n,u.t)!=u.n || u.n>len(u.t) {u.n= -1}
     }
   }
   return u
@@ -36,11 +36,11 @@ fn location(u:Unit,offset:int) -> str {
   }
   return join(u.file,":",join(number(row),":",number(col)))
 }
-fn issue(b:Bundle,u:Unit,i:int,msg:str) -> int {
+fn issue(mut b:Bundle,u:Unit,i:int,msg:str) -> int {
   b.problem=join(location(u,start_of(u,i)),": ",msg)
   return 0
 }
-fn define(b:Bundle,u:Unit,i:int) -> int {
+fn define(mut b:Bundle,u:Unit,i:int) -> int {
   if token(u,i)!=3 {return issue(b,u,i,"expected a declaration name")}
   let name=literal(u,i)
   mut slot=u8_hash(u.raw.data,start_of(u,i),len(name))&32767
@@ -55,7 +55,7 @@ fn define(b:Bundle,u:Unit,i:int) -> int {
   }
   return issue(b,u,i,"too many declarations")
 }
-fn declarations(b:Bundle,u:Unit,start:int,lib:int) -> int {
+fn declarations(mut b:Bundle,u:Unit,start:int,lib:int) -> int {
   mut i=start
   mut depth=0
   while i<u.n-1 {
@@ -96,9 +96,9 @@ fn declarations(b:Bundle,u:Unit,start:int,lib:int) -> int {
 }
 // Aliased Git packages get a prefix on their own declarations and references.
 // Token ranges keep strings, comments, member names and substrings intact.
-fn qualified(b:Bundle,u:Unit,p:Package,imports:i64_buf,start:int) -> int {
+fn qualified(mut b:Bundle,mut u:Unit,p:Package,imports:i64_buf,start:int) -> int {
   let alias=len(p.repo.actual)>0
-  let exported=i64_buf(if alias {32768} else {0})
+  mut exported=i64_buf(if alias {32768} else {0})
   mut depth=0
   if alias {
     mut count=0
@@ -116,7 +116,7 @@ fn qualified(b:Bundle,u:Unit,p:Package,imports:i64_buf,start:int) -> int {
       if k==33 {depth-=1}
     }
   }
-  let out=bytes(u.raw.n+64)
+  mut out=bytes(u.raw.n+64)
   mut last=0
   for i in irange(start,u.n-1) {
     if token(u,i)==3 && token(u,i-1)!=62 {
@@ -150,16 +150,16 @@ fn qualified(b:Bundle,u:Unit,p:Package,imports:i64_buf,start:int) -> int {
   }
   if out.n {
     span(out,u.raw,last,u.raw.n)
-    let changed=unit(u.file,out)
+    mut changed=unit(u.file,out)
     if changed.n<=0 {return issue(b,u,start,"could not qualify package exports")}
     u.raw=changed.raw;u.n=changed.n;u.t=changed.t
   }
   return 1
 }
-fn include(g:Graph,b:Bundle,p:Package,u:Unit,lib:int) -> int {
+fn include(mut g:Graph,mut b:Bundle,p:Package,mut u:Unit,lib:int) -> int {
   if u.raw.bad {return issue(b,u,0,"cannot read source")}
   if u.n<=0 {return issue(b,u,0,"empty source or invalid token")}
-  let imports=i64_buf(p.n)
+  mut imports=i64_buf(p.n)
   mut aliases=0
   mut i=0
   while token(u,i)==37 {i+=1}
@@ -174,7 +174,7 @@ fn include(g:Graph,b:Bundle,p:Package,u:Unit,lib:int) -> int {
       aliases=1
       let j=node(g,name)
       if j<0 {return issue(b,u,i,cat("missing dependency ",name))}
-      let imported=g.items[j]
+      mut imported=g.items[j]
       imported.visit=1
     }
     i+=2
@@ -192,23 +192,26 @@ fn include(g:Graph,b:Bundle,p:Package,u:Unit,lib:int) -> int {
   }
   return declarations(b,u,i,lib)
 }
-fn bundle(g:Graph,test:int) -> Bundle {
-  let empty=unit("",bytes(0))
+fn bundle(mut g:Graph,test:int) -> Bundle {
+  mut empty=unit("",bytes(0))
   let blank=Symbol{name:"",where:""}
-  let b=Bundle{units:array(g.count+1,empty),header:bytes(64),code:bytes(4096),defs:array(32768,blank),problem:""}
-  for j in irange(0,g.n) {let dep=g.items[j];dep.visit=0}
+  mut b=Bundle{units:array(g.count+1,empty),header:bytes(64),code:bytes(4096),defs:array(32768,blank),problem:""}
+  for j in irange(0,g.n) {mut dep=g.items[j];dep.visit=0}
   let root=g.items[0]
   if test {
     let test_path=path(root.dir,"tests/test.r")
-    let t=unit(test_path,read_file(test_path))
+    mut t=unit(test_path,read_file(test_path))
     if !include(g,b,root,t,0) {return b}
     b.units[g.count]=t
   }
-  if !test || same(root.kind,"lib") {root.visit=1}
+  if !test || same(root.kind,"lib") {
+    mut rmut=g.items[0]
+    rmut.visit=1
+  }
   mut j=g.count
   while j>0 {
     j-=1
-    let p=g.order[j]
+    mut p=g.order[j]
     if p.visit {
       let lib=same(p.kind,"lib")
       let name=if lib {"src/lib.r"} else {"src/main.r"}
@@ -218,16 +221,16 @@ fn bundle(g:Graph,test:int) -> Bundle {
         p.source=read_file(file)
       }
       // Keep the hashed original untouched for publication.
-      let copy=bytes(p.source.n)
+      mut copy=bytes(p.source.n)
       span(copy,p.source,0,p.source.n)
-      let u=unit(file,copy)
+      mut u=unit(file,copy)
       if !include(g,b,p,u,lib) {return b}
       b.units[j]=u
     }
   }
   span(b.code,b.header,0,b.header.n)
   for k in irange(0,len(b.units)) {
-    let file=b.units[k]
+    mut file=b.units[k]
     if file.n>0 {
       file.start=b.code.n
       span(b.code,file.raw,0,file.raw.n)
@@ -238,9 +241,10 @@ fn bundle(g:Graph,test:int) -> Bundle {
   return b
 }
 fn diagnostic(b:Bundle,text:Bytes) -> int {
-  let prefix="rush-asm: error near source byte "
-  if text.n>len(prefix) && u8_eq(text.data,0,len(prefix),prefix) {
-    mut i=len(prefix)
+  let key="source byte "
+  let at=u8_find(text.data,0,text.n,key)
+  if at>=0 {
+    mut i=at+len(key)
     mut pos=0
     while i<text.n && digit(text.data[i]) {pos=pos*10+text.data[i]-48;i+=1}
     mut k=len(b.units)

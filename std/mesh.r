@@ -1,10 +1,10 @@
 
 // CPU indexed triangles. Mesh buffers are borrowed. Validate all indices
 // before drawing because the caller can edit those buffers after creation.
-const struct Mesh3 {positions:f64_buf, indices:i64_buf, vertices:int, triangles:int}
-const struct Bounds3 {min:Vec3,max:Vec3,valid:int}
-const struct Frame3 {color:Canvas,depth:f64_buf}
-const struct Light3 {toward:Vec3,ambient:float}
+readonly struct Mesh3 {positions:f64_buf, indices:i64_buf, vertices:int, triangles:int}
+readonly struct Bounds3 {min:Vec3,max:Vec3,valid:int}
+readonly struct Frame3 {color:Canvas,depth:f64_buf}
+readonly struct Light3 {toward:Vec3,ambient:float}
 fn mesh_valid(m:Mesh3) -> int {
   if !len(m.positions) || len(m.positions)%3 || !len(m.indices) || len(m.indices)%3 {return 0}
   if m.vertices!=len(m.positions)/3 || m.triangles!=len(m.indices)/3 {return 0}
@@ -12,12 +12,13 @@ fn mesh_valid(m:Mesh3) -> int {
   for j in irange(0,len(m.indices)) {if m.indices[j]<0 || m.indices[j]>=m.vertices {return 0}}
   return 1
 }
-fn mesh3(positions:f64_buf,indices:i64_buf) -> Mesh3 {
-  let m=Mesh3{positions:positions,indices:indices,vertices:len(positions)/3,triangles:len(indices)/3}
-  if !mesh_valid(m) {return Mesh3{..m,vertices:0,triangles:0}}
+fn mesh3(mut positions:f64_buf,mut indices:i64_buf) -> Mesh3 {
+  let nv=len(positions)/3; let nt=len(indices)/3
+  mut m=Mesh3{positions:positions,indices:indices,vertices:nv,triangles:nt}
+  if !mesh_valid(m) {return Mesh3{positions:m.positions,indices:m.indices,vertices:0,triangles:0}}
   return m
 }
-fn mesh_tensor3(t:Tensor,indices:i64_buf) -> Mesh3 {
+fn mesh_tensor3(mut t:Tensor,mut indices:i64_buf) -> Mesh3 {
   if len(t.shape)!=2 || t.shape[1]!=3 {return mesh3(f64_buf(0),indices)}
   return mesh3(tensor_matrix(t).data,indices)
 }
@@ -37,7 +38,7 @@ fn bounds3(m:Mesh3) -> Bounds3 {
   }
   return Bounds3{min:vec3(minx,miny,minz),max:vec3(maxx,maxy,maxz),valid:1}
 }
-fn quad_indices(ids:i64_buf,p:int,a:int,b:int,c:int,d:int) -> int {
+fn quad_indices(mut ids:i64_buf,p:int,a:int,b:int,c:int,d:int) -> int {
   if p<0 || p>len(ids)-6 {return 0}
   ids[p]=a;ids[p+1]=b;ids[p+2]=c
   ids[p+3]=a;ids[p+4]=c;ids[p+5]=d
@@ -45,8 +46,8 @@ fn quad_indices(ids:i64_buf,p:int,a:int,b:int,c:int,d:int) -> int {
 }
 fn box3(size:Vec3) -> Mesh3 {
   if !finite3(size) || size.x<=0.0 || size.y<=0.0 || size.z<=0.0 {return mesh3(f64_buf(0),i64_buf(0))}
-  let p=f64_buf(24)
-  let ids=i64_buf(36)
+  mut p=f64_buf(24)
+  mut ids=i64_buf(36)
   for i in irange(0,8) {
     p[3*i]=size.x*(float(i&1)-0.5)
     p[3*i+1]=size.y*(float((i>>1)&1)-0.5)
@@ -60,18 +61,19 @@ fn box3(size:Vec3) -> Mesh3 {
   quad_indices(ids,30,2,6,7,3)
   return mesh3(p,ids)
 }
-fn frame3(c:Canvas) -> Frame3 {
+fn frame3(mut c:Canvas) -> Frame3 {
   if canvas_valid(c) && c.height<=33554432/c.width {
-    let depth=f64_buf(c.width*c.height)
+    mut depth=f64_buf(c.width*c.height)
     buf_fill(depth,2.0)
     return Frame3{color:c,depth:depth}
+  } else {
+    return Frame3{color:c,depth:f64_buf(0)}
   }
-  return Frame3{color:c,depth:f64_buf(0)}
 }
 fn frame_valid(f:Frame3) -> int {
   return canvas_valid(f.color) && len(f.depth)==f.color.width*f.color.height
 }
-fn clear3(f:Frame3,color:int) -> int {
+fn clear3(mut f:Frame3,color:int) -> int {
   if !frame_valid(f) || !clear(f.color,color) {return 0}
   buf_fill(f.depth,2.0)
   return 1
@@ -83,11 +85,11 @@ fn light3(toward:Vec3,ambient:float) -> Light3 {
 // Two reusable scratch polygons per draw. Clipping a triangle against
 // parallel near/far planes produces at most five points. Clip before divide.
 fn clip_vertices3() -> Vec3[] {
-  let v=array(6,vec3(0,0,0))
+  mut v=array(6,vec3(0,0,0))
   for i in irange(0,6) {v[i]=vec3(0,0,0)}
   return v
 }
-fn clip_plane3(src:Vec3[],n:int,dst:Vec3[],z:float,near:int) -> int {
+fn clip_plane3(src:Vec3[],n:int,mut dst:Vec3[],z:float,near:int) -> int {
   if n<3 || n>len(src) || len(dst)<n+1 {return 0}
   mut previous=src[n-1]
   mut inside=if near {previous.z>=z} else {previous.z<=z}
@@ -119,7 +121,7 @@ fn largest3(a:float,b:float,c:float) -> float {
   let ab=if a>b {a} else {b}
   return if ab>c {ab} else {c}
 }
-fn raster3(f:Frame3,a:Vec3,b:Vec3,c:Vec3,color:int) -> int {
+fn raster3(mut f:Frame3,a:Vec3,b:Vec3,c:Vec3,color:int) -> int {
   let width=f.color.width
   let height=f.color.height
   let xmin=int(clamp(ceil(smallest3(a.x,b.x,c.x)),0,width))
@@ -135,8 +137,8 @@ fn raster3(f:Frame3,a:Vec3,b:Vec3,c:Vec3,color:int) -> int {
   let vy=(a.x-c.x)/det
   let dz0=a.z-c.z
   let dz1=b.z-c.z
-  let depth=f.depth
-  let pixels=f.color.pixels
+  mut depth=f.depth
+  mut pixels=f.color.pixels
   mut count=0
   for y in irange(ymin,ymax) {
     let dy=float(y)-c.y
@@ -172,7 +174,7 @@ fn shade3(a:Vec3,b:Vec3,c:Vec3,toward:Vec3,ambient:float,color:int) -> int {
   return rgb(int(float(color&255)*k+0.5),int(float((color>>8)&255)*k+0.5),
              int(float((color>>16)&255)*k+0.5))
 }
-fn draw_mesh3_into(f:Frame3,camera:Camera3,m:Mesh3,t:Transform3,color:int,light:Light3,scratch:f64_buf) -> int {
+fn draw_mesh3_into(mut f:Frame3,camera:Camera3,m:Mesh3,t:Transform3,color:int,light:Light3,mut scratch:f64_buf) -> int {
   if !frame_valid(f) || !camera.valid || !t.valid || !mesh_valid(m) || ((color>>24)&255)!=255 {return 0}
   if !finite3(light.toward) || !(light.ambient>=0.0 && light.ambient<=1.0) {return 0}
   if scratch==m.positions || scratch==f.depth || m.positions==f.depth {return 0}
@@ -180,8 +182,8 @@ fn draw_mesh3_into(f:Frame3,camera:Camera3,m:Mesh3,t:Transform3,color:int,light:
   let model_view=compose3(view,t)
   if !transform_points3_into(model_view,m.positions,scratch) {return 0}
   let toward=transform_direction3(view,light.toward)
-  let a=clip_vertices3()
-  let b=clip_vertices3()
+  mut a=clip_vertices3()
+  mut b=clip_vertices3()
   if len(a)!=6 || len(b)!=6 {return 0}
   let half_x=float(f.color.width-1)*0.5
   let half_y=float(f.color.height-1)*0.5
@@ -214,6 +216,7 @@ fn draw_mesh3_into(f:Frame3,camera:Camera3,m:Mesh3,t:Transform3,color:int,light:
   }
   return drawn
 }
-fn draw_mesh3(f:Frame3,camera:Camera3,m:Mesh3,t:Transform3,color:int,light:Light3) -> int {
-  return draw_mesh3_into(f,camera,m,t,color,light,f64_buf(len(m.positions)))
+fn draw_mesh3(mut f:Frame3,camera:Camera3,m:Mesh3,t:Transform3,color:int,light:Light3) -> int {
+  mut tmp=f64_buf(len(m.positions))
+  return draw_mesh3_into(f,camera,m,t,color,light,tmp)
 }

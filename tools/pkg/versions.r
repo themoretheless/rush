@@ -42,7 +42,7 @@ struct Range {min:int,max:int}
 fn requirement(s:str) -> Range {
   let b=data(s)
   if same(s,"*") {return Range{min:0,max:1000000000000000000}}
-  let r=Range{min:-1,max:-1}
+  mut r=Range{min:-1,max:-1}
   if !b.n {return r}
   let c=b.data[0]
   let lo=version_at(b,c==94 || c==126 || c==61)

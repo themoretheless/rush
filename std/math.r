@@ -1,8 +1,8 @@
 // Geometry uses radians and binary64 coordinates. Vectors are immutable
 // reference structs; each constructor and operation allocates a new Vec2/3/4.
-const struct Vec2 {x:float,y:float}
-const struct Vec3 {x:float,y:float,z:float}
-const struct Vec4 {x:float,y:float,z:float,w:float}
+readonly struct Vec2 {x:float,y:float}
+readonly struct Vec3 {x:float,y:float,z:float}
+readonly struct Vec4 {x:float,y:float,z:float,w:float}
 
 fn pi() -> float {return 3.141592653589793}
 fn radians(degrees:float) -> float {return degrees*0.017453292519943295}
@@ -48,16 +48,16 @@ fn cross(a:Vec3,b:Vec3) -> Vec3 {
 
 // Dense row-major f64. matrix() borrows the supplied buffer. Shape errors
 // produce an invalid matrix or empty result, never a truncated product.
-const struct Matrix {rows:int,cols:int,data:f64_buf}
+readonly struct Matrix {rows:int,cols:int,data:f64_buf}
 fn matrix_valid(m:Matrix) -> int {
   return m.rows>0 && m.cols>0 && m.rows<=33554432/m.cols && len(m.data)==m.rows*m.cols
 }
-fn matrix(rows:int,cols:int,data:f64_buf) -> Matrix {
-  let m=Matrix{rows:rows,cols:cols,data:data}
+fn matrix(rows:int,cols:int,mut data:f64_buf) -> Matrix {
+  mut m=Matrix{rows:rows,cols:cols,data:data}
   if !matrix_valid(m) {return Matrix{rows:0,cols:0,data:f64_buf(0)}}
   return m
 }
-fn matvec_into(m:Matrix,v:f64_buf,out:f64_buf) -> int {
+fn matvec_into(m:Matrix,v:f64_buf,mut out:f64_buf) -> int {
   if !matrix_valid(m) || len(v)!=m.cols || len(out)!=m.rows || out==v || out==m.data {return 0}
   for i in irange(0,m.rows) {
     mut sum=0.0
@@ -69,11 +69,11 @@ fn matvec_into(m:Matrix,v:f64_buf,out:f64_buf) -> int {
 }
 fn matvec(m:Matrix,v:f64_buf) -> f64_buf {
   if !matrix_valid(m) || len(v)!=m.cols {return f64_buf(0)}
-  let result=f64_buf(m.rows)
+  mut result=f64_buf(m.rows)
   if !matvec_into(m,v,result) {return f64_buf(0)}
   return result
 }
-fn matmul_into(a:Matrix,b:Matrix,out:Matrix) -> int {
+fn matmul_into(a:Matrix,b:Matrix,mut out:Matrix) -> int {
   if !matrix_valid(a) || !matrix_valid(b) || !matrix_valid(out) ||
      a.cols!=b.rows || out.rows!=a.rows || out.cols!=b.cols ||
      out.data==a.data || out.data==b.data {return 0}
@@ -83,13 +83,13 @@ fn matmul(a:Matrix,b:Matrix) -> Matrix {
   if !matrix_valid(a) || !matrix_valid(b) || a.cols!=b.rows || a.rows>33554432/b.cols {
     return matrix(0,0,f64_buf(0))
   }
-  let out=matrix(a.rows,b.cols,f64_buf(a.rows*b.cols))
+  mut out=matrix(a.rows,b.cols,f64_buf(a.rows*b.cols))
   if !matmul_into(a,b,out) {return matrix(0,0,f64_buf(0))}
   return out
 }
 fn transpose(a:Matrix) -> Matrix {
   if !matrix_valid(a) {return matrix(0,0,f64_buf(0))}
-  let out=matrix(a.cols,a.rows,f64_buf(len(a.data)))
+  mut out=matrix(a.cols,a.rows,f64_buf(len(a.data)))
   if !matrix_valid(out) {return out}
   for i in irange(0,a.rows) {
     for j in irange(0,a.cols) {out.data[j*a.rows+i]=a.data[i*a.cols+j]}
@@ -99,8 +99,8 @@ fn transpose(a:Matrix) -> Matrix {
 fn solve(a:Matrix,b:f64_buf) -> f64_buf {
   if !matrix_valid(a) || a.rows!=a.cols || len(b)!=a.rows {return f64_buf(0)}
   let n=a.rows
-  let u=f64_buf(n*n)
-  let rhs=f64_buf(n)
+  mut u=f64_buf(n*n)
+  mut rhs=f64_buf(n)
   if len(u)!=n*n || len(rhs)!=n || buf_copy(u,0,a.data,0,n*n)!=n*n || buf_copy(rhs,0,b,0,n)!=n {
     return f64_buf(0)
   }
@@ -130,7 +130,7 @@ fn solve(a:Matrix,b:f64_buf) -> f64_buf {
       rhs[i]-=factor*rhs[k]
     }
   }
-  let x=f64_buf(n)
+  mut x=f64_buf(n)
   if len(x)!=n {return f64_buf(0)}
   mut i=n
   while i {

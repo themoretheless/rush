@@ -2,11 +2,11 @@ use llm
 
 // Two tokens, two KV heads, one key channel and one value channel per head.
 // The first row remains in the cache while we append the second one.
-let cache=kv_cache(8,2,1,1)
-let key=f64_buf(2)
-let value=f64_buf(2)
-let query=f64_buf(2)
-let out=f64_buf(2)
+mut cache=kv_cache(8,2,1,1)
+mut key=f64_buf(2)
+mut value=f64_buf(2)
+mut query=f64_buf(2)
+mut out=f64_buf(2)
 query[0]=1;query[1]=1
 key[0]=1;key[1]=0
 value[0]=2;value[1]=3

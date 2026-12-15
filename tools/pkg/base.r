@@ -2,39 +2,40 @@
 // All temporary paths are created exclusively inside their destination.
 struct Bytes {data:u8_buf,n:int,bad:int}
 fn bytes(n:int) -> Bytes {
-  let b=u8_buf(n)
-  return Bytes{data:b,n:0,bad:len(b)!=n}
+  mut b=u8_buf(n)
+  let bad=len(b)!=n
+  return Bytes{data:b,n:0,bad:bad}
 }
-fn reserve(b:Bytes,n:int) -> int {
+fn reserve(mut b:Bytes,n:int) -> int {
   if b.bad || n<0 || b.n>67108864-n {b.bad=1;return 0}
   if b.n+n<=len(b.data) {return 1}
   mut size=2*len(b.data)
   if size<64 {size=64}
   if size<b.n+n {size=b.n+n}
   if size>67108864 {size=67108864}
-  let d=u8_buf(size)
+  mut d=u8_buf(size)
   if len(d)!=size || buf_copy(d,0,b.data,0,b.n)!=b.n {b.bad=1;return 0}
   b.data=d
   return 1
 }
-fn byte(b:Bytes,x:int) -> int {
+fn byte(mut b:Bytes,x:int) -> int {
   if reserve(b,1) {b.data[b.n]=x;b.n+=1}
   return b.n
 }
-fn add(b:Bytes,s:str) -> int {
+fn add(mut b:Bytes,s:str) -> int {
   if reserve(b,len(s)) {
     if u8_write_str(b.data,b.n,s)!=len(s) {b.bad=1}
     b.n+=len(s)
   }
   return b.n
 }
-fn span(b:Bytes,s:Bytes,start:int,end:int) -> int {
+fn span(mut b:Bytes,s:Bytes,start:int,end:int) -> int {
   if s.bad || start<0 || end>s.n || !reserve(b,end-start) {b.bad=1;return 0}
   if buf_copy(b.data,b.n,s.data,start,end-start)!=end-start {b.bad=1}
   b.n+=end-start
   return b.n
 }
-fn data(s:str) -> Bytes {let b=bytes(len(s));add(b,s);return b}
+fn data(s:str) -> Bytes {mut b=bytes(len(s));add(b,s);return b}
 fn string(b:Bytes) -> str {
   if b.bad {return ""}
   return io_string(b.data,0,b.n)
@@ -46,12 +47,12 @@ fn same(a:str,b:str) -> int {
   return !x.bad && u8_eq(x.data,0,x.n,b)
 }
 fn cat(a:str,b:str) -> str {
-  let out=bytes(len(a)+len(b))
+  mut out=bytes(len(a)+len(b))
   add(out,a);add(out,b)
   return string(out)
 }
 fn join(a:str,b:str,c:str) -> str {
-  let out=bytes(len(a)+len(b)+len(c))
+  mut out=bytes(len(a)+len(b)+len(c))
   add(out,a);add(out,b);add(out,c)
   return string(out)
 }
@@ -60,7 +61,7 @@ fn path(a:str,b:str) -> str {
   return join(a,"/",b)
 }
 fn number(n:int) -> str {
-  let b=u8_buf(24)
+  mut b=u8_buf(24)
   let size=u8_write_int(b,0,n)
   return io_string(b,0,size)
 }
@@ -95,7 +96,7 @@ fn write(fd:int,b:Bytes) -> int {
   return 1
 }
 fn line(fd:int,s:str) -> int {
-  let b=bytes(len(s)+1)
+  mut b=bytes(len(s)+1)
   add(b,s);byte(b,10)
   return write(fd,b)
 }
@@ -105,8 +106,8 @@ fn ensure(p:str) -> int {return dir(p) || io_mkdir(p)==0 || dir(p)}
 fn regular(p:str) -> int {return (io_stat(p,1)&61440)==32768}
 fn read_file(p:str) -> Bytes {
   let size=io_stat(p,0)
-  if size<0 || size>16777216 || !regular(p) {let err=bytes(0);err.bad=1;return err}
-  let b=bytes(size+1)
+  if size<0 || size>16777216 || !regular(p) {mut err=bytes(0);err.bad=1;return err}
+  mut b=bytes(size+1)
   if b.bad {return b}
   let fd=io_open(p,0)
   if fd<0 {b.bad=1;return b}
@@ -141,17 +142,17 @@ fn replace(p:str,b:Bytes) -> int {
   return 0
 }
 fn hash(b:Bytes) -> str {
-  let d=u8_buf(32)
+  mut d=u8_buf(32)
   if b.bad || io_sha256(b.data,0,b.n,d) {return ""}
   let hex=data("0123456789abcdef")
-  let out=bytes(64)
+  mut out=bytes(64)
   for i in irange(0,32) {
     byte(out,hex.data[d[i]>>4])
     byte(out,hex.data[d[i]&15])
   }
   return string(out)
 }
-fn arg(b:Bytes,s:str) -> int {add(b,s);return byte(b,0)}
+fn arg(mut b:Bytes,s:str) -> int {add(b,s);return byte(b,0)}
 fn execute(b:Bytes,out:int,err:int) -> int {
   if b.bad || b.n>262144 {return fail("argument list too large")}
   let code=io_run(b.data,b.n,out,err)
@@ -160,7 +161,7 @@ fn execute(b:Bytes,out:int,err:int) -> int {
 }
 fn tool(name:str) -> str {return path(parent(io_source()),name)}
 fn forward(start:int) -> int {
-  let b=bytes(128)
+  mut b=bytes(128)
   arg(b,tool("rush-asm"))
   for i in irange(start,io_argc()) {arg(b,io_arg(i))}
   return execute(b,-1,-1)

@@ -41,7 +41,7 @@ length3(v)
 
 ```rush
 use math
-let data = f64_buf(6)
+mut data = f64_buf(6)
 for i in irange(0,6) {data[i] = i+1}
 let m = matrix(2,3,data)
 let product = matmul(m,transpose(m))
@@ -54,9 +54,9 @@ product.data[3]
 
 ```rush
 use math
-let a = f64_buf(24)
+mut a = f64_buf(24)
 for i in irange(0,24) {a[i] = i}
-let t = tensor3(a,2,3,4)
+mut t = tensor3(a,2,3,4)
 let view = slice_axis(swap_axes(t,0,1),0,1,3)
 pack_tensor(view).data[4]
 ```
@@ -71,7 +71,7 @@ pack_tensor(view).data[4]
 
 ```rush
 use gfx3d
-let c = canvas(320,200)
+mut c = canvas(320,200)
 clear(c,rgb(12,20,34))
 let origin = vec3(0,0,0)
 let cam = look_at(vec3(0,0,5),origin,vec3(0,1,0),radians(60),0.1,100)
@@ -90,7 +90,7 @@ len(png_bytes(c))
 
 ```rush
 use gfx3d
-let frame = frame3(canvas(65,65))
+mut frame = frame3(canvas(65,65))
 let camera = look_at(vec3(0,0,4),vec3(0,0,0),vec3(0,1,0),radians(90),1,7)
 let box = box3(vec3(2,2,2))
 let sun = light3(vec3(0,0,1),0.2)
@@ -110,7 +110,7 @@ frame.depth[32*65+32]
 
 ```rush
 use llm
-let logits = f64_buf(3)
+mut logits = f64_buf(3)
 logits[0] = 1300
 logits[1] = 1299
 logits[2] = -900
@@ -126,11 +126,11 @@ p[0]
 
 ```rush
 use llm
-let cache = kv_cache(16,1,2,1)
+mut cache = kv_cache(16,1,2,1)
 let query = f64_buf(2)
 let key = f64_buf(2)
-let value = f64_buf(1)
-let output = f64_buf(1)
+mut value = f64_buf(1)
+mut output = f64_buf(1)
 value[0] = 2
 kv_step_into(cache,query,key,value,output)
 value[0] = 4

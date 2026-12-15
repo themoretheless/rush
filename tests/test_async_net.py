@@ -91,7 +91,7 @@ sleep_tree(100, 60)
         http_bench = http_prefix + """
 fn http_batch(port: int, start: int, count: int) -> int {
   if count <= 1 {
-    let pb = u8_buf(32)
+    mut pb = u8_buf(32)
     pb[0] = 47
     let plen = 1 + u8_write_int(pb, 1, start)
     let path = io_string(pb, 0, plen)
@@ -139,7 +139,7 @@ http_batch(int(io_parse(io_arg(0))), 1, 32)
 fn run_tmo(port: int) -> int {
   let fd = io_net_dial("127.0.0.1", port, 1000)
   if fd < 0 { return fd }
-  let buf = u8_buf(16)
+  mut buf = u8_buf(16)
   let r = io_net_read(fd, buf, 0, 16, 60)
   io_close(fd)
   return r
@@ -162,7 +162,7 @@ fn accept_loop(srv: int, left: int) -> int {
   let c = io_net_accept(srv, 3000)
   if c < 0 { return -1000 }
   let rest = spawn accept_loop(srv, left - 1)
-  let buf = u8_buf(16)
+  mut buf = u8_buf(16)
   let rn = io_net_read(c, buf, 0, 16, 3000)
   if rn != 4 { io_close(c); return -2000 }
   io_sleep(10)
@@ -175,7 +175,7 @@ fn accept_loop(srv: int, left: int) -> int {
 fn client_one(port: int) -> int {
   let fd = io_net_dial("127.0.0.1", port, 3000)
   if fd < 0 { return -100 }
-  let buf = u8_buf(16)
+  mut buf = u8_buf(16)
   u8_write_str(buf, 0, "ping")
   let wn = io_net_write(fd, buf, 0, 4, 3000)
   let rn = io_net_read(fd, buf, 4, 4, 3000)

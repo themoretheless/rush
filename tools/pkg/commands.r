@@ -42,7 +42,7 @@ fn find_project() -> str {
   }
   return ""
 }
-fn add_package(p:Package) -> Package {
+fn add_package(mut p:Package) -> Package {
   if same(io_arg(1),"--path") && io_argc()==3 {
     let dir=io_arg(2)
     let raw=data(dir)
@@ -50,7 +50,7 @@ fn add_package(p:Package) -> Package {
     for i in irange(0,raw.n) {
       if raw.data[i]<32 || raw.data[i]==34 || raw.data[i]==92 {return problem(p,"unsupported path")}
     }
-    let other=manifest(path(p.dir,dir))
+    mut other=manifest(path(p.dir,dir))
     if len(other.problem) {return other}
     return set_dep(p,dep(other.name,cat("^",other.ver),dir),0)
   }
@@ -130,7 +130,7 @@ fn compile(b:Bundle,build:str,bin:str,opt:Options,check:int) -> int {
   if !replace(source,b.code) {return fail("cannot write combined program")}
   let assembly=temporary(path(build,"program.s"))
   let errors=temporary(path(build,"compiler.log"))
-  let cmd=bytes(128)
+  mut cmd=bytes(128)
   arg(cmd,tool("rush-asm"))
   if opt.io {arg(cmd,"--io")}
   if opt.status {arg(cmd,"--status")}
@@ -156,7 +156,7 @@ fn compile(b:Bundle,build:str,bin:str,opt:Options,check:int) -> int {
   }
   if check {return 0}
   let temp=temporary(bin)
-  let linker=bytes(256)
+  mut linker=bytes(256)
   arg(linker,"/usr/bin/clang")
   arg(linker,"-arch");arg(linker,"arm64")
   arg(linker,"-Wl,-dead_strip")

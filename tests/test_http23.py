@@ -157,16 +157,16 @@ fn rush_h2_srv(srv: int, cert: str, key: str) -> int {
   let ctx = io_tls_make(0, cert, key)
   io_tls_alpn(ctx, "h2")
   let tls = io_tls_start(ctx, c, "")
-  let dummy = u8_buf(8)
+  mut dummy = u8_buf(8)
   if io_tls_net(tls, 0, dummy, 0, 0, 3000) != 1 { return -10 }
   if str_hash(io_tls_proto(tls)) != str_hash("h2") { return -11 }
 
-  let pbuf = u8_buf(33)
+  mut pbuf = u8_buf(33)
   if h2_read_exact(tls, pbuf, 0, 24, 3000) != 24 { return -12 }
   // Read client SETTINGS + 2 HEADERS frames
-  let hdr = u8_buf(9)
-  let pay = u8_buf(1024)
-  let vals = i64_buf(2)
+  mut hdr = u8_buf(9)
+  mut pay = u8_buf(1024)
+  mut vals = i64_buf(2)
   mut got = 0
   while got < 2 {
     if h2_read_exact(tls, hdr, 0, 9, 3000) != 9 { return -13 }
@@ -181,7 +181,7 @@ fn rush_h2_srv(srv: int, cert: str, key: str) -> int {
       got += 1
     }
   }
-  let w = u8_buf(64)
+  mut w = u8_buf(64)
   for k in irange(0, 2) {
     let sid = vals[k]
     w[9] = 136                  // HPACK static :status 200

@@ -18,9 +18,9 @@ Project options: --locked, --offline, --io, --status
 Cache and local registry: RUSH_HOME and RUSH_REGISTRY")
 }
 fn parse_args(cmd:str) -> Options {
-  let s=git("","","")
-  let opt=Options{io:0,status:0,locked:0,args:io_argc(),offline:0,lib:0,
-    repo:s,alias:"",value:"",error:""}
+  mut s=git("","","")
+  mut opt=Options{io:0,status:0,locked:0,args:io_argc(),offline:0,lib:0,
+    repo:git("","",""),alias:"",value:"",error:""}
   mut i=1
   while i<io_argc() {
     let x=io_arg(i)
@@ -61,28 +61,29 @@ fn parse_args(cmd:str) -> Options {
     if !len(s.ref) {s.ref="HEAD"}
     if !valid_git(s) {opt.error="invalid Git source or revision"}
   } else if len(s.ref) || len(s.sub) || len(opt.alias) {opt.error="Git options require a URL"}
+  opt.repo=s
   return opt
 }
-fn add_git(p:Package,opt:Options) -> Package {
-  let s=opt.repo
+fn add_git(mut p:Package,mut opt:Options) -> Package {
+  mut s=opt.repo
   if !checkout(s,"",opt.offline,0) {return problem(p,s.problem)}
-  let source=manifest(s.folder)
+  mut source=manifest(s.folder)
   if len(source.problem) {return source}
   mut name=source.name
   if len(opt.alias) {s.actual=name;name=opt.alias}
-  let d=dep(name,"*","")
+  mut d=dep(name,"*","")
   d.repo=s
-  let next=set_dep(p,d,0)
+  mut next=set_dep(p,d,0)
   if !len(next.problem) {
-    let selected=next.deps[lookup(next,name)]
-    selected.repo=s
+    mut selected=next.deps[lookup(next,name)]
+    selected.repo=d.repo
   }
   return next
 }
-fn project(cmd:str,opt:Options,root:str,remote:int) -> int {
-  let original=manifest(root)
-  if len(original.problem) {return fail(original.problem)}
-  mut p=original
+fn project(cmd:str,mut opt:Options,root:str,remote:int) -> int {
+  mut p=manifest(root)
+  if len(p.problem) {return fail(p.problem)}
+  let orig_manifest=p.manifest
   mut changed=0
   let test=same(cmd,"test")
   let run=same(cmd,"run")
@@ -95,14 +96,14 @@ fn project(cmd:str,opt:Options,root:str,remote:int) -> int {
     return fail("--locked prevents dependency or version edits")
   }
   if same(cmd,"add") {
-    if len(opt.repo.url) {p=add_git(original,opt)} else {p=add_package(original)}
+    if len(opt.repo.url) {p=add_git(p,opt)} else {p=add_package(p)}
     changed=1
   } else if same(cmd,"remove") && valid_name(opt.value) {
-    p=set_dep(original,dep(opt.value,"",""),1)
+    p=set_dep(p,dep(opt.value,"",""),1)
     changed=1
   } else if same(cmd,"version") {
     if !len(opt.value) {line(1,join(p.name," ",p.ver));return 0}
-    p=set_version(original,opt.value)
+    p=set_version(p,opt.value)
     changed=1
   } else if !update && (len(opt.value) || !(test || run || build || check || pub || same(cmd,"tree") || same(cmd,"lock"))) {
     return fail("invalid command or argument, see rush --help")
@@ -112,7 +113,7 @@ fn project(cmd:str,opt:Options,root:str,remote:int) -> int {
   if !ensure(work) {return fail("cannot create .rush")}
   let guard=io_open(path(work,"lock"),1)
   if guard<0 {return fail("another build is using this project")}
-  let g=graph(p,registry(),update)
+  mut g=graph(p,registry(),update)
   g.offline=opt.offline
   if update {g.target=opt.value}
   let lock_path=path(root,"Rush.lock")
@@ -137,12 +138,12 @@ fn project(cmd:str,opt:Options,root:str,remote:int) -> int {
     let code=compile(b,work,bin,opt,check || pub || (lib && !test))
     if code {return code}
     if build && lib && !replace(cat(bin,".r"),b.code) {return fail("could not write library bundle")}
-    if save_project(p,original.manifest,lock,old,changed) {return 1}
+    if save_project(p,orig_manifest,lock,old,changed) {return 1}
     if pub {return publish(g)}
     if build {line(1,if lib {cat(bin,".r")} else {bin})}
     if check {line(1,cat("Checked ",p.name))}
     if test || run {
-      let args=bytes(128)
+      mut args=bytes(128)
       arg(args,bin)
       for i in irange(opt.args,io_argc()) {arg(args,io_arg(i))}
       io_close(guard)
@@ -152,7 +153,7 @@ fn project(cmd:str,opt:Options,root:str,remote:int) -> int {
     }
     return 0
   }
-  if save_project(p,original.manifest,lock,old,changed) {return 1}
+  if save_project(p,orig_manifest,lock,old,changed) {return 1}
   return show_tree(g)
 }
 fn cli() -> int {
@@ -160,7 +161,7 @@ fn cli() -> int {
   if !len(cmd) || same(cmd,"help") || same(cmd,"--help") || same(cmd,"-h") {return help()}
   if same(cmd,"--version") || same(cmd,"-V") {line(1,cat("rush ",rush_version()));return 0}
   if begins(cmd,"-") || ends(cmd,".r") {return forward(0)}
-  let opt=parse_args(cmd)
+  mut opt=parse_args(cmd)
   if len(opt.error) {return fail(opt.error)}
   if same(cmd,"new") {
     let name=infer_name(git(opt.value,"",""))
@@ -174,9 +175,10 @@ fn cli() -> int {
     return initialize(root,name,opt.lib)
   }
   if len(opt.repo.url) && !same(cmd,"add") {
-    if !checkout(opt.repo,"",opt.offline,1) {return fail(opt.repo.problem)}
-    line(2,join("Resolved ",opt.repo.ref,cat(" ",opt.repo.rev)))
-    return project(cmd,opt,opt.repo.folder,1)
+    mut rep=opt.repo
+    if !checkout(rep,"",opt.offline,1) {return fail(rep.problem)}
+    line(2,join("Resolved ",rep.ref,cat(" ",rep.rev)))
+    return project(cmd,opt,rep.folder,1)
   }
   let root=find_project()
   if !len(root) {

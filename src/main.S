@@ -21,6 +21,11 @@
 .Ls_flag_isa:       .asciz "--isa"
 .Ls_flag_disasm:    .asciz "--disasm"
 .Ls_flag_threads:   .asciz "--threads"
+.Ls_flag_errfmt:    .asciz "--error-format"
+.Ls_flag_ai:        .asciz "--ai"
+.Ls_flag_inspect:   .asciz "--inspect-json"
+.Ls_val_json:       .asciz "json"
+.Ls_val_human:      .asciz "human"
 .Ls_flag_e:         .asciz "-e"
 .Ls_flag_h:         .asciz "-h"
 .Ls_flag_help:      .asciz "--help"
@@ -169,6 +174,47 @@ _main:
     ldr x22, [x20, w25, uxtw #3]
     b .Larg_next
 4:
+    mov x0, x26
+    adrp x1, .Ls_flag_ai@PAGE
+    add x1, x1, .Ls_flag_ai@PAGEOFF
+    bl _strcmp
+    cbnz w0, 5f
+    orr w21, w21, #64
+    b .Larg_next
+5:
+    mov x0, x26
+    adrp x1, .Ls_flag_inspect@PAGE
+    add x1, x1, .Ls_flag_inspect@PAGEOFF
+    bl _strcmp
+    cbnz w0, 50f
+    orr w21, w21, #128
+    orr w21, w21, #16
+    b .Larg_next
+50:
+    mov x0, x26
+    adrp x1, .Ls_flag_errfmt@PAGE
+    add x1, x1, .Ls_flag_errfmt@PAGEOFF
+    bl _strcmp
+    cbnz w0, 6f
+    add w25, w25, #1
+    cmp w25, w19
+    b.hs .Lusage
+    ldr x0, [x20, w25, uxtw #3]
+    adrp x1, .Ls_val_json@PAGE
+    add x1, x1, .Ls_val_json@PAGEOFF
+    bl _strcmp
+    cbnz w0, 51f
+    orr w21, w21, #64
+    b .Larg_next
+51:
+    ldr x0, [x20, w25, uxtw #3]
+    adrp x1, .Ls_val_human@PAGE
+    add x1, x1, .Ls_val_human@PAGEOFF
+    bl _strcmp
+    cbnz w0, .Lusage
+    bic w21, w21, #64
+    b .Larg_next
+6:
     mov x23, x26
 .Larg_next:
     add w25, w25, #1
@@ -183,6 +229,8 @@ _main:
     b .Lexit
 
 .Lrun_code:
+    ubfx w0, w21, #6, #1
+    bl _rush_set_ai_mode
     mov x25, #0                 // need_free_src = 0
     cbz x22, .Lfrom_file
     mov x0, x22
@@ -218,6 +266,7 @@ _main:
     bl _free
 9:
     cbz w26, 8f
+    tbnz w21, #6, 8f
     mov w0, #2
     adrp x1, .Ls_err_check@PAGE
     add x1, x1, .Ls_err_check@PAGEOFF
@@ -297,10 +346,12 @@ _main:
 
 .Lerr_eval_sp:
     add sp, sp, #RES_SIZE
+    tbnz w21, #6, 1f
     mov w0, #2
     adrp x1, .Ls_err_eval@PAGE
     add x1, x1, .Ls_err_eval@PAGEOFF
     bl _rush_write_cstr
+1:
     bl _rush_pool_shutdown
     mov w0, #1
     b .Lexit

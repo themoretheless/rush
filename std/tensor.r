@@ -1,7 +1,7 @@
 
 // Positive-rank f64 views. Indices, offsets and strides count elements.
 // Construction copies the shape and borrows data. Only pack_tensor copies it.
-const struct Tensor {data:f64_buf, shape:i64_buf, stride:i64_buf, offset:int, count:int}
+readonly struct Tensor {data:f64_buf, shape:i64_buf, stride:i64_buf, offset:int, count:int}
 
 fn invalid_tensor() -> Tensor {
   return Tensor{data:f64_buf(0),shape:i64_buf(0),stride:i64_buf(0),offset:0,count:0}
@@ -36,12 +36,12 @@ fn tensor_valid(t:Tensor) -> int {
   }
   return 1
 }
-fn tensor_view(data:f64_buf,shape:i64_buf,offset:int) -> Tensor {
+fn tensor_view(mut data:f64_buf,shape:i64_buf,offset:int) -> Tensor {
   let n=shape_count(shape)
   if !n || offset<0 || offset>len(data)-n {return invalid_tensor()}
   let rank=len(shape)
-  let dims=i64_buf(rank)
-  let strides=i64_buf(rank)
+  mut dims=i64_buf(rank)
+  mut strides=i64_buf(rank)
   if len(strides)!=rank || buf_copy(dims,0,shape,0,rank)!=rank {return invalid_tensor()}
   mut size=1
   mut i=rank
@@ -52,22 +52,22 @@ fn tensor_view(data:f64_buf,shape:i64_buf,offset:int) -> Tensor {
   }
   return Tensor{data:data,shape:dims,stride:strides,offset:offset,count:n}
 }
-fn tensor(data:f64_buf,shape:i64_buf) -> Tensor {
+fn tensor(mut data:f64_buf,shape:i64_buf) -> Tensor {
   if len(data)!=shape_count(shape) {return invalid_tensor()}
   return tensor_view(data,shape,0)
 }
-fn tensor2(data:f64_buf,a:int,b:int) -> Tensor {
-  let shape=i64_buf(2)
+fn tensor2(mut data:f64_buf,a:int,b:int) -> Tensor {
+  mut shape=i64_buf(2)
   shape[0]=a;shape[1]=b
   return tensor(data,shape)
 }
-fn tensor3(data:f64_buf,a:int,b:int,c:int) -> Tensor {
-  let shape=i64_buf(3)
+fn tensor3(mut data:f64_buf,a:int,b:int,c:int) -> Tensor {
+  mut shape=i64_buf(3)
   shape[0]=a;shape[1]=b;shape[2]=c
   return tensor(data,shape)
 }
-fn tensor4(data:f64_buf,a:int,b:int,c:int,d:int) -> Tensor {
-  let shape=i64_buf(4)
+fn tensor4(mut data:f64_buf,a:int,b:int,c:int,d:int) -> Tensor {
+  mut shape=i64_buf(4)
   shape[0]=a;shape[1]=b;shape[2]=c;shape[3]=d
   return tensor(data,shape)
 }
@@ -92,43 +92,46 @@ fn is_contiguous(t:Tensor) -> int {
   }
   return 1
 }
-fn reshape(t:Tensor,shape:i64_buf) -> Tensor {
+fn reshape(mut t:Tensor,shape:i64_buf) -> Tensor {
   if !is_contiguous(t) || shape_count(shape)!=t.count {return invalid_tensor()}
   return tensor_view(t.data,shape,t.offset)
 }
-fn copy_layout(t:Tensor) -> Tensor {
+fn copy_layout(mut t:Tensor) -> Tensor {
   if !tensor_valid(t) {return invalid_tensor()}
   let n=len(t.shape)
-  let dims=i64_buf(n)
-  let strides=i64_buf(n)
+  mut dims=i64_buf(n)
+  mut strides=i64_buf(n)
   if len(dims)!=n || len(strides)!=n || buf_copy(dims,0,t.shape,0,n)!=n || buf_copy(strides,0,t.stride,0,n)!=n {return invalid_tensor()}
   return Tensor{data:t.data,shape:dims,stride:strides,offset:t.offset,count:t.count}
 }
-fn swap_axes(t:Tensor,a:int,b:int) -> Tensor {
+fn swap_axes(mut t:Tensor,a:int,b:int) -> Tensor {
   if a<0 || b<0 || a>=len(t.shape) || b>=len(t.shape) {return invalid_tensor()}
-  let out=copy_layout(t)
+  mut out=copy_layout(t)
   if !out.count {return out}
   out.shape[a]=t.shape[b];out.shape[b]=t.shape[a]
   out.stride[a]=t.stride[b];out.stride[b]=t.stride[a]
   return out
 }
-fn slice_axis(t:Tensor,axis:int,first:int,limit:int) -> Tensor {
+fn slice_axis(mut t:Tensor,axis:int,first:int,limit:int) -> Tensor {
   if axis<0 || axis>=len(t.shape) || first<0 || first>=limit || limit>t.shape[axis] {return invalid_tensor()}
-  let out=copy_layout(t)
+  mut out=copy_layout(t)
   if !out.count {return out}
   out.shape[axis]=limit-first
-  return Tensor{..out,offset:out.offset+first*t.stride[axis],count:t.count/t.shape[axis]*(limit-first)}
+  let new_off=out.offset+first*t.stride[axis]
+  let new_cnt=t.count/t.shape[axis]*(limit-first)
+  return Tensor{..out,offset:new_off,count:new_cnt}
 }
-fn reverse_axis(t:Tensor,axis:int) -> Tensor {
+fn reverse_axis(mut t:Tensor,axis:int) -> Tensor {
   if axis<0 || axis>=len(t.shape) {return invalid_tensor()}
-  let out=copy_layout(t)
+  mut out=copy_layout(t)
   if !out.count {return out}
   out.stride[axis]= -t.stride[axis]
-  return Tensor{..out,offset:out.offset+(t.shape[axis]-1)*t.stride[axis]}
+  let new_off=out.offset+(t.shape[axis]-1)*t.stride[axis]
+  return Tensor{..out,offset:new_off}
 }
 fn pack_tensor(t:Tensor) -> Tensor {
   if !tensor_valid(t) {return invalid_tensor()}
-  let dst=f64_buf(t.count)
+  mut dst=f64_buf(t.count)
   if len(dst)!=t.count {return invalid_tensor()}
   if is_contiguous(t) {
     if buf_copy(dst,0,t.data,t.offset,t.count)!=t.count {return invalid_tensor()}
@@ -147,7 +150,7 @@ fn pack_tensor(t:Tensor) -> Tensor {
   }
   return tensor(dst,t.shape)
 }
-fn tensor_matrix(t:Tensor) -> Matrix {
+fn tensor_matrix(mut t:Tensor) -> Matrix {
   if len(t.shape)!=2 || !tensor_valid(t) {return matrix(0,0,f64_buf(0))}
   if !t.offset && t.count==len(t.data) && is_contiguous(t) {
     return matrix(t.shape[0],t.shape[1],t.data)

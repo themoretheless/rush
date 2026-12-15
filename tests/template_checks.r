@@ -3,17 +3,19 @@ struct Example { head:Label, value:int, tail:Label, items:i64_buf, f:f64_buf, sc
 fn check_pattern() -> int {
   let uid=io_serial()
   if !uid || io_serial()==uid {return 8}
-  let a=Label{buf:u8_buf(5),n:4}
-  let vars=Example{head:a,value:13,tail:a,items:i64_buf(3),f:f64_buf(7),scale: -2.25}
+  mut a=Label{buf:u8_buf(5),n:4}
   a.buf[2]=123
+  mut tail_buf=u8_buf(5)
+  tail_buf[2]=123
+  mut vars=Example{head:a,value:13,tail:Label{buf:tail_buf,n:4},items:i64_buf(3),f:f64_buf(7),scale: -2.25}
   vars.items[2]=42;vars.f[6]=0.125
   let pat=io_template(vars)
   if len(pat)!=1 {return 1}
-  a.buf[2]=42;vars.value=7;vars.items[2]=99
+  vars.head.buf[2]=42;vars.value=7;vars.items[2]=99
   for i in irange(0,200) {
     let old=io_region(7)
-    if i%3 {let align=u8_buf(i);align[0]=1}
-    let h=io_instance(pat)
+    if i%3 {mut align=u8_buf(i);align[0]=1}
+    mut h=io_instance(pat)
     if h.value!=13 || h.scale!= -2.25 || h.head.n!=4 || h.items[2]!=42 || h.f[6]!=0.125 || len(h.head.buf)!=5 || h.head.buf[2]!=123 {return 2}
     h.value=23;h.head.buf[2]=17;h.items[2]=1234
     if h.tail.buf[2]!=123 {return 3}
@@ -27,8 +29,8 @@ fn check_pattern() -> int {
   let prev=io_region(7)
   for i in irange(0,50) {
     if io_used(7) || io_rewind(6)!= -22 {return 10}
-    let h=io_instance(pat)
-    let b=u8_buf(2048)
+    mut h=io_instance(pat)
+    mut b=u8_buf(2048)
     if h.value!=13 || b[234] || io_used(7)<2048 {return 11}
     h.value=4;b[234]=1
     if io_rewind(7)!=0 {return 12}

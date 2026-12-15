@@ -101,10 +101,10 @@ if inst.val == 42 && int(inst.scale * 2.0) == 3 { 1337 } else { 1 }
         ("dot_await_rejected", "async fn f() -> int { return 1 }; f().await"),
         ("pipe_await_dot_without_pipe", "struct Box<T> { v: T }; async fn f() -> Box<int> { return Box { v: 1 } }; f() | await.v"),
         ("pipe_wrong_arity", "fn add(a: int, b: int) -> int { return a + b }; 1 | add(2, 3)"),
-        ("const_generic_struct_write", "const struct ReadBox<T> { val: T }; let b = ReadBox { val: 1 }; b.val = 2"),
-        ("const_generic_field_write", "struct Tagged<T> { const key: int, val: T }; let t = Tagged { key: 1, val: 2 }; t.key = 3"),
-        ("generic_update_type_mismatch", "const struct A<T> { v: T }; const struct B<T> { v: T }; let a = A { v: 1 }; B { ..a }"),
-        ("generic_update_explicit_mismatch", "const struct A<T> { v: T }; let a = A { v: 1 }; A<float> { ..a }"),
+        ("readonly_generic_struct_write", "readonly struct ReadBox<T> { val: T }; let b = ReadBox { val: 1 }; b.val = 2"),
+        ("readonly_generic_field_write", "struct Tagged<T> { readonly key: int, val: T }; let t = Tagged { key: 1, val: 2 }; t.key = 3"),
+        ("generic_update_type_mismatch", "readonly struct A<T> { v: T }; readonly struct B<T> { v: T }; let a = A { v: 1 }; B { ..a }"),
+        ("generic_update_explicit_mismatch", "readonly struct A<T> { v: T }; let a = A { v: 1 }; A<float> { ..a }"),
     ]
     for label, prog in negatives:
         check_reject(prog, label)

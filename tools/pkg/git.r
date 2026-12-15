@@ -68,7 +68,7 @@ fn infer_name(s:Git) -> str {
   mut name=basename(s.url)
   if ends(name,".git") {name=io_string(data(name).data,0,len(name)-4)}
   if len(s.sub) {name=basename(s.sub)}
-  let b=data(name)
+  mut b=data(name)
   for i in irange(0,b.n) {if b.data[i]==45 || b.data[i]==46 {b.data[i]=95}}
   return string(b)
 }
@@ -80,7 +80,7 @@ fn rush_home() -> str {
   return path(home,".rush")
 }
 fn git_cmd(root:str) -> Bytes {
-  let b=bytes(256)
+  mut b=bytes(256)
   arg(b,"/usr/bin/git")
   arg(b,"-c");arg(b,"core.hooksPath=/dev/null")
   arg(b,"-c");arg(b,"protocol.ext.allow=never")
@@ -103,7 +103,7 @@ fn capture(cmd:Bytes,dest:str,quiet:int) -> int {
   return 0
 }
 fn commit_id(bare:str,ref:str) -> str {
-  let cmd=git_cmd(bare)
+  mut cmd=git_cmd(bare)
   arg(cmd,"rev-parse");arg(cmd,"--verify");arg(cmd,"--quiet")
   arg(cmd,cat(ref,"^{commit}"))
   let dest=path(parent(bare),"resolved")
@@ -130,7 +130,7 @@ fn fetch(bare:str,s:Git,want:str,offline:int) -> str {
   }
   let requested=if len(target) {target} else {s.ref}
   let dst=if len(target) {cat("refs/rush/",target)} else {track}
-  let cmd=git_cmd(bare)
+  mut cmd=git_cmd(bare)
   arg(cmd,"fetch");arg(cmd,"--quiet");arg(cmd,"--no-tags")
   arg(cmd,"--no-recurse-submodules");arg(cmd,"--depth=1")
   arg(cmd,"--");arg(cmd,s.url);arg(cmd,join("+",requested,cat(":",dst)))
@@ -141,15 +141,15 @@ fn fetch(bare:str,s:Git,want:str,offline:int) -> str {
 }
 fn blob(bare:str,s:Git,file:str,dest:str) -> int {
   let key=if len(s.sub) {path(s.sub,file)} else {file}
-  let cmd=git_cmd(bare)
+  mut cmd=git_cmd(bare)
   arg(cmd,"cat-file");arg(cmd,"blob");arg(cmd,join(s.rev,":",key))
   return capture(cmd,dest,1)
 }
-fn snapshot(cache:str,s:Git,want:str,offline:int,root:int) -> str {
+fn snapshot(cache:str,mut s:Git,want:str,offline:int,root:int) -> str {
   let bare=path(cache,"repo.git")
   if !dir(bare) {
     if offline {return "repository missing from offline cache"}
-    let cmd=git_cmd(cache)
+    mut cmd=git_cmd(cache)
     arg(cmd,"init");arg(cmd,"--quiet");arg(cmd,"--bare");arg(cmd,"repo.git")
     if execute(cmd,-1,-1) {return "cannot initialize Git cache"}
   }
@@ -183,7 +183,7 @@ fn snapshot(cache:str,s:Git,want:str,offline:int,root:int) -> str {
   }
   return ""
 }
-fn checkout(s:Git,want:str,offline:int,root:int) -> int {
+fn checkout(mut s:Git,want:str,offline:int,root:int) -> int {
   if !valid_git(s) {s.problem="invalid Git URL, branch, tag, full commit ID or subdirectory";return 0}
   let home=rush_home()
   let store=path(home,"git")

@@ -1,10 +1,10 @@
 fn check_gather() -> int {
-  let raw=u8_buf(512)
-  let slots=i64_buf(132)
-  let ids=i64_buf(65)
-  let out=u8_buf(8384)
-  let x=i64_buf(130)
-  let y=i64_buf(130)
+  mut raw=u8_buf(512)
+  mut slots=i64_buf(132)
+  mut ids=i64_buf(65)
+  mut out=u8_buf(8384)
+  mut x=i64_buf(130)
+  mut y=i64_buf(130)
   for i in irange(0,512) {raw[i]=(i*61+3)&255}
   slots[0]=2;slots[1]=2
   for i in irange(0,130) {slots[i+2]=((i+2)<<32)+i}
@@ -34,7 +34,7 @@ fn check_gather() -> int {
     if io_ramp64(ids,0,65,2,4,n)!=65 {return 7}
     for k in irange(0,65) {if ids[k]!=2+4*(k%n) {return 8}}
   }
-  let list=i64_buf(129)
+  mut list=i64_buf(129)
   mut total=5
   for j in irange(0,len(list)) {list[j]=(j<<32)+j;total+=j}
   if io_concat8(out,5,raw,list)!=total || io_concat8(out,256,raw,list)!= -22 {return 9}
@@ -45,8 +45,8 @@ fn check_gather() -> int {
     if io_compare(out,pos,raw,j,j)!=0 {return 12}
     pos+=j
   }
-  let b=u8_buf(161)
-  let needle=u8_buf(3)
+  mut b=u8_buf(161)
+  mut needle=u8_buf(3)
   needle[0]=97;needle[1]=57;needle[2]=95
   if io_token8(b,-1,1,needle)!= -22 || io_token8(b,0,-1,needle)!= -22 || io_token8(b,0,0,u8_buf(0))!= -22 {return 12}
   for n in irange(0,157) {
@@ -63,8 +63,8 @@ fn check_gather() -> int {
       if io_token8(b,5,n,needle)!= -1 {return 17}
     }
   }
-  let words=i64_buf(4)
-  let phrase=u8_buf(25)
+  mut words=i64_buf(4)
+  mut phrase=u8_buf(25)
   u8_write_str(phrase,1," Abc  A bb toolongg ")
   phrase[6]=9;phrase[20]=13
   if io_words8(phrase,1,21,words)!=4 || words[0]!=23159395 || words[1]!=353 || words[2]!=90722 || words[3]!=256 {return 30}

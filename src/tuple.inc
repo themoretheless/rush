@@ -102,6 +102,9 @@
 
 // Tuple literal: entered from .Lparse_primary TOK_LPAREN after e0, w20 = ty0, peek == TOK_COMMA
 .Lp_tuple_lit:
+    ldp x0, x1, [sp], #16
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
     sub sp, sp, #48             // [0..31] = u32 elem_tys[8]
     str w20, [sp]
     mov w21, #1                 // nelems
@@ -126,8 +129,13 @@
     b.eq .Ltup_end
     cmp w21, #8
     b.hs .Ltup_reject
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
     bl .Lparse_expr
     mov w22, w0
+    ldp x0, x1, [sp], #16
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
     ldr x9, [x19, #COMP_ERR]
     cbnz x9, .Ltup_err
     str w22, [sp, x21, lsl #2]
@@ -202,15 +210,16 @@
     mov w1, #0
     b .Lp_done
 
-// Recursive tuple destructuring for `let (a, b) = expr` (w0 = tup_ty, w1 = tup_slot)
+// Recursive tuple destructuring for `let (a, b) = expr` (w0 = tup_ty, w1 = tup_slot, w2 = is_mut)
 // Returns w0 = 0 ok / -1 err
 .Ldestructure_tuple:
-    stp x29, x30, [sp, #-80]!
+    stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x20, x21, [sp, #16]
     stp x22, x23, [sp, #32]
     stp x24, x25, [sp, #48]
     stp x26, x27, [sp, #64]
+    str w2, [sp, #80]           // is_mut
 
     mov w20, w0                 // tup_ty
     mov w21, w1                 // tup_slot
@@ -260,6 +269,7 @@
     bl .Lemit_store_local
     mov w0, w25
     mov w1, w26
+    ldr w2, [sp, #80]
     bl .Ldestructure_tuple
     cbnz w0, .Ldt_err
     b .Ldt_next
@@ -277,6 +287,13 @@
     mov w1, w25
     bl .Ladd_local
     mov w27, w0                 // bind_slot
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    lsl x2, x27, #5
+    add x1, x1, x2
+    ldr w9, [sp, #80]
+    ldr w10, [x19, #COMP_REGION_DEPTH]
+    orr w9, w9, w10, lsl #8
+    str w9, [x1, #LOC_MUT_OFF]
     mov w0, w21
     mov w1, w20
     bl .Lemit_load_local
@@ -320,23 +337,29 @@
     ldp x24, x25, [sp, #48]
     ldp x22, x23, [sp, #32]
     ldp x20, x21, [sp, #16]
-    ldp x29, x30, [sp], #80
+    ldp x29, x30, [sp], #96
     ret
 
-// Parse `let (a, b, ...) = expr` (entered from .Lps_let when peek == TOK_LPAREN) -> returns rhs_ty
+// Parse `let/mut (a, b, ...) = expr` (w0 = is_mut) -> returns rhs_ty
 .Lparse_let_tuple:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x20, x21, [sp, #16]
     stp x22, x23, [sp, #32]
+    str w0, [sp, #48]           // is_mut
 
     ldr x20, [x19, #COMP_POS]   // pat_start
     bl .Lskip_paren_block
     mov w0, #TOK_EQ
     bl .Lexpect
     cbnz w0, .Lplt_err
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
     bl .Lparse_expr
     mov w21, w0                 // rhs_ty
+    ldp x0, x1, [sp], #16
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
     ldr x9, [x19, #COMP_ERR]
     cbnz x9, .Lplt_err
     tbz w21, #14, 1f
@@ -344,6 +367,13 @@
     bl .Lemit_auto_await
     mov w21, w0
 1:
+    ldr w9, [sp, #48]
+    cbnz w9, 2f
+    mov w0, w21
+    mov w1, #TY_CONST
+    bl .Lpropagate_const
+    mov w21, w0
+2:
     ldr x22, [x19, #COMP_POS]   // after_rhs
     mov x0, #0
     mov w1, w21
@@ -355,6 +385,7 @@
     str x20, [x19, #COMP_POS]
     mov w0, w21
     mov w1, w23
+    ldr w2, [sp, #48]
     bl .Ldestructure_tuple
     cbnz w0, .Lplt_reject
     str x22, [x19, #COMP_POS]
@@ -369,5 +400,5 @@
 .Lplt_done:
     ldp x22, x23, [sp, #32]
     ldp x20, x21, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #64
     ret

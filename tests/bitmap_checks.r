@@ -1,8 +1,8 @@
 fn test_masks() -> int {
-  let a=i64_buf(200)
-  let b=i64_buf(4)
-  let c=i64_buf(200)
-  let r=i64_buf(200)
+  mut a=i64_buf(200)
+  mut b=i64_buf(4)
+  mut c=i64_buf(200)
+  mut r=i64_buf(200)
   for f in irange(0,2) {
     for i in irange(0,200) {
       let x=(i*7)%17-8

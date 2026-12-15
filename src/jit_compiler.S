@@ -80,6 +80,8 @@
 #define LOC_TY_OFF              20
 #define LOC_SLOT_OFF            24
 #define LOC_MUT_OFF             28
+#define LOC_MUT_BIT             1       // bit 0: mut (reassignable)
+#define LOC_MOVED_BIT           2       // bit 1: moved/frozen (dead until reassigned)
 #define LOC_SIZE                32
 #define MAX_LOCALS              64
 
@@ -122,6 +124,16 @@
 #define COMP_PENDING_GT         2656  // remaining '>' count when splitting TOK_SHR
 #define COMP_USER_TOK           2664  // first token index belonging to user source (after prepended std modules)
 #define COMP_EXPECTED_TY        2672  // expected expression type + 1, or 0 if none
+#define COMP_LOOP_OUTER_MASK    2680  // bitmask of local slots active before entering active loop(s)
+#define COMP_REGION_DEPTH       2688  // active scoped region nesting depth (0..16)
+#define COMP_LOOP_REGION_DEPTH  2696  // COMP_REGION_DEPTH at innermost loop entry
+#define COMP_LVAL_RDEPTH        2704  // root local region depth for index/field assignment
+#define COMP_PAR_BORROW_RO      2712  // temporary readonly borrow mode for par_for parent captures
+#define COMP_SCOPE_DEPTH        2720  // active structured concurrency scope nesting depth (0..16)
+#define COMP_LOOP_SCOPE_DEPTH   2728  // COMP_SCOPE_DEPTH at innermost loop entry
+#define COMP_ERR_CODE           2736  // structured diagnostic code (ERR_*)
+#define COMP_SRC_PTR            2744  // original user source pointer
+#define COMP_SRC_LEN            2752  // original user source byte length
 #define ISLAND_PERIOD_WORDS     131072
 #define ISLAND_SLOTS            128
 #define COMP_AOT_EXTERNALS      4194304
@@ -145,6 +157,7 @@
 #define SDEF_IS_TUPLE_OFF       1096    // 1 = tuple, 0 = struct/enum
 #define SDEF_IS_CONST_OFF       1100    // 1 = const (readonly) struct, 0 = mutable
 #define SDEF_IS_RECORD_OFF      1104    // 1 = anonymous structural record
+#define SDEF_IS_MUTEX_OFF       1108    // 1 = Mutex<T> wrapper
 
 // GStructDef layout (256B, MAX_GSTRUCTS = 256)
 #define GSDEF_HASH_OFF          0
@@ -176,7 +189,9 @@
 #define PROG_STR_HEAD_OFF       24
 #define PROG_MODE_OFF           32
 #define PROG_BITS_OFF           40
-#define PROG_SIZE               48
+#define PROG_SYMTAB_OFF         48
+#define PROG_NSYMS_OFF          56
+#define PROG_SIZE               64
 #define EXEC_CONSTANT           2
 #define EXEC_SERIAL             3
 
@@ -211,6 +226,9 @@
 .Ls_range_iter:     .asciz "range_iter"
 .Ls_buf_iter:       .asciz "buf_iter"
 .Ls_par_for:        .asciz "par_for"
+.Ls_par_chunks_mut: .asciz "par_chunks_mut"
+.Ls_mutex:          .asciz "mutex"
+.Ls_lock:           .asciz "lock"
 .Ls_par_sum:        .asciz "par_sum"
 .Ls_par_count:      .asciz "par_count"
 .Ls_sum:            .asciz "sum"
@@ -283,6 +301,40 @@
 .Ls_hash_i64:       .asciz "hash_i64"
 .Ls_sqrt:           .asciz "sqrt"
 .Ls_abs:            .asciz "abs"
+.Ls_atomic_i64:     .asciz "atomic_i64"
+.Ls_atomic_load:    .asciz "atomic_load"
+.Ls_atomic_store:   .asciz "atomic_store"
+.Ls_atomic_add:     .asciz "atomic_add"
+.Ls_atomic_sub:     .asciz "atomic_sub"
+.Ls_atomic_swap:    .asciz "atomic_swap"
+.Ls_atomic_cas:     .asciz "atomic_cas"
+.Ls_load:           .asciz "load"
+.Ls_store:          .asciz "store"
+.Ls_add:            .asciz "add"
+.Ls_sub:            .asciz "sub"
+.Ls_swap:           .asciz "swap"
+.Ls_cas:            .asciz "cas"
+.Ls_panic:          .asciz "panic"
+.Ls_type_name:      .asciz "type_name"
+.Ls_size_of:        .asciz "size_of"
+.Ls_field_count:    .asciz "field_count"
+.Ls_field_name:     .asciz "field_name"
+.Ls_readonly_pre:   .asciz "readonly "
+.Ls_struct:         .asciz "struct"
+.Ls_main_sym:       .asciz "<main>"
+.Ls_thunk_sym:      .asciz "<thunk>"
+.Ls_insp_0:         .asciz "{\"structs\":["
+.Ls_insp_1:         .asciz "{\"name\":\""
+.Ls_insp_2:         .asciz "\",\"fields\":["
+.Ls_insp_3:         .asciz "],\"functions\":["
+.Ls_insp_4:         .asciz "\",\"async\":"
+.Ls_insp_true:      .asciz "true}"
+.Ls_insp_false:     .asciz "false}"
+.Ls_insp_end:       .asciz "]}\n"
+.Ls_insp_qcomma:    .asciz "\",\""
+.Ls_insp_quote:     .asciz "\""
+.Ls_insp_comma:     .asciz ","
+.Ls_insp_rbr:       .asciz "]}"
 
 .Ls_at_line:        .asciz "rush-asm: line "
 .Ls_at_column:      .asciz ", column "
@@ -413,6 +465,19 @@
     ldr x16, [sp], #16
 .endm
 
+.macro RUSH_ERR code
+    str x16, [sp, #-16]!
+    ldr x16, [x19, #COMP_ERR]
+    cbnz x16, 99f
+    ldr x16, [x19, #COMP_POS]
+    add x16, x16, #1
+    str x16, [x19, #COMP_ERR]
+    mov x16, #\code
+    str x16, [x19, #COMP_ERR_CODE]
+99:
+    ldr x16, [sp], #16
+.endm
+
 // x0 = current token ptr (or last EOF token)
 .Lcur_tok:
     ldr x1, [x19, #COMP_POS]
@@ -507,7 +572,7 @@
     bl .Lmatch
     cbnz w0, 1f
     mov x0, #-1
-    RUSH_REJECT
+    RUSH_ERR ERR_SYNTAX
     mov w0, #-1
     ldp x29, x30, [sp], #16
     ret
@@ -581,6 +646,7 @@
     str x2, [x19, #COMP_FN_HIGH]
 2:
     ret
+
 .Lemit_oom:
     mov x0, #-1
     RUSH_REJECT
@@ -625,6 +691,7 @@
     str x2, [x19, #COMP_FN_LEN]
 2:
     ret
+
 
 // Reserve branch islands at statement boundaries, never between the
 // instructions of a peephole pattern or the two words of an AOT literal.
@@ -1176,33 +1243,33 @@
     movk w0, #0x0FE0
     b .Lemit
 
-// Shared base JIT prologue: stp x29,x30; stp x19,x20; mov x29,sp
+// Shared base JIT prologue: stp x29,x30,[sp,#-32]!; mov x29,sp; stp x19,x20,[sp,#16]
 .Lemit_base_prologue:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    movz w0, #0xA9BF, lsl #16
+    movz w0, #0xA9BE, lsl #16
     movk w0, #0x7BFD
-    bl .Lemit
-    movz w0, #0xA9BF, lsl #16
-    movk w0, #0x53F3
     bl .Lemit
     movz w0, #0x9100, lsl #16
     movk w0, #0x03FD
     bl .Lemit
+    movz w0, #0xA901, lsl #16
+    movk w0, #0x53F3
+    bl .Lemit
     ldp x29, x30, [sp], #16
     ret
 
-// Shared base JIT epilogue: mov sp,x29; ldp x19,x20; ldp x29,x30; ret
+// Shared base JIT epilogue: mov sp,x29; ldp x19,x20,[sp,#16]; ldp x29,x30,[sp],#32; ret
 .Lemit_base_epilogue:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     movz w0, #0x9100, lsl #16
     movk w0, #0x03BF
     bl .Lemit
-    movz w0, #0xA8C1, lsl #16
+    movz w0, #0xA941, lsl #16
     movk w0, #0x53F3
     bl .Lemit
-    movz w0, #0xA8C1, lsl #16
+    movz w0, #0xA8C2, lsl #16
     movk w0, #0x7BFD
     bl .Lemit
     movz w0, #0xD65F, lsl #16
@@ -1253,6 +1320,354 @@
     ldp x29, x30, [sp], #48
     ret
 
+// Helpers for flow-sensitive move/freeze tracking over up to 64 locals.
+// Return x0 = bitmask of active (non-retired) slots in current scope.
+.Lactive_locals_mask:
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    mov x0, #0
+    mov x3, #0
+1:
+    cmp x3, x2
+    b.hs 2f
+    lsl x4, x3, #5
+    add x5, x1, x4
+    ldr x6, [x5, #LOC_HASH_OFF]
+    cbnz x6, 3f
+    ldr w6, [x5, #LOC_LEN_OFF]
+    cbz w6, 4f
+3:
+    mov x6, #1
+    lsl x6, x6, x3
+    orr x0, x0, x6
+4:
+    add x3, x3, #1
+    b 1b
+2:
+    ret
+
+
+// Return x0 = bitmask of LOC_MOVED_BIT across current scope [0..COMP_SCOPE_N-1].
+.Lsave_moved_mask:
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    mov x0, #0
+    mov x3, #0
+1:
+    cmp x3, x2
+    b.hs 2f
+    lsl x4, x3, #5
+    add x5, x1, x4
+    ldr w6, [x5, #LOC_MUT_OFF]
+    tbz w6, #1, 3f
+    mov x6, #1
+    lsl x6, x6, x3
+    orr x0, x0, x6
+3:
+    add x3, x3, #1
+    b 1b
+2:
+    ret
+
+
+// Restore LOC_MOVED_BIT across current scope from bitmask x0 (preserving LOC_MUT_BIT).
+.Lrestore_moved_mask:
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    mov x3, #0
+1:
+    cmp x3, x2
+    b.hs 2f
+    lsl x4, x3, #5
+    add x5, x1, x4
+    ldr w6, [x5, #LOC_MUT_OFF]
+    bic w6, w6, #LOC_MOVED_BIT
+    lsr x7, x0, x3
+    and w7, w7, #1
+    orr w6, w6, w7, lsl #1
+    str w6, [x5, #LOC_MUT_OFF]
+    add x3, x3, #1
+    b 1b
+2:
+    ret
+
+
+// OR LOC_MOVED_BIT across current scope with bitmask x0 (preserving existing bits).
+.Lmerge_moved_mask:
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    mov x3, #0
+1:
+    cmp x3, x2
+    b.hs 2f
+    lsl x4, x3, #5
+    add x5, x1, x4
+    lsr x7, x0, x3
+    tbz x7, #0, 3f
+    ldr w6, [x5, #LOC_MUT_OFF]
+    orr w6, w6, #LOC_MOVED_BIT
+    str w6, [x5, #LOC_MUT_OFF]
+3:
+    add x3, x3, #1
+    b 1b
+2:
+    ret
+
+// Capture rhs expression start: returns x0 = start COMP_POS, x1 = cur_tok if TOK_IDENT else 0
+.Lcapture_rhs_start:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl .Lpeek_kind
+    cmp w0, #TOK_IDENT
+    b.ne 1f
+    bl .Lcur_tok
+    mov x1, x0
+    b 2f
+1:
+    mov x1, #0
+2:
+    ldr x0, [x19, #COMP_POS]
+    ldp x29, x30, [sp], #16
+    ret
+
+// Auto-move a bare non-shareable identifier parsed between x0_start_pos and COMP_POS.
+// x0 = start_pos, x1 = start_tok (or 0), w2 = skip_slot (-1 or dest slot) -> w0 = 0 ok / -1 err
+.Ltry_move_bare_ident:
+    cbz x1, .Ltmbi_fast_ok
+    ldr x9, [x19, #COMP_POS]
+    add x10, x0, #1
+    cmp x9, x10
+    b.ne .Ltmbi_fast_ok
+    mov x0, x1
+    mov w1, w2
+// Move non-shareable local or captured identifier token x0 (w1 = skip_slot or -1).
+.Ltry_move_ident_tok:
+    cbz x0, .Ltmbi_fast_ok
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    mov x20, x0                 // ident tok
+    mov w21, w1                 // skip_slot
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    mov x0, x20
+    bl .Lfind_local_in
+    cbz x0, .Ltmbi_parent
+    mov x22, x0                 // LocalEntry*
+    ldr w23, [x22, #LOC_SLOT_OFF]
+    cmn w21, #1
+    b.eq 1f
+    cmp w23, w21
+    b.eq .Ltmbi_ok
+1:
+    ldr w0, [x22, #LOC_TY_OFF]
+    bl .Lis_shareable
+    cbnz w0, .Ltmbi_ok
+    ldr x9, [x19, #COMP_LOOP_OUTER_MASK]
+    lsr x9, x9, x23
+    tbnz x9, #0, .Ltmbi_err
+    ldr w9, [x22, #LOC_MUT_OFF]
+    orr w9, w9, #LOC_MOVED_BIT
+    str w9, [x22, #LOC_MUT_OFF]
+    b .Ltmbi_ok
+.Ltmbi_parent:
+    ldr x1, [x19, #COMP_PARENT_PTR]
+    cbz x1, .Ltmbi_ok
+    ldr x2, [x19, #COMP_PARENT_N]
+    mov x0, x20
+    bl .Lfind_local_in
+    cbz x0, .Ltmbi_ok
+    ldr w23, [x0, #LOC_SLOT_OFF]
+    ldr w0, [x0, #LOC_TY_OFF]
+    bl .Lis_shareable
+    cbnz w0, .Ltmbi_ok
+    ldr x5, [x19, #COMP_CAP_PTR]
+    ldr x6, [x19, #COMP_CAP_N]
+    mov x7, #0
+2:
+    cmp x7, x6
+    b.hs .Ltmbi_ok
+    lsl x8, x7, #4
+    add x9, x5, x8
+    ldr w10, [x9, #0]
+    cmp w10, w23
+    b.eq 3f
+    add x7, x7, #1
+    b 2b
+3:
+    mov w10, #1
+    str w10, [x9, #12]
+    b .Ltmbi_ok
+.Ltmbi_err:
+    mov x0, #-1
+    RUSH_REJECT
+    mov w0, #-1
+    b .Ltmbi_ret
+.Ltmbi_ok:
+    mov w0, #0
+.Ltmbi_ret:
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+.Ltmbi_fast_ok:
+    mov w0, #0
+    ret
+
+// Check if expression starting at tok_idx x0 is a freshly allocated container/constructor literal.
+// Returns w0 = 1 if fresh allocation, 0 otherwise. Does not modify COMP_POS.
+.Lis_fresh_alloc_start:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    str x22, [sp, #32]
+    ldr x20, [x19, #COMP_TOKS]
+    ldr x21, [x19, #COMP_TOK_CNT]
+    cmp x0, x21
+    b.hs .Lifa_no
+    lsl x9, x0, #5
+    add x22, x20, x9            // tok0
+    ldr w9, [x22, #TOK_KIND_OFF]
+    cmp w9, #TOK_LBRACE
+    b.ne 1f
+    // Fresh record literal: `{ ident : ... }`
+    add x10, x0, #2
+    cmp x10, x21
+    b.hs .Lifa_no
+    add x11, x22, #TOK_SIZE
+    ldr w9, [x11, #TOK_KIND_OFF]
+    cmp w9, #TOK_IDENT
+    b.ne .Lifa_no
+    add x11, x11, #TOK_SIZE
+    ldr w9, [x11, #TOK_KIND_OFF]
+    cmp w9, #TOK_COLON
+    b.eq .Lifa_yes
+    b .Lifa_no
+1:
+    cmp w9, #TOK_LPAREN
+    b.ne 2f
+    // Fresh tuple literal iff top-level comma inside balanced parens
+    add x10, x0, #1
+    mov w11, #1                 // paren depth
+10:
+    cmp x10, x21
+    b.hs .Lifa_no
+    lsl x12, x10, #5
+    ldr w13, [x20, x12]
+    cmp w13, #TOK_LPAREN
+    b.ne 11f
+    add w11, w11, #1
+    b 19f
+11:
+    cmp w13, #TOK_RPAREN
+    b.ne 12f
+    sub w11, w11, #1
+    cbz w11, .Lifa_no
+    b 19f
+12:
+    cmp w13, #TOK_COMMA
+    b.ne 19f
+    cmp w11, #1
+    b.eq .Lifa_yes
+19:
+    add x10, x10, #1
+    b 10b
+2:
+    cmp w9, #TOK_IDENT
+    b.ne .Lifa_no
+    add x10, x0, #1
+    cmp x10, x21
+    b.hs .Lifa_no
+    add x11, x22, #TOK_SIZE
+    ldr w21, [x11, #TOK_KIND_OFF]
+    cmp w21, #TOK_LPAREN
+    b.ne 3f
+    mov x0, x22
+    adrp x1, .Ls_i64_buf@PAGE
+    add x1, x1, .Ls_i64_buf@PAGEOFF
+    mov w2, #7
+    bl .Ltok_eq
+    cbnz w0, .Lifa_yes
+    mov x0, x22
+    adrp x1, .Ls_f64_buf@PAGE
+    add x1, x1, .Ls_f64_buf@PAGEOFF
+    mov w2, #7
+    bl .Ltok_eq
+    cbnz w0, .Lifa_yes
+    mov x0, x22
+    adrp x1, .Ls_u8_buf@PAGE
+    add x1, x1, .Ls_u8_buf@PAGEOFF
+    mov w2, #6
+    bl .Ltok_eq
+    cbnz w0, .Lifa_yes
+    mov x0, x22
+    adrp x1, .Ls_array@PAGE
+    add x1, x1, .Ls_array@PAGEOFF
+    mov w2, #5
+    bl .Ltok_eq
+    cbnz w0, .Lifa_yes
+    b .Lifa_no
+3:
+    cmp w21, #TOK_LBRACE
+    b.eq 4f
+    cmp w21, #TOK_LT
+    b.ne 5f
+    mov x0, x22
+    bl .Lfind_gstruct
+    cmp x0, #0
+    b.ge .Lifa_yes
+    b .Lifa_no
+4:
+    mov x0, x22
+    bl .Lfind_struct
+    cmp x0, #0
+    b.ge .Lifa_yes
+    mov x0, x22
+    bl .Lfind_gstruct
+    cmp x0, #0
+    b.ge .Lifa_yes
+    b .Lifa_no
+5:
+    cmp w21, #TOK_DOT
+    b.ne .Lifa_no
+    mov x0, x22
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    bl .Lfind_local_in
+    cbnz x0, .Lifa_no
+    mov x0, x22
+    bl .Lfind_struct
+    cmp x0, #0
+    b.lt 6f
+    add x2, x19, #COMP_STRUCTS_OFF
+    lsl x3, x0, #11
+    add x2, x2, x3
+    ldr w9, [x2, #SDEF_IS_ENUM_OFF]
+    cbnz w9, .Lifa_yes
+    b .Lifa_no
+6:
+    mov x0, x22
+    bl .Lfind_gstruct
+    cmp x0, #0
+    b.lt .Lifa_no
+    add x2, x19, #COMP_GSTRUCTS_OFF
+    lsl x3, x0, #8
+    add x2, x2, x3
+    ldr w9, [x2, #GSDEF_IS_ENUM_OFF]
+    cbnz w9, .Lifa_yes
+.Lifa_no:
+    mov w0, #0
+    b .Lifa_ret
+.Lifa_yes:
+    mov w0, #1
+.Lifa_ret:
+    ldr x22, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+
 // Add or update local in current scope: x0_tok (can be NULL for anonymous), w1_ty -> returns w0 = slot
 .Ladd_local:
     stp x29, x30, [sp, #-32]!
@@ -1267,8 +1682,11 @@
     bl .Lfind_local_in
     cbz x0, 1f
     str w21, [x0, #LOC_TY_OFF]
+    ldr w9, [x19, #COMP_REGION_DEPTH]
+    lsl w9, w9, #8
+    str w9, [x0, #LOC_MUT_OFF]
     ldr w0, [x0, #LOC_SLOT_OFF]
-    b 2f
+    b .Lal_clear_outer
 1:
     ldr x2, [x19, #COMP_SCOPE_N]
     ldr x1, [x19, #COMP_SCOPE_PTR]
@@ -1312,12 +1730,20 @@
     str w6, [x1, #LOC_LEN_OFF]
     str w21, [x1, #LOC_TY_OFF]
     str w2, [x1, #LOC_SLOT_OFF]
-    str wzr, [x1, #LOC_MUT_OFF]
+    ldr w9, [x19, #COMP_REGION_DEPTH]
+    lsl w9, w9, #8
+    str w9, [x1, #LOC_MUT_OFF]
     cbnz w7, 11f
     add x3, x2, #1
     str x3, [x19, #COMP_SCOPE_N]
 11:
     mov w0, w2
+.Lal_clear_outer:
+    ldr x9, [x19, #COMP_LOOP_OUTER_MASK]
+    mov x10, #1
+    lsl x10, x10, x0
+    bic x9, x9, x10
+    str x9, [x19, #COMP_LOOP_OUTER_MASK]
 2:
     ldp x20, x21, [sp, #16]
     ldp x29, x30, [sp], #32
@@ -1339,6 +1765,8 @@
     ldr x2, [x19, #COMP_SCOPE_N]
     bl .Lfind_local_in
     cbz x0, 1f
+    ldr w9, [x0, #LOC_MUT_OFF]
+    tbnz w9, #1, .Lres_miss
     ldr w1, [x0, #LOC_TY_OFF]
     ldr w0, [x0, #LOC_SLOT_OFF]
     mov w2, #0
@@ -1353,8 +1781,19 @@
     mov x0, x20
     bl .Lfind_local_in
     cbz x0, .Lres_miss
+    ldr w9, [x0, #LOC_MUT_OFF]
+    tbnz w9, #1, .Lres_miss
     ldr w3, [x0, #LOC_SLOT_OFF]       // parent slot
     ldr w4, [x0, #LOC_TY_OFF]         // parent ty
+    ldr x9, [x19, #COMP_PAR_BORROW_RO]
+    cbz x9, 10f
+    mov w21, w3
+    mov w0, w4
+    mov w1, #TY_CONST
+    bl .Lpropagate_const
+    mov w4, w0
+    mov w3, w21
+10:
     // Search COMP_CAP_PTR for existing capture with parent slot w3
     ldr x5, [x19, #COMP_CAP_PTR]
     ldr x6, [x19, #COMP_CAP_N]
@@ -1366,6 +1805,9 @@
     ldr w9, [x5, x8]
     cmp w9, w3
     b.ne 4f
+    add x9, x5, x8
+    ldr w10, [x9, #12]
+    cbnz w10, .Lres_miss
     mov w0, w7
     mov w1, w4
     mov w2, #1
@@ -1383,6 +1825,7 @@
     str w3, [x9, #0]
     str w4, [x9, #4]
     str w6, [x9, #8]
+    str wzr, [x9, #12]
     add x7, x6, #1
     str x7, [x19, #COMP_CAP_N]
     mov w0, w6
@@ -1611,7 +2054,7 @@
     ldp x29, x30, [sp], #32
     ret
 
-// Parse optional field modifiers ('priv' / 'const' in any order) -> w0 = SFLD_PRIV_BIT | SFLD_CONST_BIT
+// Parse optional field modifiers ('priv' / 'readonly' in any order) -> w0 = SFLD_PRIV_BIT | SFLD_CONST_BIT
 .Lparse_field_mods:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
@@ -1619,7 +2062,7 @@
     mov w20, #0
 1:
     bl .Lpeek_kind
-    cmp w0, #TOK_KW_CONST
+    cmp w0, #TOK_KW_READONLY
     b.ne 2f
     orr w20, w20, #SFLD_CONST_BIT
     bl .Ladvance
@@ -1636,7 +2079,7 @@
     bl .Lpeek_next_kind
     cmp w0, #TOK_IDENT
     b.eq 3f
-    cmp w0, #TOK_KW_CONST
+    cmp w0, #TOK_KW_READONLY
     b.ne 9f
 3:
     orr w20, w20, #SFLD_PRIV_BIT
@@ -1675,12 +2118,12 @@
     mov w24, #1                 // is_enum = 1
     b .Lps_struct
 211:
-    cmp w0, #TOK_KW_CONST
+    cmp w0, #TOK_KW_READONLY
     b.ne 22f
     bl .Lpeek_next_kind
     cmp w0, #TOK_KW_STRUCT
     b.ne 4f
-    bl .Ladvance                // consume 'const'
+    bl .Ladvance                // consume 'readonly'
     mov w24, #2                 // is_const = 1, is_enum = 0
     b .Lps_struct
 22:
@@ -2120,8 +2563,8 @@
     b 1b
 
 2:
-    // Allocate stack frame: saved_regs+state[0..255], locals[256..2303], ret_patches[2304..3327], TypeEnv[3328..3583] = 3584B
-    sub sp, sp, #3584
+    // Allocate stack frame: saved_regs+state[0..255], locals[256..2303], ret_patches[2304..3327], TypeEnv[3328..3583], region+scope_save[3584..3615] = 3616B
+    sub sp, sp, #3616
     stp x20, x21, [sp, #0]
     stp x22, x23, [sp, #16]
     stp x24, x25, [sp, #32]
@@ -2140,6 +2583,18 @@
     str x3, [sp, #208]
     str x4, [sp, #216]
     str x5, [sp, #224]
+    ldr x2, [x19, #COMP_LOOP_OUTER_MASK]
+    str x2, [sp, #232]
+    ldr w2, [x19, #COMP_REGION_DEPTH]
+    ldr w3, [x19, #COMP_LOOP_REGION_DEPTH]
+    str w2, [sp, #3584]
+    str w3, [sp, #3588]
+    ldr w2, [x19, #COMP_PAR_BORROW_RO]
+    str w2, [sp, #3592]
+    ldr w2, [x19, #COMP_SCOPE_DEPTH]
+    ldr w3, [x19, #COMP_LOOP_SCOPE_DEPTH]
+    str w2, [sp, #3600]
+    str w3, [sp, #3604]
     str xzr, [x19, #COMP_PENDING_GT]
 
     ldr x22, [x19, #COMP_NSPECS]
@@ -2233,9 +2688,13 @@
     str xzr, [x19, #COMP_FN_RET_NPATCH]
     str xzr, [x19, #COMP_LOOP_PATCH_PTR]
     str xzr, [x19, #COMP_LOOP_NPATCH]
-
-    // Advance past fn name, optional '<TypeParams>', and '('
-    bl .Ladvance
+    str xzr, [x19, #COMP_LOOP_OUTER_MASK]
+    str xzr, [x19, #COMP_REGION_DEPTH]
+    str xzr, [x19, #COMP_LOOP_REGION_DEPTH]
+    str xzr, [x19, #COMP_PAR_BORROW_RO]
+    str xzr, [x19, #COMP_SCOPE_DEPTH]
+    str xzr, [x19, #COMP_LOOP_SCOPE_DEPTH]
+    bl .Ladvance                // consume fn name, optional '<TypeParams>', and '('
     ldr w27, [x23, #FNDEF_NTPARAMS_OFF]
     cbnz w27, .Lgcs_setup_tenv
     str xzr, [x19, #COMP_TENV_PTR]
@@ -2299,8 +2758,18 @@
     bl .Lpeek_kind
     cmp w0, #TOK_RPAREN
     b.eq .Lgcs_params_done
+    mov w0, #TOK_KW_MUT
+    bl .Lmatch
+    str w0, [sp, #240]          // param_is_mut
+    bl .Lpeek_kind
     cmp w0, #TOK_IDENT
-    b.ne .Lgcs_params_done
+    b.eq 5f
+    ldr w9, [sp, #240]
+    cbz w9, .Lgcs_params_done
+    mov x1, #-1
+    RUSH_REJECT
+    b .Lgcs_params_done
+5:
     bl .Lcur_tok
     cmp w27, #8
     b.lo 6f
@@ -2316,15 +2785,39 @@
     and w1, w1, #65535
     bl .Ladd_local              // w0 = slot
     mov w25, w0
+    ldr x2, [x19, #COMP_SCOPE_PTR]
+    add x3, x2, x25, lsl #5
+    ldr w9, [sp, #240]
+    str w9, [x3, #LOC_MUT_OFF]
     // Optional ': type' annotation
     bl .Ladvance
     mov w0, #TOK_COLON
     bl .Lmatch
-    cbz w0, 4f
+    cbnz w0, .Lgcs_has_annot
+    // Unannotated param: readonly unless `mut`
+    ldr x2, [x19, #COMP_SCOPE_PTR]
+    add x3, x2, x25, lsl #5
+    ldr w4, [x3, #LOC_TY_OFF]
+    ldr w11, [sp, #240]
+    cbnz w11, 61f
+    mov w0, w4
+    mov w1, #TY_CONST
+    bl .Lpropagate_const
+    ldr x2, [x19, #COMP_SCOPE_PTR]
+    add x3, x2, x25, lsl #5
+    str w0, [x3, #LOC_TY_OFF]
+    b 4f
+61:
+    tbnz w4, #13, 41f
+    b 4f
+.Lgcs_has_annot:
     bl .Lparse_type
+    str w0, [sp, #244]          // decl_ty
     // Rush passes the raw bits of each argument in a general register.
     // Widen an actual integer before storing it as a binary64 parameter.
     // Reinterpreting the integer bits would silently produce a subnormal.
+    ldr w11, [sp, #240]
+    cbz w11, .Lgcs_ro_annot
     ldr x2, [x19, #COMP_SCOPE_PTR]
     add x3, x2, x25, lsl #5
     ldr w4, [x3, #LOC_TY_OFF]
@@ -2335,6 +2828,27 @@
     b.ne 40f
     str w0, [x3, #LOC_TY_OFF]
     b 4f
+.Lgcs_ro_annot:
+    mov w1, #TY_CONST
+    bl .Lpropagate_const
+    str w0, [sp, #248]          // eff_decl
+    ldr x2, [x19, #COMP_SCOPE_PTR]
+    add x3, x2, x25, lsl #5
+    ldr w0, [x3, #LOC_TY_OFF]
+    mov w1, #TY_CONST
+    bl .Lpropagate_const        // eff_arg
+    ldr w12, [sp, #248]
+    cmp w0, w12
+    b.ne 420f
+    ldr x2, [x19, #COMP_SCOPE_PTR]
+    add x3, x2, x25, lsl #5
+    str w12, [x3, #LOC_TY_OFF]
+    b 4f
+420:
+    ldr x2, [x19, #COMP_SCOPE_PTR]
+    add x3, x2, x25, lsl #5
+    ldr w4, [x3, #LOC_TY_OFF]
+    ldr w0, [sp, #244]
 40:
     cbnz w4, 41f
     cmp w0, #TY_FLOAT
@@ -2356,6 +2870,8 @@
     str x9, [x19, #COMP_ERR]
     add x9, x27, #1
     str x9, [x19, #COMP_PARAM_ERR]
+    mov x9, #ERR_TYPE_MISMATCH
+    str x9, [x19, #COMP_ERR_CODE]
     b 4f
 42:
     RUSH_REJECT
@@ -2524,6 +3040,18 @@
     str x3, [x19, #COMP_TENV_N]
     str x4, [x19, #COMP_IS_GENERIC_FN]
     str x5, [x19, #COMP_PENDING_GT]
+    ldr x2, [sp, #232]
+    str x2, [x19, #COMP_LOOP_OUTER_MASK]
+    ldr w2, [sp, #3584]
+    ldr w3, [sp, #3588]
+    str x2, [x19, #COMP_REGION_DEPTH]
+    str x3, [x19, #COMP_LOOP_REGION_DEPTH]
+    ldr w2, [sp, #3592]
+    str x2, [x19, #COMP_PAR_BORROW_RO]
+    ldr w2, [sp, #3600]
+    ldr w3, [sp, #3604]
+    str x2, [x19, #COMP_SCOPE_DEPTH]
+    str x3, [x19, #COMP_LOOP_SCOPE_DEPTH]
     ldr x0, [sp, #160]
     bl .Lend_embedded
 
@@ -2533,7 +3061,7 @@
     ldp x22, x23, [sp, #16]
     ldp x24, x25, [sp, #32]
     ldp x26, x27, [sp, #48]
-    add sp, sp, #3584
+    add sp, sp, #3616
     ldp x29, x30, [sp], #16
     ret
 
@@ -2548,13 +3076,23 @@
     str x3, [x19, #COMP_TENV_N]
     str x4, [x19, #COMP_IS_GENERIC_FN]
     str x5, [x19, #COMP_PENDING_GT]
+    ldr w2, [sp, #3584]
+    ldr w3, [sp, #3588]
+    str x2, [x19, #COMP_REGION_DEPTH]
+    str x3, [x19, #COMP_LOOP_REGION_DEPTH]
+    ldr w2, [sp, #3592]
+    str x2, [x19, #COMP_PAR_BORROW_RO]
+    ldr w2, [sp, #3600]
+    ldr w3, [sp, #3604]
+    str x2, [x19, #COMP_SCOPE_DEPTH]
+    str x3, [x19, #COMP_LOOP_SCOPE_DEPTH]
     mov x0, #0
     mov x1, #TY_INT
     ldp x20, x21, [sp, #0]
     ldp x22, x23, [sp, #16]
     ldp x24, x25, [sp, #32]
     ldp x26, x27, [sp, #48]
-    add sp, sp, #3584
+    add sp, sp, #3616
     ldp x29, x30, [sp], #16
     ret
 
@@ -2741,11 +3279,14 @@
     cmp w0, #TOK_LPAREN
     b.ne 5f
     bl .Ladvance
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
     bl .Lparse_expr
     mov w20, w0
     bl .Lpeek_kind
     cmp w0, #TOK_COMMA
     b.eq .Lp_tuple_lit
+    add sp, sp, #16
     mov w0, #TOK_RPAREN
     bl .Lexpect
     mov w0, w20
@@ -2772,8 +3313,20 @@
     b .Lp_done
 6:
     cmp w0, #TOK_KW_SPAWN
-    b.ne 7f
+    b.ne 61f
     bl .Lparse_spawn
+    mov w1, #0
+    b .Lp_done
+61:
+    cmp w0, #TOK_KW_REGION
+    b.ne 62f
+    bl .Lparse_region
+    mov w1, #0
+    b .Lp_done
+62:
+    cmp w0, #TOK_KW_SCOPE
+    b.ne 7f
+    bl .Lparse_scope
     mov w1, #0
     b .Lp_done
 7:
@@ -2796,28 +3349,11 @@
     // Allocate heap node [next:8B, len:8B, bytes..., NUL] linked at COMP_STR_HEAD
     bl .Lcur_tok
     mov x20, x0                 // str tok
-    ldr w21, [x20, #TOK_LEN_OFF]
-    add x0, x21, #17            // 8(next) + 8(len) + len + 1(nul)
-    bl _malloc
-    cbz x0, .Lp_str_oom
-    ldr x1, [x19, #COMP_STR_HEAD]
-    str x1, [x0]
-    str x0, [x19, #COMP_STR_HEAD]
-    add x22, x0, #8             // RushAsmStr*
-    uxtw x23, w21
-    str x23, [x22, #STR_LEN_OFF]
-    cbz x23, 81f
-    add x0, x22, #STR_DATA_OFF
-    ldr x1, [x20, #TOK_PTR_OFF]
-    mov x2, x23
-    bl _memcpy
-81:
-    add x0, x22, #STR_DATA_OFF
-    strb wzr, [x0, x23]
+    ldr x0, [x20, #TOK_PTR_OFF]
+    ldr w1, [x20, #TOK_LEN_OFF]
+    bl .Lemit_str_lit_bytes
+    b.ne .Lp_str_oom
     bl .Ladvance
-    mov w0, #0
-    mov x1, x22
-    bl .Lemit_literal
     mov w0, #TY_STR
     mov w1, #0
     b .Lp_done
@@ -2827,6 +3363,45 @@
     mov w0, #TY_INT
     mov w1, #0
     b .Lp_done
+// Shared helper: allocate RushStr node from (x0_ptr, w1_len), link in COMP_STR_HEAD,
+// emit literal load in x0; returns eq (w0 = 0) on success, ne (w0 != 0) on OOM.
+.Lemit_str_lit_bytes:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    mov x20, x0                 // src ptr
+    uxtw x21, w1                // len
+    add x0, x21, #17            // 8(next) + 8(len) + len + 1(nul)
+    bl _malloc
+    cbz x0, 1f
+    ldr x1, [x19, #COMP_STR_HEAD]
+    str x1, [x0]
+    str x0, [x19, #COMP_STR_HEAD]
+    add x22, x0, #8             // RushAsmStr*
+    str x21, [x22, #STR_LEN_OFF]
+    cbz x21, 2f
+    add x0, x22, #STR_DATA_OFF
+    mov x1, x20
+    mov x2, x21
+    bl _memcpy
+2:
+    add x0, x22, #STR_DATA_OFF
+    strb wzr, [x0, x21]
+    mov w0, #0
+    mov x1, x22
+    bl .Lemit_literal
+    mov w0, #0
+    cmp w0, #0
+    b 3f
+1:
+    mov w0, #1
+    cmp w0, #0
+3:
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
 9:
     cmp w0, #TOK_IDENT
     b.eq .Lp_ident
@@ -2893,6 +3468,105 @@
     bl .Lresolve_local
     cmp w1, #-1
     b.ne .Lp_var
+    // Compile-time reflection builtins: size_of<T>(), field_count<T>(), field_name<T>(idx)
+    mov x0, x20
+    adrp x1, .Ls_size_of@PAGE
+    add x1, x1, .Ls_size_of@PAGEOFF
+    mov w2, #7
+    bl .Ltok_eq
+    cbnz w0, .Lp_refl_size_of
+    mov x0, x20
+    adrp x1, .Ls_field_count@PAGE
+    add x1, x1, .Ls_field_count@PAGEOFF
+    mov w2, #11
+    bl .Ltok_eq
+    cbnz w0, .Lp_refl_field_count
+    mov x0, x20
+    adrp x1, .Ls_field_name@PAGE
+    add x1, x1, .Ls_field_name@PAGEOFF
+    mov w2, #10
+    bl .Ltok_eq
+    cbnz w0, .Lp_refl_field_name
+    b .Lp_angle_user
+.Lp_refl_size_of:
+    mov w22, #0
+    b .Lp_refl_common
+.Lp_refl_field_count:
+    mov w22, #1
+    b .Lp_refl_common
+.Lp_refl_field_name:
+    mov w22, #2
+.Lp_refl_common:
+    bl .Ladvance                // consume builtin name
+    bl .Lparse_targ_list        // w0 = count, x1 = targs_lo
+    cmp w0, #1
+    b.ne .Lp_undef_reject
+    and w21, w1, #0xFFFF        // target type
+    mov w0, #TOK_LPAREN
+    bl .Lexpect
+    cbnz w0, .Lp_undef_parsed
+    cmp w22, #2
+    b.eq .Lp_refl_do_fname
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    cbnz w0, .Lp_undef_parsed
+    bic w9, w21, #TY_CONST
+    tst w9, #(TY_ARRAY | TY_TASK)
+    b.ne .Lp_refl_not_struct
+    cmp w9, #TY_STRUCT_BASE
+    b.lt .Lp_refl_not_struct
+    sub w0, w9, #TY_STRUCT_BASE
+    add x2, x19, #COMP_STRUCTS_OFF
+    lsl x3, x0, #11
+    add x2, x2, x3
+    ldr w1, [x2, #SDEF_NFIELDS_OFF]
+    uxtw x1, w1
+    cbnz w22, 1f
+    lsl x1, x1, #3              // nfields * 8 bytes
+    b 1f
+.Lp_refl_not_struct:
+    mov x1, #8
+    cbz w22, 1f
+    mov x1, #0
+1:
+    mov w0, #0
+    bl .Lemit_mov64
+    mov w0, #TY_INT
+    mov w1, #0
+    b .Lp_done
+.Lp_refl_do_fname:
+    bl .Lpeek_kind
+    cmp w0, #TOK_INT
+    b.ne .Lp_undef_reject
+    bl .Lcur_tok
+    ldr x23, [x0, #TOK_VAL_OFF] // idx
+    bl .Ladvance
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    cbnz w0, .Lp_undef_parsed
+    bic w9, w21, #TY_CONST
+    tst w9, #(TY_ARRAY | TY_TASK)
+    b.ne .Lp_undef_reject
+    cmp w9, #TY_STRUCT_BASE
+    b.lt .Lp_undef_reject
+    sub w0, w9, #TY_STRUCT_BASE
+    add x2, x19, #COMP_STRUCTS_OFF
+    lsl x3, x0, #11
+    add x2, x2, x3
+    ldr w9, [x2, #SDEF_NFIELDS_OFF]
+    cmp x23, x9
+    b.hs .Lp_undef_reject
+    add x4, x2, #SDEF_FIELDS_OFF
+    lsl x5, x23, #5
+    add x4, x4, x5
+    ldr x0, [x4, #SFLD_PTR_OFF]
+    ldr w1, [x4, #SFLD_LEN_OFF]
+    bl .Lemit_str_lit_bytes
+    b.ne .Lp_str_oom
+    mov w0, #TY_STR
+    mov w1, #0
+    b .Lp_done
+.Lp_angle_user:
     // Generic struct explicit instantiation: Name<Types> { ... }
     mov x0, x20
     bl .Lfind_gstruct
@@ -2967,11 +3641,25 @@
     cbnz x0, 1f
     ldr x0, [x19, #COMP_POS]
     str x0, [x19, #COMP_ERR]
+    mov x0, #ERR_UNDEFINED
+    str x0, [x19, #COMP_ERR_CODE]
 1:
     mov w0, #TY_INT
     mov w1, #0
     b .Lp_done
 
+.Lp_undef_alias:
+    mov x0, #-1
+    RUSH_ERR ERR_MUT_ALIAS
+    b .Lp_undef_parsed
+.Lp_undef_reg:
+    mov x0, #-1
+    RUSH_ERR ERR_REGION_ESCAPE
+    b .Lp_undef_parsed
+.Lp_undef_conc:
+    mov x0, #-1
+    RUSH_ERR ERR_CONCURRENCY
+    b .Lp_undef_parsed
 .Lp_undef_reject:
     mov x0, #-1
     RUSH_REJECT
@@ -2999,7 +3687,14 @@
     b.ne .Lpsl_no_base
     bl .Ladvance                // consume first '.'
     bl .Ladvance                // consume second '.'
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
     bl .Lparse_expr             // w0 = base_ty, runtime x0 = base_ptr
+    mov w23, w0
+    ldp x0, x1, [sp], #16
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
+    mov w0, w23
     ldr x9, [x19, #COMP_ERR]
     cbnz x9, .Lp_undef
     tbz w0, #14, 1f
@@ -3092,8 +3787,13 @@
     b.lt .Lpsl_err
     mov w24, w0                 // field_idx
     mov w25, w1                 // field_ty
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
     bl .Lparse_expr
     mov w26, w0                 // val_ty
+    ldp x0, x1, [sp], #16
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
     tbnz w25, #14, 71f
     tbz w26, #14, 71f
     mov w0, w26
@@ -3118,7 +3818,7 @@
     b 1f
 8:
     orr w9, w25, w26
-    tst w9, #(TY_ARRAY | TY_TASK)
+    tst w9, #(TY_ARRAY | TY_TASK | TY_CONST)
     b.eq 1f
     cmp w25, w26
     b.eq 1f
@@ -3199,8 +3899,491 @@
     add x1, x1, .Ls_par_for@PAGEOFF
     mov w2, #7
     bl .Ltok_eq
-    cbz w0, 3f
+    cbz w0, .Lp_chk_par_chunks_mut
     bl .Lparse_par_for
+    mov w1, #0
+    b .Lp_done
+
+.Lp_chk_par_chunks_mut:
+    mov x0, x20
+    adrp x1, .Ls_par_chunks_mut@PAGE
+    add x1, x1, .Ls_par_chunks_mut@PAGEOFF
+    mov w2, #14
+    bl .Ltok_eq
+    cbz w0, .Lp_chk_mutex
+    bl .Lparse_par_chunks_mut
+    mov w1, #0
+    b .Lp_done
+
+.Lp_chk_mutex:
+    mov x0, x20
+    adrp x1, .Ls_mutex@PAGE
+    add x1, x1, .Ls_mutex@PAGEOFF
+    mov w2, #5
+    bl .Ltok_eq
+    cbz w0, .Lp_chk_panic
+    ldr x9, [x19, #COMP_SESSION]
+    cbnz x9, .Lp_undef_reject
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
+    bl .Lparse_expr
+    mov w21, w0                 // inner_ty (preserve pre-await or auto-await?)
+    ldp x0, x1, [sp], #16
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
+    mov w0, w21
+    bl .Lemit_auto_await
+    mov w21, w0                 // resolved inner_ty
+    tbnz w21, #14, .Lp_undef_reject
+    cmp w21, #TY_FLOAT
+    b.ne 10f
+    movz w0, #0x9E66, lsl #16   // fmov x0, d0
+    bl .Lemit
+10:
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    cbnz w0, .Lp_undef_parsed
+    // Find or allocate StructDef with SDEF_IS_MUTEX_OFF=1 and field[0].ty=w21
+    ldr x22, [x19, #COMP_NSTRUCTS]
+    mov x23, #0
+11:
+    cmp x23, x22
+    b.hs 12f
+    add x2, x19, #COMP_STRUCTS_OFF
+    lsl x3, x23, #11
+    add x24, x2, x3
+    ldr w9, [x24, #SDEF_IS_MUTEX_OFF]
+    cbz w9, 110f
+    ldr w9, [x24, #(SDEF_FIELDS_OFF + SFLD_TY_OFF)]
+    cmp w9, w21
+    b.eq 13f
+110:
+    add x23, x23, #1
+    b 11b
+12:
+    cmp x22, #MAX_STRUCTS
+    b.hs .Lp_undef_reject
+    mov x23, x22
+    add x2, x19, #COMP_STRUCTS_OFF
+    lsl x3, x23, #11
+    add x24, x2, x3
+    str xzr, [x24, #SDEF_HASH_OFF]
+    adrp x9, .Ls_mutex@PAGE
+    add x9, x9, .Ls_mutex@PAGEOFF
+    str x9, [x24, #SDEF_PTR_OFF]
+    mov w9, #5
+    str w9, [x24, #SDEF_LEN_OFF]
+    mov w9, #1
+    str w9, [x24, #SDEF_NFIELDS_OFF]
+    str wzr, [x24, #SDEF_GEN_ID_OFF]
+    str wzr, [x24, #SDEF_IS_ENUM_OFF]
+    str wzr, [x24, #SDEF_VPAY_MASK_OFF]
+    str wzr, [x24, #SDEF_IS_TUPLE_OFF]
+    str w9, [x24, #SDEF_IS_CONST_OFF]
+    str wzr, [x24, #SDEF_IS_RECORD_OFF]
+    str w9, [x24, #SDEF_IS_MUTEX_OFF]
+    str w21, [x24, #(SDEF_FIELDS_OFF + SFLD_TY_OFF)]
+    add x22, x22, #1
+    str x22, [x19, #COMP_NSTRUCTS]
+13:
+    adrp x0, _rush_mutex_alloc@GOTPAGE
+    ldr x0, [x0, _rush_mutex_alloc@GOTPAGEOFF]
+    bl .Lemit_local_call
+    add w0, w23, #TY_STRUCT_BASE
+    mov w1, #0
+    b .Lp_done
+
+.Lp_chk_panic:
+    mov x0, x20
+    adrp x1, .Ls_panic@PAGE
+    add x1, x1, .Ls_panic@PAGEOFF
+    mov w2, #5
+    bl .Ltok_eq
+    cbz w0, .Lp_chk_type_name
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    cmp w0, #TY_STR
+    b.ne .Lp_undef_reject
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    cbnz w0, .Lp_undef_parsed
+    adrp x0, _rush_panic@GOTPAGE
+    ldr x0, [x0, _rush_panic@GOTPAGEOFF]
+    bl .Lemit_local_call
+    mov w0, #TY_INT
+    mov w1, #0
+    b .Lp_done
+
+.Lp_chk_type_name:
+    mov x0, x20
+    adrp x1, .Ls_type_name@PAGE
+    add x1, x1, .Ls_type_name@PAGEOFF
+    mov w2, #9
+    bl .Ltok_eq
+    cbz w0, .Lp_chk_atomic
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    mov w21, w0                 // expr_ty
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    cbnz w0, .Lp_undef_parsed
+    // Format type name into 160B stack buffer [sp..sp+159]
+    sub sp, sp, #160
+    mov x22, sp                 // buf_start
+    mov x23, sp                 // cur
+    mov w24, #0                 // has_arr_bracket
+    tbz w21, #13, 1f
+    adrp x1, .Ls_readonly_pre@PAGE
+    add x1, x1, .Ls_readonly_pre@PAGEOFF
+    mov x0, x23
+    mov x2, #9
+    bl _memcpy
+    add x23, x23, #9
+    bic w21, w21, #TY_CONST
+1:
+    tbz w21, #15, 2f
+    adrp x1, .Ls_array@PAGE
+    add x1, x1, .Ls_array@PAGEOFF
+    mov x0, x23
+    mov x2, #5
+    bl _memcpy
+    add x23, x23, #5
+    mov w9, #'['
+    strb w9, [x23], #1
+    mov w24, #1
+    bic w21, w21, #TY_ARRAY
+2:
+    cmp w21, #TY_INT
+    b.ne 3f
+    adrp x1, .Ls_int@PAGE
+    add x1, x1, .Ls_int@PAGEOFF
+    mov x2, #3
+    b 8f
+3:
+    cmp w21, #TY_FLOAT
+    b.ne 4f
+    adrp x1, .Ls_float@PAGE
+    add x1, x1, .Ls_float@PAGEOFF
+    mov x2, #5
+    b 8f
+4:
+    cmp w21, #TY_ATOMIC_I64
+    b.ne 41f
+    adrp x1, .Ls_atomic_i64@PAGE
+    add x1, x1, .Ls_atomic_i64@PAGEOFF
+    mov x2, #10
+    b 8f
+41:
+    cmp w21, #TY_CHAN
+    b.ne 42f
+    adrp x1, .Ls_chan@PAGE
+    add x1, x1, .Ls_chan@PAGEOFF
+    mov x2, #4
+    b 8f
+42:
+    cmp w21, #TY_I64_BUF
+    b.ne 43f
+    adrp x1, .Ls_i64_buf@PAGE
+    add x1, x1, .Ls_i64_buf@PAGEOFF
+    mov x2, #7
+    b 8f
+43:
+    cmp w21, #TY_F64_BUF
+    b.ne 44f
+    adrp x1, .Ls_f64_buf@PAGE
+    add x1, x1, .Ls_f64_buf@PAGEOFF
+    mov x2, #7
+    b 8f
+44:
+    cmp w21, #TY_U8_BUF
+    b.ne 45f
+    adrp x1, .Ls_u8_buf@PAGE
+    add x1, x1, .Ls_u8_buf@PAGEOFF
+    mov x2, #6
+    b 8f
+45:
+    cmp w21, #TY_STR
+    b.ne 46f
+    adrp x1, .Ls_str@PAGE
+    add x1, x1, .Ls_str@PAGEOFF
+    mov x2, #3
+    b 8f
+46:
+    cmp w21, #TY_STRUCT_BASE
+    b.lt 47f
+    sub w0, w21, #TY_STRUCT_BASE
+    add x2, x19, #COMP_STRUCTS_OFF
+    lsl x3, x0, #11
+    add x2, x2, x3
+    ldr x1, [x2, #SDEF_PTR_OFF]
+    ldr w2, [x2, #SDEF_LEN_OFF]
+    uxtw x2, w2
+    cbz x1, 47f
+    cbz x2, 47f
+    cmp x2, #64
+    b.ls 8f
+    mov x2, #64
+    b 8f
+47:
+    adrp x1, .Ls_struct@PAGE
+    add x1, x1, .Ls_struct@PAGEOFF
+    mov x2, #6
+8:
+    mov x0, x23
+    stp x2, xzr, [sp, #-16]!
+    bl _memcpy
+    ldp x2, xzr, [sp], #16
+    add x23, x23, x2
+    cbz w24, 9f
+    mov w9, #']'
+    strb w9, [x23], #1
+9:
+    mov x0, x22
+    sub x1, x23, x22
+    bl .Lemit_str_lit_bytes
+    add sp, sp, #160
+    b.ne .Lp_str_oom
+    mov w0, #TY_STR
+    mov w1, #0
+    b .Lp_done
+
+.Lp_chk_atomic:
+    mov x0, x20
+    adrp x1, .Ls_atomic_i64@PAGE
+    add x1, x1, .Ls_atomic_i64@PAGEOFF
+    mov w2, #10
+    bl .Ltok_eq
+    cbz w0, .Lp_chk_atomic_load
+    ldr x9, [x19, #COMP_SESSION]
+    cbnz x9, .Lp_undef_reject
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    cbnz w0, .Lp_undef_reject
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    adrp x0, _rush_jit_atomic_alloc@GOTPAGE
+    ldr x0, [x0, _rush_jit_atomic_alloc@GOTPAGEOFF]
+    bl .Lemit_local_call
+    mov w0, #TY_ATOMIC_I64
+    mov w1, #0
+    b .Lp_done
+.Lp_chk_atomic_load:
+    mov x0, x20
+    adrp x1, .Ls_atomic_load@PAGE
+    add x1, x1, .Ls_atomic_load@PAGEOFF
+    mov w2, #11
+    bl .Ltok_eq
+    cbz w0, .Lp_chk_atomic_store
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    cmp w0, #TY_ATOMIC_I64
+    b.ne .Lp_undef_reject
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+.Lp_atomic_load_emit:
+    movz w0, #0xC8DF, lsl #16
+    movk w0, #0xFC00            // ldar x0, [x0]
+    bl .Lemit
+    mov w0, #TY_INT
+    mov w1, #0
+    b .Lp_done
+.Lp_chk_atomic_store:
+    mov x0, x20
+    adrp x1, .Ls_atomic_store@PAGE
+    add x1, x1, .Ls_atomic_store@PAGEOFF
+    mov w2, #12
+    bl .Ltok_eq
+    cbz w0, .Lp_chk_atomic_add
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    cmp w0, #TY_ATOMIC_I64
+    b.ne .Lp_undef_reject
+    mov w0, #TY_INT
+    bl .Lemit_push
+    mov w0, #TOK_COMMA
+    bl .Lexpect
+.Lp_atomic_store_val:
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    cbnz w0, .Lp_undef_reject
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    movz w0, #0xAA00, lsl #16
+    movk w0, #0x03E1            // mov x1, x0
+    bl .Lemit
+    movz w0, #0xF841, lsl #16
+    movk w0, #0x07E0            // ldr x0, [sp], #16
+    bl .Lemit
+    movz w0, #0xC89F, lsl #16
+    movk w0, #0xFC01            // stlr x1, [x0]
+    bl .Lemit
+    movz w0, #0xAA01, lsl #16
+    movk w0, #0x03E0            // mov x0, x1
+    bl .Lemit
+    mov w0, #TY_INT
+    mov w1, #0
+    b .Lp_done
+.Lp_chk_atomic_add:
+    mov x0, x20
+    adrp x1, .Ls_atomic_add@PAGE
+    add x1, x1, .Ls_atomic_add@PAGEOFF
+    mov w2, #10
+    bl .Ltok_eq
+    cbz w0, .Lp_chk_atomic_sub
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    cmp w0, #TY_ATOMIC_I64
+    b.ne .Lp_undef_reject
+    mov w0, #TY_INT
+    bl .Lemit_push
+    mov w0, #TOK_COMMA
+    bl .Lexpect
+.Lp_atomic_add_val:
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    cbnz w0, .Lp_undef_reject
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    movz w0, #0xAA00, lsl #16
+    movk w0, #0x03E1            // mov x1, x0
+    bl .Lemit
+    movz w0, #0xF841, lsl #16
+    movk w0, #0x07E0            // ldr x0, [sp], #16
+    bl .Lemit
+    movz w0, #0xF8E1, lsl #16
+    movk w0, #0x0002            // ldaddal x1, x2, [x0]
+    bl .Lemit
+    movz w0, #0xAA02, lsl #16
+    movk w0, #0x03E0            // mov x0, x2
+    bl .Lemit
+    mov w0, #TY_INT
+    mov w1, #0
+    b .Lp_done
+.Lp_chk_atomic_sub:
+    mov x0, x20
+    adrp x1, .Ls_atomic_sub@PAGE
+    add x1, x1, .Ls_atomic_sub@PAGEOFF
+    mov w2, #10
+    bl .Ltok_eq
+    cbz w0, .Lp_chk_atomic_swap
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    cmp w0, #TY_ATOMIC_I64
+    b.ne .Lp_undef_reject
+    mov w0, #TY_INT
+    bl .Lemit_push
+    mov w0, #TOK_COMMA
+    bl .Lexpect
+.Lp_atomic_sub_val:
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    cbnz w0, .Lp_undef_reject
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    movz w0, #0xAA00, lsl #16
+    movk w0, #0x03E1            // mov x1, x0
+    bl .Lemit
+    movz w0, #0xCB01, lsl #16
+    movk w0, #0x03E1            // neg x1, x1
+    bl .Lemit
+    movz w0, #0xF841, lsl #16
+    movk w0, #0x07E0            // ldr x0, [sp], #16
+    bl .Lemit
+    movz w0, #0xF8E1, lsl #16
+    movk w0, #0x0002            // ldaddal x1, x2, [x0]
+    bl .Lemit
+    movz w0, #0xAA02, lsl #16
+    movk w0, #0x03E0            // mov x0, x2
+    bl .Lemit
+    mov w0, #TY_INT
+    mov w1, #0
+    b .Lp_done
+.Lp_chk_atomic_swap:
+    mov x0, x20
+    adrp x1, .Ls_atomic_swap@PAGE
+    add x1, x1, .Ls_atomic_swap@PAGEOFF
+    mov w2, #11
+    bl .Ltok_eq
+    cbz w0, .Lp_chk_atomic_cas
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    cmp w0, #TY_ATOMIC_I64
+    b.ne .Lp_undef_reject
+    mov w0, #TY_INT
+    bl .Lemit_push
+    mov w0, #TOK_COMMA
+    bl .Lexpect
+.Lp_atomic_swap_val:
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    cbnz w0, .Lp_undef_reject
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    movz w0, #0xAA00, lsl #16
+    movk w0, #0x03E1            // mov x1, x0
+    bl .Lemit
+    movz w0, #0xF841, lsl #16
+    movk w0, #0x07E0            // ldr x0, [sp], #16
+    bl .Lemit
+    movz w0, #0xF8E1, lsl #16
+    movk w0, #0x8002            // swpal x1, x2, [x0]
+    bl .Lemit
+    movz w0, #0xAA02, lsl #16
+    movk w0, #0x03E0            // mov x0, x2
+    bl .Lemit
+    mov w0, #TY_INT
+    mov w1, #0
+    b .Lp_done
+.Lp_chk_atomic_cas:
+    mov x0, x20
+    adrp x1, .Ls_atomic_cas@PAGE
+    add x1, x1, .Ls_atomic_cas@PAGEOFF
+    mov w2, #10
+    bl .Ltok_eq
+    cbz w0, 3f
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    cmp w0, #TY_ATOMIC_I64
+    b.ne .Lp_undef_reject
+    mov w0, #TY_INT
+    bl .Lemit_push
+    mov w0, #TOK_COMMA
+    bl .Lexpect
+.Lp_atomic_cas_args:
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    cbnz w0, .Lp_undef_reject
+    mov w0, #TY_INT
+    bl .Lemit_push
+    mov w0, #TOK_COMMA
+    bl .Lexpect
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    cbnz w0, .Lp_undef_reject
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    movz w0, #0xAA00, lsl #16
+    movk w0, #0x03E2            // mov x2, x0 (desired)
+    bl .Lemit
+    movz w0, #0xF841, lsl #16
+    movk w0, #0x07E1            // ldr x1, [sp], #16 (expected)
+    bl .Lemit
+    movz w0, #0xF841, lsl #16
+    movk w0, #0x07E0            // ldr x0, [sp], #16 (atomic ptr)
+    bl .Lemit
+    movz w0, #0xAA01, lsl #16
+    movk w0, #0x03E3            // mov x3, x1
+    bl .Lemit
+    movz w0, #0xC8E1, lsl #16
+    movk w0, #0xFC02            // casal x1, x2, [x0]
+    bl .Lemit
+    movz w0, #0xEB03, lsl #16
+    movk w0, #0x003F            // cmp x1, x3
+    bl .Lemit
+    movz w0, #0x9A9F, lsl #16
+    movk w0, #0x17E0            // cset x0, eq
+    bl .Lemit
+    mov w0, #TY_INT
     mov w1, #0
     b .Lp_done
 3:
@@ -4109,13 +5292,21 @@
     b.eq .Lp_math
     mov w21, w0                 // fn_idx
 .Lp_user_call_resolved:
+    add x2, x19, #COMP_FNS_OFF
+    lsl x3, x21, #6
+    add x2, x2, x3
+    ldr w26, [x2, #FNDEF_ASYNC_OFF]
     mov w22, #0                 // arg_count
     mov w23, #0                 // argument types 0..3
     str xzr, [sp, #88]          // argument types 4..7
+    str xzr, [sp, #120]         // mut_arg_mask = 0
 .Lp_uc_args:
     bl .Lpeek_kind
     cmp w0, #TOK_RPAREN
     b.eq .Lp_uc_args_done
+    bl .Lcapture_rhs_start
+    mov x27, x0
+    mov x28, x1
     bl .Lparse_expr
     mov w24, w0                 // arg_ty
     tbz w24, #14, 10f
@@ -4127,6 +5318,74 @@
     bl .Lemit_auto_await
     mov w24, w0
 10:
+    // No-alias check for dual-mut arguments (two mut params bound to same local)
+    mov w0, w24
+    bl .Lis_shareable
+    cbnz w0, 102f
+    cbz x28, 102f
+    ldr x9, [x19, #COMP_POS]
+    add x10, x27, #1
+    cmp x9, x10
+    b.ne 102f
+    mov w0, w21
+    mov w1, w22
+    bl .Lfn_param_is_mut
+    cbz w0, 102f
+    mov x0, x28
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    bl .Lfind_local_in
+    cbz x0, 102f
+    ldr w9, [x0, #LOC_SLOT_OFF]
+    ldr x10, [sp, #120]
+    lsr x11, x10, x9
+    tbnz x11, #0, .Lp_undef_alias
+    mov x11, #1
+    lsl x11, x11, x9
+    orr x10, x10, x11
+    str x10, [sp, #120]
+102:
+    cbz w26, 100f
+    // Reject escaping region values into async fn
+    ldr x9, [x19, #COMP_REGION_DEPTH]
+    cbz x9, 103f
+    cmp w24, #TY_FLOAT
+    b.ls 103f
+    cmp w24, #TY_CHAN
+    b.eq 103f
+    cbz x28, .Lp_undef_conc
+    ldr x9, [x19, #COMP_POS]
+    add x10, x27, #1
+    cmp x9, x10
+    b.ne .Lp_undef_conc
+    mov x0, x28
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    bl .Lfind_local_in
+    cbz x0, 103f
+    ldr w9, [x0, #LOC_MUT_OFF]
+    lsr w9, w9, #8
+    cbnz w9, .Lp_undef_reg
+103:
+    mov w0, w24
+    bl .Lis_shareable
+    cbnz w0, 100f
+    cbz x28, 101f
+    ldr x9, [x19, #COMP_POS]
+    add x10, x27, #1
+    cmp x9, x10
+    b.ne 101f
+    mov x0, x27
+    mov x1, x28
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
+    cbnz w0, .Lp_undef_parsed
+    b 100f
+101:
+    mov x0, x27
+    bl .Lis_fresh_alloc_start
+    cbz w0, .Lp_undef_reject
+100:
     cmp w22, #8
     b.hs .Lp_undef
     lsl w3, w22, #4
@@ -4325,9 +5584,10 @@
     str x28, [sp, #80]
     mov x20, x0                 // method name tok
     mov w24, w1                 // receiver ty
+    mov w27, w2                 // recv_slot (-1 if not bare local)
 
     cmp w24, #TY_CHAN
-    b.ne .Lufcs_chk_buf
+    b.ne .Lufcs_chk_atomic
     mov x0, x20
     adrp x1, .Ls_send@PAGE
     add x1, x1, .Ls_send@PAGEOFF
@@ -4463,8 +5723,202 @@
     bl .Lemit_push
     b .Lp_chan_recv_ct_arg
 
+.Lufcs_chk_atomic:
+    cmp w24, #TY_ATOMIC_I64
+    b.ne .Lufcs_chk_buf
+    mov x0, x20
+    adrp x1, .Ls_load@PAGE
+    add x1, x1, .Ls_load@PAGEOFF
+    mov w2, #4
+    bl .Ltok_eq
+    cbz w0, 11f
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    b .Lp_atomic_load_emit
+11:
+    mov x0, x20
+    adrp x1, .Ls_store@PAGE
+    add x1, x1, .Ls_store@PAGEOFF
+    mov w2, #5
+    bl .Ltok_eq
+    cbz w0, 12f
+    mov w0, #TY_INT
+    bl .Lemit_push
+    b .Lp_atomic_store_val
+12:
+    mov x0, x20
+    adrp x1, .Ls_add@PAGE
+    add x1, x1, .Ls_add@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbz w0, 13f
+    mov w0, #TY_INT
+    bl .Lemit_push
+    b .Lp_atomic_add_val
+13:
+    mov x0, x20
+    adrp x1, .Ls_sub@PAGE
+    add x1, x1, .Ls_sub@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbz w0, 14f
+    mov w0, #TY_INT
+    bl .Lemit_push
+    b .Lp_atomic_sub_val
+14:
+    mov x0, x20
+    adrp x1, .Ls_swap@PAGE
+    add x1, x1, .Ls_swap@PAGEOFF
+    mov w2, #4
+    bl .Ltok_eq
+    cbz w0, 15f
+    mov w0, #TY_INT
+    bl .Lemit_push
+    b .Lp_atomic_swap_val
+15:
+    mov x0, x20
+    adrp x1, .Ls_cas@PAGE
+    add x1, x1, .Ls_cas@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbz w0, .Lufcs_fn
+    mov w0, #TY_INT
+    bl .Lemit_push
+    b .Lp_atomic_cas_args
+
 .Lufcs_chk_buf:
     bic w1, w24, #TY_CONST
+    cmp w1, #TY_STRUCT_BASE
+    b.lo .Lufcs_chk_buf_len
+    sub w2, w1, #TY_STRUCT_BASE
+    add x3, x19, #COMP_STRUCTS_OFF
+    lsl x4, x2, #11
+    add x21, x3, x4
+    ldr w9, [x21, #SDEF_IS_MUTEX_OFF]
+    cbz w9, .Lufcs_fn
+    mov x0, x20
+    adrp x1, .Ls_lock@PAGE
+    add x1, x1, .Ls_lock@PAGEOFF
+    mov w2, #4
+    bl .Ltok_eq
+    cbz w0, .Lufcs_fn
+    ldr x9, [x19, #COMP_SESSION]
+    cbnz x9, .Lp_undef_conc
+    ldr w23, [x21, #(SDEF_FIELDS_OFF + SFLD_TY_OFF)] // inner_ty
+    bl .Lcur_tok
+    mov x22, x0                 // bind ident
+    mov w0, #TOK_IDENT
+    bl .Lexpect
+    cbnz w0, .Lp_undef_parsed
+    mov w0, #TOK_FAT_ARROW
+    bl .Lexpect
+    cbnz w0, .Lp_undef_parsed
+
+    bl .Lactive_locals_mask
+    mov x26, x0                 // active_mask before lock binding
+    mov w0, #TY_INT
+    bl .Lemit_push              // [sp_rt] = m (x0 still holds m)
+    adrp x0, _rush_mutex_lock@GOTPAGE
+    ldr x0, [x0, _rush_mutex_lock@GOTPAGEOFF]
+    bl .Lemit_local_call
+    cmp w23, #TY_FLOAT
+    b.ne 1f
+    movz w0, #0x9E67, lsl #16   // fmov d0, x0
+    bl .Lemit
+1:
+    mov x0, x22
+    mov w1, w23
+    bl .Ladd_local
+    mov w25, w0                 // locked ident slot
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    lsl x2, x25, #5
+    add x1, x1, x2
+    ldr w9, [x1, #LOC_MUT_OFF]
+    orr w9, w9, #1              // LOC_MUT_BIT = 1
+    str w9, [x1, #LOC_MUT_OFF]
+    mov w0, w25
+    mov w1, w23
+    bl .Lemit_store_local
+
+    bl .Lpeek_kind
+    cmp w0, #TOK_LBRACE
+    b.ne 2f
+    bl .Lparse_block
+    b 3f
+2:
+    bl .Lparse_expr
+3:
+    bl .Lemit_auto_await
+    mov w21, w0                 // result_ty
+    // Reject escaping non-scalars or moving inner binding out of m.lock
+    cmp w21, #TY_FLOAT
+    b.hi .Lp_undef_conc
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    lsl x2, x25, #5
+    add x1, x1, x2
+    ldr w9, [x1, #LOC_MUT_OFF]
+    tbnz w9, #1, .Lp_undef_conc
+
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    cbnz w0, .Lp_undef_parsed
+
+    mov w0, w21
+    bl .Lemit_push              // [sp_rt+0] = result, [sp_rt+16] = m
+    mov w0, w25
+    mov w1, w23
+    bl .Lemit_load_local
+    cmp w23, #TY_FLOAT
+    b.ne 4f
+    movz w0, #0x9E66, lsl #16   // fmov x1, d0
+    movk w0, #0x0001
+    b 5f
+4:
+    movz w0, #0xAA00, lsl #16   // mov x1, x0
+    movk w0, #0x03E1
+5:
+    bl .Lemit
+    movz w0, #0xF940, lsl #16   // ldr x0, [sp, #16] (m)
+    movk w0, #0x0BE0
+    bl .Lemit
+    adrp x0, _rush_mutex_unlock@GOTPAGE
+    ldr x0, [x0, _rush_mutex_unlock@GOTPAGEOFF]
+    bl .Lemit_local_call
+
+    movz w0, #0xF841, lsl #16   // ldr x0, [sp], #16
+    movk w0, #0x07E0
+    cmp w21, #TY_FLOAT
+    b.ne 6f
+    movz w0, #0xFC41, lsl #16   // ldr d0, [sp], #16
+    movk w0, #0x07E0
+6:
+    bl .Lemit
+    movz w0, #0x9100, lsl #16   // add sp, sp, #16 (drop m)
+    movk w0, #0x43FF
+    bl .Lemit
+
+    // Retire slots allocated during m.lock (slots absent from pre-lock active_mask)
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    mov x3, #0
+7:
+    cmp x3, x2
+    b.hs 8f
+    lsr x9, x26, x3
+    tbnz x9, #0, 70f
+    lsl x4, x3, #5
+    add x5, x1, x4
+    str xzr, [x5, #LOC_HASH_OFF]
+    str wzr, [x5, #LOC_LEN_OFF]
+70:
+    add x3, x3, #1
+    b 7b
+8:
+    mov w0, w21
+    mov w1, #0
+    b .Lp_done
+
+.Lufcs_chk_buf_len:
     sub w1, w1, #TY_I64_BUF
     cmp w1, #(TY_U8_BUF - TY_I64_BUF)
     b.hi .Lufcs_fn
@@ -4489,6 +5943,44 @@
     cmp x0, #-1
     b.eq .Lp_undef
     mov w21, w0                 // fn_idx
+    str xzr, [sp, #120]         // mut_arg_mask = 0
+    add x2, x19, #COMP_FNS_OFF
+    lsl x3, x21, #6
+    add x2, x2, x3
+    ldr w26, [x2, #FNDEF_ASYNC_OFF]
+    cbz w26, 10f
+    ldr x9, [x19, #COMP_REGION_DEPTH]
+    cbz x9, 10f
+    cmp w24, #TY_FLOAT
+    b.ls 10f
+    cmp w24, #TY_CHAN
+    b.eq 10f
+    tbnz w27, #31, .Lp_undef_conc
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    lsl x2, x27, #5
+    add x1, x1, x2
+    ldr w9, [x1, #LOC_MUT_OFF]
+    lsr w9, w9, #8
+    cbnz w9, .Lp_undef_reg
+10:
+    cbz w26, 1f
+    mov w0, w24
+    bl .Lis_shareable
+    cbz w0, .Lp_undef_conc
+1:
+    // Record UFCS receiver in mut_arg_mask if param 0 is `mut`
+    tbnz w27, #31, 11f
+    mov w0, w24
+    bl .Lis_shareable
+    cbnz w0, 11f
+    mov w0, w21
+    mov w1, #0
+    bl .Lfn_param_is_mut
+    cbz w0, 11f
+    mov x10, #1
+    lsl x10, x10, x27
+    str x10, [sp, #120]
+11:
     mov w0, w24
     bl .Lemit_push              // push receiver as arg 0
     mov w22, #1                 // arg_count = 1
@@ -4726,6 +6218,8 @@
     bl .Lpeek_kind
     cmp w0, #TOK_RPAREN
     b.eq 2f
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
     bl .Lparse_expr
     tbz w0, #14, 10f
     mov w25, w0
@@ -4739,6 +6233,50 @@
 11:
     mov w0, w25
 10:
+    mov w25, w0
+    // Reject escaping region-created values into `spawn fn(...)`
+    ldr x9, [x19, #COMP_REGION_DEPTH]
+    cbz x9, 120f
+    cmp w25, #TY_FLOAT
+    b.ls 120f
+    cmp w25, #TY_CHAN
+    b.eq 120f
+    ldp x0, x1, [sp]
+    cbz x1, .Lspawn_err
+    ldr x9, [x19, #COMP_POS]
+    add x10, x0, #1
+    cmp x9, x10
+    b.ne .Lspawn_err
+    mov x0, x1
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    bl .Lfind_local_in
+    cbz x0, 120f
+    ldr w9, [x0, #LOC_MUT_OFF]
+    lsr w9, w9, #8
+    cbnz w9, .Lspawn_err
+120:
+    mov w0, w25
+    bl .Lis_shareable
+    cbnz w0, 12f
+    ldp x0, x1, [sp], #16
+    cbz x1, 13f
+    ldr x9, [x19, #COMP_POS]
+    add x10, x0, #1
+    cmp x9, x10
+    b.ne 13f
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
+    cbnz w0, .Lspawn_err
+    b 14f
+13:
+    bl .Lis_fresh_alloc_start
+    cbz w0, .Lspawn_err
+    b 14f
+12:
+    add sp, sp, #16
+14:
+    mov w0, w25
     cmp w22, #4
     b.hs .Lspawn_err
     lsl w3, w22, #4
@@ -4886,6 +6424,18 @@
     ldr x2, [x19, #COMP_LOOP_PATCH_PTR]
     ldr x3, [x19, #COMP_LOOP_NPATCH]
     stp x2, x3, [sp, #80]
+    ldr x2, [x19, #COMP_LOOP_OUTER_MASK]
+    str x2, [sp, #96]
+    ldr w2, [x19, #COMP_REGION_DEPTH]
+    ldr w3, [x19, #COMP_LOOP_REGION_DEPTH]
+    str w2, [sp, #112]
+    str w3, [sp, #116]
+    ldr x2, [x19, #COMP_PAR_BORROW_RO]
+    str x2, [sp, #2688]
+    ldr w2, [x19, #COMP_SCOPE_DEPTH]
+    ldr w3, [x19, #COMP_LOOP_SCOPE_DEPTH]
+    str w2, [sp, #2696]
+    str w3, [sp, #2700]
 
     // Set parent = old scope, new scope = [sp, #128..2175], cap = [sp, #2176..2687]
     ldr x2, [sp, #8]          // old scope ptr
@@ -4902,6 +6452,12 @@
     str xzr, [x19, #COMP_FN_RET_NPATCH]
     str xzr, [x19, #COMP_LOOP_PATCH_PTR]
     str xzr, [x19, #COMP_LOOP_NPATCH]
+    str xzr, [x19, #COMP_LOOP_OUTER_MASK]
+    str xzr, [x19, #COMP_REGION_DEPTH]
+    str xzr, [x19, #COMP_LOOP_REGION_DEPTH]
+    str xzr, [x19, #COMP_PAR_BORROW_RO]
+    str xzr, [x19, #COMP_SCOPE_DEPTH]
+    str xzr, [x19, #COMP_LOOP_SCOPE_DEPTH]
     bl .Lbegin_embedded
     str x0, [sp, #104]
     mov x2, #1
@@ -4992,6 +6548,62 @@
     ldp x2, x3, [sp, #80]
     str x2, [x19, #COMP_LOOP_PATCH_PTR]
     str x3, [x19, #COMP_LOOP_NPATCH]
+    ldr x2, [sp, #96]
+    str x2, [x19, #COMP_LOOP_OUTER_MASK]
+    ldr w2, [sp, #112]
+    ldr w3, [sp, #116]
+    str x2, [x19, #COMP_REGION_DEPTH]
+    str x3, [x19, #COMP_LOOP_REGION_DEPTH]
+    ldr x2, [sp, #2688]
+    str x2, [x19, #COMP_PAR_BORROW_RO]
+    ldr w2, [sp, #2696]
+    ldr w3, [sp, #2700]
+    str x2, [x19, #COMP_SCOPE_DEPTH]
+    str x3, [x19, #COMP_LOOP_SCOPE_DEPTH]
+
+    // Enforce Send/Sync + region non-escape across captured parent locals:
+    // reject >4 captures; reject capturing region-local non-scalars; auto-move non-shareable mutable local (reject if loop-outer).
+    cmp x24, #4
+    b.hi .Lspawn_blk_err
+    mov w20, #0
+30:
+    cmp x20, x24
+    b.hs 3f
+    add x2, sp, #2176
+    lsl x3, x20, #4
+    add x2, x2, x3
+    ldr w0, [x2, #4]            // parent_ty
+    cmp w0, #TY_FLOAT
+    b.ls 301f
+    cmp w0, #TY_CHAN
+    b.eq 301f
+    ldr x9, [x19, #COMP_REGION_DEPTH]
+    cbz x9, 301f
+    ldr w4, [x2]                // parent_slot
+    ldr x5, [x19, #COMP_SCOPE_PTR]
+    lsl x6, x4, #5
+    add x5, x5, x6
+    ldr w9, [x5, #LOC_MUT_OFF]
+    lsr w9, w9, #8
+    cbnz w9, .Lspawn_blk_reg_err
+301:
+    bl .Lis_shareable
+    cbnz w0, 31f
+    add x2, sp, #2176
+    lsl x3, x20, #4
+    ldr w4, [x2, x3]            // parent_slot
+    ldr x9, [x19, #COMP_LOOP_OUTER_MASK]
+    lsr x9, x9, x4
+    tbnz x9, #0, .Lspawn_blk_err
+    ldr x5, [x19, #COMP_SCOPE_PTR]
+    lsl x6, x4, #5
+    add x5, x5, x6
+    ldr w9, [x5, #LOC_MUT_OFF]
+    orr w9, w9, #LOC_MOVED_BIT
+    str w9, [x5, #LOC_MUT_OFF]
+31:
+    add x20, x20, #1
+    b 30b
 
     // In caller: load captured parent locals into x2..x5 (max 4)
     cmp x24, #4
@@ -5051,6 +6663,19 @@
     orr w0, w25, #TY_TASK
     b .Lspawn_done
 
+.Lspawn_blk_reg_err:
+    add sp, sp, #2816
+    mov x0, #-1
+    RUSH_ERR ERR_REGION_ESCAPE
+    mov w0, #TY_INT
+    b .Lspawn_done
+.Lspawn_blk_err:
+    add sp, sp, #2816
+.Lspawn_conc_err:
+    mov x0, #-1
+    RUSH_ERR ERR_CONCURRENCY
+    mov w0, #TY_INT
+    b .Lspawn_done
 .Lspawn_err:
     mov x0, #-1
     RUSH_REJECT
@@ -6525,6 +8150,18 @@
     stp x2, x3, [sp, #96]
     ldr x2, [x19, #COMP_LOOP_NPATCH]
     str x2, [sp, #112]
+    ldr x2, [x19, #COMP_LOOP_OUTER_MASK]
+    str x2, [sp, #2688]
+    ldr x2, [x19, #COMP_REGION_DEPTH]
+    str x2, [sp, #2696]
+    ldr x2, [x19, #COMP_LOOP_REGION_DEPTH]
+    str x2, [sp, #2704]
+    ldr x2, [x19, #COMP_PAR_BORROW_RO]
+    str x2, [sp, #2712]
+    ldr x2, [x19, #COMP_SCOPE_DEPTH]
+    str x2, [sp, #2720]
+    ldr x2, [x19, #COMP_LOOP_SCOPE_DEPTH]
+    str x2, [sp, #2728]
 
     ldr x2, [sp, #56]          // COMP_SCOPE_PTR
     ldr x3, [sp, #64]          // COMP_SCOPE_N
@@ -6536,6 +8173,13 @@
     add x2, sp, #2176
     str x2, [x19, #COMP_CAP_PTR]
     str xzr, [x19, #COMP_CAP_N]
+    str xzr, [x19, #COMP_LOOP_OUTER_MASK]
+    str xzr, [x19, #COMP_REGION_DEPTH]
+    str xzr, [x19, #COMP_LOOP_REGION_DEPTH]
+    mov x2, #1
+    str x2, [x19, #COMP_PAR_BORROW_RO]
+    str xzr, [x19, #COMP_SCOPE_DEPTH]
+    str xzr, [x19, #COMP_LOOP_SCOPE_DEPTH]
     bl .Lbegin_embedded
     str x0, [sp, #120]
     mov x2, #1
@@ -6642,18 +8286,7 @@
 
     movz w0, #0xD280, lsl #16
     bl .Lemit
-    movz w0, #0x9100, lsl #16
-    movk w0, #0x03BF
-    bl .Lemit
-    movz w0, #0xA8C1, lsl #16
-    movk w0, #0x53F3
-    bl .Lemit
-    movz w0, #0xA8C1, lsl #16
-    movk w0, #0x7BFD
-    bl .Lemit
-    movz w0, #0xD65F, lsl #16
-    movk w0, #0x03C0
-    bl .Lemit
+    bl .Lemit_base_epilogue
 
     ldr x1, [x19, #COMP_SCOPE_N]
     lsl x1, x1, #3
@@ -6688,7 +8321,36 @@
     str x3, [x19, #COMP_LOOP_PATCH_PTR]
     ldr x2, [sp, #112]
     str x2, [x19, #COMP_LOOP_NPATCH]
+    ldr x2, [sp, #2688]
+    str x2, [x19, #COMP_LOOP_OUTER_MASK]
+    ldr x2, [sp, #2696]
+    str x2, [x19, #COMP_REGION_DEPTH]
+    ldr x2, [sp, #2704]
+    str x2, [x19, #COMP_LOOP_REGION_DEPTH]
+    ldr x2, [sp, #2712]
+    str x2, [x19, #COMP_PAR_BORROW_RO]
+    ldr x2, [sp, #2720]
+    str x2, [x19, #COMP_SCOPE_DEPTH]
+    ldr x2, [sp, #2728]
+    str x2, [x19, #COMP_LOOP_SCOPE_DEPTH]
 
+    mov x20, #0
+40:
+    cmp x20, x25
+    b.hs 41f
+    add x2, sp, #2176
+    lsl x3, x20, #4
+    add x2, x2, x3
+    ldr w0, [x2, #4]            // parent_ty
+    bl .Lis_shareable
+    cbnz w0, 42f
+    mov x0, #-1
+    RUSH_ERR ERR_CONCURRENCY
+    b 41f
+42:
+    add x20, x20, #1
+    b 40b
+41:
     mov w0, #TOK_RPAREN
     bl .Lexpect
 
@@ -6764,6 +8426,334 @@
     bl .Lemit
 8:
 .Lpar_for_done:
+    ldp x26, x27, [sp, #32]
+    ldp x24, x25, [sp, #16]
+    ldp x22, x23, [sp, #0]
+    add sp, sp, #2816
+    mov w0, #TY_INT
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// Parse `par_chunks_mut(buf, chunk_size, chunk => { ... })`
+// Runtime trampoline passes (user_env, &sub_buf) to embedded thunk.
+.Lparse_par_chunks_mut:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    sub sp, sp, #2816
+    stp x22, x23, [sp, #0]
+    stp x24, x25, [sp, #16]
+    stp x26, x27, [sp, #32]
+
+    // 1. Parse mutable buffer expr; detect bare local slot for alias check
+    bl .Lcapture_rhs_start
+    mov x24, x0                 // start_pos
+    mov x25, x1                 // start_tok
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    mov w22, w0                 // buf_ty
+    tbz w22, #13, 10f
+    mov x0, #-1
+    RUSH_ERR ERR_IMMUTABLE
+    b .Lpcm_done
+10:
+    sub w9, w22, #TY_I64_BUF
+    cmp w9, #(TY_U8_BUF - TY_I64_BUF)
+    b.ls 11f
+    mov x0, #-1
+    RUSH_ERR ERR_TYPE_MISMATCH
+    b .Lpcm_done
+11:
+    mov w23, #-1                // buf_slot = -1
+    cbz x25, 12f
+    ldr x9, [x19, #COMP_POS]
+    add x10, x24, #1
+    cmp x9, x10
+    b.ne 12f
+    mov x0, x25
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    bl .Lfind_local_in
+    cbz x0, 12f
+    ldr w23, [x0, #LOC_SLOT_OFF]
+12:
+    mov w0, w22
+    bl .Lemit_push              // [sp_rt] = buf
+
+    mov w0, #TOK_COMMA
+    bl .Lexpect
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    cbz w0, 13f
+    mov x0, #-1
+    RUSH_ERR ERR_TYPE_MISMATCH
+    b .Lpcm_done
+13:
+    mov w0, #TY_INT
+    bl .Lemit_push              // [sp_rt+0] = chunk_size, [sp_rt+16] = buf
+    mov w0, #TOK_COMMA
+    bl .Lexpect
+
+    bl .Lcur_tok
+    mov x20, x0                 // chunk ident tok
+    mov w0, #TOK_IDENT
+    bl .Lexpect
+    mov w0, #TOK_FAT_ARROW
+    bl .Lexpect
+
+    ldr x2, [x19, #COMP_NSPECS]
+    cmp x2, #MAX_SPECS
+    b.lo .Lpcm_scope
+    mov x2, #-1
+    RUSH_REJECT
+    b .Lpcm_done
+.Lpcm_scope:
+    // Save state at [sp, #48..127] and [sp, #2688..2728]
+    ldr x2, [x19, #COMP_IS_FN]
+    ldr x3, [x19, #COMP_SCOPE_PTR]
+    stp x2, x3, [sp, #48]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    ldr x3, [x19, #COMP_PARENT_PTR]
+    stp x2, x3, [sp, #64]
+    ldr x2, [x19, #COMP_PARENT_N]
+    ldr x3, [x19, #COMP_CAP_PTR]
+    stp x2, x3, [sp, #80]
+    ldr x2, [x19, #COMP_CAP_N]
+    ldr x3, [x19, #COMP_LOOP_PATCH_PTR]
+    stp x2, x3, [sp, #96]
+    ldr x2, [x19, #COMP_LOOP_NPATCH]
+    str x2, [sp, #112]
+    ldr x2, [x19, #COMP_LOOP_OUTER_MASK]
+    str x2, [sp, #2688]
+    ldr x2, [x19, #COMP_REGION_DEPTH]
+    str x2, [sp, #2696]
+    ldr x2, [x19, #COMP_LOOP_REGION_DEPTH]
+    str x2, [sp, #2704]
+    ldr x2, [x19, #COMP_PAR_BORROW_RO]
+    str x2, [sp, #2712]
+    ldr x2, [x19, #COMP_SCOPE_DEPTH]
+    str x2, [sp, #2720]
+    ldr x2, [x19, #COMP_LOOP_SCOPE_DEPTH]
+    str x2, [sp, #2728]
+
+    ldr x2, [sp, #56]          // old COMP_SCOPE_PTR
+    ldr x3, [sp, #64]          // old COMP_SCOPE_N
+    str x2, [x19, #COMP_PARENT_PTR]
+    str x3, [x19, #COMP_PARENT_N]
+    add x2, sp, #128
+    str x2, [x19, #COMP_SCOPE_PTR]
+    str xzr, [x19, #COMP_SCOPE_N]
+    add x2, sp, #2176
+    str x2, [x19, #COMP_CAP_PTR]
+    str xzr, [x19, #COMP_CAP_N]
+    str xzr, [x19, #COMP_LOOP_OUTER_MASK]
+    str xzr, [x19, #COMP_REGION_DEPTH]
+    str xzr, [x19, #COMP_LOOP_REGION_DEPTH]
+    mov x2, #1
+    str x2, [x19, #COMP_PAR_BORROW_RO]
+    str xzr, [x19, #COMP_SCOPE_DEPTH]
+    str xzr, [x19, #COMP_LOOP_SCOPE_DEPTH]
+    bl .Lbegin_embedded
+    str x0, [sp, #120]
+    mov x2, #1
+    str x2, [x19, #COMP_IS_FN]
+
+    ldr x21, [x19, #COMP_NSPECS]
+    mov x2, #COMP_SPECS_OFF
+    add x2, x19, x2
+    lsl x3, x21, #5
+    add x2, x2, x3
+    mov w3, #-1
+    str w3, [x2, #FNSPEC_FN_OFF]
+    ldr x3, [x19, #COMP_FN_LEN]
+    str x3, [x2, #FNSPEC_CODE_OFF]
+    add x3, x21, #1
+    str x3, [x19, #COMP_NSPECS]
+
+    // Thunk ABI: int64_t thunk(void *x0_env, RushBuf *x1_chunk_buf)
+    bl .Lemit_base_prologue
+    movz w0, #0xAA00, lsl #16
+    movk w0, #0x03F4            // mov x20, x0 (env)
+    bl .Lemit
+    bl .Lcur_word
+    mov x24, x0                 // sub sp placeholder
+    movz w0, #0xD100, lsl #16
+    movk w0, #0x43FF
+    bl .Lemit
+
+    mov x0, x20
+    mov w1, w22                 // mutable buf_ty
+    bl .Ladd_local
+    // Mark chunk local as mut (bit 0)
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr w9, [x1, #LOC_MUT_OFF]
+    orr w9, w9, #1
+    str w9, [x1, #LOC_MUT_OFF]
+    movz w0, #0xAA01, lsl #16   // mov x0, x1
+    movk w0, #0x03E0
+    bl .Lemit
+    mov w0, #0
+    mov w1, w22
+    bl .Lemit_store_local
+
+    bl .Lpeek_kind
+    cmp w0, #TOK_LBRACE
+    b.ne 1f
+    bl .Lparse_block
+    b 2f
+1:
+    bl .Lparse_expr
+2:
+    movz w0, #0xD280, lsl #16
+    bl .Lemit
+    bl .Lemit_base_epilogue
+
+    ldr x1, [x19, #COMP_SCOPE_N]
+    lsl x1, x1, #3
+    add x1, x1, #15
+    and x1, x1, #~15
+    cmp x1, #16
+    b.hs 3f
+    mov x1, #16
+3:
+    movz w0, #0xD100, lsl #16
+    movk w0, #0x03FF
+    orr w0, w0, w1, lsl #10
+    ldr x2, [x19, #COMP_CODE]
+    str w0, [x2, x24, lsl #2]
+
+    ldr x0, [sp, #120]
+    bl .Lend_embedded
+
+    ldr x25, [x19, #COMP_CAP_N]
+
+    ldp x2, x3, [sp, #48]
+    str x2, [x19, #COMP_IS_FN]
+    str x3, [x19, #COMP_SCOPE_PTR]
+    ldp x2, x3, [sp, #64]
+    str x2, [x19, #COMP_SCOPE_N]
+    str x3, [x19, #COMP_PARENT_PTR]
+    ldp x2, x3, [sp, #80]
+    str x2, [x19, #COMP_PARENT_N]
+    str x3, [x19, #COMP_CAP_PTR]
+    ldp x2, x3, [sp, #96]
+    str x2, [x19, #COMP_CAP_N]
+    str x3, [x19, #COMP_LOOP_PATCH_PTR]
+    ldr x2, [sp, #112]
+    str x2, [x19, #COMP_LOOP_NPATCH]
+    ldr x2, [sp, #2688]
+    str x2, [x19, #COMP_LOOP_OUTER_MASK]
+    ldr x2, [sp, #2696]
+    str x2, [x19, #COMP_REGION_DEPTH]
+    ldr x2, [sp, #2704]
+    str x2, [x19, #COMP_LOOP_REGION_DEPTH]
+    ldr x2, [sp, #2712]
+    str x2, [x19, #COMP_PAR_BORROW_RO]
+    ldr x2, [sp, #2720]
+    str x2, [x19, #COMP_SCOPE_DEPTH]
+    ldr x2, [sp, #2728]
+    str x2, [x19, #COMP_LOOP_SCOPE_DEPTH]
+
+    // Verify all parent captures are shareable and do not alias the split buffer slot
+    mov x20, #0
+40:
+    cmp x20, x25
+    b.hs 41f
+    add x2, sp, #2176
+    lsl x3, x20, #4
+    add x2, x2, x3
+    ldr w9, [x2, #0]            // parent_slot
+    cmp w23, #0
+    b.lt 401f
+    cmp w9, w23
+    b.ne 401f
+    mov x0, #-1
+    RUSH_ERR ERR_MUT_ALIAS
+    b 41f
+401:
+    ldr w0, [x2, #4]            // parent_ty
+    bl .Lis_shareable
+    cbnz w0, 42f
+    mov x0, #-1
+    RUSH_ERR ERR_CONCURRENCY
+    b 41f
+42:
+    add x20, x20, #1
+    b 40b
+41:
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+
+    // Pop chunk_size -> x4, buf -> x3 BEFORE pushing capture env
+    movz w0, #0xF841, lsl #16
+    movk w0, #0x07E4            // ldr x4, [sp], #16
+    bl .Lemit
+    movz w0, #0xF841, lsl #16
+    movk w0, #0x07E3            // ldr x3, [sp], #16
+    bl .Lemit
+
+    mov x26, #0
+    cbz x25, 4f
+    lsl x26, x25, #3
+    add x26, x26, #15
+    and x26, x26, #~15
+    movz w0, #0xD100, lsl #16
+    movk w0, #0x03FF
+    orr w0, w0, w26, lsl #10
+    bl .Lemit
+    mov x20, #0
+5:
+    cmp x20, x25
+    b.hs 6f
+    add x2, sp, #2176
+    lsl x3, x20, #4
+    ldr w4, [x2, x3]
+    add w5, w4, #1
+    lsl w5, w5, #3
+    movz w0, #0xD100, lsl #16
+    movk w0, #0x03A9
+    orr w0, w0, w5, lsl #10
+    bl .Lemit
+    movz w0, #0xF940, lsl #16
+    movk w0, #0x0129
+    bl .Lemit
+    movz w0, #0xF900, lsl #16
+    movk w0, #0x03E9
+    orr w0, w0, w20, lsl #10
+    bl .Lemit
+    add x20, x20, #1
+    b 5b
+6:
+    movz w0, #0x9100, lsl #16   // mov x2, sp
+    movk w0, #0x03E2
+    bl .Lemit
+    b 7f
+4:
+    movz w0, #0xD280, lsl #16   // mov x2, #0
+    movk w0, #0x0002
+    bl .Lemit
+7:
+    movz w0, #0xAA13, lsl #16   // mov x0, x19 (group)
+    movk w0, #0x03E0
+    bl .Lemit
+    bl .Lcur_word
+    mov x1, x21
+    mov w2, #RELOC_ADR_X1
+    bl .Ladd_reloc
+    movz w0, #0x1000, lsl #16   // adr x1, thunk
+    movk w0, #0x0001
+    bl .Lemit
+    adrp x0, _rush_par_chunks_mut@GOTPAGE
+    ldr x0, [x0, _rush_par_chunks_mut@GOTPAGEOFF]
+    bl .Lemit_call_abs
+    cbz x26, 8f
+    movz w0, #0x9100, lsl #16
+    movk w0, #0x03FF
+    orr w0, w0, w26, lsl #10
+    bl .Lemit
+8:
+.Lpcm_done:
     ldp x26, x27, [sp, #32]
     ldp x24, x25, [sp, #16]
     ldp x22, x23, [sp, #0]
@@ -6946,22 +8936,109 @@
     mov w0, #0
     ret
 
+// Check if type w0 is inherently deeply immutable (scalars, str, chan, atomic_i64,
+// or readonly structs / enums / tuples whose reachable fields are all inherently immutable).
+// Returns w0 = 1 if inherently immutable, 0 otherwise.
+.Lis_inherently_immutable:
+    mov w1, #16
+.Lis_inherently_immutable_rec:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    stp x24, x25, [sp, #48]
+    mov w20, w0
+    mov w21, w1
+    tst w20, #(TY_ARRAY | TY_TASK)
+    b.ne .Lii_no
+    bic w20, w20, #TY_CONST
+    cmp w20, #TY_STRUCT_BASE
+    b.hs .Lii_struct
+    sub w9, w20, #TY_I64_BUF
+    cmp w9, #(TY_U8_BUF - TY_I64_BUF)
+    b.ls .Lii_no
+    b .Lii_yes
+.Lii_struct:
+    cbz w21, .Lii_no
+    sub w9, w20, #TY_STRUCT_BASE
+    add x2, x19, #COMP_STRUCTS_OFF
+    lsl x3, x9, #11
+    add x22, x2, x3             // StructDef*
+    ldr w9, [x22, #SDEF_IS_MUTEX_OFF]
+    cbnz w9, .Lii_yes
+    ldr w9, [x22, #SDEF_IS_CONST_OFF]
+    ldr w10, [x22, #SDEF_IS_ENUM_OFF]
+    ldr w11, [x22, #SDEF_IS_TUPLE_OFF]
+    orr w9, w9, w10
+    orr w9, w9, w11
+    cbz w9, .Lii_no
+    ldr w23, [x22, #SDEF_NFIELDS_OFF]
+    ldr w25, [x22, #SDEF_VPAY_MASK_OFF]
+    mov w24, #0
+1:
+    cmp w24, w23
+    b.hs .Lii_yes
+    ldr w9, [x22, #SDEF_IS_ENUM_OFF]
+    cbz w9, 2f
+    lsr w10, w25, w24
+    tbz w10, #0, 3f             // skip unit variant
+2:
+    add x4, x22, #SDEF_FIELDS_OFF
+    lsl x5, x24, #5
+    add x4, x4, x5
+    ldr w0, [x4, #SFLD_TY_OFF]
+    tbnz w0, #13, 3f            // already TY_CONST
+    sub w1, w21, #1
+    bl .Lis_inherently_immutable_rec
+    cbz w0, .Lii_no
+3:
+    add w24, w24, #1
+    b 1b
+.Lii_yes:
+    mov w0, #1
+    b .Lii_ret
+.Lii_no:
+    mov w0, #0
+.Lii_ret:
+    ldp x24, x25, [sp, #48]
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// Check if type w0 is safe to share/copy without moving (TY_CONST or inherently immutable).
+// TY_TASK (bit 14) is single-owner unless impossible; always non-shareable.
+.Lis_shareable:
+    tbnz w0, #14, 1f
+    tbnz w0, #13, 2f
+    b .Lis_inherently_immutable
+1:
+    mov w0, #0
+    ret
+2:
+    mov w0, #1
+    ret
+
 // Propagate TY_CONST from container type w1 onto inner type w0.
-// Only reference/mutable types get TY_CONST: buffers (TY_I64_BUF..TY_U8_BUF),
-// structs/records/tuples/enums (>= TY_STRUCT_BASE), and arrays (TY_ARRAY).
-// Scalars (TY_INT, TY_FLOAT, TY_CHAN, TY_STR) and TY_TASK stay unchanged.
+// Only non-inherently-immutable reference types get TY_CONST (scalars, Vec3,
+// chan, atomic_i64, Task, and already-const types stay unchanged).
 .Lpropagate_const:
     tbz w1, #13, 9f
     tbnz w0, #13, 9f
     tbnz w0, #14, 9f
-    tbnz w0, #15, 1f
-    cmp w0, #TY_STRUCT_BASE
-    b.hs 1f
-    sub w9, w0, #TY_I64_BUF
-    cmp w9, #(TY_U8_BUF - TY_I64_BUF)
-    b.hi 9f
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x20, [sp, #16]
+    mov w20, w0
+    bl .Lis_inherently_immutable
+    cbnz w0, 1f
+    orr w0, w20, #TY_CONST
+    b 2f
 1:
-    orr w0, w0, #TY_CONST
+    mov w0, w20
+2:
+    ldr x20, [sp, #16]
+    ldp x29, x30, [sp], #32
 9:
     ret
 
@@ -6969,37 +9046,69 @@
 // Postfix: .field, [idx]
 // =========================================================================
 .Lparse_postfix:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x20, x21, [sp, #16]
-    str x22, [sp, #32]
+    stp x22, x23, [sp, #32]
+    str x24, [sp, #48]
+    ldr x23, [x19, #COMP_POS]    // start_pos
+    mov x24, #0
+    bl .Lpeek_kind
+    cmp w0, #TOK_IDENT
+    b.ne 1f
+    bl .Lcur_tok
+    mov x24, x0                 // start_tok
+1:
     bl .Lparse_primary
     mov w20, w0                 // cur_ty
     mov w21, w1                 // is_fmul
+    mov w9, #-1
+    cbz x24, 2f
+    ldr x10, [x19, #COMP_POS]
+    add x11, x23, #1
+    cmp x10, x11
+    b.ne 2f
+    mov x0, x24
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    bl .Lfind_local_in
+    mov w9, #-1
+    cbz x0, 2f
+    ldr w9, [x0, #LOC_SLOT_OFF]
+2:
+    mov w23, w9                 // recv_slot (-1 if not bare local)
     b .Lpf_loop
 
 // Continue postfix chain (.field / [idx]) on an already-evaluated value in x0/d0 (w0 = cur_ty)
 .Lparse_postfix_cont:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x20, x21, [sp, #16]
-    str x22, [sp, #32]
+    stp x22, x23, [sp, #32]
+    str x24, [sp, #48]
     mov w20, w0
     mov w21, #0
+    mov w23, #-1
 .Lpf_loop:
     bl .Lpeek_kind
     cmp w0, #TOK_DOT
     b.eq .Lpf_dot
     cmp w0, #TOK_LBRACKET
-    b.eq .Lpf_index
+    b.eq 99f
 .Lpf_done:
     mov w0, w20
     mov w1, w21
-    ldr x22, [sp, #32]
+    ldr x24, [sp, #48]
+    ldp x22, x23, [sp, #32]
     ldp x20, x21, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #64
     ret
+99:
+    mov w23, #-1
+    b .Lpf_index
 .Lpf_dot:
+    mov w24, w23                // save recv_slot for UFCS check
+    mov w23, #-1
     mov w0, w20
     bl .Lemit_auto_await
     mov w20, w0
@@ -7019,6 +9128,7 @@
     bl .Ladvance                // consume '('
     mov x0, x22
     mov w1, w20
+    mov w2, w24
     bl .Lparse_ufcs_call
     mov w20, w0
     b .Lpf_loop
@@ -7090,6 +9200,8 @@
     cmp w1, #(TY_U8_BUF - TY_I64_BUF)
     b.hi .Lpf_err
 1:
+    cmp w20, #TY_ATOMIC_I64
+    b.eq .Lpf_err
     mov w21, #0
     bl .Ladvance                // consume '['
     // Zero-push fast path for buf[local] or buf[imm16] (x0 = buf already live!)
@@ -7192,9 +9304,10 @@
     movk w0, #0x7820
     bl .Lemit
     tbz w20, #15, 7f
-    and w20, w20, #32767
-    ldr w9, [sp, #40]
-    orr w20, w20, w9
+    and w0, w20, #32767
+    ldr w1, [sp, #40]
+    bl .Lpropagate_const
+    mov w20, w0
     b .Lpf_loop
 7:
     mov w20, #TY_INT
@@ -8399,8 +10512,10 @@
     b.eq .Lpe_err
     mov w22, w0                 // slot
     mov w23, w1                 // var_ty (TY_I64_BUF/F64_BUF/U8_BUF)
-    tbnz w23, #13, .Lpe_err
+    tbnz w23, #13, .Lpe_imm_err
     tbnz w23, #14, .Lpe_err
+    cmp w23, #TY_ATOMIC_I64
+    b.eq .Lpe_err
     ldr x3, [x19, #COMP_SESSION]
     cbz x3, 1f
     sub w3, w23, #TY_I64_BUF
@@ -8513,11 +10628,17 @@
     b .Lpe_idx_have_x1_x2
 
 .Lpe_idx_slow:
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    lsl x2, x22, #5
+    add x1, x1, x2
+    ldr w9, [x1, #LOC_MUT_OFF]
+    lsr w9, w9, #8
+    str x9, [x19, #COMP_LVAL_RDEPTH]
     mov w0, w22
     mov w1, w23
     bl .Lemit_load_local
 .Lpe_idx_loaded:
-    tbnz w23, #13, .Lpe_err
+    tbnz w23, #13, .Lpe_imm_err
     mov w0, #TY_INT
     bl .Lemit_push              // [sp] = buf
     bl .Ladvance                // consume '['
@@ -8532,8 +10653,23 @@
     mov w0, #TY_INT
     bl .Lemit_push              // [sp,#0] = idx, [sp,#16] = buf
     bl .Ladvance                // consume assign op
+    ldr x9, [x19, #COMP_LVAL_RDEPTH]
+    str x9, [sp, #-16]!
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
     bl .Lparse_expr
     mov w24, w0                 // rhs_ty
+    ldp x0, x1, [sp], #16
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
+    ldr x9, [sp], #16           // root_rdepth
+    ldr x10, [x19, #COMP_REGION_DEPTH]
+    cmp x9, x10
+    b.hs 81f
+    cmp w24, #TY_FLOAT
+    b.hi .Lpe_reg_err
+81:
+    mov w0, w24
     tbz w23, #15, 8f
     cmp w21, #TOK_EQ
     b.ne .Lpe_err
@@ -8678,19 +10814,17 @@
     bl .Ladvance                // ident
     bl .Ladvance                // op
     mov x0, x20
-    bl .Lresolve_local
-    cmp w1, #-1
-    b.eq .Lpe_err
-    cbnz w2, .Lpe_err
-    mov w22, w0                 // slot
-    mov w23, w1                 // var_ty
     ldr x1, [x19, #COMP_SCOPE_PTR]
-    lsl x2, x22, #5
-    add x1, x1, x2
-    ldr w9, [x1, #LOC_MUT_OFF]
-    cbz w9, .Lpe_err
+    ldr x2, [x19, #COMP_SCOPE_N]
+    bl .Lfind_local_in
+    cbz x0, .Lpe_err
+    ldr w22, [x0, #LOC_SLOT_OFF] // slot
+    ldr w23, [x0, #LOC_TY_OFF]   // var_ty
+    ldr w9, [x0, #LOC_MUT_OFF]
+    tbz w9, #0, .Lpe_imm_err
     cmp w21, #TOK_EQ
     b.eq .Lpe_eq
+    tbnz w9, #1, .Lpe_moved_err
     mov w0, w22
     mov w1, w23
     bl .Lemit_load_local
@@ -8800,7 +10934,14 @@
     b .Lpe_ret
 
 .Lpe_eq:
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
     bl .Lparse_expr
+    mov w24, w0
+    ldp x0, x1, [sp], #16
+    mov w2, w22
+    bl .Ltry_move_bare_ident
+    mov w0, w24
     tbnz w23, #14, 91f
     tbz w0, #14, 91f
     bl .Lemit_auto_await
@@ -8824,18 +10965,48 @@
     cmp w9, #TY_FLOAT
     b.hi .Lpe_err
 9:
+    // Reject assigning region-local reference into an outer variable.
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    lsl x2, x22, #5
+    add x1, x1, x2
+    ldr w9, [x1, #LOC_MUT_OFF]
+    lsr w9, w9, #8
+    ldr x10, [x19, #COMP_REGION_DEPTH]
+    cmp w9, w10
+    b.hs 94f
+    cmp w0, #TY_FLOAT
+    b.hi .Lpe_reg_err
+94:
     mov w23, w0
     // Update local entry type in COMP_SCOPE_PTR
     ldr x1, [x19, #COMP_SCOPE_PTR]
     lsl x2, x22, #5
     add x1, x1, x2
     str w23, [x1, #LOC_TY_OFF]
+    ldr w9, [x1, #LOC_MUT_OFF]
+    bic w9, w9, #LOC_MOVED_BIT
+    str w9, [x1, #LOC_MUT_OFF]
     mov w0, w22
     mov w1, w23
     bl .Lemit_store_local
     mov w0, w23
     b .Lpe_ret
 
+.Lpe_imm_err:
+    mov x0, #-1
+    RUSH_ERR ERR_IMMUTABLE
+    mov w0, #TY_INT
+    b .Lpe_ret
+.Lpe_moved_err:
+    mov x0, #-1
+    RUSH_ERR ERR_USE_AFTER_MOVE
+    mov w0, #TY_INT
+    b .Lpe_ret
+.Lpe_reg_err:
+    mov x0, #-1
+    RUSH_ERR ERR_REGION_ESCAPE
+    mov w0, #TY_INT
+    b .Lpe_ret
 .Lpe_err:
     mov x0, #-1
     RUSH_REJECT
@@ -8897,22 +11068,29 @@
     ret
 .Lif_normal:
     ldr x9, [x19, #COMP_EXPECTED_TY]
-    stp x9, xzr, [sp, #-16]!
+    sub sp, sp, #32
+    str x9, [sp, #0]
     str xzr, [x19, #COMP_EXPECTED_TY]
     bl .Lparse_expr
     bl .Lcoerce_bool_x0
-    ldr x9, [sp]
+    ldr x9, [sp, #0]
     str x9, [x19, #COMP_EXPECTED_TY]
     bl .Lcur_word
     mov x20, x0                 // patch_else
     movz w0, #0xB400, lsl #16   // cbz x0, else
     bl .Lemit
+    bl .Lsave_moved_mask
+    str x0, [sp, #8]            // pre_moved_mask
     bl .Lparse_block
     mov w22, w0                 // preserve the then-arm type
     mov w0, #TOK_KW_ELSE
     bl .Lmatch
     cbz w0, 1f
-    ldr x9, [sp]
+    bl .Lsave_moved_mask
+    str x0, [sp, #16]           // then_moved_mask
+    ldr x0, [sp, #8]
+    bl .Lrestore_moved_mask
+    ldr x9, [sp, #0]
     cbnz x9, 101f
     uxtw x9, w22
     add x9, x9, #1
@@ -8951,6 +11129,8 @@
 6:
     mov w22, #TY_INT
 5:
+    ldr x0, [sp, #16]
+    bl .Lmerge_moved_mask
     bl .Lcur_word
     mov x1, x0
     mov x0, x21
@@ -8970,7 +11150,8 @@
     mov w2, #1
     bl .Lpatch_word
 4:
-    ldp x9, xzr, [sp], #16
+    ldr x9, [sp, #0]
+    add sp, sp, #32
     str x9, [x19, #COMP_EXPECTED_TY]
     mov w0, w22
     ldp x22, x23, [sp, #32]
@@ -8990,6 +11171,20 @@
     ldr x2, [x19, #COMP_LOOP_PATCH_PTR]
     ldr x3, [x19, #COMP_LOOP_NPATCH]
     stp x2, x3, [sp, #256]
+    ldr x2, [x19, #COMP_LOOP_OUTER_MASK]
+    str x2, [sp, #272]
+    ldr w2, [x19, #COMP_LOOP_REGION_DEPTH]
+    str w2, [sp, #280]
+    ldr w2, [x19, #COMP_REGION_DEPTH]
+    str w2, [x19, #COMP_LOOP_REGION_DEPTH]
+    ldr w2, [x19, #COMP_LOOP_SCOPE_DEPTH]
+    str w2, [sp, #284]
+    ldr w2, [x19, #COMP_SCOPE_DEPTH]
+    str w2, [x19, #COMP_LOOP_SCOPE_DEPTH]
+    bl .Lactive_locals_mask
+    ldr x2, [sp, #272]
+    orr x0, x0, x2
+    str x0, [x19, #COMP_LOOP_OUTER_MASK]
     mov x2, sp
     str x2, [x19, #COMP_LOOP_PATCH_PTR]
     str xzr, [x19, #COMP_LOOP_NPATCH]
@@ -9047,6 +11242,12 @@
     add x4, x4, #1
     b 1b
 2:
+    ldr x2, [sp, #272]
+    str x2, [x19, #COMP_LOOP_OUTER_MASK]
+    ldr w2, [sp, #280]
+    str w2, [x19, #COMP_LOOP_REGION_DEPTH]
+    ldr w2, [sp, #284]
+    str w2, [x19, #COMP_LOOP_SCOPE_DEPTH]
     ldp x2, x3, [sp, #256]
     str x2, [x19, #COMP_LOOP_PATCH_PTR]
     str x3, [x19, #COMP_LOOP_NPATCH]
@@ -9064,6 +11265,16 @@
     ldr x2, [x19, #COMP_LOOP_PATCH_PTR]
     ldr x3, [x19, #COMP_LOOP_NPATCH]
     stp x2, x3, [sp, #256]
+    ldr x2, [x19, #COMP_LOOP_OUTER_MASK]
+    str x2, [sp, #288]
+    ldr w2, [x19, #COMP_LOOP_REGION_DEPTH]
+    str w2, [sp, #296]
+    ldr w2, [x19, #COMP_REGION_DEPTH]
+    str w2, [x19, #COMP_LOOP_REGION_DEPTH]
+    ldr w2, [x19, #COMP_LOOP_SCOPE_DEPTH]
+    str w2, [sp, #300]
+    ldr w2, [x19, #COMP_SCOPE_DEPTH]
+    str w2, [x19, #COMP_LOOP_SCOPE_DEPTH]
     mov x2, sp
     str x2, [x19, #COMP_LOOP_PATCH_PTR]
     str xzr, [x19, #COMP_LOOP_NPATCH]
@@ -9110,6 +11321,10 @@
     bl .Lemit_store_local
     mov w0, #TOK_RPAREN
     bl .Lexpect
+    bl .Lactive_locals_mask
+    ldr x2, [sp, #288]
+    orr x0, x0, x2
+    str x0, [x19, #COMP_LOOP_OUTER_MASK]
 
     // Entry guard: skip loop body if start >= end
     mov w0, w21
@@ -9185,6 +11400,12 @@
     add x4, x4, #1
     b 1b
 .Lfor_done:
+    ldr x2, [sp, #288]
+    str x2, [x19, #COMP_LOOP_OUTER_MASK]
+    ldr w2, [sp, #296]
+    str w2, [x19, #COMP_LOOP_REGION_DEPTH]
+    ldr w2, [sp, #300]
+    str w2, [x19, #COMP_LOOP_SCOPE_DEPTH]
     ldp x2, x3, [sp, #256]
     str x2, [x19, #COMP_LOOP_PATCH_PTR]
     str x3, [x19, #COMP_LOOP_NPATCH]
@@ -9253,25 +11474,21 @@
     b .Lpst_done
 
 1:
-    // let / mut / const (also skip top-level `const struct ...`)
+    // let / mut (also skip top-level `readonly struct ...`)
     cmp w0, #TOK_KW_LET
     b.eq .Lps_let_kw
     cmp w0, #TOK_KW_MUT
     b.eq .Lps_mut_kw
-    cmp w0, #TOK_KW_CONST
+    cmp w0, #TOK_KW_READONLY
     b.ne 2f
     bl .Lpeek_next_kind
     cmp w0, #TOK_KW_STRUCT
-    b.ne .Lps_const_kw
-    bl .Ladvance                // consume 'const'
+    b.ne 2f
+    bl .Ladvance                // consume 'readonly'
     b .Lps_skip_struct
 .Lps_mut_kw:
     bl .Ladvance
     mov w9, #1
-    b .Lps_let
-.Lps_const_kw:
-    bl .Ladvance
-    mov w9, #0
     b .Lps_let
 .Lps_let_kw:
     bl .Ladvance
@@ -9283,11 +11500,13 @@
     bl .Lpeek_kind
     cmp w0, #TOK_LPAREN
     b.ne 10f
+    ldr w0, [sp, #48]
     bl .Lparse_let_tuple
     b .Lpst_done
 10:
     cmp w0, #TOK_LBRACE
     b.ne 102f
+    ldr w0, [sp, #48]
     bl .Lparse_let_record
     b .Lpst_done
 102:
@@ -9305,6 +11524,8 @@
 11:
     mov w0, #TOK_EQ
     bl .Lexpect
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
     ldr x9, [x19, #COMP_EXPECTED_TY]
     stp x9, xzr, [sp, #-16]!
     mov x10, #0
@@ -9326,6 +11547,20 @@
 14:
     cmp w21, w22
     b.eq 12f
+    ldr w9, [sp, #64]           // is_mut (offset shifted by 16B rhs stack pair)
+    cbnz w9, 120f
+    mov w0, w22
+    mov w1, #TY_CONST
+    bl .Lpropagate_const
+    mov w22, w0
+    mov w0, w21
+    mov w1, #TY_CONST
+    bl .Lpropagate_const
+    cmp w0, w22
+    b.ne 121f
+    mov w21, w22
+    b 12f
+120:
     orr w9, w21, #TY_CONST
     cmp w9, w22
     b.ne 121f
@@ -9342,6 +11577,16 @@
     mov x0, #-1
     RUSH_REJECT
 12:
+    ldp x0, x1, [sp], #16
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
+    ldr w9, [sp, #48]
+    cbnz w9, 15f
+    mov w0, w21
+    mov w1, #TY_CONST
+    bl .Lpropagate_const
+    mov w21, w0
+15:
     mov x0, x20
     mov w1, w21
     bl .Ladd_local              // w0 = slot
@@ -9349,6 +11594,8 @@
     lsl x2, x0, #5
     add x1, x1, x2
     ldr w9, [sp, #48]
+    ldr w10, [x19, #COMP_REGION_DEPTH]
+    orr w9, w9, w10, lsl #8
     str w9, [x1, #LOC_MUT_OFF]
     mov w1, w21
     bl .Lemit_store_local
@@ -9385,6 +11632,19 @@
     bl .Ladvance
     ldr x2, [x19, #COMP_LOOP_PATCH_PTR]
     cbz x2, 51f
+    ldr w0, [x19, #COMP_REGION_DEPTH]
+    ldr w1, [x19, #COMP_LOOP_REGION_DEPTH]
+    subs w0, w0, w1
+    b.le 50f
+    bl .Lemit_leave_regions
+50:
+    ldr w0, [x19, #COMP_SCOPE_DEPTH]
+    ldr w1, [x19, #COMP_LOOP_SCOPE_DEPTH]
+    subs w0, w0, w1
+    b.le 501f
+    bl .Lemit_leave_scopes
+501:
+    ldr x2, [x19, #COMP_LOOP_PATCH_PTR]
     ldr x3, [x19, #COMP_LOOP_NPATCH]
     bl .Lcur_word
     lsl x0, x0, #1              // is_imm19=0 (B)
@@ -9427,6 +11687,43 @@
     cbz x2, .Lpst_done
     bl .Lvalidate_return
     mov w21, w0
+    ldr w9, [x19, #COMP_SCOPE_DEPTH]
+    cbz w9, 620f
+    tbnz w21, #14, 629f          // reject returning TY_TASK across active scope
+620:
+    ldr w10, [x19, #COMP_REGION_DEPTH]
+    cbz w10, 6201f
+    cmp w21, #TY_FLOAT
+    b.ls 622f
+    mov x3, #-1
+    RUSH_ERR ERR_REGION_ESCAPE
+    b 63f
+629:
+    mov x3, #-1
+    RUSH_ERR ERR_SCOPE_ESCAPE
+    b 63f
+6201:
+    cbz w9, 621f
+622:
+    mov w0, w21
+    bl .Lemit_push
+    ldr w0, [x19, #COMP_REGION_DEPTH]
+    cbz w0, 6221f
+    bl .Lemit_leave_regions
+6221:
+    ldr w0, [x19, #COMP_SCOPE_DEPTH]
+    cbz w0, 6222f
+    bl .Lemit_leave_scopes
+6222:
+    movz w0, #0xF841, lsl #16   // ldr x0, [sp], #16
+    movk w0, #0x07E0
+    cmp w21, #TY_FLOAT
+    b.ne 623f
+    movz w0, #0xFC41, lsl #16   // ldr d0, [sp], #16
+    movk w0, #0x07E0
+623:
+    bl .Lemit
+621:
     // Update COMP_FN_RET_TY and emit a branch to the shared epilogue.
     ldr x2, [x19, #COMP_FN_RET_PATCH_PTR]
     ldr x3, [x19, #COMP_SESSION]
@@ -9497,6 +11794,341 @@
     ldr x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
+
+// Emit w0 calls to _rush_scoped_region_leave
+.Lemit_leave_regions:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x20, [sp, #16]
+    mov w20, w0
+1:
+    cbz w20, 2f
+    adrp x0, _rush_scoped_region_leave@GOTPAGE
+    ldr x0, [x0, _rush_scoped_region_leave@GOTPAGEOFF]
+    bl .Lemit_local_call
+    sub w20, w20, #1
+    b 1b
+2:
+    ldr x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// Parse `region { ... }` -> returns w0 = scalar result ty (TY_INT or TY_FLOAT)
+.Lparse_region:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    str x22, [sp, #32]
+    bl .Ladvance                // consume 'region'
+    ldr x9, [x19, #COMP_REGION_DEPTH]
+    cmp x9, #16
+    b.hs .Lpr_err
+    adrp x0, _rush_scoped_region_enter@GOTPAGE
+    ldr x0, [x0, _rush_scoped_region_enter@GOTPAGEOFF]
+    bl .Lemit_local_call
+    ldr x20, [x19, #COMP_REGION_DEPTH]
+    add x20, x20, #1
+    str x20, [x19, #COMP_REGION_DEPTH]
+
+    mov w0, #TOK_LBRACE
+    bl .Lexpect
+    mov w21, #TY_INT            // tail_ty
+1:
+    bl .Lskip_semis
+    bl .Lpeek_kind
+    cmp w0, #TOK_RBRACE
+    b.eq 2f
+    cbz w0, 2f
+    mov w22, #0
+    cmp w0, #TOK_KW_LET
+    cset w22, eq
+    cmp w0, #TOK_KW_MUT
+    b.ne 10f
+    mov w22, #1
+10:
+    bl .Lreserve_island
+    bl .Lparse_stmt
+    cbnz w22, 11f
+    mov w21, w0
+    b 12f
+11:
+    mov w21, #TY_INT
+12:
+    ldr x1, [x19, #COMP_ERR]
+    cbnz x1, 2f
+    b 1b
+2:
+    mov w0, #TOK_RBRACE
+    bl .Lexpect
+
+    // Escape check: trailing value cannot exceed TY_FLOAT (scalars only)
+    cmp w21, #TY_FLOAT
+    b.hi .Lpr_escape
+
+    // Preserve scalar return value across _rush_scoped_region_leave
+    mov w0, w21
+    bl .Lemit_push
+    adrp x0, _rush_scoped_region_leave@GOTPAGE
+    ldr x0, [x0, _rush_scoped_region_leave@GOTPAGEOFF]
+    bl .Lemit_local_call
+    movz w0, #0xF841, lsl #16   // ldr x0, [sp], #16
+    movk w0, #0x07E0
+    cmp w21, #TY_FLOAT
+    b.ne 3f
+    movz w0, #0xFC41, lsl #16   // ldr d0, [sp], #16
+    movk w0, #0x07E0
+3:
+    bl .Lemit
+
+    // Retire locals allocated at this region depth
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    mov x3, #0
+4:
+    cmp x3, x2
+    b.hs 5f
+    lsl x4, x3, #5
+    add x5, x1, x4
+    ldr w9, [x5, #LOC_MUT_OFF]
+    lsr w10, w9, #8
+    cmp w10, w20
+    b.ne 6f
+    str xzr, [x5, #LOC_HASH_OFF]
+    str wzr, [x5, #LOC_LEN_OFF]
+6:
+    add x3, x3, #1
+    b 4b
+5:
+    sub x20, x20, #1
+    str x20, [x19, #COMP_REGION_DEPTH]
+    mov w0, w21
+.Lpr_ret:
+    ldr x22, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+.Lpr_escape:
+    sub x20, x20, #1
+    str x20, [x19, #COMP_REGION_DEPTH]
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, .Lpr_err
+    ldr x9, [x19, #COMP_POS]
+    cbz x9, .Lpr_err
+    sub x9, x9, #1
+    str x9, [x19, #COMP_POS]
+.Lpr_err:
+    mov x0, #-1
+    RUSH_ERR ERR_REGION_ESCAPE
+    mov w0, #TY_INT
+    b .Lpr_ret
+
+// Emit w0 calls to: mov x0, x19; bl _rush_scope_leave; mov x19, x0
+.Lemit_leave_scopes:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x20, [sp, #16]
+    mov w20, w0
+1:
+    cbz w20, 2f
+    movz w0, #0xAA13, lsl #16   // mov x0, x19
+    movk w0, #0x03E0
+    bl .Lemit
+    adrp x0, _rush_scope_leave@GOTPAGE
+    ldr x0, [x0, _rush_scope_leave@GOTPAGEOFF]
+    bl .Lemit_call_abs
+    movz w0, #0xAA00, lsl #16   // mov x19, x0
+    movk w0, #0x03F3
+    bl .Lemit
+    sub w20, w20, #1
+    b 1b
+2:
+    ldr x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// Parse `scope { ... }`: structured concurrency barrier that waits all inner spawns,
+// temporarily borrows outer mut locals as deep readonly, and restores them on exit.
+.Lparse_scope:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    sub sp, sp, #304
+    stp x20, x21, [sp, #256]
+    stp x22, x23, [sp, #272]
+    str x24, [sp, #288]
+
+    bl .Ladvance                // consume 'scope'
+    ldr x9, [x19, #COMP_SCOPE_DEPTH]
+    cmp x9, #16
+    b.hs .Lpsc_err
+
+    // x19 = _rush_scope_enter(x19)
+    movz w0, #0xAA13, lsl #16
+    movk w0, #0x03E0
+    bl .Lemit
+    adrp x0, _rush_scope_enter@GOTPAGE
+    ldr x0, [x0, _rush_scope_enter@GOTPAGEOFF]
+    bl .Lemit_call_abs
+    movz w0, #0xAA00, lsl #16
+    movk w0, #0x03F3
+    bl .Lemit
+
+    ldr x20, [x19, #COMP_SCOPE_DEPTH]
+    add x20, x20, #1
+    str x20, [x19, #COMP_SCOPE_DEPTH]
+
+    // Snapshot LOC_TY_OFF[0..old_n-1] and temporarily propagate TY_CONST
+    ldr x23, [x19, #COMP_SCOPE_N]
+    mov x24, #0
+1:
+    cmp x24, x23
+    b.hs 2f
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    lsl x4, x24, #5
+    add x5, x1, x4
+    ldr x9, [x5, #LOC_HASH_OFF]
+    ldr w10, [x5, #LOC_LEN_OFF]
+    orr x9, x9, x10
+    cbnz x9, 10f
+    mov w9, #-1                 // retired slot sentinel
+    str w9, [sp, x24, lsl #2]
+    b 11f
+10:
+    ldr w0, [x5, #LOC_TY_OFF]
+    str w0, [sp, x24, lsl #2]
+    mov w1, #TY_CONST
+    bl .Lpropagate_const
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    lsl x4, x24, #5
+    add x5, x1, x4
+    str w0, [x5, #LOC_TY_OFF]
+11:
+    add x24, x24, #1
+    b 1b
+2:
+
+    mov w0, #TOK_LBRACE
+    bl .Lexpect
+    mov w21, #TY_INT            // tail_ty
+3:
+    bl .Lskip_semis
+    bl .Lpeek_kind
+    cmp w0, #TOK_RBRACE
+    b.eq 4f
+    cbz w0, 4f
+    mov w22, #0
+    cmp w0, #TOK_KW_LET
+    cset w22, eq
+    cmp w0, #TOK_KW_MUT
+    b.ne 30f
+    mov w22, #1
+30:
+    bl .Lreserve_island
+    bl .Lparse_stmt
+    cbnz w22, 31f
+    mov w21, w0
+    b 32f
+31:
+    mov w21, #TY_INT
+32:
+    ldr x1, [x19, #COMP_ERR]
+    cbnz x1, 4f
+    b 3b
+4:
+    mov w0, #TOK_RBRACE
+    bl .Lexpect
+
+    // Reject returning an unawaited Task out of scope
+    tbnz w21, #14, .Lpsc_escape
+
+    // Preserve tail value across x19 = _rush_scope_leave(x19)
+    mov w0, w21
+    bl .Lemit_push
+    movz w0, #0xAA13, lsl #16
+    movk w0, #0x03E0
+    bl .Lemit
+    adrp x0, _rush_scope_leave@GOTPAGE
+    ldr x0, [x0, _rush_scope_leave@GOTPAGEOFF]
+    bl .Lemit_call_abs
+    movz w0, #0xAA00, lsl #16
+    movk w0, #0x03F3
+    bl .Lemit
+    movz w0, #0xF841, lsl #16   // ldr x0, [sp], #16
+    movk w0, #0x07E0
+    cmp w21, #TY_FLOAT
+    b.ne 5f
+    movz w0, #0xFC41, lsl #16   // ldr d0, [sp], #16
+    movk w0, #0x07E0
+5:
+    bl .Lemit
+
+    // Restore outer LOC_TY_OFF[0..old_n-1] and retire inner locals
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    mov x3, #0
+6:
+    cmp x3, x2
+    b.hs 7f
+    lsl x4, x3, #5
+    add x5, x1, x4
+    cmp x3, x23
+    b.hs 60f
+    ldr w9, [sp, x3, lsl #2]
+    cmn w9, #1
+    b.eq 60f
+    str w9, [x5, #LOC_TY_OFF]
+    b 61f
+60:
+    str xzr, [x5, #LOC_HASH_OFF]
+    str wzr, [x5, #LOC_LEN_OFF]
+61:
+    add x3, x3, #1
+    b 6b
+7:
+    sub x20, x20, #1
+    str x20, [x19, #COMP_SCOPE_DEPTH]
+    mov w0, w21
+.Lpsc_ret:
+    ldr x24, [sp, #288]
+    ldp x22, x23, [sp, #272]
+    ldp x20, x21, [sp, #256]
+    add sp, sp, #304
+    ldp x29, x30, [sp], #32
+    ret
+.Lpsc_escape:
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    mov x3, #0
+8:
+    cmp x3, x23
+    b.hs 9f
+    lsl x4, x3, #5
+    add x5, x1, x4
+    ldr w9, [sp, x3, lsl #2]
+    cmn w9, #1
+    b.eq 80f
+    str w9, [x5, #LOC_TY_OFF]
+    b 81f
+80:
+    str xzr, [x5, #LOC_HASH_OFF]
+    str wzr, [x5, #LOC_LEN_OFF]
+81:
+    add x3, x3, #1
+    b 8b
+9:
+    sub x20, x20, #1
+    str x20, [x19, #COMP_SCOPE_DEPTH]
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, .Lpsc_err
+    ldr x9, [x19, #COMP_POS]
+    cbz x9, .Lpsc_err
+    sub x9, x9, #1
+    str x9, [x19, #COMP_POS]
+.Lpsc_err:
+    mov x0, #-1
+    RUSH_ERR ERR_SCOPE_ESCAPE
+    mov w0, #TY_INT
+    b .Lpsc_ret
+
+#include "diagnostics.inc"
 
 // =========================================================================
 // ARM64 Disassembler: void _rush_asm_disasm(const uint32_t *x0_code, size_t x1_words)
@@ -9968,6 +12600,8 @@ _rush_asm_compile:
     cmp x0, #-1
     b.eq .Lcmp_fail_early
     mov x19, x0
+    str x20, [x19, #COMP_SRC_PTR]
+    str x21, [x19, #COMP_SRC_LEN]
     cmp w23, #4
     b.ne 1f
     orr w22, w22, #8
@@ -10053,7 +12687,7 @@ _rush_asm_compile:
     b.eq 1f
     cmp w0, #TOK_KW_ENUM
     b.eq 1f
-    cmp w0, #TOK_KW_CONST
+    cmp w0, #TOK_KW_READONLY
     b.ne .Lcmp_jit_err
     bl .Lpeek_next_kind
     cmp w0, #TOK_KW_STRUCT
@@ -10185,7 +12819,10 @@ _rush_asm_compile:
     add x0, x0, x2, lsl #2
     bl _sys_icache_invalidate
 .Licache_done:
-
+    tst w22, #128
+    b.eq 1f
+    bl .Lemit_inspect_json
+1:
     // Optional --disasm
     tst w22, #1
     b.eq .Lcmp_build_prog
@@ -10272,6 +12909,7 @@ _rush_asm_compile:
     str x0, [x23, #PROG_BYTES_OFF]
     ldr x0, [x19, #COMP_STR_HEAD]
     str x0, [x23, #PROG_STR_HEAD_OFF]
+    bl .Lbuild_prog_symtab
     ldr x1, [x19, #COMP_SESSION]
     cbz x1, 1f
     bl .Lsession_init
@@ -10320,80 +12958,7 @@ _rush_asm_compile:
     b .Lcmp_ret
 
 .Lcmp_jit_err:
-    tbnz w22, #4, 4f
-    tbz w22, #1, 1f
-4:
-    ldr x9, [x19, #COMP_ERR]
-    cbz x9, 3f
-    sub x9, x9, #1
-    str x9, [x19, #COMP_POS]
-3:
-    bl .Lcur_tok
-    ldr x9, [x0, #TOK_PTR_OFF]
-    sub x24, x9, x20
-    cmp x24, x21
-    b.hi 1f
-    mov w0, #2
-    adrp x1, .Ls_bad_token@PAGE
-    add x1, x1, .Ls_bad_token@PAGEOFF
-    bl _rush_write_cstr
-    mov w0, #2
-    mov x1, x24
-    bl _rush_write_u64
-    mov w0, #2
-    adrp x1, .Ls_disasm_nl@PAGE
-    add x1, x1, .Ls_disasm_nl@PAGEOFF
-    bl _rush_write_cstr
-    tbz w22, #4, 1f
-    // One-based line and Unicode scalar column for editing tools.
-    mov x25, #1
-    mov x26, #1
-    mov x9, #0
-5:
-    cmp x9, x24
-    b.hs 7f
-    ldrb w10, [x20, x9]
-    add x9, x9, #1
-    cmp w10, #10
-    b.ne 6f
-    add x25, x25, #1
-    mov x26, #1
-    b 5b
-6:
-    and w10, w10, #0xc0
-    cmp w10, #0x80
-    cinc x26, x26, ne
-    b 5b
-7:
-    mov w0, #2
-    adrp x1, .Ls_at_line@PAGE
-    add x1, x1, .Ls_at_line@PAGEOFF
-    bl _rush_write_cstr
-    mov w0, #2
-    mov x1, x25
-    bl _rush_write_u64
-    mov w0, #2
-    adrp x1, .Ls_at_column@PAGE
-    add x1, x1, .Ls_at_column@PAGEOFF
-    bl _rush_write_cstr
-    mov w0, #2
-    mov x1, x26
-    bl _rush_write_u64
-    ldr x25, [x19, #COMP_PARAM_ERR]
-    cbz x25, 8f
-    mov w0, #2
-    adrp x1, .Ls_at_param@PAGE
-    add x1, x1, .Ls_at_param@PAGEOFF
-    bl _rush_write_cstr
-    mov w0, #2
-    mov x1, x25
-    bl _rush_write_u64
-8:
-    mov w0, #2
-    adrp x1, .Ls_disasm_nl@PAGE
-    add x1, x1, .Ls_disasm_nl@PAGEOFF
-    bl _rush_write_cstr
-1:
+    bl .Lemit_diagnostic
     // A rejected program must also leave the compiler thread in RX mode.
     ldr x9, [x19, #COMP_AOT]
     cbnz x9, 2f
@@ -10420,6 +12985,324 @@ _rush_asm_compile:
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// Build RushSymEntry[] + contiguous NUL-terminated name strings in one malloc block on RushAsmProg.
+// Input: x19 = RushComp*, x23 = RushAsmProg*
+.Lbuild_prog_symtab:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x24, [sp, #32]
+    stp x25, x26, [sp, #48]
+    stp x27, x28, [sp, #64]
+
+    ldr x20, [x19, #COMP_NSPECS]
+    mov x21, #1                 // nsyms (entry 0 = <main>)
+    mov x22, #7                 // str_bytes ("<main>\0")
+    mov x24, #0                 // i
+1:
+    cmp x24, x20
+    b.hs 2f
+    mov x2, #COMP_SPECS_OFF
+    add x2, x19, x2
+    lsl x3, x24, #5
+    add x2, x2, x3
+    ldr x4, [x2, #FNSPEC_CODE_OFF]
+    ldr x5, [x2, #FNSPEC_END_OFF]
+    cmp x5, x4
+    b.ls 10f
+    add x21, x21, #1
+    ldr w3, [x2, #FNSPEC_FN_OFF]
+    cmp w3, #0
+    b.lt 11f
+    add x4, x19, #COMP_FNS_OFF
+    lsl x5, x3, #6
+    add x4, x4, x5
+    ldr w6, [x4, #FNDEF_LEN_OFF]
+    add x22, x22, x6
+    add x22, x22, #1
+    b 10f
+11:
+    add x22, x22, #8            // "<thunk>\0"
+10:
+    add x24, x24, #1
+    b 1b
+2:
+    lsl x25, x21, #5            // entries_bytes = nsyms * 32
+    add x0, x25, x22
+    bl _malloc
+    cbz x0, .Lbps_done
+    str x0, [x23, #PROG_SYMTAB_OFF]
+    str x21, [x23, #PROG_NSYMS_OFF]
+
+    mov x24, x0                 // cur_entry
+    add x25, x0, x25            // cur_str
+    ldr x26, [x19, #COMP_CODE]
+
+    // Entry 0: <main>
+    ldr x9, [x19, #COMP_MAIN_LEN]
+    add x10, x26, x9, lsl #2
+    stp x26, x10, [x24, #0]
+    str x25, [x24, #16]
+    mov x11, #1
+    str x11, [x24, #24]
+    mov x0, x25
+    adrp x1, .Ls_main_sym@PAGE
+    add x1, x1, .Ls_main_sym@PAGEOFF
+    mov x2, #7
+    bl _memcpy
+    add x25, x25, #7
+    add x24, x24, #32
+
+    // Remaining entries from FnSpecs
+    mov x27, #0                 // i
+3:
+    cmp x27, x20
+    b.hs .Lbps_done
+    mov x2, #COMP_SPECS_OFF
+    add x2, x19, x2
+    lsl x3, x27, #5
+    add x2, x2, x3
+    ldr x4, [x2, #FNSPEC_CODE_OFF]
+    ldr x5, [x2, #FNSPEC_END_OFF]
+    cmp x5, x4
+    b.ls 39f
+    add x9, x26, x4, lsl #2
+    add x10, x26, x5, lsl #2
+    stp x9, x10, [x24, #0]
+    ldr w3, [x2, #FNSPEC_FN_OFF]
+    cmp w3, #0
+    b.lt 31f
+    add x4, x19, #COMP_FNS_OFF
+    lsl x5, x3, #6
+    add x28, x4, x5             // fndef
+    ldr w2, [x28, #FNDEF_LEN_OFF]
+    uxtw x2, w2
+    ldr x1, [x28, #FNDEF_PTR_OFF]
+    mov x0, x25
+    stp x2, xzr, [sp, #-16]!
+    bl _memcpy
+    ldp x2, xzr, [sp], #16
+    strb wzr, [x25, x2]
+    str x25, [x24, #16]
+    add x25, x25, x2
+    add x25, x25, #1
+    // Compute 1-based line number in user src if tok >= COMP_USER_TOK
+    ldr x9, [x28, #FNDEF_TOK_OFF]
+    ldr x10, [x19, #COMP_USER_TOK]
+    mov x11, #0
+    cmp x9, x10
+    b.lo 32f
+    ldr x12, [x19, #COMP_TOKS]
+    lsl x9, x9, #5
+    add x12, x12, x9
+    ldr x13, [x12, #TOK_PTR_OFF]
+    ldr x14, [x19, #COMP_SRC_PTR]
+    ldr x15, [x19, #COMP_SRC_LEN]
+    add x15, x14, x15
+    cmp x13, x14
+    b.lo 32f
+    cmp x13, x15
+    b.hs 32f
+    mov x11, #1
+33:
+    cmp x14, x13
+    b.hs 32f
+    ldrb w9, [x14], #1
+    cmp w9, #10
+    b.ne 33b
+    add x11, x11, #1
+    b 33b
+32:
+    str x11, [x24, #24]
+    b 38f
+31:
+    str x25, [x24, #16]
+    str xzr, [x24, #24]
+    mov x0, x25
+    adrp x1, .Ls_thunk_sym@PAGE
+    add x1, x1, .Ls_thunk_sym@PAGEOFF
+    mov x2, #8
+    bl _memcpy
+    add x25, x25, #8
+38:
+    add x24, x24, #32
+39:
+    add x27, x27, #1
+    b 3b
+.Lbps_done:
+    ldp x27, x28, [sp, #64]
+    ldp x25, x26, [sp, #48]
+    ldp x22, x24, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// Emit JSON module reflection summary (`--inspect-json`) to stdout (fd 1).
+// Input: x19 = RushComp*
+.Lemit_inspect_json:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    stp x24, x25, [sp, #48]
+    stp x26, x27, [sp, #64]
+
+    mov w0, #1
+    adrp x1, .Ls_insp_0@PAGE
+    add x1, x1, .Ls_insp_0@PAGEOFF
+    bl _rush_write_cstr
+
+    ldr x20, [x19, #COMP_NSTRUCTS]
+    ldr x21, [x19, #COMP_SRC_PTR]
+    ldr x9, [x19, #COMP_SRC_LEN]
+    add x22, x21, x9            // src_end
+    mov x23, #0                 // s
+    mov w24, #0                 // first_emitted = 0
+1:
+    cmp x23, x20
+    b.hs 2f
+    add x2, x19, #COMP_STRUCTS_OFF
+    lsl x3, x23, #11
+    add x25, x2, x3             // sdef
+    ldr w9, [x25, #SDEF_IS_ENUM_OFF]
+    ldr w10, [x25, #SDEF_IS_TUPLE_OFF]
+    ldr w11, [x25, #SDEF_IS_RECORD_OFF]
+    ldr w12, [x25, #SDEF_GEN_ID_OFF]
+    orr w9, w9, w10
+    orr w9, w9, w11
+    orr w9, w9, w12
+    cbnz w9, 19f
+    ldr x9, [x25, #SDEF_PTR_OFF]
+    cmp x9, x21
+    b.lo 19f
+    cmp x9, x22
+    b.hs 19f
+    cbz w24, 10f
+    mov w0, #1
+    adrp x1, .Ls_insp_comma@PAGE
+    add x1, x1, .Ls_insp_comma@PAGEOFF
+    bl _rush_write_cstr
+10:
+    mov w24, #1
+    mov w0, #1
+    adrp x1, .Ls_insp_1@PAGE
+    add x1, x1, .Ls_insp_1@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #1
+    ldr x1, [x25, #SDEF_PTR_OFF]
+    ldr w2, [x25, #SDEF_LEN_OFF]
+    uxtw x2, w2
+    bl _rush_write_buf
+    mov w0, #1
+    adrp x1, .Ls_insp_2@PAGE
+    add x1, x1, .Ls_insp_2@PAGEOFF
+    bl _rush_write_cstr
+
+    ldr w26, [x25, #SDEF_NFIELDS_OFF]
+    mov x27, #0                 // f
+11:
+    cmp x27, x26
+    b.hs 12f
+    cbz x27, 13f
+    mov w0, #1
+    adrp x1, .Ls_insp_comma@PAGE
+    add x1, x1, .Ls_insp_comma@PAGEOFF
+    bl _rush_write_cstr
+13:
+    mov w0, #1
+    adrp x1, .Ls_insp_quote@PAGE
+    add x1, x1, .Ls_insp_quote@PAGEOFF
+    bl _rush_write_cstr
+    add x4, x25, #SDEF_FIELDS_OFF
+    lsl x5, x27, #5
+    add x4, x4, x5
+    mov w0, #1
+    ldr x1, [x4, #SFLD_PTR_OFF]
+    ldr w2, [x4, #SFLD_LEN_OFF]
+    uxtw x2, w2
+    bl _rush_write_buf
+    mov w0, #1
+    adrp x1, .Ls_insp_quote@PAGE
+    add x1, x1, .Ls_insp_quote@PAGEOFF
+    bl _rush_write_cstr
+    add x27, x27, #1
+    b 11b
+12:
+    mov w0, #1
+    adrp x1, .Ls_insp_rbr@PAGE
+    add x1, x1, .Ls_insp_rbr@PAGEOFF
+    bl _rush_write_cstr
+19:
+    add x23, x23, #1
+    b 1b
+2:
+    mov w0, #1
+    adrp x1, .Ls_insp_3@PAGE
+    add x1, x1, .Ls_insp_3@PAGEOFF
+    bl _rush_write_cstr
+
+    ldr x20, [x19, #COMP_NFNS]
+    ldr x21, [x19, #COMP_USER_TOK]
+    mov x23, #0
+    mov w24, #0
+3:
+    cmp x23, x20
+    b.hs 4f
+    add x2, x19, #COMP_FNS_OFF
+    lsl x3, x23, #6
+    add x25, x2, x3             // fndef
+    ldr x9, [x25, #FNDEF_TOK_OFF]
+    cmp x9, x21
+    b.lo 39f
+    ldr x9, [x25, #FNDEF_PTR_OFF]
+    ldr w10, [x25, #FNDEF_LEN_OFF]
+    cbz x9, 39f
+    cbz w10, 39f
+    cbz w24, 30f
+    mov w0, #1
+    adrp x1, .Ls_insp_comma@PAGE
+    add x1, x1, .Ls_insp_comma@PAGEOFF
+    bl _rush_write_cstr
+30:
+    mov w24, #1
+    mov w0, #1
+    adrp x1, .Ls_insp_1@PAGE
+    add x1, x1, .Ls_insp_1@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #1
+    ldr x1, [x25, #FNDEF_PTR_OFF]
+    ldr w2, [x25, #FNDEF_LEN_OFF]
+    uxtw x2, w2
+    bl _rush_write_buf
+    mov w0, #1
+    adrp x1, .Ls_insp_4@PAGE
+    add x1, x1, .Ls_insp_4@PAGEOFF
+    bl _rush_write_cstr
+    ldr w9, [x25, #FNDEF_ASYNC_OFF]
+    adrp x1, .Ls_insp_false@PAGE
+    add x1, x1, .Ls_insp_false@PAGEOFF
+    cbz w9, 31f
+    adrp x1, .Ls_insp_true@PAGE
+    add x1, x1, .Ls_insp_true@PAGEOFF
+31:
+    mov w0, #1
+    bl _rush_write_cstr
+39:
+    add x23, x23, #1
+    b 3b
+4:
+    mov w0, #1
+    adrp x1, .Ls_insp_end@PAGE
+    add x1, x1, .Ls_insp_end@PAGEOFF
+    bl _rush_write_cstr
+
+    ldp x26, x27, [sp, #64]
+    ldp x24, x25, [sp, #48]
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
 
@@ -10466,6 +13349,8 @@ _rush_asm_exec:
 .Lexec_runtime:
     stp x21, x22, [sp, #-16]!
     bl _rush_asm_exec_lock
+    ldp x0, x1, [x19, #PROG_SYMTAB_OFF]
+    bl _rush_symtab_set
     ldr x2, [x19, #PROG_MODE_OFF]
     cmp x2, #EXEC_SERIAL
     b.ne .Lexec_group
@@ -10497,6 +13382,9 @@ _rush_asm_exec:
     add sp, sp, #GRP_SIZE
 
 .Lexec_reset:
+    mov x0, #0
+    mov x1, #0
+    bl _rush_symtab_set
     bl _rush_io_regions_destroy
     bl _rush_asm_arena_reset
     bl _rush_asm_exec_unlock
@@ -10560,6 +13448,10 @@ _rush_asm_free:
     mov x19, x0
     ldr x0, [x19, #PROG_STR_HEAD_OFF]
     bl .Lfree_str_list
+    ldr x0, [x19, #PROG_SYMTAB_OFF]
+    cbz x0, 10f
+    bl _free
+10:
     ldr x0, [x19, #PROG_CODE_OFF]
     cbz x0, 2f
     mov x1, #MAP_JIT_BYTES

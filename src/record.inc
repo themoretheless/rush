@@ -164,8 +164,13 @@
     add w23, w23, #1
     b 1b
 2:
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
     bl .Lparse_expr
     mov w23, w0                 // val_ty
+    ldp x0, x1, [sp], #16
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
     ldr x9, [x19, #COMP_ERR]
     cbnz x9, .Lprl_err
 
@@ -256,22 +261,28 @@
     mov w1, #0
     b .Lp_done
 
-// Record / Struct destructuring: `let { name, age: a } = expr` -> returns rhs_ty
+// Record / Struct destructuring: `let/mut { name, age: a } = expr` (w0 = is_mut) -> returns rhs_ty
 .Lparse_let_record:
-    stp x29, x30, [sp, #-80]!
+    stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x20, x21, [sp, #16]
     stp x22, x23, [sp, #32]
     stp x24, x25, [sp, #48]
     stp x26, x27, [sp, #64]
+    str w0, [sp, #80]           // is_mut
 
     ldr x20, [x19, #COMP_POS]   // pat_start
     bl .Lskip_brace_block
     mov w0, #TOK_EQ
     bl .Lexpect
     cbnz w0, .Lplr_err
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
     bl .Lparse_expr
     mov w21, w0                 // rhs_ty
+    ldp x0, x1, [sp], #16
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
     ldr x9, [x19, #COMP_ERR]
     cbnz x9, .Lplr_err
     tbz w21, #14, 1f
@@ -291,6 +302,13 @@
     cbnz w9, .Lplr_reject
     ldr w9, [x2, #SDEF_IS_TUPLE_OFF]
     cbnz w9, .Lplr_reject
+    ldr w9, [sp, #80]
+    cbnz w9, 11f
+    mov w0, w21
+    mov w1, #TY_CONST
+    bl .Lpropagate_const
+    mov w21, w0
+11:
 
     ldr x22, [x19, #COMP_POS]   // after_rhs
     mov x0, #0
@@ -343,6 +361,13 @@
     mov w1, w27
     bl .Ladd_local
     mov w26, w0                 // bind_slot
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    lsl x2, x26, #5
+    add x1, x1, x2
+    ldr w9, [sp, #80]
+    ldr w10, [x19, #COMP_REGION_DEPTH]
+    orr w9, w9, w10, lsl #8
+    str w9, [x1, #LOC_MUT_OFF]
     mov w0, w23
     mov w1, w21
     bl .Lemit_load_local
@@ -383,5 +408,5 @@
     ldp x24, x25, [sp, #48]
     ldp x22, x23, [sp, #32]
     ldp x20, x21, [sp, #16]
-    ldp x29, x30, [sp], #80
+    ldp x29, x30, [sp], #96
     ret

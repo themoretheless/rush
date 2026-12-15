@@ -1,8 +1,8 @@
 
 // Affine transforms multiply column vectors. x, y, z are basis columns,
 // origin is the translation. compose3(a,b) applies b and then a.
-const struct Quat {x:float,y:float,z:float,w:float}
-const struct Transform3 {x:Vec3,y:Vec3,z:Vec3,origin:Vec3,valid:int}
+readonly struct Quat {x:float,y:float,z:float,w:float}
+readonly struct Transform3 {x:Vec3,y:Vec3,z:Vec3,origin:Vec3,valid:int}
 fn finite3(p:Vec3) -> int {return finite(p.x) && finite(p.y) && finite(p.z)}
 fn quat(x:float,y:float,z:float,w:float) -> Quat {
   let n=hypot(hypot(x,y),hypot(z,w))
@@ -86,7 +86,7 @@ fn camera_transform3(camera:Camera3) -> Transform3 {
 
 // Packed xyz triples. Read a complete triple before writing, so src==out
 // is valid. Hoist all twelve coefficients out of the inner loop.
-fn transform_points3_into(t:Transform3,src:f64_buf,out:f64_buf) -> int {
+fn transform_points3_into(t:Transform3,src:f64_buf,mut out:f64_buf) -> int {
   if !t.valid || !len(src) || len(src)!=len(out) || len(src)%3 {return 0}
   let xx=t.x.x;let xy=t.x.y;let xz=t.x.z
   let yx=t.y.x;let yy=t.y.y;let yz=t.y.z

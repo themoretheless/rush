@@ -1,10 +1,10 @@
 // Straight-alpha RGBA8, pixels in row-major order. Integer coordinates
 // are pixel centers. Origin is top left. All drawing clips to the canvas.
-const struct Canvas {width:int, height:int, pixels:u8_buf}
+readonly struct Canvas {width:int, height:int, pixels:u8_buf}
 
 fn canvas(width:int,height:int) -> Canvas {
   if width>0 && height>0 && width<=8192 && height<=8192 {
-    let data=u8_buf(4*width*height)
+    mut data=u8_buf(4*width*height)
     if len(data)==4*width*height {return Canvas{width:width,height:height,pixels:data}}
   }
   return Canvas{width:0,height:0,pixels:u8_buf(0)}
@@ -21,7 +21,7 @@ fn rgba(r:int,g:int,b:int,a:int) -> int {
   return color_byte(r)+(color_byte(g)<<8)+(color_byte(b)<<16)+(color_byte(a)<<24)
 }
 fn rgb(r:int,g:int,b:int) -> int {return rgba(r,g,b,255)}
-fn clear(c:Canvas,color:int) -> int {
+fn clear(mut c:Canvas,color:int) -> int {
   if !canvas_valid(c) {return 0}
   u8_put_le(c.pixels,0,4,color)
   mut used=4
@@ -37,9 +37,9 @@ fn pixel(c:Canvas,x:int,y:int) -> int {
   if x<0 || x>=c.width || y<0 || y>=c.height {return 0}
   return u8_le(c.pixels,(y*c.width+x)*4,4)
 }
-fn put_pixel(c:Canvas,x:int,y:int,color:int) -> int {
+fn put_pixel(mut c:Canvas,x:int,y:int,color:int) -> int {
   if x<0 || x>=c.width || y<0 || y>=c.height {return 0}
-  let data=c.pixels
+  mut data=c.pixels
   let offset=(y*c.width+x)*4
   let alpha=(color>>24)&255
   if alpha==255 || !data[offset+3] {return u8_put_le(data,offset,4,color)==offset+4}
@@ -56,7 +56,7 @@ fn put_pixel(c:Canvas,x:int,y:int,color:int) -> int {
 
 // Clip the parametric segment before rasterizing. Even an off-screen
 // segment spanning millions of pixels takes at most max(width,height) steps.
-fn line(c:Canvas,a:Vec2,b:Vec2,color:int) -> int {
+fn line(mut c:Canvas,a:Vec2,b:Vec2,color:int) -> int {
   if !canvas_valid(c) {return 0}
   mut lo=0.0
   mut hi=1.0
@@ -96,7 +96,7 @@ fn line(c:Canvas,a:Vec2,b:Vec2,color:int) -> int {
   }
   return 1
 }
-fn fill_rect(c:Canvas,origin:Vec2,size:Vec2,color:int) -> int {
+fn fill_rect(mut c:Canvas,origin:Vec2,size:Vec2,color:int) -> int {
   if !canvas_valid(c) || !(size.x>0.0 && size.y>0.0) {return 0}
   let x0=int(clamp(ceil(origin.x),0,c.width))
   let y0=int(clamp(ceil(origin.y),0,c.height))
@@ -107,7 +107,7 @@ fn fill_rect(c:Canvas,origin:Vec2,size:Vec2,color:int) -> int {
   }
   return x1>x0 && y1>y0
 }
-fn fill_circle(c:Canvas,center:Vec2,radius:float,color:int) -> int {
+fn fill_circle(mut c:Canvas,center:Vec2,radius:float,color:int) -> int {
   if !canvas_valid(c) || !(radius>=0.0 && radius<=1000000000000.0) {return 0}
   let low=int(clamp(ceil(center.y-radius),0,c.height))
   let high=int(clamp(floor(center.y+radius)+1.0,0,c.height))
@@ -127,14 +127,14 @@ fn fill_circle(c:Canvas,center:Vec2,radius:float,color:int) -> int {
 
 // Lossless PNG with uncompressed DEFLATE blocks. Works without --io.
 // A row (filter byte and RGBA) always fits in one 65535-byte block.
-fn png_be32(data:u8_buf,p:int,x:int) -> int {
+fn png_be32(mut data:u8_buf,p:int,x:int) -> int {
   data[p]=(x>>24)&255
   data[p+1]=(x>>16)&255
   data[p+2]=(x>>8)&255
   data[p+3]=x&255
   return p+4
 }
-fn png_chunk(data:u8_buf,p:int,n:int) -> int {
+fn png_chunk(mut data:u8_buf,p:int,n:int) -> int {
   png_be32(data,p,n)
   return png_be32(data,p+n+8,u8_crc32(data,p+4,n+4,0))
 }
@@ -144,7 +144,7 @@ fn png_bytes(c:Canvas) -> u8_buf {
   let step=65535/row
   let blocks=(c.height+step-1)/step
   let idat=2+5*blocks+row*c.height+4
-  let out=u8_buf(57+idat)
+  mut out=u8_buf(57+idat)
   if len(out)!=57+idat {return u8_buf(0)}
   out[0]=137
   u8_write_str(out,1,"PNG")

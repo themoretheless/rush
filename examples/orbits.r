@@ -6,7 +6,7 @@ fn orbit(t:float) -> Vec2 {
   return vec2(380, 260) + (outer + inner)
 }
 
-let c = canvas(760, 520)
+mut c = canvas(760, 520)
 clear(c, rgb(14, 20, 39))
 for i in irange(0, 120) {
   let a = float(i)*pi()/60.0

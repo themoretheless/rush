@@ -1,6 +1,6 @@
 struct H2Response { status: int, body: str, err: int }
 
-fn h2_read_exact(tls: int, buf: u8_buf, off: int, want: int, timeout_ms: int) -> int {
+fn h2_read_exact(tls: int, mut buf: u8_buf, off: int, want: int, timeout_ms: int) -> int {
   mut got = 0
   while got < want {
     let n = io_tls_net(tls, 1, buf, off + got, want - got, timeout_ms)
@@ -13,7 +13,7 @@ fn h2_read_exact(tls: int, buf: u8_buf, off: int, want: int, timeout_ms: int) ->
   return got
 }
 
-fn h2_write_frame_hdr(buf: u8_buf, off: int, len: int, ftype: int, flags: int, sid: int) -> int {
+fn h2_write_frame_hdr(mut buf: u8_buf, off: int, len: int, ftype: int, flags: int, sid: int) -> int {
   buf[off] = (len >> 16) & 255
   buf[off + 1] = (len >> 8) & 255
   buf[off + 2] = len & 255
@@ -26,7 +26,7 @@ fn h2_write_frame_hdr(buf: u8_buf, off: int, len: int, ftype: int, flags: int, s
   return off + 9
 }
 
-fn h2_write_preface(buf: u8_buf) -> int {
+fn h2_write_preface(mut buf: u8_buf) -> int {
   // PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n (24 bytes)
   mut p = u8_write_str(buf, 0, "PRI * HTTP/2.0")
   buf[p] = 13
@@ -42,7 +42,7 @@ fn h2_write_preface(buf: u8_buf) -> int {
   return p + 4
 }
 
-fn hpack_write_int(buf: u8_buf, off: int, prefix_bits: int, prefix_tag: int, val: int) -> int {
+fn hpack_write_int(mut buf: u8_buf, off: int, prefix_bits: int, prefix_tag: int, val: int) -> int {
   let maxp = (1 << prefix_bits) - 1
   if val < maxp {
     buf[off] = prefix_tag + val
@@ -60,14 +60,14 @@ fn hpack_write_int(buf: u8_buf, off: int, prefix_bits: int, prefix_tag: int, val
   return p + 1
 }
 
-fn hpack_write_str(buf: u8_buf, off: int, s: str) -> int {
+fn hpack_write_str(mut buf: u8_buf, off: int, s: str) -> int {
   let sl = len(s)
   mut p = hpack_write_int(buf, off, 7, 0, sl)
   p += u8_write_str(buf, p, s)
   return p
 }
 
-fn hpack_encode_get(buf: u8_buf, off: int, host: str, path: str) -> int {
+fn hpack_encode_get(mut buf: u8_buf, off: int, host: str, path: str) -> int {
   mut p = off
   buf[p] = 130                // indexed :method GET (static 2)
   p += 1
@@ -80,7 +80,7 @@ fn hpack_encode_get(buf: u8_buf, off: int, host: str, path: str) -> int {
   return p - off
 }
 
-fn hpack_read_int(buf: u8_buf, off: int, end: int, prefix_bits: int, out: i64_buf) -> int {
+fn hpack_read_int(buf: u8_buf, off: int, end: int, prefix_bits: int, mut out: i64_buf) -> int {
   if off >= end { return -1 }
   let maxp = (1 << prefix_bits) - 1
   mut v = buf[off] & maxp
@@ -124,7 +124,7 @@ fn hpack_static_status(idx: int) -> int {
 
 fn hpack_decode_status(buf: u8_buf, off: int, end: int) -> int {
   mut p = off
-  let tmp = i64_buf(1)
+  mut tmp = i64_buf(1)
   mut found = 0
   while p < end {
     let b = buf[p]
@@ -163,8 +163,8 @@ fn hpack_decode_status(buf: u8_buf, off: int, end: int) -> int {
   return found
 }
 
-fn h2_send_ack(tls: int, ftype: int, payload: u8_buf, plen: int, timeout_ms: int) -> int {
-  let hdr = u8_buf(9)
+fn h2_send_ack(tls: int, ftype: int, mut payload: u8_buf, plen: int, timeout_ms: int) -> int {
+  mut hdr = u8_buf(9)
   h2_write_frame_hdr(hdr, 0, plen, ftype, 1, 0)
   let r = io_tls_net(tls, 2, hdr, 0, 9, timeout_ms)
   if r < 0 { return r }
@@ -173,7 +173,7 @@ fn h2_send_ack(tls: int, ftype: int, payload: u8_buf, plen: int, timeout_ms: int
 }
 
 fn h2_send_win_upd(tls: int, sid: int, inc: int, timeout_ms: int) -> int {
-  let pkt = u8_buf(13)
+  mut pkt = u8_buf(13)
   h2_write_frame_hdr(pkt, 0, 4, 8, 0, sid)
   pkt[9] = (inc >> 24) & 127
   pkt[10] = (inc >> 16) & 255
@@ -192,7 +192,7 @@ fn h2_batch_sum(host: str, port: int, count: int, mode: int, ca: str, timeout_ms
   if io_tls_alpn(tls, "h2") != 0 {
     io_tls_free(tls); io_tls_free(ctx); io_close(fd); return -71
   }
-  let dummy = u8_buf(8)
+  mut dummy = u8_buf(8)
   let hs = io_tls_net(tls, 0, dummy, 0, 0, timeout_ms)
   if hs != 1 {
     io_tls_free(tls); io_tls_free(ctx); io_close(fd); return -71
@@ -201,7 +201,7 @@ fn h2_batch_sum(host: str, port: int, count: int, mode: int, ca: str, timeout_ms
     io_tls_free(tls); io_tls_free(ctx); io_close(fd); return -71
   }
 
-  let wbuf = u8_buf(4096)
+  mut wbuf = u8_buf(4096)
   mut wp = h2_write_preface(wbuf)
   wp = h2_write_frame_hdr(wbuf, wp, 0, 4, 0, 0) // client SETTINGS (empty)
   if io_tls_net(tls, 2, wbuf, 0, wp, timeout_ms) < 0 {
@@ -209,7 +209,7 @@ fn h2_batch_sum(host: str, port: int, count: int, mode: int, ca: str, timeout_ms
   }
 
   // Open `count` multiplexed streams on this single HTTP/2 connection
-  let pb = u8_buf(32)
+  mut pb = u8_buf(32)
   for i in irange(0, count) {
     let sid = i * 2 + 1
     pb[0] = 47                            // '/'
@@ -222,14 +222,14 @@ fn h2_batch_sum(host: str, port: int, count: int, mode: int, ca: str, timeout_ms
     }
   }
 
-  let statuses = i64_buf(64)
-  let dlens = i64_buf(64)
-  let swin = i64_buf(64)
+  mut statuses = i64_buf(64)
+  mut dlens = i64_buf(64)
+  mut swin = i64_buf(64)
   mut conn_win = 0
   let slot_cap = 1024
-  let bodies = u8_buf(64 * 1024)
-  let rhdr = u8_buf(9)
-  let fbuf = u8_buf(16384)
+  mut bodies = u8_buf(64 * 1024)
+  mut rhdr = u8_buf(9)
+  mut fbuf = u8_buf(16384)
   mut done_cnt = 0
   mut total_sum = 0
 

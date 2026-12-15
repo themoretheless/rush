@@ -2,13 +2,13 @@ use llm
 
 // One query, three positions and two visible tokens. The largest logit
 // belongs to a future token and must not influence this step.
-let q = f64_buf(2)
+mut q = f64_buf(2)
 q[0] = 2
-let keys = f64_buf(6)
+mut keys = f64_buf(6)
 keys[0] = 1
 keys[3] = 1
 keys[4] = 1000
-let values = f64_buf(6)
+mut values = f64_buf(6)
 values[0] = -1
 values[1] = 2
 values[2] = 1

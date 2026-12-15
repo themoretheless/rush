@@ -10,7 +10,14 @@
     bl .Lemit_push
     mov w0, #TOK_COMMA
     bl .Lexpect
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
     bl .Lparse_expr
+    mov w22, w0
+    ldp x0, x1, [sp], #16
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
+    mov w0, w22
     bl .Lemit_auto_await
     cmp w0, #TY_STRUCT_BASE
     b.lo .Lp_undef

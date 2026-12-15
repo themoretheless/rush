@@ -20,11 +20,25 @@
     mov w21, w0
     bl .Lis_assign_tok
     cbz w0, .Lfield_read
+    // Determine root local region depth before advancing past base ident.
+    ldr x0, [x19, #COMP_TOKS]
+    add x0, x0, x25, lsl #5
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    bl .Lfind_local_in
+    mov w9, #0
+    cbz x0, 21f
+    ldr w9, [x0, #LOC_MUT_OFF]
+    lsr w9, w9, #8
+21:
+    str x9, [x19, #COMP_LVAL_RDEPTH]
     str x25, [x19, #COMP_POS]
     bl .Lparse_primary
     mov w23, w0
 .Lfield_next:
-    tst w23, #(TY_ARRAY | TY_TASK | TY_CONST)
+    tst w23, #TY_CONST
+    b.ne .Lpe_imm_err
+    tst w23, #(TY_ARRAY | TY_TASK)
     b.ne .Lpe_err
     cmp w23, #TY_STRUCT_BASE
     b.lt .Lpe_err
@@ -36,7 +50,9 @@
     tbnz x0, #63, .Lpe_err
     mov w22, w0
     mov w23, w1
-    mov w24, w2                 // is_readonly
+    ldr w9, [x19, #COMP_LVAL_RDEPTH]
+    and w24, w2, #1
+    orr w24, w24, w9, lsl #8    // bit 0 = is_readonly, bits 8..15 = root region depth
     bl .Ladvance
     bl .Lpeek_kind
     cmp w0, #TOK_DOT
@@ -51,6 +67,8 @@
     cmp w25, #TOK_DOT
     b.eq .Lfield_next
     tbnz w23, #14, .Lpe_err
+    lsr w9, w24, #8
+    str x9, [x19, #COMP_LVAL_RDEPTH]
     tbnz w23, #15, .Lpe_idx_loaded
     sub w0, w23, #TY_I64_BUF
     cmp w0, #(TY_U8_BUF - TY_I64_BUF)
@@ -61,7 +79,7 @@
     b .Lpe_or
 
 .Lfield_write:
-    cbnz w24, .Lpe_err
+    tbnz w24, #0, .Lpe_err
     // Prepared sessions cannot retain pointers into a temporary query arena.
     ldr x9, [x19, #COMP_SESSION]
     cbnz x9, .Lpe_err
@@ -85,11 +103,26 @@
     mov w0, w23
     bl .Lemit_push
 1:
+    bl .Lcapture_rhs_start
+    stp x0, x1, [sp, #-16]!
     bl .Lparse_expr
+    mov w25, w0
+    ldp x0, x1, [sp], #16
+    mov w2, #-1
+    bl .Ltry_move_bare_ident
+    mov w0, w25
     tbnz w23, #14, 91f
     tbz w0, #14, 91f
     bl .Lemit_auto_await
 91:
+    // Reject escaping region-allocated reference into an outer struct field.
+    ldr x9, [x19, #COMP_REGION_DEPTH]
+    lsr w10, w24, #8
+    cmp w10, w9
+    b.hs 90f
+    cmp w0, #TY_FLOAT
+    b.hi .Lpe_reg_err
+90:
     cmp w0, w23
     b.eq 92f
     orr w9, w0, #TY_CONST

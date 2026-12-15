@@ -804,6 +804,41 @@ _rush_group_free_tasks:
     ldp x29, x30, [sp], #32
     ret
 
+// RushTaskGroup *_rush_scope_enter(RushTaskGroup *x0_prev)
+.globl _rush_scope_enter
+_rush_scope_enter:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0                 // prev_group
+    mov x0, #GRP_SIZE
+    bl _malloc
+    mov x20, x0
+    bl _rush_group_init
+    str x19, [x20, #GRP_PREV_OFF]
+    mov x0, x20
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// RushTaskGroup *_rush_scope_leave(RushTaskGroup *x0_grp)
+.globl _rush_scope_leave
+_rush_scope_leave:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0                 // grp
+    bl _rush_group_drain
+    mov x0, x19
+    bl _rush_group_free_tasks
+    ldr x20, [x19, #GRP_PREV_OFF]
+    mov x0, x19
+    bl _free
+    mov x0, x20
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // ---------------- Async JIT Task Spawn / Await / Combinators ----------------
 
 // static void jit_task_run_body(RushJitTask *x0)
@@ -1733,6 +1768,131 @@ _rush_par_range_exec_cfg:
     ldp x29, x30, [sp], #96
     ret
 
+// Trampoline for par_chunks_mut: int64_t tramp(void *x0_env, int64_t x1_cstart, int64_t x2_cend)
+// tramp_env layout (32B): [0]=buf, [8]=chunk_size, [16]=user_env, [24]=user_fn
+.Lpar_chunks_trampoline:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+
+    mov x19, x1                 // c_start
+    mov x20, x2                 // c_end
+    ldr x9, [x0, #0]            // orig RushBuf*
+    ldr x21, [x0, #8]           // chunk_size
+    ldr x22, [x0, #16]          // user_env
+    ldr x23, [x0, #24]          // user_fn
+    ldr x24, [x9, #BUF_DATA_OFF]
+    ldr x25, [x9, #BUF_LEN_OFF]
+    ldr x26, [x9, #BUF_ES_OFF]
+
+    sub sp, sp, #32             // RushBuf sub on stack (24B)
+1:
+    cmp x19, x20
+    b.hs 2f
+    mul x9, x19, x21            // elem_off = k * chunk_size
+    sub x10, x25, x9            // rem = orig_len - elem_off
+    cmp x10, x21
+    csel x10, x10, x21, ls      // sub_len = min(rem, chunk_size)
+    mul x11, x9, x26
+    add x11, x24, x11           // sub_data = orig_data + elem_off * elem_size
+    stp x11, x10, [sp, #0]
+    str x26, [sp, #16]
+    mov x0, x22
+    mov x1, sp
+    blr x23
+    add x19, x19, #1
+    b 1b
+2:
+    add sp, sp, #32
+    mov x0, #0
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// int64_t _rush_par_chunks_mut(RushTaskGroup *x0_group, void *x1_fn, void *x2_env, RushBuf *x3_buf, int64_t x4_chunk_size)
+.globl _rush_par_chunks_mut
+_rush_par_chunks_mut:
+    cbz x3, .Lpcm_zero
+    cmp x4, #0
+    b.le .Lpcm_zero
+    ldr x9, [x3, #BUF_LEN_OFF]
+    cmp x9, #0
+    b.le .Lpcm_zero
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    sub sp, sp, #32             // tramp_env[32]
+    stp x3, x4, [sp, #0]        // [0]=buf, [8]=chunk_size
+    stp x2, x1, [sp, #16]       // [16]=user_env, [24]=user_fn
+
+    sub x9, x9, #1
+    sdiv x9, x9, x4
+    add x4, x9, #1              // nchunks = ceil(len / chunk_size)
+    adrp x1, .Lpar_chunks_trampoline@PAGE
+    add x1, x1, .Lpar_chunks_trampoline@PAGEOFF
+    mov x2, sp
+    mov x3, #0
+    mov x5, #PAR_KIND_FOR
+    bl _rush_par_range_exec
+    add sp, sp, #32
+    mov x0, #0
+    ldp x29, x30, [sp], #48
+    ret
+.Lpcm_zero:
+    mov x0, #0
+    ret
+
+// ---------------- RushMutex: [0..63]=pthread_mutex_t, [64]=uint64_t val ----------------
+
+// void *_rush_mutex_alloc(uint64_t x0_val)
+.globl _rush_mutex_alloc
+_rush_mutex_alloc:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0                 // initial val
+    mov x0, #80
+    bl _malloc
+    mov x20, x0
+    cbz x20, 1f
+    str x19, [x20, #64]
+    mov x0, x20
+    mov x1, #0
+    bl _pthread_mutex_init
+1:
+    mov x0, x20
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// uint64_t _rush_mutex_lock(void *x0_mutex)
+.globl _rush_mutex_lock
+_rush_mutex_lock:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl _pthread_mutex_lock
+    ldr x0, [x19, #64]
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// void _rush_mutex_unlock(void *x0_mutex, uint64_t x1_val)
+.globl _rush_mutex_unlock
+_rush_mutex_unlock:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x1, [x0, #64]
+    bl _pthread_mutex_unlock
+    ldp x29, x30, [sp], #32
+    ret
+
 .section __TEXT,__const
 .Lstr_rush_threads:
     .asciz "RUSH_THREADS"
@@ -1933,15 +2093,57 @@ _rush_asm_arena_reset:
 // until this execution releases the lock. Ordinary calls retain CAS.
 .globl _rush_jit_buf_alloc
 _rush_jit_buf_alloc:
+    adrp x9, _g_scoped_region_active@PAGE
+    ldr x9, [x9, _g_scoped_region_active@PAGEOFF]
+    cbz x9, 1f
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x0, x1, [sp, #16]
+    bl .Lscoped_region_current
+    mov x2, x0
+    ldp x0, x1, [sp, #16]
+    ldp x29, x30, [sp], #32
+    cbz x2, 1f
+    adr x16, .Lregion_alloc
+    b .Lba_region
+1:
     cbnz x19, _rush_asm_buf_alloc
     adr x16, .Lreg_dispatch
     b .Lba_region
 
 .globl _rush_jit_struct_alloc
 _rush_jit_struct_alloc:
+    adrp x9, _g_scoped_region_active@PAGE
+    ldr x9, [x9, _g_scoped_region_active@PAGEOFF]
+    cbz x9, 1f
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x0, [sp, #16]
+    bl .Lscoped_region_current
+    mov x2, x0
+    ldr x0, [sp, #16]
+    ldp x29, x30, [sp], #32
+    cbz x2, 1f
+    lsl x0, x0, #3
+    b .Lregion_alloc
+1:
     cbnz x19, _rush_asm_struct_alloc
     lsl x0, x0, #3
     b .Lreg_dispatch
+
+// int64_t *_rush_jit_atomic_alloc(int64_t x0_init)
+// Allocates a 16-byte aligned atomic i64 cell initialized to x0_init.
+.globl _rush_jit_atomic_alloc
+_rush_jit_atomic_alloc:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x0, [sp, #16]
+    mov x0, #2
+    bl _rush_jit_struct_alloc
+    ldr x1, [sp, #16]
+    stlr x1, [x0]
+    ldp x29, x30, [sp], #32
+    ret
 
 .Laa_serial:
     cbz x0, _rush_asm_arena_alloc
@@ -1973,6 +2175,8 @@ _rush_jit_struct_alloc:
     ret
 
 #include "region.inc"
+#include "scoped_region.inc"
+#include "symtab.inc"
 #include "io_regions.inc"
 #include "array_runtime.inc"
 

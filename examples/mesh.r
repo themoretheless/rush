@@ -3,7 +3,7 @@ use gfx3d
 // One shared box mesh. The camera, light and depth buffer are reused by
 // every instance. A 2x raster and box filter smooth the opaque silhouettes.
 fn resolve_opaque(src:Canvas) -> Canvas {
-  let out=canvas(src.width/2,src.height/2)
+  mut out=canvas(src.width/2,src.height/2)
   let stride=src.width*4
   for row in irange(0,out.height) {
     for col in irange(0,out.width) {
@@ -29,12 +29,12 @@ fn palette(t:float) -> int {
   return rgb(64+int(191*f),255-int(77*f*f),236-int(142*f))
 }
 
-let image=canvas(1920,1280)
-let frame=frame3(image)
+mut image=canvas(1920,1280)
+mut frame=frame3(image)
 let camera=look_at(vec3(11,12,15),vec3(0,-0.45,0),vec3(0,1,0),radians(39),0.25,60)
 let sun=light3(vec3(-0.35,1,0.56),0.34)
 let box=box3(vec3(1,1,1))
-let scratch=f64_buf(len(box.positions))
+mut scratch=f64_buf(len(box.positions))
 let rotation=quat(0,0,0,1)
 for y in irange(0,image.height) {
   let t=float(y)/float(image.height)

@@ -9,7 +9,7 @@ fn argmax(scores:f64_buf) -> int {
   }
   return winner
 }
-fn softmax_into(scores:f64_buf,out:f64_buf) -> int {
+fn softmax_into(scores:f64_buf,mut out:f64_buf) -> int {
   if len(scores)!=len(out) {return 0}
   let best=argmax(scores)
   if best<0 {return 0}
@@ -24,7 +24,7 @@ fn softmax_into(scores:f64_buf,out:f64_buf) -> int {
   return 1
 }
 fn softmax(scores:f64_buf) -> f64_buf {
-  let out=f64_buf(len(scores))
+  mut out=f64_buf(len(scores))
   if !softmax_into(scores,out) {return f64_buf(0)}
   return out
 }
@@ -33,7 +33,7 @@ fn silu(x:float) -> float {
   let e=exp(x)
   return x*e/(1.0+e)
 }
-fn rms_norm_into(x:f64_buf,weight:f64_buf,epsilon:float,out:f64_buf) -> int {
+fn rms_norm_into(x:f64_buf,weight:f64_buf,epsilon:float,mut out:f64_buf) -> int {
   let n=len(x)
   if !n || len(weight)!=n || len(out)!=n || !finite(epsilon) || epsilon<0.0 {return 0}
   let eps=sqrt(epsilon)
@@ -57,11 +57,11 @@ fn rms_norm_into(x:f64_buf,weight:f64_buf,epsilon:float,out:f64_buf) -> int {
 }
 fn rms_norm(x:f64_buf,weight:f64_buf,epsilon:float) -> f64_buf {
   let n=len(x)
-  let out=f64_buf(n)
+  mut out=f64_buf(n)
   if !rms_norm_into(x,weight,epsilon,out) {return f64_buf(0)}
   return out
 }
-fn rope_into(x:f64_buf,pos:int,base:float) -> int {
+fn rope_into(mut x:f64_buf,pos:int,base:float) -> int {
   let n=len(x)
   if !n || n%2 || pos<0 || !finite(base) || base<=0.0 {return 0}
   let half=n/2
@@ -77,7 +77,7 @@ fn rope_into(x:f64_buf,pos:int,base:float) -> int {
   }
   return 1
 }
-fn swiglu_into(gate:f64_buf,up:f64_buf,out:f64_buf) -> int {
+fn swiglu_into(gate:f64_buf,up:f64_buf,mut out:f64_buf) -> int {
   let n=len(gate)
   if !n || len(up)!=n || len(out)!=n {return 0}
   for i in irange(0,n) {
@@ -93,7 +93,7 @@ fn swiglu_into(gate:f64_buf,up:f64_buf,out:f64_buf) -> int {
 // small k, no full sort or allocation proportional to vocabulary size.
 fn top_tokens(logits:f64_buf,k:int) -> i64_buf {
   if k<1 || k>len(logits) {return i64_buf(0)}
-  let ids=i64_buf(k)
+  mut ids=i64_buf(k)
   if len(ids)!=k {return i64_buf(0)}
   for i in irange(0,len(logits)) {
     let score=logits[i]
@@ -113,7 +113,7 @@ fn top_tokens(logits:f64_buf,k:int) -> i64_buf {
 fn attention(query:f64_buf,keys:Matrix,values:Matrix,visible:int) -> f64_buf {
   if !matrix_valid(keys) || !matrix_valid(values) || keys.rows!=values.rows ||
      len(query)!=keys.cols || visible<1 || visible>keys.rows {return f64_buf(0)}
-  let scores=f64_buf(visible)
+  mut scores=f64_buf(visible)
   if len(scores)!=visible {return f64_buf(0)}
   let scale=1.0/sqrt(float(keys.cols))
   for i in irange(0,visible) {
@@ -123,7 +123,7 @@ fn attention(query:f64_buf,keys:Matrix,values:Matrix,visible:int) -> f64_buf {
     scores[i]=score*scale
   }
   if !softmax_into(scores,scores) {return f64_buf(0)}
-  let out=f64_buf(values.cols)
+  mut out=f64_buf(values.cols)
   if len(out)!=values.cols {return f64_buf(0)}
   for t in irange(0,visible) {
     let p=t*values.cols

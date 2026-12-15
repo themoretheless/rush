@@ -21,12 +21,12 @@ fn check_math() -> int {
   if n.z!=1.0 || dot3(n,vec3(4,5,0))!=0.0 {return 7}
   if !almost(rotate_y(n,pi()/2.0).x,1) || add3(n,scale3(n,3)).z!=4.0 {return 8}
   if vec4(1,2,3,4).w!=4.0 || finite(exp(1000)) || finite(log(-1)) {return 9}
-  let data=f64_buf(6)
+  mut data=f64_buf(6)
   for i in irange(0,6) {data[i]=float(i+1)}
   let m=matrix(2,3,data)
   let p=matmul(m,transpose(m))
   if p.rows!=2 || p.cols!=2 || p.data[0]!=14.0 || p.data[1]!=32.0 || p.data[3]!=77.0 {return 10}
-  let v=f64_buf(3)
+  mut v=f64_buf(3)
   buf_fill(v,1.0)
   let y=matvec(m,v)
   if len(y)!=2 || y[0]!=6.0 || y[1]!=15.0 || matrix_valid(matmul(m,m)) {return 11}
@@ -51,7 +51,7 @@ fn check_math() -> int {
 }
 
 fn check_image() -> int {
-  let c=canvas(65,33)
+  mut c=canvas(65,33)
   let black=rgb(0,0,0)
   let red=rgb(255,0,0)
   if !clear(c,black) || pixel(c,64,32)!=black || pixel(c,65,32)!=0 {return 20}
@@ -77,7 +77,7 @@ fn check_image() -> int {
 }
 
 fn check_llm() -> int {
-  let x=f64_buf(4)
+  mut x=f64_buf(4)
   x[0]=10000.0;x[1]=9999.0;x[2]= -10000.0;x[3]=10000.0
   let ids=top_tokens(x,3)
   if len(ids)!=3 || ids[0]!=0 || ids[1]!=3 || ids[2]!=1 || argmax(x)!=0 {return 40}
@@ -86,19 +86,19 @@ fn check_llm() -> int {
   if !softmax_into(x,x) || !almost(x[1],y[1]) || softmax_into(x,f64_buf(3)) {return 42}
   if len(softmax(f64_buf(0))) || len(top_tokens(x,5)) || argmax(f64_buf(0))!= -1 {return 43}
   if !almost(silu(-1), -1.0/(1.0+exp(1))) || !almost(silu(1000),1000) {return 44}
-  let a=f64_buf(2)
-  let weights=f64_buf(2)
+  mut a=f64_buf(2)
+  mut weights=f64_buf(2)
   buf_fill(weights,1.0)
   if len(rms_norm(a,weights,0)) || len(rms_norm(a,weights,-1)) {return 45}
   a[0]=3.0;a[1]=4.0
   if !almost(rms_norm(a,weights,0)[0],3.0/sqrt(12.5)) {return 46}
   a[0]=exp(600);a[1]= -exp(600)
   if !almost(rms_norm(a,weights,0)[1],-1.0) {return 47}
-  let k=f64_buf(6)
+  mut k=f64_buf(6)
   k[0]=1.0;k[3]=1.0;k[4]=exp(1000)
-  let v=f64_buf(3)
+  mut v=f64_buf(3)
   v[0]=2.0;v[1]=4.0;v[2]=log(-1)
-  let q=f64_buf(2)
+  mut q=f64_buf(2)
   q[0]=sqrt(2)
   let keys=matrix(3,2,k)
   let values=matrix(3,1,v)
@@ -109,40 +109,40 @@ fn check_llm() -> int {
   return 0
 }
 fn check_columnar() -> int {
-  let o_id=i64_buf(6)
-  let o_tot=f64_buf(6)
-  let o_uids=i64_buf(6)
-  let u_mail=i64_buf(3)
+  mut o_id=i64_buf(6)
+  mut o_tot=f64_buf(6)
+  mut o_uids=i64_buf(6)
+  mut u_mail=i64_buf(3)
   o_id[0]=10;o_id[1]=20;o_id[2]=30;o_id[3]=40;o_id[4]=50;o_id[5]=60
   o_tot[0]=1.5;o_tot[1]=5.5;o_tot[2]=2.5;o_tot[3]=6.5;o_tot[4]=7.5;o_tot[5]=3.5
   o_uids[0]=1;o_uids[1]=2;o_uids[2]=0;o_uids[3]=1;o_uids[4]=2;o_uids[5]=0
   u_mail[0]=101;u_mail[1]=202;u_mail[2]=303
 
-  let sel=i64_buf(6)
+  mut sel=i64_buf(6)
   if f64_filter_gt(o_tot,2.0,i64_buf(5))!= -1 {return 60}
   let m=f64_filter_gt(o_tot,2.0,sel)
   if m!=5 || sel[0]!=1 || sel[1]!=2 || sel[2]!=3 || sel[3]!=4 || sel[4]!=5 {return 61}
 
-  let g1=i64_buf(5)
-  let g2=i64_buf(5)
+  mut g1=i64_buf(5)
+  mut g2=i64_buf(5)
   if buf_gather(g1,o_id,sel,5)!=5 || g1[0]!=20 || g1[4]!=60 {return 62}
   if buf_gather2(g2,u_mail,o_uids,sel,5)!=5 || g2[0]!=303 || g2[4]!=101 {return 63}
 
-  let sums=f64_buf(3)
+  mut sums=f64_buf(3)
   if f64_scatter_add(sums,o_uids,o_tot,6)!=6 || !almost(sums[0],6.0) || !almost(sums[1],8.0) || !almost(sums[2],13.0) {return 64}
 
-  let e0=i64_buf(0)
-  let t0=f64_buf(0)
+  mut e0=i64_buf(0)
+  mut t0=f64_buf(0)
   if buf_gather_join3(e0,t0,i64_buf(0),o_id,o_tot,u_mail,o_uids,sel)!=0 {return 65}
 
-  let o1=i64_buf(1)
-  let t1=f64_buf(1)
-  let m1=i64_buf(1)
+  mut o1=i64_buf(1)
+  mut t1=f64_buf(1)
+  mut m1=i64_buf(1)
   if buf_gather_join3(o1,t1,m1,o_id,o_tot,u_mail,o_uids,sel)!=1 || o1[0]!=20 || !almost(t1[0],5.5) || m1[0]!=303 {return 66}
 
-  let o5=i64_buf(5)
-  let t5=f64_buf(5)
-  let m5=i64_buf(5)
+  mut o5=i64_buf(5)
+  mut t5=f64_buf(5)
+  mut m5=i64_buf(5)
   if buf_gather_join3(o5,t5,m5,o_id,o_tot,u_mail,o_uids,sel)!=5 {return 67}
   for k in irange(0,5) {
     if o5[k]!=g1[k] || m5[k]!=g2[k] || !almost(t5[k],o_tot[sel[k]]) {return 68}

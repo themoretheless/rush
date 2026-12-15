@@ -109,7 +109,7 @@ def cache_oracle():
     rng = random.Random(2741)
     history = []
     code = ["use llm"]
-    run_steps = ["fn steps() -> int {", "let c=kv_cache(9,2,3,2)"]
+    run_steps = ["fn steps() -> int {", "mut c=kv_cache(9,2,3,2)"]
     for step in range(9):
         key = [rng.uniform(-2, 2) for _ in range(6)]
         value = [rng.uniform(-4, 4) for _ in range(4)]
@@ -117,11 +117,11 @@ def cache_oracle():
         if step == 6:
             q[0] = 10000.0
         history.append((key, value))
-        code.append(f"fn step{step}(c:KVCache) -> int {{")
+        code.append(f"fn step{step}(mut c:KVCache) -> int {{")
         for name, vec in (("q", q), ("k", key), ("v", value)):
-            code.append(f"let {name}=f64_buf({len(vec)})")
+            code.append(f"mut {name}=f64_buf({len(vec)})")
             code.extend(f"{name}[{i}]= {x:.17f}" for i, x in enumerate(vec))
-        code.append("let out=f64_buf(8)")
+        code.append("mut out=f64_buf(8)")
         code.append("if !kv_step_into(c,q,k,v,out) {return 0}")
         for h in range(4):
             group = h // 2
@@ -187,20 +187,21 @@ def diagnostics():
         "use gfx3d\nlet cam=look_at(vec3(0,0,5),vec3(0,0,0),vec3(0,1,0),1.0,0.1,10.0); cam.eye.x=1.0",
         "use llm\nlet kv=kv_cache(4,1,2,2); kv.heads=9",
         "use math\nlet q=pipe_queue(4,0); PipeQueue{..q}",
-        "const struct P { x: int }; let p = P { x: 1 }; p.x = 2",
-        "struct Mix { const id: int, val: int }; let m = Mix { id: 1, val: 2 }; m.id = 3",
-        "const struct P { x: int }; const struct Q { x: int }; let p = P { x: 1 }; Q { ..p }",
+        "readonly struct P { x: int }; let p = P { x: 1 }; p.x = 2",
+        "struct Mix { readonly id: int, val: int }; let m = Mix { id: 1, val: 2 }; m.id = 3",
+        "readonly struct P { x: int }; readonly struct Q { x: int }; let p = P { x: 1 }; Q { ..p }",
         "let x = 1; x = 2",
         "let x = 1; x += 1",
-        "const x = 1; x = 2",
+        "const x = 1",
+        "readonly x = 1",
         "fn f(x: int) -> int { x = 2; return x }; f(1)",
-        "let b = f64_buf(2); let c: const f64_buf = b; c[0] = 1.0",
-        "let b = f64_buf(2); let c: const f64_buf = b; c[0] += 1.0",
-        "let b = f64_buf(2); let c: const f64_buf = b; buf_fill(c, 1.0)",
-        "let dst: const i64_buf = i64_buf(2); buf_copy(dst, 0, i64_buf(2), 0, 2)",
-        "fn bad(c: const f64_buf) -> f64_buf { return c }; bad(f64_buf(1))",
-        "fn take_mut(b: f64_buf) -> int { return len(b) }; let c: const f64_buf = f64_buf(1); take_mut(c)",
-        "use math\nlet a = array(2, vec3(0,0,0)); let ca: const Vec3[] = a; ca[0] = vec3(1,1,1)",
+        "let b = f64_buf(2); let c: readonly f64_buf = b; c[0] = 1.0",
+        "let b = f64_buf(2); let c: readonly f64_buf = b; c[0] += 1.0",
+        "let b = f64_buf(2); let c: readonly f64_buf = b; buf_fill(c, 1.0)",
+        "let dst: readonly i64_buf = i64_buf(2); buf_copy(dst, 0, i64_buf(2), 0, 2)",
+        "fn bad(c: readonly f64_buf) -> f64_buf { return c }; bad(f64_buf(1))",
+        "fn take_mut(mut b: f64_buf) -> int { return len(b) }; let c: readonly f64_buf = f64_buf(1); take_mut(c)",
+        "use math\nlet a = array(2, vec3(0,0,0)); let ca: readonly Vec3[] = a; ca[0] = vec3(1,1,1)",
         "sin(0)",
     ):
         for flag in ("--check", "--emit-asm"):

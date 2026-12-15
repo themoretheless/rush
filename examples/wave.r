@@ -6,7 +6,7 @@ fn surface(x:float,z:float) -> Vec3 {
   return vec3(x, h, z)
 }
 
-let c = canvas(900, 600)
+mut c = canvas(900, 600)
 clear(c, rgb(10, 20, 34))
 let camera = look_at(vec3(5, 4.8, 7), vec3(0, 0, 0), vec3(0, 1, 0), radians(42), 0.1, 50)
 

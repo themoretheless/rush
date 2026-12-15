@@ -14,8 +14,8 @@ struct Even<T> { val: T, next: Odd<T> }
 struct Odd<T> { val: T, next: Even<T> }
 struct Octet<A, B, C, D, E, F, G, H> { a: A, b: B, c: C, d: D, e: E, f: F, g: G, h: H }
 struct Job<T> { handle: Task<T>, id: int }
-const struct ReadBox<T> { val: T, tag: int }
-struct Tagged<T> { const key: int, val: T }
+readonly struct ReadBox<T> { val: T, tag: int }
+struct Tagged<T> { readonly key: int, val: T }
 
 fn id<T>(x: T) -> T { return x }
 fn swap<A, B>(p: Pair<A, B>) -> Pair<B, A> {
@@ -23,7 +23,7 @@ fn swap<A, B>(p: Pair<A, B>) -> Pair<B, A> {
 }
 fn zero_box<T>() -> Box<T> { return Box<T> { } }
 fn first_box_val<T>(arr: Box<T>[]) -> T { return arr[0].value }
-fn first_elem<T>(xs: T[]) -> T { return xs[0] }
+fn first_elem<T>(mut xs: T[]) -> T { return xs[0] }
 fn inner_unbox<T>(b: Box<T>) -> T { return b.value }
 fn outer_shadow<T>(x: T) -> T { return inner_unbox(Box<T> { value: x }) }
 fn shadow_test() -> int {
@@ -37,7 +37,7 @@ fn rep_add<T>(n: int, acc: T, delta: T) -> T {
   return rep_add(n - 1, acc + delta, delta)
 }
 
-fn wrap_box<T>(x: T) -> Box<T> { return Box<T> { value: x } }
+fn wrap_box<T>(mut x: T) -> Box<T> { return Box<T> { value: x } }
 fn wrap_twice<T>(x: T) -> Box<Box<T>> {
   return wrap_box(wrap_box(x))
 }
@@ -77,18 +77,19 @@ fn main() -> int {
   let w = Wrap { inner: Box { value: 7 }, weight: 3 }
   if w.inner.value != 7 || w.weight != 3 { return 4 }
 
-  // 4. 0-arg generic fn + let/mut/const annotations
+  // 4. 0-arg generic fn + let/mut annotations
   let zb: Box<int> = zero_box<int>()
   let zf: Box<float> = zero_box<float>()
   mut wid: float = 3
-  const cval: i64 = 4
+  let cval: i64 = 4
   if zb.value != 0 || zf.value != 0.0 || int(wid) != 3 || cval != 4 { return 5 }
 
   // 5. Generic arrays T[] and Bag<T>
-  let arr: Box<int>[] = array(3, Box { value: 9 })
+  mut arr: Box<int>[] = array(3, Box { value: 9 })
   arr[0] = Box { value: 15 }
+  if first_elem(arr).value != 15 { return 6 }
   let bag = Bag { items: arr }
-  if first_box_val(bag.items) != 15 || first_elem(arr).value != 15 || bag.items[1].value != 9 { return 6 }
+  if first_box_val(bag.items) != 15 || bag.items[1].value != 9 { return 6 }
 
   // 6. Generic fn with +, recursion, generic calling generic, and Vec3
   let si = add(20, 22)
@@ -106,9 +107,9 @@ fn main() -> int {
   // 7. Forward references & self/mutually recursive generic structs
   let sc = Scene { holder: Box { value: vec3(3, 4, 5) }, id: 1 }
   let fa = ForwardA { b: ForwardB { k: 6 } }
-  let n2 = Node<int> { val: 20 }
+  mut n2 = Node<int> { val: 20 }
   let n1 = Node { val: 10, next: n2 }
-  let od = Odd<int> { val: 77 }
+  mut od = Odd<int> { val: 77 }
   let ev = Even { val: 66, next: od }
   if int(sc.holder.value.z) != 5 || fa.b.k != 6 || n1.next.val != 20 || ev.next.val != 77 { return 10 }
 
@@ -189,10 +190,11 @@ fn main() -> int {
   let rb2 = ReadBox<int> { ..rb1, tag: 2 }
   let rb3 = ReadBox { ..rb2, val: 99 }
   if rb1.val != 50 || rb1.tag != 1 || rb2.val != 50 || rb2.tag != 2 || rb3.val != 99 || rb3.tag != 2 { return 43 }
-  let tg = Tagged { key: 5, val: 1.5 }
+  mut tg = Tagged { key: 5, val: 1.5 }
   tg.val = 3.5
+  if tg.key != 5 || int(tg.val * 2.0) != 7 { return 44 }
   let tg2 = Tagged { ..tg, key: 7 }
-  if tg.key != 5 || int(tg.val * 2.0) != 7 || tg2.key != 7 || int(tg2.val * 2.0) != 7 { return 44 }
+  if tg2.key != 7 || int(tg2.val * 2.0) != 7 { return 44 }
 
   return 1337
 }

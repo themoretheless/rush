@@ -1,22 +1,22 @@
 // A deliberately small TOML subset. Reject unsupported syntax and repeat
 // keys. Store byte ranges so edits preserve comments and unrelated lines.
-struct Cursor {b:Bytes,i:int,bad:int}
+struct Cursor {b:readonly Bytes,i:int,bad:int}
 fn cursor(b:Bytes) -> Cursor {return Cursor{b:b,i:0,bad:b.bad}}
 fn current(c:Cursor) -> int {
   if c.i>=c.b.n {return -1}
   return c.b.data[c.i]
 }
-fn space(c:Cursor) -> int {
+fn space(mut c:Cursor) -> int {
   while current(c)==32 || current(c)==9 {c.i+=1}
   return c.i
 }
-fn take(c:Cursor,x:int) -> int {
+fn take(mut c:Cursor,x:int) -> int {
   space(c)
   if current(c)!=x {return 0}
   c.i+=1
   return 1
 }
-fn finish(c:Cursor) -> int {
+fn finish(mut c:Cursor) -> int {
   space(c)
   if current(c)==35 {
     while c.i<c.b.n && current(c)!=10 {c.i+=1}
@@ -25,12 +25,12 @@ fn finish(c:Cursor) -> int {
   if current(c)==10 {c.i+=1;return 1}
   return c.i==c.b.n
 }
-fn word(c:Cursor) -> str {
+fn word(mut c:Cursor) -> str {
   let start=space(c)
   while letter(current(c)) || digit(current(c)) {c.i+=1}
   return io_string(c.b.data,start,c.i-start)
 }
-fn quoted(c:Cursor) -> str {
+fn quoted(mut c:Cursor) -> str {
   if !take(c,34) {c.bad=1;return ""}
   let first=c.i
   while current(c)!=34 {
@@ -40,12 +40,12 @@ fn quoted(c:Cursor) -> str {
   c.i+=1
   return io_string(c.b.data,first,c.i-first-1)
 }
-fn quote(out:Bytes,s:str) -> int {
+fn quote(mut out:Bytes,s:str) -> int {
   byte(out,34)
   add(out,s)
   return byte(out,34)
 }
-fn entry(out:Bytes,key:str,value:str) -> int {
+fn entry(mut out:Bytes,key:str,value:str) -> int {
   add(out,key);add(out," = ");quote(out,value);return byte(out,10)
 }
 struct Dependency {name:str,req:str,range:Range,local:str,repo:Git,start:int,end:int}
@@ -53,9 +53,9 @@ fn dep(name:str,req:str,local:str) -> Dependency {
   return Dependency{name:name,req:req,range:requirement(req),local:local,repo:git("","",""),start:0,end:0}
 }
 struct Package {
-  name:str,ver:str,rush:str,kind:str,dir:str,manifest:Bytes,
+  name:str,ver:str,rush:str,kind:str,dir:str,manifest:readonly Bytes,
   deps:Dependency[],n:int,insert:int,ver_start:int,ver_end:int,
-  source:Bytes,digest:str,registry:int,repo:Git,visit:int,problem:str
+  source:readonly Bytes,digest:str,registry:int,repo:Git,visit:int,problem:str
 }
 fn blank() -> Package {
   return Package{name:"",ver:"",rush:"",kind:"",dir:"",manifest:bytes(0),
@@ -66,15 +66,15 @@ fn lookup(p:Package,name:str) -> int {
   for i in irange(0,p.n) {if same(p.deps[i].name,name) {return i}}
   return -1
 }
-fn problem(p:Package,msg:str) -> Package {
+fn problem(mut p:Package,msg:str) -> Package {
   p.problem=join(p.dir,"/Rush.toml: ",msg)
   return p
 }
-fn read_dep(c:Cursor,name:str) -> Dependency {
+fn read_dep(mut c:Cursor,name:str) -> Dependency {
   if !take(c,123) {return dep(name,quoted(c),"")}
   mut local=""
   mut req=""
-  let s=git("","","")
+  mut s=git("","","")
   while !c.bad {
     let key=word(c)
     if !take(c,61) {c.bad=1;break}
@@ -93,7 +93,7 @@ fn read_dep(c:Cursor,name:str) -> Dependency {
   }
   if !take(c,125) {c.bad=1}
   if !len(req) {req="*"}
-  let d=dep(name,req,local)
+  mut d=dep(name,req,local)
   if len(s.url) {
     if !len(s.ref) {s.ref="HEAD"}
     if len(local) || !valid_git(s) {c.bad=1}
@@ -102,12 +102,12 @@ fn read_dep(c:Cursor,name:str) -> Dependency {
   return d
 }
 fn package(dir:str,b:Bytes) -> Package {
-  let p=blank()
+  mut p=blank()
   p.dir=dir
   p.manifest=b
   if b.bad {return problem(p,"cannot read manifest")}
   if b.n>262144 {return problem(p,"manifest too large")}
-  let c=cursor(b)
+  mut c=cursor(b)
   mut section=0
   while c.i<b.n {
     let first=c.i
@@ -134,12 +134,12 @@ fn package(dir:str,b:Bytes) -> Package {
         else {return problem(p,cat("unknown or repeated field ",name))}
       } else if section==2 {
         if !valid_name(name) || lookup(p,name)>=0 {return problem(p,cat("invalid or repeated dependency ",name))}
-        let d=read_dep(c,name)
+        mut d=read_dep(c,name)
         if c.bad || d.range.min<0 || !finish(c) {return problem(p,cat("invalid dependency ",name))}
         d.start=first;d.end=c.i
         if p.n>=128 {return problem(p,"too many dependencies")}
         if p.n==len(p.deps) {
-          let more=array(p.n*2+4,d)
+          mut more=array(p.n*2+4,dep("","",""))
           if len(more)<=p.n {return problem(p,"dependency allocation failed")}
           for j in irange(0,p.n) {more[j]=p.deps[j]}
           p.deps=more
@@ -160,7 +160,7 @@ fn manifest(dir:str) -> Package {
   return package(dir,read_file(path(dir,"Rush.toml")))
 }
 fn new_manifest(name:str,kind:str) -> Bytes {
-  let b=bytes(128)
+  mut b=bytes(128)
   add(b,"[package]");byte(b,10)
   entry(b,"name",name)
   entry(b,"version","0.1.0")
@@ -170,25 +170,25 @@ fn new_manifest(name:str,kind:str) -> Bytes {
   return b
 }
 fn edit(p:Package,start:int,end:int,content:Bytes) -> Package {
-  let out=bytes(p.manifest.n+content.n)
+  mut out=bytes(p.manifest.n+content.n)
   span(out,p.manifest,0,start)
   span(out,content,0,content.n)
   span(out,p.manifest,end,p.manifest.n)
   return package(p.dir,out)
 }
-fn set_version(p:Package,op:str) -> Package {
+fn set_version(mut p:Package,op:str) -> Package {
   let next=bump(p.ver,op)
   if !len(next) {return problem(p,"expected patch, minor, major or higher stable version")}
-  let b=bytes(24);quote(b,next)
+  mut b=bytes(24);quote(b,next)
   return edit(p,p.ver_start,p.ver_end,b)
 }
-fn set_dep(p:Package,d:Dependency,remove:int) -> Package {
+fn set_dep(mut p:Package,d:Dependency,remove:int) -> Package {
   let i=lookup(p,d.name)
   if remove {
     if i<0 {return problem(p,cat("no dependency named ",d.name))}
     return edit(p,p.deps[i].start,p.deps[i].end,bytes(0))
   }
-  let b=bytes(128)
+  mut b=bytes(128)
   mut start=p.insert
   mut end=p.insert
   if i>=0 {start=p.deps[i].start;end=p.deps[i].end}

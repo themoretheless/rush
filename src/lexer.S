@@ -21,6 +21,8 @@
     b.eq .Lkw_5
     cmp x20, #6
     b.eq .Lkw_6
+    cmp x20, #8
+    b.eq .Lkw_8
     b .Lkw_ident
 
 .Lkw_2:
@@ -119,17 +121,8 @@
     add x1, x1, .Lkw_spawn@PAGEOFF
     mov x2, #5
     bl _memcmp
-    cbnz w0, .Lkw_5_const
-    mov w0, #TOK_KW_SPAWN
-    b .Lkw_ret
-.Lkw_5_const:
-    mov x0, x19
-    adrp x1, .Lkw_const@PAGE
-    add x1, x1, .Lkw_const@PAGEOFF
-    mov x2, #5
-    bl _memcmp
     cbnz w0, .Lkw_5_while
-    mov w0, #TOK_KW_CONST
+    mov w0, #TOK_KW_SPAWN
     b .Lkw_ret
 .Lkw_5_while:
     mov x0, x19
@@ -164,8 +157,17 @@
     add x1, x1, .Lkw_match@PAGEOFF
     mov x2, #5
     bl _memcmp
-    cbnz w0, .Lkw_ident
+    cbnz w0, .Lkw_5_scope
     mov w0, #TOK_KW_MATCH
+    b .Lkw_ret
+.Lkw_5_scope:
+    mov x0, x19
+    adrp x1, .Lkw_scope@PAGE
+    add x1, x1, .Lkw_scope@PAGEOFF
+    mov x2, #5
+    bl _memcmp
+    cbnz w0, .Lkw_ident
+    mov w0, #TOK_KW_SCOPE
     b .Lkw_ret
 
 .Lkw_6:
@@ -183,8 +185,27 @@
     add x1, x1, .Lkw_struct@PAGEOFF
     mov x2, #6
     bl _memcmp
-    cbnz w0, .Lkw_ident
+    cbnz w0, .Lkw_6_region
     mov w0, #TOK_KW_STRUCT
+    b .Lkw_ret
+.Lkw_6_region:
+    mov x0, x19
+    adrp x1, .Lkw_region@PAGE
+    add x1, x1, .Lkw_region@PAGEOFF
+    mov x2, #6
+    bl _memcmp
+    cbnz w0, .Lkw_ident
+    mov w0, #TOK_KW_REGION
+    b .Lkw_ret
+
+.Lkw_8:
+    mov x0, x19
+    adrp x1, .Lkw_readonly@PAGE
+    add x1, x1, .Lkw_readonly@PAGEOFF
+    mov x2, #8
+    bl _memcmp
+    cbnz w0, .Lkw_ident
+    mov w0, #TOK_KW_READONLY
     b .Lkw_ret
 
 .Lkw_ident:
@@ -685,11 +706,13 @@ _rush_lex:
 .Lkw_enum:   .ascii "enum"
 .Lkw_async:  .ascii "async"
 .Lkw_await:  .ascii "await"
-.Lkw_spawn:  .ascii "spawn"
-.Lkw_const:  .ascii "const"
-.Lkw_while:  .ascii "while"
+.Lkw_spawn:    .ascii "spawn"
+.Lkw_readonly: .ascii "readonly"
+.Lkw_while:    .ascii "while"
 .Lkw_break:  .ascii "break"
 .Lkw_false:  .ascii "false"
 .Lkw_match:  .ascii "match"
+.Lkw_scope:  .ascii "scope"
 .Lkw_return: .ascii "return"
 .Lkw_struct: .ascii "struct"
+.Lkw_region: .ascii "region"
