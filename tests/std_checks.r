@@ -163,6 +163,28 @@ fn check_columnar() -> int {
   o_uids[5]=3
   if buf_gather_join3(o5,t5,m5,o_id,o_tot,u_mail,o_uids,sel)!= -1 {return 77}
   o_uids[5]=0
+
+  mut ht_bytes=u8_buf(16)
+  mut ht_off=i64_buf(3)
+  mut ht_len=i64_buf(3)
+  mut ht_row=i64_buf(4)
+  mut ht_hash=i64_buf(4)
+  buf_fill(ht_row,-1)
+  ht_off[0]=0; ht_len[0]=u8_write_str(ht_bytes,0,"alpha")
+  ht_off[1]=5; ht_len[1]=u8_write_str(ht_bytes,5,"d-3333")
+  ht_off[2]=11; ht_len[2]=u8_write_str(ht_bytes,11,"gamma")
+  let ha=str_hash("alpha")
+  let s0=ha&3
+  let s1=(s0+1)&3
+  ht_row[s0]=2; ht_hash[s0]=ha
+  ht_row[s1]=0; ht_hash[s1]=ha
+  let hb=str_hash("d-3333")
+  let sb=hb&3
+  if sb!=s0 && sb!=s1 { ht_row[sb]=1; ht_hash[sb]=hb }
+  if u8_ht_lookup(ht_row,ht_hash,ht_bytes,ht_off,ht_len,"alpha",3)!=0 {return 78}
+  if u8_ht_lookup(ht_row,ht_hash,ht_bytes,ht_off,ht_len,"delta",3)!= -1 {return 79}
+  if u8_ht_lookup(ht_row,ht_hash,ht_bytes,ht_off,ht_len,"alpha",2)!= -1 {return 80}
+  if u8_ht_lookup(i64_buf(3),ht_hash,ht_bytes,ht_off,ht_len,"alpha",3)!= -1 {return 81}
   return 0
 }
 fn run_checks() -> int {

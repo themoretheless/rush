@@ -1156,3 +1156,159 @@ _rush_asm_buf_gather_join3:
 .Lbgj3_err_fast:
     mov x0, #-1
     ret
+
+// int64_t _rush_asm_u8_ht_lookup(
+//   RushAsmBuf *x0_ht_row,   // i64_buf (-1 = empty, >=0 = row)
+//   RushAsmBuf *x1_ht_hash,  // i64_buf
+//   RushAsmBuf *x2_bytes,    // u8_buf
+//   RushAsmBuf *x3_off,      // i64_buf
+//   RushAsmBuf *x4_len,      // i64_buf
+//   RushAsmStr *x5_probe,    // str
+//   int64_t     x6_mask      // ht_cap - 1 (power-of-two mask)
+// ) -> row index (>= 0) or -1
+.p2align 4
+.globl _rush_asm_u8_ht_lookup
+_rush_asm_u8_ht_lookup:
+    cbz x0, .Lht_miss
+    cbz x1, .Lht_miss
+    cbz x2, .Lht_miss
+    cbz x3, .Lht_miss
+    cbz x4, .Lht_miss
+    cbz x5, .Lht_miss
+    tbnz x6, #63, .Lht_miss
+    add x9, x6, #1
+    tst x9, x6
+    b.ne .Lht_miss
+    ldr x9, [x0, #BUF_ES_OFF]
+    cmp x9, #8
+    ldr x9, [x1, #BUF_ES_OFF]
+    ccmp x9, #8, #0, eq
+    ldr x9, [x3, #BUF_ES_OFF]
+    ccmp x9, #8, #0, eq
+    ldr x9, [x4, #BUF_ES_OFF]
+    ccmp x9, #8, #0, eq
+    ldr x9, [x2, #BUF_ES_OFF]
+    ccmp x9, #1, #0, eq
+    b.ne .Lht_miss
+    ldr x9, [x0, #BUF_LEN_OFF]
+    cmp x9, x6
+    b.ls .Lht_miss
+    ldr x9, [x1, #BUF_LEN_OFF]
+    cmp x9, x6
+    b.ls .Lht_miss
+
+    ldr x7, [x5, #STR_LEN_OFF]
+    tbnz x7, #63, .Lht_miss
+    add x8, x5, #STR_DATA_OFF
+
+    mvn w9, wzr
+    movz x10, #0x79B9
+    movk x10, #0x9E37, lsl #16
+    eor x10, x7, x10
+    crc32cx w9, w9, x10
+    mov x10, x8
+    subs x11, x7, #8
+    b.lo .Lht_crc_tail
+.Lht_crc_8:
+    ldr x12, [x10], #8
+    crc32cx w9, w9, x12
+    subs x11, x11, #8
+    b.hs .Lht_crc_8
+.Lht_crc_tail:
+    tbz x11, #2, 1f
+    ldr w12, [x10], #4
+    crc32cw w9, w9, w12
+1:
+    tbz x11, #1, 2f
+    ldrh w12, [x10], #2
+    crc32ch w9, w9, w12
+2:
+    tbz x11, #0, 3f
+    ldrb w12, [x10]
+    crc32cb w9, w9, w12
+3:
+    mvn w9, w9
+    orr x9, x9, x9, lsl #32
+
+    ldr x0, [x0, #BUF_DATA_OFF]
+    ldr x1, [x1, #BUF_DATA_OFF]
+    ldp x2, x13, [x2, #BUF_DATA_OFF]
+    ldp x3, x14, [x3, #BUF_DATA_OFF]
+    ldp x4, x12, [x4, #BUF_DATA_OFF]
+    cmp x12, x14
+    csel x14, x12, x14, lo
+    and x10, x9, x6
+    add x15, x6, #1
+.Lht_probe:
+    ldr x11, [x0, x10, lsl #3]
+    tbnz x11, #63, .Lht_miss
+    ldr x12, [x1, x10, lsl #3]
+    cmp x12, x9
+    b.ne .Lht_next
+    cmp x11, x14
+    b.hs .Lht_next
+    ldr x12, [x4, x11, lsl #3]
+    cmp x12, x7
+    b.ne .Lht_next
+    ldr x5, [x3, x11, lsl #3]
+    tbnz x5, #63, .Lht_next
+    cmp x5, x13
+    b.hi .Lht_next
+    sub x12, x13, x5
+    cmp x7, x12
+    b.hi .Lht_next
+    cbz x7, .Lht_hit
+
+    add x5, x2, x5
+    mov x12, x8
+    mov x16, x7
+.Lht_eq_word:
+    cmp x16, #8
+    b.lo .Lht_eq_short
+    ldr x17, [x5], #8
+    ldr x11, [x12], #8
+    cmp x17, x11
+    b.ne .Lht_next
+    sub x16, x16, #8
+    b .Lht_eq_word
+.Lht_eq_short:
+    tbz x16, #2, 4f
+    sub x16, x16, #4
+    ldr w17, [x5]
+    ldr w11, [x12]
+    cmp w17, w11
+    b.ne .Lht_next
+    ldr w17, [x5, x16]
+    ldr w11, [x12, x16]
+    cmp w17, w11
+    b.ne .Lht_next
+    b .Lht_hit
+4:
+    tbz x16, #1, 5f
+    sub x16, x16, #2
+    ldrh w17, [x5]
+    ldrh w11, [x12]
+    cmp w17, w11
+    b.ne .Lht_next
+    ldrh w17, [x5, x16]
+    ldrh w11, [x12, x16]
+    cmp w17, w11
+    b.ne .Lht_next
+    b .Lht_hit
+5:
+    cbz x16, .Lht_hit
+    ldrb w17, [x5]
+    ldrb w11, [x12]
+    cmp w17, w11
+    b.eq .Lht_hit
+.Lht_next:
+    add x10, x10, #1
+    and x10, x10, x6
+    subs x15, x15, #1
+    b.ne .Lht_probe
+.Lht_miss:
+    mov x0, #-1
+    ret
+.Lht_hit:
+    ldr x0, [x0, x10, lsl #3]
+    ret

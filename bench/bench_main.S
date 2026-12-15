@@ -51,7 +51,7 @@
     .asciz "fn f(a, b, c) { return c + a * b }; f(2.0, 3.0, 5.0)"
 
 .Ls_leaf: .asciz "   prepared inc (1000):   "
-.Ls_leaf_src: .asciz "fn inc(n) { return n + 1 }; let i = 0; while i < 1000 { i = inc(i) }; i"
+.Ls_leaf_src: .asciz "fn inc(n) { return n + 1 }; mut i = 0; while i < 1000 { i = inc(i) }; i"
 
 .section __DATA_CONST,__const
 .p2align 3

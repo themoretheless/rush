@@ -24,6 +24,10 @@
 .Ls_flag_errfmt:    .asciz "--error-format"
 .Ls_flag_ai:        .asciz "--ai"
 .Ls_flag_inspect:   .asciz "--inspect-json"
+.Ls_flag_debug:     .asciz "--debug"
+.Ls_flag_debug_json: .asciz "--debug-json"
+.Ls_flag_target_x64: .asciz "--target=x86_64"
+.Ls_flag_target_arm: .asciz "--target=arm64"
 .Ls_val_json:       .asciz "json"
 .Ls_val_human:      .asciz "human"
 .Ls_flag_e:         .asciz "-e"
@@ -31,7 +35,7 @@
 .Ls_flag_help:      .asciz "--help"
 
 .Ls_usage:
-    .asciz "Usage:\n  rush-asm --version\n  rush-asm --isa\n  rush-asm [--disasm] [--threads N] -e '<expr>'\n  rush-asm [--disasm] [--threads N] [--io] [--status] [--check | --emit-asm] <script.r> [-- args...]\n"
+    .asciz "Usage:\n  rush-asm --version\n  rush-asm --isa\n  rush-asm [--disasm] [--threads N] -e '<expr>'\n  rush-asm [--disasm] [--threads N] [--io] [--status] [--debug | --debug-json] [--check | --emit-asm] <script.r> [-- args...]\n"
 .Ls_err_read:       .asciz "rush-asm: failed to read file\n"
 .Ls_err_check:      .asciz "rush-asm: compilation failed\n"
 .Ls_err_eval:       .asciz "rush-asm: compile/runtime error\n"
@@ -135,8 +139,24 @@ _main:
     adrp x1, .Ls_flag_disasm@PAGE
     add x1, x1, .Ls_flag_disasm@PAGEOFF
     bl _strcmp
-    cbnz w0, 2f
+    cbnz w0, 1f
     orr w21, w21, #1
+    b .Larg_next
+1:
+    mov x0, x26
+    adrp x1, .Ls_flag_target_x64@PAGE
+    add x1, x1, .Ls_flag_target_x64@PAGEOFF
+    bl _strcmp
+    cbnz w0, 1f
+    orr w21, w21, #2048
+    b .Larg_next
+1:
+    mov x0, x26
+    adrp x1, .Ls_flag_target_arm@PAGE
+    add x1, x1, .Ls_flag_target_arm@PAGEOFF
+    bl _strcmp
+    cbnz w0, 2f
+    bic w21, w21, #2048
     b .Larg_next
 2:
     mov x0, x26
@@ -195,7 +215,7 @@ _main:
     adrp x1, .Ls_flag_errfmt@PAGE
     add x1, x1, .Ls_flag_errfmt@PAGEOFF
     bl _strcmp
-    cbnz w0, 6f
+    cbnz w0, 52f
     add w25, w25, #1
     cmp w25, w19
     b.hs .Lusage
@@ -213,6 +233,22 @@ _main:
     bl _strcmp
     cbnz w0, .Lusage
     bic w21, w21, #64
+    b .Larg_next
+52:
+    mov x0, x26
+    adrp x1, .Ls_flag_debug@PAGE
+    add x1, x1, .Ls_flag_debug@PAGEOFF
+    bl _strcmp
+    cbnz w0, 53f
+    orr w21, w21, #256
+    b .Larg_next
+53:
+    mov x0, x26
+    adrp x1, .Ls_flag_debug_json@PAGE
+    add x1, x1, .Ls_flag_debug_json@PAGEOFF
+    bl _strcmp
+    cbnz w0, 6f
+    orr w21, w21, #768
     b .Larg_next
 6:
     mov x23, x26
@@ -279,7 +315,12 @@ _main:
     mov x0, x22
     mov x1, x24
     orr w2, w21, #32            // CLI may print vectors before releasing the arena
+    tbnz w21, #11, .Lemit_x64
     bl _rush_asm_emit
+    b .Lemit_done
+.Lemit_x64:
+    bl _rush_x64_emit_asm
+.Lemit_done:
     cmp w0, #0
     cset w26, eq
     cbz x25, 2f
@@ -289,6 +330,13 @@ _main:
     mov w0, w26
     b .Lexit
 1:
+    tbz w21, #8, 10f
+    mov x0, x23
+    mov x1, x22
+    mov x2, x24
+    mov w3, w21
+    bl _rush_dbg_init
+10:
     sub sp, sp, #RES_SIZE
     mov x0, x22
     mov x1, x24
@@ -306,6 +354,9 @@ _main:
     tbz w21, #2, .Lprint_result
     ldr x26, [sp, #RES_VAL_OFF]
     add sp, sp, #RES_SIZE
+    tbz w21, #8, 11f
+    bl _rush_dbg_finish
+11:
     bl _rush_pool_shutdown
     cmp x26, #255
     mov w0, #1
@@ -332,6 +383,9 @@ _main:
     bl _rush_write_cstr
     add sp, sp, #RES_SIZE
 
+    tbz w21, #8, 12f
+    bl _rush_dbg_finish
+12:
     bl _rush_pool_shutdown
     mov w0, #0
     b .Lexit
@@ -352,6 +406,9 @@ _main:
     add x1, x1, .Ls_err_eval@PAGEOFF
     bl _rush_write_cstr
 1:
+    tbz w21, #8, 13f
+    bl _rush_dbg_finish
+13:
     bl _rush_pool_shutdown
     mov w0, #1
     b .Lexit

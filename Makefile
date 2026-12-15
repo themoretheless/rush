@@ -18,6 +18,8 @@ LIB_SRCS := \
 	src/math.S src/simd.S src/bitmaps.S src/vectors.S src/matvec.S src/topk.S src/gather.S src/scatter.S src/template.S \
 	src/runtime.S \
 	src/reactor.S \
+	src/debugger.S \
+	src/codegen_x64.S \
 	src/lexer.S src/tokens.S \
 	src/jit_compiler.S
 
@@ -136,6 +138,8 @@ test-concurrency-mut: all
 	python3 -B tests/test_concurrency_mut.py $(BUILD)
 test-diagnostics: all
 	python3 -B tests/test_diagnostics.py $(BUILD)
+test-debug: $(BUILD)/rush-asm
+	python3 -B tests/test_debugger.py $(BUILD)
 test-trace-reflect: all
 	python3 -B tests/test_trace_reflect.py $(BUILD)
 test-generics: all
@@ -158,6 +162,9 @@ test-http: all
 
 test-pkg: all
 	python3 -B tests/test_packages.py $(BUILD)
+
+test-x64: all
+	python3 -B tests/test_x64.py $(BUILD)
 
 test-std: all
 	python3 -B tools/std_api.py --check
