@@ -65,8 +65,17 @@
     add x1, x1, .Lkw_for@PAGEOFF
     mov x2, #3
     bl _memcmp
-    cbnz w0, .Lkw_ident
+    cbnz w0, .Lkw_3_dyn
     mov w0, #TOK_KW_FOR
+    b .Lkw_ret
+.Lkw_3_dyn:
+    mov x0, x19
+    adrp x1, .Lkw_dyn@PAGE
+    add x1, x1, .Lkw_dyn@PAGEOFF
+    mov x2, #3
+    bl _memcmp
+    cbnz w0, .Lkw_ident
+    mov w0, #TOK_KW_DYN
     b .Lkw_ret
 
 .Lkw_4:
@@ -93,8 +102,26 @@
     add x1, x1, .Lkw_enum@PAGEOFF
     mov x2, #4
     bl _memcmp
-    cbnz w0, .Lkw_ident
+    cbnz w0, .Lkw_4_impl
     mov w0, #TOK_KW_ENUM
+    b .Lkw_ret
+.Lkw_4_impl:
+    mov x0, x19
+    adrp x1, .Lkw_impl@PAGE
+    add x1, x1, .Lkw_impl@PAGEOFF
+    mov x2, #4
+    bl _memcmp
+    cbnz w0, .Lkw_4_type
+    mov w0, #TOK_KW_IMPL
+    b .Lkw_ret
+.Lkw_4_type:
+    mov x0, x19
+    adrp x1, .Lkw_type@PAGE
+    add x1, x1, .Lkw_type@PAGEOFF
+    mov x2, #4
+    bl _memcmp
+    cbnz w0, .Lkw_ident
+    mov w0, #TOK_KW_TYPE
     b .Lkw_ret
 
 .Lkw_5:
@@ -166,8 +193,17 @@
     add x1, x1, .Lkw_scope@PAGEOFF
     mov x2, #5
     bl _memcmp
-    cbnz w0, .Lkw_ident
+    cbnz w0, .Lkw_5_trait
     mov w0, #TOK_KW_SCOPE
+    b .Lkw_ret
+.Lkw_5_trait:
+    mov x0, x19
+    adrp x1, .Lkw_trait@PAGE
+    add x1, x1, .Lkw_trait@PAGEOFF
+    mov x2, #5
+    bl _memcmp
+    cbnz w0, .Lkw_ident
+    mov w0, #TOK_KW_TRAIT
     b .Lkw_ret
 
 .Lkw_6:
@@ -394,8 +430,13 @@ _rush_lex:
     b .Lemit_punct1
 .Lp_colon:
     cmp w9, #':'
-    b.ne .Lp_pipe
+    b.ne .Lp_question
     mov w0, #TOK_COLON
+    b .Lemit_punct1
+.Lp_question:
+    cmp w9, #'?'
+    b.ne .Lp_pipe
+    mov w0, #TOK_QUESTION
     b .Lemit_punct1
 .Lp_pipe:
     cmp w9, #'|'
@@ -701,9 +742,12 @@ _rush_lex:
 .Lkw_let:    .ascii "let"
 .Lkw_mut:    .ascii "mut"
 .Lkw_for:    .ascii "for"
+.Lkw_dyn:    .ascii "dyn"
 .Lkw_else:   .ascii "else"
 .Lkw_true:   .ascii "true"
 .Lkw_enum:   .ascii "enum"
+.Lkw_impl:   .ascii "impl"
+.Lkw_type:   .ascii "type"
 .Lkw_async:  .ascii "async"
 .Lkw_await:  .ascii "await"
 .Lkw_spawn:    .ascii "spawn"
@@ -713,6 +757,7 @@ _rush_lex:
 .Lkw_false:  .ascii "false"
 .Lkw_match:  .ascii "match"
 .Lkw_scope:  .ascii "scope"
+.Lkw_trait:  .ascii "trait"
 .Lkw_return: .ascii "return"
 .Lkw_struct: .ascii "struct"
 .Lkw_region: .ascii "region"

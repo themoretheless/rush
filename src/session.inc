@@ -78,6 +78,8 @@ _rush_asm_session_new:
     b.hs .Lentry_found
     add x3, x19, #COMP_FNS_OFF
     add x3, x3, x22, lsl #6
+    ldr w9, [x3, #FNDEF_RECV_SID_OFF]
+    cbnz w9, 3f
     ldr x3, [x3, #FNDEF_TOK_OFF]
     ldr x0, [x19, #COMP_TOKS]
     add x0, x0, x3, lsl #5
@@ -104,6 +106,7 @@ _rush_asm_session_new:
     add x24, x19, #COMP_FNS_OFF
     add x24, x24, x23, lsl #6
     ldr w2, [x24, #FNDEF_ASYNC_OFF]
+    and w2, w2, #1
     cbnz w2, .Lentry_bad
     ldr w2, [x24, #FNDEF_NTPARAMS_OFF]
     cbnz w2, .Lentry_bad

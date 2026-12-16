@@ -5,7 +5,7 @@ import sys
 import tempfile
 
 BUILD_DIR = sys.argv[1] if len(sys.argv) > 1 else "build"
-BIN = os.path.join(BUILD_DIR, "rush-asm")
+BIN = os.path.join(BUILD_DIR, "rush")
 
 
 def run_cli(args, stdin_text):

@@ -36,6 +36,15 @@
     ldr x9, [x19, #COMP_ERR]
     cbnz x9, .Lpp_done
     bl .Lpeek_kind
+    cmp w0, #TOK_QUESTION
+    b.ne .Lpp_chk_pipe
+    bl .Ladvance                // consume '?'
+    mov w0, w20
+    bl .Lemit_try_op
+    mov w20, w0
+    mov w21, #0
+    b .Lpp_loop_next
+.Lpp_chk_pipe:
     cmp w0, #TOK_PIPE
     b.ne .Lpp_done
     bl .Ladvance                // consume '|'
@@ -140,6 +149,7 @@
     lsl x3, x22, #6
     add x2, x2, x3
     ldr w9, [x2, #FNDEF_ASYNC_OFF]
+    and w9, w9, #1
     str w9, [sp, #144]          // is_async
     str xzr, [sp, #112]         // has_explicit_targs = 0
 
@@ -453,6 +463,7 @@
     cmp w23, w3
     b.ne .Lpp_err
     ldr w25, [x2, #FNDEF_ASYNC_OFF]
+    and w25, w25, #1
     cbz w25, .Lpp_sync
     cmp w23, #4
     b.hi .Lpp_err

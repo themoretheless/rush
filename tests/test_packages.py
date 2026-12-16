@@ -10,7 +10,7 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 build = Path(sys.argv[1]).resolve()
 rush = build / "rush"
-compiler = build / "rush-asm"
+compiler = build / "rush"
 version = (root / "VERSION").read_text().strip()
 
 

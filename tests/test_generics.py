@@ -5,7 +5,7 @@ import sys
 import tempfile
 
 build = Path(sys.argv[1]).resolve()
-compiler = build / "rush-asm"
+compiler = build / "rush"
 
 
 def invoke(args):

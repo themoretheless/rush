@@ -70,6 +70,8 @@
     lsr w9, w24, #8
     str x9, [x19, #COMP_LVAL_RDEPTH]
     tbnz w23, #15, .Lpe_idx_loaded
+    cmp w23, #TY_STRUCT_BASE
+    b.hs .Lpe_idx_loaded
     sub w0, w23, #TY_I64_BUF
     cmp w0, #(TY_U8_BUF - TY_I64_BUF)
     b.hi .Lpe_err
@@ -127,7 +129,12 @@
     b.eq 92f
     orr w9, w0, #TY_CONST
     cmp w9, w23
-    b.ne .Lpe_err
+    b.ne 93f
+    b 92f
+93:
+    mov w1, w23
+    bl .Ltry_coerce_to_dyn
+    cbz w1, .Lpe_err
 92:
     cmp w21, #TOK_EQ
     b.eq 4f

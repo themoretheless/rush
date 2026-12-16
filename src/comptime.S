@@ -1,0 +1,1421 @@
+// Rush Compile-Time Macro & Reflection Expansion Pass (Pure ARM64 Assembly, Zero C Dependencies)
+//
+// Supports:
+//   - `comptime fn Name(P0, P1, ...) { ... }` + `Name!(arg0, arg1, ...)`
+//   - `$Param` and `${Param}_suffix` identifier/type splicing
+//   - `comptime for f in @fields(T) { ... ${f.name} ... ${f.type} ... }`
+//   - `@name(T)` -> `"TypeName"`
+//   - `@size_of(T)` -> `nfields * 8` (or `8` for scalars)
+//
+// Signature:
+//   (char *x0_new_src, size_t x1_new_len) _rush_comptime_expand(const char *x0_src, size_t x1_len)
+//   If no `comptime` keyword is present, returns (x0_src, x1_len) with zero allocations.
+
+.section __TEXT,__cstring,cstring_literals
+.Lct_kw_comptime: .asciz "comptime"
+.Lct_kw_fn:       .asciz "fn"
+.Lct_kw_struct:   .asciz "struct"
+.Lct_kw_for:      .asciz "for"
+.Lct_kw_in:       .asciz "in"
+.Lct_at_fields:   .asciz "@fields"
+.Lct_at_name:     .asciz "@name"
+.Lct_at_sizeof:   .asciz "@size_of"
+.Lct_dot_name:    .asciz ".name"
+.Lct_dot_type:    .asciz ".type"
+.Lct_quote_ch:    .asciz "\""
+
+// Macro descriptor layout (192 bytes each, up to 32 macros = 6144 bytes):
+#define CT_M_NAME_PTR   0
+#define CT_M_NAME_LEN   8
+#define CT_M_BODY_PTR   16
+#define CT_M_BODY_LEN   24
+#define CT_M_NPARAMS    32
+#define CT_M_PPTRS      40
+#define CT_M_PLENS      104
+#define CT_M_SIZE       192
+#define CT_MAX_MACROS   32
+#define CT_MAX_PARAMS   8
+
+// Struct descriptor layout (544 bytes each, up to 32 structs):
+//   0: name_ptr (8), 8: name_len (8), 16: nfields (8)
+//  24: fields[16], each 32B: [0]=fname_ptr, [8]=fname_len, [16]=fty_ptr, [24]=fty_len
+#define CT_S_NAME_PTR   0
+#define CT_S_NAME_LEN   8
+#define CT_S_NFIELDS    16
+#define CT_S_FIELDS     24
+#define CT_F_NAME_PTR   0
+#define CT_F_NAME_LEN   8
+#define CT_F_TY_PTR     16
+#define CT_F_TY_LEN     24
+#define CT_F_SIZE       32
+#define CT_S_SIZE       544
+#define CT_MAX_STRUCTS  32
+#define CT_MAX_FIELDS   16
+
+// Expander state (allocated via calloc, freed before return):
+#define CT_SRC          0
+#define CT_LEN          8
+#define CT_POS          16
+#define CT_OUT          24
+#define CT_OUT_LEN      32
+#define CT_OUT_CAP      40
+#define CT_NMACROS      48
+#define CT_NARGS        56
+#define CT_ARG_PTRS     64
+#define CT_ARG_LENS     128
+#define CT_STRUCTS_PTR  192
+#define CT_NSTRUCTS     200
+// Active `comptime for` loop variable binding (0 if none):
+#define CT_LOOP_VAR_PTR 208
+#define CT_LOOP_VAR_LEN 216
+#define CT_LOOP_FN_PTR  224
+#define CT_LOOP_FN_LEN  232
+#define CT_LOOP_FT_PTR  240
+#define CT_LOOP_FT_LEN  248
+#define CT_MACROS       256
+#define CT_STATE_SIZE   6528
+
+.section __TEXT,__text,regular,pure_instructions
+.p2align 2
+
+// Helper: is_ident_char(w0) -> w0 (1 if [A-Za-z0-9_], else 0)
+.Lct_is_ident:
+    cmp w0, #'_'
+    b.eq 1f
+    sub w1, w0, #'0'
+    cmp w1, #10
+    b.lo 1f
+    orr w1, w0, #0x20
+    sub w1, w1, #'a'
+    cmp w1, #26
+    b.lo 1f
+    mov w0, #0
+    ret
+1:
+    mov w0, #1
+    ret
+
+// Helper: append bytes (x0=ptr, x1=len) to state->out (x19=state)
+.Lct_append:
+    cbz x1, .Lct_append_done
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    str x22, [sp, #32]
+    mov x20, x0
+    mov x21, x1
+
+    ldr x2, [x19, #CT_OUT_LEN]
+    add x3, x2, x21
+    ldr x4, [x19, #CT_OUT_CAP]
+    add x5, x3, #1
+    cmp x5, x4
+    b.ls 1f
+    lsl x4, x4, #1
+    cmp x4, x5
+    csel x4, x5, x4, lo
+    str x4, [x19, #CT_OUT_CAP]
+    ldr x0, [x19, #CT_OUT]
+    mov x1, x4
+    bl _realloc
+    cbz x0, 2f
+    str x0, [x19, #CT_OUT]
+1:
+    ldr x0, [x19, #CT_OUT]
+    ldr x2, [x19, #CT_OUT_LEN]
+    add x0, x0, x2
+    mov x1, x20
+    mov x2, x21
+    bl _memcpy
+    ldr x2, [x19, #CT_OUT_LEN]
+    add x2, x2, x21
+    str x2, [x19, #CT_OUT_LEN]
+    ldr x0, [x19, #CT_OUT]
+    strb wzr, [x0, x2]
+2:
+    ldr x22, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #48
+.Lct_append_done:
+    ret
+
+// Helper: append unsigned decimal integer x0 to state->out
+.Lct_append_u64:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    add x9, sp, #40                 // end of 24B scratch buf on stack
+    mov x10, x9
+    mov x11, #10
+    cbnz x0, 1f
+    sub x10, x10, #1
+    mov w12, #'0'
+    strb w12, [x10]
+    b 2f
+1:
+    cbz x0, 2f
+    udiv x12, x0, x11
+    msub x13, x12, x11, x0
+    add w13, w13, #'0'
+    sub x10, x10, #1
+    strb w13, [x10]
+    mov x0, x12
+    b 1b
+2:
+    mov x0, x10
+    sub x1, x9, x10
+    bl .Lct_append
+    ldp x29, x30, [sp], #48
+    ret
+
+// Helper: skip spaces in x19 state (updates CT_POS)
+.Lct_skip_ws:
+    ldr x9, [x19, #CT_SRC]
+    ldr x10, [x19, #CT_POS]
+    ldr x11, [x19, #CT_LEN]
+1:
+    cmp x10, x11
+    b.hs 2f
+    ldrb w0, [x9, x10]
+    cmp w0, #' '
+    b.eq 3f
+    cmp w0, #'\t'
+    b.eq 3f
+    cmp w0, #'\r'
+    b.eq 3f
+    cmp w0, #'\n'
+    b.eq 3f
+    b 2f
+3:
+    add x10, x10, #1
+    b 1b
+2:
+    str x10, [x19, #CT_POS]
+    ret
+
+// Helper: fast check if "comptime" appears anywhere in (x0=src, x1=len) -> w0 (1/0)
+.Lct_has_comptime:
+    cmp x1, #8
+    b.lo 2f
+    sub x2, x1, #8
+    mov x3, #0
+1:
+    cmp x3, x2
+    b.hi 2f
+    ldrb w5, [x0, x3]
+    cmp w5, #'c'
+    b.ne 3f
+    add x6, x0, x3
+    ldrb w7, [x6, #1]
+    cmp w7, #'o'
+    b.ne 3f
+    ldrb w7, [x6, #2]
+    cmp w7, #'m'
+    b.ne 3f
+    ldrb w7, [x6, #3]
+    cmp w7, #'p'
+    b.ne 3f
+    ldrb w7, [x6, #4]
+    cmp w7, #'t'
+    b.ne 3f
+    ldrb w7, [x6, #5]
+    cmp w7, #'i'
+    b.ne 3f
+    ldrb w7, [x6, #6]
+    cmp w7, #'m'
+    b.ne 3f
+    ldrb w7, [x6, #7]
+    cmp w7, #'e'
+    b.ne 3f
+    mov w0, #1
+    ret
+3:
+    add x3, x3, #1
+    b 1b
+2:
+    mov w0, #0
+    ret
+
+// Helper: match keyword at CT_POS (x0=kw_ptr, x1=kw_len) -> w0 (1 if matched & followed by non-ident)
+.Lct_match_kw:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    mov x20, x0
+    mov x21, x1
+
+    ldr x9, [x19, #CT_POS]
+    ldr x10, [x19, #CT_LEN]
+    add x11, x9, x21
+    cmp x11, x10
+    b.hi .Lct_mkw_no
+
+    ldr x0, [x19, #CT_SRC]
+    add x0, x0, x9
+    mov x1, x20
+    mov x2, x21
+    bl _memcmp
+    cbnz w0, .Lct_mkw_no
+
+    ldr x9, [x19, #CT_POS]
+    ldr x10, [x19, #CT_LEN]
+    add x11, x9, x21
+    cmp x11, x10
+    b.hs .Lct_mkw_yes
+    ldr x12, [x19, #CT_SRC]
+    ldrb w0, [x12, x11]
+    bl .Lct_is_ident
+    cbnz w0, .Lct_mkw_no
+.Lct_mkw_yes:
+    mov w0, #1
+    b .Lct_mkw_ret
+.Lct_mkw_no:
+    mov w0, #0
+.Lct_mkw_ret:
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// Helper: parse identifier at CT_POS -> x0=ptr, x1=len (updates CT_POS)
+.Lct_parse_ident:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    ldr x20, [x19, #CT_POS]
+    mov x21, x20
+1:
+    ldr x9, [x19, #CT_LEN]
+    cmp x21, x9
+    b.hs 2f
+    ldr x10, [x19, #CT_SRC]
+    ldrb w0, [x10, x21]
+    bl .Lct_is_ident
+    cbz w0, 2f
+    add x21, x21, #1
+    b 1b
+2:
+    str x21, [x19, #CT_POS]
+    ldr x10, [x19, #CT_SRC]
+    add x0, x10, x20
+    sub x1, x21, x20
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// Helper: find macro by (x0=name_ptr, x1=name_len) -> x0=macro_ptr or 0
+.Lct_find_macro:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    mov x20, x0
+    mov x21, x1
+    ldr x22, [x19, #CT_NMACROS]
+    mov x23, #0
+1:
+    cmp x23, x22
+    b.hs 3f
+    mov x9, #CT_M_SIZE
+    mul x9, x23, x9
+    add x9, x19, x9
+    add x9, x9, #CT_MACROS
+    ldr x10, [x9, #CT_M_NAME_LEN]
+    cmp x10, x21
+    b.ne 2f
+    ldr x0, [x9, #CT_M_NAME_PTR]
+    mov x1, x20
+    mov x2, x21
+    bl _memcmp
+    cbnz w0, 2f
+    mov x9, #CT_M_SIZE
+    mul x9, x23, x9
+    add x0, x19, x9
+    add x0, x0, #CT_MACROS
+    b 4f
+2:
+    add x23, x23, #1
+    b 1b
+3:
+    mov x0, #0
+4:
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// Helper: find struct by (x0=name_ptr, x1=name_len) -> x0=struct_ptr or 0
+.Lct_find_struct:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    mov x20, x0
+    mov x21, x1
+    ldr x22, [x19, #CT_NSTRUCTS]
+    mov x23, #0
+1:
+    cmp x23, x22
+    b.hs 3f
+    ldr x9, [x19, #CT_STRUCTS_PTR]
+    mov x10, #CT_S_SIZE
+    madd x9, x23, x10, x9
+    ldr x10, [x9, #CT_S_NAME_LEN]
+    cmp x10, x21
+    b.ne 2f
+    ldr x0, [x9, #CT_S_NAME_PTR]
+    mov x1, x20
+    mov x2, x21
+    bl _memcmp
+    cbnz w0, 2f
+    ldr x9, [x19, #CT_STRUCTS_PTR]
+    mov x10, #CT_S_SIZE
+    madd x0, x23, x10, x9
+    b 4f
+2:
+    add x23, x23, #1
+    b 1b
+3:
+    mov x0, #0
+4:
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// Helper: resolve macro parameter (x0=macro_ptr, x1=ident_ptr, x2=ident_len) -> (x0=arg_ptr, x1=arg_len)
+// If not a macro parameter, returns (ident_ptr, ident_len).
+.Lct_resolve_param:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    mov x20, x0
+    mov x21, x1
+    mov x22, x2
+    ldr x23, [x20, #CT_M_NPARAMS]
+    mov x15, #0
+1:
+    cmp x15, x23
+    b.hs 3f
+    add x9, x20, #CT_M_PLENS
+    ldr x10, [x9, x15, lsl #3]
+    cmp x10, x22
+    b.ne 2f
+    add x9, x20, #CT_M_PPTRS
+    ldr x0, [x9, x15, lsl #3]
+    mov x1, x21
+    mov x2, x22
+    stp x15, xzr, [sp, #-16]!
+    bl _memcmp
+    ldp x15, xzr, [sp], #16
+    cbnz w0, 2f
+    ldr x9, [x19, #CT_NARGS]
+    cmp x15, x9
+    b.hs 3f
+    add x9, x19, #CT_ARG_PTRS
+    ldr x0, [x9, x15, lsl #3]
+    add x9, x19, #CT_ARG_LENS
+    ldr x1, [x9, x15, lsl #3]
+    b 4f
+2:
+    add x15, x15, #1
+    b 1b
+3:
+    mov x0, x21
+    mov x1, x22
+4:
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// Helper: record `struct Name { f1: T1, ... }` starting at CT_POS (without consuming it from output!).
+// Saves and restores CT_POS.
+.Lct_record_struct:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    str x24, [sp, #48]
+
+    ldr x20, [x19, #CT_POS]         // saved pos
+    ldr x9, [x19, #CT_NSTRUCTS]
+    cmp x9, #CT_MAX_STRUCTS
+    b.hs .Lct_rs_done
+
+    add x10, x20, #6                // skip "struct"
+    str x10, [x19, #CT_POS]
+    bl .Lct_skip_ws
+    bl .Lct_parse_ident
+    cbz x1, .Lct_rs_done
+    mov x21, x0                     // sname_ptr
+    mov x22, x1                     // sname_len
+
+    bl .Lct_skip_ws
+    ldr x9, [x19, #CT_SRC]
+    ldr x10, [x19, #CT_POS]
+    ldr x11, [x19, #CT_LEN]
+    cmp x10, x11
+    b.hs .Lct_rs_done
+    ldrb w0, [x9, x10]
+    cmp w0, #'{'
+    b.ne .Lct_rs_done
+    add x10, x10, #1
+    str x10, [x19, #CT_POS]
+
+    ldr x9, [x19, #CT_STRUCTS_PTR]
+    ldr x10, [x19, #CT_NSTRUCTS]
+    mov x11, #CT_S_SIZE
+    madd x24, x10, x11, x9          // x24 = StructRec*
+    str x21, [x24, #CT_S_NAME_PTR]
+    str x22, [x24, #CT_S_NAME_LEN]
+    str xzr, [x24, #CT_S_NFIELDS]
+
+.Lct_rs_field_loop:
+    bl .Lct_skip_ws
+    ldr x9, [x19, #CT_SRC]
+    ldr x10, [x19, #CT_POS]
+    ldr x11, [x19, #CT_LEN]
+    cmp x10, x11
+    b.hs .Lct_rs_finish
+    ldrb w0, [x9, x10]
+    cmp w0, #'}'
+    b.eq .Lct_rs_finish
+
+    bl .Lct_parse_ident
+    cbz x1, .Lct_rs_finish
+    mov x21, x0                     // fname_ptr
+    mov x22, x1                     // fname_len
+
+    bl .Lct_skip_ws
+    ldr x9, [x19, #CT_SRC]
+    ldr x10, [x19, #CT_POS]
+    ldr x11, [x19, #CT_LEN]
+    cmp x10, x11
+    b.hs .Lct_rs_finish
+    ldrb w0, [x9, x10]
+    cmp w0, #':'
+    b.ne .Lct_rs_finish
+    add x10, x10, #1
+    str x10, [x19, #CT_POS]
+
+    bl .Lct_skip_ws
+    bl .Lct_parse_ident             // fty_ptr, fty_len
+    ldr x12, [x24, #CT_S_NFIELDS]
+    cmp x12, #CT_MAX_FIELDS
+    b.hs 1f
+    mov x13, #CT_F_SIZE
+    mul x13, x12, x13
+    add x13, x24, x13
+    add x13, x13, #CT_S_FIELDS
+    str x21, [x13, #CT_F_NAME_PTR]
+    str x22, [x13, #CT_F_NAME_LEN]
+    str x0, [x13, #CT_F_TY_PTR]
+    str x1, [x13, #CT_F_TY_LEN]
+    add x12, x12, #1
+    str x12, [x24, #CT_S_NFIELDS]
+1:
+    bl .Lct_skip_ws
+    ldr x9, [x19, #CT_SRC]
+    ldr x10, [x19, #CT_POS]
+    ldr x11, [x19, #CT_LEN]
+    cmp x10, x11
+    b.hs .Lct_rs_finish
+    ldrb w0, [x9, x10]
+    cmp w0, #','
+    b.ne .Lct_rs_field_loop
+    add x10, x10, #1
+    str x10, [x19, #CT_POS]
+    b .Lct_rs_field_loop
+
+.Lct_rs_finish:
+    ldr x10, [x19, #CT_NSTRUCTS]
+    add x10, x10, #1
+    str x10, [x19, #CT_NSTRUCTS]
+
+.Lct_rs_done:
+    str x20, [x19, #CT_POS]
+    ldr x24, [sp, #48]
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// Helper: expand slice (x0=macro_ptr, x1=body_ptr, x2=body_len) using state's args & optional loop var.
+.Lct_expand_slice:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    stp x24, x25, [sp, #48]
+    stp x26, x27, [sp, #64]
+
+    mov x20, x0                     // macro_ptr
+    mov x21, x1                     // body_ptr
+    mov x22, x2                     // body_len
+    mov x23, #0                     // i
+
+.Lct_exp_loop:
+    cmp x23, x22
+    b.hs .Lct_exp_done
+    ldrb w9, [x21, x23]
+
+    // 1. Check `comptime for <var> in @fields(<Param>) { ... }`
+    cmp w9, #'c'
+    b.ne .Lct_exp_chk_at
+    sub x10, x22, x23
+    cmp x10, #12
+    b.lo .Lct_exp_lit
+    add x0, x21, x23
+    adrp x1, .Lct_kw_comptime@PAGE
+    add x1, x1, .Lct_kw_comptime@PAGEOFF
+    mov x2, #8
+    bl _memcmp
+    cbnz w0, .Lct_exp_lit
+    // Scan past "comptime" + ws + "for" + ws + <var> + ws + "in" + ws + "@fields(" + <T> + ")" + ws + "{"
+    add x24, x23, #8
+    bl .Lct_slice_skip_ws
+    sub x10, x22, x24
+    cmp x10, #3
+    b.lo .Lct_exp_lit
+    add x0, x21, x24
+    adrp x1, .Lct_kw_for@PAGE
+    add x1, x1, .Lct_kw_for@PAGEOFF
+    mov x2, #3
+    bl _memcmp
+    cbnz w0, .Lct_exp_lit
+    add x24, x24, #3
+    bl .Lct_slice_skip_ws
+    // Parse loop var name
+    mov x25, x24                    // var_start
+1:
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w0, [x21, x24]
+    bl .Lct_is_ident
+    cbz w0, 2f
+    add x24, x24, #1
+    b 1b
+2:
+    sub x26, x24, x25               // var_len
+    cbz x26, .Lct_exp_lit
+    bl .Lct_slice_skip_ws
+    // Expect "in"
+    add x0, x21, x24
+    adrp x1, .Lct_kw_in@PAGE
+    add x1, x1, .Lct_kw_in@PAGEOFF
+    mov x2, #2
+    bl _memcmp
+    cbnz w0, .Lct_exp_lit
+    add x24, x24, #2
+    bl .Lct_slice_skip_ws
+    // Expect "@fields"
+    add x0, x21, x24
+    adrp x1, .Lct_at_fields@PAGE
+    add x1, x1, .Lct_at_fields@PAGEOFF
+    mov x2, #7
+    bl _memcmp
+    cbnz w0, .Lct_exp_lit
+    add x24, x24, #7
+    bl .Lct_slice_skip_ws
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w0, [x21, x24]
+    cmp w0, #'('
+    b.ne .Lct_exp_lit
+    add x24, x24, #1
+    bl .Lct_slice_skip_ws
+    // Parse type param name inside @fields(T)
+    mov x27, x24                    // ty_start
+3:
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w0, [x21, x24]
+    bl .Lct_is_ident
+    cbz w0, 4f
+    add x24, x24, #1
+    b 3b
+4:
+    sub x13, x24, x27               // ty_len
+    bl .Lct_slice_skip_ws
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w0, [x21, x24]
+    cmp w0, #')'
+    b.ne .Lct_exp_lit
+    add x24, x24, #1
+    bl .Lct_slice_skip_ws
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w0, [x21, x24]
+    cmp w0, #'{'
+    b.ne .Lct_exp_lit
+    add x24, x24, #1                // loop_body_start
+    mov x14, x24
+    mov x15, #1                     // brace depth
+5:
+    cmp x24, x22
+    b.hs 6f
+    ldrb w0, [x21, x24]
+    cmp w0, #'{'
+    b.ne 7f
+    add x15, x15, #1
+    add x24, x24, #1
+    b 5b
+7:
+    cmp w0, #'}'
+    b.ne 8f
+    sub x15, x15, #1
+    cbz x15, 6f
+    add x24, x24, #1
+    b 5b
+8:
+    add x24, x24, #1
+    b 5b
+6:
+    sub x15, x24, x14               // loop_body_len
+    cmp x24, x22
+    b.hs 9f
+    add x24, x24, #1                // skip closing '}'
+9:
+    // Resolve type parameter T -> struct name, then find struct
+    stp x14, x15, [sp, #-32]!
+    stp x25, x26, [sp, #16]
+    mov x0, x20
+    add x1, x21, x27
+    mov x2, x13
+    bl .Lct_resolve_param
+    bl .Lct_find_struct
+    ldp x25, x26, [sp, #16]
+    ldp x14, x15, [sp], #32
+    cbz x0, .Lct_for_advance        // unknown struct -> expand 0 times
+
+    // Iterate fields of struct x0
+    mov x27, x0                     // StructRec*
+    add x9, x21, x25
+    str x9, [x19, #CT_LOOP_VAR_PTR]
+    str x26, [x19, #CT_LOOP_VAR_LEN]
+    ldr x25, [x27, #CT_S_NFIELDS]
+    mov x26, #0
+.Lct_for_iter:
+    cmp x26, x25
+    b.hs .Lct_for_end
+    mov x9, #CT_F_SIZE
+    mul x9, x26, x9
+    add x9, x27, x9
+    add x9, x9, #CT_S_FIELDS
+    ldr x10, [x9, #CT_F_NAME_PTR]
+    ldr x11, [x9, #CT_F_NAME_LEN]
+    str x10, [x19, #CT_LOOP_FN_PTR]
+    str x11, [x19, #CT_LOOP_FN_LEN]
+    ldr x10, [x9, #CT_F_TY_PTR]
+    ldr x11, [x9, #CT_F_TY_LEN]
+    str x10, [x19, #CT_LOOP_FT_PTR]
+    str x11, [x19, #CT_LOOP_FT_LEN]
+
+    stp x14, x15, [sp, #-16]!
+    mov x0, x20
+    add x1, x21, x14
+    mov x2, x15
+    bl .Lct_expand_slice
+    ldp x14, x15, [sp], #16
+
+    add x26, x26, #1
+    b .Lct_for_iter
+
+.Lct_for_end:
+    str xzr, [x19, #CT_LOOP_VAR_PTR]
+    str xzr, [x19, #CT_LOOP_VAR_LEN]
+.Lct_for_advance:
+    mov x23, x24
+    b .Lct_exp_loop
+
+    // 2. Check `@name(T)` and `@size_of(T)`
+.Lct_exp_chk_at:
+    cmp w9, #'@'
+    b.ne .Lct_exp_chk_dollar
+    sub x10, x22, x23
+    cmp x10, #7
+    b.lo .Lct_exp_lit
+    // Check @name(
+    add x0, x21, x23
+    adrp x1, .Lct_at_name@PAGE
+    add x1, x1, .Lct_at_name@PAGEOFF
+    mov x2, #5
+    bl _memcmp
+    cbnz w0, .Lct_exp_chk_sizeof
+    add x24, x23, #5
+    bl .Lct_slice_skip_ws
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w0, [x21, x24]
+    cmp w0, #'('
+    b.ne .Lct_exp_lit
+    add x24, x24, #1
+    bl .Lct_slice_skip_ws
+    mov x25, x24
+1:
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w0, [x21, x24]
+    bl .Lct_is_ident
+    cbz w0, 2f
+    add x24, x24, #1
+    b 1b
+2:
+    sub x26, x24, x25
+    bl .Lct_slice_skip_ws
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w0, [x21, x24]
+    cmp w0, #')'
+    b.ne .Lct_exp_lit
+    add x24, x24, #1
+    // Emit `"<resolved T>"`
+    adrp x0, .Lct_quote_ch@PAGE
+    add x0, x0, .Lct_quote_ch@PAGEOFF
+    mov x1, #1
+    bl .Lct_append
+    mov x0, x20
+    add x1, x21, x25
+    mov x2, x26
+    bl .Lct_resolve_param
+    bl .Lct_append
+    adrp x0, .Lct_quote_ch@PAGE
+    add x0, x0, .Lct_quote_ch@PAGEOFF
+    mov x1, #1
+    bl .Lct_append
+    mov x23, x24
+    b .Lct_exp_loop
+
+.Lct_exp_chk_sizeof:
+    sub x10, x22, x23
+    cmp x10, #10
+    b.lo .Lct_exp_lit
+    add x0, x21, x23
+    adrp x1, .Lct_at_sizeof@PAGE
+    add x1, x1, .Lct_at_sizeof@PAGEOFF
+    mov x2, #8
+    bl _memcmp
+    cbnz w0, .Lct_exp_lit
+    add x24, x23, #8
+    bl .Lct_slice_skip_ws
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w0, [x21, x24]
+    cmp w0, #'('
+    b.ne .Lct_exp_lit
+    add x24, x24, #1
+    bl .Lct_slice_skip_ws
+    mov x25, x24
+1:
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w0, [x21, x24]
+    bl .Lct_is_ident
+    cbz w0, 2f
+    add x24, x24, #1
+    b 1b
+2:
+    sub x26, x24, x25
+    bl .Lct_slice_skip_ws
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w0, [x21, x24]
+    cmp w0, #')'
+    b.ne .Lct_exp_lit
+    add x24, x24, #1
+    mov x0, x20
+    add x1, x21, x25
+    mov x2, x26
+    bl .Lct_resolve_param
+    bl .Lct_find_struct
+    cbz x0, 3f
+    ldr x0, [x0, #CT_S_NFIELDS]
+    lsl x0, x0, #3                  // nfields * 8
+    b 4f
+3:
+    mov x0, #8
+4:
+    bl .Lct_append_u64
+    mov x23, x24
+    b .Lct_exp_loop
+
+    // 3. Check `$Param`, `${Param}`, `${f.name}`, `${f.type}`
+.Lct_exp_chk_dollar:
+    cmp w9, #'$'
+    b.ne .Lct_exp_lit
+
+    add x24, x23, #1
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w9, [x21, x24]
+    mov x25, #0                     // braced = 0
+    cmp w9, #'{'
+    b.ne 1f
+    mov x25, #1
+    add x24, x24, #1
+1:
+    mov x26, x24                    // ident_start
+2:
+    cmp x24, x22
+    b.hs 3f
+    ldrb w0, [x21, x24]
+    bl .Lct_is_ident
+    cbz w0, 3f
+    add x24, x24, #1
+    b 2b
+3:
+    sub x27, x24, x26               // ident_len
+    cbz x27, .Lct_exp_lit
+
+    // Check loop var `${f.name}` / `${f.type}`
+    ldr x9, [x19, #CT_LOOP_VAR_LEN]
+    cmp x9, x27
+    b.ne .Lct_exp_try_param
+    cbz x9, .Lct_exp_try_param
+    ldr x0, [x19, #CT_LOOP_VAR_PTR]
+    add x1, x21, x26
+    mov x2, x27
+    bl _memcmp
+    cbnz w0, .Lct_exp_try_param
+    // Check ".name" or ".type"
+    sub x10, x22, x24
+    cmp x10, #5
+    b.lo .Lct_exp_try_param
+    add x0, x21, x24
+    adrp x1, .Lct_dot_name@PAGE
+    add x1, x1, .Lct_dot_name@PAGEOFF
+    mov x2, #5
+    bl _memcmp
+    cbnz w0, .Lct_exp_chk_ftype
+    add x24, x24, #5
+    cbz x25, 4f
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w9, [x21, x24]
+    cmp w9, #'}'
+    b.ne .Lct_exp_lit
+    add x24, x24, #1
+4:
+    ldr x0, [x19, #CT_LOOP_FN_PTR]
+    ldr x1, [x19, #CT_LOOP_FN_LEN]
+    bl .Lct_append
+    mov x23, x24
+    b .Lct_exp_loop
+
+.Lct_exp_chk_ftype:
+    add x0, x21, x24
+    adrp x1, .Lct_dot_type@PAGE
+    add x1, x1, .Lct_dot_type@PAGEOFF
+    mov x2, #5
+    bl _memcmp
+    cbnz w0, .Lct_exp_try_param
+    add x24, x24, #5
+    cbz x25, 5f
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w9, [x21, x24]
+    cmp w9, #'}'
+    b.ne .Lct_exp_lit
+    add x24, x24, #1
+5:
+    ldr x0, [x19, #CT_LOOP_FT_PTR]
+    ldr x1, [x19, #CT_LOOP_FT_LEN]
+    bl .Lct_append
+    mov x23, x24
+    b .Lct_exp_loop
+
+.Lct_exp_try_param:
+    cbz x25, 6f
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w9, [x21, x24]
+    cmp w9, #'}'
+    b.ne .Lct_exp_lit
+    add x24, x24, #1
+6:
+    ldr x14, [x20, #CT_M_NPARAMS]
+    mov x15, #0
+7:
+    cmp x15, x14
+    b.hs .Lct_exp_lit
+    add x9, x20, #CT_M_PLENS
+    ldr x10, [x9, x15, lsl #3]
+    cmp x10, x27
+    b.ne 8f
+    add x9, x20, #CT_M_PPTRS
+    ldr x0, [x9, x15, lsl #3]
+    add x1, x21, x26
+    mov x2, x27
+    stp x14, x15, [sp, #-16]!
+    bl _memcmp
+    ldp x14, x15, [sp], #16
+    cbnz w0, 8f
+    ldr x9, [x19, #CT_NARGS]
+    cmp x15, x9
+    b.hs 9f
+    add x9, x19, #CT_ARG_PTRS
+    ldr x0, [x9, x15, lsl #3]
+    add x9, x19, #CT_ARG_LENS
+    ldr x1, [x9, x15, lsl #3]
+    bl .Lct_append
+9:
+    mov x23, x24
+    b .Lct_exp_loop
+8:
+    add x15, x15, #1
+    b 7b
+
+.Lct_exp_lit:
+    add x0, x21, x23
+    mov x1, #1
+    bl .Lct_append
+    add x23, x23, #1
+    b .Lct_exp_loop
+
+.Lct_exp_done:
+    ldp x26, x27, [sp, #64]
+    ldp x24, x25, [sp, #48]
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// Small helper for `.Lct_expand_slice`: skip whitespace in (x21, x22) advancing x24
+.Lct_slice_skip_ws:
+1:
+    cmp x24, x22
+    b.hs 2f
+    ldrb w0, [x21, x24]
+    cmp w0, #' '
+    b.eq 3f
+    cmp w0, #'\t'
+    b.eq 3f
+    cmp w0, #'\r'
+    b.eq 3f
+    cmp w0, #'\n'
+    b.eq 3f
+    b 2f
+3:
+    add x24, x24, #1
+    b 1b
+2:
+    ret
+
+// Main entry: (x0=new_src, x1=new_len) _rush_comptime_expand(x0=src, x1=len)
+.globl _rush_comptime_expand
+_rush_comptime_expand:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+
+    mov x20, x0
+    mov x21, x1
+
+    // Fast path: no "comptime" anywhere -> return unchanged
+    bl .Lct_has_comptime
+    cbnz w0, 1f
+    mov x0, x20
+    mov x1, x21
+    b .Lct_ret
+1:
+    mov x0, #1
+    mov x1, #CT_STATE_SIZE
+    bl _calloc
+    cbz x0, .Lct_fallback
+    mov x19, x0
+    str x20, [x19, #CT_SRC]
+    str x21, [x19, #CT_LEN]
+
+    // Allocate struct reflection table
+    mov x0, #CT_MAX_STRUCTS
+    mov x1, #CT_S_SIZE
+    bl _calloc
+    cbz x0, .Lct_free_fallback
+    str x0, [x19, #CT_STRUCTS_PTR]
+
+    // Allocate initial output buffer (2 * len + 4096)
+    lsl x22, x21, #1
+    add x22, x22, #4096
+    mov x0, x22
+    bl _malloc
+    cbz x0, .Lct_free_structs_fallback
+    str x0, [x19, #CT_OUT]
+    str xzr, [x19, #CT_OUT_LEN]
+    str x22, [x19, #CT_OUT_CAP]
+    strb wzr, [x0]
+
+.Lct_main_loop:
+    ldr x22, [x19, #CT_POS]
+    ldr x23, [x19, #CT_LEN]
+    cmp x22, x23
+    b.hs .Lct_finish
+
+    ldr x9, [x19, #CT_SRC]
+    ldrb w0, [x9, x22]
+
+    // Copy // comments literally
+    cmp w0, #'/'
+    b.ne .Lct_chk_str
+    add x10, x22, #1
+    cmp x10, x23
+    b.hs .Lct_copy_one
+    ldrb w1, [x9, x10]
+    cmp w1, #'/'
+    b.ne .Lct_copy_one
+    mov x24, x22
+1:
+    cmp x24, x23
+    b.hs 2f
+    ldrb w1, [x9, x24]
+    add x24, x24, #1
+    cmp w1, #'\n'
+    b.ne 1b
+2:
+    add x0, x9, x22
+    sub x1, x24, x22
+    str x24, [x19, #CT_POS]
+    bl .Lct_append
+    b .Lct_main_loop
+
+.Lct_chk_str:
+    cmp w0, #'"'
+    b.ne .Lct_chk_ident
+    add x24, x22, #1
+1:
+    cmp x24, x23
+    b.hs 2f
+    ldrb w1, [x9, x24]
+    cmp w1, #'\\'
+    b.ne 3f
+    add x24, x24, #2
+    b 1b
+3:
+    add x24, x24, #1
+    cmp w1, #'"'
+    b.ne 1b
+2:
+    add x0, x9, x22
+    sub x1, x24, x22
+    str x24, [x19, #CT_POS]
+    bl .Lct_append
+    b .Lct_main_loop
+
+.Lct_chk_ident:
+    bl .Lct_is_ident
+    cbz w0, .Lct_copy_one
+
+    // Record `struct Name { ... }` definitions for @fields(T) / @size_of(T)
+    adrp x0, .Lct_kw_struct@PAGE
+    add x0, x0, .Lct_kw_struct@PAGEOFF
+    mov x1, #6
+    bl .Lct_match_kw
+    cbz w0, .Lct_chk_comptime_kw
+    bl .Lct_record_struct
+    b .Lct_copy_ident
+
+.Lct_chk_comptime_kw:
+    adrp x0, .Lct_kw_comptime@PAGE
+    add x0, x0, .Lct_kw_comptime@PAGEOFF
+    mov x1, #8
+    bl .Lct_match_kw
+    cbz w0, .Lct_chk_macro_call
+
+    ldr x24, [x19, #CT_POS]
+    add x9, x24, #8
+    str x9, [x19, #CT_POS]
+    bl .Lct_skip_ws
+    adrp x0, .Lct_kw_fn@PAGE
+    add x0, x0, .Lct_kw_fn@PAGEOFF
+    mov x1, #2
+    bl .Lct_match_kw
+    cbnz w0, .Lct_parse_comptime_fn
+    str x24, [x19, #CT_POS]
+    b .Lct_copy_ident
+
+.Lct_parse_comptime_fn:
+    ldr x9, [x19, #CT_POS]
+    add x9, x9, #2
+    str x9, [x19, #CT_POS]
+    bl .Lct_skip_ws
+
+    bl .Lct_parse_ident
+    mov x22, x0
+    mov x23, x1
+    ldr x9, [x19, #CT_NMACROS]
+    cmp x9, #CT_MAX_MACROS
+    b.hs .Lct_main_loop
+    mov x10, #CT_M_SIZE
+    mul x10, x9, x10
+    add x24, x19, x10
+    add x24, x24, #CT_MACROS
+    str x22, [x24, #CT_M_NAME_PTR]
+    str x23, [x24, #CT_M_NAME_LEN]
+    str xzr, [x24, #CT_M_NPARAMS]
+
+    bl .Lct_skip_ws
+    ldr x9, [x19, #CT_SRC]
+    ldr x10, [x19, #CT_POS]
+    ldr x11, [x19, #CT_LEN]
+    cmp x10, x11
+    b.hs .Lct_main_loop
+    ldrb w0, [x9, x10]
+    cmp w0, #'('
+    b.ne .Lct_main_loop
+    add x10, x10, #1
+    str x10, [x19, #CT_POS]
+
+.Lct_param_loop:
+    bl .Lct_skip_ws
+    ldr x9, [x19, #CT_SRC]
+    ldr x10, [x19, #CT_POS]
+    ldr x11, [x19, #CT_LEN]
+    cmp x10, x11
+    b.hs .Lct_main_loop
+    ldrb w0, [x9, x10]
+    cmp w0, #')'
+    b.eq .Lct_param_done
+    bl .Lct_parse_ident
+    ldr x12, [x24, #CT_M_NPARAMS]
+    cmp x12, #CT_MAX_PARAMS
+    b.hs 1f
+    add x13, x24, #CT_M_PPTRS
+    str x0, [x13, x12, lsl #3]
+    add x13, x24, #CT_M_PLENS
+    str x1, [x13, x12, lsl #3]
+    add x12, x12, #1
+    str x12, [x24, #CT_M_NPARAMS]
+1:
+    bl .Lct_skip_ws
+    ldr x9, [x19, #CT_SRC]
+    ldr x10, [x19, #CT_POS]
+    ldr x11, [x19, #CT_LEN]
+    cmp x10, x11
+    b.hs .Lct_main_loop
+    ldrb w0, [x9, x10]
+    cmp w0, #','
+    b.ne .Lct_param_loop
+    add x10, x10, #1
+    str x10, [x19, #CT_POS]
+    b .Lct_param_loop
+
+.Lct_param_done:
+    add x10, x10, #1
+    str x10, [x19, #CT_POS]
+    bl .Lct_skip_ws
+
+    ldr x9, [x19, #CT_SRC]
+    ldr x10, [x19, #CT_POS]
+    ldr x11, [x19, #CT_LEN]
+    cmp x10, x11
+    b.hs .Lct_main_loop
+    ldrb w0, [x9, x10]
+    cmp w0, #'{'
+    b.ne .Lct_main_loop
+    add x10, x10, #1
+    mov x22, x10
+    mov x12, #1
+.Lct_body_scan:
+    cmp x10, x11
+    b.hs .Lct_body_end
+    ldrb w0, [x9, x10]
+    cmp w0, #'{'
+    b.ne 1f
+    add x12, x12, #1
+    add x10, x10, #1
+    b .Lct_body_scan
+1:
+    cmp w0, #'}'
+    b.ne 2f
+    sub x12, x12, #1
+    cbz x12, .Lct_body_end
+    add x10, x10, #1
+    b .Lct_body_scan
+2:
+    add x10, x10, #1
+    b .Lct_body_scan
+.Lct_body_end:
+    add x0, x9, x22
+    sub x1, x10, x22
+    str x0, [x24, #CT_M_BODY_PTR]
+    str x1, [x24, #CT_M_BODY_LEN]
+    cmp x10, x11
+    b.hs 1f
+    add x10, x10, #1
+1:
+    str x10, [x19, #CT_POS]
+    ldr x9, [x19, #CT_NMACROS]
+    add x9, x9, #1
+    str x9, [x19, #CT_NMACROS]
+    b .Lct_main_loop
+
+.Lct_chk_macro_call:
+    bl .Lct_parse_ident
+    mov x22, x0
+    mov x23, x1
+
+    ldr x9, [x19, #CT_POS]
+    ldr x10, [x19, #CT_LEN]
+    add x11, x9, #1
+    cmp x11, x10
+    b.hs .Lct_emit_saved_ident
+    ldr x12, [x19, #CT_SRC]
+    ldrb w0, [x12, x9]
+    cmp w0, #'!'
+    b.ne .Lct_emit_saved_ident
+    ldrb w0, [x12, x11]
+    cmp w0, #'('
+    b.ne .Lct_emit_saved_ident
+
+    mov x0, x22
+    mov x1, x23
+    bl .Lct_find_macro
+    cbz x0, .Lct_emit_saved_ident
+    mov x24, x0
+
+    ldr x9, [x19, #CT_POS]
+    add x9, x9, #2
+    str x9, [x19, #CT_POS]
+    str xzr, [x19, #CT_NARGS]
+
+.Lct_arg_loop:
+    bl .Lct_skip_ws
+    ldr x9, [x19, #CT_SRC]
+    ldr x10, [x19, #CT_POS]
+    ldr x11, [x19, #CT_LEN]
+    cmp x10, x11
+    b.hs .Lct_arg_done
+    ldrb w0, [x9, x10]
+    cmp w0, #')'
+    b.eq .Lct_arg_done
+
+    mov x22, x10
+    mov x12, #0
+1:
+    cmp x10, x11
+    b.hs 2f
+    ldrb w0, [x9, x10]
+    cmp w0, #'('
+    b.ne 3f
+    add x12, x12, #1
+    add x10, x10, #1
+    b 1b
+3:
+    cmp w0, #')'
+    b.ne 4f
+    cbz x12, 2f
+    sub x12, x12, #1
+    add x10, x10, #1
+    b 1b
+4:
+    cmp w0, #','
+    b.ne 5f
+    cbz x12, 2f
+5:
+    add x10, x10, #1
+    b 1b
+2:
+    mov x23, x10
+6:
+    cmp x23, x22
+    b.ls 7f
+    sub x13, x23, #1
+    ldrb w0, [x9, x13]
+    cmp w0, #' '
+    b.eq 8f
+    cmp w0, #'\t'
+    b.eq 8f
+    cmp w0, #'\r'
+    b.eq 8f
+    cmp w0, #'\n'
+    b.eq 8f
+    b 7f
+8:
+    mov x23, x13
+    b 6b
+7:
+    ldr x14, [x19, #CT_NARGS]
+    cmp x14, #CT_MAX_PARAMS
+    b.hs 9f
+    add x15, x9, x22
+    add x13, x19, #CT_ARG_PTRS
+    str x15, [x13, x14, lsl #3]
+    sub x15, x23, x22
+    add x13, x19, #CT_ARG_LENS
+    str x15, [x13, x14, lsl #3]
+    add x14, x14, #1
+    str x14, [x19, #CT_NARGS]
+9:
+    str x10, [x19, #CT_POS]
+    cmp x10, x11
+    b.hs .Lct_arg_done
+    ldrb w0, [x9, x10]
+    cmp w0, #','
+    b.ne .Lct_arg_done
+    add x10, x10, #1
+    str x10, [x19, #CT_POS]
+    b .Lct_arg_loop
+
+.Lct_arg_done:
+    ldr x10, [x19, #CT_POS]
+    ldr x11, [x19, #CT_LEN]
+    cmp x10, x11
+    b.hs 1f
+    add x10, x10, #1
+    str x10, [x19, #CT_POS]
+1:
+    mov x0, x24
+    ldr x1, [x24, #CT_M_BODY_PTR]
+    ldr x2, [x24, #CT_M_BODY_LEN]
+    bl .Lct_expand_slice
+    b .Lct_main_loop
+
+.Lct_emit_saved_ident:
+    mov x0, x22
+    mov x1, x23
+    bl .Lct_append
+    b .Lct_main_loop
+
+.Lct_copy_ident:
+    bl .Lct_parse_ident
+    bl .Lct_append
+    b .Lct_main_loop
+
+.Lct_copy_one:
+    ldr x9, [x19, #CT_SRC]
+    ldr x10, [x19, #CT_POS]
+    add x0, x9, x10
+    mov x1, #1
+    add x10, x10, #1
+    str x10, [x19, #CT_POS]
+    bl .Lct_append
+    b .Lct_main_loop
+
+.Lct_finish:
+    ldr x20, [x19, #CT_OUT]
+    ldr x21, [x19, #CT_OUT_LEN]
+    ldr x0, [x19, #CT_STRUCTS_PTR]
+    bl _free
+    mov x0, x19
+    bl _free
+    mov x0, x20
+    mov x1, x21
+    b .Lct_ret
+
+.Lct_free_structs_fallback:
+    ldr x0, [x19, #CT_STRUCTS_PTR]
+    bl _free
+.Lct_free_fallback:
+    mov x0, x19
+    bl _free
+.Lct_fallback:
+    mov x0, x20
+    mov x1, x21
+.Lct_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret

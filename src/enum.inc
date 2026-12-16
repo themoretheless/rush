@@ -1348,3 +1348,149 @@
     ldp x29, x30, [sp], #240
     ret
 
+
+
+// =========================================================================
+// Postfix Try Operator (`expr?` and `expr | ?`):
+// Unwraps Ok(v) / Some(v) from a DU enum; otherwise early-returns the DU
+// value (Err(e) / None) from the enclosing function.
+// Input:  w0 = expr_ty (must be DU enum with Ok or Some variant, inside fn)
+// Output: w0 = unwrapped payload type
+// =========================================================================
+.Lemit_try_op:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    stp x24, x25, [sp, #48]
+
+    mov w20, w0                     // full enum_ty
+    // Must be inside a function
+    ldr x9, [x19, #COMP_IS_FN]
+    cbz x9, .Ltry_err
+    // Must be a DU enum (strip TY_CONST bit 13)
+    bic w9, w20, #TY_CONST
+    cmp w9, #TY_STRUCT_BASE
+    b.lo .Ltry_err
+    sub w9, w9, #TY_STRUCT_BASE
+    add x2, x19, #COMP_STRUCTS_OFF
+    lsl x3, x9, #11
+    add x21, x2, x3                 // StructDef*
+    ldr w9, [x21, #SDEF_IS_ENUM_OFF]
+    cbz w9, .Ltry_err
+
+    // Find "Ok" or "Some" variant on StructDef*
+    ldr w22, [x21, #SDEF_NFIELDS_OFF]
+    add x23, x21, #SDEF_FIELDS_OFF
+    mov w24, #0                     // i
+.Ltry_find_v:
+    cmp w24, w22
+    b.hs .Ltry_err
+    lsl x3, x24, #5
+    add x25, x23, x3                // StructField*
+    ldr w9, [x25, #SFLD_LEN_OFF]
+    ldr x10, [x25, #SFLD_PTR_OFF]
+    cmp w9, #2
+    b.ne 1f
+    ldrb w11, [x10, #0]
+    cmp w11, #'O'
+    b.ne 1f
+    ldrb w11, [x10, #1]
+    cmp w11, #'k'
+    b.eq .Ltry_found
+1:
+    cmp w9, #4
+    b.ne 2f
+    ldrb w11, [x10, #0]
+    cmp w11, #'S'
+    b.ne 2f
+    ldrb w11, [x10, #1]
+    cmp w11, #'o'
+    b.ne 2f
+    ldrb w11, [x10, #2]
+    cmp w11, #'m'
+    b.ne 2f
+    ldrb w11, [x10, #3]
+    cmp w11, #'e'
+    b.eq .Ltry_found
+2:
+    add w24, w24, #1
+    b .Ltry_find_v
+
+.Ltry_found:
+    // x25 = matching StructField* (Ok or Some)
+    ldr w22, [x25, #SFLD_IDX_OFF]   // ok_tag
+    ldr w23, [x25, #SFLD_TY_OFF]    // ok_payload_ty
+
+    // Record function return type as the enum type
+    ldr x9, [x19, #COMP_FN_RET_NPATCH]
+    cbnz x9, 3f
+    str x20, [x19, #COMP_FN_RET_TY]
+3:
+    // Emit: ldr x9, [x0, #0] (0xF9400009)
+    movz w0, #0x0009
+    movk w0, #0xF940, lsl #16
+    bl .Lemit
+    // Emit: cmp x9, #ok_tag (0xF100013F | (ok_tag << 10))
+    movz w0, #0x013F
+    movk w0, #0xF100, lsl #16
+    orr w0, w0, w22, lsl #10
+    bl .Lemit
+    // Emit placeholder: b.eq <ok_label> (0x54000000)
+    bl .Lcur_word
+    mov x24, x0                     // beq_word_idx
+    movz w0, #0x5400, lsl #16
+    bl .Lemit
+
+    // Early-return path (x0 already holds Err/None DU ptr):
+    // Leave open regions / scopes if any
+    ldr w0, [x19, #COMP_REGION_DEPTH]
+    cbz w0, 4f
+    bl .Lemit_leave_regions
+4:
+    ldr w0, [x19, #COMP_SCOPE_DEPTH]
+    cbz w0, 5f
+    bl .Lemit_leave_scopes
+5:
+    // Emit: b <fn_epilogue> and record in COMP_FN_RET_PATCH_PTR
+    ldr x2, [x19, #COMP_FN_RET_PATCH_PTR]
+    ldr x3, [x19, #COMP_FN_RET_NPATCH]
+    bl .Lcur_word
+    str x0, [x2, x3, lsl #3]
+    add x3, x3, #1
+    str x3, [x19, #COMP_FN_RET_NPATCH]
+    movz w0, #0x1400, lsl #16
+    bl .Lemit
+
+    // Patch b.eq target to here (.Lok)
+    bl .Lcur_word
+    sub x1, x0, x24                 // delta words
+    and w1, w1, #0x7FFFF
+    movz w0, #0x5400, lsl #16
+    orr w0, w0, w1, lsl #5
+    ldr x2, [x19, #COMP_CODE]
+    str w0, [x2, x24, lsl #2]
+
+    // .Lok: ldr x0, [x0, #8] (0xF9400400)
+    movz w0, #0x0400
+    movk w0, #0xF940, lsl #16
+    bl .Lemit
+    cmp w23, #TY_FLOAT
+    b.ne 6f
+    // fmov d0, x0 (0x9E670000)
+    movz w0, #0x9E67, lsl #16
+    bl .Lemit
+6:
+    mov w0, w23                     // return unwrapped payload type
+    b .Ltry_ret
+
+.Ltry_err:
+    mov x0, #-1
+    RUSH_REJECT
+    mov w0, #TY_INT
+.Ltry_ret:
+    ldp x24, x25, [sp, #48]
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret

@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 build = Path(sys.argv[1]).resolve()
-compiler = build / "rush-asm"
+compiler = build / "rush"
 
 
 def run_jit_and_aot(work_dir: Path, name: str, src: str, expected: bytes):

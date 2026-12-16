@@ -296,7 +296,7 @@ read(s.slots,1)+read(s.slots,-1)+read(s.slots,8)+len(s.slots)
 evaluate(record+'let a=array(0,Item{x:10});a[0].x',expected=10)
 evaluate(record+'mut a=array(65,Item{x:8});for i in irange(0,65){a[i]=Item{x:i}}; a[64].x+a[1].x+a[-1].x',expected=73)
 for invalid in ('a[0]=1','a[0]+=1','a[0]=Store{slots:a}','buf_fill(a,3)',
-                'buf_copy(a,1,a,0,1)','a.x','array(2,4)','array(2,a)','Store{slots:1}',
+                'buf_copy(a,1,a,0,1)','a.x','array(2,i64_buf(1))','array(2,a)','Store{slots:1}',
                 'mut s=Store{slots:a};s.slots[1]=3','mut b=i64_buf(3);b[0]=a'):
     evaluate(record+'mut a=array(4,Item{x:2});'+invalid,reject=True)
 evaluate("io_region(255);let a=u8_buf(7);io_region(0);io_reset(255)",expected=0)

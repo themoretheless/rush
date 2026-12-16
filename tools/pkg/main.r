@@ -10,6 +10,9 @@ fn help() -> int {
   rush version [patch|minor|major|X.Y.Z]
   rush publish                         Publish to the local registry
   rush check | test | build | run [-- ARGS...]
+  rush test [list|plugins|init] [OPTS...]  Multi-framework tests (tests)
+  rush bench [OPTS...]                     BDN benchmarks & regression gate
+  rush hub | dev | up | dashboard [--port N] Rush Hub local orchestrator & dashboards
   rush build [--git] URL               Build a Git project in the cache
   rush --version | -e EXPR | FILE.r    Compiler and standalone scripts
 
@@ -156,11 +159,57 @@ fn project(cmd:str,mut opt:Options,root:str,remote:int) -> int {
   if save_project(p,orig_manifest,lock,old,changed) {return 1}
   return show_tree(g)
 }
+fn find_airbug_bin() -> str {
+  let c1=tool("tests")
+  let m1=io_stat(c1,1)&61440
+  if m1==32768 || m1==40960 {return c1}
+  let c2="/Users/themoretheless/Documents/Sources/tokenizer/tools/tests/build/tests"
+  let m2=io_stat(c2,1)&61440
+  if m2==32768 || m2==40960 {return c2}
+  return ""
+}
+fn forward_airbug(subcmd:str) -> int {
+  let bin=find_airbug_bin()
+  if !len(bin) {return fail("tests runner not found; build tools/tests first")}
+  mut args=bytes(256)
+  arg(args,bin)
+  mut start=1
+  if len(subcmd) {
+    if io_argc()>1 && (same(io_arg(1),"list") || same(io_arg(1),"plugins") || same(io_arg(1),"init") || same(io_arg(1),"help")) {
+      arg(args,io_arg(1))
+      start=2
+    } else {
+      arg(args,subcmd)
+    }
+  }
+  for i in irange(start,io_argc()) {arg(args,io_arg(i))}
+  return execute(args,-1,-1)
+}
+fn wants_airbug_test() -> int {
+  for i in irange(1,io_argc()) {
+    let a=io_arg(i)
+    if same(a,"--engine") || same(a,"-e") || same(a,"--engines") || same(a,"--root") ||
+       same(a,"--filter") || same(a,"-f") || same(a,"--group") || same(a,"-g") || same(a,"--platform") || same(a,"--tag") || same(a,"--retries") || same(a,"--jobs") || same(a,"-j") ||
+       same(a,"--fail-fast") || same(a,"--junit") || same(a,"--json") || same(a,"--html") || same(a,"--allure") ||
+       same(a,"--out") || same(a,"-o") || same(a,"--title") || same(a,"--update-snapshots") ||
+       same(a,"--cmd") || same(a,"--config") || same(a,"-c") || same(a,"--profile") ||
+       same(a,"-p") || same(a,"--plugin") || same(a,"--plugins") || same(a,"--reporter") ||
+       same(a,"--reporters") || same(a,"--parser") || same(a,"--env") ||
+       same(a,"--otlp-endpoint") || same(a,"--quiet") || same(a,"-q") ||
+       same(a,"list") || same(a,"plugins") || same(a,"init") {
+      return 1
+    }
+  }
+  return !len(find_project())
+}
 fn cli() -> int {
   let cmd=io_arg(0)
+  if same(cmd,"doc") {return cmd_doc(1)}
   if !len(cmd) || same(cmd,"help") || same(cmd,"--help") || same(cmd,"-h") {return help()}
   if same(cmd,"--version") || same(cmd,"-V") {line(1,cat("rush ",rush_version()));return 0}
   if begins(cmd,"-") || ends(cmd,".r") {return forward(0)}
+  if same(cmd,"bench") || same(cmd,"hub") || same(cmd,"up") || same(cmd,"dev") || same(cmd,"dashboard") {return forward_airbug(cmd)}
+  if same(cmd,"test") && wants_airbug_test() {return forward_airbug("run")}
   mut opt=parse_args(cmd)
   if len(opt.error) {return fail(opt.error)}
   if same(cmd,"new") {

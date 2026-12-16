@@ -300,6 +300,22 @@ _rush_asm_u8_hash:
     mov x0, #0
     ret
 
+// int64_t _rush_asm_str_eq(const RushAsmStr *x0_a, const RushAsmStr *x1_b)
+.globl _rush_asm_str_eq
+_rush_asm_str_eq:
+    cbz x0, .Lu8eq_false
+    cbz x1, .Lu8eq_false
+    cmp x0, x1
+    b.eq .Lu8eq_true
+    ldr x2, [x0, #STR_LEN_OFF]
+    ldr x3, [x1, #STR_LEN_OFF]
+    cmp x2, x3
+    b.ne .Lu8eq_false
+    cbz x2, .Lu8eq_true
+    add x4, x0, #STR_DATA_OFF
+    add x5, x1, #STR_DATA_OFF
+    b .Lu8eq_word
+
 // int64_t _rush_asm_u8_eq(const RushAsmBuf *x0_b, int64_t x1_off, int64_t x2_len, const RushAsmStr *x3_s)
 .globl _rush_asm_u8_eq
 _rush_asm_u8_eq:

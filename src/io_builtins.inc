@@ -35,9 +35,14 @@ Lname_$0:
     IO_ENTRY mtl_info,  11, 2, 0, TY_INT
     IO_ENTRY mtl_compile,14, 3, 0x880, TY_INT
     IO_ENTRY mtl_buffer,13, 2, 0, TY_INT
+    IO_ENTRY mtl_view_i64,15, 1, 0, TY_I64_BUF
+    IO_ENTRY mtl_view_f64,15, 1, 0, TY_F64_BUF
+    IO_ENTRY mtl_view_u8,14, 1, 0, TY_U8_BUF
     IO_ENTRY mtl_upload,13, 5, 0x700, TY_INT
     IO_ENTRY_W mtl_read, 11, 5, 0x700, TY_INT, 0x04
     IO_ENTRY mtl_run,   10, 6, 0x50, TY_INT
+    IO_ENTRY mtl_dispatch_async,21, 6, 0x50, TY_INT
+    IO_ENTRY mtl_wait,  11, 1, 0, TY_INT
     IO_ENTRY mtl_error, 12, 0, 0, TY_STR
     IO_ENTRY ort_open, 11, 3, TY_STR, TY_INT
     IO_ENTRY ort_close,12, 1, 0, TY_INT

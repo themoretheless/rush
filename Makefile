@@ -20,6 +20,7 @@ LIB_SRCS := \
 	src/reactor.S \
 	src/debugger.S \
 	src/codegen_x64.S \
+	src/comptime.S \
 	src/lexer.S src/tokens.S \
 	src/jit_compiler.S
 
@@ -28,21 +29,6 @@ LIB_OBJS := $(patsubst src/%.S,$(OBJ)/%.o,$(LIB_SRCS))
 .PHONY: all test test-reload bench clean dirs
 
 all: $(BUILD)/rush $(BUILD)/librush_asm.dylib
-
-# Build the package manager in Rush using the native bootstrap compiler.
-PKG_SRCS := $(addprefix tools/pkg/,base.r versions.r git.r manifest.r resolve.r source.r commands.r main.r)
-
-$(BUILD)/pkg.r: $(PKG_SRCS) VERSION Makefile | dirs
-	@{ printf 'fn rush_version() -> str {return "%s"}\n' "$$(cat VERSION)"; cat $(PKG_SRCS); } > $@.tmp
-	@mv $@.tmp $@
-
-$(BUILD)/pkg.s: $(BUILD)/pkg.r $(BUILD)/rush-asm
-	@$(BUILD)/rush-asm --io --status --check $<
-	@$(BUILD)/rush-asm --io --status --emit-asm $< > $@.tmp
-	@mv $@.tmp $@
-
-$(BUILD)/rush: $(BUILD)/pkg.s $(OBJ)/aot_main.o $(BUILD)/librush_asm.a
-	$(CC) $(LDFLAGS) -Wl,-dead_strip $^ -o $@
 
 dirs:
 	@mkdir -p $(OBJ)
@@ -77,27 +63,31 @@ $(BUILD)/librush_asm.dylib: $(LIB_OBJS)
 		-Wl,-exported_symbol,_rush_asm_free \
 		$^ -o $@
 
-$(BUILD)/rush-asm: $(OBJ)/main.o $(LIB_OBJS)
+$(BUILD)/rush: $(OBJ)/main.o $(LIB_OBJS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
-$(BUILD)/rush-asm-test: $(OBJ)/test_main.o $(LIB_OBJS)
+$(BUILD)/rush-test: $(OBJ)/test_main.o $(LIB_OBJS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
-$(BUILD)/rush-asm-bench: $(OBJ)/bench_main.o $(LIB_OBJS)
+$(BUILD)/rush-bench: $(OBJ)/bench_main.o $(LIB_OBJS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
-test: $(BUILD)/rush-asm $(BUILD)/rush-asm-test
-	$(BUILD)/rush-asm-test
-	@test "$$($(BUILD)/rush-asm tests/std_checks.r)" = 1337
-	@test "$$($(BUILD)/rush-asm tests/structures.r)" = 1337
-	@test "$$($(BUILD)/rush-asm tests/generics_checks.r)" = 1337
+test: $(BUILD)/rush $(BUILD)/rush-test
+	$(BUILD)/rush-test
+	@test "$$($(BUILD)/rush tests/std_checks.r)" = 1337
+	@test "$$($(BUILD)/rush tests/structures.r)" = 1337
+	@test "$$($(BUILD)/rush tests/generics_checks.r)" = 1337
+	@test "$$($(BUILD)/rush tests/comptime_checks.r)" = 1337
+	@test "$$($(BUILD)/rush tests/inline_asm.r)" = 1337
+	@test "$$($(BUILD)/rush tests/try_op.r)" = 1337
+	@test "$$($(BUILD)/rush --io tests/metal_unified.r)" = 1337
 
 # Optional macOS process-level check. Keep Python out of the core build and test.
 test-reload: $(BUILD)/librush_asm.dylib
 	python3 -B tests/reload.py $<
 
-bench: $(BUILD)/rush-asm $(BUILD)/rush-asm-bench
-	./$(BUILD)/rush-asm-bench
+bench: $(BUILD)/rush $(BUILD)/rush-bench
+	./$(BUILD)/rush-bench
 
 clean:
 	rm -rf $(BUILD)
@@ -109,7 +99,7 @@ RUST_BENCH = --locked --manifest-path bench/rust/Cargo.toml --target-dir $(BUILD
 test-rust: $(BUILD)/librush_asm.a
 	cargo test $(RUST_BENCH)
 
-bench-rust: $(BUILD)/rush-asm $(BUILD)/librush_asm.a
+bench-rust: $(BUILD)/rush $(BUILD)/librush_asm.a
 	RUSTFLAGS="-C target-cpu=native" cargo build --release $(RUST_BENCH)
 	./$(BUILD)/rust/release/rush-vs-rust
 
@@ -117,11 +107,11 @@ bench-rust: $(BUILD)/rush-asm $(BUILD)/librush_asm.a
 
 .PHONY: test-io test-aot test-metal
 test-metal: all
-	@set -e; test "$$($(BUILD)/rush-asm --io tests/metal_checks.r)" = 1337; $(BUILD)/rush-asm --io --emit-asm tests/metal_checks.r > $(BUILD)/metal_checks.s; $(CC) $(LDFLAGS) $(BUILD)/metal_checks.s $(OBJ)/aot_main.o $(BUILD)/librush_asm.a -o $(BUILD)/metal_checks; test "$$($(BUILD)/metal_checks)" = 1337; echo "Metal JIT and AOT passed"
+	@set -e; test "$$($(BUILD)/rush --io tests/metal_checks.r)" = 1337; $(BUILD)/rush --io --emit-asm tests/metal_checks.r > $(BUILD)/metal_checks.s; $(CC) $(LDFLAGS) $(BUILD)/metal_checks.s $(OBJ)/aot_main.o $(BUILD)/librush_asm.a -o $(BUILD)/metal_checks; test "$$($(BUILD)/metal_checks)" = 1337; echo "Metal JIT and AOT passed"
 test-aot: all
 	python3 -B tests/test_aot.py $(BUILD)
 
-test-io: $(BUILD)/rush-asm
+test-io: $(BUILD)/rush
 	python3 -B tests/test_io.py $<
 
 .PHONY: dist
@@ -138,7 +128,7 @@ test-concurrency-mut: all
 	python3 -B tests/test_concurrency_mut.py $(BUILD)
 test-diagnostics: all
 	python3 -B tests/test_diagnostics.py $(BUILD)
-test-debug: $(BUILD)/rush-asm
+test-debug: $(BUILD)/rush
 	python3 -B tests/test_debugger.py $(BUILD)
 test-trace-reflect: all
 	python3 -B tests/test_trace_reflect.py $(BUILD)

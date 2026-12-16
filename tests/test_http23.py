@@ -10,7 +10,7 @@ import threading
 import time
 
 build = Path(sys.argv[1]).resolve()
-compiler = build / "rush-asm"
+compiler = build / "rush"
 root_dir = Path(__file__).resolve().parent.parent
 h2_example = root_dir / "examples" / "http2_client.r"
 h3_example = root_dir / "examples" / "http3_client.r"

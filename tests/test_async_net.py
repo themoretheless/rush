@@ -9,7 +9,7 @@ import time
 import tempfile
 
 build = Path(sys.argv[1]).resolve()
-compiler = build / "rush-asm"
+compiler = build / "rush"
 http_example = Path(__file__).resolve().parent.parent / "examples" / "http_client.r"
 
 

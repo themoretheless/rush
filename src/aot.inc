@@ -54,6 +54,7 @@ Laot_names:
     AOT_HELPER asm_buf_fill_f64
     AOT_HELPER asm_buf_fill_i64
     AOT_HELPER asm_buf_fill_u8
+    AOT_HELPER asm_str_eq
     AOT_HELPER asm_str_hash
     AOT_HELPER asm_u8_count_records
     AOT_HELPER asm_u8_crc32
@@ -82,6 +83,7 @@ Laot_names:
     AOT_HELPER io_instance
     AOT_HELPER io_template
     AOT_HELPER jit_array_alloc
+    AOT_HELPER jit_array_copy
     AOT_HELPER jit_atomic_alloc
     AOT_HELPER jit_await
     AOT_HELPER jit_buf_alloc

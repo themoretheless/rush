@@ -5,9 +5,9 @@ fn near_f64(a:float,b:float) -> int {return abs(a-b)<0.000000000001}
 fn same3(a:Vec3,b:Vec3) -> int {return length3(a-b)<0.000000000001}
 
 readonly struct PointR { x:int, y:int }
-struct MixedCfg { readonly id:int, priv readonly secret:int, val:int, priv:int }
+struct MixedCfg { pub readonly id:int, readonly secret:int, pub val:int, pub:int }
 fn make_mixed(id:int,sec:int,val:int,p:int) -> MixedCfg {
-  return MixedCfg{id:id,secret:sec,val:val,priv:p}
+  return MixedCfg{id:id,secret:sec,val:val,pub:p}
 }
 fn sum_ro(b: readonly f64_buf) -> float {
   return buf_iter(b) | sum()
@@ -27,10 +27,10 @@ fn readonly_checks() -> int {
   if !near_f64(mat2.data[0],7.5) || mat2.rows!=2 {return 162}
   mut mx=make_mixed(10,77,5,11)
   mx.val=8
-  mx.priv=22
-  if mx.id!=10 || mx.secret!=77 || mx.val!=8 || mx.priv!=22 {return 163}
+  mx.pub=22
+  if mx.id!=10 || mx.secret!=77 || mx.val!=8 || mx.pub!=22 {return 163}
   let mx2=MixedCfg{..mx,id:20}
-  if mx2.id!=20 || mx2.secret!=77 || mx2.val!=8 || mx2.priv!=22 {return 164}
+  if mx2.id!=20 || mx2.secret!=77 || mx2.val!=8 || mx2.pub!=22 {return 164}
   let ro_x=10
   mut rw_x=ro_x
   rw_x+=5

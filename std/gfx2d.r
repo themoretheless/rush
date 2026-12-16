@@ -1,27 +1,98 @@
+//! 2D RGBA8 software canvas rasterizer and lossless uncompressed PNG encoder.
+
 // Straight-alpha RGBA8, pixels in row-major order. Integer coordinates
 // are pixel centers. Origin is top left. All drawing clips to the canvas.
-readonly struct Canvas {width:int, height:int, pixels:u8_buf}
 
-fn canvas(width:int,height:int) -> Canvas {
+/// # 2D RGBA8 Canvas (`Canvas`)
+///
+/// Straight-alpha RGBA8 pixel buffer in row-major order (top-left origin).
+///
+/// ## Fields
+/// - `width: int` — width in pixels (`1..8192`)
+/// - `height: int` — height in pixels (`1..8192`)
+/// - `pixels: u8_buf` — packed RGBA8 byte buffer of length `4 * width * height`
+readonly struct Canvas {pub width: int, pub height: int, pub pixels: u8_buf}
+
+/// Allocates a blank RGBA8 `Canvas` of dimensions `width x height`.
+///
+/// ## Params
+/// - `width: int` — width in pixels (`1..8192`)
+/// - `height: int` — height in pixels (`1..8192`)
+///
+/// ## Returns
+/// - `Canvas` — initialized zero-filled RGBA8 canvas
+///
+/// ## Errors
+/// - `Canvas { width: 0, height: 0, ... }` — invalid dimensions or allocation failure
+pub fn canvas(width: int, height: int) -> Canvas {
   if width>0 && height>0 && width<=8192 && height<=8192 {
     mut data=u8_buf(4*width*height)
     if len(data)==4*width*height {return Canvas{width:width,height:height,pixels:data}}
   }
   return Canvas{width:0,height:0,pixels:u8_buf(0)}
 }
-fn canvas_valid(c:Canvas) -> int {
+
+/// Checks whether `c` has valid dimensions and `len(c.pixels) == 4 * width * height`.
+///
+/// ## Params
+/// - `c: Canvas` — target canvas
+///
+/// ## Returns
+/// - `int` — `1` if valid, `0` otherwise
+pub fn canvas_valid(c: Canvas) -> int {
   return c.width>0 && c.height>0 && c.width<=8192 && c.height<=8192 && len(c.pixels)==4*c.width*c.height
 }
-fn color_byte(x:int) -> int {
+
+/// Clamps an integer color channel value `x` to `[0, 255]`.
+///
+/// ## Params
+/// - `x: int` — channel intensity
+///
+/// ## Returns
+/// - `int` — clamped byte in `0..255`
+pub fn color_byte(x: int) -> int {
   if x<0 {return 0}
   if x>255 {return 255}
   return x
 }
-fn rgba(r:int,g:int,b:int,a:int) -> int {
+
+/// Packs clamped `(r, g, b, a)` channels into a little-endian RGBA8 `int`.
+///
+/// ## Params
+/// - `r: int` — red channel (`0..255`)
+/// - `g: int` — green channel (`0..255`)
+/// - `b: int` — blue channel (`0..255`)
+/// - `a: int` — alpha channel (`0..255`)
+///
+/// ## Returns
+/// - `int` — packed 32-bit RGBA8 value
+pub fn rgba(r: int, g: int, b: int, a: int) -> int {
   return color_byte(r)+(color_byte(g)<<8)+(color_byte(b)<<16)+(color_byte(a)<<24)
 }
-fn rgb(r:int,g:int,b:int) -> int {return rgba(r,g,b,255)}
-fn clear(mut c:Canvas,color:int) -> int {
+
+/// Packs clamped opaque `(r, g, b)` channels with alpha `255`.
+///
+/// ## Params
+/// - `r: int` — red channel (`0..255`)
+/// - `g: int` — green channel (`0..255`)
+/// - `b: int` — blue channel (`0..255`)
+///
+/// ## Returns
+/// - `int` — packed opaque RGBA8 color
+pub fn rgb(r: int, g: int, b: int) -> int {return rgba(r,g,b,255)}
+
+/// Fills the entire canvas `c` with `color` using exponential doubling copies.
+///
+/// ## Params
+/// - `c: Canvas` — mutable target canvas
+/// - `color: int` — packed RGBA8 fill color
+///
+/// ## Returns
+/// - `int` — `1` on success
+///
+/// ## Errors
+/// - `0` — invalid canvas or copy failure
+pub fn clear(mut c: Canvas, color: int) -> int {
   if !canvas_valid(c) {return 0}
   u8_put_le(c.pixels,0,4,color)
   mut used=4
@@ -33,11 +104,38 @@ fn clear(mut c:Canvas,color:int) -> int {
   }
   return 1
 }
-fn pixel(c:Canvas,x:int,y:int) -> int {
+
+/// Reads the packed RGBA8 pixel at `(x, y)`.
+///
+/// ## Params
+/// - `c: Canvas` — source canvas
+/// - `x: int` — pixel X coordinate
+/// - `y: int` — pixel Y coordinate
+///
+/// ## Returns
+/// - `int` — packed RGBA8 pixel value
+///
+/// ## Errors
+/// - `0` — coordinate outside canvas bounds
+pub fn pixel(c: Canvas, x: int, y: int) -> int {
   if x<0 || x>=c.width || y<0 || y>=c.height {return 0}
   return u8_le(c.pixels,(y*c.width+x)*4,4)
 }
-fn put_pixel(mut c:Canvas,x:int,y:int,color:int) -> int {
+
+/// Alpha-blends `color` onto canvas `c` at `(x, y)` with bounds clipping.
+///
+/// ## Params
+/// - `c: Canvas` — mutable target canvas
+/// - `x: int` — pixel X coordinate
+/// - `y: int` — pixel Y coordinate
+/// - `color: int` — packed straight-alpha RGBA8 color
+///
+/// ## Returns
+/// - `int` — `1` if in bounds (including alpha `0` no-op)
+///
+/// ## Errors
+/// - `0` — coordinate outside canvas bounds
+pub fn put_pixel(mut c: Canvas, x: int, y: int, color: int) -> int {
   if x<0 || x>=c.width || y<0 || y>=c.height {return 0}
   mut data=c.pixels
   let offset=(y*c.width+x)*4
@@ -56,7 +154,21 @@ fn put_pixel(mut c:Canvas,x:int,y:int,color:int) -> int {
 
 // Clip the parametric segment before rasterizing. Even an off-screen
 // segment spanning millions of pixels takes at most max(width,height) steps.
-fn line(mut c:Canvas,a:Vec2,b:Vec2,color:int) -> int {
+
+/// Clips and rasterizes a 2D line segment from `a` to `b` onto canvas `c`.
+///
+/// ## Params
+/// - `c: Canvas` — mutable target canvas
+/// - `a: Vec2` — start endpoint in pixel coordinates
+/// - `b: Vec2` — end endpoint in pixel coordinates
+/// - `color: int` — packed RGBA8 color
+///
+/// ## Returns
+/// - `int` — `1` if segment intersects viewport and was drawn
+///
+/// ## Errors
+/// - `0` — invalid canvas, huge coordinates, or segment fully outside viewport
+pub fn line(mut c: Canvas, a: Vec2, b: Vec2, color: int) -> int {
   if !canvas_valid(c) {return 0}
   mut lo=0.0
   mut hi=1.0
@@ -96,7 +208,18 @@ fn line(mut c:Canvas,a:Vec2,b:Vec2,color:int) -> int {
   }
   return 1
 }
-fn fill_rect(mut c:Canvas,origin:Vec2,size:Vec2,color:int) -> int {
+
+/// Fills an axis-aligned rectangle `(origin, size)` onto canvas `c`, clipped to bounds.
+///
+/// ## Params
+/// - `c: Canvas` — mutable target canvas
+/// - `origin: Vec2` — top-left corner
+/// - `size: Vec2` — positive width and height
+/// - `color: int` — packed RGBA8 color
+///
+/// ## Returns
+/// - `int` — `1` if at least one pixel was drawn, `0` if invalid/empty/offscreen
+pub fn fill_rect(mut c: Canvas, origin: Vec2, size: Vec2, color: int) -> int {
   if !canvas_valid(c) || !(size.x>0.0 && size.y>0.0) {return 0}
   let x0=int(clamp(ceil(origin.x),0,c.width))
   let y0=int(clamp(ceil(origin.y),0,c.height))
@@ -107,7 +230,18 @@ fn fill_rect(mut c:Canvas,origin:Vec2,size:Vec2,color:int) -> int {
   }
   return x1>x0 && y1>y0
 }
-fn fill_circle(mut c:Canvas,center:Vec2,radius:float,color:int) -> int {
+
+/// Fills a rasterized circle centered at `center` with `radius` onto canvas `c`.
+///
+/// ## Params
+/// - `c: Canvas` — mutable target canvas
+/// - `center: Vec2` — circle center in pixel coordinates
+/// - `radius: float` — non-negative finite radius
+/// - `color: int` — packed RGBA8 color
+///
+/// ## Returns
+/// - `int` — `1` if at least one pixel was drawn, `0` otherwise
+pub fn fill_circle(mut c: Canvas, center: Vec2, radius: float, color: int) -> int {
   if !canvas_valid(c) || !(radius>=0.0 && radius<=1000000000000.0) {return 0}
   let low=int(clamp(ceil(center.y-radius),0,c.height))
   let high=int(clamp(floor(center.y+radius)+1.0,0,c.height))
@@ -127,18 +261,49 @@ fn fill_circle(mut c:Canvas,center:Vec2,radius:float,color:int) -> int {
 
 // Lossless PNG with uncompressed DEFLATE blocks. Works without --io.
 // A row (filter byte and RGBA) always fits in one 65535-byte block.
-fn png_be32(mut data:u8_buf,p:int,x:int) -> int {
+
+/// Writes 32-bit unsigned integer `x` in big-endian byte order at `data[p..p+4]`.
+///
+/// ## Params
+/// - `data: u8_buf` — destination byte buffer
+/// - `p: int` — byte offset
+/// - `x: int` — 32-bit integer value
+///
+/// ## Returns
+/// - `int` — next byte offset `p + 4`
+pub fn png_be32(mut data: u8_buf, p: int, x: int) -> int {
   data[p]=(x>>24)&255
   data[p+1]=(x>>16)&255
   data[p+2]=(x>>8)&255
   data[p+3]=x&255
   return p+4
 }
-fn png_chunk(mut data:u8_buf,p:int,n:int) -> int {
+
+/// Finalizes a PNG chunk starting at offset `p` with payload length `n` and CRC32.
+///
+/// ## Params
+/// - `data: u8_buf` — destination byte buffer containing chunk type + payload
+/// - `p: int` — chunk header byte offset
+/// - `n: int` — payload byte length
+///
+/// ## Returns
+/// - `int` — byte offset immediately following the chunk CRC32
+pub fn png_chunk(mut data: u8_buf, p: int, n: int) -> int {
   png_be32(data,p,n)
   return png_be32(data,p+n+8,u8_crc32(data,p+4,n+4,0))
 }
-fn png_bytes(c:Canvas) -> u8_buf {
+
+/// Encodes valid canvas `c` into an uncompressed lossless RGBA PNG byte buffer.
+///
+/// ## Params
+/// - `c: Canvas` — valid source canvas
+///
+/// ## Returns
+/// - `u8_buf` — complete PNG byte stream
+///
+/// ## Errors
+/// - `u8_buf(0)` — invalid canvas or allocation failure
+pub fn png_bytes(c: Canvas) -> u8_buf {
   if !canvas_valid(c) {return u8_buf(0)}
   let row=c.width*4+1
   let step=65535/row
@@ -184,7 +349,19 @@ fn png_bytes(c:Canvas) -> u8_buf {
 }
 
 // Create a new file only. Existing output stays untouched on collision.
-fn save_png(c:Canvas,path:str) -> int {
+
+/// Encodes canvas `c` and writes a new PNG file at `path` (requires `--io`).
+///
+/// ## Params
+/// - `c: Canvas` — valid source canvas
+/// - `path: str` — destination file path (must not already exist)
+///
+/// ## Returns
+/// - `int` — `1` on complete write and close
+///
+/// ## Errors
+/// - `0` — invalid canvas, existing file collision, or I/O failure
+pub fn save_png(c: Canvas, path: str) -> int {
   let data=png_bytes(c)
   if !len(data) {return 0}
   let fd=io_open(path,2)

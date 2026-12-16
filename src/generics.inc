@@ -178,6 +178,11 @@
     bl .Ladvance
     b 02b
 03:
+    cmp w0, #TOK_KW_DYN
+    b.ne 04f
+    bl .Ladvance
+    b 02b
+04:
     cmp w0, #TOK_LPAREN
     b.ne 01f
     bl .Lskip_paren_block
@@ -200,6 +205,20 @@
 1:
     ldr x9, [x19, #COMP_PENDING_GT]
     cbnz x9, 9f
+    bl .Lpeek_kind
+    cmp w0, #TOK_COLON
+    b.ne 11f
+    bl .Lpeek_next_kind
+    cmp w0, #TOK_COLON
+    b.ne 11f
+    bl .Ladvance
+    bl .Ladvance
+    bl .Lpeek_kind
+    cmp w0, #TOK_IDENT
+    b.ne 9f
+    bl .Ladvance
+    b 1b
+11:
     bl .Lpeek_kind
     cmp w0, #TOK_LBRACKET
     b.ne 9f
@@ -261,6 +280,8 @@
     str x22, [x20, x21, lsl #3]
     add w21, w21, #1
     bl .Ladvance
+    bl .Lskip_tparam_bound
+    cbnz w0, .Lptl_reject
     mov w0, #TOK_COMMA
     bl .Lmatch
     cbnz w0, 1b
@@ -364,6 +385,28 @@
     b.eq .Lpt_tuple
     cmp w0, #TOK_LBRACE
     b.eq .Lpt_record
+    cmp w0, #TOK_KW_DYN
+    b.ne 01f
+    bl .Ladvance
+    bl .Lpeek_kind
+    cmp w0, #TOK_IDENT
+    b.ne .Lpt_err_after
+    bl .Lcur_tok
+    bl .Lfind_trait
+    cmp x0, #0
+    b.lt .Lpt_err_after
+    mov x2, #COMP_TRAITS_OFF
+    add x2, x19, x2
+    mov x3, #TRAIT_SIZE
+    mul x3, x0, x3
+    add x2, x2, x3
+    ldr w0, [x2, #TRAIT_DYN_SID_OFF]
+    add w21, w0, #TY_STRUCT_BASE
+    ldr w9, [x2, #TRAIT_NTPARAMS_OFF]
+    cbnz w9, .Lpt_err_after
+    bl .Ladvance
+    b .Lpt_opt_array
+01:
     cmp w0, #TOK_IDENT
     b.ne .Lpt_err
     bl .Lcur_tok
@@ -378,6 +421,26 @@
     ldr x9, [x19, #COMP_PENDING_GT]
     cbnz x9, .Lpt_ret_w21
     bl .Lpeek_kind
+    cmp w0, #TOK_COLON
+    b.ne 100f
+    bl .Lpeek_next_kind
+    cmp w0, #TOK_COLON
+    b.ne 100f
+    bl .Ladvance                // ':'
+    bl .Ladvance                // ':'
+    bl .Lpeek_kind
+    cmp w0, #TOK_IDENT
+    b.ne .Lpt_err_after
+    bl .Lcur_tok
+    mov x1, x0
+    mov w0, w21
+    bl .Lresolve_assoc_type
+    cmp w0, #0
+    b.lt .Lpt_err_after
+    mov w21, w0
+    bl .Ladvance                // consume assoc ident
+100:
+    bl .Lpeek_kind
     cmp w0, #TOK_LBRACKET
     b.ne .Lpt_ret_w21
     bl .Ladvance
@@ -385,10 +448,17 @@
     cmp w0, #TOK_RBRACKET
     b.ne .Lpt_err_after
     bl .Ladvance
+    tst w21, #(TY_ARRAY | TY_TASK)
+    b.ne .Lpt_err_after
+    bic w21, w21, #TY_CONST
+    cbz w21, 101f
+    cmp w21, #TY_FLOAT
+    b.eq 101f
+    cmp w21, #TY_STR
+    b.eq 101f
     cmp w21, #TY_STRUCT_BASE
     b.lo .Lpt_err_after
-    cmp w21, #TY_TASK
-    b.hs .Lpt_err_after
+101:
     orr w21, w21, #TY_ARRAY
     b .Lpt_ret_w21
 
@@ -546,10 +616,10 @@
 
 .Lpt_is_int:
     mov w21, #TY_INT
-    b .Lpt_prim_no_arr
+    b .Lpt_prim_arr_ok
 .Lpt_is_flt:
     mov w21, #TY_FLOAT
-    b .Lpt_prim_no_arr
+    b .Lpt_prim_arr_ok
 .Lpt_is_ibuf:
     mov w21, #TY_I64_BUF
     b .Lpt_prim_no_arr
@@ -561,7 +631,19 @@
     b .Lpt_prim_no_arr
 .Lpt_is_str:
     mov w21, #TY_STR
-    b .Lpt_prim_no_arr
+.Lpt_prim_arr_ok:
+    ldr x9, [x19, #COMP_PENDING_GT]
+    cbnz x9, .Lpt_ret_w21
+    bl .Lpeek_kind
+    cmp w0, #TOK_LBRACKET
+    b.ne .Lpt_ret_w21
+    bl .Ladvance
+    bl .Lpeek_kind
+    cmp w0, #TOK_RBRACKET
+    b.ne .Lpt_err_after
+    bl .Ladvance
+    orr w21, w21, #TY_ARRAY
+    b .Lpt_ret_w21
 .Lpt_is_atomic:
     mov w21, #TY_ATOMIC_I64
 .Lpt_prim_no_arr:
@@ -719,6 +801,14 @@
 
 2:
     // Recursion guard & StructDef table capacity check
+    ldr x0, [x23, #GSDEF_TOK_OFF]
+    mov x1, x21
+    mov x2, x22
+    bl .Lcheck_tparam_bounds
+    cbz w0, 21f
+    RUSH_REJECT
+    b .Ligs_reject_early
+21:
     ldr x9, [x19, #COMP_INST_DEPTH]
     cmp x9, #32
     b.hs .Ligs_reject_early
@@ -762,6 +852,8 @@
     str wzr, [x25, #SDEF_VPAY_MASK_OFF]
     str wzr, [x25, #SDEF_IS_TUPLE_OFF]
     str wzr, [x25, #SDEF_IS_RECORD_OFF]
+    str wzr, [x25, #SDEF_METHOD_HEAD_OFF]
+    str wzr, [x25, #SDEF_IS_DYN_OFF]
     ldr w9, [x23, #GSDEF_IS_CONST_OFF]
     str w9, [x25, #SDEF_IS_CONST_OFF]
     ldr x9, [x23, #GSDEF_BODY_TOK_OFF]
@@ -1308,6 +1400,12 @@
     tbnz w20, #14, .Lutp_fail
     tbz w20, #15, .Lutp_fail
     and w27, w20, #0x7FFF
+    bic w27, w27, #TY_CONST
+    cbz w27, 2f
+    cmp w27, #TY_FLOAT
+    b.eq 2f
+    cmp w27, #TY_STR
+    b.eq 2f
     cmp w27, #TY_STRUCT_BASE
     b.lo .Lutp_fail
     b 2f

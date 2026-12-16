@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 build = Path(sys.argv[1]).resolve()
-compiler = build / "rush-asm"
+compiler = build / "rush"
 
 cases = [
     (

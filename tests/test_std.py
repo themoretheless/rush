@@ -12,7 +12,7 @@ import zlib
 
 root = Path(__file__).resolve().parents[1]
 build = Path(sys.argv[1]).resolve()
-rush = build / "rush-asm"
+rush = build / "rush"
 
 
 def run(*args, reject=False):

@@ -83,6 +83,8 @@
     mov w9, #1
     str w9, [x24, #SDEF_IS_RECORD_OFF]
     str wzr, [x24, #SDEF_IS_CONST_OFF]
+    str wzr, [x24, #SDEF_METHOD_HEAD_OFF]
+    str wzr, [x24, #SDEF_IS_DYN_OFF]
     str w21, [x24, #SDEF_NFIELDS_OFF]
     add x4, x24, #SDEF_FIELDS_OFF
     mov w5, #0

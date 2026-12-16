@@ -115,6 +115,7 @@ Lmt_selectors:
     MTL_SELECTOR wait, waitUntilCompleted
     MTL_SELECTOR status, status
     MTL_SELECTOR error, error
+    MTL_SELECTOR retain, retain
     .quad 0
 
 .text

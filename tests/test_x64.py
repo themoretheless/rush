@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Tests for the unified `rush-asm --target=x86_64` cross-target codegen."""
+"""Tests for the unified `rush --target=x86_64` cross-target codegen."""
 import os
 import subprocess
 import sys
 import tempfile
 
 BUILD_DIR = sys.argv[1] if len(sys.argv) > 1 else "build"
-RUSH = os.path.join(BUILD_DIR, "rush-asm")
+RUSH = os.path.join(BUILD_DIR, "rush")
 
 DRIVER_C = r"""
 #include <stdio.h>
@@ -90,4 +90,4 @@ fib(20) + add6(1, 2, 3, 4, 5, 6)
 
 if __name__ == "__main__":
     test_unified_x64_target()
-    print("Unified rush-asm --target=x86_64 tests passed (Mach-O x86_64 AOT, let/mut, if/while/break, fib(20), 6-arg ABI, inline asm)")
+    print("Unified rush --target=x86_64 tests passed (Mach-O x86_64 AOT, let/mut, if/while/break, fib(20), 6-arg ABI, inline asm)")

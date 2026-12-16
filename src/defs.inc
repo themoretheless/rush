@@ -184,6 +184,11 @@
 #define TOK_SHR                 66
 #define TOK_PERCENT_EQ          67
 #define TOK_KW_SCOPE            68
+#define TOK_QUESTION            69
+#define TOK_KW_IMPL             70
+#define TOK_KW_TRAIT            71
+#define TOK_KW_DYN              72
+#define TOK_KW_TYPE             73
 
 // Single-owner session region. Chunks beyond the primary are linked.
 #define REGION_PRIMARY          0
