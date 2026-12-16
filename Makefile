@@ -18,6 +18,7 @@ LIB_SRCS := \
 	src/math.S src/simd.S src/bitmaps.S src/vectors.S src/matvec.S src/topk.S src/gather.S src/scatter.S src/template.S \
 	src/runtime.S \
 	src/reactor.S \
+	src/code_mode.S \
 	src/debugger.S \
 	src/codegen_x64.S \
 	src/comptime.S \
@@ -26,9 +27,11 @@ LIB_SRCS := \
 
 LIB_OBJS := $(patsubst src/%.S,$(OBJ)/%.o,$(LIB_SRCS))
 
-.PHONY: all test test-reload bench clean dirs
+.PHONY: all mcp test test-reload bench clean dirs
 
-all: $(BUILD)/rush $(BUILD)/librush_asm.dylib
+all: $(BUILD)/rush $(BUILD)/librush_asm.dylib $(BUILD)/rush-mcp
+
+mcp: $(BUILD)/rush $(BUILD)/rush-mcp
 
 dirs:
 	@mkdir -p $(OBJ)
@@ -61,10 +64,14 @@ $(BUILD)/librush_asm.dylib: $(LIB_OBJS)
 		-Wl,-exported_symbol,_rush_asm_compile \
 		-Wl,-exported_symbol,_rush_asm_exec \
 		-Wl,-exported_symbol,_rush_asm_free \
+		-Wl,-exported_symbol,_rush_code_mode_set_handler \
 		$^ -o $@
 
 $(BUILD)/rush: $(OBJ)/main.o $(LIB_OBJS)
 	$(CC) $(LDFLAGS) $^ -o $@
+
+$(BUILD)/rush-mcp: tools/rush_mcp.c | dirs
+	$(CC) $(LDFLAGS) -O2 -Wall -Wextra $< -o $@
 
 $(BUILD)/rush-test: $(OBJ)/test_main.o $(LIB_OBJS)
 	$(CC) $(LDFLAGS) $^ -o $@

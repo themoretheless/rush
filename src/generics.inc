@@ -542,7 +542,7 @@
     add x1, x1, .Ls_Task@PAGEOFF
     mov w2, #4
     bl .Ltok_eq
-    cbz w0, .Lpt_chk_gstruct_start
+    cbz w0, .Lpt_chk_mutex_type
     ldr x9, [x19, #COMP_PENDING_GT]
     cbnz x9, .Lpt_err_after
     bl .Lpeek_kind
@@ -563,6 +563,74 @@
     cmp w0, #TOK_LBRACKET
     b.eq .Lpt_err_after
     b .Lpt_ret_w21
+
+.Lpt_chk_mutex_type:
+    // Mutex<T> type constructor
+    mov x0, x20
+    adrp x1, .Ls_Mutex_type@PAGE
+    add x1, x1, .Ls_Mutex_type@PAGEOFF
+    mov w2, #5
+    bl .Ltok_eq
+    cbz w0, .Lpt_chk_gstruct_start
+    ldr x9, [x19, #COMP_PENDING_GT]
+    cbnz x9, .Lpt_err_after
+    bl .Lpeek_kind
+    cmp w0, #TOK_LT
+    b.ne .Lpt_err_after
+    bl .Ladvance
+    bl .Lparse_type
+    mov w21, w0
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, .Lpt_err_ret_int
+    bl .Lexpect_gt
+    cbnz w0, .Lpt_err_ret_int
+    tbnz w21, #14, .Lpt_err_after
+    ldr x22, [x19, #COMP_NSTRUCTS]
+    mov x23, #0
+1:
+    cmp x23, x22
+    b.hs 2f
+    add x2, x19, #COMP_STRUCTS_OFF
+    lsl x3, x23, #11
+    add x4, x2, x3
+    ldr w9, [x4, #SDEF_IS_MUTEX_OFF]
+    cbz w9, 10f
+    ldr w9, [x4, #(SDEF_FIELDS_OFF + SFLD_TY_OFF)]
+    cmp w9, w21
+    b.eq 3f
+10:
+    add x23, x23, #1
+    b 1b
+2:
+    cmp x22, #MAX_STRUCTS
+    b.hs .Lpt_err_after
+    mov x23, x22
+    add x2, x19, #COMP_STRUCTS_OFF
+    lsl x3, x23, #11
+    add x4, x2, x3
+    str xzr, [x4, #SDEF_HASH_OFF]
+    adrp x9, .Ls_mutex@PAGE
+    add x9, x9, .Ls_mutex@PAGEOFF
+    str x9, [x4, #SDEF_PTR_OFF]
+    mov w9, #5
+    str w9, [x4, #SDEF_LEN_OFF]
+    mov w9, #1
+    str w9, [x4, #SDEF_NFIELDS_OFF]
+    str wzr, [x4, #SDEF_GEN_ID_OFF]
+    str wzr, [x4, #SDEF_IS_ENUM_OFF]
+    str wzr, [x4, #SDEF_VPAY_MASK_OFF]
+    str wzr, [x4, #SDEF_IS_TUPLE_OFF]
+    str w9, [x4, #SDEF_IS_CONST_OFF]
+    str wzr, [x4, #SDEF_IS_RECORD_OFF]
+    str w9, [x4, #SDEF_IS_MUTEX_OFF]
+    str wzr, [x4, #SDEF_METHOD_HEAD_OFF]
+    str wzr, [x4, #SDEF_IS_DYN_OFF]
+    str w21, [x4, #(SDEF_FIELDS_OFF + SFLD_TY_OFF)]
+    add x22, x22, #1
+    str x22, [x19, #COMP_NSTRUCTS]
+3:
+    add w21, w23, #TY_STRUCT_BASE
+    b .Lpt_opt_array
 
 .Lpt_chk_gstruct_start:
     // 2. Generic struct instantiation: GStruct<Type1, ...>

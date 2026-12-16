@@ -139,6 +139,179 @@ def cache_oracle():
     compare(source, b"1337\n")
 
 
+def transformer_oracle():
+    rng = random.Random(9012)
+    vocab, dim, n_heads, n_kv_heads, head_dim, hidden = 6, 4, 2, 1, 2, 6
+    eps, rope_base = 1e-5, 10000.0
+
+    def mat(r, c):
+        return [[rng.uniform(-0.5, 0.5) for _ in range(c)] for _ in range(r)]
+
+    def vec(n):
+        return [rng.uniform(0.5, 1.5) for _ in range(n)]
+
+    emb = mat(vocab, dim)
+    norm_attn = vec(dim)
+    wq = mat(n_heads * head_dim, dim)
+    wk = mat(n_kv_heads * head_dim, dim)
+    wv = mat(n_kv_heads * head_dim, dim)
+    wo = mat(dim, n_heads * head_dim)
+    norm_ffn = vec(dim)
+    w_gate = mat(hidden, dim)
+    w_up = mat(hidden, dim)
+    w_down = mat(dim, hidden)
+    norm_final = vec(dim)
+    lm_head = mat(vocab, dim)
+
+    def py_rms(x, w):
+        s = math.fsum(v * v for v in x) / len(x) + eps
+        inv = 1.0 / math.sqrt(s)
+        return [w[i] * x[i] * inv for i in range(len(x))]
+
+    def py_matvec(m, x):
+        return [math.fsum(row[j] * x[j] for j in range(len(x))) for row in m]
+
+    def py_rope_neox(x, heads, pos):
+        out = list(x)
+        half = head_dim // 2
+        for i in range(half):
+            ang = pos / (rope_base ** ((2 * i) / head_dim))
+            c, s = math.cos(ang), math.sin(ang)
+            for h in range(heads):
+                o = h * head_dim
+                a, b = out[o + i], out[o + i + half]
+                out[o + i] = a * c - b * s
+                out[o + i + half] = a * s + b * c
+        return out
+
+    def py_lcg_next(state):
+        state = (state * 25214903917 + 11) & 281474976710655
+        return state, ((state >> 16) & 2147483647) / 2147483648.0
+
+    def py_sample(logits, temp, top_k, top_p, min_p, state):
+        if temp == 0.0:
+            return max(range(len(logits)), key=lambda i: (logits[i], -i)), state
+        scaled = [v / temp for v in logits]
+        mx = max(scaled)
+        exps = [math.exp(v - mx) for v in scaled]
+        denom = math.fsum(exps)
+        probs = [e / denom for e in exps]
+        floor_p = min_p * max(probs)
+        cand = [i for i, p in enumerate(probs) if p >= floor_p]
+        cand.sort(key=lambda i: (-probs[i], i))
+        cand = cand[:top_k] if top_k > 0 else cand
+        cum, keep = 0.0, 1
+        for j, idx in enumerate(cand):
+            cum += probs[idx]
+            keep = j + 1
+            if cum >= top_p:
+                break
+        state, u = py_lcg_next(state)
+        target = u * cum
+        acc = 0.0
+        for idx in cand[:keep]:
+            acc += probs[idx]
+            if acc > target:
+                return idx, state
+        return cand[keep - 1], state
+
+    def emit_mat(name, m):
+        flat = [v for row in m for v in row]
+        lines = [f"mut {name}_b=f64_buf({len(flat)})"]
+        lines.extend(f"{name}_b[{i}]={v:.17f}" for i, v in enumerate(flat))
+        lines.append(f"mut {name}=matrix({len(m)},{len(m[0])},{name}_b)")
+        return lines
+
+    def emit_vec(name, v):
+        lines = [f"mut {name}=f64_buf({len(v)})"]
+        lines.extend(f"{name}[{i}]={val:.17f}" for i, val in enumerate(v))
+        return lines
+
+    code = ["use llm", "fn verify_transformer() -> int {"]
+    for name, m in (
+        ("emb", emb), ("wq", wq), ("wk", wk), ("wv", wv), ("wo", wo),
+        ("w_gate", w_gate), ("w_up", w_up), ("w_down", w_down), ("lm_head", lm_head),
+    ):
+        code.extend(emit_mat(name, m))
+    for name, v in (("na", norm_attn), ("nf", norm_ffn), ("nfin", norm_final)):
+        code.extend(emit_vec(name, v))
+    code.extend([
+        "let w=TransformerWeights{norm_attn:na,wq:wq,wk:wk,wv:wv,wo:wo,norm_ffn:nf,w_gate:w_gate,w_up:w_up,w_down:w_down}",
+        f"mut kv=kv_cache(8,{n_kv_heads},{head_dim},{head_dim})",
+        f"mut sc=transformer_scratch({dim},{n_heads},{n_kv_heads},{head_dim},{hidden})",
+        f"mut x=f64_buf({dim})",
+        f"mut nx=f64_buf({dim})",
+        f"mut logits=f64_buf({vocab})",
+        "mut rng=llm_rng(99)",
+        "mut hist=i64_buf(5)",
+    ])
+
+    k_hist, v_hist = [], []
+    rng_state = (99 ^ 25214903917) & 281474976710655
+    tok = 2
+    tokens_seen = []
+    for pos in range(5):
+        tokens_seen.append(tok)
+        x = list(emb[tok])
+        xb = py_rms(x, norm_attn)
+        q = py_rope_neox(py_matvec(wq, xb), n_heads, pos)
+        k = py_rope_neox(py_matvec(wk, xb), n_kv_heads, pos)
+        v = py_matvec(wv, xb)
+        k_hist.append(k)
+        v_hist.append(v)
+        attn_out = []
+        group = n_heads // n_kv_heads
+        for h in range(n_heads):
+            kv_h = h // group
+            scores = [
+                math.fsum(q[h * head_dim + d] * k_hist[t][kv_h * head_dim + d] for d in range(head_dim))
+                / math.sqrt(head_dim)
+                for t in range(len(k_hist))
+            ]
+            mx = max(scores)
+            exps = [math.exp(s - mx) for s in scores]
+            denom = math.fsum(exps)
+            weights = [e / denom for e in exps]
+            for d in range(head_dim):
+                attn_out.append(math.fsum(weights[t] * v_hist[t][kv_h * head_dim + d] for t in range(len(v_hist))))
+        proj = py_matvec(wo, attn_out)
+        x = [x[i] + proj[i] for i in range(dim)]
+        xb = py_rms(x, norm_ffn)
+        g = py_matvec(w_gate, xb)
+        u = py_matvec(w_up, xb)
+        ffn_h = [(g[i] / (1.0 + math.exp(-g[i])) if g[i] >= 0 else g[i] * math.exp(g[i]) / (1.0 + math.exp(g[i]))) * u[i] for i in range(hidden)]
+        down = py_matvec(w_down, ffn_h)
+        x = [x[i] + down[i] for i in range(dim)]
+        final_logits = py_matvec(lm_head, py_rms(x, norm_final))
+        penalized = list(final_logits)
+        for seen_id in dict.fromkeys(tokens_seen):
+            penalized[seen_id] = penalized[seen_id] / 1.2 if penalized[seen_id] > 0 else penalized[seen_id] * 1.2
+        next_tok, rng_state = py_sample(penalized, 0.7, 4, 0.9, 0.05, rng_state)
+
+        code.extend([
+            f"hist[{pos}]={tok}",
+            f"if !embedding_lookup_into(emb,{tok},x) {{return {pos*10+1}}}",
+            f"if !transformer_layer_into(x,w,kv,sc,{pos},{rope_base},{eps:.10f}) {{return {pos*10+2}}}",
+            f"if !rms_norm_into(x,nfin,{eps:.10f},nx) {{return {pos*10+3}}}",
+            "if !matvec_into(lm_head,nx,logits) {return 99}",
+        ])
+        for d, ref in enumerate(final_logits):
+            code.append(f"if !(abs(logits[{d}]-({ref:.17f}))<0.00000000001) {{return {pos*10+4}}}")
+        code.extend([
+            f"mut subh=i64_buf({pos+1})",
+            f"buf_copy(subh,0,hist,0,{pos+1})",
+            "if !apply_repetition_penalty_into(logits,subh,1.2) {return 98}",
+            "let nt=sample_token(logits,0.7,4,0.9,0.05,rng)",
+            f"if nt!={next_tok} {{return {pos*10+5}}}",
+        ])
+        tok = next_tok
+
+    code.extend(["return 1337}", "verify_transformer()"])
+    source = tmp / "transformer_oracle.r"
+    source.write_text("\n".join(code))
+    compare(source, b"1337\n")
+
+
 def diagnostics():
     for text in (
         "use unknown\n1",
@@ -244,6 +417,7 @@ with tempfile.TemporaryDirectory() as directory:
     compare(root / "examples/kv.r", b"7.386351\n")
     compare(root / "examples/math.r", b"6.324555\n")
     compare(root / "examples/attention.r", b"1\n")
+    compare(root / "examples/transformer.r", b"55\n")
     for n, (expr, answer) in enumerate((
         ("vec2(1.25, 2)", b"vec2(1.25, 2)\n"),
         ("vec3(2,3,6)*2+vec3(1,2,3)", b"vec3(5, 8, 15)\n"),
@@ -265,6 +439,7 @@ with tempfile.TemporaryDirectory() as directory:
     native_math()
     diagnostics()
     cache_oracle()
+    transformer_oracle()
     embedded("tests/std_checks.r")
     embedded("tests/structures.r")
     example("mesh", 960, 640)

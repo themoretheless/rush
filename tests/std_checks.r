@@ -106,6 +106,35 @@ fn check_llm() -> int {
   if len(result)!=1 || !almost(result[0],2.0+2.0/(exp(1)+1.0)) {return 48}
   if len(attention(q,keys,values,3)) || len(attention(q,keys,values,0)) || len(attention(v,keys,values,1)) {return 49}
   if argmax(k)!= -1 || len(softmax(v)) || len(top_tokens(v,2)) {return 50}
+  if !almost(gelu(0.0),0.0) || !almost(gelu_tanh(0.0),0.0) {return 51}
+  if abs(gelu(1.0)-0.8413447460685429)>0.000000000001 || abs(gelu_tanh(1.0)-gelu(1.0))>0.0005 {return 52}
+  mut lnx=f64_buf(4); lnx[0]=1.0; lnx[1]=2.0; lnx[2]=3.0; lnx[3]=4.0
+  mut lnw=f64_buf(4); buf_fill(lnw,2.0)
+  mut lnb=f64_buf(4); buf_fill(lnb,1.0)
+  let lny=layer_norm(lnx,lnw,lnb,0.0)
+  if len(lny)!=4 || !almost(lny[0],1.0-3.0/sqrt(1.25)) || !almost(lny[3],1.0+3.0/sqrt(1.25)) {return 53}
+  if !layer_norm_into(lnx,lnw,lnb,0.0,lnx) || !almost(lnx[1],lny[1]) {return 54}
+  mut ln_const=f64_buf(2); buf_fill(ln_const,5.0)
+  if len(layer_norm(ln_const,f64_buf(2),f64_buf(2),0.0)) || layer_norm_into(lnx,lnw,lnb,-1.0,lnx) {return 55}
+  mut emb_d=f64_buf(6); emb_d[0]=1.0; emb_d[1]=2.0; emb_d[2]=3.0; emb_d[3]=4.0; emb_d[4]=5.0; emb_d[5]=6.0
+  let emb_m=matrix(3,2,emb_d)
+  mut row=f64_buf(2)
+  if !embedding_lookup_into(emb_m,1,row) || row[0]!=3.0 || row[1]!=4.0 {return 56}
+  if embedding_lookup_into(emb_m,3,row) || embedding_lookup_into(emb_m,-1,row) || !vec_add_into(row,row,row) || row[0]!=6.0 {return 57}
+  mut rx=f64_buf(4); rx[0]=1.0; rx[1]=2.0; rx[2]=3.0; rx[3]=4.0
+  if !rope_neox_into(rx,1,4,1,10000.0) || !almost(rx[0],1.0*cos(1.0)-3.0*sin(1.0)) || !almost(rx[2],1.0*sin(1.0)+3.0*cos(1.0)) {return 58}
+  mut rh=f64_buf(4); rh[0]=1.0; rh[1]=0.0; rh[2]=1.0; rh[3]=0.0
+  if !rope_heads_into(rh,2,2,1,10000.0) || !almost(rh[0],cos(1.0)) || !almost(rh[3],sin(1.0)) {return 59}
+  rx[1]=log(-1)
+  if rope_neox_into(rx,1,4,1,10000.0) || !almost(rx[0],1.0*cos(1.0)-3.0*sin(1.0)) {return 160}
+  mut sl=f64_buf(4); sl[0]=2.0; sl[1]= -2.0; sl[2]=4.0; sl[3]=1.0
+  mut hist=i64_buf(3); hist[0]=2; hist[1]=1; hist[2]=2
+  if !apply_repetition_penalty_into(sl,hist,2.0) || sl[2]!=2.0 || sl[1]!= -4.0 || sl[0]!=2.0 {return 161}
+  mut rng=llm_rng(7)
+  if sample_token(sl,0.0,0,1.0,0.0,rng)!=0 {return 162}
+  if sample_token(sl,1.0,1,1.0,0.0,rng)!=0 || sample_token(sl,1.0,0,0.1,0.9,rng)!=0 {return 163}
+  let s_res=sample_token(sl,0.7,3,0.9,0.05,rng)
+  if s_res<0 || s_res>=4 || sample_token(sl,-1.0,0,1.0,0.0,rng)!= -1 || sample_token(sl,1.0,0,0.0,0.0,rng)!= -1 {return 164}
   return 0
 }
 fn check_columnar() -> int {

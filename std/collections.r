@@ -204,6 +204,19 @@ impl<T> Vec<T> {
         if i >= 0 && i < self.len { self.data[i] = val }
         return val
     }
+
+    /// Creates a forward iterator over elements of `self`.
+    ///
+    /// ## Params
+    /// - `self: Vec<T>` — target vector
+    ///
+    /// ## Returns
+    /// - `VecIter<T>` — iterator positioned at index `0`
+    fn iter(self) -> VecIter<T> {
+        mut d = array(1, self.zero)
+        mut z = d[0]
+        return VecIter<T> { data: self.data, idx: 0, len: self.len, zero: z }
+    }
 }
 
 /// # Open-Addressed Hash Map (`Map<K, V>`)
@@ -535,6 +548,31 @@ impl<K, V> Map<K, V> {
         self.insert(key, val)
         return val
     }
+
+    /// Creates an iterator over live `(key, val)` entries in `self`.
+    ///
+    /// ## Params
+    /// - `self: Map<K, V>` — target map
+    ///
+    /// ## Returns
+    /// - `MapIter<K, V>` — iterator yielding `MapEntry<K, V>` values
+    fn iter(self) -> MapIter<K, V> {
+        mut i = 0
+        while i < self.cap && self.states[i] != 1 { i += 1 }
+        mut dk = array(1, self.zero_k)
+        mut zk = dk[0]
+        mut dv = array(1, self.zero_v)
+        mut zv = dv[0]
+        return MapIter<K, V> {
+            states: self.states,
+            keys: self.keys,
+            vals: self.vals,
+            idx: i,
+            cap: self.cap,
+            zero_k: zk,
+            zero_v: zv
+        }
+    }
 }
 
 /// # Open-Addressed Hash Set (`Set<T>`)
@@ -759,4 +797,748 @@ impl<T> Set<T> {
         }
         return out
     }
+
+    /// Creates an iterator over all unique elements stored in `self`.
+    ///
+    /// ## Params
+    /// - `self: Set<T>` — target set
+    ///
+    /// ## Returns
+    /// - `SetIter<T>` — iterator positioned at the first occupied slot
+    fn iter(self) -> SetIter<T> {
+        mut i = 0
+        while i < self.cap && self.states[i] != 1 { i += 1 }
+        mut d = array(1, self.zero)
+        mut z = d[0]
+        return SetIter<T> {
+            states: self.states,
+            keys: self.keys,
+            idx: i,
+            cap: self.cap,
+            zero: z
+        }
+    }
 }
+
+/// # Iterator Trait (`Iterator`)
+///
+/// Sequential cursor protocol yielding elements of associated type `Item`.
+trait Iterator {
+    type Item
+    fn has_next(self) -> int
+    fn next(mut self) -> Item
+}
+
+/// # Hash Trait (`Hash`)
+///
+/// Deterministic 64-bit hash code trait.
+trait Hash {
+    fn hash_code(self) -> int
+}
+
+/// # Display Trait (`Display`)
+///
+/// Human-readable string formatting trait.
+trait Display {
+    fn fmt(self) -> str
+}
+
+/// # Equality Trait (`Eq<T>`)
+///
+/// Value equality comparison trait against `other: T`.
+trait Eq<T> {
+    fn equals(self, other: T) -> int
+}
+
+/// # Clone Trait (`Clone<T>`)
+///
+/// Explicit value duplication trait returning `T`.
+trait Clone<T> {
+    fn clone(self) -> T
+}
+
+/// # Vector Iterator (`VecIter<T>`)
+///
+/// Forward cursor iterating elements of a `Vec<T>` snapshot.
+///
+/// ## Fields
+/// - `data: readonly T[]` — underlying array storage
+/// - `idx: int` — next element index
+/// - `len: int` — number of active elements
+/// - `zero: T` — sentinel returned past end
+struct VecIter<T> { data: readonly T[], idx: int, len: int, zero: T }
+
+/// Forward iterator methods on `VecIter<T>`.
+impl<T> VecIter<T> {
+    /// Returns `1` if more elements remain in `self`.
+    ///
+    /// ## Params
+    /// - `self: VecIter<T>` — target iterator
+    ///
+    /// ## Returns
+    /// - `int` — `1` if `has_next`, `0` when exhausted
+    fn has_next(self) -> int {
+        if self.idx < self.len { return 1 }
+        return 0
+    }
+
+    /// Advances the cursor and returns the next element.
+    ///
+    /// ## Params
+    /// - `self: VecIter<T>` — mutable target iterator
+    ///
+    /// ## Returns
+    /// - `T` — next element
+    ///
+    /// ## Errors
+    /// - `self.zero` — iterator is exhausted
+    fn next(mut self) -> T {
+        if self.idx >= self.len { return self.zero }
+        mut out = self.data[self.idx]
+        self.idx += 1
+        return out
+    }
+}
+
+/// # Map Entry (`MapEntry<K, V>`)
+///
+/// Key-value pair yielded while iterating a `Map<K, V>`.
+///
+/// ## Fields
+/// - `key: K` — entry key
+/// - `val: V` — entry value
+struct MapEntry<K, V> { pub key: K, pub val: V }
+
+/// # Map Iterator (`MapIter<K, V>`)
+///
+/// Forward cursor yielding live entries of a `Map<K, V>`.
+///
+/// ## Fields
+/// - `states: readonly u8_buf` — slot state array
+/// - `keys: readonly K[]` — key slot array
+/// - `vals: readonly V[]` — value slot array
+/// - `idx: int` — current slot index (`cap` when exhausted)
+/// - `cap: int` — hash table capacity
+/// - `zero_k: K` — sentinel key
+/// - `zero_v: V` — sentinel value
+struct MapIter<K, V> {
+    states: readonly u8_buf,
+    keys: readonly K[],
+    vals: readonly V[],
+    idx: int,
+    cap: int,
+    zero_k: K,
+    zero_v: V
+}
+
+/// Forward iterator methods on `MapIter<K, V>`.
+impl<K, V> MapIter<K, V> {
+    /// Returns `1` if another occupied entry remains in `self`.
+    ///
+    /// ## Params
+    /// - `self: MapIter<K, V>` — target iterator
+    ///
+    /// ## Returns
+    /// - `int` — `1` if more entries exist, `0` when exhausted
+    fn has_next(self) -> int {
+        if self.idx < self.cap { return 1 }
+        return 0
+    }
+
+    /// Advances to the next occupied entry and returns `(key, val)`.
+    ///
+    /// ## Params
+    /// - `self: MapIter<K, V>` — mutable target iterator
+    ///
+    /// ## Returns
+    /// - `MapEntry<K, V>` — current entry pair
+    ///
+    /// ## Errors
+    /// - `MapEntry { key: zero_k, val: zero_v }` — iterator is exhausted
+    fn next(mut self) -> MapEntry<K, V> {
+        if self.idx >= self.cap {
+            mut zk = self.zero_k
+            mut zv = self.zero_v
+            return MapEntry<K, V> { key: zk, val: zv }
+        }
+        mut k = self.keys[self.idx]
+        mut v = self.vals[self.idx]
+        self.idx += 1
+        while self.idx < self.cap && self.states[self.idx] != 1 { self.idx += 1 }
+        return MapEntry<K, V> { key: k, val: v }
+    }
+}
+
+/// # Set Iterator (`SetIter<T>`)
+///
+/// Forward cursor yielding live elements of a `Set<T>`.
+///
+/// ## Fields
+/// - `states: readonly u8_buf` — slot state array
+/// - `keys: readonly T[]` — element slot array
+/// - `idx: int` — current slot index (`cap` when exhausted)
+/// - `cap: int` — hash table capacity
+/// - `zero: T` — sentinel default
+struct SetIter<T> {
+    states: readonly u8_buf,
+    keys: readonly T[],
+    idx: int,
+    cap: int,
+    zero: T
+}
+
+/// Forward iterator methods on `SetIter<T>`.
+impl<T> SetIter<T> {
+    /// Returns `1` if another occupied slot remains in `self`.
+    ///
+    /// ## Params
+    /// - `self: SetIter<T>` — target iterator
+    ///
+    /// ## Returns
+    /// - `int` — `1` if more elements exist, `0` when exhausted
+    fn has_next(self) -> int {
+        if self.idx < self.cap { return 1 }
+        return 0
+    }
+
+    /// Advances to the next occupied slot and returns its element.
+    ///
+    /// ## Params
+    /// - `self: SetIter<T>` — mutable target iterator
+    ///
+    /// ## Returns
+    /// - `T` — next unique element
+    ///
+    /// ## Errors
+    /// - `self.zero` — iterator is exhausted
+    fn next(mut self) -> T {
+        if self.idx >= self.cap { return self.zero }
+        mut k = self.keys[self.idx]
+        self.idx += 1
+        while self.idx < self.cap && self.states[self.idx] != 1 { self.idx += 1 }
+        return k
+    }
+}
+
+/// # Double-Ended Ring Queue (`Deque<T>`)
+///
+/// Growable double-ended queue backed by a circular `T[]` ring buffer.
+///
+/// ## Fields
+/// - `data: T[]` — backing circular element buffer
+/// - `head: int` — zero-based ring index of the front element
+/// - `len: int` — current element count
+/// - `cap: int` — allocated ring buffer capacity
+/// - `zero: T` — sentinel default element
+struct Deque<T> { data: T[], head: int, len: int, cap: int, zero: T }
+
+/// # Create Double-Ended Queue
+///
+/// Creates an empty `Deque<T>` with initial capacity `8`.
+///
+/// ## Params
+/// - `zero: T` — sentinel default element
+///
+/// ## Returns
+/// - `Deque<T>` — newly allocated empty deque
+pub fn deque_new<T>(mut zero: T) -> Deque<T> {
+    mut d = array(8, zero)
+    mut z = d[0]
+    return Deque<T> { data: d, head: 0, len: 0, cap: 8, zero: z }
+}
+
+/// Double-ended queue methods on `Deque<T>`.
+impl<T> Deque<T> {
+    /// Returns the number of elements stored in `self`.
+    ///
+    /// ## Params
+    /// - `self: Deque<T>` — target deque
+    ///
+    /// ## Returns
+    /// - `int` — element count
+    fn len(self) -> int { return self.len }
+
+    /// Checks whether the deque contains zero elements.
+    ///
+    /// ## Params
+    /// - `self: Deque<T>` — target deque
+    ///
+    /// ## Returns
+    /// - `int` — `1` if empty, `0` otherwise
+    fn is_empty(self) -> int {
+        if self.len == 0 { return 1 }
+        return 0
+    }
+
+    /// Doubles ring capacity while linearizing active elements from index `0`.
+    ///
+    /// ## Params
+    /// - `self: Deque<T>` — mutable target deque
+    ///
+    /// ## Returns
+    /// - `int` — new capacity
+    fn grow(mut self) -> int {
+        mut nc = self.cap * 2
+        if nc < 8 { nc = 8 }
+        mut nd = array(nc, self.zero)
+        mut i = 0
+        while i < self.len {
+            let idx = (self.head + i) % self.cap
+            nd[i] = self.data[idx]
+            i += 1
+        }
+        self.data = nd
+        self.head = 0
+        self.cap = nc
+        return nc
+    }
+
+    /// Appends `val` to the back of `self`.
+    ///
+    /// ## Params
+    /// - `self: Deque<T>` — mutable target deque
+    /// - `val: T` — value to append
+    ///
+    /// ## Returns
+    /// - `int` — updated length of `self`
+    fn push_back(mut self, mut val: T) -> int {
+        if self.len >= self.cap { self.grow() }
+        let tail = (self.head + self.len) % self.cap
+        self.data[tail] = val
+        self.len += 1
+        return self.len
+    }
+
+    /// Prepends `val` to the front of `self`.
+    ///
+    /// ## Params
+    /// - `self: Deque<T>` — mutable target deque
+    /// - `val: T` — value to prepend
+    ///
+    /// ## Returns
+    /// - `int` — updated length of `self`
+    fn push_front(mut self, mut val: T) -> int {
+        if self.len >= self.cap { self.grow() }
+        self.head = (self.head - 1 + self.cap) % self.cap
+        self.data[self.head] = val
+        self.len += 1
+        return self.len
+    }
+
+    /// Removes and returns the back element of `self`.
+    ///
+    /// ## Params
+    /// - `self: Deque<T>` — mutable target deque
+    ///
+    /// ## Returns
+    /// - `T` — removed back element
+    ///
+    /// ## Errors
+    /// - `self.zero` — deque is empty
+    fn pop_back(mut self) -> T {
+        if self.len == 0 { return self.zero }
+        self.len -= 1
+        let idx = (self.head + self.len) % self.cap
+        mut out = self.data[idx]
+        self.data[idx] = self.zero
+        return out
+    }
+
+    /// Removes and returns the front element of `self`.
+    ///
+    /// ## Params
+    /// - `self: Deque<T>` — mutable target deque
+    ///
+    /// ## Returns
+    /// - `T` — removed front element
+    ///
+    /// ## Errors
+    /// - `self.zero` — deque is empty
+    fn pop_front(mut self) -> T {
+        if self.len == 0 { return self.zero }
+        mut out = self.data[self.head]
+        self.data[self.head] = self.zero
+        self.head = (self.head + 1) % self.cap
+        self.len -= 1
+        return out
+    }
+
+    /// Returns the front element without removing it.
+    ///
+    /// ## Params
+    /// - `self: Deque<T>` — target deque
+    ///
+    /// ## Returns
+    /// - `T` — front element (or `self.zero` if empty)
+    fn front(self) -> T {
+        if self.len == 0 { return self.zero }
+        return self.data[self.head]
+    }
+
+    /// Returns the back element without removing it.
+    ///
+    /// ## Params
+    /// - `self: Deque<T>` — target deque
+    ///
+    /// ## Returns
+    /// - `T` — back element (or `self.zero` if empty)
+    fn back(self) -> T {
+        if self.len == 0 { return self.zero }
+        let idx = (self.head + self.len - 1) % self.cap
+        return self.data[idx]
+    }
+
+    /// Removes all elements from `self` while preserving allocated capacity.
+    ///
+    /// ## Params
+    /// - `self: Deque<T>` — mutable target deque
+    ///
+    /// ## Returns
+    /// - `int` — `0`
+    fn clear(mut self) -> int {
+        self.head = 0
+        self.len = 0
+        return 0
+    }
+
+    /// Creates a forward iterator from front to back of `self`.
+    ///
+    /// ## Params
+    /// - `self: Deque<T>` — target deque
+    ///
+    /// ## Returns
+    /// - `DequeIter<T>` — forward ring iterator
+    fn iter(self) -> DequeIter<T> {
+        mut d = array(1, self.zero)
+        mut z = d[0]
+        return DequeIter<T> {
+            data: self.data,
+            head: self.head,
+            pos: 0,
+            len: self.len,
+            cap: self.cap,
+            zero: z
+        }
+    }
+}
+
+/// # Deque Iterator (`DequeIter<T>`)
+///
+/// Forward cursor iterating a `Deque<T>` from front to back.
+///
+/// ## Fields
+/// - `data: readonly T[]` — ring buffer storage
+/// - `head: int` — starting ring offset
+/// - `pos: int` — offset relative to `head`
+/// - `len: int` — total element count
+/// - `cap: int` — ring buffer capacity
+/// - `zero: T` — sentinel default
+struct DequeIter<T> { data: readonly T[], head: int, pos: int, len: int, cap: int, zero: T }
+
+/// Forward iterator methods on `DequeIter<T>`.
+impl<T> DequeIter<T> {
+    /// Returns `1` if more elements remain in `self`.
+    ///
+    /// ## Params
+    /// - `self: DequeIter<T>` — target iterator
+    ///
+    /// ## Returns
+    /// - `int` — `1` if not exhausted, `0` otherwise
+    fn has_next(self) -> int {
+        if self.pos < self.len { return 1 }
+        return 0
+    }
+
+    /// Advances the cursor and returns the next element.
+    ///
+    /// ## Params
+    /// - `self: DequeIter<T>` — mutable target iterator
+    ///
+    /// ## Returns
+    /// - `T` — next element (or `self.zero` when exhausted)
+    fn next(mut self) -> T {
+        if self.pos >= self.len { return self.zero }
+        let idx = (self.head + self.pos) % self.cap
+        mut out = self.data[idx]
+        self.pos += 1
+        return out
+    }
+}
+
+/// # Binary Min-Heap (`Heap<T>`)
+///
+/// Array-backed binary min-heap for ordered numeric types (`int`, `float`).
+///
+/// ## Fields
+/// - `data: T[]` — heap-ordered element array
+/// - `len: int` — active element count
+/// - `cap: int` — allocated capacity
+/// - `zero: T` — sentinel default
+struct Heap<T> { data: T[], len: int, cap: int, zero: T }
+
+/// # Create Min-Heap
+///
+/// Creates an empty `Heap<T>` with initial capacity `8`.
+///
+/// ## Params
+/// - `zero: T` — sentinel default value
+///
+/// ## Returns
+/// - `Heap<T>` — newly allocated empty min-heap
+pub fn heap_new<T>(mut zero: T) -> Heap<T> {
+    mut d = array(8, zero)
+    mut z = d[0]
+    return Heap<T> { data: d, len: 0, cap: 8, zero: z }
+}
+
+/// Binary min-heap methods on `Heap<T>`.
+impl<T> Heap<T> {
+    /// Returns the number of elements in `self`.
+    ///
+    /// ## Params
+    /// - `self: Heap<T>` — target heap
+    ///
+    /// ## Returns
+    /// - `int` — active element count
+    fn len(self) -> int { return self.len }
+
+    /// Checks whether the heap contains zero elements.
+    ///
+    /// ## Params
+    /// - `self: Heap<T>` — target heap
+    ///
+    /// ## Returns
+    /// - `int` — `1` if empty, `0` otherwise
+    fn is_empty(self) -> int {
+        if self.len == 0 { return 1 }
+        return 0
+    }
+
+    /// Inserts `val` into `self` and restores min-heap ordering.
+    ///
+    /// ## Params
+    /// - `self: Heap<T>` — mutable target heap
+    /// - `val: T` — value to insert
+    ///
+    /// ## Returns
+    /// - `int` — new element count
+    fn push(mut self, mut val: T) -> int {
+        if self.len >= self.cap {
+            mut nc = self.cap * 2
+            if nc < 8 { nc = 8 }
+            mut nd = array(nc, self.zero)
+            if self.len > 0 { array_copy(nd, 0, self.data, 0, self.len) }
+            self.data = nd
+            self.cap = nc
+        }
+        mut i = self.len
+        self.data[i] = val
+        self.len += 1
+        while i > 0 {
+            let p = (i - 1) / 2
+            if self.data[p] > self.data[i] {
+                mut tmp = self.data[p]
+                self.data[p] = self.data[i]
+                self.data[i] = tmp
+                i = p
+            } else {
+                break
+            }
+        }
+        return self.len
+    }
+
+    /// Returns the smallest element without removing it.
+    ///
+    /// ## Params
+    /// - `self: Heap<T>` — target heap
+    ///
+    /// ## Returns
+    /// - `T` — minimum element (or `self.zero` if empty)
+    fn peek(self) -> T {
+        if self.len == 0 { return self.zero }
+        return self.data[0]
+    }
+
+    /// Removes and returns the smallest element in `self`.
+    ///
+    /// ## Params
+    /// - `self: Heap<T>` — mutable target heap
+    ///
+    /// ## Returns
+    /// - `T` — minimum element
+    ///
+    /// ## Errors
+    /// - `self.zero` — heap is empty
+    fn pop(mut self) -> T {
+        if self.len == 0 { return self.zero }
+        mut out = self.data[0]
+        self.len -= 1
+        if self.len == 0 {
+            self.data[0] = self.zero
+            return out
+        }
+        self.data[0] = self.data[self.len]
+        self.data[self.len] = self.zero
+        mut i = 0
+        while 1 {
+            let l = i * 2 + 1
+            if l >= self.len { break }
+            mut best = l
+            let r = l + 1
+            if r < self.len && self.data[r] < self.data[l] { best = r }
+            if self.data[best] < self.data[i] {
+                mut tmp = self.data[i]
+                self.data[i] = self.data[best]
+                self.data[best] = tmp
+                i = best
+            } else {
+                break
+            }
+        }
+        return out
+    }
+
+    /// Clears all elements from `self` while keeping allocated capacity.
+    ///
+    /// ## Params
+    /// - `self: Heap<T>` — mutable target heap
+    ///
+    /// ## Returns
+    /// - `int` — `0`
+    fn clear(mut self) -> int {
+        self.len = 0
+        return 0
+    }
+}
+
+/// # Thread-Safe Hash Map (`SyncMap<K, V>`)
+///
+/// Mutex-synchronized wrapper around `Map<K, V>` safe for concurrent access across spawned tasks.
+///
+/// ## Fields
+/// - `lock: Mutex<Map<K, V>>` — pthread-backed mutex guarding the underlying `Map<K, V>`
+/// - `zero_v: V` — sentinel default value returned on missing lookups
+struct SyncMap<K, V> { lock: Mutex<Map<K, V>>, zero_v: V }
+
+/// # Create Thread-Safe Hash Map
+///
+/// Creates an empty `SyncMap<K, V>` guarded by an internal `Mutex`.
+///
+/// ## Params
+/// - `zero_k: K` — default sentinel key
+/// - `zero_v: V` — default sentinel value
+///
+/// ## Returns
+/// - `SyncMap<K, V>` — synchronized hash map handle
+pub fn sync_map_new<K, V>(mut zero_k: K, mut zero_v: V) -> SyncMap<K, V> {
+    mut inner = map_new<K, V>(zero_k, zero_v)
+    mut zv = inner.zero_v
+    mut lk = mutex(inner)
+    return SyncMap<K, V> { lock: lk, zero_v: zv }
+}
+
+/// Thread-safe hash map methods on `SyncMap<K, V>`.
+impl<K, V> SyncMap<K, V> {
+    /// Returns the number of live entries under the mutex lock.
+    ///
+    /// ## Params
+    /// - `self: SyncMap<K, V>` — target synchronized map
+    ///
+    /// ## Returns
+    /// - `int` — live entry count
+    fn len(self) -> int {
+        return self.lock.lock(m => m.len())
+    }
+
+    /// Checks whether `self` has zero entries under the mutex lock.
+    ///
+    /// ## Params
+    /// - `self: SyncMap<K, V>` — target synchronized map
+    ///
+    /// ## Returns
+    /// - `int` — `1` if empty, `0` otherwise
+    fn is_empty(self) -> int {
+        return self.lock.lock(m => m.is_empty())
+    }
+
+    /// Thread-safely inserts or overwrites `key -> val`.
+    ///
+    /// ## Params
+    /// - `self: SyncMap<K, V>` — target synchronized map
+    /// - `key: K` — entry key
+    /// - `val: V` — entry value
+    ///
+    /// ## Returns
+    /// - `int` — `1` if newly inserted, `0` if overwritten
+    fn insert(self, mut key: K, mut val: V) -> int {
+        return self.lock.lock(m => m.insert(key, val))
+    }
+
+    /// Thread-safely checks whether `key` exists in `self`.
+    ///
+    /// ## Params
+    /// - `self: SyncMap<K, V>` — target synchronized map
+    /// - `key: K` — key to probe
+    ///
+    /// ## Returns
+    /// - `int` — `1` if present, `0` otherwise
+    fn contains(self, key: K) -> int {
+        return self.lock.lock(m => m.contains(key))
+    }
+
+    /// Thread-safely looks up `key`, returning `fallback` if absent.
+    ///
+    /// ## Params
+    /// - `self: SyncMap<K, V>` — target synchronized map
+    /// - `key: K` — key to probe
+    /// - `fallback: V` — value returned when `key` is missing
+    ///
+    /// ## Returns
+    /// - `V` — stored value or `fallback`
+    fn get_or(self, key: K, mut fallback: V) -> V {
+        mut out = array(1, fallback)
+        self.lock.lock(m => {
+            out[0] = m.get_or(key, out[0])
+            1
+        })
+        return out[0]
+    }
+
+    /// Thread-safely looks up `key`, returning `zero_v` sentinel if absent.
+    ///
+    /// ## Params
+    /// - `self: SyncMap<K, V>` — target synchronized map
+    /// - `key: K` — key to probe
+    ///
+    /// ## Returns
+    /// - `V` — stored value (or `zero_v` if missing)
+    fn get(self, key: K) -> V {
+        mut z = self.zero_v
+        return self.get_or(key, z)
+    }
+
+    /// Thread-safely removes `key` from `self`.
+    ///
+    /// ## Params
+    /// - `self: SyncMap<K, V>` — target synchronized map
+    /// - `key: K` — key to remove
+    ///
+    /// ## Returns
+    /// - `int` — `1` if removed, `0` if absent
+    fn remove(self, key: K) -> int {
+        return self.lock.lock(m => m.remove(key))
+    }
+
+    /// Thread-safely clears all entries from `self`.
+    ///
+    /// ## Params
+    /// - `self: SyncMap<K, V>` — target synchronized map
+    ///
+    /// ## Returns
+    /// - `int` — `0`
+    fn clear(self) -> int {
+        return self.lock.lock(m => m.clear())
+    }
+}
+

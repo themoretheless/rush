@@ -15,10 +15,10 @@ PARTS = {"math": ["tensor", "pipe"], "gfx3d": ["transform3", "mesh"], "llm": ["k
 def describe(name):
     sources = [f"std/{n}.r" for n in [name, *PARTS.get(name, [])]]
     declarations = "\n".join((ROOT / filename).read_text() for filename in sources)
-    signatures = re.findall(r"^fn (\w+)\(([^)]*)\) -> (\w+(?:\[\])?) \{", declarations, re.M)
-    structs = re.findall(r"^(readonly )?struct (\w+) \{([^}]+)\}", declarations, re.M)
-    assert len(signatures) == declarations.count("\nfn "), name
-    assert len(structs) == len(re.findall(r"^(?:readonly )?struct ", declarations, re.M)), name
+    signatures = re.findall(r"^(?:pub )?fn (\w+)\(([^)]*)\) -> (\w+(?:\[\])?) \{", declarations, re.M)
+    structs = re.findall(r"^(?:pub )?(readonly )?struct (\w+) \{([^}]+)\}", declarations, re.M)
+    assert len(signatures) == len(re.findall(r"^(?:pub )?fn ", declarations, re.M)), name
+    assert len(structs) == len(re.findall(r"^(?:pub )?(?:readonly )?struct ", declarations, re.M)), name
     if name == "math":
         native = (ROOT / "src/math_functions.inc").read_text()
         for fn, arity in re.findall(r"RUSH_MATH (\w+), ([12])", native):

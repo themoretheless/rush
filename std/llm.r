@@ -258,3 +258,359 @@ pub fn attention(query: f64_buf, keys: Matrix, values: Matrix, visible: int) -> 
   }
   return out
 }
+
+/// Evaluates exact Gaussian Error Linear Unit `0.5 * x * (1 + erf(x / sqrt(2)))`.
+///
+/// ## Params
+/// - `x: float` — scalar input
+///
+/// ## Returns
+/// - `float` — activated value
+pub fn gelu(x: float) -> float {
+  return 0.5*x*(1.0+erf(x/sqrt(2.0)))
+}
+
+/// Evaluates the tanh GELU approximation `0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))`.
+///
+/// ## Params
+/// - `x: float` — scalar input
+///
+/// ## Returns
+/// - `float` — activated value
+pub fn gelu_tanh(x: float) -> float {
+  let k=sqrt(2.0/pi())
+  return 0.5*x*(1.0+tanh(k*(x+0.044715*x*x*x)))
+}
+
+/// Applies LayerNorm `((x - mean) / sqrt(var + epsilon)) * weight + bias` into `out` (in-place allowed).
+///
+/// ## Params
+/// - `x: f64_buf` — finite input vector
+/// - `weight: f64_buf` — finite per-channel gain weights (`len == len(x)`)
+/// - `bias: f64_buf` — finite per-channel bias terms (`len == len(x)`)
+/// - `epsilon: float` — non-negative finite stability constant
+/// - `out: f64_buf` — destination buffer (`len == len(x)`)
+///
+/// ## Returns
+/// - `int` — `1` on success
+///
+/// ## Errors
+/// - `0` — empty/mismatched buffers, invalid `epsilon`, zero variance with `epsilon == 0`, or non-finite values
+pub fn layer_norm_into(x: f64_buf, weight: f64_buf, bias: f64_buf, epsilon: float, mut out: f64_buf) -> int {
+  let n=len(x)
+  if !n || len(weight)!=n || len(bias)!=n || len(out)!=n || !finite(epsilon) || epsilon<0.0 {return 0}
+  mut sum=0.0
+  for i in irange(0,n) {
+    let xi=x[i]
+    if !finite(xi) || !finite(weight[i]) || !finite(bias[i]) {return 0}
+    sum+=xi
+  }
+  let mean=sum/float(n)
+  mut var_sum=0.0
+  for j in irange(0,n) {
+    let d=x[j]-mean
+    var_sum+=d*d
+  }
+  let denom=sqrt(var_sum/float(n)+epsilon)
+  if !finite(denom) || denom==0.0 {return 0}
+  for k in irange(0,n) {
+    let y=((x[k]-mean)/denom)*weight[k]+bias[k]
+    if !finite(y) {return 0}
+    out[k]=y
+  }
+  return 1
+}
+
+/// Allocates and returns LayerNorm output for `x`.
+///
+/// ## Params
+/// - `x: f64_buf` — finite input vector
+/// - `weight: f64_buf` — finite gain weights
+/// - `bias: f64_buf` — finite bias terms
+/// - `epsilon: float` — non-negative finite stability constant
+///
+/// ## Returns
+/// - `f64_buf` — normalized output buffer
+///
+/// ## Errors
+/// - `f64_buf(0)` — normalization validation failure
+pub fn layer_norm(x: f64_buf, weight: f64_buf, bias: f64_buf, epsilon: float) -> f64_buf {
+  mut out=f64_buf(len(x))
+  if !layer_norm_into(x,weight,bias,epsilon,out) {return f64_buf(0)}
+  return out
+}
+
+/// Copies embedding row `token_id` from `[vocab, dim]` `table` into `out`.
+///
+/// ## Params
+/// - `table: Matrix` — valid `[vocab, dim]` embedding matrix
+/// - `token_id: int` — zero-based token index in `0..table.rows`
+/// - `out: f64_buf` — non-aliasing destination vector (`len == table.cols`)
+///
+/// ## Returns
+/// - `int` — `1` on success
+///
+/// ## Errors
+/// - `0` — invalid matrix, out-of-range `token_id`, length mismatch, aliasing, or non-finite row values
+pub fn embedding_lookup_into(table: Matrix, token_id: int, mut out: f64_buf) -> int {
+  if !matrix_valid(table) || token_id<0 || token_id>=table.rows ||
+     len(out)!=table.cols || out==table.data {return 0}
+  let start=token_id*table.cols
+  for i in irange(0,table.cols) {
+    let v=table.data[start+i]
+    if !finite(v) {return 0}
+    out[i]=v
+  }
+  return 1
+}
+
+/// Computes element-wise vector sum `a + b` into `out` (in-place allowed).
+///
+/// ## Params
+/// - `a: f64_buf` — first operand vector
+/// - `b: f64_buf` — second operand vector (`len == len(a)`)
+/// - `out: f64_buf` — destination vector (`len == len(a)`)
+///
+/// ## Returns
+/// - `int` — `1` on success
+///
+/// ## Errors
+/// - `0` — empty/mismatched buffers or non-finite result
+pub fn vec_add_into(a: f64_buf, b: f64_buf, mut out: f64_buf) -> int {
+  let n=len(a)
+  if !n || len(b)!=n || len(out)!=n {return 0}
+  for i in irange(0,n) {
+    let v=a[i]+b[i]
+    if !finite(v) {return 0}
+    out[i]=v
+  }
+  return 1
+}
+
+/// Applies NeoX split-half RoPE `(i, i + head_dim/2)` in place across `n_heads` heads.
+///
+/// ## Params
+/// - `x: f64_buf` — flattened buffer of length `n_heads * head_dim`
+/// - `n_heads: int` — number of heads (`>= 1`)
+/// - `head_dim: int` — even per-head channel width (`>= 2`)
+/// - `pos: int` — non-negative sequence position index
+/// - `base: float` — positive finite frequency base (e.g. `10000.0`)
+///
+/// ## Returns
+/// - `int` — `1` on success
+///
+/// ## Errors
+/// - `0` — invalid shape/position/base or non-finite values (`x` left unmodified)
+pub fn rope_neox_into(mut x: f64_buf, n_heads: int, head_dim: int, pos: int, base: float) -> int {
+  if n_heads<1 || head_dim<2 || head_dim%2 || len(x)!=n_heads*head_dim ||
+     pos<0 || !finite(base) || base<=0.0 {return 0}
+  for idx in irange(0,len(x)) {if !finite(x[idx]) {return 0}}
+  let half=head_dim/2
+  for i in irange(0,half) {
+    let angle=float(pos)/pow(base,float(2*i)/float(head_dim))
+    let c=cos(angle)
+    let s=sin(angle)
+    for h in irange(0,n_heads) {
+      let o=h*head_dim
+      let a=x[o+i]
+      let b=x[o+i+half]
+      x[o+i]=a*c-b*s
+      x[o+i+half]=a*s+b*c
+    }
+  }
+  return 1
+}
+
+/// Applies interleaved pair RoPE `(2*i, 2*i + 1)` in place across `n_heads` heads.
+///
+/// ## Params
+/// - `x: f64_buf` — flattened buffer of length `n_heads * head_dim`
+/// - `n_heads: int` — number of heads (`>= 1`)
+/// - `head_dim: int` — even per-head channel width (`>= 2`)
+/// - `pos: int` — non-negative sequence position index
+/// - `base: float` — positive finite frequency base (e.g. `10000.0`)
+///
+/// ## Returns
+/// - `int` — `1` on success
+///
+/// ## Errors
+/// - `0` — invalid shape/position/base or non-finite values (`x` left unmodified)
+pub fn rope_heads_into(mut x: f64_buf, n_heads: int, head_dim: int, pos: int, base: float) -> int {
+  if n_heads<1 || head_dim<2 || head_dim%2 || len(x)!=n_heads*head_dim ||
+     pos<0 || !finite(base) || base<=0.0 {return 0}
+  for idx in irange(0,len(x)) {if !finite(x[idx]) {return 0}}
+  let half=head_dim/2
+  for i in irange(0,half) {
+    let angle=float(pos)/pow(base,float(2*i)/float(head_dim))
+    let c=cos(angle)
+    let s=sin(angle)
+    for h in irange(0,n_heads) {
+      let o=h*head_dim
+      let a=x[o+2*i]
+      let b=x[o+2*i+1]
+      x[o+2*i]=a*c-b*s
+      x[o+2*i+1]=a*s+b*c
+    }
+  }
+  return 1
+}
+
+/// # LLM Sampling PRNG
+///
+/// Deterministic 48-bit linear congruential generator for reproducible token sampling.
+///
+/// ## Fields
+/// - `state: int` — internal 48-bit LCG state
+struct LlmRng {pub state: int}
+
+/// Initializes a deterministic 48-bit sampling PRNG from `seed`.
+///
+/// ## Params
+/// - `seed: int` — initial integer seed
+///
+/// ## Returns
+/// - `LlmRng` — initialized generator state
+pub fn llm_rng(seed: int) -> LlmRng {
+  return LlmRng{state:(seed^25214903917)&281474976710655}
+}
+
+/// Advances `rng` and returns a pseudo-random uniform scalar in `[0.0, 1.0)`.
+///
+/// ## Params
+/// - `rng: LlmRng` — mutable generator state
+///
+/// ## Returns
+/// - `float` — uniform variate in `[0.0, 1.0)`
+pub fn llm_rng_next(mut rng: LlmRng) -> float {
+  rng.state=(rng.state*25214903917+11)&281474976710655
+  return float((rng.state>>16)&2147483647)/2147483648.0
+}
+
+/// Applies Ctrl-style repetition penalty in place across unique token IDs in `recent_tokens`.
+///
+/// ## Params
+/// - `logits: f64_buf` — mutable vocabulary score vector
+/// - `recent_tokens: i64_buf` — previously generated token IDs (duplicates ignored)
+/// - `penalty: float` — positive finite factor (`> 1.0` discourages repeats, `1.0` is a no-op)
+///
+/// ## Returns
+/// - `int` — `1` on success
+///
+/// ## Errors
+/// - `0` — empty logits, invalid `penalty`, out-of-range token ID, or non-finite logit
+pub fn apply_repetition_penalty_into(mut logits: f64_buf, recent_tokens: i64_buf, penalty: float) -> int {
+  let n=len(logits)
+  if !n || !finite(penalty) || penalty<=0.0 {return 0}
+  if penalty==1.0 {return 1}
+  let m=len(recent_tokens)
+  for i in irange(0,m) {
+    let tok=recent_tokens[i]
+    if tok<0 || tok>=n {return 0}
+    mut seen=0
+    for j in irange(0,i) {
+      if recent_tokens[j]==tok {seen=1;break}
+    }
+    if !seen {
+      let v=logits[tok]
+      if !finite(v) {return 0}
+      logits[tok]=if v>0.0 {v/penalty} else {v*penalty}
+    }
+  }
+  return 1
+}
+
+/// Samples a token ID from `logits` using temperature, `min_p`, `top_k`, and nucleus `top_p`.
+///
+/// ## Params
+/// - `logits: f64_buf` — finite vocabulary score vector
+/// - `temperature: float` — non-negative scaling (`0.0` picks greedy `argmax`)
+/// - `top_k: int` — maximum candidate count (`0` disables top-k cutoff)
+/// - `top_p: float` — cumulative probability threshold in `(0.0, 1.0]`
+/// - `min_p: float` — minimum relative probability floor vs peak in `[0.0, 1.0]`
+/// - `rng: LlmRng` — mutable deterministic PRNG
+///
+/// ## Returns
+/// - `int` — sampled zero-based token ID
+///
+/// ## Errors
+/// - `-1` — empty/non-finite logits or out-of-range sampling hyperparameters
+pub fn sample_token(logits: f64_buf, temperature: float, top_k: int, top_p: float, min_p: float, mut rng: LlmRng) -> int {
+  let n=len(logits)
+  if !n || !finite(temperature) || temperature<0.0 || top_k<0 ||
+     !finite(top_p) || top_p<=0.0 || top_p>1.0 ||
+     !finite(min_p) || min_p<0.0 || min_p>1.0 {return -1}
+  if temperature==0.0 {return argmax(logits)}
+  mut probs=f64_buf(n)
+  for i in irange(0,n) {
+    let v=logits[i]
+    if !finite(v) {return -1}
+    probs[i]=v/temperature
+  }
+  if !softmax_into(probs,probs) {return -1}
+  let best=argmax(probs)
+  if best<0 {return -1}
+  let floor_p=min_p*probs[best]
+  mut cand=i64_buf(n)
+  mut cnt=0
+  for i in irange(0,n) {
+    if probs[i]>=floor_p {cand[cnt]=i;cnt+=1}
+  }
+  if !cnt {cand[0]=best;cnt=1}
+  // Heap sort descending by probability (tie-break toward lower token ID) using a min-heap
+  mut start=cnt/2
+  while start {
+    start-=1
+    mut cur=start
+    while cur*2+1<cnt {
+      let l=cur*2+1
+      let r=l+1
+      mut w=l
+      if r<cnt {
+        let ir=cand[r];let il=cand[l]
+        if probs[ir]<probs[il] || (probs[ir]==probs[il] && ir>il) {w=r}
+      }
+      let ic=cand[cur];let iw=cand[w]
+      if probs[iw]<probs[ic] || (probs[iw]==probs[ic] && iw>ic) {
+        cand[cur]=iw;cand[w]=ic;cur=w
+      } else {
+        break
+      }
+    }
+  }
+  mut end=cnt-1
+  while end>0 {
+    let top=cand[0];cand[0]=cand[end];cand[end]=top
+    mut cur=0
+    while cur*2+1<end {
+      let l=cur*2+1
+      let r=l+1
+      mut w=l
+      if r<end {
+        let ir=cand[r];let il=cand[l]
+        if probs[ir]<probs[il] || (probs[ir]==probs[il] && ir>il) {w=r}
+      }
+      let ic=cand[cur];let iw=cand[w]
+      if probs[iw]<probs[ic] || (probs[iw]==probs[ic] && iw>ic) {
+        cand[cur]=iw;cand[w]=ic;cur=w
+      } else {
+        break
+      }
+    }
+    end-=1
+  }
+  let k=if top_k>0 && top_k<cnt {top_k} else {cnt}
+  mut cum=0.0
+  mut keep=1
+  for j in irange(0,k) {
+    cum+=probs[cand[j]]
+    keep=j+1
+    if cum>=top_p {break}
+  }
+  let target=llm_rng_next(rng)*cum
+  mut acc=0.0
+  for j in irange(0,keep) {
+    acc+=probs[cand[j]]
+    if acc>target {return cand[j]}
+  }
+  return cand[keep-1]
+}

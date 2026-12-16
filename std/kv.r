@@ -284,3 +284,228 @@ pub fn kv_step_into(mut c: KVCache, query: f64_buf, key: f64_buf, value: f64_buf
   kv_truncate(c,previous)
   return 0
 }
+
+/// Evicts `drop_tokens` oldest non-sink tokens starting at `sink_tokens`, shifting later keys and values left.
+///
+/// ## Params
+/// - `c: KVCache` — mutable target cache
+/// - `drop_tokens: int` — positive number of tokens to evict
+/// - `sink_tokens: int` — number of initial attention-sink tokens to preserve (`>= 0`)
+///
+/// ## Returns
+/// - `int` — `1` on success
+///
+/// ## Errors
+/// - `0` — invalid cache or `sink_tokens + drop_tokens > c.length`
+pub fn kv_evict_prefix(mut c: KVCache, drop_tokens: int, sink_tokens: int) -> int {
+  if !kv_valid(c) || sink_tokens<0 || drop_tokens<1 || sink_tokens+drop_tokens>c.length {return 0}
+  let move_tokens=c.length-sink_tokens-drop_tokens
+  if move_tokens>0 {
+    let k_row=c.heads*c.key_dim
+    let v_row=c.heads*c.value_dim
+    for t in irange(0,move_tokens) {
+      let dst_t=sink_tokens+t
+      let src_t=dst_t+drop_tokens
+      if buf_copy(c.keys.data,dst_t*k_row,c.keys.data,src_t*k_row,k_row)!=k_row ||
+         buf_copy(c.values.data,dst_t*v_row,c.values.data,src_t*v_row,v_row)!=v_row {return 0}
+    }
+  }
+  return kv_truncate(c,c.length-drop_tokens)
+}
+
+/// Appends `(key, value)` to `c`, evicting one oldest non-sink token if the cache is already at capacity.
+///
+/// ## Params
+/// - `c: KVCache` — mutable target cache
+/// - `key: f64_buf` — flattened key slice of length `c.heads * c.key_dim`
+/// - `value: f64_buf` — flattened value slice of length `c.heads * c.value_dim`
+/// - `sink_tokens: int` — initial attention-sink tokens to preserve (`0 <= sink_tokens < c.capacity`)
+///
+/// ## Returns
+/// - `int` — `1` on success
+///
+/// ## Errors
+/// - `0` — invalid cache, invalid `sink_tokens`, length/aliasing error, or non-finite inputs (cache preserved)
+pub fn kv_push_sliding(mut c: KVCache, key: f64_buf, value: f64_buf, sink_tokens: int) -> int {
+  if !kv_valid(c) || sink_tokens<0 || sink_tokens>=c.capacity ||
+     len(key)!=c.heads*c.key_dim || len(value)!=c.heads*c.value_dim ||
+     kv_private(c,key) || kv_private(c,value) {return 0}
+  for i in irange(0,len(key)) {if !finite(key[i]) {return 0}}
+  for j in irange(0,len(value)) {if !finite(value[j]) {return 0}}
+  if c.length==c.capacity {
+    if !kv_evict_prefix(c,1,sink_tokens) {return 0}
+  }
+  return kv_push(c,key,value)
+}
+
+/// Runs causal batched prefill across `seq` rows of `queries`, `keys`, and `values`, writing outputs into `out`.
+///
+/// ## Params
+/// - `c: KVCache` — mutable KV cache with at least `queries.rows` free slots
+/// - `queries: Matrix` — `[seq, n_heads * key_dim]` query matrix
+/// - `keys: Matrix` — `[seq, c.heads * key_dim]` key matrix
+/// - `values: Matrix` — `[seq, c.heads * value_dim]` value matrix
+/// - `out: Matrix` — non-aliasing `[seq, n_heads * value_dim]` output matrix
+///
+/// ## Returns
+/// - `int` — `1` on success
+///
+/// ## Errors
+/// - `0` — shape/capacity mismatch, aliasing, or non-finite values (`c.length` restored)
+pub fn kv_prefill_into(mut c: KVCache, queries: Matrix, keys: Matrix, values: Matrix, mut out: Matrix) -> int {
+  if !kv_valid(c) || !matrix_valid(queries) || !matrix_valid(keys) ||
+     !matrix_valid(values) || !matrix_valid(out) {return 0}
+  let seq=queries.rows
+  if keys.rows!=seq || values.rows!=seq || out.rows!=seq || c.length+seq>c.capacity {return 0}
+  let k_stride=c.heads*c.key_dim
+  let v_stride=c.heads*c.value_dim
+  let q_stride=queries.cols
+  if keys.cols!=k_stride || values.cols!=v_stride || !q_stride || q_stride%c.key_dim {return 0}
+  let q_heads=q_stride/c.key_dim
+  if q_heads%c.heads || q_heads>33554432/c.value_dim {return 0}
+  let o_stride=q_heads*c.value_dim
+  if out.cols!=o_stride {return 0}
+  if kv_private(c,queries.data) || kv_private(c,keys.data) ||
+     kv_private(c,values.data) || kv_private(c,out.data) ||
+     out.data==queries.data || out.data==keys.data || out.data==values.data {return 0}
+  let prev=c.length
+  mut q_row=f64_buf(q_stride)
+  mut k_row=f64_buf(k_stride)
+  mut v_row=f64_buf(v_stride)
+  mut o_row=f64_buf(o_stride)
+  if len(q_row)!=q_stride || len(k_row)!=k_stride || len(v_row)!=v_stride || len(o_row)!=o_stride {return 0}
+  for t in irange(0,seq) {
+    if buf_copy(q_row,0,queries.data,t*q_stride,q_stride)!=q_stride ||
+       buf_copy(k_row,0,keys.data,t*k_stride,k_stride)!=k_stride ||
+       buf_copy(v_row,0,values.data,t*v_stride,v_stride)!=v_stride ||
+       !kv_step_into(c,q_row,k_row,v_row,o_row) ||
+       buf_copy(out.data,t*o_stride,o_row,0,o_stride)!=o_stride {
+      kv_truncate(c,prev)
+      return 0
+    }
+  }
+  return 1
+}
+
+/// # Transformer Layer Weights
+///
+/// Weight bundle for one pre-norm GQA + NeoX-RoPE + SwiGLU decoder layer.
+///
+/// ## Fields
+/// - `norm_attn: f64_buf` — pre-attention RMSNorm scale (`[dim]`)
+/// - `wq: Matrix` — query projection (`[n_heads * head_dim, dim]`)
+/// - `wk: Matrix` — key projection (`[n_kv_heads * head_dim, dim]`)
+/// - `wv: Matrix` — value projection (`[n_kv_heads * head_dim, dim]`)
+/// - `wo: Matrix` — attention output projection (`[dim, n_heads * head_dim]`)
+/// - `norm_ffn: f64_buf` — pre-FFN RMSNorm scale (`[dim]`)
+/// - `w_gate: Matrix` — SwiGLU gate projection (`[hidden_dim, dim]`)
+/// - `w_up: Matrix` — SwiGLU up projection (`[hidden_dim, dim]`)
+/// - `w_down: Matrix` — SwiGLU down projection (`[dim, hidden_dim]`)
+readonly struct TransformerWeights {
+  pub norm_attn: f64_buf, pub wq: Matrix, pub wk: Matrix, pub wv: Matrix, pub wo: Matrix,
+  pub norm_ffn: f64_buf, pub w_gate: Matrix, pub w_up: Matrix, pub w_down: Matrix
+}
+
+/// # Transformer Layer Scratch
+///
+/// Pre-allocated activation scratch buffers shared across decoding steps to avoid per-token allocations.
+///
+/// ## Fields
+/// - `xb: f64_buf` — normalized hidden state (`[dim]`)
+/// - `q: f64_buf` — query projection buffer (`[n_heads * head_dim]`)
+/// - `k: f64_buf` — key projection buffer (`[n_kv_heads * head_dim]`)
+/// - `v: f64_buf` — value projection buffer (`[n_kv_heads * head_dim]`)
+/// - `attn_out: f64_buf` — attention output buffer (`[n_heads * head_dim]`)
+/// - `proj: f64_buf` — residual projection buffer (`[dim]`)
+/// - `gate: f64_buf` — FFN gate activation buffer (`[hidden_dim]`)
+/// - `up: f64_buf` — FFN up activation buffer (`[hidden_dim]`)
+struct TransformerScratch {
+  pub readonly xb: f64_buf, pub readonly q: f64_buf, pub readonly k: f64_buf, pub readonly v: f64_buf,
+  pub readonly attn_out: f64_buf, pub readonly proj: f64_buf, pub readonly gate: f64_buf, pub readonly up: f64_buf
+}
+
+/// Allocates reusable scratch buffers for one transformer layer decode step.
+///
+/// ## Params
+/// - `dim: int` — model hidden width (`>= 1`)
+/// - `n_heads: int` — query head count (`>= 1`, divisible by `n_kv_heads`)
+/// - `n_kv_heads: int` — KV head count (`>= 1`)
+/// - `head_dim: int` — even per-head channel width (`>= 2`)
+/// - `hidden_dim: int` — FFN intermediate width (`>= 1`)
+///
+/// ## Returns
+/// - `TransformerScratch` — allocated scratch bundle (zero-length buffers on invalid arguments)
+pub fn transformer_scratch(dim: int, n_heads: int, n_kv_heads: int, head_dim: int, hidden_dim: int) -> TransformerScratch {
+  if dim<1 || n_heads<1 || n_kv_heads<1 || head_dim<2 || head_dim%2 ||
+     hidden_dim<1 || n_heads%n_kv_heads ||
+     n_heads>33554432/head_dim || n_kv_heads>33554432/head_dim {
+    return TransformerScratch{
+      xb:f64_buf(0),q:f64_buf(0),k:f64_buf(0),v:f64_buf(0),
+      attn_out:f64_buf(0),proj:f64_buf(0),gate:f64_buf(0),up:f64_buf(0)
+    }
+  }
+  let q_dim=n_heads*head_dim
+  let kv_dim=n_kv_heads*head_dim
+  return TransformerScratch{
+    xb:f64_buf(dim),q:f64_buf(q_dim),k:f64_buf(kv_dim),v:f64_buf(kv_dim),
+    attn_out:f64_buf(q_dim),proj:f64_buf(dim),gate:f64_buf(hidden_dim),up:f64_buf(hidden_dim)
+  }
+}
+
+/// Executes one pre-norm decoder layer step in place on `x` using `w`, updating `kv` at position `pos`.
+///
+/// ## Params
+/// - `x: f64_buf` — mutable hidden activation vector of length `dim`
+/// - `w: TransformerWeights` — immutable layer weight bundle
+/// - `kv: KVCache` — mutable layer KV cache
+/// - `sc: TransformerScratch` — pre-allocated layer scratch buffers
+/// - `pos: int` — non-negative token sequence position for NeoX RoPE
+/// - `rope_base: float` — positive finite RoPE base frequency
+/// - `eps: float` — non-negative RMSNorm epsilon
+///
+/// ## Returns
+/// - `int` — `1` on success
+///
+/// ## Errors
+/// - `0` — shape mismatch, aliasing, invalid parameters, or non-finite values
+pub fn transformer_layer_into(mut x: f64_buf, w: TransformerWeights, mut kv: KVCache, mut sc: TransformerScratch, pos: int, rope_base: float, eps: float) -> int {
+  let dim=len(x)
+  if !dim || !kv_valid(kv) || kv.key_dim!=kv.value_dim || kv.key_dim<2 || kv.key_dim%2 {return 0}
+  let head_dim=kv.key_dim
+  let n_kv_heads=kv.heads
+  if !matrix_valid(w.wq) || w.wq.cols!=dim || w.wq.rows<head_dim || w.wq.rows%head_dim {return 0}
+  let n_heads=w.wq.rows/head_dim
+  if n_heads%n_kv_heads {return 0}
+  let q_dim=n_heads*head_dim
+  let kv_dim=n_kv_heads*head_dim
+  if len(w.norm_attn)!=dim || len(w.norm_ffn)!=dim ||
+     !matrix_valid(w.wk) || w.wk.rows!=kv_dim || w.wk.cols!=dim ||
+     !matrix_valid(w.wv) || w.wv.rows!=kv_dim || w.wv.cols!=dim ||
+     !matrix_valid(w.wo) || w.wo.rows!=dim || w.wo.cols!=q_dim ||
+     !matrix_valid(w.w_gate) || w.w_gate.cols!=dim ||
+     !matrix_valid(w.w_up) || w.w_up.rows!=w.w_gate.rows || w.w_up.cols!=dim ||
+     !matrix_valid(w.w_down) || w.w_down.rows!=dim || w.w_down.cols!=w.w_gate.rows {return 0}
+  let hidden_dim=w.w_gate.rows
+  mut xb=sc.xb
+  mut q=sc.q
+  mut k=sc.k
+  mut v=sc.v
+  mut attn_out=sc.attn_out
+  mut proj=sc.proj
+  mut gate=sc.gate
+  mut up=sc.up
+  if len(xb)!=dim || len(q)!=q_dim || len(k)!=kv_dim || len(v)!=kv_dim ||
+     len(attn_out)!=q_dim || len(proj)!=dim || len(gate)!=hidden_dim || len(up)!=hidden_dim ||
+     x==xb || x==proj || xb==proj || gate==up || q==k || k==v || q==v {return 0}
+  if !rms_norm_into(x,w.norm_attn,eps,xb) {return 0}
+  if !matvec_into(w.wq,xb,q) || !matvec_into(w.wk,xb,k) || !matvec_into(w.wv,xb,v) {return 0}
+  if !rope_neox_into(q,n_heads,head_dim,pos,rope_base) ||
+     !rope_neox_into(k,n_kv_heads,head_dim,pos,rope_base) {return 0}
+  if !kv_step_into(kv,q,k,v,attn_out) {return 0}
+  if !matvec_into(w.wo,attn_out,proj) || !vec_add_into(x,proj,x) {return 0}
+  if !rms_norm_into(x,w.norm_ffn,eps,xb) {return 0}
+  if !matvec_into(w.w_gate,xb,gate) || !matvec_into(w.w_up,xb,up) {return 0}
+  if !swiglu_into(gate,up,gate) {return 0}
+  if !matvec_into(w.w_down,gate,proj) || !vec_add_into(x,proj,x) {return 0}
+  return 1
+}

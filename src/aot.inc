@@ -106,6 +106,10 @@ Laot_names:
     AOT_HELPER mutex_alloc
     AOT_HELPER mutex_lock
     AOT_HELPER mutex_unlock
+    AOT_HELPER asm_u8_to_str
+    AOT_HELPER code_mode_call_tool
+    AOT_HELPER code_mode_input
+    AOT_HELPER code_mode_print_str_result
     .quad 0,0
 
 .section __TEXT,__cstring,cstring_literals

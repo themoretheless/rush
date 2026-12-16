@@ -6,6 +6,7 @@
 #define TMETH_SIZE          48
 #define MAX_TRAIT_ASSOC     4
 #define TASSOC_SIZE         24
+#define MAX_TRAIT_SUPERS    8
 
 #define TRAIT_HASH_OFF      0       // u64
 #define TRAIT_PTR_OFF       8       // u64
@@ -18,6 +19,8 @@
 #define TRAIT_TPARAM_TOK_OFF 40     // u64 (token index of '<' on generic trait)
 #define TRAIT_ASSOC_OFF     48      // 4 * 24B = 96B (ends at 144)
 #define TRAIT_METHODS_OFF   160     // 15 * 48B = 720B (ends at 880)
+#define TRAIT_NSUPERS_OFF   880     // u32 (supertrait count, 0..8)
+#define TRAIT_SUPERS_OFF    884     // u32[8] (supertrait ids, ends at 916)
 
 #define TASSOC_HASH_OFF     0       // u64
 #define TASSOC_PTR_OFF      8       // u64
@@ -130,11 +133,12 @@
     str wzr, [x23, #TRAIT_NTPARAMS_OFF]
     str wzr, [x23, #TRAIT_NASSOC_OFF]
     str xzr, [x23, #TRAIT_TPARAM_TOK_OFF]
+    str wzr, [x23, #TRAIT_NSUPERS_OFF]
 
     bl .Ladvance                // consume trait name
     bl .Lpeek_kind
     cmp w0, #TOK_LT
-    b.ne .Lptr_expect_lbrace
+    b.ne .Lptr_chk_supers
     ldr x9, [x19, #COMP_POS]
     str x9, [x23, #TRAIT_TPARAM_TOK_OFF]
     mov x0, sp
@@ -142,6 +146,29 @@
     cmp w0, #0
     b.le .Lptr_limit
     str w0, [x23, #TRAIT_NTPARAMS_OFF]
+.Lptr_chk_supers:
+    mov w0, #TOK_COLON
+    bl .Lmatch
+    cbz w0, .Lptr_expect_lbrace
+.Lptr_super_loop:
+    bl .Lpeek_kind
+    cmp w0, #TOK_IDENT
+    b.ne .Lptr_limit
+    bl .Lcur_tok
+    bl .Lfind_trait
+    cmp x0, #0
+    b.lt .Lptr_limit
+    ldr w9, [x23, #TRAIT_NSUPERS_OFF]
+    cmp w9, #MAX_TRAIT_SUPERS
+    b.hs .Lptr_limit
+    add x10, x23, #TRAIT_SUPERS_OFF
+    str w0, [x10, x9, lsl #2]
+    add w9, w9, #1
+    str w9, [x23, #TRAIT_NSUPERS_OFF]
+    bl .Ladvance                // consume supertrait name
+    mov w0, #TOK_PLUS
+    bl .Lmatch
+    cbnz w0, .Lptr_super_loop
 .Lptr_expect_lbrace:
     mov w0, #TOK_LBRACE
     bl .Lexpect
@@ -717,6 +744,20 @@
     b .Lvti_meth_loop
 
 .Lvti_ok:
+    // Verify all declared supertraits are already implemented on target_tag w21
+    ldr w23, [x22, #TRAIT_NSUPERS_OFF]
+    mov w24, #0
+.Lvti_sup_loop:
+    cmp w24, w23
+    b.hs .Lvti_pass
+    add x2, x22, #TRAIT_SUPERS_OFF
+    ldr w1, [x2, x24, lsl #2]
+    mov w0, w21
+    bl .Lcheck_tag_impls_trait
+    cbz w0, .Lvti_fail
+    add w24, w24, #1
+    b .Lvti_sup_loop
+.Lvti_pass:
     mov w0, #0
     b .Lvti_done
 .Lvti_fail:
@@ -727,6 +768,49 @@
     ldp x22, x23, [sp, #32]
     ldp x20, x21, [sp, #16]
     ldp x29, x30, [sp], #96
+    ret
+
+// Check if target_tag w0 (sid+1 or 0x80000000|gid) implements trait_id w1.
+// Returns w0 = 1 or 0.
+.Lcheck_tag_impls_trait:
+    mov w2, #0                  // optional generic template tag
+    tbnz w0, #31, 1f
+    sub w3, w0, #1              // sid
+    add x4, x19, #COMP_STRUCTS_OFF
+    lsl x5, x3, #11
+    add x4, x4, x5
+    ldr w3, [x4, #SDEF_GEN_ID_OFF]
+    cbz w3, 1f
+    sub w3, w3, #1
+    mov w4, #0x80000000
+    orr w2, w3, w4
+1:
+    ldr x3, [x19, #COMP_NTIMPLS]
+    mov x4, #COMP_TIMPLS_OFF
+    add x4, x19, x4
+    mov x5, #0
+2:
+    cmp x5, x3
+    b.hs 4f
+    lsl x6, x5, #6
+    add x7, x4, x6
+    ldr w8, [x7, #TIMPL_TRAIT_ID_OFF]
+    cmp w8, w1
+    b.ne 3f
+    ldr w9, [x7, #TIMPL_TAG_OFF]
+    cmp w9, w0
+    b.eq 5f
+    cbz w2, 3f
+    cmp w9, w2
+    b.eq 5f
+3:
+    add x5, x5, #1
+    b 2b
+4:
+    mov w0, #0
+    ret
+5:
+    mov w0, #1
     ret
 
 // Count parameter count of FnDef index w0 from its token stream.

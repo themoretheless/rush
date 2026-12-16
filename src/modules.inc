@@ -3,7 +3,7 @@
 // Entries are in reverse dependency order because we prepend declarations.
 .section __TEXT,__cstring,cstring_literals
 Lstd_use: .asciz "use"
-Lstd_unknown: .asciz "rush-asm: expected use math, gfx2d, gfx3d, llm, airbug or collections on its own line\n"
+Lstd_unknown: .asciz "rush-asm: expected use math, gfx2d, gfx3d, llm, airbug, collections or json on its own line\n"
 .macro STD_MODULE
 .section __TEXT,__cstring,cstring_literals
 Lstd_name_$0: .asciz "$0"
@@ -34,6 +34,7 @@ Lstd_modules:
     STD_MODULE math,  4, 1, 1
     STD_MODULE airbug, 6, 16, 16
     STD_MODULE collections, 11, 32, 32
+    STD_MODULE json, 4, 64, 64
     .quad 0
 .text
 .p2align 2

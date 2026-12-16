@@ -26,6 +26,10 @@
 .Ls_flag_inspect:   .asciz "--inspect-json"
 .Ls_flag_debug:     .asciz "--debug"
 .Ls_flag_debug_json: .asciz "--debug-json"
+.Ls_flag_code_mode: .asciz "--code-mode"
+.Ls_flag_timeout_ms: .asciz "--timeout-ms"
+.Ls_cm_ok_pre:      .asciz "{\"ok\":true,\"result\":"
+.Ls_cm_ok_post:     .asciz "}"
 .Ls_flag_target_x64: .asciz "--target=x86_64"
 .Ls_flag_target_arm: .asciz "--target=arm64"
 .Ls_val_json:       .asciz "json"
@@ -35,7 +39,7 @@
 .Ls_flag_help:      .asciz "--help"
 
 .Ls_usage:
-    .asciz "Usage:\n  rush-asm --version\n  rush-asm --isa\n  rush-asm [--disasm] [--threads N] -e '<expr>'\n  rush-asm [--disasm] [--threads N] [--io] [--status] [--debug | --debug-json] [--check | --emit-asm] <script.r> [-- args...]\n"
+    .asciz "Usage:\n  rush --version\n  rush --isa\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] -e '<expr>'\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] [--io] [--status] [--debug | --debug-json] [--check | --emit-asm] <script.r> [-- args...]\n"
 .Ls_err_read:       .asciz "rush-asm: failed to read file\n"
 .Ls_err_check:      .asciz "rush-asm: compilation failed\n"
 .Ls_err_eval:       .asciz "rush-asm: compile/runtime error\n"
@@ -247,8 +251,31 @@ _main:
     adrp x1, .Ls_flag_debug_json@PAGE
     add x1, x1, .Ls_flag_debug_json@PAGEOFF
     bl _strcmp
-    cbnz w0, 6f
+    cbnz w0, 54f
     orr w21, w21, #768
+    b .Larg_next
+54:
+    mov x0, x26
+    adrp x1, .Ls_flag_code_mode@PAGE
+    add x1, x1, .Ls_flag_code_mode@PAGEOFF
+    bl _strcmp
+    cbnz w0, 55f
+    orr w21, w21, #4096
+    orr w21, w21, #64
+    b .Larg_next
+55:
+    mov x0, x26
+    adrp x1, .Ls_flag_timeout_ms@PAGE
+    add x1, x1, .Ls_flag_timeout_ms@PAGEOFF
+    bl _strcmp
+    cbnz w0, 6f
+    add w25, w25, #1
+    cmp w25, w19
+    b.hs .Lusage
+    ldr x0, [x20, w25, uxtw #3]
+    bl _atoi
+    sxtw x0, w0
+    bl _rush_set_timeout_ms
     b .Larg_next
 6:
     mov x23, x26
@@ -257,6 +284,9 @@ _main:
     b .Larg_loop
 
 .Largs_done:
+    tbz w21, #12, 1f
+    bic w21, w21, #2            // --code-mode always forces sandboxed no-I/O execution
+1:
     cbz w24, .Lrun_code
     bl _rush_isa_report
     cbnz x22, .Lrun_code
@@ -366,6 +396,7 @@ _main:
     ldr x0, [sp, #RES_TY_OFF]
     cmp x0, #TY_CLI_PRINTED
     b.eq .Lprt_nl
+    tbnz w21, #12, .Lprt_cm_scalar
     cmp x0, #TY_FLOAT
     b.ne .Lprt_int
     ldr d0, [sp, #RES_VAL_OFF]
@@ -376,6 +407,28 @@ _main:
     ldr x1, [sp, #RES_VAL_OFF]
     mov w0, #1
     bl _rush_write_i64
+    b .Lprt_nl
+.Lprt_cm_scalar:
+    mov w0, #1
+    adrp x1, .Ls_cm_ok_pre@PAGE
+    add x1, x1, .Ls_cm_ok_pre@PAGEOFF
+    bl _rush_write_cstr
+    ldr x0, [sp, #RES_TY_OFF]
+    cmp x0, #TY_FLOAT
+    b.ne 1f
+    ldr d0, [sp, #RES_VAL_OFF]
+    mov w0, #1
+    bl _rush_write_f64
+    b 2f
+1:
+    ldr x1, [sp, #RES_VAL_OFF]
+    mov w0, #1
+    bl _rush_write_i64
+2:
+    mov w0, #1
+    adrp x1, .Ls_cm_ok_post@PAGE
+    add x1, x1, .Ls_cm_ok_post@PAGEOFF
+    bl _rush_write_cstr
 .Lprt_nl:
     mov w0, #1
     adrp x1, .Ls_nl@PAGE

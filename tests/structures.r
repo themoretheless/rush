@@ -181,6 +181,41 @@ fn cache_checks() -> int {
   if !kv_truncate(c,1) || c.values.data[2]!=0.0 || !kv_step_into(other,q,k,v,out) {return 58}
   if !kv_reset(c) || c.length || c.values.data[0]!=0.0 || other.length!=1 {return 59}
   if !kv_step_into(c,q,k,v,out) || out[0]!=99.0 || len(kv_attention(c,f64_buf(0))) {return 60}
+  // Sliding window with attention sink preservation + failure preservation
+  mut sw=kv_cache(3,1,2,2)
+  mut sk=f64_buf(2); mut sv=f64_buf(2); mut sq=f64_buf(2); mut sout=f64_buf(2)
+  for step in irange(0,4) {
+    sk[0]=float(step+1); sk[1]=0.5
+    sv[0]=float((step+1)*10); sv[1]=float(step+1)
+    if !kv_push_sliding(sw,sk,sv,1) {return 170}
+  }
+  if sw.length!=3 || sw.values.data[0]!=10.0 || sw.values.data[2]!=30.0 || sw.values.data[4]!=40.0 {return 171}
+  sk[0]=exp(900)
+  if kv_push_sliding(sw,sk,sv,1) || sw.length!=3 || sw.values.data[0]!=10.0 {return 172}
+  if kv_push_sliding(sw,f64_buf(2),f64_buf(2),3) || kv_evict_prefix(sw,1,3) {return 173}
+  // Batched causal prefill parity against token-by-token kv_step_into
+  mut pf=kv_cache(4,1,2,2)
+  mut ref_kv=kv_cache(4,1,2,2)
+  mut pq=matrix(3,4,f64_buf(12))
+  mut pk=matrix(3,2,f64_buf(6))
+  mut pv=matrix(3,2,f64_buf(6))
+  mut po=matrix(3,4,f64_buf(12))
+  for i in irange(0,12) {pq.data[i]=float(i+1)*0.25}
+  for i in irange(0,6) {pk.data[i]=float(i+2)*0.3; pv.data[i]=float(i+1)*1.5}
+  if !kv_prefill_into(pf,pq,pk,pv,po) || pf.length!=3 {return 174}
+  mut rq=f64_buf(4); mut rk=f64_buf(2); mut rv=f64_buf(2); mut ro=f64_buf(4)
+  for t in irange(0,3) {
+    buf_copy(rq,0,pq.data,t*4,4)
+    buf_copy(rk,0,pk.data,t*2,2)
+    buf_copy(rv,0,pv.data,t*2,2)
+    if !kv_step_into(ref_kv,rq,rk,rv,ro) {return 175}
+    for d in irange(0,4) {
+      if !near_f64(po.data[t*4+d],ro[d]) {return 176}
+    }
+  }
+  mut bad_pv=matrix(3,2,f64_buf(6))
+  bad_pv.data[5]=log(-1)
+  if kv_prefill_into(ref_kv,pq,pk,bad_pv,po) || ref_kv.length!=3 {return 177}
   return 0
 }
 fn math_ray_llm_checks() -> int {
