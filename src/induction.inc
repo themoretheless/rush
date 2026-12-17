@@ -7,9 +7,12 @@
     sub x1, x0, x20
     cmp x1, #7
     b.ne 9f
-    ldr x1, [x19, #COMP_LOOP_NPATCH]
-    cmp x1, #1
+    ldr x1, [x19, #COMP_LOOP_PATCH_PTR]
+    ldr x2, [x1, #LF_NBREAK]
+    cmp x2, #1
     b.ne 9f
+    ldr x2, [x1, #LF_NCONT]
+    cbnz x2, 9f
     ldr x1, [x19, #COMP_CODE]
     add x1, x1, x20, lsl #2
     ldp w2, w3, [x1]             // load counter, compare to immediate

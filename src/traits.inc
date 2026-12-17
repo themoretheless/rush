@@ -47,6 +47,8 @@
 .section __TEXT,__cstring,cstring_literals
 .align 2
 .Ls_trait_self:     .asciz "self"
+.Ls_downcast_err:   .asciz "downcast failed"
+.Ls_option_name:    .asciz "Option"
 
 .text
 .p2align 2
@@ -321,6 +323,7 @@
     str wzr, [x25, #SDEF_METHOD_HEAD_OFF]
     add w9, w22, #1             // trait_id + 1
     str w9, [x25, #SDEF_IS_DYN_OFF]
+    str wzr, [x25, #SDEF_IS_DELEGATE_OFF]
     ldr w9, [x23, #TRAIT_HAS_MUT_OFF]
     eor w9, w9, #1              // is_const = 1 if no mut self method
     str w9, [x25, #SDEF_IS_CONST_OFF]
@@ -1268,7 +1271,11 @@
     lsl x13, x10, #11
     add x12, x12, x13
     ldr w14, [x12, #SDEF_IS_DYN_OFF]
-    cbz w14, .Ltcd_no
+    cbnz w14, 1f
+    ldr w14, [x12, #SDEF_IS_DELEGATE_OFF]
+    cbnz w14, .Ltry_coerce_to_delegate
+    b .Ltcd_no
+1:
     sub w14, w14, #1            // trait_id
 
     bic w15, w0, #TY_CONST
@@ -1705,3 +1712,264 @@
     add sp, sp, #64
 .Lcdc_undef:
     b .Lp_undef
+
+// Downcast or type-check `dyn Trait` receiver in x0 via `as Type`, `as? Type`, or `is Type`.
+// Input: w0 = src_ty, w1 = mode (0 = as/as?, 2 = is).
+// Output: w0 = dst_ty (`as`), Option<dst_ty> (`as?`), or TY_INT (`is`), propagating TY_CONST.
+.Lcompile_dyn_as:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    stp x24, x25, [sp, #48]
+    stp x26, x27, [sp, #64]
+
+    mov w20, w0                 // src_ty
+    mov w21, w1                 // mode: 0 = as, 1 = as?, 2 = is
+    bl .Ladvance                // consume 'as' or 'is'
+    cmp w21, #2
+    b.eq 1f
+    bl .Lpeek_kind
+    cmp w0, #TOK_QUESTION
+    b.ne 1f
+    bl .Ladvance                // consume '?'
+    mov w21, #1
+1:
+    mov w0, w20
+    bl .Lemit_auto_await
+    mov w20, w0
+
+    // Verify src_ty (minus TY_CONST) is a `dyn Trait`
+    bic w9, w20, #TY_CONST
+    tbnz w9, #15, .Lcda_mismatch
+    tbnz w9, #14, .Lcda_mismatch
+    cmp w9, #TY_STRUCT_BASE
+    b.lo .Lcda_mismatch
+    sub w10, w9, #TY_STRUCT_BASE
+    ldr x11, [x19, #COMP_NSTRUCTS]
+    cmp x10, x11
+    b.hs .Lcda_mismatch
+    add x12, x19, #COMP_STRUCTS_OFF
+    lsl x13, x10, #11
+    add x12, x12, x13
+    ldr w14, [x12, #SDEF_IS_DYN_OFF]
+    cbz w14, .Lcda_mismatch
+    sub w22, w14, #1            // trait_id
+
+    // Parse target concrete struct type
+    bl .Lparse_type
+    mov w23, w0                 // dst_ty
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, .Lcda_err_ret
+
+    bic w9, w23, #TY_CONST
+    tbnz w9, #15, .Lcda_mismatch
+    tbnz w9, #14, .Lcda_mismatch
+    cmp w9, #TY_STRUCT_BASE
+    b.lo .Lcda_mismatch
+    sub w24, w9, #TY_STRUCT_BASE // concrete_sid
+    ldr x11, [x19, #COMP_NSTRUCTS]
+    cmp x24, x11
+    b.hs .Lcda_mismatch
+    add x12, x19, #COMP_STRUCTS_OFF
+    lsl x13, x24, #11
+    add x12, x12, x13
+    ldr w14, [x12, #SDEF_IS_DYN_OFF]
+    cbnz w14, .Lcda_mismatch
+
+    // Ensure target concrete struct implements trait_id and get vtable Spec
+    mov w0, w22
+    mov w1, w24
+    bl .Lget_or_emit_vtable     // x0 = vt_spec_idx or -1
+    cmp x0, #0
+    b.lt .Lcda_mismatch
+    mov x25, x0                 // vt_spec_idx
+
+    cmp w21, #2
+    b.eq .Lcda_is
+    cbnz w21, .Lcda_opt
+
+    // `expr as Type`: check [x0, #8] == vt_ptr, else _rush_panic("downcast failed")
+    movz w0, #0xF940, lsl #16
+    movk w0, #0x0402            // ldr x2, [x0, #8]
+    bl .Lemit
+    bl .Lcur_word
+    mov x1, x25
+    mov w2, #RELOC_ADR_X1
+    bl .Ladd_reloc
+    movz w0, #0x1000, lsl #16
+    movk w0, #0x0001            // adr x1, 0
+    bl .Lemit
+    movz w0, #0xEB01, lsl #16
+    movk w0, #0x005F            // cmp x2, x1
+    bl .Lemit
+    bl .Lcur_word
+    mov x26, x0                 // patch word for b.eq
+    movz w0, #0x5400, lsl #16   // b.eq #0
+    bl .Lemit
+
+    adrp x0, .Ls_downcast_err@PAGE
+    add x0, x0, .Ls_downcast_err@PAGEOFF
+    mov w1, #15
+    bl .Lemit_str_lit_bytes
+    b.ne .Lcda_err_ret
+    adrp x0, _rush_panic@GOTPAGE
+    ldr x0, [x0, _rush_panic@GOTPAGEOFF]
+    bl .Lemit_local_call
+
+    bl .Lcur_word
+    mov x1, x0
+    mov x0, x26
+    mov w2, #1                  // imm19
+    bl .Lpatch_word
+    movz w0, #0xF940, lsl #16   // ldr x0, [x0, #0]
+    bl .Lemit
+
+    mov w0, w23
+    mov w1, w20
+    bl .Lpropagate_const
+    b .Lcda_ret
+
+.Lcda_is:
+    // `expr is Type`: check [x0, #8] == vt_ptr -> int 1 or 0
+    movz w0, #0xF940, lsl #16
+    movk w0, #0x0402            // ldr x2, [x0, #8]
+    bl .Lemit
+    bl .Lcur_word
+    mov x1, x25
+    mov w2, #RELOC_ADR_X1
+    bl .Ladd_reloc
+    movz w0, #0x1000, lsl #16
+    movk w0, #0x0001            // adr x1, 0
+    bl .Lemit
+    movz w0, #0xEB01, lsl #16
+    movk w0, #0x005F            // cmp x2, x1
+    bl .Lemit
+    movz w0, #0x9A9F, lsl #16
+    movk w0, #0x17E0            // cset x0, eq
+    bl .Lemit
+    mov w0, #TY_INT
+    b .Lcda_ret
+
+.Lcda_opt:
+    // `expr as? Type`: find generic enum `Option` in COMP_GSTRUCTS
+    ldr x27, [x19, #COMP_NGSTRUCTS]
+    mov x26, #0
+2:
+    cmp x26, x27
+    b.hs .Lcda_no_opt
+    add x2, x19, #COMP_GSTRUCTS_OFF
+    lsl x3, x26, #8
+    add x2, x2, x3
+    ldr w9, [x2, #GSDEF_IS_ENUM_OFF]
+    cbz w9, 3f
+    ldr w9, [x2, #GSDEF_NTPARAMS_OFF]
+    cmp w9, #1
+    b.ne 3f
+    ldr w9, [x2, #GSDEF_LEN_OFF]
+    cmp w9, #6
+    b.ne 3f
+    ldr x0, [x2, #GSDEF_PTR_OFF]
+    adrp x1, .Ls_option_name@PAGE
+    add x1, x1, .Ls_option_name@PAGEOFF
+    mov x2, #6
+    bl _memcmp
+    cbz w0, 4f
+3:
+    add x26, x26, #1
+    b 2b
+
+4:
+    mov w0, w26
+    bic w1, w23, #TY_CONST
+    and x1, x1, #0xFFFF
+    mov x2, #0
+    bl .Linstantiate_gstruct
+    cmp x0, #0
+    b.lt .Lcda_err_ret
+    add w24, w0, #TY_STRUCT_BASE // opt_ty
+
+    // Allocate Option<Type> (16B): save fat ptr x0, alloc, check [x3, #8] == vt_ptr
+    movz w0, #0xF81F, lsl #16
+    movk w0, #0x0FE0            // str x0, [sp, #-16]!
+    bl .Lemit
+    mov w0, #2
+    bl .Lemit_struct_alloc
+    movz w0, #0xF841, lsl #16
+    movk w0, #0x07E3            // ldr x3, [sp], #16
+    bl .Lemit
+    movz w0, #0xF940, lsl #16
+    movk w0, #0x0462            // ldr x2, [x3, #8]
+    bl .Lemit
+    bl .Lcur_word
+    mov x1, x25
+    mov w2, #RELOC_ADR_X1
+    bl .Ladd_reloc
+    movz w0, #0x1000, lsl #16
+    movk w0, #0x0001            // adr x1, 0
+    bl .Lemit
+    movz w0, #0xEB01, lsl #16
+    movk w0, #0x005F            // cmp x2, x1
+    bl .Lemit
+    bl .Lcur_word
+    mov x26, x0                 // patch word for b.ne
+    movz w0, #0x5400, lsl #16
+    movk w0, #0x0001            // b.ne #0
+    bl .Lemit
+
+    // Match -> Option.Some(data_ptr): [x0, #0] = 1, [x0, #8] = [x3, #0]
+    movz w0, #0xD280, lsl #16
+    movk w0, #0x0021            // movz x1, #1
+    bl .Lemit
+    movz w0, #0xF900, lsl #16
+    movk w0, #0x0001            // str x1, [x0, #0]
+    bl .Lemit
+    movz w0, #0xF940, lsl #16
+    movk w0, #0x0062            // ldr x2, [x3, #0]
+    bl .Lemit
+    movz w0, #0xF900, lsl #16
+    movk w0, #0x0402            // str x2, [x0, #8]
+    bl .Lemit
+    bl .Lcur_word
+    mov x27, x0                 // patch word for b
+    movz w0, #0x1400, lsl #16   // b #0
+    bl .Lemit
+
+    // Mismatch -> Option.None: [x0, #0] = 0, [x0, #8] = 0
+    bl .Lcur_word
+    mov x1, x0
+    mov x0, x26
+    mov w2, #1                  // imm19
+    bl .Lpatch_word
+    movz w0, #0xF900, lsl #16
+    movk w0, #0x001F            // str xzr, [x0, #0]
+    bl .Lemit
+    movz w0, #0xF900, lsl #16
+    movk w0, #0x041F            // str xzr, [x0, #8]
+    bl .Lemit
+
+    bl .Lcur_word
+    mov x1, x0
+    mov x0, x27
+    mov w2, #0                  // B
+    bl .Lpatch_word
+
+    mov w0, w24
+    mov w1, w20
+    bl .Lpropagate_const
+    b .Lcda_ret
+
+.Lcda_no_opt:
+    RUSH_ERR ERR_UNDEFINED
+    b .Lcda_err_ret
+.Lcda_mismatch:
+    RUSH_ERR ERR_TYPE_MISMATCH
+.Lcda_err_ret:
+    mov w0, #TY_INT
+.Lcda_ret:
+    ldp x26, x27, [sp, #64]
+    ldp x24, x25, [sp, #48]
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret

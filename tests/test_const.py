@@ -468,6 +468,12 @@ enum Result<T, E> { Ok(T), Err(E) }
         ("f64_filter_gt let out_idx", "let co = i64_buf(4); f64_filter_gt(f64_buf(4), 0.0, co)"),
         ("f64_scatter_add let dst", "let cd = f64_buf(4); f64_scatter_add(cd, i64_buf(2), f64_buf(2), 2)"),
         ("collect_into let dst", "let cd = i64_buf(4); range_iter(0, 4) | collect_into(cd)"),
+        ("readonly slice write rejected", "let ro = f64_buf[1.0, 2.0, 3.0]; mut s = ro[0..2]; s[0] = 9.0"),
+        ("readonly f32_buf write rejected", "let ro = f32_buf[1.0, 2.0]; ro[0] = 3.0"),
+        ("buf_fill let f32_buf", "let ro = f32_buf[1.0, 2.0]; buf_fill(ro, 1.0)"),
+        ("f32_matmul let out", "let ro = f32_buf[1.0, 2.0]; f32_matmul(ro, ro, ro, 1, 1, 1)"),
+        ("float bitwise |= rejected", "mut x = 1.0; x |= 1"),
+        ("float ~ rejected", "~1.5"),
     ):
         must_fail(prefix + body + "\n0", desc, io_mode=False)
 

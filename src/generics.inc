@@ -183,6 +183,19 @@
     bl .Ladvance
     b 02b
 04:
+    cmp w0, #TOK_KW_FN
+    b.ne 041f
+    bl .Ladvance
+    bl .Lpeek_kind
+    cmp w0, #TOK_LPAREN
+    b.ne 9f
+    bl .Lskip_paren_block
+    bl .Lpeek_kind
+    cmp w0, #TOK_ARROW
+    b.ne 1f
+    bl .Ladvance
+    b 02b
+041:
     cmp w0, #TOK_LPAREN
     b.ne 01f
     bl .Lskip_paren_block
@@ -374,6 +387,8 @@
     tbnz w21, #15, 1f
     cmp w21, #TY_STRUCT_BASE
     b.hs 1f
+    cmp w21, #TY_F32_BUF
+    b.eq 1f
     sub w9, w21, #TY_I64_BUF
     cmp w9, #(TY_U8_BUF - TY_I64_BUF)
     b.hi .Lpt_err_after
@@ -385,6 +400,8 @@
     b.eq .Lpt_tuple
     cmp w0, #TOK_LBRACE
     b.eq .Lpt_record
+    cmp w0, #TOK_KW_FN
+    b.eq .Lpt_delegate
     cmp w0, #TOK_KW_DYN
     b.ne 01f
     bl .Ladvance
@@ -518,6 +535,12 @@
     bl .Ltok_eq
     cbnz w0, .Lpt_is_fbuf
     mov x0, x20
+    adrp x1, .Ls_f32_buf@PAGE
+    add x1, x1, .Ls_f32_buf@PAGEOFF
+    mov w2, #7
+    bl .Ltok_eq
+    cbnz w0, .Lpt_is_f32buf
+    mov x0, x20
     adrp x1, .Ls_u8_buf@PAGE
     add x1, x1, .Ls_u8_buf@PAGEOFF
     mov w2, #6
@@ -625,6 +648,7 @@
     str w9, [x4, #SDEF_IS_MUTEX_OFF]
     str wzr, [x4, #SDEF_METHOD_HEAD_OFF]
     str wzr, [x4, #SDEF_IS_DYN_OFF]
+    str wzr, [x4, #SDEF_IS_DELEGATE_OFF]
     str w21, [x4, #(SDEF_FIELDS_OFF + SFLD_TY_OFF)]
     add x22, x22, #1
     str x22, [x19, #COMP_NSTRUCTS]
@@ -693,6 +717,9 @@
     b .Lpt_prim_no_arr
 .Lpt_is_fbuf:
     mov w21, #TY_F64_BUF
+    b .Lpt_prim_no_arr
+.Lpt_is_f32buf:
+    mov w21, #TY_F32_BUF
     b .Lpt_prim_no_arr
 .Lpt_is_ubuf:
     mov w21, #TY_U8_BUF
@@ -764,6 +791,47 @@
     add x0, sp, #48
     mov w1, w22
     bl .Lintern_tuple
+    cmp x0, #0
+    b.lt .Lpt_err_after
+    add w21, w0, #TY_STRUCT_BASE
+    b .Lpt_opt_array
+
+.Lpt_delegate:
+    bl .Ladvance                // consume 'fn'
+    mov w0, #TOK_LPAREN
+    bl .Lexpect
+    cbnz w0, .Lpt_err_ret_int
+    mov w22, #0                 // nparams (0..4)
+.Lpt_del_loop:
+    bl .Lpeek_kind
+    cmp w0, #TOK_RPAREN
+    b.eq .Lpt_del_end
+    cmp w22, #4
+    b.hs .Lpt_err_after
+    bl .Lparse_type
+    mov w21, w0
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, .Lpt_err_ret_int
+    add x23, sp, #48
+    str w21, [x23, x22, lsl #2]
+    add w22, w22, #1
+    mov w0, #TOK_COMMA
+    bl .Lmatch
+    cbnz w0, .Lpt_del_loop
+.Lpt_del_end:
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    cbnz w0, .Lpt_err_ret_int
+    mov w0, #TOK_ARROW
+    bl .Lexpect
+    cbnz w0, .Lpt_err_ret_int
+    bl .Lparse_type
+    mov w2, w0                  // ret_ty
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, .Lpt_err_ret_int
+    mov w0, w22
+    add x1, sp, #48
+    bl .Lintern_delegate
     cmp x0, #0
     b.lt .Lpt_err_after
     add w21, w0, #TY_STRUCT_BASE
@@ -922,8 +990,11 @@
     str wzr, [x25, #SDEF_IS_RECORD_OFF]
     str wzr, [x25, #SDEF_METHOD_HEAD_OFF]
     str wzr, [x25, #SDEF_IS_DYN_OFF]
+    str wzr, [x25, #SDEF_IS_DELEGATE_OFF]
     ldr w9, [x23, #GSDEF_IS_CONST_OFF]
     str w9, [x25, #SDEF_IS_CONST_OFF]
+    ldr w9, [x23, #GSDEF_TESTABLE_OFF]
+    str w9, [x25, #SDEF_TESTABLE_OFF]
     ldr x9, [x23, #GSDEF_BODY_TOK_OFF]
     str x9, [x25, #SDEF_BODY_TOK_OFF]
     ldr w26, [x23, #GSDEF_NTPARAMS_OFF]
@@ -1301,6 +1372,8 @@
     tbnz w9, #15, 10f
     cmp w9, #TY_STRUCT_BASE
     b.hs 10f
+    cmp w9, #TY_F32_BUF
+    b.eq 10f
     sub w10, w9, #TY_I64_BUF
     cmp w10, #(TY_U8_BUF - TY_I64_BUF)
     b.hi .Lutp_fail
@@ -1844,13 +1917,9 @@
     bl .Ladvance                // consume struct name
     bl .Ladvance                // consume '{'
     bl .Lpeek_kind
-    cmp w0, #TOK_DOT
+    cmp w0, #TOK_DOTDOT
     b.ne 0f
-    bl .Lpeek_next_kind
-    cmp w0, #TOK_DOT
-    b.ne 0f
-    bl .Ladvance                // consume first '.'
-    bl .Ladvance                // consume second '.'
+    bl .Ladvance                // consume '..'
     bl .Lcapture_rhs_start
     stp x0, x1, [sp, #-16]!
     bl .Lparse_expr             // w0 = base_ty, runtime x0 = base_ptr
@@ -1904,9 +1973,6 @@
     mov w0, #TOK_IDENT
     bl .Lexpect
     cbnz w0, .Lpgli_err
-    mov w0, #TOK_COLON
-    bl .Lexpect
-    cbnz w0, .Lpgli_err
     mov w0, w21
     mov x1, x23
     bl .Lfind_gstruct_field    // x0 = idx, x1 = field_ty_tok_pos
@@ -1914,6 +1980,9 @@
     b.lt .Lpgli_err
     mov w24, w0                 // field_idx
     mov x25, x1                 // field_ty_tok_pos
+    mov w0, #TOK_COLON
+    bl .Lmatch
+    cbz w0, .Lpgli_shorthand
     bl .Lcapture_rhs_start
     stp x0, x1, [sp, #-16]!
     bl .Lparse_expr
@@ -1921,6 +1990,14 @@
     ldp x0, x1, [sp], #16
     mov w2, #-1
     bl .Ltry_move_bare_ident
+    b .Lpgli_chk_err
+.Lpgli_shorthand:
+    mov x0, x23
+    bl .Lload_shorthand_field
+    cmp w0, #-1
+    b.eq .Lpgli_err
+    mov w26, w0
+.Lpgli_chk_err:
     ldr x9, [x19, #COMP_ERR]
     cbnz x9, .Lpgli_err
     tbz w26, #14, 91f

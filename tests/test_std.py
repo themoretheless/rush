@@ -375,6 +375,11 @@ def diagnostics():
         "fn bad(c: readonly f64_buf) -> f64_buf { return c }; bad(f64_buf(1))",
         "fn take_mut(mut b: f64_buf) -> int { return len(b) }; let c: readonly f64_buf = f64_buf(1); take_mut(c)",
         "use math\nlet a = array(2, vec3(0,0,0)); let ca: readonly Vec3[] = a; ca[0] = vec3(1,1,1)",
+        "i64_buf[1.5]",
+        'f64_buf["hi"]',
+        "readonly struct P { x: int }; P { x }",
+        "0x",
+        "0b",
         "sin(0)",
     ):
         for flag in ("--check", "--emit-asm"):
@@ -410,6 +415,144 @@ def embedded(filename):
         lib.rush_asm_free(program)
 
 
+def visibility_and_test_access():
+    lib = ct.CDLL(str(build / "librush_asm.dylib"))
+    lib.rush_asm_compile.argtypes = [ct.c_char_p, ct.c_size_t, ct.c_int]
+    lib.rush_asm_compile.restype = ct.c_void_p
+    lib.rush_asm_exec.argtypes = [ct.c_void_p, ct.POINTER(ct.c_int64)]
+    lib.rush_asm_exec.restype = ct.c_int
+    lib.rush_asm_free.argtypes = [ct.c_void_p]
+    lib.rush_asm_free.restype = None
+
+    # 1. Normal mode: priv and pub(test) callable inside same owner type (including 2nd impl, generic, async, lambda)
+    ok_normal = """
+struct Box<T> { pub v: T }
+impl<T> Box<T> {
+  priv fn secret(self) -> int { return 11 }
+  pub(test) fn peek_test(self) -> int { return self.secret() + 2 }
+  fn run_box(self) -> int {
+    let f = (d: int) => { return self.secret() + d }
+    return self.peek_test() + f.call(3)
+  }
+}
+struct Counter { pub n: int }
+impl Counter {
+  priv fn hidden(self) -> int { return self.n * 2 }
+  priv async fn ahidden(self) -> int { return self.n + 5 }
+  pub(test) fn for_test(self) -> int { return self.hidden() + 1 }
+  pub(test) async fn afor_test(self) -> int { return await self.ahidden() }
+}
+impl Counter {
+  async fn api(self) -> int {
+    let f = (d: int) => { return self.hidden() + self.for_test() + d }
+    return f.call(0) + await self.ahidden() + await self.afor_test()
+  }
+}
+struct Plain { priv: int, pub_only: int }
+let priv = 3
+let test = 4
+let testable = 5
+let pl = Plain { priv: 1, pub_only: 2 }
+let c = Counter { n: 10 }
+let b = Box<int> { v: 1 }
+await c.api() + b.run_box() + priv + test + testable + pl.priv
+"""
+    # Counter.api: (20 + 21) + 15 + 15 = 71; Box.run_box: 13 + 14 = 27; rest: 3+4+5+1 = 13 -> 111
+    assert run(rush, "-e", ok_normal) == b"111\n"
+
+    # 2. Normal mode rejections
+    for bad in (
+        "struct C { pub n: int }\nimpl C { priv fn sec(self) -> int { return self.n } }\nlet c = C{n:1}; c.sec()",
+        "struct C { pub n: int }\nimpl C { priv fn sec(self) -> int { return self.n } }\nfn f(c: C) -> int { return c.sec() }\nf(C{n:1})",
+        "struct A { pub x: int }\nstruct B { pub y: int }\nimpl A { priv fn sec(self) -> int { return self.x } }\nimpl B { fn bad(self, a: A) -> int { return a.sec() } }\nB{y:0}.bad(A{x:1})",
+        "struct C { pub n: int }\nimpl C { pub(test) fn dbg_n(self) -> int { return self.n } }\nlet c = C{n:1}; c.dbg_n()",
+        "struct C { pub n: int }\nimpl C { pub(test) async fn dbg_n(self) -> int { return self.n } }\nlet c = C{n:1}; await c.dbg_n()",
+        "struct B<T> { pub v: T }\nimpl<T> B<T> { priv fn sec(self) -> int { return 1 } }\nB<int>{v:1}.sec()",
+        "trait T { fn m(self) -> int }\nstruct S { pub x: int }\nimpl T for S { priv fn m(self) -> int { return self.x } }\n0",
+        "trait T { fn m(self) -> int }\nstruct S { pub x: int }\nimpl T for S { pub(test) fn m(self) -> int { return self.x } }\n0",
+        "struct S { pub x: int }\ntestable S\n0",
+        "testable use math\n0",
+        "use math\ntestable PipeQueue\npipe_queue(2,0).head",
+    ):
+        for flag in ("--check", "--emit-asm"):
+            run(rush, flag, "-e", bad, reject=True)
+
+    # 3. --test mode: pub(test) opens automatically; priv needs testable Type or testable use <mod>
+    run(rush, "--test", "--check", "-e", "struct C { pub n: int }\nimpl C { priv fn sec(self) -> int { return self.n } }\nC{n:1}.sec()", reject=True)
+    run(rush, "--test", "--check", "-e", "struct B<T> { pub v: T }\nimpl<T> B<T> { priv fn sec(self) -> int { return 1 } }\nB<int>{v:1}.sec()", reject=True)
+    # Per-module isolation: testable use <mod> opens only that module (not its dependencies or siblings)
+    run(rush, "--test", "--check", "-e", "testable use collections\nuse math\npipe_queue(2, 0).head", reject=True)
+    run(rush, "--test", "--check", "-e", "testable use math\nuse collections\nvec_new(0).cap", reject=True)
+    run(rush, "--test", "--check", "-e", "testable use linq\nvec_new(0).cap", reject=True)
+    run(rush, "--test", "--check", "-e", "use collections\nvec_new(0).cap", reject=True)
+    run(rush, "--test", "--check", "-e", 'use json\nlen(_json_join_kv("a", "1"))', reject=True)
+
+    ok_test_pub = """
+struct Box<T> { pub v: T }
+impl<T> Box<T> {
+  pub(test) fn test_tag(self) -> int { return 7 }
+}
+struct Counter { pub n: int }
+impl Counter {
+  pub(test) fn t(self) -> int { return self.n + 3 }
+  pub(test) async fn at(self) -> int { return self.n + 4 }
+}
+let c = Counter { n: 10 }
+let b = Box<int> { v: 1 }
+c.t() + await c.at() + b.test_tag()
+"""
+    assert run(rush, "--test", "-e", ok_test_pub) == b"34\n"
+
+    # testable Type (declared before AND after struct, concrete AND generic)
+    ok_testable_types = """
+testable Early
+struct Early { pub a: int }
+impl Early { priv fn sec(self) -> int { return self.a * 3 } }
+struct Box<T> { pub v: T }
+impl<T> Box<T> { priv fn hidden(self) -> int { return 9 } }
+struct Holder { b: Box<int> }
+testable Box
+struct Counter { pub n: int }
+impl Counter { priv async fn async_sec(self) -> int { return self.n + 5 } }
+testable Counter
+let c = Counter { n: 10 }
+Early{a:2}.sec() + Holder{b:Box<int>{v:1}}.b.hidden() + await c.async_sec()
+"""
+    assert run(rush, "--test", "-e", ok_testable_types) == b"30\n"
+
+    # testable use <mod> & testable StdType
+    assert run(rush, "--test", "-e", "use math\ntestable PipeQueue\npipe_queue(4, 0).cap") == b"4\n"
+    assert run(rush, "--test", "-e", "testable use math\nmut q = pipe_queue(4, 0)\nlet q2 = PipeQueue { ..q, head: 2 }\nq2.head + q2.cap") == b"6\n"
+    assert run(rush, "--test", "-e", 'testable use airbug\n_ab_eq("ok", "ok")') == b"1\n"
+    assert run(rush, "--test", "-e", 'testable use airbug\nuse json\n_ab_eq("ok", "ok")') == b"1\n"
+    assert run(rush, "--test", "-e", "testable use collections\nuse math\nvec_new(0).cap") == b"4\n"
+    assert run(rush, "--test", "-e", "testable use math\nuse collections\npipe_queue(4, 0).cap") == b"4\n"
+    assert run(rush, "--test", "-e", 'testable use json\nlen(_json_join_kv("a", "1"))') == b"5\n"
+
+    # 4. C ABI flag bit 13 (8192)
+    c_src = b"struct C { pub n: int }\nimpl C { priv fn s(self) -> int { return self.n } pub(test) fn t(self) -> int { return self.s() } }\nC{n:41}.t()"
+    assert not lib.rush_asm_compile(c_src, len(c_src), 0)
+    prog = lib.rush_asm_compile(c_src, len(c_src), 8192)
+    assert prog
+    try:
+        res = (ct.c_int64 * 4)()
+        assert not lib.rush_asm_exec(prog, res)
+        assert res[2] == 41, list(res)
+    finally:
+        lib.rush_asm_free(prog)
+
+    c_priv_src = b"testable C\nstruct C { pub n: int }\nimpl C { priv fn s(self) -> int { return self.n } }\nC{n:99}.s()"
+    assert not lib.rush_asm_compile(c_priv_src, len(c_priv_src), 0)
+    prog2 = lib.rush_asm_compile(c_priv_src, len(c_priv_src), 8192)
+    assert prog2
+    try:
+        res2 = (ct.c_int64 * 4)()
+        assert not lib.rush_asm_exec(prog2, res2)
+        assert res2[2] == 99, list(res2)
+    finally:
+        lib.rush_asm_free(prog2)
+
+
 with tempfile.TemporaryDirectory() as directory:
     tmp = Path(directory)
     compare(root / "tests/std_checks.r", b"1337\n")
@@ -438,6 +581,7 @@ with tempfile.TemporaryDirectory() as directory:
         compare(source, answer)
     native_math()
     diagnostics()
+    visibility_and_test_access()
     cache_oracle()
     transformer_oracle()
     embedded("tests/std_checks.r")

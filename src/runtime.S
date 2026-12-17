@@ -2145,6 +2145,113 @@ _rush_jit_atomic_alloc:
     ldp x29, x30, [sp], #32
     ret
 
+// RushAsmBuf *_rush_jit_buf_slice(const RushAsmBuf *x0_src, int64_t x1_start, int64_t x2_end)
+.globl _rush_jit_buf_slice
+_rush_jit_buf_slice:
+    cbz x0, 9f
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    str x24, [sp, #48]
+    ldr x20, [x0, #BUF_DATA_OFF]
+    ldr x21, [x0, #BUF_LEN_OFF]
+    ldr x22, [x0, #BUF_ES_OFF]
+    cmp x1, #0
+    csel x23, xzr, x1, lt
+    cmp x23, x21
+    csel x23, x21, x23, gt
+    cmp x2, x23
+    csel x24, x23, x2, lt
+    cmp x24, x21
+    csel x24, x21, x24, gt
+    sub x24, x24, x23
+    madd x20, x23, x22, x20
+    mov x0, #4
+    bl _rush_jit_struct_alloc
+    cbz x0, 8f
+    str x20, [x0, #BUF_DATA_OFF]
+    str x24, [x0, #BUF_LEN_OFF]
+    str x22, [x0, #BUF_ES_OFF]
+    b 7f
+8:
+    adrp x0, _g_empty_buf@PAGE
+    add x0, x0, _g_empty_buf@PAGEOFF
+7:
+    ldr x24, [sp, #48]
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+9:
+    adrp x0, _g_empty_buf@PAGE
+    add x0, x0, _g_empty_buf@PAGEOFF
+    ret
+
+// RushAsmStr *_rush_jit_str_cat(const RushAsmStr *x0_a, const RushAsmStr *x1_b)
+.globl _rush_jit_str_cat
+_rush_jit_str_cat:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    stp x24, x25, [sp, #48]
+    mov x20, x0
+    mov x21, x1
+    mov x22, #0
+    cbz x20, 1f
+    ldr x22, [x20, #STR_LEN_OFF]
+1:
+    mov x23, #0
+    cbz x21, 2f
+    ldr x23, [x21, #STR_LEN_OFF]
+2:
+    cbz x20, 3f
+    cbnz x22, 3f
+    cbz x21, 3f
+    mov x0, x21
+    b 9f
+3:
+    cbz x21, 4f
+    cbnz x23, 4f
+    cbz x20, 4f
+    mov x0, x20
+    b 9f
+4:
+    add x24, x22, x23
+    add x0, x24, #16
+    lsr x0, x0, #3
+    bl _rush_jit_struct_alloc
+    cbz x0, 8f
+    mov x25, x0
+    str x24, [x25, #STR_LEN_OFF]
+    cbz x22, 5f
+    add x0, x25, #STR_DATA_OFF
+    add x1, x20, #STR_DATA_OFF
+    mov x2, x22
+    bl _memcpy
+5:
+    cbz x23, 6f
+    add x0, x25, #STR_DATA_OFF
+    add x0, x0, x22
+    add x1, x21, #STR_DATA_OFF
+    mov x2, x23
+    bl _memcpy
+6:
+    add x9, x25, x24
+    strb wzr, [x9, #STR_DATA_OFF]
+    mov x0, x25
+    b 9f
+8:
+    adrp x0, _g_empty_buf@PAGE
+    add x0, x0, _g_empty_buf@PAGEOFF
+9:
+    ldp x24, x25, [sp, #48]
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
 .Laa_serial:
     cbz x0, _rush_asm_arena_alloc
     cmp x0, #0x40000
@@ -2271,6 +2378,32 @@ _rush_fill_i64_words:
 _rush_asm_buf_fill_f64:
     fmov x1, d0
     b _rush_asm_buf_fill_i64
+
+// int64_t _rush_asm_buf_fill_f32(RushAsmBuf *x0_b, double d0_val)
+.globl _rush_asm_buf_fill_f32
+_rush_asm_buf_fill_f32:
+    cbz x0, 4f
+    fcvt s0, d0
+    dup v0.4s, v0.s[0]
+    ldr x1, [x0, #BUF_DATA_OFF]
+    ldr x2, [x0, #BUF_LEN_OFF]
+    mov x0, x2
+1:
+    cmp x2, #4
+    b.lo 2f
+    str q0, [x1], #16
+    sub x2, x2, #4
+    b 1b
+2:
+    cbz x2, 3f
+    str s0, [x1], #4
+    sub x2, x2, #1
+    b 2b
+3:
+    ret
+4:
+    mov x0, #0
+    ret
 
 // int64_t _rush_asm_buf_fill_u8(RushAsmBuf *x0_b, int64_t x1_val)
 .globl _rush_asm_buf_fill_u8

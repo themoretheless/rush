@@ -21,7 +21,7 @@
     str x1, [sp, #128]          // lhs_tok
     mov w9, #1
     str w9, [sp, #140]          // has_lhs_start = 1
-    bl .Lparse_unary
+    bl .Lparse_shift
     ldr x9, [x19, #COMP_POS]
     str x9, [sp, #136]          // lhs_end
     mov w20, w0                 // cur_ty

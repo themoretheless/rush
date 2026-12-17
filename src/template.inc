@@ -95,6 +95,8 @@
     b.hs 1f
     cmp w20, #TY_FLOAT
     b.ls 2f
+    cmp w20, #TY_F32_BUF
+    b.eq 2f
     sub w9, w20, #TY_I64_BUF
     cmp w9, #(TY_U8_BUF-TY_I64_BUF)
     b.hi 4f

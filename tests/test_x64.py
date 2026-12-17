@@ -64,6 +64,58 @@ s
     rc, out, err = compile_and_run_x64(code_loop)
     assert rc == 0 and out == "55", (rc, out, err)
 
+    # 3b. Labeled while, break label, continue label, newline disambiguation
+    code_labeled = """
+mut acc = 0
+mut i = 0
+outer: while i < 5 {
+    i += 1
+    if i == 2 { continue }
+    mut j = 0
+    while j < 4 {
+        j += 1
+        if j == 1 { continue }
+        if i == 3 {
+            if j == 3 { continue outer }
+        }
+        if i == 4 {
+            if j == 2 { break outer }
+        }
+        acc += i * 10 + j
+    }
+    acc += 100
+}
+acc
+"""
+    rc, out, err = compile_and_run_x64(code_labeled)
+    # i=1: j=2,3,4 => 12+13+14 + 100 = 139; i=2: skipped; i=3: j=2 => 32, j=3 => continue outer; i=4: j=2 => break outer => 171
+    assert rc == 0 and out == "171", (rc, out, err)
+
+    p_bad_lbl = subprocess.run([RUSH, "--target=x86_64", "--emit-asm", "-e", "while 1 { break nope }"], capture_output=True, text=True)
+    assert p_bad_lbl.returncode != 0, "expected error for unknown loop label on x86_64"
+
+    # 3c. loop / labeled loop, bitwise unary ~, and &= |= ^= <<= >>=
+    code_bit_loop = """
+mut m = 0
+mut c = 0
+lp_out: loop {
+    c += 1
+    if c == 2 { continue lp_out }
+    if c == 4 { break }
+    m += c * 10
+}
+mut bits = 165
+bits &= 243
+bits |= 12
+bits ^= 255
+bits <<= 2
+bits >>= 1
+m + bits + (~0)
+"""
+    # m = 10 + 30 = 40; bits = 164; ~0 = -1 => 203
+    rc, out, err = compile_and_run_x64(code_bit_loop)
+    assert rc == 0 and out == "203", (rc, out, err)
+
     # 4. Recursive functions & 6-arg System V AMD64 ABI
     code_fn = """
 fn fib(n) {

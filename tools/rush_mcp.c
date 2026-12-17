@@ -356,6 +356,20 @@ static const CatalogItem kCatalog[] = {
         "json_has_key(json, key) -> int / json_get_str(json, key) -> str / json_get_int(json, key) -> int"
     },
     {
+        "use result",
+        "Option<T> { None, Some(T) }: is_some, is_none, unwrap, unwrap_or, expect, `?` operator, `dyn as? T`\n"
+        "Result<T, E> { Ok(T), Err(E) }: is_ok, is_err, unwrap, unwrap_or, unwrap_err, unwrap_err_or, expect, expect_err, `?` operator\n"
+        "trait Error { fn kind(self) -> str, fn message(self) -> str, fn code(self) -> int = 0 } + `err is Type` / `err as Type` / `err as? Type`"
+    },
+    {
+        "use linq",
+        "Fn1<A, R> / Fn2<A, B, R> monomorphized functors + pipe-friendly .NET 11 LINQ over Vec<T>:\n"
+        "where_vec, select, select_many, first, first_where, last, single, element_at, any_vec, any_where, all_where, count_vec, count_where, contains_vec, sequence_equal\n"
+        "take, skip, take_last, skip_last, take_while, skip_while, chunk, reverse, concat_vec, append, prepend, zip, index, range_vec, repeat_vec\n"
+        "distinct, distinct_by, union_vec, intersect, except, to_set, aggregate, sum_int, sum_float, avg_float, min_int, max_int, min_float, max_float, sum_by_int, min_by_int, max_by_int\n"
+        "order_by_int, order_by_int_desc, group_by, count_by, aggregate_by, join, left_join, right_join"
+    },
+    {
         "use collections",
         "Vec<T>: vec_new(zero), push, pop, get, set, len, clear, v[i], for x in v\n"
         "Map<K, V>: map_new(zk, zv), insert, get, get_or, contains, remove, keys, values, m[k], for e in m\n"

@@ -98,6 +98,7 @@ _g_dbg_merged_nsym:   .quad 0
 .Lds_ty_str:          .asciz "str"
 .Lds_ty_i64_buf:      .asciz "i64_buf"
 .Lds_ty_f64_buf:      .asciz "f64_buf"
+.Lds_ty_f32_buf:      .asciz "f32_buf"
 .Lds_ty_u8_buf:       .asciz "u8_buf"
 .Lds_ty_struct:       .asciz "struct"
 
@@ -208,6 +209,7 @@ _g_dbg_merged_nsym:   .quad 0
 .Lds_dummy_str:       .asciz "\"\""
 .Lds_dummy_i64_buf:   .asciz "i64_buf(0)"
 .Lds_dummy_f64_buf:   .asciz "f64_buf(0)"
+.Lds_dummy_f32_buf:   .asciz "f32_buf(0)"
 .Lds_dummy_u8_buf:    .asciz "u8_buf(0)"
 .Lds_true:            .asciz "true"
 .Lds_false:           .asciz "false"
@@ -819,9 +821,15 @@ _rush_dbg_merge_symtab:
     ret
 3:
     cmp w0, #TY_F64_BUF
-    b.ne 4f
+    b.ne 35f
     adrp x0, .Lds_ty_f64_buf@PAGE
     add x0, x0, .Lds_ty_f64_buf@PAGEOFF
+    ret
+35:
+    cmp w0, #TY_F32_BUF
+    b.ne 4f
+    adrp x0, .Lds_ty_f32_buf@PAGE
+    add x0, x0, .Lds_ty_f32_buf@PAGEOFF
     ret
 4:
     cmp w0, #TY_U8_BUF
@@ -895,6 +903,8 @@ _rush_dbg_merge_symtab:
     cmp w19, #TY_I64_BUF
     b.eq 20f
     cmp w19, #TY_F64_BUF
+    b.eq 20f
+    cmp w19, #TY_F32_BUF
     b.eq 20f
     cmp w19, #TY_U8_BUF
     b.ne 3f
@@ -2427,6 +2437,8 @@ _rush_dbg_merge_symtab:
     b.eq .Ldce_col_take
     cmp w10, #TY_F64_BUF
     b.eq .Ldce_col_take
+    cmp w10, #TY_F32_BUF
+    b.eq .Ldce_col_take
     cmp w10, #TY_U8_BUF
     b.ne .Ldce_col_next
 .Ldce_col_take:
@@ -2543,9 +2555,15 @@ _rush_dbg_merge_symtab:
     b 749f
 743:
     cmp w10, #TY_F64_BUF
-    b.ne 744f
+    b.ne 7435f
     adrp x1, .Lds_dummy_f64_buf@PAGE
     add x1, x1, .Lds_dummy_f64_buf@PAGEOFF
+    b 749f
+7435:
+    cmp w10, #TY_F32_BUF
+    b.ne 744f
+    adrp x1, .Lds_dummy_f32_buf@PAGE
+    add x1, x1, .Lds_dummy_f32_buf@PAGEOFF
     b 749f
 744:
     cmp w10, #TY_U8_BUF

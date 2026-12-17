@@ -193,7 +193,29 @@
     cbnz w0, .Lpi_err
     b .Lpi_method_loop
 30:
-    mov w20, #0                 // is_async
+    mov w20, #0                 // is_async | visibility bits
+    cmp w0, #TOK_IDENT
+    b.ne 301f
+    bl .Lpeek_pub_fn
+    cbz w0, .Lpi_err
+    mov w21, w0
+    bl .Ladvance_pub_fn
+    cmp w21, #3
+    b.lo 300f
+    ldr w9, [sp, #80]           // trait_id + 1 (0 if inherent impl)
+    cbnz w9, .Lpi_err
+    mov w20, #FNDEF_PRIV_BIT
+    cmp w21, #5
+    b.hs 300f
+    orr w20, w20, #FNDEF_TEST_PUB_BIT
+300:
+    tst w21, #1
+    b.ne 302f
+    orr w20, w20, #1
+302:
+    bl .Lpeek_kind
+    b 3f
+301:
     cmp w0, #TOK_KW_ASYNC
     b.ne 3f
     bl .Ladvance
@@ -358,6 +380,45 @@
     uxtw x2, w21
     bl _memcmp
     cbnz w0, .Lfm_step_reload
+    // Check method visibility (FNDEF_PRIV_BIT = bit 2, FNDEF_TEST_PUB_BIT = bit 3)
+    add x2, x19, #COMP_FNS_OFF
+    lsl x3, x25, #6
+    add x2, x2, x3
+    ldr w9, [x2, #FNDEF_ASYNC_OFF]
+    tbz w9, #2, .Lfm_vis_ok
+    ldr w10, [x19, #COMP_CUR_OWNER_RECV]
+    cbz w10, .Lfm_chk_test
+    ldr w11, [x2, #FNDEF_RECV_SID_OFF]
+    cmp w10, w11
+    b.eq .Lfm_vis_ok
+.Lfm_chk_test:
+    ldr x10, [x19, #COMP_TEST_MODE]
+    cbz x10, .Lfm_priv_denied
+    tbnz w9, #3, .Lfm_vis_ok
+    cbnz w24, 1f
+    ldr w10, [x22, #SDEF_TESTABLE_OFF]
+    cbnz w10, .Lfm_vis_ok
+    b 2f
+1:
+    ldr w10, [x22, #SDEF_GEN_ID_OFF]
+    cbz w10, 2f
+    sub w10, w10, #1
+    add x11, x19, #COMP_GSTRUCTS_OFF
+    lsl x12, x10, #8
+    add x11, x11, x12
+    ldr w10, [x11, #GSDEF_TESTABLE_OFF]
+    cbnz w10, .Lfm_vis_ok
+2:
+    ldr x0, [x2, #FNDEF_TOK_OFF]
+    bl .Ltok_in_testable_range
+    cbnz w0, .Lfm_vis_ok
+.Lfm_priv_denied:
+    mov x0, #-2
+    mov x1, #0
+    mov x2, #0
+    mov w3, #0
+    b .Lfm_ret
+.Lfm_vis_ok:
     mov w0, w25
     uxtw x0, w0
     cbz w24, .Lfm_ret_no_targs

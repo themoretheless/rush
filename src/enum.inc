@@ -586,6 +586,8 @@
     bl .Lpeek_kind
     cmp w0, #TOK_LPAREN
     b.eq .Lcp_tuple
+    cmp w0, #TOK_KW_IS
+    b.eq .Lcp_dyn_is
     cmp w0, #TOK_KW_MUT
     b.ne 1f
     cbz w24, .Lcp_err
@@ -883,6 +885,120 @@
     mov w2, #-1
     b .Lcp_ret
 
+.Lcp_dyn_is:
+    bl .Ladvance                // consume 'is'
+    // Verify expected_ty (minus TY_CONST) is a `dyn Trait`
+    bic w9, w20, #TY_CONST
+    tbnz w9, #15, .Lcp_err
+    tbnz w9, #14, .Lcp_err
+    cmp w9, #TY_STRUCT_BASE
+    b.lo .Lcp_err
+    sub w10, w9, #TY_STRUCT_BASE
+    ldr x11, [x19, #COMP_NSTRUCTS]
+    cmp x10, x11
+    b.hs .Lcp_err
+    add x12, x19, #COMP_STRUCTS_OFF
+    lsl x13, x10, #11
+    add x12, x12, x13
+    ldr w14, [x12, #SDEF_IS_DYN_OFF]
+    cbz w14, .Lcp_err
+    sub w25, w14, #1            // trait_id
+
+    // Parse concrete target struct type
+    bl .Lparse_type
+    mov w26, w0                 // dst_ty
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, .Lcp_err
+    bic w9, w26, #TY_CONST
+    tbnz w9, #15, .Lcp_err
+    tbnz w9, #14, .Lcp_err
+    cmp w9, #TY_STRUCT_BASE
+    b.lo .Lcp_err
+    sub w27, w9, #TY_STRUCT_BASE // concrete_sid
+    ldr x11, [x19, #COMP_NSTRUCTS]
+    cmp x27, x11
+    b.hs .Lcp_err
+    add x12, x19, #COMP_STRUCTS_OFF
+    lsl x13, x27, #11
+    add x12, x12, x13
+    ldr w14, [x12, #SDEF_IS_DYN_OFF]
+    cbnz w14, .Lcp_err
+
+    // Ensure concrete struct implements trait_id and get vtable Spec
+    mov w0, w25
+    mov w1, w27
+    bl .Lget_or_emit_vtable     // x0 = vt_spec_idx or -1
+    cmp x0, #0
+    b.lt .Lcp_err
+    mov x25, x0                 // vt_spec_idx
+
+    ldr w9, [x23]               // fail_n
+    cmp w9, #16
+    b.hs .Lcp_err
+
+    mov w0, w21                 // val_slot
+    mov w1, w20                 // expected_ty
+    bl .Lemit_load_local        // x0 = dyn fat ptr
+    movz w0, #0xF940, lsl #16
+    movk w0, #0x0402            // ldr x2, [x0, #8]
+    bl .Lemit
+    bl .Lcur_word
+    mov x1, x25
+    mov w2, #RELOC_ADR_X1
+    bl .Ladd_reloc
+    movz w0, #0x1000, lsl #16
+    movk w0, #0x0001            // adr x1, 0
+    bl .Lemit
+    movz w0, #0xEB01, lsl #16
+    movk w0, #0x005F            // cmp x2, x1
+    bl .Lemit
+    ldr w9, [x23]
+    bl .Lcur_word
+    str x0, [x22, x9, lsl #3]
+    add w9, w9, #1
+    str w9, [x23]
+    movz w0, #0x5400, lsl #16
+    movk w0, #0x0001            // b.ne #0
+    bl .Lemit
+
+    // Optional binding identifier after type: `is Type var` or `is Type _`
+    bl .Lpeek_kind
+    cmp w0, #TOK_IDENT
+    b.ne 1f
+    bl .Lcur_tok
+    mov x25, x0                 // bind_tok
+    bl .Ladvance
+    mov x0, x25
+    bl .Lis_wildcard_tok
+    cbnz w0, 1f
+
+    movz w0, #0xF940, lsl #16   // ldr x0, [x0, #0]
+    bl .Lemit
+    mov w0, w26
+    mov w1, w20
+    bl .Lpropagate_const
+    mov w1, #TY_CONST
+    bl .Lpropagate_const
+    mov w27, w0                 // bind_ty
+    mov x0, x25
+    mov w1, w27
+    bl .Ladd_local
+    mov w28, w0                 // bind_slot
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    lsl x2, x28, #5
+    add x1, x1, x2
+    ldr w10, [x19, #COMP_REGION_DEPTH]
+    lsl w9, w10, #8
+    str w9, [x1, #LOC_MUT_OFF]
+    mov w0, w28
+    mov w1, w27
+    bl .Lemit_store_local
+1:
+    mov w0, #0
+    mov w1, #2                  // refutable pattern
+    mov w2, #-1
+    b .Lcp_ret
+
 .Lcp_err:
     mov w0, #-1
     mov w1, #0
@@ -935,6 +1051,8 @@
     lsl x3, x21, #11
     add x22, x2, x3             // StructDef*
     ldr w9, [x22, #SDEF_IS_ENUM_OFF]
+    ldr w10, [x22, #SDEF_IS_DYN_OFF]
+    orr w9, w9, w10
     cbz w9, .Lm_reject
 
     ldr x9, [x19, #COMP_SCOPE_N]
@@ -984,6 +1102,8 @@
     str w9, [sp, #104]          // has_wildcard = 1
     b .Lm_after_pat
 .Lm_chk_tag:
+    cmp w2, #0
+    b.lt .Lm_after_pat          // open/dyn pattern has no enum tag bit
     ldr w9, [sp, #100]
     mov w10, #1
     lsl w10, w10, w2
@@ -1078,6 +1198,8 @@
     // Exhaustiveness check
     ldr w9, [sp, #104]          // has_wildcard
     cbnz w9, 9f
+    ldr w9, [x22, #SDEF_IS_DYN_OFF]
+    cbnz w9, .Lm_reject_restore // dyn Trait match requires `_` fallback arm
     ldr w10, [x22, #SDEF_NFIELDS_OFF]
     mov x11, #1
     lsl x11, x11, x10
@@ -1147,6 +1269,7 @@
     stp x20, x21, [sp, #16]
     stp x22, x23, [sp, #32]
     stp x24, x25, [sp, #48]
+    str x26, [sp, #232]
     str w0, [sp, #64]           // is_expr
     str wzr, [sp, #68]          // fail_n = 0
     ldr x9, [x19, #COMP_EXPECTED_TY]
@@ -1200,6 +1323,8 @@
     lsl x3, x9, #11
     add x2, x2, x3
     ldr w9, [x2, #SDEF_IS_ENUM_OFF]
+    ldr w10, [x2, #SDEF_IS_DYN_OFF]
+    orr w9, w9, w10
     cbz w9, .Lil_reject
 
     ldr x22, [x19, #COMP_POS]   // after_expr
@@ -1342,6 +1467,7 @@
     bl .Lretire_match_locals
     mov w0, #TY_INT
 .Lil_done:
+    ldr x26, [sp, #232]
     ldp x24, x25, [sp, #48]
     ldp x22, x23, [sp, #32]
     ldp x20, x21, [sp, #16]

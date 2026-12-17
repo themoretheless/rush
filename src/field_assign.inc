@@ -72,6 +72,8 @@
     tbnz w23, #15, .Lpe_idx_loaded
     cmp w23, #TY_STRUCT_BASE
     b.hs .Lpe_idx_loaded
+    cmp w23, #TY_F32_BUF
+    b.eq .Lpe_idx_loaded
     sub w0, w23, #TY_I64_BUF
     cmp w0, #(TY_U8_BUF - TY_I64_BUF)
     b.hi .Lpe_err
@@ -96,8 +98,15 @@
     movz w0, #0xf940, lsl #16
     b 7f
 6:
-    cmp w21, #TOK_PERCENT_EQ
-    b.eq .Lpe_err
+    cmp w21, #TOK_PLUS_EQ
+    b.eq 61f
+    cmp w21, #TOK_MINUS_EQ
+    b.eq 61f
+    cmp w21, #TOK_STAR_EQ
+    b.eq 61f
+    cmp w21, #TOK_SLASH_EQ
+    b.ne .Lpe_err
+61:
     movz w0, #0xfd40, lsl #16   // ldr d0, [x0, #offset]
 7:
     orr w0, w0, w22, lsl #10
@@ -152,13 +161,61 @@
     cmp w21, #TOK_PLUS_EQ
     b.eq 2f
     cmp w21, #TOK_MINUS_EQ
-    b.ne .Lpe_err
+    b.ne 30f
     movz w0, #0xcb00, lsl #16
     b 3f
 2:
     movz w0, #0x8b00, lsl #16
+    b 3f
+30:
+    cmp w21, #TOK_STAR_EQ
+    b.ne 31f
+    movz w0, #0x9b00, lsl #16
+    movk w0, #0x7c20
+    b 32f
+31:
+    cmp w21, #TOK_SLASH_EQ
+    b.ne 33f
+    movz w0, #0x9ac0, lsl #16
+    movk w0, #0x0c20
+    b 32f
+33:
+    cmp w21, #TOK_PERCENT_EQ
+    b.ne 34f
+    movz w0, #0x9ac0, lsl #16
+    movk w0, #0x0c22            // sdiv x2, x1, x0
+    bl .Lemit
+    movz w0, #0x9b00, lsl #16
+    movk w0, #0x8440            // msub x0, x2, x0, x1
+    b 32f
+34:
+    cmp w21, #TOK_AMP_EQ
+    b.ne 35f
+    movz w0, #0x8a00, lsl #16
+    b 3f
+35:
+    cmp w21, #TOK_PIPE_EQ
+    b.ne 36f
+    movz w0, #0xaa00, lsl #16
+    b 3f
+36:
+    cmp w21, #TOK_CARET_EQ
+    b.ne 37f
+    movz w0, #0xca00, lsl #16
+    b 3f
+37:
+    cmp w21, #TOK_SHL_EQ
+    b.ne 38f
+    movz w0, #0x9ac0, lsl #16
+    movk w0, #0x2020            // lsl x0, x1, x0
+    b 32f
+38:
+    movz w0, #0x9ac0, lsl #16
+    movk w0, #0x2820            // asr x0, x1, x0
+    b 32f
 3:
     movk w0, #0x0020
+32:
     bl .Lemit
 4:
     movz w0, #0xf841, lsl #16

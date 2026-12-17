@@ -43,21 +43,19 @@ fn run_transformer() -> int {
   mut logits = f64_buf(vocab)
   mut rng = llm_rng(42)
 
-  mut tokens = i64_buf(5)
-  tokens[0] = 1
-  tokens[1] = 4
+  mut tokens = i64_buf[1, 4, 0, 0, 0]
 
   mut pos = 0
   while pos < 2 {
     if !embedding_lookup_into(emb, tokens[pos], x) { return -1 }
-    if !transformer_layer_into(x, w, kv, sc, pos, 10000.0, 0.00001) { return -2 }
+    if !transformer_layer_into(x, w, kv, sc, pos, 10_000.0, 1e-5) { return -2 }
     pos += 1
   }
 
   mut out_hash = 0
   mut step = 0
   while step < 3 {
-    if !rms_norm_into(x, nf, 0.00001, norm_x) { return -3 }
+    if !rms_norm_into(x, nf, 1e-5, norm_x) { return -3 }
     if !matvec_into(lm_head, norm_x, logits) { return -4 }
     mut history = i64_buf(pos)
     for h in irange(0, pos) { history[h] = tokens[h] }
@@ -67,7 +65,7 @@ fn run_transformer() -> int {
     tokens[pos] = next_tok
     out_hash = out_hash * 10 + next_tok
     if !embedding_lookup_into(emb, next_tok, x) { return -7 }
-    if !transformer_layer_into(x, w, kv, sc, pos, 10000.0, 0.00001) { return -8 }
+    if !transformer_layer_into(x, w, kv, sc, pos, 10_000.0, 1e-5) { return -8 }
     pos += 1
     step += 1
   }

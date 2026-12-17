@@ -196,6 +196,15 @@ fn main() -> int {
   let tg2 = Tagged { ..tg, key: 7 }
   if tg2.key != 7 || int(tg2.val * 2.0) != 7 { return 44 }
 
+  // 15. Generic struct field shorthand (inferred & explicit)
+  let value = 77
+  let bs = Box { value }
+  let bse = Box<int> { value }
+  let first = 1
+  let second = 2.5
+  let ps = Pair { first, second }
+  if bs.value != 77 || bse.value != 77 || ps.first != 1 || int(ps.second * 2.0) != 5 { return 45 }
+
   return 1337
 }
 

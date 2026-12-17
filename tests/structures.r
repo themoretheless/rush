@@ -44,6 +44,21 @@ fn readonly_checks() -> int {
   mut va=array(2,vec3(1,2,3)); va[1]=vec3(4,5,6)
   let ca: readonly Vec3[] = va
   if len(ca)!=2 || !near_f64(ca[1].z,6.0) {return 167}
+  // Scientific notation, numeric underscores, hex/binary ints, struct shorthand, buffer literals
+  if 1_000_000!=1000000 || 0xFF_01!=65281 || 0b1010_0101!=165 {return 168}
+  if !near_f64(1e-5,0.00001) || !near_f64(1.5e2,150.0) || !near_f64(2.5E+3,2500.0) || !near_f64(1_000.25e-2,10.0025) {return 169}
+  let x=7; let y=11
+  let ps=PointR{x,y}
+  let ps2=PointR{..ps,y}
+  if ps.x!=7 || ps.y!=11 || ps2.x!=7 || ps2.y!=11 {return 180}
+  let fb_lit=f64_buf[1,2.5,3e0]
+  mut ib_lit=i64_buf[10,20,30,]
+  let ub_lit=u8_buf[0x41,0x42]
+  let empty_lit=f64_buf[]
+  if len(fb_lit)!=3 || !near_f64(sum_ro(fb_lit),6.5) || len(empty_lit)!=0 {return 181}
+  if len(ib_lit)!=3 || ib_lit[2]!=30 || len(ub_lit)!=2 || ub_lit[0]!=65 || ub_lit[1]!=66 {return 182}
+  let m_lit=matrix(1,2,f64_buf[3.0,4.0])
+  if !matrix_valid(m_lit) || !near_f64(m_lit.data[1],4.0) {return 183}
   return 0
 }
 fn tensors() -> int {
@@ -387,6 +402,305 @@ fn pipeline_checks() -> int {
   tch.close()
   return 0
 }
+struct StepIter { cur: int, stop: int }
+impl StepIter {
+  fn has_next(self) -> int { if self.cur < self.stop { return 1 }; return 0 }
+  fn next(mut self) -> int { let v = self.cur; self.cur += 1; return v }
+}
+fn loop_label_checks() -> int {
+  // 1. while: continue, continue outer, break, break outer
+  mut ws = 0
+  mut wi = 0
+  w_outer: while wi < 5 {
+    wi += 1
+    if wi == 2 { continue }
+    mut wj = 0
+    while wj < 5 {
+      wj += 1
+      if wj == 1 { continue }
+      if wi == 3 && wj == 3 { continue w_outer }
+      if wi == 4 && wj == 2 { break w_outer }
+      ws += wi * 10 + wj
+    }
+    ws += 1000
+  }
+  // wi=1: wj=2,3,4,5 => 12+13+14+15=54, +1000 => 1054
+  // wi=2: continue => 0
+  // wi=3: wj=2 => 32; wj=3 => continue w_outer (skips +1000)
+  // wi=4: wj=2 => break w_outer
+  // Total = 1054 + 32 = 1086
+  if ws != 1086 { return 160 }
+
+  // 2. for irange + buffer + array + 3-level nesting
+  mut fs = 0
+  l1: for i in irange(0, 5) {
+    mut j = 0
+    l2: while j < 4 {
+      j += 1
+      if j == 2 { continue }
+      for k in i64_buf[10, 20, 30, 40] {
+        if k == 20 { continue }
+        if i == 1 && j == 3 && k == 30 { continue l1 }
+        if i == 2 && j == 1 && k == 30 { break l2 }
+        if i == 3 && j == 1 && k == 10 { break l1 }
+        fs += i * 100 + j * 10 + k
+      }
+      fs += 1
+    }
+    fs += 5
+  }
+  // i=0: j=1 -> k=10,30,40 => (10+10)+(10+30)+(10+40)+1 = 111
+  //      j=2 -> continue
+  //      j=3 -> (30+10)+(30+30)+(30+40)+1 = 171
+  //      j=4 -> (40+10)+(40+30)+(40+40)+1 = 201
+  //      +5 => 488
+  // i=1: j=1 -> (120+140+150)+1 = 411
+  //      j=3 -> k=10 => 130+10=140; k=30 => continue l1 (skips +1, +5) => +551
+  // i=2: j=1 -> k=10 => 210+10=220; k=30 => break l2 (skips +1, still executes +5!) => +225
+  // i=3: j=1 -> k=10 => break l1
+  // Total = 488 + 551 + 225 = 1264
+  if fs != 1264 { return 161 }
+
+  // 3. Array T[] for-loop continue/break outer + f64_buf
+  mut arr = array(4, 1)
+  arr[0] = 2; arr[1] = 3; arr[2] = 4; arr[3] = 5
+  mut asum = 0
+  arr_outer: for x in arr {
+    if x == 3 { continue }
+    for y in f64_buf[1.0, 2.0, 3.0] {
+      if int(y) == 2 { continue }
+      if x == 4 && int(y) == 3 { break arr_outer }
+      asum += x * 10 + int(y)
+    }
+  }
+  // x=2: y=1,3 => 21+23=44; x=3 skipped; x=4: y=1 => 41, y=3 => break arr_outer
+  if asum != 85 { return 162 }
+
+  // 4. Custom Iterator continue + break
+  mut cs = 0
+  for v in (StepIter { cur: 1, stop: 7 }) {
+    if v == 2 || v == 4 { continue }
+    if v == 6 { break }
+    cs += v
+  }
+  // 1 + 3 + 5 = 9
+  if cs != 9 { return 163 }
+
+  // 5. Inner label shadows outer label of same name + newline disambiguation
+  mut sh = 0
+  mut a = 0
+  dup: while a < 3 {
+    a += 1
+    mut b = 0
+    dup: while b < 3 {
+      b += 1
+      if b == 2 { continue dup }
+      if a == 2 && b == 3 { break dup }
+      sh += a * 10 + b
+    }
+    if a == 3 {
+      break
+      sh += 9999
+    }
+    sh += 100
+  }
+  // a=1: b=1 (11), b=2 (continue inner dup), b=3 (13), +100 => 124
+  // a=2: b=1 (21), b=2 (continue inner), b=3 (break inner dup), +100 => 121
+  // a=3: b=1 (31), b=2 (continue inner), b=3 (33), then break outer before +100 => 64
+  // Total = 124 + 121 + 64 = 309
+  if sh != 309 { return 164 }
+
+  return 0
+}
+fn ergo_checks() -> int {
+  // 6. loop + labeled loop + range a..b / a..=b
+  mut ls = 0
+  mut li = 0
+  l_out: loop {
+    li += 1
+    if li == 2 { continue l_out }
+    mut lj = 0
+    loop {
+      lj += 1
+      if lj == 2 { continue }
+      if li == 3 && lj == 3 { break l_out }
+      if lj > 3 { break }
+      ls += li * 10 + lj
+    }
+    ls += 100
+  }
+  if ls != 155 { return 165 }
+
+  mut rsum = 0
+  for i in 0..5 { rsum += i }
+  if rsum != 10 { return 166 }
+  mut risum = 0
+  for i in 0..=5 { risum += i }
+  if risum != 15 { return 167 }
+  mut expr_rng = 0
+  let lo = 1
+  let hi = 3
+  r_out: for a in lo + 1..hi * 2 {
+    for b in a..=6 {
+      if b == 3 { continue }
+      if a == 5 && b == 6 { break r_out }
+      expr_rng += a * 10 + b
+    }
+  }
+  if expr_rng != (97 + 105 + 135 + 55) { return 168 }
+  mut empty_cnt = 0
+  for x in 5..5 { empty_cnt += 1 }
+  for x in 6..=5 { empty_cnt += 1 }
+  for x in 5..=5 { empty_cnt += x }
+  if empty_cnt != 5 { return 169 }
+
+  // 7. str == / != / + / +=
+  let s1 = "ru"
+  let s2 = "sh"
+  let s3 = s1 + s2
+  if s3 != "rush" || !(s3 == "rush") || s3 == "other" || len(s3) != 4 { return 170 }
+  let empty = ""
+  if (empty + s3) != "rush" || (s3 + empty) != "rush" { return 171 }
+  mut s_acc = "a"
+  s_acc += "b" + "c"
+  s_acc = s_acc + "-0.5"
+  if s_acc != "abc-0.5" { return 172 }
+
+  // 8. Bitwise unary ~ and &=, |=, ^=, <<=, >>=
+  if ~0 != -1 || ~(-1) != 0 || ((~0x0F) & 0xFF) != 0xF0 { return 173 }
+  mut bv = 0b1010_0101
+  bv &= 0b1111_0011    // 0xA1 (161)
+  bv |= 0b0000_1100    // 0xAD (173)
+  bv ^= 0b1111_1111    // 0x52 (82)
+  bv <<= 2             // 0x148 (328)
+  bv >>= 1             // 0xA4 (164)
+  if bv != 0xA4 { return 174 }
+  mut bb = i64_buf[0xFF, 0x10]
+  bb[0] &= 0x0F; bb[0] |= 0x20; bb[0] ^= 0x03; bb[1] <<= 3; bb[1] >>= 2
+  if bb[0] != 0x2C || bb[1] != 0x20 { return 175 }
+  mut sb = StepIter { cur: 0x12, stop: 5 }
+  sb.cur |= 0x04; sb.cur &= 0x07; sb.cur ^= 0x03; sb.cur <<= 4; sb.cur >>= 1
+  if sb.cur != 0x28 { return 176 }
+
+  return 0
+}
+fn slice_checks() -> int {
+  // 9. Zero-copy buffer slices buf[start..end] / ..= / ..end / start.. / ..
+  mut ib = i64_buf[10, 20, 30, 40, 50, 60]
+  mut s_mid = ib[1..4]        // [20, 30, 40]
+  let s_inc = ib[1..=3]       // [20, 30, 40]
+  let s_head = ib[..2]        // [10, 20]
+  let s_tail = ib[4..]        // [50, 60]
+  let s_all = ib[..]          // len 6
+  let s_chain = ib[1..5][1..3]// [30, 40]
+  let s_oob = ib[-5..100]     // len 6
+  let s_empty = ib[4..2]      // len 0
+  if len(s_mid) != 3 || s_mid[0] != 20 || s_mid[2] != 40 { return 177 }
+  if len(s_inc) != 3 || s_inc[2] != 40 || len(s_head) != 2 || s_head[1] != 20 { return 178 }
+  if len(s_tail) != 2 || s_tail[0] != 50 || len(s_all) != 6 { return 179 }
+  if len(s_chain) != 2 || s_chain[0] != 30 || s_chain[1] != 40 { return 180 }
+  if len(s_oob) != 6 || len(s_empty) != 0 { return 181 }
+  // Mutating zero-copy slice mutates underlying buffer in place
+  s_mid[1] = 999
+  if ib[2] != 999 || s_chain[0] != 999 { return 182 }
+  // For-loop over slice & f64_buf / u8_buf slices
+  mut sl_sum = 0
+  for x in ib[3..=5] { sl_sum += x }
+  if sl_sum != (40 + 50 + 60) { return 183 }
+  let fb = f64_buf[1.0, 2.0, 3.0, 4.0]
+  let fs_sub = fb[1..3]
+  let ub = u8_buf[65, 66, 67, 68]
+  let us_sub = ub[1..=2]
+  if len(fs_sub) != 2 || !near_f64(fs_sub[0] * fs_sub[0] + fs_sub[1] * fs_sub[1], 13.0) { return 184 }
+  if len(us_sub) != 2 || us_sub[0] != 66 || us_sub[1] != 67 { return 185 }
+
+  return 0
+}
+struct F32Box { b: f32_buf }
+fn f32_checks() -> int {
+  // 1. f32_buf(n), f32_buf[...], read/write, compound ops, OOB, buf_fill, buf_copy, .len()
+  let z = f32_buf(4)
+  if len(z) != 4 || z.len() != 4 || z[0] != 0.0 || z[3] != 0.0 || z[99] != 0.0 { return 190 }
+  mut b = f32_buf[1.0, 2.5, -3.25, 4]
+  if len(b) != 4 || b[0] != 1.0 || b[1] != 2.5 || b[2] != -3.25 || b[3] != 4.0 { return 191 }
+  let ret_val = (b[0] = 3.5)
+  if ret_val != 3.5 || b[0] != 3.5 { return 192 }
+  b[1] += 1.5; b[1] -= 0.5; b[1] *= 2.0; b[1] /= 3.5
+  if b[1] != 2.0 { return 193 }
+  let i = 2
+  b[i] += 1
+  if b[2] != -2.25 { return 194 }
+
+  mut bx = F32Box { b: f32_buf[0.5, 1.5] }
+  bx.b[1] += 2.5
+  if bx.b[1] != 4.0 { return 195 }
+
+  mut fl = f32_buf(7)
+  if buf_fill(fl, 1.25) != 7 || fl[0] != 1.25 || fl[6] != 1.25 { return 196 }
+  mut cp = f32_buf(7)
+  if buf_copy(cp, 1, fl, 0, 5) != 5 || cp[0] != 0.0 || cp[1] != 1.25 || cp[5] != 1.25 || cp[6] != 0.0 { return 197 }
+
+  // 2. for x in f32_buf + zero-copy slices + buf_iter + collect_into
+  mut fsum = 0.0
+  for x in b { fsum += x }
+  // 3.5 + 2.0 - 2.25 + 4.0 = 7.25
+  if fsum != 7.25 { return 198 }
+
+  mut sl = b[1..=2]
+  if len(sl) != 2 || sl[0] != 2.0 || sl[1] != -2.25 { return 199 }
+  sl[0] = 8.5
+  if b[1] != 8.5 { return 200 }
+
+  let psum = buf_iter(b) | map(x => x * 2.0) | sum()
+  // (3.5 + 8.5 - 2.25 + 4.0) * 2 = 13.75 * 2 = 27.5
+  if psum != 27.5 { return 201 }
+  mut dst = f32_buf(4)
+  buf_iter(b) | map(x => x + 0.5) | collect_into(dst)
+  if dst[0] != 4.0 || dst[1] != 9.0 || dst[2] != -1.75 || dst[3] != 4.5 { return 202 }
+
+  // 3. NEON f32_dot (small + >16 elements for 8-wide + 4-wide + tail)
+  if f32_dot(f32_buf[1.5, -2.0, 4.0], f32_buf[2.0, 3.0, 0.25]) != -2.0 { return 203 }
+  mut da = f32_buf(19)
+  mut db = f32_buf(19)
+  for k in 0..19 { da[k] = 0.5; db[k] = float(k + 1) }
+  // 0.5 * sum(1..19) = 0.5 * 190 = 95.0
+  if f32_dot(da, db) != 95.0 { return 204 }
+
+  // 4. NEON f32_matmul (2x3 * 3x2 and 5x7 * 7x9 exercising 8-wide + 4-wide + tail)
+  let ma = f32_buf[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+  let mb = f32_buf[0.5, 1.0, 1.5, 2.0, 2.5, 3.0]
+  mut mc = f32_buf(4)
+  if f32_matmul(ma, mb, mc, 2, 3, 2) != 1 { return 205 }
+  // row0: [1*.5+2*1.5+3*2.5 = 11.0, 1*1+2*2+3*3 = 14.0]
+  // row1: [4*.5+5*1.5+6*2.5 = 24.5, 4*1+5*2+6*3 = 32.0]
+  if mc[0] != 11.0 || mc[1] != 14.0 || mc[2] != 24.5 || mc[3] != 32.0 { return 206 }
+  if f32_matmul(ma, mb, mc, 2, 3, 3) != 0 { return 207 }
+  mut md = f32_buf[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+  if f32_matmul(md, mb, md, 2, 3, 2) != 0 { return 207 }
+
+  mut ba = f32_buf(5 * 7)
+  mut bb = f32_buf(7 * 9)
+  mut bc = f32_buf(5 * 9)
+  buf_fill(ba, 0.5)
+  for r in 0..7 {
+    for c in 0..9 {
+      bb[r * 9 + c] = float((r + 1) + c)
+    }
+  }
+  if f32_matmul(ba, bb, bc, 5, 7, 9) != 1 { return 208 }
+  // sum_{r=0..6} 0.5 * ((r+1)+c) = 0.5 * (28 + 7*c) = 14.0 + 3.5*c
+  if bc[0] != 14.0 || bc[8] != 42.0 || bc[4 * 9 + 5] != 31.5 { return 209 }
+
+  // 5. assert / assert_eq
+  assert(mc[0] == 11.0)
+  assert(bc[8] == 42.0, "matmul edge mismatch")
+  assert_eq(2 + 3, 5)
+  assert_eq(1.5 + 2.0, 3.5)
+  assert_eq(4, 4.0)
+  assert_eq("ru" + "sh", "rush")
+
+  return 0
+}
 fn structure_checks() -> int {
   let a=tensors()
   if a {return a}
@@ -402,6 +716,14 @@ fn structure_checks() -> int {
   if f {return f}
   let g=readonly_checks()
   if g {return g}
+  let h=loop_label_checks()
+  if h {return h}
+  let k=ergo_checks()
+  if k {return k}
+  let m=slice_checks()
+  if m {return m}
+  let n=f32_checks()
+  if n {return n}
   return 1337
 }
 structure_checks()

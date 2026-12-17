@@ -182,12 +182,46 @@ while k2 < 6 {
   k2 += 1
 }
 
+// Labeled break/continue exiting nested region frames cleanly
+mut lbl_sum = 0
+mut oi = 0
+r_outer: while oi < 4 {
+  oi += 1
+  let rv = region {
+    mut rb = i64_buf(8)
+    rb[0] = oi * 10
+    mut oj = 0
+    while oj < 3 {
+      oj += 1
+      let inner_v = region {
+        mut ib = i64_buf(8)
+        ib[0] = oj
+        if oi == 2 && oj == 2 {
+          continue r_outer
+        }
+        if oi == 4 && oj == 1 {
+          break r_outer
+        }
+        ib[0]
+      }
+      rb[0] += inner_v
+    }
+    rb[0]
+  }
+  lbl_sum += rv
+}
+// oi=1: 10 + 1 + 2 + 3 = 16
+// oi=2: oj=1 -> +1, oj=2 -> continue r_outer (exits both regions cleanly)
+// oi=3: 30 + 1 + 2 + 3 = 36
+// oi=4: oj=1 -> break r_outer (exits both regions cleanly)
+// lbl_sum = 16 + 36 = 52
+
 // Allocate normally after early exits to verify heap/region state is clean
 mut post = i64_buf(4)
 post[0] = 7
-early_ret(1) + early_ret(0) + loop_sum + nested_sum + post[0]
+early_ret(1) + early_ret(0) + loop_sum + nested_sum + lbl_sum + post[0]
 """,
-        b"107\n",
+        b"159\n",
     )
 
     # 4. Multithreaded region inside spawn and par_for (--threads 4, JIT + AOT)
@@ -276,6 +310,32 @@ s + ok + x[0] + y[0]
         b"71\n",
     )
 
+    run_jit_and_aot(
+        tmp,
+        "region_str_and_slice",
+        """
+mut acc = 0
+for round in 0..3 {
+  let step = region {
+    mut b = i64_buf[1, 2, 3, 4, 5]
+    mut sl = b[1..=3]
+    sl[0] += 10
+    let s = "round-" + "ok"
+    let eq = s == "round-ok"
+    mut fa = f32_buf[1.0, 2.0]
+    let fb = f32_buf[3.0, 4.0]
+    mut fc = f32_buf(1)
+    let ok = f32_matmul(fa[0..2], fb, fc, 1, 2, 1)
+    let d = f32_dot(fa, fb)
+    b[1] + sl[2] + len(s) + eq + ok + int(fc[0] + d)
+  }
+  acc += step
+}
+acc
+""",
+        b"144\n",
+    )
+
     # 6. Negative compile-time escape checks for region { ... }
     region_negative_cases = [
         (
@@ -329,6 +389,18 @@ s + ok + x[0] + y[0]
         (
             "early return of region-local buffer from inside region",
             "fn f() -> i64_buf { region { mut b = i64_buf(4); return b }\n return i64_buf(1) }\nlen(f())",
+        ),
+        (
+            "assign region slice to outer mut local",
+            "mut outer = i64_buf[1, 2, 3]\nregion { mut b = i64_buf[4, 5, 6]; outer = b[0..2]; 0 }\nlen(outer)",
+        ),
+        (
+            "append region str to outer mut str",
+            'mut s = "a"\nregion { let b = "b"; s += b; 0 }\nlen(s)',
+        ),
+        (
+            "return f32_buf from region",
+            "let b = region { mut x = f32_buf[1.0, 2.0]; x }\nlen(b)",
         ),
     ]
     for desc, src in region_negative_cases:
@@ -475,7 +547,7 @@ acc + early_in_scope(1) + early_in_scope(0)
         must_fail(src, desc)
 
 print(
-    f"region, scope & no-alias tests passed: 7 JIT+AOT positive suites, "
+    f"region, scope & no-alias tests passed: 8 JIT+AOT positive suites, "
     f"{len(region_negative_cases)} region escape rejections, "
     f"{len(noalias_negative_cases)} dual-mut aliasing rejections, "
     f"{len(scope_negative_cases)} par_for/scope borrow rejections"

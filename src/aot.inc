@@ -51,6 +51,17 @@ Laot_names:
     AOT_HELPER asm_f64_filter_gt
     AOT_HELPER asm_f64_scatter_add
     AOT_HELPER asm_f64_matmul
+    AOT_HELPER asm_f32_dot
+    AOT_HELPER asm_f32_matmul
+    AOT_HELPER asm_assert_fail
+    AOT_HELPER asm_assert_eq_i64
+    AOT_HELPER asm_assert_eq_f64
+    AOT_HELPER asm_assert_eq_str
+    AOT_HELPER asm_dbg_i64
+    AOT_HELPER asm_dbg_f64
+    AOT_HELPER asm_dbg_str
+    AOT_HELPER asm_dbg_buf
+    AOT_HELPER asm_buf_fill_f32
     AOT_HELPER asm_buf_fill_f64
     AOT_HELPER asm_buf_fill_i64
     AOT_HELPER asm_buf_fill_u8
@@ -87,6 +98,8 @@ Laot_names:
     AOT_HELPER jit_atomic_alloc
     AOT_HELPER jit_await
     AOT_HELPER jit_buf_alloc
+    AOT_HELPER jit_buf_slice
+    AOT_HELPER jit_str_cat
     AOT_HELPER print_vec
     AOT_HELPER jit_spawn
     AOT_HELPER jit_struct_alloc

@@ -117,6 +117,9 @@ Lt_ref:
     cmp w9, #TY_U8_BUF
     add x11, x10, #32
     csel x10, x11, x10, eq
+    cmp w9, #TY_F32_BUF
+    add x11, x10, #64
+    csel x10, x11, x10, eq
     str x10, [x22, x8]
     add x21, x21, #4
     b Lt_next
@@ -135,6 +138,9 @@ Lt_buffer:
     cmp w27, #TY_U8_BUF
     mov x9, #8
     mov x10, #1
+    csel x9, x10, x9, eq
+    cmp w27, #TY_F32_BUF
+    mov x10, #4
     csel x9, x10, x9, eq
     ldp x1, x10, [x20, #BUF_DATA_OFF]
     ldr x11, [x20, #BUF_ES_OFF]
@@ -237,3 +243,4 @@ Lt_patch:
 Lt_empty:
     .quad Lt_empty, 0, 8, 0
     .quad Lt_empty, 0, 1, 0
+    .quad Lt_empty, 0, 4, 0

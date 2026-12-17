@@ -28,6 +28,7 @@
 .Ls_flag_debug_json: .asciz "--debug-json"
 .Ls_flag_code_mode: .asciz "--code-mode"
 .Ls_flag_timeout_ms: .asciz "--timeout-ms"
+.Ls_flag_test:       .asciz "--test"
 .Ls_cm_ok_pre:      .asciz "{\"ok\":true,\"result\":"
 .Ls_cm_ok_post:     .asciz "}"
 .Ls_flag_target_x64: .asciz "--target=x86_64"
@@ -39,7 +40,7 @@
 .Ls_flag_help:      .asciz "--help"
 
 .Ls_usage:
-    .asciz "Usage:\n  rush --version\n  rush --isa\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] -e '<expr>'\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] [--io] [--status] [--debug | --debug-json] [--check | --emit-asm] <script.r> [-- args...]\n"
+    .asciz "Usage:\n  rush --version\n  rush --isa\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] [--test] -e '<expr>'\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] [--test] [--io] [--status] [--debug | --debug-json] [--check | --emit-asm] <script.r> [-- args...]\n"
 .Ls_err_read:       .asciz "rush-asm: failed to read file\n"
 .Ls_err_check:      .asciz "rush-asm: compilation failed\n"
 .Ls_err_eval:       .asciz "rush-asm: compile/runtime error\n"
@@ -278,6 +279,14 @@ _main:
     bl _rush_set_timeout_ms
     b .Larg_next
 6:
+    mov x0, x26
+    adrp x1, .Ls_flag_test@PAGE
+    add x1, x1, .Ls_flag_test@PAGEOFF
+    bl _strcmp
+    cbnz w0, 61f
+    orr w21, w21, #8192
+    b .Larg_next
+61:
     mov x23, x26
 .Larg_next:
     add w25, w25, #1

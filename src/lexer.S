@@ -39,6 +39,14 @@
     cmp w9, w10
     mov w0, #TOK_KW_IN
     b.eq .Lkw_ret
+    movz w10, #('a' | ('s' << 8))
+    cmp w9, w10
+    mov w0, #TOK_KW_AS
+    b.eq .Lkw_ret
+    movz w10, #('i' | ('s' << 8))
+    cmp w9, w10
+    mov w0, #TOK_KW_IS
+    b.eq .Lkw_ret
     b .Lkw_ident
 
 .Lkw_3:
@@ -120,8 +128,17 @@
     add x1, x1, .Lkw_type@PAGEOFF
     mov x2, #4
     bl _memcmp
-    cbnz w0, .Lkw_ident
+    cbnz w0, .Lkw_4_loop
     mov w0, #TOK_KW_TYPE
+    b .Lkw_ret
+.Lkw_4_loop:
+    mov x0, x19
+    adrp x1, .Lkw_loop@PAGE
+    add x1, x1, .Lkw_loop@PAGEOFF
+    mov x2, #4
+    bl _memcmp
+    cbnz w0, .Lkw_ident
+    mov w0, #TOK_KW_LOOP
     b .Lkw_ret
 
 .Lkw_5:
@@ -240,8 +257,17 @@
     add x1, x1, .Lkw_readonly@PAGEOFF
     mov x2, #8
     bl _memcmp
-    cbnz w0, .Lkw_ident
+    cbnz w0, .Lkw_8_continue
     mov w0, #TOK_KW_READONLY
+    b .Lkw_ret
+.Lkw_8_continue:
+    mov x0, x19
+    adrp x1, .Lkw_continue@PAGE
+    add x1, x1, .Lkw_continue@PAGEOFF
+    mov x2, #8
+    bl _memcmp
+    cbnz w0, .Lkw_ident
+    mov w0, #TOK_KW_CONTINUE
     b .Lkw_ret
 
 .Lkw_ident:
@@ -443,6 +469,9 @@ _rush_lex:
     b.ne .Lp_plus
     cmp w11, #'|'
     b.eq .Lemit_or
+    cmp w11, #'='
+    mov w0, #TOK_PIPE_EQ
+    b.eq .Lemit_punct2
     mov w0, #TOK_PIPE
     b .Lemit_punct1
 .Lemit_or:
@@ -517,8 +546,19 @@ _rush_lex:
     mov w0, #TOK_LE
     b.eq .Lemit_punct2
     cmp w11, #'<'
+    b.ne 1f
+    add x13, x21, #2
+    cmp x13, x20
+    b.hs 2f
+    ldrb w12, [x19, x13]
+    cmp w12, #'='
+    b.ne 2f
+    mov w0, #TOK_SHL_EQ
+    b .Lemit_punct3
+2:
     mov w0, #TOK_SHL
-    b.eq .Lemit_punct2
+    b .Lemit_punct2
+1:
     mov w0, #TOK_LT
     b .Lemit_punct1
 .Lp_gt:
@@ -528,8 +568,19 @@ _rush_lex:
     mov w0, #TOK_GE
     b.eq .Lemit_punct2
     cmp w11, #'>'
+    b.ne 1f
+    add x13, x21, #2
+    cmp x13, x20
+    b.hs 2f
+    ldrb w12, [x19, x13]
+    cmp w12, #'='
+    b.ne 2f
+    mov w0, #TOK_SHR_EQ
+    b .Lemit_punct3
+2:
     mov w0, #TOK_SHR
-    b.eq .Lemit_punct2
+    b .Lemit_punct2
+1:
     mov w0, #TOK_GT
     b .Lemit_punct1
 .Lp_amp:
@@ -538,17 +589,42 @@ _rush_lex:
     cmp w11, #'&'
     mov w0, #TOK_AND
     b.eq .Lemit_punct2
+    cmp w11, #'='
+    mov w0, #TOK_AMP_EQ
+    b.eq .Lemit_punct2
     mov w0, #TOK_AMP
     b .Lemit_punct1
 .Lp_caret:
     cmp w9, #'^'
     b.ne .Lp_dot
+    cmp w11, #'='
+    mov w0, #TOK_CARET_EQ
+    b.eq .Lemit_punct2
     mov w0, #TOK_CARET
     b .Lemit_punct1
 .Lp_dot:
     cmp w9, #'.'
-    b.ne .Llex_err_free
+    b.ne .Lp_tilde
+    cmp w11, #'.'
+    b.ne 1f
+    add x13, x21, #2
+    cmp x13, x20
+    b.hs 2f
+    ldrb w12, [x19, x13]
+    cmp w12, #'='
+    b.ne 2f
+    mov w0, #TOK_DOTDOT_EQ
+    b .Lemit_punct3
+2:
+    mov w0, #TOK_DOTDOT
+    b .Lemit_punct2
+1:
     mov w0, #TOK_DOT
+    b .Lemit_punct1
+.Lp_tilde:
+    cmp w9, #'~'
+    b.ne .Llex_err_free
+    mov w0, #TOK_TILDE
     b .Lemit_punct1
 
 .Lemit_punct1:
@@ -564,6 +640,14 @@ _rush_lex:
     add x2, x19, x21
     mov x3, #0
     add x21, x21, #2
+    bl .Lemit_tok
+    b .Llex_next
+
+.Lemit_punct3:
+    mov w1, #3
+    add x2, x19, x21
+    mov x3, #0
+    add x21, x21, #3
     bl .Lemit_tok
     b .Llex_next
 
@@ -619,12 +703,81 @@ _rush_lex:
 
 .Llex_number:
     mov x9, x21                 // cur
+    add x14, x21, #1
+    cmp x14, x20
+    b.hs .Lnum_dec
+    ldrb w12, [x19, x21]
+    cmp w12, #'0'
+    b.ne .Lnum_dec
+    ldrb w12, [x19, x14]
+    orr w15, w12, #0x20
+    cmp w15, #'x'
+    b.eq .Lnum_hex
+    cmp w15, #'b'
+    b.ne .Lnum_dec
+    // Binary integer literal: 0b[01_]+
+    add x9, x21, #2
+    mov x10, #0
+    mov x14, #0                 // digit count
+.Lnum_bin_loop:
+    cmp x9, x20
+    b.hs .Lnum_rad_done
+    ldrb w12, [x19, x9]
+    cmp w12, #'_'
+    b.eq 1f
+    sub w13, w12, #'0'
+    cmp w13, #1
+    b.hi .Lnum_rad_done
+    lsl x10, x10, #1
+    orr x10, x10, x13
+    add x14, x14, #1
+1:
+    add x9, x9, #1
+    b .Lnum_bin_loop
+
+.Lnum_hex:
+    // Hexadecimal integer literal: 0x[0-9a-fA-F_]+
+    add x9, x21, #2
+    mov x10, #0
+    mov x14, #0                 // digit count
+.Lnum_hex_loop:
+    cmp x9, x20
+    b.hs .Lnum_rad_done
+    ldrb w12, [x19, x9]
+    cmp w12, #'_'
+    b.eq 3f
+    sub w13, w12, #'0'
+    cmp w13, #9
+    b.ls 2f
+    orr w15, w12, #0x20
+    sub w13, w15, #'a'
+    cmp w13, #5
+    b.hi .Lnum_rad_done
+    add w13, w13, #10
+2:
+    lsl x10, x10, #4
+    orr x10, x10, x13
+    add x14, x14, #1
+3:
+    add x9, x9, #1
+    b .Lnum_hex_loop
+
+.Lnum_rad_done:
+    cbz x14, .Llex_err_free
+    b .Lnum_int_done
+
+.Lnum_dec:
     mov x10, #0                 // int accum
     mov x11, #10
 .Lnum_int_loop:
     cmp x9, x20
     b.hs .Lnum_int_done
     ldrb w12, [x19, x9]
+    cmp w12, #'_'
+    b.ne 1f
+    add x9, x9, #1
+    b .Lnum_int_loop
+1:
     sub w13, w12, #'0'
     cmp w13, #9
     b.hi .Lnum_chk_dot
@@ -634,7 +787,7 @@ _rush_lex:
     b .Lnum_int_loop
 .Lnum_chk_dot:
     cmp w12, #'.'
-    b.ne .Lnum_int_done
+    b.ne .Lnum_chk_int_exp
     add x14, x9, #1
     cmp x14, x20
     b.hs .Lnum_int_done
@@ -642,27 +795,85 @@ _rush_lex:
     sub w15, w15, #'0'
     cmp w15, #9
     b.hi .Lnum_int_done
-    // Float literal: scan remaining digits + parse with _strtod (null-terminated tmp buf on stack!)
+    // Float literal: scan remaining digits + optional exponent
     mov x9, x14
 .Lnum_frac_loop:
     cmp x9, x20
     b.hs .Lnum_parse_f64
     ldrb w12, [x19, x9]
+    cmp w12, #'_'
+    b.ne 1f
+    add x9, x9, #1
+    b .Lnum_frac_loop
+1:
+    sub w13, w12, #'0'
+    cmp w13, #9
+    b.hi .Lnum_chk_frac_exp
+    add x9, x9, #1
+    b .Lnum_frac_loop
+.Lnum_chk_int_exp:
+    mov w15, #0
+    b .Lnum_try_exp
+.Lnum_chk_frac_exp:
+    mov w15, #1
+.Lnum_try_exp:
+    orr w13, w12, #0x20
+    cmp w13, #'e'
+    b.ne .Lnum_exp_fail
+    add x14, x9, #1
+    cmp x14, x20
+    b.hs .Lnum_exp_fail
+    ldrb w12, [x19, x14]
+    cmp w12, #'+'
+    b.eq 0f
+    cmp w12, #'-'
+    b.ne 1f
+0:
+    add x14, x14, #1
+1:
+    cmp x14, x20
+    b.hs .Lnum_exp_fail
+    ldrb w12, [x19, x14]
+    sub w13, w12, #'0'
+    cmp w13, #9
+    b.hi .Lnum_exp_fail
+    mov x9, x14
+.Lnum_exp_loop:
+    cmp x9, x20
+    b.hs .Lnum_parse_f64
+    ldrb w12, [x19, x9]
+    cmp w12, #'_'
+    b.eq 2f
     sub w13, w12, #'0'
     cmp w13, #9
     b.hi .Lnum_parse_f64
+2:
     add x9, x9, #1
-    b .Lnum_frac_loop
+    b .Lnum_exp_loop
+.Lnum_exp_fail:
+    cbnz w15, .Lnum_parse_f64
+    b .Lnum_int_done
 .Lnum_parse_f64:
     sub x28, x9, x21            // slen
     cmp x28, #63
     b.hi .Llex_err_free
     sub sp, sp, #80
-    mov x0, sp
-    add x1, x19, x21
-    mov x2, x28
-    bl _memcpy
-    strb wzr, [sp, x28]
+    mov x10, #0
+    mov x11, #0
+.Lnum_copy_f64:
+    cmp x10, x28
+    b.hs .Lnum_copy_done
+    add x12, x21, x10
+    ldrb w13, [x19, x12]
+    cmp w13, #'_'
+    b.eq 1f
+    strb w13, [sp, x11]
+    add x11, x11, #1
+1:
+    add x10, x10, #1
+    b .Lnum_copy_f64
+.Lnum_copy_done:
+    strb wzr, [sp, x11]
     mov x0, sp
     mov x1, #0
     bl _strtod
@@ -748,10 +959,12 @@ _rush_lex:
 .Lkw_enum:   .ascii "enum"
 .Lkw_impl:   .ascii "impl"
 .Lkw_type:   .ascii "type"
+.Lkw_loop:   .ascii "loop"
 .Lkw_async:  .ascii "async"
 .Lkw_await:  .ascii "await"
 .Lkw_spawn:    .ascii "spawn"
 .Lkw_readonly: .ascii "readonly"
+.Lkw_continue: .ascii "continue"
 .Lkw_while:    .ascii "while"
 .Lkw_break:  .ascii "break"
 .Lkw_false:  .ascii "false"

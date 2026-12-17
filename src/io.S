@@ -433,3 +433,310 @@ _rush_isa_report:
     .asciz "hw.optional.arm.FEAT_CRC32"
 .Lsys_sme:
     .asciz "hw.optional.arm.FEAT_SME"
+
+.Lstr_assert_hdr:
+    .asciz "assertion failed at line "
+.Lstr_colon_sp:
+    .asciz ": "
+.Lstr_assert_l:
+    .asciz "  left:  "
+.Lstr_assert_r:
+    .asciz "\n  right: "
+.Lstr_nl:
+    .asciz "\n"
+.Lstr_quote:
+    .asciz "\""
+.Lstr_dbg_l:
+    .asciz "[line "
+.Lstr_dbg_m:
+    .asciz "] "
+.Lstr_dbg_eq:
+    .asciz " = "
+.Lstr_dbg_buf0:
+    .asciz "<buf len="
+.Lstr_dbg_buf1:
+    .asciz ">\n"
+
+.section __TEXT,__text,regular,pure_instructions
+.p2align 2
+
+// Helper: write RushAsmStr* x0 to stderr (fd 2); w1 = 1 quotes string
+.Lwrite_rush_str_stderr:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov w20, w1
+    cbz w20, 1f
+    mov w0, #2
+    adrp x1, .Lstr_quote@PAGE
+    add x1, x1, .Lstr_quote@PAGEOFF
+    bl _rush_write_cstr
+1:
+    cbz x19, 2f
+    ldr x2, [x19, #STR_LEN_OFF]
+    cbz x2, 2f
+    mov w0, #2
+    add x1, x19, #STR_DATA_OFF
+    bl _rush_write_buf
+2:
+    cbz w20, 3f
+    mov w0, #2
+    adrp x1, .Lstr_quote@PAGE
+    add x1, x1, .Lstr_quote@PAGEOFF
+    bl _rush_write_cstr
+3:
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// Helper: write "assertion failed at line <line>: <expr>\n" to stderr
+.Lwrite_assert_hdr:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0                 // line
+    mov x20, x1                 // expr str
+    mov w0, #2
+    adrp x1, .Lstr_assert_hdr@PAGE
+    add x1, x1, .Lstr_assert_hdr@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #2
+    mov x1, x19
+    bl _rush_write_u64
+    mov w0, #2
+    adrp x1, .Lstr_colon_sp@PAGE
+    add x1, x1, .Lstr_colon_sp@PAGEOFF
+    bl _rush_write_cstr
+    mov x0, x20
+    mov w1, #0
+    bl .Lwrite_rush_str_stderr
+    mov w0, #2
+    adrp x1, .Lstr_nl@PAGE
+    add x1, x1, .Lstr_nl@PAGEOFF
+    bl _rush_write_cstr
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// Helper: write "[line <line>] <expr> = " to stderr
+.Lwrite_dbg_hdr:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0                 // line
+    mov x20, x1                 // expr str
+    mov w0, #2
+    adrp x1, .Lstr_dbg_l@PAGE
+    add x1, x1, .Lstr_dbg_l@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #2
+    mov x1, x19
+    bl _rush_write_u64
+    mov w0, #2
+    adrp x1, .Lstr_dbg_m@PAGE
+    add x1, x1, .Lstr_dbg_m@PAGEOFF
+    bl _rush_write_cstr
+    mov x0, x20
+    mov w1, #0
+    bl .Lwrite_rush_str_stderr
+    mov w0, #2
+    adrp x1, .Lstr_dbg_eq@PAGE
+    add x1, x1, .Lstr_dbg_eq@PAGEOFF
+    bl _rush_write_cstr
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+.globl _rush_asm_assert_fail
+_rush_asm_assert_fail:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl .Lwrite_assert_hdr
+    mov w0, #1
+    bl _exit
+
+.globl _rush_asm_assert_eq_i64
+_rush_asm_assert_eq_i64:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x1                 // lhs
+    mov x20, x2                 // rhs
+    mov x1, x3                  // expr
+    bl .Lwrite_assert_hdr
+    mov w0, #2
+    adrp x1, .Lstr_assert_l@PAGE
+    add x1, x1, .Lstr_assert_l@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #2
+    mov x1, x19
+    bl _rush_write_i64
+    mov w0, #2
+    adrp x1, .Lstr_assert_r@PAGE
+    add x1, x1, .Lstr_assert_r@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #2
+    mov x1, x20
+    bl _rush_write_i64
+    mov w0, #2
+    adrp x1, .Lstr_nl@PAGE
+    add x1, x1, .Lstr_nl@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #1
+    bl _exit
+
+.globl _rush_asm_assert_eq_f64
+_rush_asm_assert_eq_f64:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp d0, d1, [sp, #16]       // [16]=rhs, [24]=lhs
+    bl .Lwrite_assert_hdr
+    mov w0, #2
+    adrp x1, .Lstr_assert_l@PAGE
+    add x1, x1, .Lstr_assert_l@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #2
+    ldr d0, [sp, #24]
+    bl _rush_write_f64
+    mov w0, #2
+    adrp x1, .Lstr_assert_r@PAGE
+    add x1, x1, .Lstr_assert_r@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #2
+    ldr d0, [sp, #16]
+    bl _rush_write_f64
+    mov w0, #2
+    adrp x1, .Lstr_nl@PAGE
+    add x1, x1, .Lstr_nl@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #1
+    bl _exit
+
+.globl _rush_asm_assert_eq_str
+_rush_asm_assert_eq_str:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                 // line
+    mov x20, x1                 // lhs
+    mov x21, x2                 // rhs
+    mov x22, x3                 // expr
+    mov x0, x20
+    mov x1, x21
+    bl _rush_asm_str_eq
+    cbz x0, 1f
+    mov x0, #1
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+1:
+    mov x0, x19
+    mov x1, x22
+    bl .Lwrite_assert_hdr
+    mov w0, #2
+    adrp x1, .Lstr_assert_l@PAGE
+    add x1, x1, .Lstr_assert_l@PAGEOFF
+    bl _rush_write_cstr
+    mov x0, x20
+    mov w1, #1
+    bl .Lwrite_rush_str_stderr
+    mov w0, #2
+    adrp x1, .Lstr_assert_r@PAGE
+    add x1, x1, .Lstr_assert_r@PAGEOFF
+    bl _rush_write_cstr
+    mov x0, x21
+    mov w1, #1
+    bl .Lwrite_rush_str_stderr
+    mov w0, #2
+    adrp x1, .Lstr_nl@PAGE
+    add x1, x1, .Lstr_nl@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #1
+    bl _exit
+
+.globl _rush_asm_dbg_i64
+_rush_asm_dbg_i64:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1                 // val
+    mov x1, x2                  // expr
+    bl .Lwrite_dbg_hdr
+    mov w0, #2
+    mov x1, x19
+    bl _rush_write_i64
+    mov w0, #2
+    adrp x1, .Lstr_nl@PAGE
+    add x1, x1, .Lstr_nl@PAGEOFF
+    bl _rush_write_cstr
+    mov x0, x19
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+.globl _rush_asm_dbg_f64
+_rush_asm_dbg_f64:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str d0, [sp, #16]
+    bl .Lwrite_dbg_hdr
+    mov w0, #2
+    ldr d0, [sp, #16]
+    bl _rush_write_f64
+    mov w0, #2
+    adrp x1, .Lstr_nl@PAGE
+    add x1, x1, .Lstr_nl@PAGEOFF
+    bl _rush_write_cstr
+    ldr d0, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+.globl _rush_asm_dbg_str
+_rush_asm_dbg_str:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1                 // str
+    mov x1, x2                  // expr
+    bl .Lwrite_dbg_hdr
+    mov x0, x19
+    mov w1, #1
+    bl .Lwrite_rush_str_stderr
+    mov w0, #2
+    adrp x1, .Lstr_nl@PAGE
+    add x1, x1, .Lstr_nl@PAGEOFF
+    bl _rush_write_cstr
+    mov x0, x19
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+.globl _rush_asm_dbg_buf
+_rush_asm_dbg_buf:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1                 // buf
+    mov x1, x2                  // expr
+    bl .Lwrite_dbg_hdr
+    mov w0, #2
+    adrp x1, .Lstr_dbg_buf0@PAGE
+    add x1, x1, .Lstr_dbg_buf0@PAGEOFF
+    bl _rush_write_cstr
+    mov x1, #0
+    cbz x19, 1f
+    ldr x1, [x19, #BUF_LEN_OFF]
+1:
+    mov w0, #2
+    bl _rush_write_u64
+    mov w0, #2
+    adrp x1, .Lstr_dbg_buf1@PAGE
+    add x1, x1, .Lstr_dbg_buf1@PAGEOFF
+    bl _rush_write_cstr
+    mov x0, x19
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret

@@ -32,6 +32,8 @@ _rush_asm_session_new:
     ldr x1, [x19, #COMP_SESSION]
     cbz x1, 1f
     bic w1, w21, #TY_CONST
+    cmp w1, #TY_F32_BUF
+    b.eq 1f
     sub w1, w1, #TY_I64_BUF
     cmp w1, #(TY_U8_BUF - TY_I64_BUF)
     b.ls 1f

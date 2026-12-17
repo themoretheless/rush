@@ -3,7 +3,9 @@
 // Entries are in reverse dependency order because we prepend declarations.
 .section __TEXT,__cstring,cstring_literals
 Lstd_use: .asciz "use"
-Lstd_unknown: .asciz "rush-asm: expected use math, gfx2d, gfx3d, llm, airbug, collections or json on its own line\n"
+Lstd_testable: .asciz "testable"
+Lstd_testable_err: .asciz "rush-asm: testable use requires --test\n"
+Lstd_unknown: .asciz "rush-asm: expected use math, gfx2d, gfx3d, llm, airbug, collections, json, result or linq on its own line\n"
 .macro STD_MODULE
 .section __TEXT,__cstring,cstring_literals
 Lstd_name_$0: .asciz "$0"
@@ -33,29 +35,61 @@ Lstd_modules:
     STD_MODULE llm,   3, 8, 9
     STD_MODULE math,  4, 1, 1
     STD_MODULE airbug, 6, 16, 16
+    STD_MODULE linq, 4, 256, 416
     STD_MODULE collections, 11, 32, 32
     STD_MODULE json, 4, 64, 64
+    STD_MODULE result, 6, 128, 128
     .quad 0
 .text
 .p2align 2
 .Lload_modules:
-    stp x29, x30, [sp, #-80]!
+    stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x20, x21, [sp, #16]
     stp x22, x23, [sp, #32]
     stp x24, x25, [sp, #48]
+    stp x26, x27, [sp, #64]
     mov x20, #0
+    mov x26, #0                 // own module bits imported with `testable use`
+    mov w27, #0                 // current statement has `testable` prefix
 .Lstd_scan:
     bl .Lskip_semis
     bl .Lpeek_kind
     cmp w0, #TOK_IDENT
     b.ne .Lstd_scanned
+    mov w27, #0
+    bl .Lcur_tok
+    adrp x1, Lstd_testable@PAGE
+    add x1, x1, Lstd_testable@PAGEOFF
+    mov w2, #8
+    bl .Ltok_eq
+    cbz w0, .Lstd_check_use
+    mov w0, #1
+    bl .Lpeek_at
+    cbz x0, .Lstd_scanned
+    ldr w9, [x0, #TOK_KIND_OFF]
+    cmp w9, #TOK_IDENT
+    b.ne .Lstd_scanned
+    ldr x9, [x0, #TOK_EXTRA_OFF]
+    cbnz x9, .Lstd_scanned
+    adrp x1, Lstd_use@PAGE
+    add x1, x1, Lstd_use@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbz w0, .Lstd_scanned
+    ldr x9, [x19, #COMP_TEST_MODE]
+    cbz x9, .Lstd_testable_fail
+    bl .Ladvance                // consume 'testable'
+    mov w27, #1
+    b .Lstd_after_use_check
+.Lstd_check_use:
     bl .Lcur_tok
     adrp x1, Lstd_use@PAGE
     add x1, x1, Lstd_use@PAGEOFF
     mov w2, #3
     bl .Ltok_eq
     cbz w0, .Lstd_scanned
+.Lstd_after_use_check:
     bl .Lpeek_next_kind
     cmp w0, #TOK_IDENT
     b.ne .Lstd_scanned
@@ -78,6 +112,10 @@ Lstd_modules:
 2:
     ldr w9, [x22, #28]
     orr w20, w20, w9
+    cbz w27, 21f
+    ldr w9, [x22, #24]
+    orr w26, w26, w9
+21:
     bl .Ladvance
     bl .Lcur_tok
     ldr w9, [x0, #TOK_KIND_OFF]
@@ -102,13 +140,13 @@ Lstd_modules:
     b.eq .Lstd_skip
     ldr x0, [x21, #8]
     ldr w1, [x21, #16]
-    add x2, sp, #64
-    add x3, sp, #72
+    add x2, sp, #80
+    add x3, sp, #88
     bl _rush_lex
     cbnz w0, .Lstd_fail
     // Keep the original token pointers for byte offsets in diagnostics.
     // Exclude the imported EOF, retain the single EOF in the user source.
-    ldr x24, [sp, #72]
+    ldr x24, [sp, #88]
     sub x24, x24, #1
     ldr x25, [x19, #COMP_TOK_CNT]
     sub x25, x25, x23
@@ -120,7 +158,7 @@ Lstd_modules:
     bl _malloc
     cbz x0, .Lstd_free_fail
     mov x22, x0
-    ldr x1, [sp, #64]
+    ldr x1, [sp, #80]
     lsl x2, x24, #5
     bl _memcpy
     add x0, x22, x24, lsl #5
@@ -128,7 +166,7 @@ Lstd_modules:
     add x1, x1, x23, lsl #5
     lsl x2, x25, #5
     bl _memcpy
-    ldr x0, [sp, #64]
+    ldr x0, [sp, #80]
     bl _free
     ldr x0, [x19, #COMP_TOKS]
     bl _free
@@ -138,6 +176,30 @@ Lstd_modules:
     ldr x9, [x19, #COMP_USER_TOK]
     add x9, x9, x24
     str x9, [x19, #COMP_USER_TOK]
+    ldr x9, [x19, #COMP_NTESTABLE_RANGES]
+    cbz x9, 10f
+    add x10, x19, #COMP_TESTABLE_RANGES
+11:
+    ldp x11, x12, [x10]
+    add x11, x11, x24
+    add x12, x12, x24
+    stp x11, x12, [x10], #16
+    subs x9, x9, #1
+    b.ne 11b
+10:
+    ldr w9, [x21, #24]
+    tst w26, w9
+    b.eq 12f
+    ldr x9, [x19, #COMP_NTESTABLE_RANGES]
+    cmp x9, #16
+    b.hs 12f
+    add x10, x19, #COMP_TESTABLE_RANGES
+    lsl x11, x9, #4
+    add x10, x10, x11
+    stp xzr, x24, [x10]
+    add x9, x9, #1
+    str x9, [x19, #COMP_NTESTABLE_RANGES]
+12:
     mov x23, #0
 .Lstd_skip:
     add x21, x21, #32
@@ -151,14 +213,21 @@ Lstd_modules:
     add x1, x1, Lstd_unknown@PAGEOFF
     bl _rush_write_cstr
     b .Lstd_fail
+.Lstd_testable_fail:
+    mov w0, #2
+    adrp x1, Lstd_testable_err@PAGE
+    add x1, x1, Lstd_testable_err@PAGEOFF
+    bl _rush_write_cstr
+    b .Lstd_fail
 .Lstd_free_fail:
-    ldr x0, [sp, #64]
+    ldr x0, [sp, #80]
     bl _free
 .Lstd_fail:
     mov w0, #-1
 .Lstd_return:
+    ldp x26, x27, [sp, #64]
     ldp x24, x25, [sp, #48]
     ldp x22, x23, [sp, #32]
     ldp x20, x21, [sp, #16]
-    ldp x29, x30, [sp], #80
+    ldp x29, x30, [sp], #96
     ret

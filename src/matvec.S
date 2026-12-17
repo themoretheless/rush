@@ -355,3 +355,172 @@ Lf64mm_k_next:
 Lf64mm_bad:
     mov x0, #0
     ret
+
+// double _rush_asm_f32_dot(const RushAsmBuf *x0_a, const RushAsmBuf *x1_b)
+.p2align 4
+.globl _rush_asm_f32_dot
+_rush_asm_f32_dot:
+    cbz x0, Lf32d_zero
+    cbz x1, Lf32d_zero
+    ldr x9, [x0, #BUF_ES_OFF]
+    cmp x9, #4
+    b.ne Lf32d_zero
+    ldr x9, [x1, #BUF_ES_OFF]
+    cmp x9, #4
+    b.ne Lf32d_zero
+    ldp x2, x3, [x0, #BUF_DATA_OFF]
+    ldp x4, x5, [x1, #BUF_DATA_OFF]
+    cbz x2, Lf32d_zero
+    cbz x4, Lf32d_zero
+    cmp x3, x5
+    csel x6, x3, x5, lo
+    cbz x6, Lf32d_zero
+    movi v0.4s, #0
+    movi v1.4s, #0
+1:
+    cmp x6, #8
+    b.lo 2f
+    ldp q2, q3, [x2], #32
+    ldp q4, q5, [x4], #32
+    fmla v0.4s, v2.4s, v4.4s
+    fmla v1.4s, v3.4s, v5.4s
+    sub x6, x6, #8
+    b 1b
+2:
+    fadd v0.4s, v0.4s, v1.4s
+3:
+    cmp x6, #4
+    b.lo 4f
+    ldr q2, [x2], #16
+    ldr q4, [x4], #16
+    fmla v0.4s, v2.4s, v4.4s
+    sub x6, x6, #4
+    b 3b
+4:
+    fcvtl v2.2d, v0.2s
+    fcvtl2 v3.2d, v0.4s
+    fadd v2.2d, v2.2d, v3.2d
+    faddp d0, v2.2d
+5:
+    cbz x6, 6f
+    ldr s2, [x2], #4
+    ldr s3, [x4], #4
+    fcvt d2, s2
+    fcvt d3, s3
+    fmadd d0, d2, d3, d0
+    sub x6, x6, #1
+    b 5b
+6:
+    ret
+Lf32d_zero:
+    fmov d0, xzr
+    ret
+
+// int64_t _rush_asm_f32_matmul(const RushAsmBuf *x0_a, const RushAsmBuf *x1_b, RushAsmBuf *x2_out, int64_t x3_m, int64_t x4_k, int64_t x5_n)
+.p2align 4
+.globl _rush_asm_f32_matmul
+_rush_asm_f32_matmul:
+    cbz x0, Lf32mm_bad
+    cbz x1, Lf32mm_bad
+    cbz x2, Lf32mm_bad
+    cmp x2, x0
+    b.eq Lf32mm_bad
+    cmp x2, x1
+    b.eq Lf32mm_bad
+    cmp x3, #0
+    b.le Lf32mm_bad
+    cmp x4, #0
+    b.le Lf32mm_bad
+    cmp x5, #0
+    b.le Lf32mm_bad
+    ldr x6, [x0, #BUF_ES_OFF]
+    cmp x6, #4
+    b.ne Lf32mm_bad
+    ldr x6, [x1, #BUF_ES_OFF]
+    cmp x6, #4
+    b.ne Lf32mm_bad
+    ldr x6, [x2, #BUF_ES_OFF]
+    cmp x6, #4
+    b.ne Lf32mm_bad
+    ldp x6, x7, [x0, #BUF_DATA_OFF]
+    cbz x6, Lf32mm_bad
+    ldp x8, x9, [x1, #BUF_DATA_OFF]
+    cbz x8, Lf32mm_bad
+    ldp x10, x11, [x2, #BUF_DATA_OFF]
+    cbz x10, Lf32mm_bad
+    udiv x12, x7, x4
+    cmp x12, x3
+    b.lo Lf32mm_bad
+    udiv x12, x9, x5
+    cmp x12, x4
+    b.lo Lf32mm_bad
+    udiv x12, x11, x5
+    cmp x12, x3
+    b.lo Lf32mm_bad
+
+    mul x12, x3, x5
+    mov x13, x10
+    movi v0.4s, #0
+1:
+    cmp x12, #4
+    b.lo 2f
+    str q0, [x13], #16
+    sub x12, x12, #4
+    b 1b
+2:
+    cbz x12, 3f
+    str wzr, [x13], #4
+    sub x12, x12, #1
+    b 2b
+3:
+    lsl x14, x4, #2
+    lsl x15, x5, #2
+Lf32mm_i:
+    mov x0, x4
+    mov x1, x8
+    mov x11, x6
+    add x6, x6, x14
+Lf32mm_k:
+    ld1r {v16.4s}, [x11], #4
+    mov x2, x10
+    mov x7, x1
+    mov x9, x5
+Lf32mm_j8:
+    cmp x9, #8
+    b.lo Lf32mm_j4
+    ldp q0, q1, [x2]
+    ldp q4, q5, [x7], #32
+    fmla v0.4s, v4.4s, v16.4s
+    fmla v1.4s, v5.4s, v16.4s
+    stp q0, q1, [x2], #32
+    sub x9, x9, #8
+    b Lf32mm_j8
+Lf32mm_j4:
+    cmp x9, #4
+    b.lo Lf32mm_j1
+    ldr q0, [x2]
+    ldr q4, [x7], #16
+    fmla v0.4s, v4.4s, v16.4s
+    str q0, [x2], #16
+    sub x9, x9, #4
+    b Lf32mm_j4
+Lf32mm_j1:
+    cbz x9, Lf32mm_k_next
+    ldr s0, [x2]
+    ldr s4, [x7], #4
+    fmadd s0, s4, s16, s0
+    str s0, [x2], #4
+    sub x9, x9, #1
+    b Lf32mm_j1
+Lf32mm_k_next:
+    add x1, x1, x15
+    subs x0, x0, #1
+    b.ne Lf32mm_k
+    add x10, x10, x15
+    subs x3, x3, #1
+    b.ne Lf32mm_i
+    mov x0, #1
+    ret
+Lf32mm_bad:
+    mov x0, #0
+    ret

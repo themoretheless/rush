@@ -10,10 +10,11 @@ compiler = build / "rush"
 def invoke(args):
     return subprocess.run(args, capture_output=True, timeout=15)
 
-def compare(root, program, result, *args, status=False):
+def compare(root, program, result, *args, status=False, extra_flags=()):
     src, asm, exe = root / "script.r", root / "out.s", root / "application"
     src.write_text(program)
     flags = ["--io", "--status"] if status else ["--io"]
+    flags.extend(extra_flags)
     command = [compiler, *flags, "--emit-asm", src]
     first = invoke(command)
     assert first.returncode == 0 and first.stdout.startswith(b".text"), first.stderr
@@ -58,6 +59,56 @@ io_ip_bytes("127.0.0.1",u8_buf(4)) == -22 && io_ip_bytes("host",b)== -22""", 1)
             + "total+=1\n"*50000 + "}}\nreturn total}\n"
             + "fn run(n) {return n || wide(0)}\nrun(1)+wide(0)+wide(2)")
     compare(root, wide, 100001)
+    compare(root, """
+mut x = 0b1010
+x |= 0b0101
+x ^= 0b0011
+x <<= 2
+x >>= 1
+let s = "ru" + "sh"
+mut b = i64_buf[10, 20, 30, 40]
+mut sl = b[1..=2]
+sl[0] = 99
+mut acc = 0
+loop {
+  acc += 1
+  if acc == 3 { break }
+}
+for k in 1..=3 { acc += k }
+if s == "rush" && s != "no" && ~0 == -1 { acc + x + b[1] } else { 0 }
+""", (3 + 6) + 24 + 99)
+    compare(root, """
+let a = f32_buf[1.0, 2.0, 3.0, 4.0]
+mut ffill = f32_buf(4)
+buf_fill(ffill, 0.5)
+let d = f32_dot(a, ffill[..])
+mut out = f32_buf(4)
+let ok = f32_matmul(a, ffill, out, 2, 2, 2)
+let sl = out[1..3]
+if ok == 1 { int(d + sl[0] + sl[1]) } else { 0 }
+""", 5 + 5)
+    compare(root, """
+assert(2 + 2 == 4)
+assert(1, "should pass")
+assert_eq(10 + 5, 15)
+assert_eq(1.5 * 2.0, 3.0)
+assert_eq(3, 3.0)
+assert_eq("a" + "b", "ab")
+dbg(2 + 3) * 10 + int(dbg(1.5)) + len(dbg("ok")) + len(dbg(f32_buf[1.0, 2.0]))
+""", 50 + 1 + 2 + 2)
+    compare(root, """
+testable use math
+testable Secret
+struct Secret { pub x: int }
+impl Secret {
+  priv fn hidden(self) -> int { return self.x + 10 }
+  pub(test) fn for_test(self) -> int { return self.hidden() + 1 }
+}
+let s = Secret { x: 5 }
+mut q = pipe_queue(4, 0)
+let q2 = PipeQueue { ..q, head: 3 }
+s.hidden() + s.for_test() + q2.head + q2.cap
+""", 15 + 16 + 3 + 4, extra_flags=("--test",))
     # Exercise both halves of the specialization key beyond a byte and
     # beyond the old definition table capacity. Wrong field offsets fail.
     structs = "".join(f"struct S{i} {{x:int}}\n" for i in range(300))

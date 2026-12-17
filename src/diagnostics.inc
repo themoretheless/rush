@@ -43,6 +43,10 @@
 .Ld_m_e012: .asciz "cannot mutate immutable (`let` / `readonly`) value"
 .Ld_h_e012: .asciz "declare the binding or parameter with `mut` to allow in-place modification"
 
+.Ld_c_e013: .asciz "E013"
+.Ld_m_e013: .asciz "cannot access private method, function, or field"
+.Ld_h_e013: .asciz "mark it `pub` or `pub(test)`, or unlock with `testable` under `--test`"
+
 .Ld_c_e020: .asciz "E020"
 .Ld_m_e020: .asciz "type mismatch"
 .Ld_h_e020: .asciz "ensure argument, assignment, and return types match the expected type"
@@ -79,6 +83,7 @@
     .quad ERR_UNDEFINED,     .Ld_c_e010, .Ld_m_e010, .Ld_h_e010
     .quad ERR_USE_AFTER_MOVE,.Ld_c_e011, .Ld_m_e011, .Ld_h_e011
     .quad ERR_IMMUTABLE,     .Ld_c_e012, .Ld_m_e012, .Ld_h_e012
+    .quad ERR_PRIVATE,       .Ld_c_e013, .Ld_m_e013, .Ld_h_e013
     .quad ERR_TYPE_MISMATCH, .Ld_c_e020, .Ld_m_e020, .Ld_h_e020
     .quad ERR_ARITY,         .Ld_c_e021, .Ld_m_e021, .Ld_h_e021
     .quad ERR_FIELD,         .Ld_c_e022, .Ld_m_e022, .Ld_h_e022

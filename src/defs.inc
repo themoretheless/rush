@@ -189,6 +189,18 @@
 #define TOK_KW_TRAIT            71
 #define TOK_KW_DYN              72
 #define TOK_KW_TYPE             73
+#define TOK_KW_CONTINUE         74
+#define TOK_KW_LOOP             75
+#define TOK_DOTDOT              76
+#define TOK_DOTDOT_EQ           77
+#define TOK_TILDE               78
+#define TOK_AMP_EQ              79
+#define TOK_PIPE_EQ             80
+#define TOK_CARET_EQ            81
+#define TOK_SHL_EQ              82
+#define TOK_SHR_EQ              83
+#define TOK_KW_AS               84
+#define TOK_KW_IS               85
 
 // Single-owner session region. Chunks beyond the primary are linked.
 #define REGION_PRIMARY          0
@@ -207,6 +219,7 @@
 #define TY_U8_BUF               7
 #define TY_STR                  8
 #define TY_CLI_PRINTED          9
+#define TY_F32_BUF              10
 #define TY_STRUCT_BASE          16
 #define TY_CONST                8192
 #define TY_TASK                 16384
@@ -244,6 +257,7 @@
 #define ERR_UNDEFINED           10
 #define ERR_USE_AFTER_MOVE      11
 #define ERR_IMMUTABLE           12
+#define ERR_PRIVATE             13
 #define ERR_TYPE_MISMATCH       20
 #define ERR_ARITY               21
 #define ERR_FIELD               22
