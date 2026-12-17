@@ -9,13 +9,13 @@ DEPS = {"math": [], "gfx2d": ["math"], "gfx3d": ["gfx2d"], "llm": ["math"]}
 EXAMPLES = {"math": "math", "gfx2d": "orbits", "gfx3d": "wave", "llm": "attention"}
 
 
-PARTS = {"math": ["tensor", "pipe"], "gfx3d": ["transform3", "mesh"], "llm": ["kv"]}
+PARTS = {"math": ["tensor", "pipe"], "gfx3d": ["transform3", "mesh"], "llm": ["kv", "gguf"]}
 
 
 def describe(name):
     sources = [f"std/{n}.r" for n in [name, *PARTS.get(name, [])]]
     declarations = "\n".join((ROOT / filename).read_text() for filename in sources)
-    signatures = re.findall(r"^(?:pub )?fn (\w+)\(([^)]*)\) -> (\w+(?:\[\])?) \{", declarations, re.M)
+    signatures = re.findall(r"^(?:pub )?fn (\w+)\(([^)]*)\) -> ((?:readonly )?\w+(?:\[\])?) \{", declarations, re.M)
     structs = re.findall(r"^(?:pub )?(readonly )?struct (\w+) \{([^}]+)\}", declarations, re.M)
     assert len(signatures) == len(re.findall(r"^(?:pub )?fn ", declarations, re.M)), name
     assert len(structs) == len(re.findall(r"^(?:pub )?(?:readonly )?struct ", declarations, re.M)), name

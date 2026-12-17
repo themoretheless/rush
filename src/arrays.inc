@@ -27,6 +27,8 @@
     b.eq 1f
     cmp w9, #TY_STR
     b.eq 1f
+    cmp w9, #TY_RANGE
+    b.eq 1f
     cmp w9, #TY_STRUCT_BASE
     b.lo .Lp_undef
 1:

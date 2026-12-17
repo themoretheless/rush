@@ -53,6 +53,14 @@ Laot_names:
     AOT_HELPER asm_f64_matmul
     AOT_HELPER asm_f32_dot
     AOT_HELPER asm_f32_matmul
+    AOT_HELPER asm_f32_matvec
+    AOT_HELPER asm_q8_0_matvec
+    AOT_HELPER asm_q4_0_matvec
+    AOT_HELPER asm_f32_rms_norm
+    AOT_HELPER asm_f32_softmax
+    AOT_HELPER asm_f32_swiglu
+    AOT_HELPER asm_f32_axpy
+    AOT_HELPER asm_f32_rope
     AOT_HELPER asm_assert_fail
     AOT_HELPER asm_assert_eq_i64
     AOT_HELPER asm_assert_eq_f64
@@ -61,6 +69,7 @@ Laot_names:
     AOT_HELPER asm_dbg_f64
     AOT_HELPER asm_dbg_str
     AOT_HELPER asm_dbg_buf
+    AOT_HELPER asm_dbg_range
     AOT_HELPER asm_buf_fill_f32
     AOT_HELPER asm_buf_fill_f64
     AOT_HELPER asm_buf_fill_i64
@@ -99,6 +108,14 @@ Laot_names:
     AOT_HELPER jit_await
     AOT_HELPER jit_buf_alloc
     AOT_HELPER jit_buf_slice
+    AOT_HELPER jit_buf_slice_range
+    AOT_HELPER jit_str_slice_range
+    AOT_HELPER jit_arr_slice_range
+    AOT_HELPER jit_range_new
+    AOT_HELPER jit_range_len
+    AOT_HELPER jit_range_contains
+    AOT_HELPER jit_range_step
+    AOT_HELPER jit_range_rev
     AOT_HELPER jit_str_cat
     AOT_HELPER print_vec
     AOT_HELPER jit_spawn
@@ -120,6 +137,9 @@ Laot_names:
     AOT_HELPER mutex_lock
     AOT_HELPER mutex_unlock
     AOT_HELPER asm_u8_to_str
+    AOT_HELPER asm_u8_as_f32
+    AOT_HELPER asm_u8_as_f64
+    AOT_HELPER asm_u8_as_i64
     AOT_HELPER code_mode_call_tool
     AOT_HELPER code_mode_input
     AOT_HELPER code_mode_print_str_result

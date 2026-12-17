@@ -1508,6 +1508,11 @@
     cbz w0, 81f
     bl .Lskip_type_annot
 81:
+    mov w0, #TOK_EQ
+    bl .Lmatch
+    cbz w0, 82f
+    bl .Lskip_default_expr
+82:
     add w22, w22, #1
     mov w0, #TOK_COMMA
     bl .Lmatch

@@ -20,6 +20,7 @@ Lstd_begin_$0:
         .incbin "std/mesh.r"
     .elseif $2 == 8
         .incbin "std/kv.r"
+        .incbin "std/gguf.r"
     .endif
 Lstd_end_$0:
     .byte 0

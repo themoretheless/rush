@@ -65,9 +65,12 @@ _rush_io_map:
     ldr x10, [x9, .Lio_selected@PAGEOFF]
     adrp x9, .Lmap_heads@PAGE
     add x9, x9, .Lmap_heads@PAGEOFF
-    ldr x11, [x9, x10, lsl #3]
+    add x9, x9, x10, lsl #3
+1:
+    ldaxr x11, [x9]
     str x11, [x24, #40]
-    str x24, [x9, x10, lsl #3]
+    stlxr w12, x24, [x9]
+    cbnz w12, 1b
     adrp x9, .Lmap_active@PAGE
     mov w10, #1
     str w10, [x9, .Lmap_active@PAGEOFF]
@@ -86,6 +89,78 @@ _rush_io_map:
     adrp x0, .Lmap_empty@PAGE
     add x0, x0, .Lmap_empty@PAGEOFF
     ret
+
+// io_mmap(path) -> readonly u8_buf (whole regular file via read-only MAP_PRIVATE; fd closed immediately)
+.globl _rush_io_mmap
+_rush_io_mmap:
+    stp x29, x30, [sp, #-208]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    bl _rush_checked_path
+    tbnz x0, #63, .Lmap_bad
+    movz w1, #0x0100, lsl #16
+    movk w1, #0x0100            // O_CLOEXEC | O_NOFOLLOW | O_RDONLY
+    str xzr, [sp, #-16]!
+    bl _open
+    add sp, sp, #16
+    tbnz w0, #31, .Lmap_bad
+    mov w20, w0                 // fd
+    add x1, sp, #64
+    bl _fstat
+    cbnz w0, .Lmm_close_bad
+    ldrh w9, [sp, #68]          // st_mode
+    and w9, w9, #0xf000
+    cmp w9, #0x8000
+    b.ne .Lmm_close_bad
+    ldr x22, [sp, #160]         // st_size
+    cmp x22, #1
+    b.lt .Lmm_close_bad
+    mov x0, #0                  // addr
+    mov x1, x22                 // len
+    mov x2, #1                  // PROT_READ
+    mov x3, #2                  // MAP_PRIVATE
+    mov x4, x20                 // fd
+    mov x5, #0                  // offset
+    bl _mmap
+    mov x21, x0
+    mov w0, w20
+    bl _close
+    cmn x21, #1
+    b.eq .Lmap_bad
+    mov x0, #48
+    bl _rush_io_region_alloc
+    cbz x0, .Lmm_unmap_bad
+    mov x24, x0
+    stp x21, x22, [x24]         // data, len
+    mov x1, #1
+    str x1, [x24, #BUF_ES_OFF]
+    stp x21, x22, [x24, #24]    // munmap base, size
+    adrp x9, .Lio_selected@PAGE
+    ldr x10, [x9, .Lio_selected@PAGEOFF]
+    adrp x9, .Lmap_heads@PAGE
+    add x9, x9, .Lmap_heads@PAGEOFF
+    add x9, x9, x10, lsl #3
+1:
+    ldaxr x11, [x9]
+    str x11, [x24, #40]
+    stlxr w12, x24, [x9]
+    cbnz w12, 1b
+    adrp x9, .Lmap_active@PAGE
+    mov w10, #1
+    str w10, [x9, .Lmap_active@PAGEOFF]
+    mov x0, x24
+    b .Lmap_done
+.Lmm_unmap_bad:
+    mov x0, x21
+    mov x1, x22
+    bl _munmap
+    b .Lmap_bad
+.Lmm_close_bad:
+    mov w0, w20
+    bl _close
+    b .Lmap_bad
 
 .Lmaps_release:
     adrp x9, .Lmap_heads@PAGE

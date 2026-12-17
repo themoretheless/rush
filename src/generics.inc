@@ -473,6 +473,8 @@
     b.eq 101f
     cmp w21, #TY_STR
     b.eq 101f
+    cmp w21, #TY_RANGE
+    b.eq 101f
     cmp w21, #TY_STRUCT_BASE
     b.lo .Lpt_err_after
 101:
@@ -552,6 +554,12 @@
     mov w2, #3
     bl .Ltok_eq
     cbnz w0, .Lpt_is_str
+    mov x0, x20
+    adrp x1, .Ls_Range@PAGE
+    add x1, x1, .Ls_Range@PAGEOFF
+    mov w2, #5
+    bl .Ltok_eq
+    cbnz w0, .Lpt_is_range
     mov x0, x20
     adrp x1, .Ls_atomic_i64@PAGE
     add x1, x1, .Ls_atomic_i64@PAGEOFF
@@ -726,6 +734,9 @@
     b .Lpt_prim_no_arr
 .Lpt_is_str:
     mov w21, #TY_STR
+    b .Lpt_prim_arr_ok
+.Lpt_is_range:
+    mov w21, #TY_RANGE
 .Lpt_prim_arr_ok:
     ldr x9, [x19, #COMP_PENDING_GT]
     cbnz x9, .Lpt_ret_w21
@@ -1317,6 +1328,11 @@
     cbz w0, 3f
     bl .Lskip_type_annot
 3:
+    mov w0, #TOK_EQ
+    bl .Lmatch
+    cbz w0, 31f
+    bl .Lskip_default_expr
+31:
     add w24, w24, #1
     mov w0, #TOK_COMMA
     bl .Lmatch
@@ -1818,6 +1834,11 @@
     bl .Lunify_type_pattern
     cbnz w0, .Lift_err
 .Lift_next_param:
+    mov w0, #TOK_EQ
+    bl .Lmatch
+    cbz w0, 12f
+    bl .Lskip_default_expr
+12:
     add w23, w23, #1
     mov w0, #TOK_COMMA
     bl .Lmatch

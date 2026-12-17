@@ -298,7 +298,12 @@
     bl .Lpeek_kind
     cmp w0, #TOK_LT
     b.eq .Lpi_err               // method-level type params not supported yet
-    bl .Lskip_paren_block
+    bl .Lskip_paren_check_def
+    cbz w0, 31f
+    ldr w9, [x22, #FNDEF_ASYNC_OFF]
+    orr w9, w9, #FNDEF_HAS_DEF_BIT
+    str w9, [x22, #FNDEF_ASYNC_OFF]
+31:
     bl .Lpeek_kind
     cmp w0, #TOK_ARROW
     b.ne 4f

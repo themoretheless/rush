@@ -109,6 +109,64 @@ mut q = pipe_queue(4, 0)
 let q2 = PipeQueue { ..q, head: 3 }
 s.hidden() + s.for_test() + q2.head + q2.cap
 """, 15 + 16 + 3 + 4, extra_flags=("--test",))
+    compare(root, """
+fn scale(x: int, k: int = 3, bias: int = 2) -> int { return x * k + bias }
+async fn bump(x: int, d: int = 5) -> int { return x + d }
+struct Box { pub v: int }
+impl Box { fn get(self, d: int = 10) -> int { return self.v + d } }
+let b = Box { v: 4 }
+scale(5) + scale(5, 2) + (10 | scale) + await bump(7) + b.get() + b.get(1)
+""", 17 + 12 + 32 + 12 + 14 + 5)
+    compare(root, """
+let r: Range = (0..10).step(2).rev()
+mut ib = i64_buf[10, 20, 30, 40, 50]
+let sub = ib[1..^1]
+let rev_b = ib[(..).rev()]
+let s = "abcdef"
+let sr = s[(..).rev()]
+mut arr = array(3, 5)
+arr[1] = 10
+arr[2] = 15
+let ra = arr[(..).rev()]
+let psum = (0..20).rev() | filter(x => x % 2 == 0) | par_sum()
+let m = match r.start {
+  ..0 => 0,
+  0..8 => 1,
+  8 => 100,
+  _ => 2,
+}
+assert_eq(sr, "fedcba")
+assert_eq(dbg(r).len(), 5)
+r.contains(4) + sub[0] + rev_b[0] + ra[0] + psum + m
+""", 1 + 20 + 50 + 15 + 90 + 100)
+    compare(root, """
+mut raw = u8_buf(32 * 34)
+u8_put_le(raw, 0, 2, 0x3C00)
+for j in 0..32 { raw[2 + j] = 1 }
+mut x = f32_buf(32)
+buf_fill(x, 1.0)
+mut qo = f32_buf(1)
+assert_eq(q8_0_matvec(raw, x, qo, 1, 32), 1)
+mut q4 = u8_buf(18)
+u8_put_le(q4, 0, 2, 0x3C00)
+for j in 0..16 { q4[2 + j] = 0x99 }
+mut q4o = f32_buf(1)
+assert_eq(q4_0_matvec(q4, x, q4o, 1, 32), 1)
+mut rbuf = u8_buf(16)
+mut fv = u8_as_f32(rbuf, 0, 4)
+fv[0] = 2.0; fv[1] = 2.0; fv[2] = 2.0; fv[3] = 2.0
+mut mv_o = f32_buf(1)
+assert_eq(f32_matvec(fv, fv, mv_o, 1, 4), 1)
+mut rn = f32_buf(4)
+assert_eq(f32_rms_norm(fv, fv, 0.0, rn), 1)
+mut sm = f32_buf[0.0, 0.0]
+assert_eq(f32_softmax(sm, sm), 1)
+mut sw = f32_buf(2)
+assert_eq(f32_swiglu(sm, sm, sw), 1)
+assert_eq(f32_axpy(rn, fv, 0.5), 1)
+assert_eq(f32_rope(rn, 1, 4, 0, 10000.0, 0), 1)
+int(qo[0]) + int(q4o[0]) + int(mv_o[0]) + int(rn[0]) + int(sm[0] * 10.0)
+""", 32 + 32 + 16 + 3 + 5)
     # Exercise both halves of the specialization key beyond a byte and
     # beyond the old definition table capacity. Wrong field offsets fail.
     structs = "".join(f"struct S{i} {{x:int}}\n" for i in range(300))

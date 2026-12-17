@@ -530,6 +530,9 @@
     str x2, [sp, #528]
     str x3, [sp, #536]
 
+    ldr x2, [x19, #COMP_REG_LOCALS]
+    str x2, [sp, #552]
+    str xzr, [x19, #COMP_REG_LOCALS]
     bl .Lbegin_embedded
     str x0, [sp, #544]              // embed_patch
 
@@ -670,9 +673,9 @@
     mul x9, x23, x9
     add x25, sp, #160
     add x25, x25, x9
-    movz w0, #0xF85F, lsl #16
-    movk w0, #0x83A0                // ldur x0, [x29, #-8] (self)
-    bl .Lemit
+    mov w0, #0
+    mov w1, #TY_INT
+    bl .Lemit_load_local            // x0 = self
     ldr w26, [x25, #16]             // bind_ty
     cmp w26, #TY_FLOAT
     b.eq 621f
@@ -801,6 +804,8 @@
     ldr x3, [sp, #536]
     str x2, [x19, #COMP_IS_GENERIC_FN]
     str x3, [x19, #COMP_PENDING_GT]
+    ldr x2, [sp, #552]
+    str x2, [x19, #COMP_REG_LOCALS]
     ldr x0, [sp, #544]
     bl .Lend_embedded
 

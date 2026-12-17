@@ -516,6 +516,24 @@ acc + early_in_scope(1) + early_in_scope(0)
         extra_flags=("--threads", "4"),
     )
 
+    # 8b. Range and range slices inside region { ... }
+    run_jit_and_aot(
+        tmp,
+        "region_ranges",
+        """
+let res = region {
+  let r: Range = (0..8).step(2).rev()
+  mut b = i64_buf[10, 20, 30, 40, 50]
+  let sub = b[1..^1]
+  let rsub = b[(..).rev()]
+  let s = "hello"[(..).rev()]
+  (if s == "olleh" { 1 } else { 0 }) + r.start + sub[0] + rsub[0] + (0..5 | sum())
+}
+res
+""",
+        b"87\n",
+    )
+
     # 9. Negative borrow / scope escape checks
     scope_negative_cases = [
         (

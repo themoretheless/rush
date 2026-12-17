@@ -195,7 +195,7 @@ v1 + v2 + v3 + v4 + vflt + vstr + nested_match + il1 + il2 + il_stmt + v_bidi
     must_fail("enum E { A }\nmatch E.A { A(x) => x }", "payload pattern on unit variant")
     must_fail("enum E { A(int) }\nmatch E.A(1) { A => 1 }", "unit pattern on payload variant")
     must_fail('enum E { A, B }\nlet v = match E.A { A => 1, B => "no" }\nv', "mismatched arm expr types")
-    must_fail("match 5 { _ => 1 }", "match on int")
+    must_fail("match 1.5 { _ => 1 }", "match on float")
     must_fail("struct S { x: int }\nmatch (S { x: 1 }) { _ => 1 }", "match on struct")
     must_fail("enum E { A }\nE { A: 1 }", "struct literal syntax on enum")
     must_fail("enum E { A(int) }\nlet x = E.A(1)\nx.A", "field access on enum value")

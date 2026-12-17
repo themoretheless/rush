@@ -21,7 +21,7 @@
     str x1, [sp, #128]          // lhs_tok
     mov w9, #1
     str w9, [sp, #140]          // has_lhs_start = 1
-    bl .Lparse_shift
+    bl .Lparse_range
     ldr x9, [x19, #COMP_POS]
     str x9, [sp, #136]          // lhs_end
     mov w20, w0                 // cur_ty
@@ -47,6 +47,30 @@
 .Lpp_chk_pipe:
     cmp w0, #TOK_PIPE
     b.ne .Lpp_done
+    bic w9, w20, #TY_CONST
+    cmp w9, #TY_RANGE
+    b.ne 1f
+    mov w0, #1
+    bl .Lpeek_at
+    cbz x0, 1f
+    ldr w1, [x0, #TOK_KIND_OFF]
+    cmp w1, #TOK_IDENT
+    b.ne 1f
+    mov x22, x0
+    mov w0, #2
+    bl .Lpeek_at
+    cbz x0, 1f
+    ldr w1, [x0, #TOK_KIND_OFF]
+    cmp w1, #TOK_LPAREN
+    b.ne 1f
+    mov x0, x22
+    bl .Lis_pipe_stage_name
+    cbz w0, 1f
+    bl .Lparse_pipeline_after_range_val
+    mov w20, w0
+    mov w21, #0
+    b .Lpp_loop_next
+1:
     bl .Ladvance                // consume '|'
     mov w21, #0
 
@@ -398,6 +422,23 @@
     mov w0, #TOK_RPAREN
     bl .Lexpect
     cbnz w0, .Lpp_done
+    add x2, x19, #COMP_FNS_OFF
+    lsl x3, x22, #6
+    add x2, x2, x3
+    ldr w9, [x2, #FNDEF_ASYNC_OFF]
+    tbz w9, #4, .Lpp_pop_prep
+    mov w0, w22
+    mov w1, w23
+    mov x2, x24
+    ldr x3, [sp, #88]
+    ldr x4, [sp, #112]
+    ldr x5, [sp, #96]
+    ldr x6, [sp, #104]
+    bl .Lfill_default_args
+    mov w23, w0
+    mov x24, x1
+    str x2, [sp, #88]
+.Lpp_pop_prep:
 
     // Pop argc args into x0..x_{argc-1} (ldr x_i, [sp], #16 = 0xF84107E0 | i)
     mov w25, w23
@@ -411,6 +452,26 @@
     b .Lpp_pop_args
 
 .Lpp_single_arg:
+    add x2, x19, #COMP_FNS_OFF
+    lsl x3, x22, #6
+    add x2, x2, x3
+    ldr w9, [x2, #FNDEF_ASYNC_OFF]
+    tbz w9, #4, 1f
+    mov w0, w20
+    bl .Lemit_push
+    mov w0, w22
+    mov w1, w23
+    mov x2, x24
+    ldr x3, [sp, #88]
+    ldr x4, [sp, #112]
+    ldr x5, [sp, #96]
+    ldr x6, [sp, #104]
+    bl .Lfill_default_args
+    mov w23, w0
+    mov x24, x1
+    str x2, [sp, #88]
+    b .Lpp_pop_prep
+1:
     cmp w20, #TY_FLOAT
     b.ne .Lpp_do_call
     movz w0, #0x9E66, lsl #16   // fmov x0, d0

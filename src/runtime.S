@@ -34,6 +34,8 @@ _g_arena_ovf_cap:   .quad 0
 .p2align 4
 _g_empty_buf_zero:  .quad 0, 0
 _g_empty_buf:       .quad _g_empty_buf_zero, 0, 0, 0
+_g_empty_str:       .quad 0, 0
+_g_empty_range:     .quad 0, 0, 1, 0
 
 .p2align 4
 _g_worker_threads:  .space (RUSH_MAX_WORKERS * 8)
@@ -1768,6 +1770,33 @@ _rush_par_range_exec_cfg:
     ldp x29, x30, [sp], #96
     ret
 
+// void _rush_par_try_exec(x0_group, x1_chunk_fn, x2_env, x3_start, x4_end, x5_chunk)
+.globl _rush_par_try_exec
+_rush_par_try_exec:
+    subs x9, x4, x3
+    b.le .Lpte_ret
+    cbz x0, .Lpte_inline
+    adrp x9, _g_pool_state@PAGE
+    ldr x9, [x9, _g_pool_state@PAGEOFF]
+    cmp x9, #2
+    b.ne .Lpte_inline
+    adrp x9, _g_num_workers@PAGE
+    ldr w9, [x9, _g_num_workers@PAGEOFF]
+    cmp w9, #1
+    b.ls .Lpte_inline
+    mov x7, x5
+    mov x6, #0
+    mov x5, #PAR_KIND_FOR
+    b _rush_par_range_exec_cfg
+.Lpte_inline:
+    mov x9, x1
+    mov x0, x2
+    mov x1, x3
+    mov x2, x4
+    br x9
+.Lpte_ret:
+    ret
+
 // Trampoline for par_chunks_mut: int64_t tramp(void *x0_env, int64_t x1_cstart, int64_t x2_cend)
 // tramp_env layout (32B): [0]=buf, [8]=chunk_size, [16]=user_env, [24]=user_fn
 .Lpar_chunks_trampoline:
@@ -2188,6 +2217,67 @@ _rush_jit_buf_slice:
     add x0, x0, _g_empty_buf@PAGEOFF
     ret
 
+// Zero-copy byte-range typed view helpers:
+// RushAsmBuf *_rush_asm_u8_as_{f32,f64,i64}(const RushAsmBuf *x0_src, i64 x1_byte_off, i64 x2_count)
+.globl _rush_asm_u8_as_f32
+_rush_asm_u8_as_f32:
+    mov x3, #4
+    b .Lu8_as_typed
+
+.globl _rush_asm_u8_as_f64
+_rush_asm_u8_as_f64:
+    mov x3, #8
+    b .Lu8_as_typed
+
+.globl _rush_asm_u8_as_i64
+_rush_asm_u8_as_i64:
+    mov x3, #8
+
+.Lu8_as_typed:
+    cbz x0, .Luat_bad
+    ldr x9, [x0, #BUF_ES_OFF]
+    cmp x9, #1
+    b.ne .Luat_bad
+    tbnz x1, #63, .Luat_bad
+    tbnz x2, #63, .Luat_bad
+    mov x9, #1
+    lsl x9, x9, #30
+    cmp x2, x9
+    b.hi .Luat_bad
+    ldp x10, x11, [x0, #BUF_DATA_OFF]
+    cbz x10, .Luat_bad
+    mul x12, x2, x3
+    adds x13, x1, x12
+    b.vs .Luat_bad
+    cmp x13, x11
+    b.hi .Luat_bad
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    str x22, [sp, #32]
+    add x20, x10, x1
+    mov x21, x2
+    mov x22, x3
+    mov x0, #4
+    bl _rush_jit_struct_alloc
+    cbz x0, 1f
+    str x20, [x0, #BUF_DATA_OFF]
+    str x21, [x0, #BUF_LEN_OFF]
+    str x22, [x0, #BUF_ES_OFF]
+    b 2f
+1:
+    adrp x0, _g_empty_buf@PAGE
+    add x0, x0, _g_empty_buf@PAGEOFF
+2:
+    ldr x22, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+.Luat_bad:
+    adrp x0, _g_empty_buf@PAGE
+    add x0, x0, _g_empty_buf@PAGEOFF
+    ret
+
 // RushAsmStr *_rush_jit_str_cat(const RushAsmStr *x0_a, const RushAsmStr *x1_b)
 .globl _rush_jit_str_cat
 _rush_jit_str_cat:
@@ -2243,13 +2333,610 @@ _rush_jit_str_cat:
     mov x0, x25
     b 9f
 8:
-    adrp x0, _g_empty_buf@PAGE
-    add x0, x0, _g_empty_buf@PAGEOFF
+    adrp x0, _g_empty_str@PAGE
+    add x0, x0, _g_empty_str@PAGEOFF
 9:
     ldp x24, x25, [sp, #48]
     ldp x22, x23, [sp, #32]
     ldp x20, x21, [sp, #16]
     ldp x29, x30, [sp], #64
+    ret
+
+// RushAsmRange *_rush_jit_range_new(int64_t x0_start, int64_t x1_end, int64_t x2_step, int64_t x3_flags)
+.globl _rush_jit_range_new
+_rush_jit_range_new:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    mov x20, x0
+    mov x21, x1
+    mov x22, x2
+    mov x23, x3
+    mov x0, #4
+    bl _rush_jit_struct_alloc
+    cbz x0, 1f
+    stp x20, x21, [x0, #RNG_START_OFF]
+    stp x22, x23, [x0, #RNG_STEP_OFF]
+    b 2f
+1:
+    adrp x0, _g_empty_range@PAGE
+    add x0, x0, _g_empty_range@PAGEOFF
+2:
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// int64_t _rush_jit_range_len(const RushAsmRange *x0_r)
+.globl _rush_jit_range_len
+_rush_jit_range_len:
+    cbz x0, .Lrl_zero
+    ldp x1, x2, [x0, #RNG_START_OFF]
+    ldp x3, x4, [x0, #RNG_STEP_OFF]
+    cbz x3, .Lrl_zero
+    tst x4, #0x1E               // RNG_OPEN_START | RNG_OPEN_END | RNG_FROM_END_START | RNG_FROM_END_END
+    b.ne .Lrl_zero
+    tbnz x3, #63, .Lrl_neg
+    tbnz x4, #0, 1f             // RNG_INCL_BIT
+    cmp x1, x2
+    b.ge .Lrl_zero
+    sub x5, x2, x1
+    sub x5, x5, #1
+    udiv x0, x5, x3
+    add x0, x0, #1
+    ret
+1:
+    cmp x1, x2
+    b.gt .Lrl_zero
+    sub x5, x2, x1
+    udiv x0, x5, x3
+    add x0, x0, #1
+    ret
+.Lrl_neg:
+    neg x3, x3                  // (u64)(-step)
+    tbnz x4, #0, 2f
+    cmp x1, x2
+    b.le .Lrl_zero
+    sub x5, x1, x2
+    sub x5, x5, #1
+    udiv x0, x5, x3
+    add x0, x0, #1
+    ret
+2:
+    cmp x1, x2
+    b.lt .Lrl_zero
+    sub x5, x1, x2
+    udiv x0, x5, x3
+    add x0, x0, #1
+    ret
+.Lrl_zero:
+    mov x0, #0
+    ret
+
+// int64_t _rush_jit_range_contains(const RushAsmRange *x0_r, int64_t x1_val)
+.globl _rush_jit_range_contains
+_rush_jit_range_contains:
+    cbz x0, .Lrc_false
+    ldp x2, x3, [x0, #RNG_START_OFF]
+    ldp x4, x5, [x0, #RNG_STEP_OFF]
+    tst x5, #6                  // RNG_FROM_END_START | RNG_FROM_END_END
+    b.ne .Lrc_false
+    tbz x5, #3, .Lrc_chk_open_end
+    // Open start: .. or ..end or ..=end
+    tbnz x5, #4, .Lrc_true
+    tbnz x5, #0, 1f
+    cmp x1, x3
+    cset x0, lt
+    ret
+1:
+    cmp x1, x3
+    cset x0, le
+    ret
+.Lrc_chk_open_end:
+    tbz x5, #4, .Lrc_closed
+    // start.. (with step x4)
+    cbz x4, .Lrc_false
+    tbnz x4, #63, 2f
+    cmp x1, x2
+    b.lt .Lrc_false
+    sub x6, x1, x2
+    b .Lrc_mod_check
+2:
+    cmp x1, x2
+    b.gt .Lrc_false
+    neg x4, x4
+    sub x6, x2, x1
+    b .Lrc_mod_check
+.Lrc_closed:
+    cbz x4, .Lrc_false
+    tbnz x4, #63, 3f
+    cmp x1, x2
+    b.lt .Lrc_false
+    tbnz x5, #0, 31f
+    cmp x1, x3
+    b.ge .Lrc_false
+    b 32f
+31:
+    cmp x1, x3
+    b.gt .Lrc_false
+32:
+    sub x6, x1, x2
+    b .Lrc_mod_check
+3:
+    cmp x1, x2
+    b.gt .Lrc_false
+    tbnz x5, #0, 33f
+    cmp x1, x3
+    b.le .Lrc_false
+    b 34f
+33:
+    cmp x1, x3
+    b.lt .Lrc_false
+34:
+    neg x4, x4
+    sub x6, x2, x1
+.Lrc_mod_check:
+    cmp x4, #1
+    b.eq .Lrc_true
+    udiv x7, x6, x4
+    msub x7, x7, x4, x6
+    cmp x7, #0
+    cset x0, eq
+    ret
+.Lrc_true:
+    mov x0, #1
+    ret
+.Lrc_false:
+    mov x0, #0
+    ret
+
+// RushAsmRange *_rush_jit_range_step(const RushAsmRange *x0_r, int64_t x1_k)
+.globl _rush_jit_range_step
+_rush_jit_range_step:
+    cbz x0, .Lrs_empty
+    cmp x1, #0
+    b.le .Lrs_empty
+    ldp x9, x10, [x0, #RNG_START_OFF]
+    ldp x11, x12, [x0, #RNG_STEP_OFF]
+    tst x12, #0x1E
+    b.eq 1f
+    tbz x12, #5, 1f             // RNG_REV_BIT on open/from-end range
+    bic x12, x12, #RNG_REV_BIT
+    tbnz x11, #63, 2f
+    neg x2, x1
+    b 3f
+1:
+    tbnz x11, #63, 4f
+2:
+    mov x2, x1
+    b 3f
+4:
+    neg x2, x1
+3:
+    mov x0, x9
+    mov x1, x10
+    mov x3, x12
+    b _rush_jit_range_new
+.Lrs_empty:
+    mov x0, #0
+    mov x1, #0
+    mov x2, #1
+    mov x3, #0
+    b _rush_jit_range_new
+
+// RushAsmRange *_rush_jit_range_rev(const RushAsmRange *x0_r)
+.globl _rush_jit_range_rev
+_rush_jit_range_rev:
+    cbz x0, .Lrs_empty
+    ldp x9, x10, [x0, #RNG_START_OFF]
+    ldp x11, x12, [x0, #RNG_STEP_OFF]
+    tst x12, #0x1E
+    b.eq .Lrr_closed
+    // Unbound / open / from-end range
+    tbnz x12, #5, 1f
+    cmp x11, #1
+    b.ne 2f
+    mov x0, x9
+    mov x1, x10
+    mov x2, #-1
+    mov x3, x12
+    b _rush_jit_range_new
+2:
+    cmp x11, #-1
+    b.ne 1f
+    mov x0, x9
+    mov x1, x10
+    mov x2, #1
+    mov x3, x12
+    b _rush_jit_range_new
+1:
+    eor x3, x12, #RNG_REV_BIT
+    mov x0, x9
+    mov x1, x10
+    mov x2, x11
+    b _rush_jit_range_new
+.Lrr_closed:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    str x22, [sp, #32]
+    mov x20, x9                 // start
+    mov x21, x11                // step
+    bl _rush_jit_range_len
+    cbz x0, 3f
+    sub x9, x0, #1
+    madd x22, x9, x21, x20      // last = start + (count - 1) * step
+    mov x0, x22                 // new start = last
+    mov x1, x20                 // new end = old start
+    neg x2, x21                 // new step = -step
+    mov x3, #RNG_INCL_BIT
+    bl _rush_jit_range_new
+    b 4f
+3:
+    bl .Lrs_empty
+4:
+    ldr x22, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// Local helper: (x0_first, x1_step, x2_count) _rush_range_resolve(const RushAsmRange *x0_r, int64_t x1_len)
+// Guarantees every index first + i*step for 0 <= i < count is strictly within [0, len).
+.Lrange_resolve:
+    cbz x0, .Lrz_empty
+    cmp x1, #0
+    b.le .Lrz_empty
+    ldp x9, x10, [x0, #RNG_START_OFF]
+    ldp x11, x12, [x0, #RNG_STEP_OFF]
+    cbz x11, .Lrz_empty
+    tst x12, #0x1E
+    b.eq .Lrz_closed
+    // Branch A: unbound / open / from-end range against container len x1
+    tbz x12, #3, 1f             // RNG_OPEN_START
+    mov x13, #0                 // s = 0
+    b 2f
+1:
+    tbz x12, #1, 11f            // RNG_FROM_END_START
+    sub x13, x1, x9             // s = len - start
+    b 2f
+11:
+    mov x13, x9                 // s = start
+2:
+    tbz x12, #4, 3f             // RNG_OPEN_END
+    mov x14, x1                 // e = len
+    b 4f
+3:
+    tbz x12, #2, 31f            // RNG_FROM_END_END
+    sub x14, x1, x10            // e = len - end
+    b 32f
+31:
+    mov x14, x10                // e = end
+32:
+    tbz x12, #0, 4f             // RNG_INCL_BIT
+    add x14, x14, #1            // e += 1
+4:
+    cmp x13, #0
+    csel x13, xzr, x13, lt      // clamp s >= 0
+    cmp x13, x1
+    csel x13, x1, x13, gt       // clamp s <= len
+    cmp x14, x13
+    csel x14, x13, x14, lt      // clamp e >= s
+    cmp x14, x1
+    csel x14, x1, x14, gt       // clamp e <= len
+    sub x15, x14, x13           // n = e - s
+    cmp x15, #0
+    b.le .Lrz_empty
+    tbnz x11, #63, 5f
+    // step > 0
+    sub x16, x15, #1
+    udiv x2, x16, x11
+    add x2, x2, #1              // count = (n - 1) / step + 1
+    tbnz x12, #5, 41f           // RNG_REV_BIT
+    mov x0, x13                 // first = s
+    mov x1, x11                 // step
+    ret
+41:
+    sub x16, x2, #1
+    madd x0, x16, x11, x13      // last = s + (count - 1) * step
+    neg x1, x11                 // -step
+    ret
+5:
+    // step < 0 (ast = -step)
+    neg x16, x11
+    sub x17, x15, #1
+    udiv x2, x17, x16
+    add x2, x2, #1              // count = (n - 1) / ast + 1
+    sub x14, x14, #1            // e - 1
+    tbnz x12, #5, 51f           // RNG_REV_BIT
+    mov x0, x14                 // first = e - 1
+    mov x1, x11                 // step (< 0)
+    ret
+51:
+    sub x17, x2, #1
+    msub x0, x17, x16, x14      // first = (e - 1) - (count - 1) * ast
+    mov x1, x16                 // ast (> 0)
+    ret
+.Lrz_closed:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    mov x20, x9                 // first = start
+    mov x21, x11                // step
+    mov x22, x1                 // len
+    bl _rush_jit_range_len
+    mov x23, x0                 // count
+    cbz x23, 9f
+    sub x9, x23, #1
+    madd x10, x9, x21, x20      // last = first + (count - 1) * step
+    tbnz x21, #63, 7f
+    // step > 0
+    tbnz x10, #63, 9f           // last < 0
+    cmp x20, x22
+    b.ge 9f                     // first >= len
+    tbz x20, #63, 6f
+    // first < 0: k = (-first - 1) / step + 1
+    neg x11, x20
+    sub x11, x11, #1
+    udiv x11, x11, x21
+    add x11, x11, #1
+    madd x20, x11, x21, x20
+    sub x23, x23, x11
+6:
+    cmp x10, x22
+    b.lt 8f
+    // last >= len: k = (last - len) / step + 1
+    sub x11, x10, x22
+    udiv x11, x11, x21
+    add x11, x11, #1
+    sub x23, x23, x11
+    b 8f
+7:
+    // step < 0 (ast = -step)
+    tbnz x20, #63, 9f           // first < 0
+    cmp x10, x22
+    b.ge 9f                     // last >= len
+    neg x12, x21                // ast
+    cmp x20, x22
+    b.lt 71f
+    // first >= len: k = (first - len) / ast + 1
+    sub x11, x20, x22
+    udiv x11, x11, x12
+    add x11, x11, #1
+    msub x20, x11, x12, x20
+    sub x23, x23, x11
+71:
+    tbz x10, #63, 8f
+    // last < 0: k = (-last - 1) / ast + 1
+    neg x11, x10
+    sub x11, x11, #1
+    udiv x11, x11, x12
+    add x11, x11, #1
+    sub x23, x23, x11
+8:
+    cmp x23, #0
+    b.le 9f
+    mov x0, x20
+    mov x1, x21
+    mov x2, x23
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+9:
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #48
+.Lrz_empty:
+    mov x0, #0
+    mov x1, #1
+    mov x2, #0
+    ret
+
+// RushAsmBuf *_rush_jit_buf_slice_range(const RushAsmBuf *x0_src, const RushAsmRange *x1_r)
+.globl _rush_jit_buf_slice_range
+_rush_jit_buf_slice_range:
+    cbz x0, .Lbsr_empty
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    stp x24, x25, [sp, #48]
+    mov x20, x0                 // src
+    ldr x21, [x20, #BUF_DATA_OFF]
+    ldr x22, [x20, #BUF_ES_OFF]
+    mov x0, x1                  // r
+    ldr x1, [x20, #BUF_LEN_OFF]
+    bl .Lrange_resolve          // x0=first, x1=step, x2=count
+    mov x23, x0                 // first
+    mov x24, x1                 // step
+    mov x25, x2                 // count
+    cbz x25, 1f
+    cmp x24, #1
+    b.ne 2f
+1:
+    // Zero-copy slice
+    madd x21, x23, x22, x21     // src.data + first * es
+    mov x0, #4
+    bl _rush_jit_struct_alloc
+    cbz x0, .Lbsr_oom
+    str x21, [x0, #BUF_DATA_OFF]
+    str x25, [x0, #BUF_LEN_OFF]
+    str x22, [x0, #BUF_ES_OFF]
+    b .Lbsr_ret
+2:
+    // Allocating stepped / reversed slice
+    mov x0, x25
+    mov x1, x22
+    bl _rush_jit_buf_alloc
+    cbz x0, .Lbsr_oom
+    ldr x9, [x0, #BUF_LEN_OFF]
+    cbz x9, .Lbsr_oom
+    ldr x10, [x0, #BUF_DATA_OFF] // dst data
+    mov x11, #0                 // i = 0
+    cmp x22, #1
+    b.eq 3f
+    cmp x22, #4
+    b.eq 4f
+    // es == 8
+    madd x12, x23, x22, x21     // cur_src = src + first * 8
+    lsl x13, x24, #3            // byte_step = step * 8
+8:
+    ldr x14, [x12]
+    str x14, [x10], #8
+    add x12, x12, x13
+    add x11, x11, #1
+    cmp x11, x25
+    b.lt 8b
+    b .Lbsr_ret
+3:
+    // es == 1
+    add x12, x21, x23
+    mov x13, x24
+30:
+    ldrb w14, [x12]
+    strb w14, [x10], #1
+    add x12, x12, x13
+    add x11, x11, #1
+    cmp x11, x25
+    b.lt 30b
+    b .Lbsr_ret
+4:
+    // es == 4
+    add x12, x21, x23, lsl #2
+    lsl x13, x24, #2
+40:
+    ldr w14, [x12]
+    str w14, [x10], #4
+    add x12, x12, x13
+    add x11, x11, #1
+    cmp x11, x25
+    b.lt 40b
+    b .Lbsr_ret
+.Lbsr_oom:
+    adrp x0, _g_empty_buf@PAGE
+    add x0, x0, _g_empty_buf@PAGEOFF
+.Lbsr_ret:
+    ldp x24, x25, [sp, #48]
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+.Lbsr_empty:
+    adrp x0, _g_empty_buf@PAGE
+    add x0, x0, _g_empty_buf@PAGEOFF
+    ret
+
+// RushAsmStr *_rush_jit_str_slice_range(const RushAsmStr *x0_src, const RushAsmRange *x1_r)
+.globl _rush_jit_str_slice_range
+_rush_jit_str_slice_range:
+    cbz x0, .Lssr_empty
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    str x24, [sp, #48]
+    mov x20, x0                 // src
+    mov x0, x1                  // r
+    ldr x1, [x20, #STR_LEN_OFF]
+    bl .Lrange_resolve          // x0=first, x1=step, x2=count
+    cbz x2, .Lssr_oom
+    mov x21, x0                 // first
+    mov x22, x1                 // step
+    mov x23, x2                 // count
+    add x0, x23, #16
+    lsr x0, x0, #3
+    bl _rush_jit_struct_alloc
+    cbz x0, .Lssr_oom
+    mov x24, x0
+    str x23, [x24, #STR_LEN_OFF]
+    cmp x22, #1
+    b.ne 1f
+    add x0, x24, #STR_DATA_OFF
+    add x1, x20, #STR_DATA_OFF
+    add x1, x1, x21
+    mov x2, x23
+    bl _memcpy
+    b 2f
+1:
+    add x9, x20, #STR_DATA_OFF
+    add x9, x9, x21
+    add x10, x24, #STR_DATA_OFF
+    mov x11, #0
+3:
+    ldrb w12, [x9]
+    strb w12, [x10], #1
+    add x9, x9, x22
+    add x11, x11, #1
+    cmp x11, x23
+    b.lt 3b
+2:
+    add x9, x24, x23
+    strb wzr, [x9, #STR_DATA_OFF]
+    mov x0, x24
+    b .Lssr_ret
+.Lssr_oom:
+    adrp x0, _g_empty_str@PAGE
+    add x0, x0, _g_empty_str@PAGEOFF
+.Lssr_ret:
+    ldr x24, [sp, #48]
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+.Lssr_empty:
+    adrp x0, _g_empty_str@PAGE
+    add x0, x0, _g_empty_str@PAGEOFF
+    ret
+
+// RushAsmBuf *_rush_jit_arr_slice_range(const RushAsmBuf *x0_src, const RushAsmRange *x1_r)
+.globl _rush_jit_arr_slice_range
+_rush_jit_arr_slice_range:
+    cbz x0, .Lasr_empty
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    str x24, [sp, #48]
+    mov x20, x0                 // src
+    mov x0, x1                  // r
+    ldr x1, [x20, #BUF_LEN_OFF]
+    bl .Lrange_resolve          // x0=first, x1=step, x2=count
+    mov x21, x0                 // first
+    mov x22, x1                 // step
+    mov x23, x2                 // count
+    mov x0, x23
+    mov x1, #8
+    bl _rush_jit_buf_alloc
+    ldr x9, [x0, #BUF_ES_OFF]
+    cbz x9, .Lasr_ret
+    ldr x9, [x20, #24]
+    str x9, [x0, #24]           // preserve default sentinel at [data, #-8]
+    mov x9, #16
+    str x9, [x0, #BUF_ES_OFF]   // array element tag
+    cbz x23, .Lasr_ret
+    ldr x9, [x20, #BUF_DATA_OFF]
+    add x9, x9, x21, lsl #3
+    ldr x10, [x0, #BUF_DATA_OFF]
+    lsl x11, x22, #3
+    mov x12, #0
+1:
+    ldr x13, [x9]
+    str x13, [x10], #8
+    add x9, x9, x11
+    add x12, x12, #1
+    cmp x12, x23
+    b.lt 1b
+.Lasr_ret:
+    ldr x24, [sp, #48]
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+.Lasr_empty:
+    adrp x0, _g_empty_buf@PAGE
+    add x0, x0, _g_empty_buf@PAGEOFF
     ret
 
 .Laa_serial:
@@ -2383,10 +3070,13 @@ _rush_asm_buf_fill_f64:
 .globl _rush_asm_buf_fill_f32
 _rush_asm_buf_fill_f32:
     cbz x0, 4f
+    ldr x9, [x0, #BUF_ES_OFF]
+    cmp x9, #4
+    b.ne 4f
     fcvt s0, d0
     dup v0.4s, v0.s[0]
-    ldr x1, [x0, #BUF_DATA_OFF]
-    ldr x2, [x0, #BUF_LEN_OFF]
+    ldp x1, x2, [x0, #BUF_DATA_OFF]
+    cbz x1, 4f
     mov x0, x2
 1:
     cmp x2, #4

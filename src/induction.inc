@@ -5,7 +5,7 @@
 // Return zero on success, otherwise the unchanged cursor.
 .Lreduce_induction:
     sub x1, x0, x20
-    cmp x1, #7
+    cmp x1, #6
     b.ne 9f
     ldr x1, [x19, #COMP_LOOP_PATCH_PTR]
     ldr x2, [x1, #LF_NBREAK]
@@ -26,29 +26,26 @@
     movk w5, #0x001f             // cmp x0, #imm12
     cmp w4, w5
     b.ne 9f
-    ldp w4, w5, [x1, #8]
-    movz w6, #0xb400, lsl #16   // cbz x0, exit (unpatched)
-    cmp w5, w6
-    b.ne 9f
-    ldp w5, w6, [x1, #16]       // reload same counter, step
+    ldr w4, [x1, #8]             // fused b.ge / b.le (unpatched)
+    ldp w5, w6, [x1, #12]        // reload same counter, step
     cmp w5, w2
     b.ne 9f
-    ldr w7, [x1, #24]
-    eor w2, w2, #0x400000       // matching stur
+    ldr w7, [x1, #20]
+    eor w2, w2, #0x400000        // matching stur
     cmp w7, w2
     b.ne 9f
-    movz w8, #0x9a9f, lsl #16
-    movk w8, #0xa7e0             // cset x0, lt
+    movz w8, #0x5400, lsl #16
+    movk w8, #0x000a             // b.ge #0
     movz w9, #0x9100, lsl #16
     movk w9, #0x0400             // add x0, x0, #1
     movz w10, #0x9a80, lsl #16
     movk w10, #0xb020            // csel x0, x1, x0, lt
     cmp w4, w8
     b.eq 1f
-    movk w8, #0xd7e0             // cset x0, gt
+    movk w8, #0x000d             // b.le #0
     cmp w4, w8
     b.ne 9f
-    movk w9, #0xd100, lsl #16   // sub x0, x0, #1
+    movk w9, #0xd100, lsl #16    // sub x0, x0, #1
     movk w10, #0xc020            // csel x0, x1, x0, gt
 1:
     cmp w6, w9

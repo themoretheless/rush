@@ -614,3 +614,93 @@ pub fn sample_token(logits: f64_buf, temperature: float, top_k: int, top_p: floa
   }
   return cand[keep-1]
 }
+
+/// Returns the index of the maximum finite element in an `f32_buf`, or `-1` on invalid input.
+pub fn f32_argmax(scores: readonly f32_buf) -> int {
+  if !len(scores) {return -1}
+  mut winner=0
+  for i in 0..len(scores) {
+    if !finite(scores[i]) {return -1}
+    if scores[i]>scores[winner] {winner=i}
+  }
+  return winner
+}
+
+/// Linear projection `out = W * x` dispatching on GGML type (`0=F32`, `8=Q8_0`, `2=Q4_0`).
+pub fn linear_q_f32(w_f32: readonly f32_buf, w_bytes: readonly u8_buf, qtype: int, x: readonly f32_buf, mut out: f32_buf, rows: int, cols: int) -> int {
+  if qtype==0 {return f32_matvec(w_f32,x,out,rows,cols)}
+  if qtype==8 {return q8_0_matvec(w_bytes,x,out,rows,cols)}
+  if qtype==2 {return q4_0_matvec(w_bytes,x,out,rows,cols)}
+  return 0
+}
+
+/// Samples a token ID from `f32_buf` logits using temperature, `min_p`, `top_k`, and `top_p`.
+pub fn f32_sample_token(logits: readonly f32_buf, temperature: float, top_k: int, top_p: float, min_p: float, mut rng: LlmRng) -> int {
+  let n=len(logits)
+  if !n || !finite(temperature) || temperature<0.0 || top_k<0 || !finite(top_p) || top_p<=0.0 || top_p>1.0 || !finite(min_p) || min_p<0.0 || min_p>1.0 {return -1}
+  if temperature==0.0 {return f32_argmax(logits)}
+  mut probs=f32_buf(n)
+  for i in 0..n {
+    let v=logits[i]
+    if !finite(v) {return -1}
+    probs[i]=v/temperature
+  }
+  if !f32_softmax(probs,probs) {return -1}
+  let best=f32_argmax(probs)
+  if best<0 {return -1}
+  let floor_p=min_p*probs[best]
+  mut cand=i64_buf(n)
+  mut cnt=0
+  for i in 0..n {
+    if probs[i]>=floor_p {cand[cnt]=i;cnt+=1}
+  }
+  if !cnt {cand[0]=best;cnt=1}
+  mut start=cnt/2
+  while start {
+    start-=1
+    mut cur=start
+    while cur*2+1<cnt {
+      let l=cur*2+1
+      let r=l+1
+      mut w=l
+      if r<cnt {
+        let ir=cand[r];let il=cand[l]
+        if probs[ir]<probs[il] || (probs[ir]==probs[il] && ir>il) {w=r}
+      }
+      let ic=cand[cur];let iw=cand[w]
+      if probs[iw]<probs[ic] || (probs[iw]==probs[ic] && iw>ic) {cand[cur]=iw;cand[w]=ic;cur=w} else {break}
+    }
+  }
+  mut end=cnt-1
+  while end>0 {
+    let top=cand[0];cand[0]=cand[end];cand[end]=top
+    mut cur=0
+    while cur*2+1<end {
+      let l=cur*2+1
+      let r=l+1
+      mut w=l
+      if r<end {
+        let ir=cand[r];let il=cand[l]
+        if probs[ir]<probs[il] || (probs[ir]==probs[il] && ir>il) {w=r}
+      }
+      let ic=cand[cur];let iw=cand[w]
+      if probs[iw]<probs[ic] || (probs[iw]==probs[ic] && iw>ic) {cand[cur]=iw;cand[w]=ic;cur=w} else {break}
+    }
+    end-=1
+  }
+  let k=if top_k>0 && top_k<cnt {top_k} else {cnt}
+  mut cum=0.0
+  mut keep=1
+  for j in 0..k {
+    cum+=probs[cand[j]]
+    keep=j+1
+    if cum>=top_p {break}
+  }
+  let target=llm_rng_next(rng)*cum
+  mut acc=0.0
+  for j in 0..keep {
+    acc+=probs[cand[j]]
+    if acc>target {return cand[j]}
+  }
+  return cand[keep-1]
+}

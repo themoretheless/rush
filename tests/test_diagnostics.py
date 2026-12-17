@@ -88,6 +88,51 @@ cases = [
         "struct S { pub v: int }\ntestable S\n0",
         2,
     ),
+    (
+        "E020",
+        'let b = i64_buf[1, 2, 3]\nb["x"]',
+        2,
+    ),
+    (
+        "E020",
+        'let b = i64_buf[1, 2, 3]\nb[0.."x"]',
+        2,
+    ),
+    (
+        "E020",
+        'let b = i64_buf[1, 2, 3]\nb["x"..2]',
+        2,
+    ),
+    (
+        "E001",
+        "fn bad(a: int = 1, b: int) -> int { return a + b }\nbad(1, 2)",
+        1,
+    ),
+    (
+        "E020",
+        'fn f(a: int = "bad") -> int { return a }\nf()',
+        2,
+    ),
+    (
+        "E010",
+        "fn f(a: int = secret) -> int { return a }\nlet secret = 5\nf()",
+        1,
+    ),
+    (
+        "E001",
+        "let r = 1..=\n0",
+        1,
+    ),
+    (
+        "E001",
+        "let r = ..=\n0",
+        1,
+    ),
+    (
+        "E020",
+        'let r = "bad"..5\n0',
+        1,
+    ),
 ]
 
 for expected_code, src, expected_line in cases:

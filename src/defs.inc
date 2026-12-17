@@ -220,12 +220,27 @@
 #define TY_STR                  8
 #define TY_CLI_PRINTED          9
 #define TY_F32_BUF              10
+#define TY_RANGE                11
 #define TY_STRUCT_BASE          16
 #define TY_CONST                8192
 #define TY_TASK                 16384
 #define TY_TASK_INT             (TY_TASK | TY_INT)
 #define TY_TASK_FLOAT           (TY_TASK | TY_FLOAT)
 #define TY_ARRAY                32768
+
+// First-class Range runtime header (32 bytes):
+// [0]=start (i64), [8]=end (i64), [16]=step (i64), [24]=flags (i64)
+#define RNG_START_OFF           0
+#define RNG_END_OFF             8
+#define RNG_STEP_OFF            16
+#define RNG_FLAGS_OFF           24
+#define RNG_SIZE                32
+#define RNG_INCL_BIT            1
+#define RNG_FROM_END_START      2
+#define RNG_FROM_END_END        4
+#define RNG_OPEN_START          8
+#define RNG_OPEN_END            16
+#define RNG_REV_BIT             32
 
 // Typed buffer runtime header (24 bytes): [0]=data, [8]=len, [16]=elem_size
 #define BUF_DATA_OFF            0

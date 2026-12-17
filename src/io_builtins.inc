@@ -73,6 +73,7 @@ Lname_$0:
     IO_ENTRY compare, 10, 5, 0x00707, TY_INT
     IO_ENTRY_W mask64,  9, 6, 0x500005, TY_INT, 0x20
     IO_ENTRY_W compact64,12, 5, 0x55005, TY_INT, 0x10
+    IO_ENTRY mmap,     7, 1, TY_STR, (TY_CONST | TY_U8_BUF)
     IO_ENTRY map,      6, 3, 0, TY_U8_BUF
     IO_ENTRY rmdir,    8, 1, TY_STR, TY_INT
     IO_ENTRY mkdir,    8, 1, TY_STR, TY_INT

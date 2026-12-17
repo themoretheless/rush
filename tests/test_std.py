@@ -35,9 +35,10 @@ def binary(source, io=False):
     return exe
 
 
-def compare(source, expected):
-    exe = binary(source)
-    assert run(rush, source) == run(exe) == expected, source
+def compare(source, expected, io=False):
+    exe = binary(source, io=io)
+    flags = ["--io"] if io else []
+    assert run(rush, *flags, source) == run(exe) == expected, source
 
 
 def check_png(data, width, height):
@@ -312,6 +313,256 @@ def transformer_oracle():
     compare(source, b"1337\n")
 
 
+def gguf_and_f32_transformer_oracle():
+    import struct
+
+    def f32_round(v):
+        return struct.unpack("<f", struct.pack("<f", v))[0]
+
+    def fp16_bits(v):
+        return struct.unpack("<H", struct.pack("<e", v))[0]
+
+    def quant_q8_0(mat_rows):
+        raw = bytearray()
+        for row in mat_rows:
+            assert len(row) % 32 == 0
+            for b in range(0, len(row), 32):
+                blk = row[b : b + 32]
+                amax = max(abs(x) for x in blk)
+                scale = amax / 127.0 if amax > 0 else 0.0
+                hb = fp16_bits(scale)
+                raw += struct.pack("<H", hb)
+                d = struct.unpack("<e", struct.pack("<H", hb))[0]
+                for x in blk:
+                    q = 0 if d == 0.0 else max(-127, min(127, int(round(x / d))))
+                    raw += struct.pack("<b", q)
+        return bytes(raw)
+
+    def quant_q4_0(mat_rows):
+        raw = bytearray()
+        for row in mat_rows:
+            assert len(row) % 32 == 0
+            for b in range(0, len(row), 32):
+                blk = row[b : b + 32]
+                amax = max(abs(x) for x in blk)
+                scale = amax / 7.0 if amax > 0 else 0.0
+                hb = fp16_bits(scale)
+                raw += struct.pack("<H", hb)
+                d = struct.unpack("<e", struct.pack("<H", hb))[0]
+                qs = [0 if d == 0.0 else max(-8, min(7, int(round(x / d)))) for x in blk]
+                for j in range(16):
+                    raw.append(((qs[j + 16] + 8) << 4) | (qs[j] + 8))
+        return bytes(raw)
+
+    # Use cols = 32 to exercise real F32 + Q8_0 + Q4_0 weights through GGUF v3 + io_mmap + transformer_layer_f32_into
+    dim, n_heads, n_kv_heads, head_dim, hidden = 32, 4, 2, 8, 64
+    q_dim, kv_dim = n_heads * head_dim, n_kv_heads * head_dim
+    vocab = 8
+    rope_base, eps = 10000.0, 1e-5
+
+    def mk_mat(r, c, s):
+        return [[f32_round(math.sin((i * c + j + s) * 0.13) * 0.25) for j in range(c)] for i in range(r)]
+
+    def mk_vec(n, s, base=0.9):
+        return [f32_round(base + 0.1 * math.cos((i + s) * 0.21)) for i in range(n)]
+
+    norm_attn = mk_vec(dim, 1)
+    norm_ffn = mk_vec(dim, 2)
+    wq = mk_mat(q_dim, dim, 3)
+    wk = mk_mat(kv_dim, dim, 7)
+    wv = mk_mat(kv_dim, dim, 11)
+    wo = mk_mat(dim, q_dim, 13)
+    w_gate = mk_mat(hidden, dim, 17)
+    w_up = mk_mat(hidden, dim, 19)
+    w_down = mk_mat(dim, hidden, 23)
+    x_in = [f32_round(math.sin((i + 5) * 0.37) * 0.5) for i in range(dim)]
+
+    # Build a binary GGUF v3 file with metadata + tensors
+    def g_str(s):
+        b = s.encode()
+        return struct.pack("<Q", len(b)) + b
+
+    kvs = [
+        ("general.architecture", 8, g_str("llama")),
+        ("general.alignment", 4, struct.pack("<I", 32)),
+        ("llama.block_count", 4, struct.pack("<I", 1)),
+        ("llama.embedding_length", 4, struct.pack("<I", dim)),
+        ("llama.attention.head_count", 4, struct.pack("<I", n_heads)),
+        ("llama.attention.head_count_kv", 4, struct.pack("<I", n_kv_heads)),
+        ("llama.feed_forward_length", 4, struct.pack("<I", hidden)),
+        ("llama.context_length", 4, struct.pack("<I", 16)),
+        ("llama.vocab_size", 4, struct.pack("<I", vocab)),
+        ("llama.rope.freq_base", 6, struct.pack("<f", rope_base)),
+        ("llama.attention.layer_norm_rms_epsilon", 6, struct.pack("<f", eps)),
+    ]
+
+    tensors = [
+        ("blk.0.attn_norm.weight", (dim,), 0, struct.pack(f"<{dim}f", *norm_attn)),
+        ("blk.0.ffn_norm.weight", (dim,), 0, struct.pack(f"<{dim}f", *norm_ffn)),
+        ("blk.0.attn_q.weight", (dim, q_dim), 0, struct.pack(f"<{q_dim*dim}f", *(v for r in wq for v in r))),
+        ("blk.0.attn_k.weight", (dim, kv_dim), 8, quant_q8_0(wk)),
+        ("blk.0.attn_v.weight", (dim, kv_dim), 2, quant_q4_0(wv)),
+        ("blk.0.attn_output.weight", (q_dim, dim), 0, struct.pack(f"<{dim*q_dim}f", *(v for r in wo for v in r))),
+        ("blk.0.ffn_gate.weight", (dim, hidden), 8, quant_q8_0(w_gate)),
+        ("blk.0.ffn_up.weight", (dim, hidden), 2, quant_q4_0(w_up)),
+        ("blk.0.ffn_down.weight", (hidden, dim), 0, struct.pack(f"<{dim*hidden}f", *(v for r in w_down for v in r))),
+        ("test.input", (dim,), 0, struct.pack(f"<{dim}f", *x_in)),
+    ]
+
+    header = bytearray(b"GGUF") + bytearray(struct.pack("<IQQ", 3, len(tensors), len(kvs)))
+    for k, vt, raw_v in kvs:
+        header += g_str(k) + struct.pack("<I", vt) + raw_v
+    data_blob = bytearray()
+    for name, dims, tt, payload in tensors:
+        header += g_str(name) + struct.pack("<I", len(dims))
+        for d in dims:
+            header += struct.pack("<Q", d)
+        rel_off = len(data_blob)
+        header += struct.pack("<IQ", tt, rel_off)
+        data_blob += payload
+        while len(data_blob) % 32 != 0:
+            data_blob.append(0)
+    while len(header) % 32 != 0:
+        header.append(0)
+    gguf_path = tmp / "mini.gguf"
+    gguf_path.write_bytes(bytes(header) + bytes(data_blob))
+
+    # Python reference with exact dequantized Q8_0 / Q4_0 values for 2 tokens
+    def deq_q8(mat_rows):
+        out = []
+        raw = quant_q8_0(mat_rows)
+        pos = 0
+        for _ in mat_rows:
+            row = []
+            for _b in range(len(mat_rows[0]) // 32):
+                d = struct.unpack("<e", raw[pos : pos + 2])[0]
+                pos += 2
+                for j in range(32):
+                    q = struct.unpack("<b", raw[pos + j : pos + j + 1])[0]
+                    row.append(q * d)
+                pos += 32
+            out.append(row)
+        return out
+
+    def deq_q4(mat_rows):
+        out = []
+        raw = quant_q4_0(mat_rows)
+        pos = 0
+        for _ in mat_rows:
+            row = []
+            for _b in range(len(mat_rows[0]) // 32):
+                d = struct.unpack("<e", raw[pos : pos + 2])[0]
+                pos += 2
+                blk = [0.0] * 32
+                for j in range(16):
+                    b = raw[pos + j]
+                    blk[j] = ((b & 0x0F) - 8) * d
+                    blk[j + 16] = ((b >> 4) - 8) * d
+                row.extend(blk)
+                pos += 16
+            out.append(row)
+        return out
+
+    wk_dq, wv_dq = deq_q8(wk), deq_q4(wv)
+    wg_dq, wu_dq = deq_q8(w_gate), deq_q4(w_up)
+
+    def py_rms(v, w):
+        inv = 1.0 / math.sqrt(sum(x * x for x in v) / len(v) + eps)
+        return [v[i] * w[i] * inv for i in range(len(v))]
+
+    def py_mv(m, v):
+        return [sum(r[j] * v[j] for j in range(len(v))) for r in m]
+
+    def py_rope_nx(v, nh, p):
+        res = list(v)
+        half = head_dim // 2
+        for h in range(nh):
+            base = h * head_dim
+            for pr in range(half):
+                th = p / (rope_base ** ((2.0 * pr) / head_dim))
+                c, s = math.cos(th), math.sin(th)
+                a, b = res[base + pr], res[base + pr + half]
+                res[base + pr] = a * c - b * s
+                res[base + pr + half] = a * s + b * c
+        return res
+
+    kh, vh = [], []
+    py_x = list(x_in)
+    for pos in range(2):
+        xb = py_rms(py_x, norm_attn)
+        q = py_rope_nx(py_mv(wq, xb), n_heads, pos)
+        k = py_rope_nx(py_mv(wk_dq, xb), n_kv_heads, pos)
+        v = py_mv(wv_dq, xb)
+        kh.append(k); vh.append(v)
+        ao = []
+        gqa = n_heads // n_kv_heads
+        for h in range(n_heads):
+            kvh = h // gqa
+            scs = [sum(q[h * head_dim + d] * kh[t][kvh * head_dim + d] for d in range(head_dim)) / math.sqrt(head_dim) for t in range(len(kh))]
+            mx = max(scs)
+            exps = [math.exp(z - mx) for z in scs]
+            dn = sum(exps)
+            ws = [e / dn for e in exps]
+            for d in range(head_dim):
+                ao.append(sum(ws[t] * vh[t][kvh * head_dim + d] for t in range(len(vh))))
+        pr = py_mv(wo, ao)
+        py_x = [py_x[i] + pr[i] for i in range(dim)]
+        xb = py_rms(py_x, norm_ffn)
+        g = py_mv(wg_dq, xb); u = py_mv(wu_dq, xb)
+        fh = [(g[i] / (1.0 + math.exp(-g[i]))) * u[i] for i in range(hidden)]
+        dn = py_mv(w_down, fh)
+        py_x = [py_x[i] + dn[i] for i in range(dim)]
+
+    rush_src = f"""use llm
+fn run_gguf_oracle() -> int {{
+  let mapped = io_mmap("{gguf_path}")
+  if len(mapped) < 24 {{return 1}}
+  let g = gguf_parse(mapped)
+  if !g.valid || g.version != 3 {{return 2}}
+  let cfg = gguf_config(g)
+  if !cfg.valid || cfg.block_count != 1 || cfg.embedding_length != {dim} || cfg.head_count != {n_heads} || cfg.head_count_kv != {n_kv_heads} || cfg.feed_forward_length != {hidden} || cfg.vocab_size != {vocab} {{return 3}}
+  if abs(cfg.rope_freq_base - {rope_base}) > 0.001 || abs(cfg.rms_eps - {eps}) > 0.000001 {{return 4}}
+  let tw = TransformerWeightsF32{{
+    dim: cfg.embedding_length,
+    n_heads: cfg.head_count,
+    n_kv_heads: cfg.head_count_kv,
+    head_dim: cfg.embedding_length / cfg.head_count,
+    hidden_dim: cfg.feed_forward_length,
+    norm_attn: gguf_tensor_f32(g, gguf_find_tensor(g, "blk.0.attn_norm.weight")),
+    norm_ffn: gguf_tensor_f32(g, gguf_find_tensor(g, "blk.0.ffn_norm.weight")),
+    wq: qw_f32(gguf_tensor_f32(g, gguf_find_tensor(g, "blk.0.attn_q.weight")), {q_dim}, {dim}),
+    wk: qw_q8_0(gguf_tensor_bytes(g, gguf_find_tensor(g, "blk.0.attn_k.weight")), {kv_dim}, {dim}),
+    wv: qw_q4_0(gguf_tensor_bytes(g, gguf_find_tensor(g, "blk.0.attn_v.weight")), {kv_dim}, {dim}),
+    wo: qw_f32(gguf_tensor_f32(g, gguf_find_tensor(g, "blk.0.attn_output.weight")), {dim}, {q_dim}),
+    w_gate: qw_q8_0(gguf_tensor_bytes(g, gguf_find_tensor(g, "blk.0.ffn_gate.weight")), {hidden}, {dim}),
+    w_up: qw_q4_0(gguf_tensor_bytes(g, gguf_find_tensor(g, "blk.0.ffn_up.weight")), {hidden}, {dim}),
+    w_down: qw_f32(gguf_tensor_f32(g, gguf_find_tensor(g, "blk.0.ffn_down.weight")), {dim}, {hidden}),
+  }}
+  let xin = gguf_tensor_f32(g, gguf_find_tensor(g, "test.input"))
+  mut x = f32_buf({dim})
+  buf_copy(x, 0, xin, 0, {dim})
+  mut kv = kv_f32_cache(8, cfg.head_count_kv, tw.head_dim)
+  mut sc = transformer_scratch_f32(tw.dim, tw.n_heads, tw.n_kv_heads, tw.head_dim, tw.hidden_dim)
+  if !transformer_layer_f32_into(x, tw, kv, sc, 0, cfg.rope_freq_base, cfg.rms_eps) {{return 5}}
+  if !transformer_layer_f32_into(x, tw, kv, sc, 1, cfg.rope_freq_base, cfg.rms_eps) {{return 6}}
+"""
+    for i, ref in enumerate(py_x):
+        rush_src += f"  if !(abs(x[{i}] - ({ref:.9f})) < 0.001) {{return {100 + i}}}\n"
+    rush_src += """  mut rng = llm_rng(42)
+  let t0 = f32_sample_token(x, 0.0, 0, 1.0, 0.0, rng)
+  let t1 = f32_sample_token(x, 0.8, 4, 0.9, 0.05, rng)
+  if t0 != f32_argmax(x) || t1 < 0 || t1 >= len(x) {return 7}
+  kv_f32_reset(kv)
+  if kv.used != 0 {return 8}
+  return 1337
+}
+run_gguf_oracle()
+"""
+    source = tmp / "gguf_oracle.r"
+    source.write_text(rush_src)
+    compare(source, b"1337\n", io=True)
+
+
 def diagnostics():
     for text in (
         "use unknown\n1",
@@ -529,6 +780,17 @@ Early{a:2}.sec() + Holder{b:Box<int>{v:1}}.b.hidden() + await c.async_sec()
     assert run(rush, "--test", "-e", "testable use math\nuse collections\npipe_queue(4, 0).cap") == b"4\n"
     assert run(rush, "--test", "-e", 'testable use json\nlen(_json_join_kv("a", "1"))') == b"5\n"
 
+    # Verify default arg error paths
+    for bad_def in (
+        "fn f(a: int, b: int = 2) -> int { return a + b }; f()",
+        "fn f(a: int, b: int = 2) -> int { return a + b }; f(1, 2, 3)",
+        "fn bad(a: int = 1, b: int) -> int { return a + b }; bad(1, 2)",
+        'fn f(a: int = "bad") -> int { return a }; f()',
+        "fn f(a: int = secret) -> int { return a }; let secret = 5; f()",
+    ):
+        for flag in ("--check", "--emit-asm"):
+            run(rush, flag, "-e", bad_def, reject=True)
+
     # 4. C ABI flag bit 13 (8192)
     c_src = b"struct C { pub n: int }\nimpl C { priv fn s(self) -> int { return self.n } pub(test) fn t(self) -> int { return self.s() } }\nC{n:41}.t()"
     assert not lib.rush_asm_compile(c_src, len(c_src), 0)
@@ -584,6 +846,7 @@ with tempfile.TemporaryDirectory() as directory:
     visibility_and_test_access()
     cache_oracle()
     transformer_oracle()
+    gguf_and_f32_transformer_oracle()
     embedded("tests/std_checks.r")
     embedded("tests/structures.r")
     example("mesh", 960, 640)

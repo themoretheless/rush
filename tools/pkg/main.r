@@ -202,6 +202,46 @@ fn wants_airbug_test() -> int {
   }
   return !len(find_project())
 }
+fn find_rush_pkg_bin() -> str {
+  let explicit=io_env("RUSH_PKG_BIN")
+  if len(explicit) {
+    let me=io_stat(explicit,1)&61440
+    if me==32768 || me==40960 {return explicit}
+  }
+  let c1=tool("rush-pkg")
+  let m1=io_stat(c1,1)&61440
+  if m1==32768 || m1==40960 {return c1}
+  let c2="/Users/themoretheless/Documents/Sources/tokenizer/target/debug/rush-pkg"
+  let m2=io_stat(c2,1)&61440
+  if m2==32768 || m2==40960 {return c2}
+  let c3="/Users/themoretheless/Documents/Sources/tokenizer/target/release/rush-pkg"
+  let m3=io_stat(c3,1)&61440
+  if m3==32768 || m3==40960 {return c3}
+  return ""
+}
+fn forward_rush_pkg(start:int) -> int {
+  let bin=find_rush_pkg_bin()
+  if !len(bin) {return fail("rush-pkg binary not found; set RUSH_PKG_BIN or build crates/rush-pkg")}
+  mut args=bytes(256)
+  arg(args,bin)
+  for i in irange(start,io_argc()) {arg(args,io_arg(i))}
+  return execute(args,-1,-1)
+}
+fn find_rush_pkg_project() -> str {
+  mut root=io_realpath(".")
+  while len(root)>1 {
+    if io_stat(path(root,"rush.pkg"),1)!= -2 {return root}
+    if io_stat(path(root,"Rush.toml"),1)!= -2 {return ""}
+    root=parent(root)
+  }
+  return ""
+}
+fn is_rush_pkg_cmd(cmd:str) -> int {
+  return same(cmd,"sync") || same(cmd,"why") || same(cmd,"caps") ||
+         same(cmd,"verify") || same(cmd,"check-semver") || same(cmd,"workspace") ||
+         same(cmd,"release") || same(cmd,"build-plan") || same(cmd,"vendor") ||
+         same(cmd,"gc") || same(cmd,"bundle") || same(cmd,"registry")
+}
 fn cli() -> int {
   let cmd=io_arg(0)
   if same(cmd,"doc") {return cmd_doc(1)}
@@ -210,6 +250,11 @@ fn cli() -> int {
   if begins(cmd,"-") || ends(cmd,".r") {return forward(0)}
   if same(cmd,"bench") || same(cmd,"hub") || same(cmd,"up") || same(cmd,"dev") || same(cmd,"dashboard") {return forward_airbug(cmd)}
   if same(cmd,"test") && wants_airbug_test() {return forward_airbug("run")}
+  if same(cmd,"pkg") {return forward_rush_pkg(1)}
+  if is_rush_pkg_cmd(cmd) {return forward_rush_pkg(0)}
+  if len(find_rush_pkg_project()) && (same(cmd,"check") || same(cmd,"build") || same(cmd,"run") || same(cmd,"add") || same(cmd,"update") || same(cmd,"publish")) {
+    return forward_rush_pkg(0)
+  }
   mut opt=parse_args(cmd)
   if len(opt.error) {return fail(opt.error)}
   if same(cmd,"new") {

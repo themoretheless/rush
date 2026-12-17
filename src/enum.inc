@@ -1043,6 +1043,7 @@
 1:
     tbnz w20, #15, .Lm_reject
     bic w9, w20, #TY_CONST
+    cbz w9, .Lm_int_setup
     cmp w9, #TY_STRUCT_BASE
     b.lt .Lm_reject
     sub w21, w9, #TY_STRUCT_BASE
@@ -1260,6 +1261,385 @@
     ldp x20, x21, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #512
+    ret
+
+// Integer & range match arms sharing .Lparse_match frame
+.Lm_int_setup:
+    ldr x9, [x19, #COMP_SCOPE_N]
+    str x9, [sp, #128]          // pre_scope_n
+    mov x0, #0
+    mov w1, #TY_INT
+    bl .Ladd_local
+    str w0, [sp, #112]          // scrut_slot
+    ldr x9, [x19, #COMP_SCOPE_N]
+    str x9, [sp, #136]          // base_scope_n
+    mov w1, #TY_INT
+    bl .Lemit_store_local
+
+    mov w0, #TOK_LBRACE
+    bl .Lexpect
+    cbnz w0, .Lm_err_restore
+    bl .Lsave_moved_mask
+    str x0, [sp, #496]
+    str x0, [sp, #504]
+
+.Lm_int_arm_loop:
+    bl .Lskip_semis
+    bl .Lpeek_kind
+    cmp w0, #TOK_RBRACE
+    b.eq .Lm_int_arms_end
+    cbz w0, .Lm_reject_restore
+    ldr w9, [sp, #104]          // has_wildcard
+    cbnz w9, .Lm_reject_restore
+    ldr w9, [sp, #120]          // narms
+    cmp w9, #26
+    b.hs .Lm_reject_restore
+    ldr x0, [sp, #496]
+    bl .Lrestore_moved_mask
+
+    str wzr, [sp, #144]         // n_hits = 0
+    mov x24, #0                 // bind_tok = 0 (0 = none)
+
+.Lm_int_pat_next:
+    bl .Lpeek_kind
+    cmp w0, #TOK_IDENT
+    b.eq .Lm_ip_ident
+    cmp w0, #TOK_DOTDOT
+    b.eq .Lm_ip_open_start
+    cmp w0, #TOK_DOTDOT_EQ
+    b.eq .Lm_ip_open_start
+    bl .Lmi_parse_signed_int
+    cbz w1, .Lm_reject_restore
+    mov x21, x0                 // lo
+    bl .Lpeek_kind
+    cmp w0, #TOK_DOTDOT
+    b.eq .Lm_ip_range_after_lo
+    cmp w0, #TOK_DOTDOT_EQ
+    b.eq .Lm_ip_range_after_lo
+    // Exact integer literal pattern: scrut == lo
+    ldr w0, [sp, #112]
+    mov w1, #TY_INT
+    bl .Lemit_load_local
+    mov w0, #1
+    mov x1, x21
+    bl .Lemit_mov64
+    movz w0, #0xEB01, lsl #16
+    movk w0, #0x001F            // cmp x0, x1
+    bl .Lemit
+    movz w22, #0x5400, lsl #16  // b.eq
+    b .Lm_ip_emit_hit_imm19
+
+.Lm_ip_ident:
+    bl .Lcur_tok
+    mov x21, x0
+    ldr w9, [x21, #TOK_LEN_OFF]
+    cmp w9, #1
+    b.ne 1f
+    ldr x10, [x21, #TOK_PTR_OFF]
+    ldrb w11, [x10]
+    cmp w11, #'_'
+    b.ne 1f
+    bl .Ladvance                // consume '_'
+    b 2f
+1:
+    ldr w9, [sp, #144]
+    cbnz w9, .Lm_reject_restore // binding pattern cannot follow '|'
+    bl .Lpeek_next_kind
+    cmp w0, #TOK_FAT_ARROW
+    b.ne .Lm_reject_restore
+    mov x24, x21                // bind_tok
+    bl .Ladvance                // consume ident
+2:
+    mov w9, #1
+    str w9, [sp, #104]          // has_wildcard = 1
+    ldr w9, [sp, #144]
+    cmp w9, #16
+    b.hs .Lm_reject_restore
+    bl .Lcur_word
+    lsl x10, x0, #1             // is_imm19 = 0 (unconditional b)
+    add x11, sp, #360
+    str x10, [x11, x9, lsl #3]
+    add w9, w9, #1
+    str w9, [sp, #144]
+    movz w0, #0x1400, lsl #16   // b body
+    bl .Lemit
+    b .Lm_int_pat_after_alt
+
+.Lm_ip_open_start:
+    cmp w0, #TOK_DOTDOT_EQ
+    cset w22, eq                // 1 = ..=, 0 = ..
+    bl .Ladvance                // consume '..' or '..='
+    bl .Lmi_parse_signed_int
+    cbz w1, .Lm_reject_restore
+    mov x21, x0                 // hi
+    ldr w0, [sp, #112]
+    mov w1, #TY_INT
+    bl .Lemit_load_local
+    mov w0, #1
+    mov x1, x21
+    bl .Lemit_mov64
+    movz w0, #0xEB01, lsl #16
+    movk w0, #0x001F            // cmp x0, x1
+    bl .Lemit
+    movz w0, #0x5400, lsl #16
+    movk w0, #0x000B            // b.lt
+    movz w1, #0x5400, lsl #16
+    movk w1, #0x000D            // b.le
+    cmp w22, #0
+    csel w22, w1, w0, ne
+    b .Lm_ip_emit_hit_imm19
+
+.Lm_ip_range_after_lo:
+    cmp w0, #TOK_DOTDOT_EQ
+    cset w22, eq                // 1 = ..=, 0 = ..
+    bl .Ladvance                // consume '..' or '..='
+    bl .Lpeek_kind
+    cmp w0, #TOK_FAT_ARROW
+    b.eq 1f
+    cmp w0, #TOK_PIPE
+    b.ne 2f
+1:
+    cbnz w22, .Lm_reject_restore // reject open-ended lo..=
+    // Open-ended lo..
+    ldr w0, [sp, #112]
+    mov w1, #TY_INT
+    bl .Lemit_load_local
+    mov w0, #1
+    mov x1, x21
+    bl .Lemit_mov64
+    movz w0, #0xEB01, lsl #16
+    movk w0, #0x001F            // cmp x0, x1
+    bl .Lemit
+    movz w22, #0x5400, lsl #16
+    movk w22, #0x000A            // b.ge
+    b .Lm_ip_emit_hit_imm19
+2:
+    bl .Lmi_parse_signed_int
+    cbz w1, .Lm_reject_restore
+    mov x23, x0                 // hi
+    ldr w0, [sp, #112]
+    mov w1, #TY_INT
+    bl .Lemit_load_local
+    mov w0, #1
+    mov x1, x21
+    bl .Lemit_mov64
+    movz w0, #0xEB01, lsl #16
+    movk w0, #0x001F            // cmp x0, x1 (lo)
+    bl .Lemit
+    bl .Lcur_word
+    mov x25, x0                 // next_alt_patch (if scrut < lo)
+    movz w0, #0x5400, lsl #16
+    movk w0, #0x000B            // b.lt next_alt
+    bl .Lemit
+    ldr w0, [sp, #112]
+    mov w1, #TY_INT
+    bl .Lemit_load_local
+    mov w0, #1
+    mov x1, x23
+    bl .Lemit_mov64
+    movz w0, #0xEB01, lsl #16
+    movk w0, #0x001F            // cmp x0, x1 (hi)
+    bl .Lemit
+    movz w0, #0x5400, lsl #16
+    movk w0, #0x000B            // b.lt
+    movz w1, #0x5400, lsl #16
+    movk w1, #0x000D            // b.le
+    cmp w22, #0
+    csel w22, w1, w0, ne
+    ldr w9, [sp, #144]
+    cmp w9, #16
+    b.hs .Lm_reject_restore
+    bl .Lcur_word
+    lsl x10, x0, #1
+    orr x10, x10, #1            // is_imm19 = 1
+    add x11, sp, #360
+    str x10, [x11, x9, lsl #3]
+    add w9, w9, #1
+    str w9, [sp, #144]
+    mov w0, w22
+    bl .Lemit
+    bl .Lcur_word
+    mov x1, x0
+    mov x0, x25
+    mov w2, #1
+    bl .Lpatch_word
+    b .Lm_int_pat_after_alt
+
+.Lm_ip_emit_hit_imm19:
+    ldr w9, [sp, #144]
+    cmp w9, #16
+    b.hs .Lm_reject_restore
+    bl .Lcur_word
+    lsl x10, x0, #1
+    orr x10, x10, #1            // is_imm19 = 1
+    add x11, sp, #360
+    str x10, [x11, x9, lsl #3]
+    add w9, w9, #1
+    str w9, [sp, #144]
+    mov w0, w22
+    bl .Lemit
+
+.Lm_int_pat_after_alt:
+    mov w0, #TOK_PIPE
+    bl .Lmatch
+    cbz w0, .Lm_int_pat_done
+    ldr w9, [sp, #104]
+    cbnz w9, .Lm_reject_restore // nothing allowed after '_' or binding '|'
+    b .Lm_int_pat_next
+
+.Lm_int_pat_done:
+    bl .Lcur_word
+    mov x25, x0                 // miss_patch (b next_arm)
+    movz w0, #0x1400, lsl #16
+    bl .Lemit
+
+    // Patch all hit branches to body start
+    bl .Lcur_word
+    mov x21, x0                 // body_start
+    ldr w22, [sp, #144]
+    add x23, sp, #360
+    mov w26, #0
+1:
+    cmp w26, w22
+    b.hs 2f
+    ldr x10, [x23, x26, lsl #3]
+    lsr x0, x10, #1
+    and w2, w10, #1
+    mov x1, x21
+    bl .Lpatch_word
+    add w26, w26, #1
+    b 1b
+2:
+    mov w0, #TOK_FAT_ARROW
+    bl .Lexpect
+    cbnz w0, .Lm_err_restore
+
+    cbz x24, 3f
+    mov x0, x24
+    mov w1, #TY_INT
+    bl .Ladd_local
+    mov w26, w0
+    ldr w0, [sp, #112]
+    mov w1, #TY_INT
+    bl .Lemit_load_local
+    mov w0, w26
+    mov w1, #TY_INT
+    bl .Lemit_store_local
+3:
+    bl .Lpeek_kind
+    cmp w0, #TOK_LBRACE
+    b.ne 4f
+    bl .Lparse_block
+    b 5f
+4:
+    bl .Lparse_expr
+5:
+    bl .Lemit_auto_await
+    mov w24, w0                 // arm_ty
+    ldr x0, [sp, #136]
+    bl .Lretire_match_locals
+    bl .Lsave_moved_mask
+    ldr x9, [sp, #504]
+    orr x9, x9, x0
+    str x9, [sp, #504]
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, .Lm_err_restore
+
+    ldr w10, [sp, #116]
+    cmp w10, #-1
+    b.ne 61f
+    str w24, [sp, #116]
+    ldr x9, [sp, #488]
+    cbnz x9, 7f
+    uxtw x9, w24
+    add x9, x9, #1
+    str x9, [x19, #COMP_EXPECTED_TY]
+    b 7f
+61:
+    cmp w24, w10
+    b.eq 7f
+    orr w9, w24, #TY_CONST
+    orr w11, w10, #TY_CONST
+    cmp w9, w11
+    b.ne 62f
+    str w9, [sp, #116]
+    b 7f
+62:
+    ldr w9, [sp, #96]           // is_expr
+    cbnz w9, .Lm_reject_restore
+    mov w10, #TY_INT
+    str w10, [sp, #116]
+7:
+    // Emit jump to match end
+    ldr w26, [sp, #120]
+    add x27, sp, #152
+    bl .Lcur_word
+    str x0, [x27, x26, lsl #3]
+    add w26, w26, #1
+    str w26, [sp, #120]
+    movz w0, #0x1400, lsl #16
+    bl .Lemit
+
+    // Patch miss_patch to next arm start
+    bl .Lcur_word
+    mov x1, x0
+    mov x0, x25
+    mov w2, #0
+    bl .Lpatch_word
+
+    mov w0, #TOK_COMMA
+    bl .Lmatch
+    b .Lm_int_arm_loop
+
+.Lm_int_arms_end:
+    mov w0, #TOK_RBRACE
+    bl .Lexpect
+    cbnz w0, .Lm_err_restore
+    ldr w9, [sp, #104]
+    cbnz w9, 9b
+    ldr w10, [sp, #116]
+    cmp w10, #TY_FLOAT
+    b.eq 1f
+    movz w0, #0xD280, lsl #16   // mov x0, #0
+    b 2f
+1:
+    movz w0, #0x9E67, lsl #16
+    movk w0, #0x03E0            // fmov d0, xzr
+2:
+    bl .Lemit
+    b 9b
+
+// Parse optional '-' + TOK_INT -> x0 = signed value, w1 = 1 on ok / 0 on fail
+.Lmi_parse_signed_int:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x20, [sp, #16]
+    mov w20, #0                 // neg flag
+    bl .Lpeek_kind
+    cmp w0, #TOK_MINUS
+    b.ne 1f
+    mov w20, #1
+    bl .Ladvance
+    bl .Lpeek_kind
+1:
+    cmp w0, #TOK_INT
+    b.ne 9f
+    bl .Lcur_tok
+    ldr x0, [x0, #TOK_VAL_OFF]
+    cbz w20, 2f
+    neg x0, x0
+2:
+    stp x0, xzr, [sp, #-16]!
+    bl .Ladvance
+    ldp x0, xzr, [sp], #16
+    mov w1, #1
+    b 10f
+9:
+    mov x0, #0
+    mov w1, #0
+10:
+    ldr x20, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // if let Pattern = expr { ... } [else ...] (w0 = is_expr) -> returns w0 = result ty

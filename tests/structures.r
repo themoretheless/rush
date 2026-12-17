@@ -699,6 +699,438 @@ fn f32_checks() -> int {
   assert_eq(4, 4.0)
   assert_eq("ru" + "sh", "rush")
 
+  // 6. f32_matmul overlapping vs disjoint zero-copy slices & empty f32_buf fill
+  mut ov = f32_buf[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+  if f32_matmul(ov[0..4], bb[0..4], ov[2..6], 2, 2, 2) != 0 { return 210 }
+  if ov[2] != 3.0 || ov[3] != 4.0 { return 211 }
+  mut disj = ov[4..8]
+  if f32_matmul(ov[0..4], bb[0..4], disj, 2, 2, 2) != 1 { return 212 }
+  if buf_fill(f32_buf(0), 1.0) != 0 { return 213 }
+
+  return 0
+}
+fn def_add3(a: int, b: int = 10, c: int = 2 + 3) -> int { return a + b + c }
+fn def_untyped(a, b = 4, c = 2.5) -> float { return float(a + b) + c }
+fn def_sum_down(n: int, acc: int = 0) -> int {
+  if n <= 0 { return acc }
+  return def_sum_down(n - 1, acc + n)
+}
+fn def_inner(x: int = 7) -> int { return x * 2 }
+fn def_outer(a: int = def_inner(), s: str = "ok") -> int { return a + len(s) }
+fn def_pipe(x: int, mul: int = 3, bias: int = 1) -> int { return x * mul + bias }
+fn def_wrap<T>(x: T, add: int = 5) -> int { return add }
+async fn def_async(x: int, bonus: int = 12) -> int { return x + bonus }
+struct DefAcc { v: int }
+impl DefAcc {
+  fn bump(mut self, d: int = 4, mult: int = 1) -> int {
+    self.v = (self.v + d) * mult
+    return self.v
+  }
+}
+struct DefBox<T> { val: T }
+impl<T> DefBox<T> {
+  fn pick(self, alt: int = 9) -> int { return alt }
+}
+fn default_args_checks() -> int {
+  assert_eq(def_add3(1), 16)
+  assert_eq(def_add3(1, 20), 26)
+  assert_eq(def_add3(1, 20, 30), 51)
+  assert_eq(def_untyped(1), 7.5)
+  assert_eq(def_untyped(1, 2, 1.5), 4.5)
+  assert_eq(def_sum_down(5), 15)
+  assert_eq(def_outer(), 16)
+  assert_eq(def_outer(5), 7)
+  assert_eq(def_outer(5, "rush"), 9)
+  assert_eq(10 | def_pipe, 31)
+  assert_eq(10 | def_pipe(), 31)
+  assert_eq(10 | def_pipe(4), 41)
+  assert_eq(10 | def_pipe(4, 2), 42)
+  assert_eq(def_wrap(123), 5)
+  assert_eq(def_wrap("hi", 8), 8)
+  assert_eq(await def_async(8), 20)
+  assert_eq(await def_async(8, 2), 10)
+  mut acc = DefAcc { v: 2 }
+  assert_eq(acc.bump(), 6)
+  assert_eq(acc.bump(4, 2), 20)
+  let bx = DefBox<int> { val: 1 }
+  assert_eq(bx.pick(), 9)
+  assert_eq(bx.pick(3), 3)
+  let x = 999
+  assert_eq(def_inner() + x, 1013)
+  return 0
+}
+fn sum_range_arg(r: Range) -> int {
+  mut acc = 0
+  for i in r { acc += i }
+  return acc
+}
+struct RangeHolder { pub span: Range }
+fn range_core_checks() -> int {
+  let r: Range = 1..10
+  assert_eq(r.start, 1)
+  assert_eq(r.end, 10)
+  assert_eq(r.step, 1)
+  assert_eq(r.len(), 9)
+  assert_eq(len(r), 9)
+  assert_eq(r.is_empty(), 0)
+  assert_eq(r.contains(1), 1)
+  assert_eq(r.contains(9), 1)
+  assert_eq(r.contains(10), 0)
+  assert_eq(r.contains(0), 0)
+
+  let ri = 2..=6
+  assert_eq(ri.len(), 5)
+  assert_eq(ri.contains(6), 1)
+  assert_eq(ri.contains(7), 0)
+  assert_eq((10..5).len(), 0)
+  assert_eq((10..5).is_empty(), 1)
+  assert_eq((10..=10).len(), 1)
+
+  assert_eq((..10).contains(-50), 1)
+  assert_eq((..10).contains(10), 0)
+  assert_eq((..=10).contains(10), 1)
+  assert_eq((10..).contains(99), 1)
+  assert_eq((10..).contains(9), 0)
+  assert_eq((..).contains(0), 1)
+  assert_eq((..).contains(-123), 1)
+
+  // .step(k) and .rev() combinations
+  let sr = (0..10).step(2).rev()
+  assert_eq(sr.start, 8)
+  assert_eq(sr.end, 0)
+  assert_eq(sr.step, -2)
+  assert_eq(sr.len(), 5)
+  assert_eq(sr.contains(8), 1)
+  assert_eq(sr.contains(0), 1)
+  assert_eq(sr.contains(9), 0)
+
+  let rs = (0..10).rev().step(2)
+  assert_eq(rs.start, 9)
+  assert_eq(rs.end, 0)
+  assert_eq(rs.step, -2)
+  assert_eq(rs.len(), 5)
+  assert_eq(rs.contains(9), 1)
+  assert_eq(rs.contains(1), 1)
+  assert_eq(rs.contains(8), 0)
+
+  assert_eq((0..10).step(0).is_empty(), 1)
+  assert_eq((0..10).step(-2).is_empty(), 1)
+  assert_eq(sum_range_arg((1..=5).step(2)), 9)
+
+  let rh = RangeHolder { span: 3..8 }
+  assert_eq(sum_range_arg(rh.span), 25)
+  mut rarr = array(2, 0..3)
+  rarr[1] = 4..7
+  assert_eq(sum_range_arg(rarr[0]) + sum_range_arg(rarr[1]), 3 + 15)
+  let tr = spawn { sum_range_arg(r) }
+  assert_eq(await tr, 45)
+  assert_eq((dbg(2..5)).len(), 3)
+  assert_eq(type_name(r), "Range")
+  return 0
+}
+fn range_slice_checks() -> int {
+  mut ib = i64_buf[10, 20, 30, 40, 50]
+  assert_eq(ib[^1], 50)
+  assert_eq(ib[^5], 10)
+  assert_eq(ib[^0], 0)
+  assert_eq(ib[^6], 0)
+  ib[^1] = 55
+  ib[^2] += 5
+  assert_eq(ib[4], 55)
+  assert_eq(ib[3], 45)
+  ib[^1] = 50
+  ib[^2] = 40
+
+  assert_eq(len(ib[..]), 5)
+  assert_eq(len(ib[..3]), 3)
+  assert_eq(len(ib[2..]), 3)
+  assert_eq(ib[1..^1][0], 20)
+  assert_eq(ib[1..^1][^1], 40)
+  assert_eq(len(ib[1..^1]), 3)
+  assert_eq(ib[^3..^1][0] + ib[^3..^1][1], 70)
+  assert_eq(ib[^2..][0] + ib[^2..][1], 90)
+  assert_eq(len(ib[..^1]), 4)
+
+  // Zero-copy check on step == 1 slice
+  mut sub_zc = ib[1..4]
+  sub_zc[0] = 200
+  assert_eq(ib[1], 200)
+  ib[1] = 20
+
+  // Reversed / stepped slice (allocating)
+  let rev_ib = ib[(..).rev()]
+  assert_eq(len(rev_ib), 5)
+  assert_eq(rev_ib[0], 50)
+  assert_eq(rev_ib[^1], 10)
+
+  let st_ib = ib[(..).step(2)]
+  assert_eq(len(st_ib), 3)
+  assert_eq(st_ib[0] + st_ib[1] + st_ib[2], 90)
+
+  let st_rev_ib = ib[(..).step(2).rev()]
+  assert_eq(st_rev_ib[0], 50)
+  assert_eq(st_rev_ib[1], 30)
+  assert_eq(st_rev_ib[2], 10)
+
+  let rev_st_ib = ib[(..).rev().step(2)]
+  assert_eq(len(rev_st_ib), 3)
+  assert_eq(rev_st_ib[0], 50)
+  assert_eq(rev_st_ib[2], 10)
+
+  // f64_buf, f32_buf, u8_buf
+  mut fb = f64_buf[1.0, 2.0, 3.0, 4.0]
+  fb[^1] = 4.5
+  assert_eq(fb[^1], 4.5)
+  assert_eq(fb[(..).rev()][0], 4.5)
+
+  mut f32b = f32_buf[2.0, 4.0, 6.0, 8.0]
+  f32b[^2] = 7.0
+  assert_eq(f32b[^2], 7.0)
+  let f32r = f32b[(1..=3).rev()]
+  assert_eq(len(f32r), 3)
+  assert_eq(f32r[0] + f32r[2], 12.0)
+
+  mut ub = u8_buf(4)
+  u8_write_str(ub, 0, "abcd")
+  ub[^1] = 90
+  assert_eq(ub[^1], 90)
+  assert_eq(ub[(..).rev()][0], 90)
+  assert_eq(ub[(..).rev()][3], 97)
+
+  // str indexing & slicing
+  let s = "abcdef"
+  assert_eq(s[0], 97)
+  assert_eq(s[^1], 102)
+  assert_eq(s[1..4], "bcd")
+  assert_eq(s[..3], "abc")
+  assert_eq(s[3..], "def")
+  assert_eq(s[1..^1], "bcde")
+  assert_eq(s[(..).rev()], "fedcba")
+  assert_eq(s[(..).step(2)], "ace")
+  assert_eq(s[(..).step(2).rev()], "eca")
+
+  // Array slicing & sentinel safety
+  mut arr = array(4, 0)
+  arr[0] = 11; arr[1] = 22; arr[2] = 33; arr[3] = 44
+  assert_eq(arr[^1], 44)
+  arr[^1] = 45
+  assert_eq(arr[3], 45)
+  let ar_sl = arr[(..).rev()]
+  assert_eq(ar_sl[0] + ar_sl[3], 56)
+  let empty_ar = arr[5..5]
+  assert_eq(len(empty_ar), 0)
+  assert_eq(empty_ar[0], 0)
+  return 0
+}
+fn classify_num(n: int) -> int {
+  return match n {
+    ..0 => -10,
+    0 => 0,
+    1 | 2 | 5..=7 => 100,
+    10..20 => 200,
+    20..=30 => 300,
+    31.. => 999,
+    _ => -1,
+  }
+}
+fn range_loop_pipe_match_checks() -> int {
+  mut s1 = 0
+  for i in 1..5 { s1 += i }
+  assert_eq(s1, 10)
+  mut s2 = 0
+  for i in 1..=5 { s2 += i }
+  assert_eq(s2, 15)
+  mut s3 = 0
+  for i in 10.. {
+    s3 += i
+    if i == 12 { break }
+  }
+  assert_eq(s3, 33)
+
+  let dyn_r = (0..10).step(2).rev()
+  mut s4 = 0
+  for i in dyn_r {
+    if i == 4 { continue }
+    s4 += i
+  }
+  assert_eq(s4, 16)
+
+  mut s5 = 0
+  for i in (0..).step(3) {
+    if i > 10 { break }
+    s5 += i
+  }
+  assert_eq(s5, 18)
+
+  // Lazy pipelines directly on Range
+  assert_eq((0..10 | sum()), 45)
+  assert_eq((0..=10 | sum()), 55)
+  assert_eq(((0..10).step(2) | map(x => x * x) | sum()), 120)
+  assert_eq(((0..100).rev() | filter(x => x % 2 == 0) | par_sum()), 2450)
+  assert_eq((dyn_r | skip(1) | take(3) | fold(0, (a, x) => a + x)), 12)
+  assert_eq((dyn_r | count()), 5)
+  assert_eq((dyn_r | min()), 0)
+  assert_eq((dyn_r | max()), 8)
+
+  // Integer & range match patterns
+  assert_eq(classify_num(-5), -10)
+  assert_eq(classify_num(0), 0)
+  assert_eq(classify_num(6), 100)
+  assert_eq(classify_num(15), 200)
+  assert_eq(classify_num(30), 300)
+  assert_eq(classify_num(42), 999)
+  assert_eq(classify_num(8), -1)
+
+  let bound_m = match 17 {
+    0..10 => 1,
+    k => k * 2,
+  }
+  assert_eq(bound_m, 34)
+
+  let flt_m = match 5 {
+    0..=10 => 2.5,
+    _ => 0.0,
+  }
+  assert_eq(flt_m, 2.5)
+  return 0
+}
+fn llm_accel_views_and_matvec() -> int {
+  mut raw = u8_buf(32)
+  mut fv = u8_as_f32(raw, 0, 4)
+  fv[0] = 1.5; fv[1] = -2.0; fv[2] = 3.25; fv[3] = 4.0
+  let rfv = u8_as_f32(raw, 4, 2)
+  assert_eq(len(rfv), 2)
+  assert_eq(rfv[0], -2.0)
+  assert_eq(rfv[1], 3.25)
+  assert_eq(len(u8_as_f32(raw, 24, 4)), 0)
+
+  mut dv = u8_as_f64(raw, 16, 2)
+  dv[0] = 6.5; dv[1] = -1.25
+  assert_eq(u8_as_f64(raw, 16, 2)[1], -1.25)
+  mut iv = u8_as_i64(raw, 16, 2)
+  iv[1] = 987654321
+  assert_eq(u8_as_i64(raw, 16, 2)[1], 987654321)
+
+  // Small f32_matvec + overlap rejection
+  let w = f32_buf[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+  let x = f32_buf[1.0, 0.5, -1.0]
+  mut out = f32_buf(2)
+  assert_eq(f32_matvec(w, x, out, 2, 3), 1)
+  assert_eq(out[0], -1.0)
+  assert_eq(out[1], 0.5)
+  assert_eq(f32_matvec(out, x, out, 1, 2), 0)
+
+  // Disjoint slice of same backing buffer is allowed
+  mut same = f32_buf[2.0, 3.0, 1.0, 4.0, 0.0, 0.0]
+  let sw = same[0..4]
+  let sx = same[2..4]
+  mut so = same[4..6]
+  assert_eq(f32_matvec(sw, sx, so, 2, 2), 1)
+  assert_eq(so[0], 14.0)
+  assert_eq(so[1], 17.0)
+
+  // Large parallel f32_matvec (64 x 512) and parallel f32_matmul (16 x 64 x 64)
+  mut bw = f32_buf(64 * 512)
+  mut bx = f32_buf(512)
+  buf_fill(bw, 0.5)
+  buf_fill(bx, 1.0)
+  bw[512 + 3] = 2.5
+  mut bo = f32_buf(64)
+  assert_eq(f32_matvec(bw, bx, bo, 64, 512), 1)
+  assert_eq(bo[0], 256.0)
+  assert_eq(bo[1], 258.0)
+
+  mut ma = f32_buf(16 * 64)
+  mut mb = f32_buf(64 * 64)
+  mut mc = f32_buf(16 * 64)
+  buf_fill(ma, 1.0)
+  buf_fill(mb, 0.25)
+  assert_eq(f32_matmul(ma, mb, mc, 16, 64, 64), 1)
+  assert_eq(mc[0], 16.0)
+  assert_eq(mc[16 * 64 - 1], 16.0)
+  return 0
+}
+fn llm_accel_ops_and_quant() -> int {
+  // Q8_0 (34B per 32-elem block): scale 0x3C00 = 1.0, 0x3800 = 0.5
+  mut q8 = u8_buf(32 * (512 / 32) * 34)
+  mut q8x = f32_buf(512)
+  buf_fill(q8x, 1.0)
+  for r in 0..32 {
+    let rb = r * 16 * 34
+    for b in 0..16 {
+      let boff = rb + b * 34
+      let sc = if r == 0 { 0x3C00 } else { 0x3800 }
+      u8_put_le(q8, boff, 2, sc)
+      for j in 0..32 {
+        q8[boff + 2 + j] = if b == 0 && j == 0 { 2 } else { 1 }
+      }
+    }
+  }
+  mut q8o = f32_buf(32)
+  assert_eq(q8_0_matvec(q8, q8x, q8o, 32, 512), 1)
+  assert_eq(q8o[0], 513.0)
+  assert_eq(q8o[1], 256.5)
+
+  // Q4_0 (18B per 32-elem block): byte = ((hi + 8) << 4) | (lo + 8)
+  // Set lo=1 (nibble 9) for 0..15 and hi=2 (nibble 10) for 16..31 -> 0xA9, block sum = 16*1 + 16*2 = 48
+  mut q4 = u8_buf(32 * (512 / 32) * 18)
+  for r in 0..32 {
+    let rb = r * 16 * 18
+    for b in 0..16 {
+      let boff = rb + b * 18
+      let sc = if r == 0 { 0x3C00 } else { 0x3800 }
+      u8_put_le(q4, boff, 2, sc)
+      for j in 0..16 {
+        q4[boff + 2 + j] = 0xA9
+      }
+    }
+  }
+  mut q4o = f32_buf(32)
+  assert_eq(q4_0_matvec(q4, q8x, q4o, 32, 512), 1)
+  assert_eq(q4o[0], 768.0)
+  assert_eq(q4o[1], 384.0)
+
+  // Hot NEON f32 primitives
+  let rx = f32_buf[3.0, 4.0, 0.0, 0.0, 3.0, 4.0, 0.0, 0.0, 0.0]
+  let rw = f32_buf[2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0]
+  mut ro = f32_buf(9)
+  // sqsum = 2*(9+16)=50, mean=50/9, wait use len=8 for exact rms: sqsum=50 -> wait len=2: [3.0, 4.0] -> mean=12.5? Use [1,1,1,1] -> rms=1!
+  let rx4 = f32_buf[2.0, -2.0, 2.0, -2.0, 2.0]
+  let rw4 = f32_buf[0.5, 0.5, 0.5, 0.5, 0.5]
+  mut ro4 = f32_buf(5)
+  assert_eq(f32_rms_norm(rx4, rw4, 0.0, ro4), 1)
+  assert_eq(ro4[0], 0.5)
+  assert_eq(ro4[1], -0.5)
+  assert_eq(ro4[4], 0.5)
+  let unused_rx = len(rx) + len(rw) + len(ro)
+  assert(unused_rx > 0)
+
+  mut sm_in = f32_buf[1.0, 1.0, 1.0, 1.0]
+  assert_eq(f32_softmax(sm_in, sm_in), 1)
+  assert(abs(sm_in[0] - 0.25) < 0.0001)
+  assert(abs(sm_in[3] - 0.25) < 0.0001)
+
+  let sg_g = f32_buf[0.0, 2.0]
+  let sg_u = f32_buf[5.0, 3.0]
+  mut sg_o = f32_buf(2)
+  assert_eq(f32_swiglu(sg_g, sg_u, sg_o), 1)
+  assert(abs(sg_o[0] - 0.0) < 0.0001)
+  assert(abs(sg_o[1] - 5.284782) < 0.001)
+
+  mut dst_a = f32_buf[1.0, 2.0, 3.0, 4.0, 5.0]
+  let src_a = f32_buf[2.0, 2.0, 2.0, 2.0, 2.0]
+  assert_eq(f32_axpy(dst_a, src_a, 0.5), 1)
+  assert_eq(dst_a[0], 2.0)
+  assert_eq(dst_a[4], 6.0)
+
+  mut rp0 = f32_buf[1.0, 0.0, 0.0, 1.0]
+  assert_eq(f32_rope(rp0, 1, 4, 0, 10000.0, 0), 1)
+  assert(abs(rp0[0] - 1.0) < 0.0001 && abs(rp0[3] - 1.0) < 0.0001)
+  mut rp1 = f32_buf[1.0, 0.0, 0.0, 1.0]
+  assert_eq(f32_rope(rp1, 1, 4, 1, 10000.0, 1), 1)
+  // neox=1 pair 0 is indices (0, 2): cos(1)*1 - sin(1)*0 = cos(1), sin(1)*1 + cos(1)*0 = sin(1)
+  assert(abs(rp1[0] - cos(1.0)) < 0.0001)
+  assert(abs(rp1[2] - sin(1.0)) < 0.0001)
   return 0
 }
 fn structure_checks() -> int {
@@ -724,6 +1156,18 @@ fn structure_checks() -> int {
   if m {return m}
   let n=f32_checks()
   if n {return n}
+  let p=default_args_checks()
+  if p {return p}
+  let q=range_core_checks()
+  if q {return q}
+  let r=range_slice_checks()
+  if r {return r}
+  let s=range_loop_pipe_match_checks()
+  if s {return s}
+  let t=llm_accel_views_and_matvec()
+  if t {return t}
+  let u=llm_accel_ops_and_quant()
+  if u {return u}
   return 1337
 }
 structure_checks()

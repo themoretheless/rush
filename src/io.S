@@ -456,6 +456,20 @@ _rush_isa_report:
     .asciz "<buf len="
 .Lstr_dbg_buf1:
     .asciz ">\n"
+.Lstr_dbg_caret:
+    .asciz "^"
+.Lstr_dbg_dotdot:
+    .asciz ".."
+.Lstr_dbg_dotdot_eq:
+    .asciz "..="
+.Lstr_dbg_step0:
+    .asciz ".step("
+.Lstr_dbg_step1:
+    .asciz ")"
+.Lstr_dbg_rev:
+    .asciz ".rev()"
+.Lstr_dbg_null:
+    .asciz "null\n"
 
 .section __TEXT,__text,regular,pure_instructions
 .p2align 2
@@ -739,4 +753,86 @@ _rush_asm_dbg_buf:
     mov x0, x19
     ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32
+    ret
+
+.globl _rush_asm_dbg_range
+_rush_asm_dbg_range:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x1                 // range ptr
+    mov x1, x2                  // expr
+    bl .Lwrite_dbg_hdr
+    cbnz x19, 1f
+    mov w0, #2
+    adrp x1, .Lstr_dbg_null@PAGE
+    add x1, x1, .Lstr_dbg_null@PAGEOFF
+    bl _rush_write_cstr
+    b 9f
+1:
+    ldp x20, x21, [x19, #RNG_START_OFF] // start, end
+    ldr x22, [x19, #RNG_FLAGS_OFF]      // flags
+    tbnz x22, #3, 2f            // RNG_OPEN_START
+    tbz x22, #1, 11f            // RNG_FROM_END_START
+    mov w0, #2
+    adrp x1, .Lstr_dbg_caret@PAGE
+    add x1, x1, .Lstr_dbg_caret@PAGEOFF
+    bl _rush_write_cstr
+11:
+    mov w0, #2
+    mov x1, x20
+    bl _rush_write_i64
+2:
+    tbnz x22, #0, 3f            // RNG_INCL_BIT
+    adrp x1, .Lstr_dbg_dotdot@PAGE
+    add x1, x1, .Lstr_dbg_dotdot@PAGEOFF
+    b 31f
+3:
+    adrp x1, .Lstr_dbg_dotdot_eq@PAGE
+    add x1, x1, .Lstr_dbg_dotdot_eq@PAGEOFF
+31:
+    mov w0, #2
+    bl _rush_write_cstr
+    tbnz x22, #4, 4f            // RNG_OPEN_END
+    tbz x22, #2, 41f            // RNG_FROM_END_END
+    mov w0, #2
+    adrp x1, .Lstr_dbg_caret@PAGE
+    add x1, x1, .Lstr_dbg_caret@PAGEOFF
+    bl _rush_write_cstr
+41:
+    mov w0, #2
+    mov x1, x21
+    bl _rush_write_i64
+4:
+    ldr x20, [x19, #RNG_STEP_OFF]
+    cmp x20, #1
+    b.eq 5f
+    mov w0, #2
+    adrp x1, .Lstr_dbg_step0@PAGE
+    add x1, x1, .Lstr_dbg_step0@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #2
+    mov x1, x20
+    bl _rush_write_i64
+    mov w0, #2
+    adrp x1, .Lstr_dbg_step1@PAGE
+    add x1, x1, .Lstr_dbg_step1@PAGEOFF
+    bl _rush_write_cstr
+5:
+    tbz x22, #5, 6f             // RNG_REV_BIT
+    mov w0, #2
+    adrp x1, .Lstr_dbg_rev@PAGE
+    add x1, x1, .Lstr_dbg_rev@PAGEOFF
+    bl _rush_write_cstr
+6:
+    mov w0, #2
+    adrp x1, .Lstr_nl@PAGE
+    add x1, x1, .Lstr_nl@PAGEOFF
+    bl _rush_write_cstr
+9:
+    mov x0, x19
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret

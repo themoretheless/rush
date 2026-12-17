@@ -469,6 +469,18 @@ enum Result<T, E> { Ok(T), Err(E) }
         ("f64_scatter_add let dst", "let cd = f64_buf(4); f64_scatter_add(cd, i64_buf(2), f64_buf(2), 2)"),
         ("collect_into let dst", "let cd = i64_buf(4); range_iter(0, 4) | collect_into(cd)"),
         ("readonly slice write rejected", "let ro = f64_buf[1.0, 2.0, 3.0]; mut s = ro[0..2]; s[0] = 9.0"),
+        ("readonly from-end slice write rejected", "let ro = i64_buf[1, 2, 3, 4]; mut s = ro[1..^1]; s[0] = 9"),
+        ("readonly rev slice write rejected", "let ro = i64_buf[1, 2, 3, 4]; mut s = ro[(..).rev()]; s[0] = 9"),
+        ("readonly array slice write rejected", "mut a = array(3, 1); let ra = a; mut s = ra[1..^1]; s[0] = 9"),
+        ("readonly u8_as_f32 write rejected", "let ro = u8_buf(8); mut fv = u8_as_f32(ro, 0, 2); fv[0] = 1.0"),
+        ("readonly f32_buf matvec out rejected", "let ro = f32_buf[1.0, 2.0]; let x = f32_buf[1.0, 1.0]; f32_matvec(ro, x, ro, 1, 2)"),
+        ("readonly f32_buf q8 out rejected", "let w = u8_buf(34); let x = f32_buf(32); let ro = f32_buf(1); q8_0_matvec(w, x, ro, 1, 32)"),
+        ("readonly f32_buf q4 out rejected", "let w = u8_buf(18); let x = f32_buf(32); let ro = f32_buf(1); q4_0_matvec(w, x, ro, 1, 32)"),
+        ("readonly f32_buf rms out rejected", "let x = f32_buf[1.0, 1.0]; f32_rms_norm(x, x, 0.0, x)"),
+        ("readonly f32_buf softmax out rejected", "let x = f32_buf[1.0, 1.0]; f32_softmax(x, x)"),
+        ("readonly f32_buf swiglu out rejected", "let x = f32_buf[1.0, 1.0]; f32_swiglu(x, x, x)"),
+        ("readonly f32_buf axpy dst rejected", "let x = f32_buf[1.0, 1.0]; f32_axpy(x, x, 1.0)"),
+        ("readonly f32_buf rope x rejected", "let x = f32_buf[1.0, 1.0, 1.0, 1.0]; f32_rope(x, 1, 4, 0, 10000.0, 0)"),
         ("readonly f32_buf write rejected", "let ro = f32_buf[1.0, 2.0]; ro[0] = 3.0"),
         ("buf_fill let f32_buf", "let ro = f32_buf[1.0, 2.0]; buf_fill(ro, 1.0)"),
         ("f32_matmul let out", "let ro = f32_buf[1.0, 2.0]; f32_matmul(ro, ro, ro, 1, 1, 1)"),
@@ -511,6 +523,7 @@ enum Result<T, E> { Ok(T), Err(E) }
         ("io_normalize32 let out", "let c = u8_buf(16); io_normalize32(f64_buf(4), c, 0, 4)"),
         ("io_ip_bytes let dst", 'let c = u8_buf(16); io_ip_bytes("127.0.0.1", c)'),
         ("io_listdir let dst", 'let c = u8_buf(64); io_listdir(".", c)'),
+        ("io_mmap returns readonly u8_buf", 'mut m = io_mmap("README.md"); m[0] = 1'),
     ):
         must_fail(body + "\n0", desc, io_mode=True)
 

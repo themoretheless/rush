@@ -509,3 +509,131 @@ pub fn transformer_layer_into(mut x: f64_buf, w: TransformerWeights, mut kv: KVC
   if !matvec_into(w.w_down,gate,proj) || !vec_add_into(x,proj,x) {return 0}
   return 1
 }
+
+/// # Float32 KV Cache (Online Softmax GQA)
+struct KVCacheF32 { pub capacity: int, pub used: int, pub heads: int, pub head_dim: int, pub keys: f32_buf, pub values: f32_buf }
+
+/// Allocates a float32 KV cache for `capacity` tokens with `heads` KV heads of width `head_dim`.
+pub fn kv_f32_cache(capacity: int, heads: int, head_dim: int) -> KVCacheF32 {
+  if capacity<1 || heads<1 || head_dim<1 {return KVCacheF32{capacity:0,used:0,heads:0,head_dim:0,keys:f32_buf(0),values:f32_buf(0)}}
+  let total=capacity*heads*head_dim
+  return KVCacheF32{capacity:capacity,used:0,heads:heads,head_dim:head_dim,keys:f32_buf(total),values:f32_buf(total)}
+}
+
+/// Resets the float32 KV cache position to zero without freeing storage.
+pub fn kv_f32_reset(mut c: KVCacheF32) -> int {
+  c.used=0
+  return 1
+}
+
+/// Appends one `[heads * head_dim]` key/value token slice to `c`.
+pub fn kv_f32_push(mut c: KVCacheF32, key: readonly f32_buf, value: readonly f32_buf) -> int {
+  let stride=c.heads*c.head_dim
+  if c.capacity<1 || c.used>=c.capacity || len(key)!=stride || len(value)!=stride {return 0}
+  let base=c.used*stride
+  if buf_copy(c.keys,base,key,0,stride)!=stride || buf_copy(c.values,base,value,0,stride)!=stride {return 0}
+  c.used+=1
+  return 1
+}
+
+/// Computes single-pass online-softmax grouped-query attention in `f32_buf` (no score buffer).
+pub fn kv_f32_attention_into(c: KVCacheF32, query: readonly f32_buf, n_heads: int, mut out: f32_buf) -> int {
+  let d=c.head_dim
+  let kv_heads=c.heads
+  if c.capacity<1 || c.used<1 || n_heads<1 || kv_heads<1 || n_heads%kv_heads!=0 || len(query)!=n_heads*d || len(out)!=n_heads*d || query==out {return 0}
+  let gqa=n_heads/kv_heads
+  let kv_stride=kv_heads*d
+  let scale=1.0/sqrt(float(d))
+  for h in 0..n_heads {
+    let kv_h=h/gqa
+    let q_h=query[h*d..(h+1)*d]
+    mut out_h=out[h*d..(h+1)*d]
+    buf_fill(out_h,0.0)
+    let k0=c.keys[kv_h*d..kv_h*d+d]
+    let v0=c.values[kv_h*d..kv_h*d+d]
+    mut m=f32_dot(q_h,k0)*scale
+    mut l=1.0
+    f32_axpy(out_h,v0,1.0)
+    for t in 1..c.used {
+      let off=t*kv_stride+kv_h*d
+      let kt=c.keys[off..off+d]
+      let vt=c.values[off..off+d]
+      let sc=f32_dot(q_h,kt)*scale
+      if sc>m {
+        let rescale=exp(m-sc)
+        for i in 0..d {out_h[i]=out_h[i]*rescale}
+        l=l*rescale+1.0
+        m=sc
+        f32_axpy(out_h,vt,1.0)
+      } else {
+        let w=exp(sc-m)
+        l+=w
+        f32_axpy(out_h,vt,w)
+      }
+    }
+    let inv_l=1.0/l
+    for i in 0..d {out_h[i]=out_h[i]*inv_l}
+  }
+  return 1
+}
+
+/// # Quantized Matrix Weight (`0=F32`, `8=Q8_0`, `2=Q4_0`)
+readonly struct QuantWeight { pub qtype: int, pub rows: int, pub cols: int, pub f32_data: readonly f32_buf, pub q_data: readonly u8_buf }
+
+/// Wraps an `f32_buf` matrix `[rows, cols]` as a `QuantWeight`.
+pub fn qw_f32(w: readonly f32_buf, rows: int, cols: int) -> QuantWeight {
+  return QuantWeight{qtype:0,rows:rows,cols:cols,f32_data:w,q_data:u8_buf(0)}
+}
+
+/// Wraps a GGML `Q8_0` byte buffer `[rows, cols]` as a `QuantWeight`.
+pub fn qw_q8_0(w: readonly u8_buf, rows: int, cols: int) -> QuantWeight {
+  return QuantWeight{qtype:8,rows:rows,cols:cols,f32_data:f32_buf(0),q_data:w}
+}
+
+/// Wraps a GGML `Q4_0` byte buffer `[rows, cols]` as a `QuantWeight`.
+pub fn qw_q4_0(w: readonly u8_buf, rows: int, cols: int) -> QuantWeight {
+  return QuantWeight{qtype:2,rows:rows,cols:cols,f32_data:f32_buf(0),q_data:w}
+}
+
+/// # Float32 / Quantized Transformer Layer Weights
+readonly struct TransformerWeightsF32 { pub dim: int, pub n_heads: int, pub n_kv_heads: int, pub head_dim: int, pub hidden_dim: int, pub norm_attn: readonly f32_buf, pub norm_ffn: readonly f32_buf, pub wq: QuantWeight, pub wk: QuantWeight, pub wv: QuantWeight, pub wo: QuantWeight, pub w_gate: QuantWeight, pub w_up: QuantWeight, pub w_down: QuantWeight }
+
+/// # Float32 Transformer Layer Scratch Buffers
+struct TransformerScratchF32 { pub readonly xb: f32_buf, pub readonly q: f32_buf, pub readonly k: f32_buf, pub readonly v: f32_buf, pub readonly attn_out: f32_buf, pub readonly proj: f32_buf, pub readonly gate: f32_buf, pub readonly up: f32_buf }
+
+/// Allocates reusable `f32_buf` scratch space for `transformer_layer_f32_into`.
+pub fn transformer_scratch_f32(dim: int, n_heads: int, n_kv_heads: int, head_dim: int, hidden_dim: int) -> TransformerScratchF32 {
+  if dim<1 || n_heads<1 || n_kv_heads<1 || head_dim<2 || head_dim%2!=0 || hidden_dim<1 || n_heads%n_kv_heads!=0 {
+    return TransformerScratchF32{xb:f32_buf(0),q:f32_buf(0),k:f32_buf(0),v:f32_buf(0),attn_out:f32_buf(0),proj:f32_buf(0),gate:f32_buf(0),up:f32_buf(0)}
+  }
+  let q_dim=n_heads*head_dim
+  let kv_dim=n_kv_heads*head_dim
+  return TransformerScratchF32{xb:f32_buf(dim),q:f32_buf(q_dim),k:f32_buf(kv_dim),v:f32_buf(kv_dim),attn_out:f32_buf(q_dim),proj:f32_buf(dim),gate:f32_buf(hidden_dim),up:f32_buf(hidden_dim)}
+}
+
+fn _tqw_proj(w: QuantWeight, x: readonly f32_buf, mut out: f32_buf) -> int {
+  return linear_q_f32(w.f32_data,w.q_data,w.qtype,x,out,w.rows,w.cols)
+}
+
+/// Runs one `f32`/quantized pre-norm GQA + RoPE + SwiGLU decoder layer step in place on `x`.
+pub fn transformer_layer_f32_into(mut x: f32_buf, w: TransformerWeightsF32, mut kv: KVCacheF32, mut sc: TransformerScratchF32, pos: int, rope_base: float, eps: float) -> int {
+  let dim=w.dim
+  let n_heads=w.n_heads
+  let n_kv=w.n_kv_heads
+  let hd=w.head_dim
+  let q_dim=n_heads*hd
+  let kv_dim=n_kv*hd
+  if dim<1 || len(x)!=dim || pos<0 || rope_base<=0.0 || eps<=0.0 || kv.heads!=n_kv || kv.head_dim!=hd {return 0}
+  if len(sc.xb)!=dim || len(sc.q)!=q_dim || len(sc.k)!=kv_dim || len(sc.v)!=kv_dim || len(sc.attn_out)!=q_dim || len(sc.proj)!=dim {return 0}
+  if !f32_rms_norm(x,w.norm_attn,eps,sc.xb) {return 0}
+  if !_tqw_proj(w.wq,sc.xb,sc.q) || !_tqw_proj(w.wk,sc.xb,sc.k) || !_tqw_proj(w.wv,sc.xb,sc.v) {return 0}
+  if !f32_rope(sc.q,n_heads,hd,pos,rope_base,1) || !f32_rope(sc.k,n_kv,hd,pos,rope_base,1) {return 0}
+  if !kv_f32_push(kv,sc.k,sc.v) {return 0}
+  if !kv_f32_attention_into(kv,sc.q,n_heads,sc.attn_out) {return 0}
+  if !_tqw_proj(w.wo,sc.attn_out,sc.proj) || !f32_axpy(x,sc.proj,1.0) {return 0}
+  if !f32_rms_norm(x,w.norm_ffn,eps,sc.xb) {return 0}
+  if !_tqw_proj(w.w_gate,sc.xb,sc.gate) || !_tqw_proj(w.w_up,sc.xb,sc.up) {return 0}
+  if !f32_swiglu(sc.gate,sc.up,sc.gate) {return 0}
+  if !_tqw_proj(w.w_down,sc.gate,sc.proj) || !f32_axpy(x,sc.proj,1.0) {return 0}
+  return 1
+}
