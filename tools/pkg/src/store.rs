@@ -108,16 +108,80 @@ pub struct GcReport {
 /// Skips `.git`, `target`, `vendor`, and `.DS_Store`. Rejects symbolic links.
 pub fn read_dir_tree(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, StoreError> {
     let mut out = BTreeMap::new();
-    collect_dir(root, "", &mut out)?;
+    collect_dir_inner(root, "", true, &mut out)?;
     Ok(out)
 }
 
-fn collect_dir(
+fn read_cas_dir_tree(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, StoreError> {
+    let mut out = BTreeMap::new();
+    collect_dir_inner(root, "", false, &mut out)?;
+    Ok(out)
+}
+
+fn collect_dir_entry(
+    name: String,
+    path: PathBuf,
+    ftype: fs::FileType,
+    rel_prefix: &str,
+    skip_subpackages: bool,
+    out: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), StoreError> {
+    let (is_symlink, is_dir, is_file) =
+        if ftype.is_symlink() || ftype.is_dir() || ftype.is_file() {
+            (ftype.is_symlink(), ftype.is_dir(), ftype.is_file())
+        } else {
+            let meta = fs::symlink_metadata(&path).map_err(|e| StoreError::io(&path, &e))?;
+            (meta.file_type().is_symlink(), meta.is_dir(), meta.is_file())
+        };
+    if is_symlink {
+        return Err(StoreError::UnsafeSymlink(path));
+    }
+    let rel_posix = if rel_prefix.is_empty() {
+        name
+    } else {
+        format!("{rel_prefix}/{name}")
+    };
+    if is_dir {
+        if skip_subpackages && (path.join("Rush.toml").is_file() || path.join("rush.pkg").is_file())
+        {
+            return Ok(());
+        }
+        collect_dir_inner(&path, &rel_posix, skip_subpackages, out)?;
+    } else if is_file {
+        validate_rel_path(&rel_posix)?;
+        let bytes = fs::read(&path).map_err(|e| StoreError::io(&path, &e))?;
+        out.insert(rel_posix, bytes);
+    }
+    Ok(())
+}
+
+fn collect_dir_inner(
     dir: &Path,
     rel_prefix: &str,
+    skip_subpackages: bool,
     out: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<(), StoreError> {
     let entries = fs::read_dir(dir).map_err(|e| StoreError::io(dir, &e))?;
+    if !skip_subpackages {
+        for entry in entries {
+            let entry = entry.map_err(|e| StoreError::io(dir, &e))?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if matches!(
+                name.as_str(),
+                ".git" | ".rush" | "target" | "vendor" | ".DS_Store"
+            ) {
+                continue;
+            }
+            let ftype = entry
+                .file_type()
+                .map_err(|e| StoreError::io(entry.path(), &e))?;
+            collect_dir_entry(name, entry.path(), ftype, rel_prefix, false, out)?;
+        }
+        return Ok(());
+    }
+
     let mut items = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| StoreError::io(dir, &e))?;
@@ -138,31 +202,7 @@ fn collect_dir(
     items.sort_by(|a, b| a.0.cmp(&b.0));
 
     for (name, path, ftype) in items {
-        let (is_symlink, is_dir, is_file) =
-            if ftype.is_symlink() || ftype.is_dir() || ftype.is_file() {
-                (ftype.is_symlink(), ftype.is_dir(), ftype.is_file())
-            } else {
-                let meta = fs::symlink_metadata(&path).map_err(|e| StoreError::io(&path, &e))?;
-                (meta.file_type().is_symlink(), meta.is_dir(), meta.is_file())
-            };
-        if is_symlink {
-            return Err(StoreError::UnsafeSymlink(path));
-        }
-        let rel_posix = if rel_prefix.is_empty() {
-            name
-        } else {
-            format!("{rel_prefix}/{name}")
-        };
-        if is_dir {
-            if path.join("Rush.toml").is_file() || path.join("rush.pkg").is_file() {
-                continue;
-            }
-            collect_dir(&path, &rel_posix, out)?;
-        } else if is_file {
-            validate_rel_path(&rel_posix)?;
-            let bytes = fs::read(&path).map_err(|e| StoreError::io(&path, &e))?;
-            out.insert(rel_posix, bytes);
-        }
+        collect_dir_entry(name, path, ftype, rel_prefix, true, out)?;
     }
     Ok(())
 }
@@ -199,9 +239,7 @@ impl CasStore {
 
     /// Computes the directory path for `hash`.
     pub fn entry_path(&self, hash: &ContentHash) -> PathBuf {
-        let hex_bytes = hash.to_hex_bytes();
-        let hex = std::str::from_utf8(&hex_bytes).expect("ASCII hex");
-        self.root.join("sha256").join(&hex[..2]).join(hex)
+        hash.sharded_path(&self.root, &["sha256"], "")
     }
 
     /// Returns `true` if a directory exists for `hash`.
@@ -221,25 +259,36 @@ impl CasStore {
         }
 
         let tmp_root = self.root.join("tmp");
-        fs::create_dir_all(&tmp_root).map_err(|e| StoreError::io(&tmp_root, &e))?;
         let seq = STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
         let stage = tmp_root.join(format!("stage-{}-{seq}", std::process::id()));
-        if stage.exists() {
-            remove_tree_writable(&stage)?;
+        match fs::create_dir(&stage) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir_all(&tmp_root).map_err(|err| StoreError::io(&tmp_root, &err))?;
+                fs::create_dir(&stage).map_err(|err| StoreError::io(&stage, &err))?;
+            }
+            Err(_) => {
+                if stage.exists() {
+                    remove_tree_writable(&stage)?;
+                }
+                fs::create_dir_all(&tmp_root).map_err(|err| StoreError::io(&tmp_root, &err))?;
+                fs::create_dir(&stage).map_err(|err| StoreError::io(&stage, &err))?;
+            }
         }
-        fs::create_dir_all(&stage).map_err(|e| StoreError::io(&stage, &e))?;
 
         let write_result = (|| -> Result<(), StoreError> {
             let mut created_dirs: BTreeSet<&Path> = BTreeSet::new();
+            let mut full = PathBuf::with_capacity(stage.as_os_str().len() + 64);
+            full.push(&stage);
             for (rel, bytes) in files {
+                full.push(rel);
                 if let Some(rel_parent) = Path::new(rel.as_str()).parent()
                     && !rel_parent.as_os_str().is_empty()
                     && created_dirs.insert(rel_parent)
+                    && let Some(parent_abs) = full.parent()
                 {
-                    let dir = stage.join(rel_parent);
-                    fs::create_dir_all(&dir).map_err(|e| StoreError::io(&dir, &e))?;
+                    fs::create_dir_all(parent_abs).map_err(|e| StoreError::io(parent_abs, &e))?;
                 }
-                let full = stage.join(rel);
                 #[cfg(unix)]
                 {
                     use std::io::Write;
@@ -261,6 +310,10 @@ impl CasStore {
                     perms.set_readonly(true);
                     fs::set_permissions(&full, perms).map_err(|e| StoreError::io(&full, &e))?;
                 }
+                let depth = rel.bytes().filter(|&b| b == b'/').count() + 1;
+                for _ in 0..depth {
+                    full.pop();
+                }
             }
             Ok(())
         })();
@@ -269,20 +322,24 @@ impl CasStore {
             return Err(err);
         }
 
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(|e| StoreError::io(parent, &e))?;
-        }
-        if dest.exists() {
-            if self.get_tree(&hash).is_ok() {
-                let _ = remove_tree_writable(&stage);
-                return Ok(hash);
-            }
-            remove_tree_writable(&dest)?;
-        }
         if let Err(err) = fs::rename(&stage, &dest) {
-            if dest.exists() && self.get_tree(&hash).is_ok() {
-                let _ = remove_tree_writable(&stage);
-                return Ok(hash);
+            if err.kind() == std::io::ErrorKind::NotFound
+                && let Some(parent) = dest.parent()
+            {
+                fs::create_dir_all(parent).map_err(|e| StoreError::io(parent, &e))?;
+                if fs::rename(&stage, &dest).is_ok() {
+                    return Ok(hash);
+                }
+            }
+            if dest.exists() {
+                if self.get_tree(&hash).is_ok() {
+                    let _ = remove_tree_writable(&stage);
+                    return Ok(hash);
+                }
+                remove_tree_writable(&dest)?;
+                if fs::rename(&stage, &dest).is_ok() {
+                    return Ok(hash);
+                }
             }
             let _ = remove_tree_writable(&stage);
             return Err(StoreError::io(&dest, &err));
@@ -300,7 +357,7 @@ impl CasStore {
         if !dir.is_dir() {
             return Err(StoreError::MissingEntry(*expected));
         }
-        let files = read_dir_tree(&dir)?;
+        let files = read_cas_dir_tree(&dir)?;
         let actual = hash_source_tree(&files);
         if &actual != expected {
             return Err(StoreError::CorruptedEntry {

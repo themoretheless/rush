@@ -439,39 +439,34 @@ impl ModuleBundle {
             } else {
                 Some(loaded_trees.remove(pkg_key).expect("loaded above"))
             };
-            let files_ref = owned_ext_files.as_ref().unwrap_or(root_files);
             let sub_maps = &sub_maps_by_pkg[pkg_key];
 
             let mut base_imports = BTreeMap::new();
+            let mut base_emit_deps = Vec::with_capacity(resolved.direct_deps.len());
+            let mut base_seen_entries = BTreeSet::new();
             for (alias, (dep_id, dep_epoch, _)) in &resolved.direct_deps {
                 let dep_pkg = &packages[&(dep_id.clone(), *dep_epoch)];
                 base_imports.insert(alias.clone(), dep_pkg.entry.clone());
                 for (sub_path, sub_key) in &dep_pkg.public_submodules {
                     base_imports.insert(format!("{alias}.{sub_path}"), sub_key.clone());
                 }
+                if base_seen_entries.insert(&dep_pkg.entry) {
+                    base_emit_deps.push(dep_pkg.entry.clone());
+                }
             }
             for (sub_path, sub_key) in &sub_maps.all_submodules {
                 base_imports.insert(format!("self.{sub_path}"), sub_key.clone());
             }
 
-            for (rel_path, bytes) in files_ref {
-                if !rel_path.ends_with(".r") {
-                    continue;
-                }
-                let source = std::str::from_utf8(bytes)
-                    .map_err(|_| BundleError::InvalidUtf8 {
-                        package: resolved.id.clone(),
-                        path: rel_path.clone(),
-                    })?
-                    .to_string();
-
+            let mut push_module = |rel_path: String, source: String| -> Result<(), BundleError> {
                 let mut mod_imports = base_imports.clone();
-                if let Some(direct_children) = sub_maps.children_by_rel_path.get(rel_path) {
-                    for (child_name, child_key) in direct_children {
+                let direct_children = sub_maps.children_by_rel_path.get(&rel_path);
+                if let Some(children) = direct_children {
+                    for (child_name, child_key) in children {
                         if mod_imports.contains_key(child_name) {
                             return Err(BundleError::ImportNameCollision {
                                 package: resolved.id.clone(),
-                                module: rel_path.clone(),
+                                module: rel_path,
                                 name: child_name.clone(),
                             });
                         }
@@ -482,12 +477,11 @@ impl ModuleBundle {
                 let mod_key = ModuleKey {
                     package: resolved.id.clone(),
                     epoch: resolved.epoch,
-                    rel_path: rel_path.clone(),
+                    rel_path,
                 };
                 let mut seen_deps = BTreeSet::new();
-                let mut emit_deps = Vec::new();
-                for (dep_id, dep_epoch, _) in resolved.direct_deps.values() {
-                    let entry_key = &packages[&(dep_id.clone(), *dep_epoch)].entry;
+                let mut emit_deps = Vec::with_capacity(base_emit_deps.len());
+                for entry_key in &base_emit_deps {
                     if *entry_key != mod_key && seen_deps.insert(entry_key.clone()) {
                         emit_deps.push(entry_key.clone());
                     }
@@ -507,8 +501,8 @@ impl ModuleBundle {
                         }
                     }
                 }
-                if let Some(direct_children) = sub_maps.children_by_rel_path.get(rel_path) {
-                    for (_, child_key) in direct_children {
+                if let Some(children) = direct_children {
+                    for (_, child_key) in children {
                         if *child_key != mod_key && seen_deps.insert(child_key.clone()) {
                             emit_deps.push(child_key.clone());
                         }
@@ -523,6 +517,33 @@ impl ModuleBundle {
                         emit_deps,
                     },
                 );
+                Ok(())
+            };
+
+            if let Some(ext_files) = owned_ext_files {
+                for (rel_path, bytes) in ext_files {
+                    if !rel_path.ends_with(".r") {
+                        continue;
+                    }
+                    let source = String::from_utf8(bytes).map_err(|_| BundleError::InvalidUtf8 {
+                        package: resolved.id.clone(),
+                        path: rel_path.clone(),
+                    })?;
+                    push_module(rel_path, source)?;
+                }
+            } else {
+                for (rel_path, bytes) in root_files {
+                    if !rel_path.ends_with(".r") {
+                        continue;
+                    }
+                    let source = std::str::from_utf8(bytes)
+                        .map_err(|_| BundleError::InvalidUtf8 {
+                            package: resolved.id.clone(),
+                            path: rel_path.clone(),
+                        })?
+                        .to_string();
+                    push_module(rel_path.clone(), source)?;
+                }
             }
         }
 

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 const INITIAL_STATE: [u32; 8] = [
@@ -241,6 +242,32 @@ impl ContentHash {
         for (i, &byte) in self.0.iter().enumerate() {
             out[i * 2] = HEX[(byte >> 4) as usize];
             out[i * 2 + 1] = HEX[(byte & 0x0f) as usize];
+        }
+        out
+    }
+
+    /// Builds `<root>/<prefixes...>/<first-2-hex>/<full-64-hex><ext>` in one allocation.
+    pub(crate) fn sharded_path(&self, root: &Path, prefixes: &[&str], ext: &str) -> PathBuf {
+        let hex_bytes = self.to_hex_bytes();
+        let hex = std::str::from_utf8(&hex_bytes).expect("ASCII hex");
+        let extra = prefixes.iter().map(|p| p.len() + 1).sum::<usize>() + 70 + ext.len();
+        let mut out = PathBuf::with_capacity(root.as_os_str().len() + extra);
+        out.push(root);
+        for prefix in prefixes {
+            out.push(prefix);
+        }
+        out.push(&hex[..2]);
+        let ext_b = ext.as_bytes();
+        if ext_b.is_empty() {
+            out.push(hex);
+        } else if ext_b.len() <= 8 {
+            let mut file = [0u8; 72];
+            file[..64].copy_from_slice(&hex_bytes);
+            file[64..64 + ext_b.len()].copy_from_slice(ext_b);
+            let file_s = std::str::from_utf8(&file[..64 + ext_b.len()]).expect("ASCII hex/ext");
+            out.push(file_s);
+        } else {
+            out.push(format!("{hex}{ext}"));
         }
         out
     }

@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::OnceLock;
 
 use crate::core::{ApiEpoch, PackageId, Version, VersionReq};
@@ -117,6 +117,8 @@ impl GitStore {
                     "--git-dir",
                     mirror.to_string_lossy().as_ref(),
                     "fetch",
+                    "-q",
+                    "--no-auto-gc",
                     "--prune",
                     "--tags",
                     "--",
@@ -337,19 +339,17 @@ impl GitStore {
         mirror_dir: &Path,
         oid: &GitOid,
     ) -> Result<Vec<TreeBlobEntry>, GitError> {
-        let raw = run_git_bytes(
-            None,
-            [
-                "--git-dir",
-                mirror_dir.to_string_lossy().as_ref(),
-                "ls-tree",
-                "-r",
-                "-z",
-                "--",
-                oid.as_str(),
-            ],
-        )?;
-        parse_ls_tree_entries(&raw, oid.as_str())
+        let mut batch = BatchCatFile::spawn(mirror_dir)?;
+        self.list_commit_entries_with_batch(oid, &mut batch)
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(super) fn list_commit_entries_with_batch(
+        &self,
+        oid: &GitOid,
+        batch: &mut BatchCatFile,
+    ) -> Result<Vec<TreeBlobEntry>, GitError> {
+        batch.list_tree_recursive(&format!("{oid}^{{tree}}"))
     }
 
     #[allow(clippy::result_large_err)]
@@ -358,6 +358,17 @@ impl GitStore {
         mirror_dir: &Path,
         entries: &[TreeBlobEntry],
         subdir: Option<&str>,
+    ) -> Result<PackageFileMap, GitError> {
+        let mut batch = BatchCatFile::spawn(mirror_dir)?;
+        self.read_tree_files_from_entries_with_batch(entries, subdir, &mut batch)
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(super) fn read_tree_files_from_entries_with_batch(
+        &self,
+        entries: &[TreeBlobEntry],
+        subdir: Option<&str>,
+        batch: &mut BatchCatFile,
     ) -> Result<PackageFileMap, GitError> {
         if let Some(sub) = subdir {
             validate_subdir(sub).map_err(GitError::InvalidSubdir)?;
@@ -388,7 +399,7 @@ impl GitStore {
         if blobs.is_empty() {
             return Ok(BTreeMap::new());
         }
-        read_blobs_batch(mirror_dir, &blobs)
+        batch.read_blobs(&blobs)
     }
 
     /// Reads all regular files under `oid` (or `oid:subdir`) safely without touching the working tree.
@@ -401,26 +412,25 @@ impl GitStore {
         oid: &GitOid,
         subdir: Option<&str>,
     ) -> Result<BTreeMap<String, Vec<u8>>, GitError> {
+        let mut batch = BatchCatFile::spawn(mirror_dir)?;
+        self.read_tree_files_with_batch(oid, subdir, &mut batch)
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(super) fn read_tree_files_with_batch(
+        &self,
+        oid: &GitOid,
+        subdir: Option<&str>,
+        batch: &mut BatchCatFile,
+    ) -> Result<BTreeMap<String, Vec<u8>>, GitError> {
         if let Some(sub) = subdir {
             validate_subdir(sub).map_err(GitError::InvalidSubdir)?;
         }
         let tree_spec = match subdir {
             Some(sub) => format!("{oid}:{sub}"),
-            None => oid.to_string(),
+            None => format!("{oid}^{{tree}}"),
         };
-        let raw = run_git_bytes(
-            None,
-            [
-                "--git-dir",
-                mirror_dir.to_string_lossy().as_ref(),
-                "ls-tree",
-                "-r",
-                "-z",
-                "--",
-                &tree_spec,
-            ],
-        )?;
-        let entries = parse_ls_tree_entries(&raw, &tree_spec)?;
+        let entries = batch.list_tree_recursive(&tree_spec)?;
         let mut blobs = Vec::new();
         for e in entries {
             if e.mode == "120000" || e.mode == "160000" {
@@ -438,7 +448,7 @@ impl GitStore {
         if blobs.is_empty() {
             return Ok(BTreeMap::new());
         }
-        read_blobs_batch(mirror_dir, &blobs)
+        batch.read_blobs(&blobs)
     }
 
     fn meta_cache_path(
@@ -452,13 +462,11 @@ impl GitStore {
             subdir.unwrap_or(""),
             epoch_hint.map(|e| e.to_string()).unwrap_or_default()
         );
-        let digest = hash_bytes("rush-git-meta-v2", key_input.as_bytes());
-        let hex_bytes = digest.to_hex_bytes();
-        let hex = std::str::from_utf8(&hex_bytes).expect("ASCII hex");
-        self.cache_dir
-            .join("meta")
-            .join(&hex[..2])
-            .join(format!("{hex}.meta"))
+        hash_bytes("rush-git-meta-v2", key_input.as_bytes()).sharded_path(
+            &self.cache_dir,
+            &["meta"],
+            ".meta",
+        )
     }
 
     pub(super) fn try_read_commit_meta_cache_only(
@@ -489,22 +497,26 @@ impl GitStore {
         epoch_hint: Option<ApiEpoch>,
         known_commit_ts: Option<u64>,
         commit_entries: Option<&[TreeBlobEntry]>,
+        batch: Option<&mut BatchCatFile>,
     ) -> Result<CachedCommitMeta, GitError> {
-        let files = match commit_entries {
-            Some(entries) => self.read_tree_files_from_entries(mirror_dir, entries, subdir)?,
-            None => self.read_tree_files(mirror_dir, oid, subdir)?,
+        let files = match (commit_entries, batch) {
+            (Some(entries), Some(b)) => {
+                self.read_tree_files_from_entries_with_batch(entries, subdir, b)?
+            }
+            (Some(entries), None) => {
+                self.read_tree_files_from_entries(mirror_dir, entries, subdir)?
+            }
+            (None, Some(b)) => self.read_tree_files_with_batch(oid, subdir, b)?,
+            (None, None) => self.read_tree_files(mirror_dir, oid, subdir)?,
         };
-        let (manifest_name, manifest_bytes) = if let Some(b) = files.get("Rush.toml") {
-            ("Rush.toml", b.clone())
-        } else if let Some(b) = files.get("rush.pkg") {
-            ("rush.pkg", b.clone())
-        } else {
+        let Some((manifest_name, manifest_raw)) = PackageManifest::find_manifest_in_tree(&files) else {
             return Err(GitError::ManifestMissing {
                 url: url.to_string(),
                 commit: oid.clone(),
                 subdir: subdir.map(str::to_string),
             });
         };
+        let manifest_bytes = manifest_raw.to_vec();
         let content_hash = hash_source_tree(&files);
         let api_hash = std::str::from_utf8(&manifest_bytes)
             .ok()
@@ -533,13 +545,11 @@ impl GitStore {
     }
 
     fn workspace_index_cache_path(&self, oid: &GitOid) -> PathBuf {
-        let digest = hash_bytes("rush-git-ws-v1", oid.as_str().as_bytes());
-        let hex_bytes = digest.to_hex_bytes();
-        let hex = std::str::from_utf8(&hex_bytes).expect("ASCII hex");
-        self.cache_dir
-            .join("ws")
-            .join(&hex[..2])
-            .join(format!("{hex}.ws"))
+        hash_bytes("rush-git-ws-v1", oid.as_str().as_bytes()).sharded_path(
+            &self.cache_dir,
+            &["ws"],
+            ".ws",
+        )
     }
 
     pub(super) fn try_read_workspace_index_cache_only(
@@ -557,7 +567,16 @@ impl GitStore {
         mirror_dir: &Path,
         oid: &GitOid,
         commit_entries: &[TreeBlobEntry],
+        batch: Option<&mut BatchCatFile>,
     ) -> Result<Vec<WorkspaceManifestEntry>, GitError> {
+        let mut owned_batch;
+        let batch_ref = match batch {
+            Some(b) => b,
+            None => {
+                owned_batch = BatchCatFile::spawn(mirror_dir)?;
+                &mut owned_batch
+            }
+        };
         let mut root_manifest: Option<(String, String)> = None;
         let mut candidate_manifests: BTreeMap<String, (String, String)> = BTreeMap::new();
         for e in commit_entries {
@@ -580,7 +599,7 @@ impl GitStore {
         let mut entries = Vec::new();
         let mut workspace_members: Vec<String> = Vec::new();
         if let Some((root_name, root_oid)) = root_manifest {
-            let fetched = read_blobs_batch(mirror_dir, &[(root_name.clone(), root_oid)])?;
+            let fetched = batch_ref.read_blobs(&[(root_name.clone(), root_oid)])?;
             if let Some(root_bytes) = fetched.get(&root_name)
                 && let Ok(root_str) = std::str::from_utf8(root_bytes)
             {
@@ -618,7 +637,7 @@ impl GitStore {
         }
 
         if !to_fetch.is_empty() {
-            let blobs = read_blobs_batch(mirror_dir, &to_fetch)?;
+            let blobs = batch_ref.read_blobs(&to_fetch)?;
             for (rel_path, raw_manifest) in blobs {
                 let Some((dir, flags)) = selected_flags.get(&rel_path) else {
                     continue;
@@ -655,7 +674,7 @@ impl GitStore {
             return Ok(entries);
         }
         let commit_entries = self.list_commit_entries(mirror_dir, oid)?;
-        self.build_workspace_index_cached(mirror_dir, oid, &commit_entries)
+        self.build_workspace_index_cached(mirror_dir, oid, &commit_entries, None)
     }
 
     /// Discovers which subdirectory (or `None` for repo root) holds `target_pkg` at commit `oid`.
@@ -702,7 +721,7 @@ impl GitStore {
         tag_prefix: Option<&str>,
     ) -> Result<(IndexEntry, BTreeMap<String, Vec<u8>>), GitError> {
         let (entry, maybe_files) = self.load_index_entry_meta_only(
-            mirror_dir, url, subdir, oid, tag_info, channel, tag_prefix, None, None,
+            mirror_dir, url, subdir, oid, tag_info, channel, tag_prefix, None, None, None, None,
         )?;
         let files = match maybe_files {
             Some(f) => f,
@@ -723,21 +742,27 @@ impl GitStore {
         tag_prefix: Option<&str>,
         known_commit_ts: Option<u64>,
         commit_entries: Option<&[TreeBlobEntry]>,
+        preloaded_meta: Option<CachedCommitMeta>,
+        batch: Option<&mut BatchCatFile>,
     ) -> Result<(IndexEntry, Option<PackageFileMap>), GitError> {
         let epoch_hint = tag_info
             .map(|(_, v)| v.api_epoch())
             .or_else(|| channel.and_then(parse_channel_epoch));
-        let cached_meta = match self.try_read_commit_meta_cache_only(oid, subdir, epoch_hint) {
+        let cached_meta = match preloaded_meta {
             Some(hit) => hit,
-            None => self.build_commit_meta_cached(
-                mirror_dir,
-                url,
-                oid,
-                subdir,
-                epoch_hint,
-                known_commit_ts,
-                commit_entries,
-            )?,
+            None => match self.try_read_commit_meta_cache_only(oid, subdir, epoch_hint) {
+                Some(hit) => hit,
+                None => self.build_commit_meta_cached(
+                    mirror_dir,
+                    url,
+                    oid,
+                    subdir,
+                    epoch_hint,
+                    known_commit_ts,
+                    commit_entries,
+                    batch,
+                )?,
+            },
         };
         let manifest_str = std::str::from_utf8(&cached_meta.manifest_bytes).map_err(|_| {
             GitError::ManifestInvalid {
@@ -923,44 +948,6 @@ impl GitStore {
 }
 
 #[allow(clippy::result_large_err)]
-fn parse_ls_tree_entries(raw: &[u8], tree_spec: &str) -> Result<Vec<TreeBlobEntry>, GitError> {
-    let mut entries = Vec::new();
-    for entry in raw.split(|b| *b == 0) {
-        if entry.is_empty() {
-            continue;
-        }
-        let tab_pos =
-            entry
-                .iter()
-                .position(|b| *b == b'\t')
-                .ok_or_else(|| GitError::CommandFailed {
-                    args: format!("ls-tree {tree_spec}"),
-                    stderr: "malformed ls-tree record missing tab".to_string(),
-                })?;
-        let meta = std::str::from_utf8(&entry[..tab_pos]).map_err(|_| GitError::CommandFailed {
-            args: format!("ls-tree {tree_spec}"),
-            stderr: "non-UTF-8 ls-tree metadata".to_string(),
-        })?;
-        let rel_path =
-            std::str::from_utf8(&entry[tab_pos + 1..]).map_err(|_| GitError::CommandFailed {
-                args: format!("ls-tree {tree_spec}"),
-                stderr: "non-UTF-8 file path in git tree".to_string(),
-            })?;
-        let mut parts = meta.split_whitespace();
-        let mode = parts.next().unwrap_or("");
-        let obj_type = parts.next().unwrap_or("");
-        let blob_oid = parts.next().unwrap_or("");
-        entries.push(TreeBlobEntry {
-            mode: mode.to_string(),
-            is_blob: obj_type == "blob",
-            path: rel_path.to_string(),
-            blob_oid: blob_oid.to_string(),
-        });
-    }
-    Ok(entries)
-}
-
-#[allow(clippy::result_large_err)]
 pub(super) fn select_subdir_from_ws_entries(
     entries: &[WorkspaceManifestEntry],
     url: &GitUrl,
@@ -1044,126 +1031,281 @@ pub(crate) fn match_workspace_member(pattern: &str, dir: &str) -> bool {
     }
 }
 
-#[allow(clippy::result_large_err)]
-fn read_blobs_batch(
-    mirror_dir: &Path,
-    blobs: &[(String, String)],
-) -> Result<BTreeMap<String, Vec<u8>>, GitError> {
-    let mut child = Command::new(git_binary())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args([
-            "--git-dir",
-            mirror_dir.to_string_lossy().as_ref(),
-            "cat-file",
-            "--batch",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| GitError::CommandFailed {
-            args: "cat-file --batch".to_string(),
-            stderr: e.to_string(),
-        })?;
+/// Persistent `git cat-file --batch` worker eliminating per-call subprocess and thread spawns.
+pub(super) struct BatchCatFile {
+    child: Child,
+    writer: Option<BufWriter<ChildStdin>>,
+    reader: BufReader<ChildStdout>,
+}
 
-    let mut stdin = child.stdin.take().ok_or_else(|| GitError::CommandFailed {
-        args: "cat-file --batch".to_string(),
-        stderr: "missing stdin pipe".to_string(),
-    })?;
-    let stdout = child.stdout.take().ok_or_else(|| GitError::CommandFailed {
-        args: "cat-file --batch".to_string(),
-        stderr: "missing stdout pipe".to_string(),
-    })?;
-    let mut stderr = child.stderr.take();
+impl Drop for BatchCatFile {
+    fn drop(&mut self) {
+        drop(self.writer.take());
+        let _ = self.child.wait();
+    }
+}
 
-    let files_result: Result<BTreeMap<String, Vec<u8>>, GitError> = std::thread::scope(|scope| {
-        let writer = scope.spawn(move || -> std::io::Result<()> {
-            for (_, oid) in blobs {
-                writeln!(stdin, "{oid}")?;
-            }
-            stdin.flush()?;
-            drop(stdin);
-            Ok(())
-        });
-
-        let mut reader = BufReader::new(stdout);
-        let mut files = BTreeMap::new();
-        for (rel_path, expected_oid) in blobs {
-            let mut header = String::new();
-            let read_n = reader
-                .read_line(&mut header)
-                .map_err(|e| GitError::CommandFailed {
-                    args: "cat-file --batch".to_string(),
-                    stderr: e.to_string(),
-                })?;
-            if read_n == 0 {
-                return Err(GitError::CommandFailed {
-                    args: "cat-file --batch".to_string(),
-                    stderr: format!("unexpected EOF reading blob {expected_oid}"),
-                });
-            }
-            let header_trimmed = header.trim_end_matches(['\r', '\n']);
-            let parts: Vec<&str> = header_trimmed.split_whitespace().collect();
-            if parts.len() != 3 || parts[1] != "blob" {
-                return Err(GitError::CommandFailed {
-                    args: "cat-file --batch".to_string(),
-                    stderr: format!("unexpected cat-file header '{header_trimmed}'"),
-                });
-            }
-            let size: usize = parts[2].parse().map_err(|_| GitError::CommandFailed {
+impl BatchCatFile {
+    #[allow(clippy::result_large_err)]
+    pub(super) fn spawn(mirror_dir: &Path) -> Result<Self, GitError> {
+        let mut child = Command::new(git_binary())
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args([
+                "--git-dir",
+                mirror_dir.to_string_lossy().as_ref(),
+                "cat-file",
+                "--batch",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| GitError::CommandFailed {
                 args: "cat-file --batch".to_string(),
-                stderr: format!("invalid blob size in '{header_trimmed}'"),
+                stderr: e.to_string(),
             })?;
-            let mut buf = vec![0u8; size];
-            reader
-                .read_exact(&mut buf)
-                .map_err(|e| GitError::CommandFailed {
-                    args: "cat-file --batch".to_string(),
-                    stderr: e.to_string(),
-                })?;
-            let mut nl = [0u8; 1];
-            reader
-                .read_exact(&mut nl)
-                .map_err(|e| GitError::CommandFailed {
-                    args: "cat-file --batch".to_string(),
-                    stderr: e.to_string(),
-                })?;
-            files.insert(rel_path.clone(), buf);
-        }
-
-        match writer.join() {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                return Err(GitError::CommandFailed {
-                    args: "cat-file --batch".to_string(),
-                    stderr: format!("stdin write error: {e}"),
-                });
-            }
-            Err(_) => {
-                return Err(GitError::CommandFailed {
-                    args: "cat-file --batch".to_string(),
-                    stderr: "cat-file writer thread panicked".to_string(),
-                });
-            }
-        }
-        Ok(files)
-    });
-
-    let mut err_buf = String::new();
-    if let Some(mut se) = stderr.take() {
-        let _ = se.read_to_string(&mut err_buf);
-    }
-    let status = child.wait().map_err(|e| GitError::CommandFailed {
-        args: "cat-file --batch".to_string(),
-        stderr: e.to_string(),
-    })?;
-    if !status.success() {
-        return Err(GitError::CommandFailed {
+        let stdin = child.stdin.take().ok_or_else(|| GitError::CommandFailed {
             args: "cat-file --batch".to_string(),
-            stderr: err_buf.trim().to_string(),
-        });
+            stderr: "missing stdin pipe".to_string(),
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| GitError::CommandFailed {
+            args: "cat-file --batch".to_string(),
+            stderr: "missing stdout pipe".to_string(),
+        })?;
+        Ok(Self {
+            child,
+            writer: Some(BufWriter::new(stdin)),
+            reader: BufReader::new(stdout),
+        })
     }
-    files_result
+
+    #[allow(clippy::result_large_err)]
+    fn fetch_specs<F>(&mut self, specs: &[&str], mut on_object: F) -> Result<(), GitError>
+    where
+        F: FnMut(usize, &str, Vec<u8>) -> Result<(), GitError>,
+    {
+        // Keep each pipelined batch well under the 16 KiB OS pipe buffer so synchronous
+        // write+flush never deadlocks with child stdout.
+        const CHUNK_SPECS: usize = 128;
+        let mut header = String::new();
+        for (chunk_idx, chunk) in specs.chunks(CHUNK_SPECS).enumerate() {
+            let base = chunk_idx * CHUNK_SPECS;
+            {
+                let writer = self.writer.as_mut().ok_or_else(|| GitError::CommandFailed {
+                    args: "cat-file --batch".to_string(),
+                    stderr: "stdin closed".to_string(),
+                })?;
+                for spec in chunk {
+                    writeln!(writer, "{spec}").map_err(|e| GitError::CommandFailed {
+                        args: "cat-file --batch".to_string(),
+                        stderr: format!("stdin write error: {e}"),
+                    })?;
+                }
+                writer.flush().map_err(|e| GitError::CommandFailed {
+                    args: "cat-file --batch".to_string(),
+                    stderr: format!("stdin flush error: {e}"),
+                })?;
+            }
+            for (local_idx, spec) in chunk.iter().enumerate() {
+                header.clear();
+                let read_n =
+                    self.reader
+                        .read_line(&mut header)
+                        .map_err(|e| GitError::CommandFailed {
+                            args: "cat-file --batch".to_string(),
+                            stderr: e.to_string(),
+                        })?;
+                if read_n == 0 {
+                    return Err(GitError::CommandFailed {
+                        args: "cat-file --batch".to_string(),
+                        stderr: format!("unexpected EOF reading object {spec}"),
+                    });
+                }
+                let header_trimmed = header.trim_end_matches(['\r', '\n']);
+                let mut parts = header_trimmed.split_whitespace();
+                let _oid = parts.next();
+                let obj_type = parts.next().unwrap_or("");
+                let size_str = parts.next();
+                let (Some(size_str), true) = (size_str, parts.next().is_none()) else {
+                    return Err(GitError::CommandFailed {
+                        args: "cat-file --batch".to_string(),
+                        stderr: format!("unexpected cat-file header '{header_trimmed}'"),
+                    });
+                };
+                if obj_type == "missing" {
+                    return Err(GitError::CommandFailed {
+                        args: format!("cat-file {spec}"),
+                        stderr: format!("object missing: {spec}"),
+                    });
+                }
+                let size: usize = size_str.parse().map_err(|_| GitError::CommandFailed {
+                    args: "cat-file --batch".to_string(),
+                    stderr: format!("invalid object size in '{header_trimmed}'"),
+                })?;
+                let mut buf = vec![0u8; size];
+                self.reader
+                    .read_exact(&mut buf)
+                    .map_err(|e| GitError::CommandFailed {
+                        args: "cat-file --batch".to_string(),
+                        stderr: e.to_string(),
+                    })?;
+                let mut nl = [0u8; 1];
+                self.reader
+                    .read_exact(&mut nl)
+                    .map_err(|e| GitError::CommandFailed {
+                        args: "cat-file --batch".to_string(),
+                        stderr: e.to_string(),
+                    })?;
+                on_object(base + local_idx, obj_type, buf)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(super) fn read_blobs(
+        &mut self,
+        blobs: &[(String, String)],
+    ) -> Result<BTreeMap<String, Vec<u8>>, GitError> {
+        let specs: Vec<&str> = blobs.iter().map(|(_, oid)| oid.as_str()).collect();
+        let mut files = BTreeMap::new();
+        self.fetch_specs(&specs, |idx, obj_type, buf| {
+            if obj_type != "blob" {
+                return Err(GitError::CommandFailed {
+                    args: "cat-file --batch".to_string(),
+                    stderr: format!("expected blob for '{}', got '{obj_type}'", blobs[idx].0),
+                });
+            }
+            files.insert(blobs[idx].0.clone(), buf);
+            Ok(())
+        })?;
+        Ok(files)
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(super) fn list_tree_recursive(
+        &mut self,
+        root_spec: &str,
+    ) -> Result<Vec<TreeBlobEntry>, GitError> {
+        let mut out = Vec::new();
+        let mut level: Vec<(String, String)> = vec![(String::new(), root_spec.to_string())];
+        while !level.is_empty() {
+            let specs: Vec<&str> = level.iter().map(|(_, s)| s.as_str()).collect();
+            let mut next_level = Vec::new();
+            self.fetch_specs(&specs, |idx, obj_type, raw| {
+                let prefix = &level[idx].0;
+                if obj_type != "tree" {
+                    // Match `git ls-tree`: non-tree targets produce empty output if non-missing.
+                    return Ok(());
+                }
+                parse_raw_tree(prefix, &raw, specs[idx], &mut out, &mut next_level)
+            })?;
+            level = next_level;
+        }
+        Ok(out)
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn parse_raw_tree(
+    prefix: &str,
+    raw: &[u8],
+    tree_spec: &str,
+    out: &mut Vec<TreeBlobEntry>,
+    next_trees: &mut Vec<(String, String)>,
+) -> Result<(), GitError> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let Some(sp_rel) = raw[pos..].iter().position(|&b| b == b' ') else {
+            return Err(GitError::CommandFailed {
+                args: format!("cat-file {tree_spec}"),
+                stderr: "malformed git tree entry missing space".to_string(),
+            });
+        };
+        let mode = std::str::from_utf8(&raw[pos..pos + sp_rel]).map_err(|_| {
+            GitError::CommandFailed {
+                args: format!("cat-file {tree_spec}"),
+                stderr: "non-UTF-8 tree mode".to_string(),
+            }
+        })?;
+        let name_start = pos + sp_rel + 1;
+        let Some(nul_rel) = raw[name_start..].iter().position(|&b| b == 0) else {
+            return Err(GitError::CommandFailed {
+                args: format!("cat-file {tree_spec}"),
+                stderr: "malformed git tree entry missing NUL".to_string(),
+            });
+        };
+        let name =
+            std::str::from_utf8(&raw[name_start..name_start + nul_rel]).map_err(|_| {
+                GitError::CommandFailed {
+                    args: format!("cat-file {tree_spec}"),
+                    stderr: "non-UTF-8 file path in git tree".to_string(),
+                }
+            })?;
+        let oid_start = name_start + nul_rel + 1;
+        if oid_start + 20 > raw.len() {
+            return Err(GitError::CommandFailed {
+                args: format!("cat-file {tree_spec}"),
+                stderr: "truncated oid in git tree".to_string(),
+            });
+        }
+        let mut hex_buf = [0u8; 40];
+        for (i, &byte) in raw[oid_start..oid_start + 20].iter().enumerate() {
+            hex_buf[i * 2] = HEX[(byte >> 4) as usize];
+            hex_buf[i * 2 + 1] = HEX[(byte & 0x0f) as usize];
+        }
+        let oid_hex = std::str::from_utf8(&hex_buf)
+            .expect("ASCII hex")
+            .to_string();
+        pos = oid_start + 20;
+
+        let full_path = if prefix.is_empty() {
+            name.to_string()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if mode == "40000" || mode == "040000" {
+            next_trees.push((full_path, oid_hex));
+        } else {
+            let is_blob = mode != "120000" && mode != "160000";
+            out.push(TreeBlobEntry {
+                mode: mode.to_string(),
+                is_blob,
+                path: full_path,
+                blob_oid: oid_hex,
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn resolve_head_oid_fast(mirror_dir: &Path) -> Option<GitOid> {
+    let head_raw = fs::read_to_string(mirror_dir.join("HEAD")).ok()?;
+    let head = head_raw.trim();
+    if let Ok(oid) = head.parse::<GitOid>() {
+        return Some(oid);
+    }
+    let ref_name = head.strip_prefix("ref: ")?.trim();
+    if let Ok(ref_raw) = fs::read_to_string(mirror_dir.join(ref_name))
+        && let Ok(oid) = ref_raw.trim().parse::<GitOid>()
+    {
+        return Some(oid);
+    }
+    if let Ok(packed) = fs::read_to_string(mirror_dir.join("packed-refs")) {
+        for line in packed.lines() {
+            if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
+                continue;
+            }
+            if let Some((oid_str, name)) = line.split_once(' ')
+                && name.trim() == ref_name
+                && let Ok(oid) = oid_str.trim().parse::<GitOid>()
+            {
+                return Some(oid);
+            }
+        }
+    }
+    None
 }
 
 fn encode_commit_meta(

@@ -33,6 +33,12 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
+pub(crate) enum TreeManifestError {
+    Missing,
+    NonUtf8(&'static str),
+    Parse(ParseError),
+}
+
 /// Validation error reported by [`PackageManifest::validate`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManifestError {
@@ -256,6 +262,24 @@ impl PackageManifest {
         } else {
             Self::parse(src)
         }
+    }
+
+    pub(crate) fn find_manifest_in_tree(
+        files: &BTreeMap<String, Vec<u8>>,
+    ) -> Option<(&'static str, &[u8])> {
+        if let Some(b) = files.get("Rush.toml") {
+            Some(("Rush.toml", b.as_slice()))
+        } else {
+            files.get("rush.pkg").map(|b| ("rush.pkg", b.as_slice()))
+        }
+    }
+
+    pub(crate) fn parse_from_tree(
+        files: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<Self, TreeManifestError> {
+        let (file_name, raw) = Self::find_manifest_in_tree(files).ok_or(TreeManifestError::Missing)?;
+        let src = std::str::from_utf8(raw).map_err(|_| TreeManifestError::NonUtf8(file_name))?;
+        Self::parse_manifest_file(file_name, src).map_err(TreeManifestError::Parse)
     }
 
     fn parse_with_mode(src: &str, legacy_rush_toml: bool) -> Result<Self, ParseError> {

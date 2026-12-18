@@ -319,6 +319,15 @@ pub fn canonical_source_origin(source: &str) -> String {
     canonical_source_origin_cow(source).into_owned()
 }
 
+fn strip_tag_ver<'a>(tag: &'a str, prefix: &str, sep: Option<&str>) -> Option<&'a str> {
+    let rest = tag.strip_prefix(prefix)?;
+    let rest = match sep {
+        Some(s) => rest.strip_prefix(s)?,
+        None => rest,
+    };
+    rest.strip_prefix('v')
+}
+
 /// Parses a SemVer version from a Git tag name using optional `tag_prefix` or `subdir`.
 pub fn parse_git_version_tag(
     tag: &str,
@@ -326,18 +335,14 @@ pub fn parse_git_version_tag(
     tag_prefix: Option<&str>,
 ) -> Option<Version> {
     if let Some(prefix) = tag_prefix {
-        let rest = tag.strip_prefix(prefix)?;
-        let ver_str = rest.strip_prefix('v')?;
-        return ver_str.parse().ok();
+        return strip_tag_ver(tag, prefix, None)?.parse().ok();
     }
     if let Some(sub) = subdir {
-        let path_prefix = format!("{sub}/v");
-        if let Some(ver_str) = tag.strip_prefix(&path_prefix) {
+        if let Some(ver_str) = strip_tag_ver(tag, sub, Some("/")) {
             return ver_str.parse().ok();
         }
         let leaf = sub.rsplit('/').next().unwrap_or(sub);
-        let dash_prefix = format!("{leaf}-v");
-        if let Some(ver_str) = tag.strip_prefix(&dash_prefix) {
+        if let Some(ver_str) = strip_tag_ver(tag, leaf, Some("-")) {
             return ver_str.parse().ok();
         }
     }
@@ -345,21 +350,19 @@ pub fn parse_git_version_tag(
 }
 
 pub(super) fn parse_git_version_tag_for_package(tag: &str, pkg_name: &str) -> Option<Version> {
-    let direct_path_prefix = format!("{pkg_name}/v");
-    if let Some(ver_str) = tag.strip_prefix(&direct_path_prefix)
+    if let Some(ver_str) = strip_tag_ver(tag, pkg_name, Some("/"))
         && let Ok(ver) = ver_str.parse()
     {
         return Some(ver);
     }
-    let nested_needle = format!("/{pkg_name}/v");
-    if let Some((prefix, ver_str)) = tag.rsplit_once(&nested_needle)
-        && validate_subdir(prefix).is_ok()
+    if let Some((prefix, ver_str)) = tag.rsplit_once("/v")
+        && let Some(sub) = prefix.strip_suffix(pkg_name).and_then(|p| p.strip_suffix('/'))
+        && validate_subdir(sub).is_ok()
         && let Ok(ver) = ver_str.parse()
     {
         return Some(ver);
     }
-    let dash_prefix = format!("{pkg_name}-v");
-    if let Some(ver_str) = tag.strip_prefix(&dash_prefix)
+    if let Some(ver_str) = strip_tag_ver(tag, pkg_name, Some("-"))
         && let Ok(ver) = ver_str.parse()
     {
         return Some(ver);

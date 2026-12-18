@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::rc::Rc;
 
 use crate::core::{ApiEpoch, CapabilitySet, PackageId, Version, VersionReq};
 use crate::git::{GitRef, canonical_source_origin_cow};
@@ -458,6 +459,32 @@ impl ResolvedGraph {
 }
 
 #[derive(Clone, Debug)]
+struct PathNode {
+    parent: Option<Rc<PathNode>>,
+    label: Rc<str>,
+}
+
+type PathNodeRef = Rc<PathNode>;
+
+fn extend_path_node(parent: &PathNodeRef, label: String) -> PathNodeRef {
+    Rc::new(PathNode {
+        parent: Some(Rc::clone(parent)),
+        label: Rc::from(label),
+    })
+}
+
+fn materialize_path(node: &PathNode) -> DependencyPath {
+    let mut parts = Vec::new();
+    let mut cur = Some(node);
+    while let Some(n) = cur {
+        parts.push(n.label.as_ref().to_string());
+        cur = n.parent.as_deref();
+    }
+    parts.reverse();
+    DependencyPath(parts)
+}
+
+#[derive(Clone, Debug)]
 struct SelectedState {
     entry: IndexEntry,
     min_bound: Version,
@@ -475,13 +502,20 @@ pub fn resolve(
     root.validate(true).map_err(ResolveError::InvalidManifest)?;
 
     let root_key = (root.name.clone(), root.version.api_epoch());
-    let root_label = format!("{}@{}", root.name, root.version);
+    let root_label: Rc<str> = Rc::from(format!("{}@{}", root.name, root.version));
+    let root_path_node = Rc::new(PathNode {
+        parent: None,
+        label: Rc::clone(&root_label),
+    });
     let mut selected: BTreeMap<(PackageId, ApiEpoch), SelectedState> = BTreeMap::new();
     let mut paths: BTreeMap<(PackageId, ApiEpoch), DependencyPath> = BTreeMap::new();
-    let mut origins: BTreeMap<(PackageId, ApiEpoch), (String, DependencyPath)> = BTreeMap::new();
-    paths.insert(root_key.clone(), DependencyPath(vec![root_label.clone()]));
+    let mut origins: BTreeMap<(PackageId, ApiEpoch), (String, PathNodeRef)> = BTreeMap::new();
+    paths.insert(
+        root_key.clone(),
+        DependencyPath(vec![root_label.as_ref().to_string()]),
+    );
 
-    let mut queue: Vec<((PackageId, ApiEpoch), DependencySpec, DependencyPath)> = Vec::new();
+    let mut queue: Vec<((PackageId, ApiEpoch), DependencySpec, PathNodeRef)> = Vec::new();
     for dep in root
         .public_dependencies
         .iter()
@@ -490,23 +524,35 @@ pub fn resolve(
         queue.push((
             root_key.clone(),
             dep.clone(),
-            DependencyPath(vec![root_label.clone()]),
+            Rc::clone(&root_path_node),
         ));
     }
 
     // Iterative fixed-point MVS / Latest resolution.
     let mut visited_edges: BTreeSet<EdgeSigKey> = BTreeSet::new();
-    let mut candidate_cache: BTreeMap<(PackageId, EdgeReqOrd), Vec<IndexEntry>> = BTreeMap::new();
+    let mut candidate_cache: BTreeMap<CandidateCacheKey, Vec<IndexEntry>> = BTreeMap::new();
     let mut direct_dep_map: DirectDepMap = BTreeMap::new();
     direct_dep_map.insert(root_key.clone(), BTreeMap::new());
 
     while let Some((parent_key, dep_spec, parent_path)) = queue.pop() {
         let fetched_dep: Vec<IndexEntry>;
-        let candidates: &[IndexEntry] = if dep_spec.git.is_some() || dep_spec.path.is_some() {
+        let candidates: &[IndexEntry] = if dep_spec.path.is_some() {
             fetched_dep = index.versions_for_dep(&dep_spec);
             &fetched_dep
         } else {
-            let cache_key = (dep_spec.package.clone(), EdgeReqOrd(dep_spec.req.clone()));
+            let git_key = dep_spec.git.as_ref().map(|g| {
+                (
+                    g.url.canonical().to_string(),
+                    g.subdir.clone(),
+                    g.tag_prefix.clone(),
+                    g.reference.to_string(),
+                )
+            });
+            let cache_key = CandidateCacheKey {
+                package: dep_spec.package.clone(),
+                req: EdgeReqOrd(dep_spec.req.clone()),
+                git_key,
+            };
             candidate_cache
                 .entry(cache_key)
                 .or_insert_with(|| index.versions_for_dep(&dep_spec))
@@ -568,11 +614,11 @@ pub fn resolve(
             (dep_spec.package.clone(), target_epoch, dep_spec.is_public),
         );
 
-        let build_new_path = || {
-            let mut v = Vec::with_capacity(parent_path.0.len() + 1);
-            v.extend(parent_path.0.iter().cloned());
-            v.push(format!("{}@{}", chosen.package, chosen.version));
-            DependencyPath(v)
+        let mut new_path_node: Option<PathNodeRef> = None;
+        let get_new_node = |slot: &mut Option<PathNodeRef>| -> PathNodeRef {
+            Rc::clone(slot.get_or_insert_with(|| {
+                extend_path_node(&parent_path, format!("{}@{}", chosen.package, chosen.version))
+            }))
         };
 
         let origin = canonical_source_origin_cow(&chosen.source);
@@ -584,13 +630,14 @@ pub fn resolve(
                     package: dep_spec.package.clone(),
                     epoch: target_epoch,
                     first_source: first_origin.clone(),
-                    first_path: first_path.clone(),
+                    first_path: materialize_path(first_path),
                     second_source: origin.into_owned(),
-                    second_path: build_new_path(),
+                    second_path: materialize_path(&get_new_node(&mut new_path_node)),
                 });
             }
         } else {
-            origins.insert(target_key.clone(), (origin.into_owned(), build_new_path()));
+            let node = get_new_node(&mut new_path_node);
+            origins.insert(target_key.clone(), (origin.into_owned(), node));
         }
 
         let git_tag = dep_spec
@@ -619,10 +666,10 @@ pub fn resolve(
         }
         visited_edges.insert(edge_sig);
 
-        let new_path = build_new_path();
+        let new_node = get_new_node(&mut new_path_node);
         paths
             .entry(target_key.clone())
-            .or_insert_with(|| new_path.clone());
+            .or_insert_with(|| materialize_path(&new_node));
 
         let version_changed = selected
             .get(&target_key)
@@ -639,7 +686,7 @@ pub fn resolve(
         if version_changed {
             direct_dep_map.entry(target_key.clone()).or_default();
             for sub in chosen.public_deps.iter().chain(chosen.deps.iter()) {
-                queue.push((target_key.clone(), sub.clone(), new_path.clone()));
+                queue.push((target_key.clone(), sub.clone(), Rc::clone(&new_node)));
             }
         }
     }
@@ -773,6 +820,13 @@ pub fn resolve(
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct CandidateCacheKey {
+    package: PackageId,
+    req: EdgeReqOrd,
+    git_key: Option<(String, Option<String>, Option<String>, String)>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct EdgeReqOrd(VersionReq);
 
@@ -814,7 +868,7 @@ fn choose_epoch_from_candidates(
     selected: &BTreeMap<(PackageId, ApiEpoch), SelectedState>,
     candidates: &[IndexEntry],
     options: &ResolveOptions,
-    parent_path: &DependencyPath,
+    parent_path: &PathNode,
 ) -> Result<ApiEpoch, ResolveError> {
     let epochs = dep.req.epochs();
     if epochs.len() == 1 {
@@ -859,7 +913,7 @@ fn choose_epoch_from_candidates(
         package: dep.package.clone(),
         epoch: None,
         requirement: dep.req.to_string(),
-        path: parent_path.clone(),
+        path: materialize_path(parent_path),
         rejected: last_rejected,
     })
 }
@@ -867,7 +921,7 @@ fn choose_epoch_from_candidates(
 #[allow(clippy::result_large_err)]
 fn pick_exact_git_candidate<'a>(
     dep: &DependencySpec,
-    parent_path: &DependencyPath,
+    parent_path: &PathNode,
     candidates: &'a [IndexEntry],
     options: &ResolveOptions,
 ) -> Result<&'a IndexEntry, ResolveError> {
@@ -889,7 +943,7 @@ fn pick_exact_git_candidate<'a>(
         package: dep.package.clone(),
         epoch: None,
         requirement: req_display,
-        path: parent_path.clone(),
+        path: materialize_path(parent_path),
         rejected,
     })
 }
@@ -901,7 +955,7 @@ fn pick_candidate_from_list<'a>(
     min_bound: &Version,
     exact_pin: Option<&Version>,
     req: &VersionReq,
-    parent_path: &DependencyPath,
+    parent_path: &PathNode,
     candidates: &'a [IndexEntry],
     options: &ResolveOptions,
 ) -> Result<&'a IndexEntry, ResolveError> {
@@ -980,7 +1034,7 @@ fn pick_candidate_from_list<'a>(
         package: package.clone(),
         epoch: Some(epoch),
         requirement: req.to_string(),
-        path: parent_path.clone(),
+        path: materialize_path(parent_path),
         rejected,
     })
 }

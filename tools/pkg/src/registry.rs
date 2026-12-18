@@ -252,13 +252,7 @@ impl SparseRegistry {
 
     /// Returns the content-addressed `.rpkg` archive path for `content_hash`.
     pub fn blob_path(&self, content_hash: &ContentHash) -> PathBuf {
-        let hex_bytes = content_hash.to_hex_bytes();
-        let hex = std::str::from_utf8(&hex_bytes).expect("ASCII hex");
-        self.root
-            .join("blobs")
-            .join("sha256")
-            .join(&hex[..2])
-            .join(format!("{hex}.rpkg"))
+        content_hash.sharded_path(&self.root, &["blobs", "sha256"], ".rpkg")
     }
 
     /// Returns the append-only Transparency Log path (`log/transparency.ndjson`).
@@ -630,13 +624,7 @@ impl HttpSparseRegistry {
     }
 
     fn cached_blob_path(&self, hash: &ContentHash) -> PathBuf {
-        let hex_bytes = hash.to_hex_bytes();
-        let hex = std::str::from_utf8(&hex_bytes).expect("ASCII hex");
-        self.cache_root
-            .join("blobs")
-            .join("sha256")
-            .join(&hex[..2])
-            .join(format!("{hex}.rpkg"))
+        hash.sharded_path(&self.cache_root, &["blobs", "sha256"], ".rpkg")
     }
 
     #[allow(clippy::result_large_err)]
@@ -1125,18 +1113,15 @@ fn parse_manifest_from_pkg_files(
     files: &BTreeMap<String, Vec<u8>>,
     origin: &str,
 ) -> Result<PackageManifest, RegistryError> {
-    let (file_name, raw) = if let Some(b) = files.get("Rush.toml") {
-        ("Rush.toml", b)
-    } else if let Some(b) = files.get("rush.pkg") {
-        ("rush.pkg", b)
-    } else {
-        return Err(RegistryError::Parse(format!(
-            "{origin} missing valid UTF-8 Rush.toml or rush.pkg"
-        )));
-    };
-    let manifest_str = std::str::from_utf8(raw)
-        .map_err(|_| RegistryError::Parse(format!("{origin} contains non-UTF-8 {file_name}")))?;
-    PackageManifest::parse_manifest_file(file_name, manifest_str).map_err(RegistryError::from)
+    PackageManifest::parse_from_tree(files).map_err(|err| match err {
+        crate::manifest::TreeManifestError::Missing => {
+            RegistryError::Parse(format!("{origin} missing valid UTF-8 Rush.toml or rush.pkg"))
+        }
+        crate::manifest::TreeManifestError::NonUtf8(file_name) => {
+            RegistryError::Parse(format!("{origin} contains non-UTF-8 {file_name}"))
+        }
+        crate::manifest::TreeManifestError::Parse(e) => RegistryError::from(e),
+    })
 }
 
 #[allow(clippy::result_large_err)]

@@ -550,19 +550,15 @@ fn parse_manifest_from_tree(
     files: &BTreeMap<String, Vec<u8>>,
     origin: &str,
 ) -> Result<PackageManifest, OpsError> {
-    let (file_name, bytes) = if let Some(b) = files.get("Rush.toml") {
-        ("Rush.toml", b)
-    } else if let Some(b) = files.get("rush.pkg") {
-        ("rush.pkg", b)
-    } else {
-        return Err(OpsError::InvalidArgument(format!(
-            "{origin} is missing Rush.toml or rush.pkg"
-        )));
-    };
-    let src = std::str::from_utf8(bytes).map_err(|_| {
-        OpsError::InvalidArgument(format!("{file_name} at '{origin}' is not UTF-8"))
-    })?;
-    Ok(PackageManifest::parse_manifest_file(file_name, src)?)
+    PackageManifest::parse_from_tree(files).map_err(|err| match err {
+        crate::manifest::TreeManifestError::Missing => {
+            OpsError::InvalidArgument(format!("{origin} is missing Rush.toml or rush.pkg"))
+        }
+        crate::manifest::TreeManifestError::NonUtf8(file_name) => {
+            OpsError::InvalidArgument(format!("{file_name} at '{origin}' is not UTF-8"))
+        }
+        crate::manifest::TreeManifestError::Parse(e) => e.into(),
+    })
 }
 
 /// Inserts a dependency into `rush.pkg` (or `Rush.toml`) and validates the updated manifest.

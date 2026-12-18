@@ -166,7 +166,7 @@ impl TypeRef {
             }
             Self::Nominal(id) => {
                 out.push(0x15);
-                encode_str(&id.package.to_string(), out);
+                encode_pkg_id(&id.package, out);
                 encode_epoch(id.epoch, out);
                 encode_str(&id.module, out);
                 encode_str(&id.name, out);
@@ -324,9 +324,9 @@ pub struct ApiSnapshot {
 impl ApiSnapshot {
     /// Computes the canonical SHA-256 digest of this public API snapshot for early-cutoff caching.
     pub fn api_hash(&self) -> ContentHash {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(64 + self.exports.len() * 64);
         buf.extend_from_slice(b"rush-pkg-api-v1\0");
-        encode_str(&self.package.to_string(), &mut buf);
+        encode_pkg_id(&self.package, &mut buf);
         buf.extend_from_slice(&self.state_epoch.to_le_bytes());
         buf.push(u8::from(self.transactional));
 
@@ -337,7 +337,7 @@ impl ApiSnapshot {
 
         encode_u64(self.public_deps.len() as u64, &mut buf);
         for (dep, epoch) in &self.public_deps {
-            encode_str(&dep.to_string(), &mut buf);
+            encode_pkg_id(dep, &mut buf);
             encode_epoch(*epoch, &mut buf);
         }
 
@@ -358,6 +358,16 @@ fn encode_u64(n: u64, out: &mut Vec<u8>) {
 fn encode_str(s: &str, out: &mut Vec<u8>) {
     encode_u64(s.len() as u64, out);
     out.extend_from_slice(s.as_bytes());
+}
+
+fn encode_pkg_id(pkg: &PackageId, out: &mut Vec<u8>) {
+    let scope = pkg.scope();
+    let name = pkg.name();
+    encode_u64((2 + scope.len() + name.len()) as u64, out);
+    out.push(b'@');
+    out.extend_from_slice(scope.as_bytes());
+    out.push(b'/');
+    out.extend_from_slice(name.as_bytes());
 }
 
 fn encode_epoch(epoch: ApiEpoch, out: &mut Vec<u8>) {

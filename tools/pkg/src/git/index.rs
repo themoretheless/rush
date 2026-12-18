@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::bundle::SourceProvider;
 use crate::core::{PackageId, Version};
@@ -9,8 +9,8 @@ use crate::manifest::DependencySpec;
 use crate::resolver::{InMemoryIndex, IndexEntry, PackageIndex};
 
 use super::store::{
-    GitStore, PackageFileMap, TagCommitRecord, TreeBlobEntry, WS_FLAG_MEMBER,
-    WorkspaceManifestEntry, run_git, select_subdir_from_ws_entries,
+    BatchCatFile, GitStore, PackageFileMap, TagCommitRecord, TreeBlobEntry, WS_FLAG_MEMBER,
+    WorkspaceManifestEntry, resolve_head_oid_fast, run_git, select_subdir_from_ws_entries,
 };
 use super::types::{
     GitError, GitOid, GitRef, GitUrl, parse_channel_epoch, parse_git_version_tag,
@@ -20,14 +20,15 @@ use super::types::{
 type FileTreeCache = BTreeMap<(PackageId, Version), PackageFileMap>;
 type LazyLocationCache = BTreeMap<(PackageId, Version), (PathBuf, Option<String>, GitOid)>;
 type SyncedRepoCache = BTreeMap<String, PathBuf>;
-type RepoTagCache = BTreeMap<PathBuf, Vec<TagCommitRecord>>;
-type HeadWorkspaceCache = BTreeMap<PathBuf, Option<Vec<WorkspaceManifestEntry>>>;
-type CommitEntryCache = BTreeMap<(PathBuf, GitOid), Vec<TreeBlobEntry>>;
+type RepoTagCache = BTreeMap<PathBuf, Arc<Vec<TagCommitRecord>>>;
+type HeadWorkspaceCache = BTreeMap<PathBuf, Option<Arc<Vec<WorkspaceManifestEntry>>>>;
+type CommitEntryCache = BTreeMap<(PathBuf, GitOid), Arc<Vec<TreeBlobEntry>>>;
+type WorkspaceIndexCache = BTreeMap<(PathBuf, GitOid), Arc<Vec<WorkspaceManifestEntry>>>;
+type BatchReaderMap = BTreeMap<PathBuf, Arc<Mutex<BatchCatFile>>>;
 type VersionedTagRecord = (Version, String, GitOid, Option<u64>);
 
 /// Unified [`PackageIndex`] and [`SourceProvider`] backed by local/remote Git repositories
 /// and an optional fallback [`InMemoryIndex`] for registry packages.
-#[derive(Debug)]
 pub struct GitPackageIndex {
     store: GitStore,
     fallback: InMemoryIndex,
@@ -37,8 +38,19 @@ pub struct GitPackageIndex {
     repo_tags: Mutex<RepoTagCache>,
     head_workspaces: Mutex<HeadWorkspaceCache>,
     commit_entries: Mutex<CommitEntryCache>,
+    ws_indexes: Mutex<WorkspaceIndexCache>,
+    batch_readers: Mutex<BatchReaderMap>,
     sync_count: AtomicU64,
     last_error: Mutex<Option<GitError>>,
+}
+
+impl std::fmt::Debug for GitPackageIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitPackageIndex")
+            .field("store", &self.store)
+            .field("sync_count", &self.sync_count)
+            .finish_non_exhaustive()
+    }
 }
 
 impl GitPackageIndex {
@@ -49,24 +61,17 @@ impl GitPackageIndex {
 
     /// Creates a `GitPackageIndex` backed by an explicit [`GitStore`].
     pub fn with_store(store: GitStore) -> Self {
-        Self {
-            store,
-            fallback: InMemoryIndex::new(),
-            cached_trees: Mutex::new(BTreeMap::new()),
-            lazy_locations: Mutex::new(BTreeMap::new()),
-            synced_repos: Mutex::new(BTreeMap::new()),
-            repo_tags: Mutex::new(BTreeMap::new()),
-            head_workspaces: Mutex::new(BTreeMap::new()),
-            commit_entries: Mutex::new(BTreeMap::new()),
-            sync_count: AtomicU64::new(0),
-            last_error: Mutex::new(None),
-        }
+        Self::with_store_and_fallback(store, InMemoryIndex::new())
     }
 
     /// Creates a `GitPackageIndex` with an additional fallback [`InMemoryIndex`].
     pub fn with_fallback(cache_dir: PathBuf, fallback: InMemoryIndex) -> Self {
+        Self::with_store_and_fallback(GitStore::new(cache_dir), fallback)
+    }
+
+    fn with_store_and_fallback(store: GitStore, fallback: InMemoryIndex) -> Self {
         Self {
-            store: GitStore::new(cache_dir),
+            store,
             fallback,
             cached_trees: Mutex::new(BTreeMap::new()),
             lazy_locations: Mutex::new(BTreeMap::new()),
@@ -74,6 +79,8 @@ impl GitPackageIndex {
             repo_tags: Mutex::new(BTreeMap::new()),
             head_workspaces: Mutex::new(BTreeMap::new()),
             commit_entries: Mutex::new(BTreeMap::new()),
+            ws_indexes: Mutex::new(BTreeMap::new()),
+            batch_readers: Mutex::new(BTreeMap::new()),
             sync_count: AtomicU64::new(0),
             last_error: Mutex::new(None),
         }
@@ -114,15 +121,36 @@ impl GitPackageIndex {
     }
 
     #[allow(clippy::result_large_err)]
-    fn ensure_repo_tags(&self, mirror: &Path) -> Result<Vec<TagCommitRecord>, GitError> {
+    fn with_batch<T>(
+        &self,
+        mirror: &Path,
+        f: impl FnOnce(&mut BatchCatFile) -> Result<T, GitError>,
+    ) -> Result<T, GitError> {
+        let handle = {
+            let mut readers = self.batch_readers.lock().expect("mutex");
+            if let Some(existing) = readers.get(mirror) {
+                Arc::clone(existing)
+            } else {
+                let batch = BatchCatFile::spawn(mirror)?;
+                let arc = Arc::new(Mutex::new(batch));
+                readers.insert(mirror.to_path_buf(), Arc::clone(&arc));
+                arc
+            }
+        };
+        let mut guard = handle.lock().expect("mutex");
+        f(&mut guard)
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn ensure_repo_tags(&self, mirror: &Path) -> Result<Arc<Vec<TagCommitRecord>>, GitError> {
         if let Some(existing) = self.repo_tags.lock().expect("mutex").get(mirror).cloned() {
             return Ok(existing);
         }
-        let loaded = self.store.list_all_tag_commits(mirror)?;
+        let loaded = Arc::new(self.store.list_all_tag_commits(mirror)?);
         self.repo_tags
             .lock()
             .expect("mutex")
-            .insert(mirror.to_path_buf(), loaded.clone());
+            .insert(mirror.to_path_buf(), Arc::clone(&loaded));
         Ok(loaded)
     }
 
@@ -137,17 +165,17 @@ impl GitPackageIndex {
         let raw_tags = self.ensure_repo_tags(mirror)?;
 
         let mut results = Vec::new();
-        for (tag_name, oid, ts) in raw_tags {
+        for (tag_name, oid, ts) in raw_tags.iter() {
             let parsed = if subdir.is_none() && tag_prefix.is_none() {
                 match fallback_pkg_name {
-                    Some(pkg_name) => parse_git_version_tag_for_package(&tag_name, pkg_name),
-                    None => parse_git_version_tag(&tag_name, None, None),
+                    Some(pkg_name) => parse_git_version_tag_for_package(tag_name, pkg_name),
+                    None => parse_git_version_tag(tag_name, None, None),
                 }
             } else {
-                parse_git_version_tag(&tag_name, subdir, tag_prefix)
+                parse_git_version_tag(tag_name, subdir, tag_prefix)
             };
             if let Some(ver) = parsed {
-                results.push((ver, tag_name, oid, ts));
+                results.push((ver, tag_name.clone(), oid.clone(), *ts));
             }
         }
         results.sort_by(|a, b| a.0.cmp(&b.0));
@@ -159,7 +187,7 @@ impl GitPackageIndex {
         &self,
         mirror: &Path,
         oid: &GitOid,
-    ) -> Result<Vec<TreeBlobEntry>, GitError> {
+    ) -> Result<Arc<Vec<TreeBlobEntry>>, GitError> {
         let key = (mirror.to_path_buf(), oid.clone());
         if let Some(existing) = self
             .commit_entries
@@ -170,11 +198,47 @@ impl GitPackageIndex {
         {
             return Ok(existing);
         }
-        let loaded = self.store.list_commit_entries(mirror, oid)?;
+        let loaded = Arc::new(
+            self.with_batch(mirror, |batch| {
+                self.store.list_commit_entries_with_batch(oid, batch)
+            })?,
+        );
         self.commit_entries
             .lock()
             .expect("mutex")
-            .insert(key, loaded.clone());
+            .insert(key, Arc::clone(&loaded));
+        Ok(loaded)
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn workspace_index_once(
+        &self,
+        mirror: &Path,
+        oid: &GitOid,
+    ) -> Result<Arc<Vec<WorkspaceManifestEntry>>, GitError> {
+        let key = (mirror.to_path_buf(), oid.clone());
+        if let Some(existing) = self.ws_indexes.lock().expect("mutex").get(&key).cloned() {
+            return Ok(existing);
+        }
+        let loaded = match self.store.try_read_workspace_index_cache_only(oid) {
+            Some(hit) => Arc::new(hit),
+            None => {
+                let commit_entries = self.commit_entries_once(mirror, oid)?;
+                let built = self.with_batch(mirror, |batch| {
+                    self.store.build_workspace_index_cached(
+                        mirror,
+                        oid,
+                        &commit_entries,
+                        Some(batch),
+                    )
+                })?;
+                Arc::new(built)
+            }
+        };
+        self.ws_indexes
+            .lock()
+            .expect("mutex")
+            .insert(key, Arc::clone(&loaded));
         Ok(loaded)
     }
 
@@ -187,14 +251,7 @@ impl GitPackageIndex {
         target_pkg: &PackageId,
         tag_version: Option<&Version>,
     ) -> Result<Option<String>, GitError> {
-        let ws_entries = match self.store.try_read_workspace_index_cache_only(oid) {
-            Some(hit) => hit,
-            None => {
-                let commit_entries = self.commit_entries_once(mirror, oid)?;
-                self.store
-                    .build_workspace_index_cached(mirror, oid, &commit_entries)?
-            }
-        };
+        let ws_entries = self.workspace_index_once(mirror, oid)?;
         select_subdir_from_ws_entries(&ws_entries, url, oid, target_pkg, tag_version)
     }
 
@@ -213,10 +270,9 @@ impl GitPackageIndex {
         let epoch_hint = tag_info
             .map(|(_, v)| v.api_epoch())
             .or_else(|| channel.and_then(parse_channel_epoch));
-        if self
+        if let Some(meta) = self
             .store
             .try_read_commit_meta_cache_only(oid, subdir, epoch_hint)
-            .is_some()
         {
             return self.store.load_index_entry_meta_only(
                 mirror,
@@ -228,20 +284,26 @@ impl GitPackageIndex {
                 tag_prefix,
                 known_commit_ts,
                 None,
+                Some(meta),
+                None,
             );
         }
         let commit_entries = self.commit_entries_once(mirror, oid)?;
-        self.store.load_index_entry_meta_only(
-            mirror,
-            url,
-            subdir,
-            oid,
-            tag_info,
-            channel,
-            tag_prefix,
-            known_commit_ts,
-            Some(&commit_entries),
-        )
+        self.with_batch(mirror, |batch| {
+            self.store.load_index_entry_meta_only(
+                mirror,
+                url,
+                subdir,
+                oid,
+                tag_info,
+                channel,
+                tag_prefix,
+                known_commit_ts,
+                Some(&commit_entries),
+                None,
+                Some(batch),
+            )
+        })
     }
 
     fn head_subdir_hint(&self, mirror: &Path, target_pkg: &PackageId) -> Option<String> {
@@ -255,30 +317,22 @@ impl GitPackageIndex {
             if let Some(cached) = existing {
                 cached
             } else {
-                let loaded = run_git(
-                    None,
-                    [
-                        "--git-dir",
-                        mirror.to_string_lossy().as_ref(),
-                        "rev-parse",
-                        "--verify",
-                        "--quiet",
-                        "HEAD^{commit}",
-                    ],
-                )
-                .ok()
-                .and_then(|s| s.trim().parse::<GitOid>().ok())
-                .and_then(|oid| {
-                    match self.store.try_read_workspace_index_cache_only(&oid) {
-                        Some(hit) => Some(hit),
-                        None => {
-                            let commit_entries = self.commit_entries_once(mirror, &oid).ok()?;
-                            self.store
-                                .build_workspace_index_cached(mirror, &oid, &commit_entries)
-                                .ok()
-                        }
-                    }
+                let oid_opt = resolve_head_oid_fast(mirror).or_else(|| {
+                    run_git(
+                        None,
+                        [
+                            "--git-dir",
+                            mirror.to_string_lossy().as_ref(),
+                            "rev-parse",
+                            "--verify",
+                            "--quiet",
+                            "HEAD^{commit}",
+                        ],
+                    )
+                    .ok()
+                    .and_then(|s| s.trim().parse::<GitOid>().ok())
                 });
+                let loaded = oid_opt.and_then(|oid| self.workspace_index_once(mirror, &oid).ok());
                 self.head_workspaces
                     .lock()
                     .expect("mutex")
@@ -289,9 +343,9 @@ impl GitPackageIndex {
 
         let entries = entries_opt?;
         entries
-            .into_iter()
+            .iter()
             .find(|e| e.flags & WS_FLAG_MEMBER != 0 && &e.package == target_pkg)
-            .and_then(|e| e.subdir)
+            .and_then(|e| e.subdir.clone())
     }
 
     #[allow(clippy::result_large_err)]
@@ -535,13 +589,17 @@ impl SourceProvider for GitPackageIndex {
                 .expect("mutex")
                 .get(&(mirror.clone(), oid.clone()))
                 .cloned();
-            let res = match cached_entries {
-                Some(entries) => {
-                    self.store
-                        .read_tree_files_from_entries(&mirror, &entries, sub.as_deref())
-                }
-                None => self.store.read_tree_files(&mirror, &oid, sub.as_deref()),
-            };
+            #[allow(clippy::result_large_err)]
+            let res = self.with_batch(&mirror, |batch| match cached_entries {
+                Some(entries) => self.store.read_tree_files_from_entries_with_batch(
+                    &entries,
+                    sub.as_deref(),
+                    batch,
+                ),
+                None => self
+                    .store
+                    .read_tree_files_with_batch(&oid, sub.as_deref(), batch),
+            });
             match res {
                 Ok(files) => {
                     self.cached_trees

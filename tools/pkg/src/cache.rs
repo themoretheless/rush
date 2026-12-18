@@ -67,31 +67,7 @@ pub fn bytecode_cache_key(
     )
 }
 
-fn compute_build_key(
-    domain: &[u8],
-    cfg: &BuildKeyConfig,
-    vm_version: Option<&str>,
-    pkg_content_hash: &ContentHash,
-    dep_api_hashes: &BTreeMap<String, ContentHash>,
-) -> ContentHash {
-    compute_build_key_iter(
-        domain,
-        cfg,
-        vm_version,
-        pkg_content_hash,
-        dep_api_hashes.len(),
-        dep_api_hashes.iter().map(|(a, h)| (a.as_str(), h)),
-    )
-}
-
-fn compute_build_key_iter<'a>(
-    domain: &[u8],
-    cfg: &BuildKeyConfig,
-    vm_version: Option<&str>,
-    pkg_content_hash: &ContentHash,
-    dep_count: usize,
-    dep_api_hashes: impl Iterator<Item = (&'a str, &'a ContentHash)>,
-) -> ContentHash {
+fn build_key_prefix(domain: &[u8], cfg: &BuildKeyConfig, vm_version: Option<&str>) -> Sha256 {
     let mut h = Sha256::new();
     h.update(domain);
     encode_str(&mut h, &cfg.compiler_version);
@@ -102,8 +78,34 @@ fn compute_build_key_iter<'a>(
         h.update(&[0]);
     }
     h.update(&[u8::from(cfg.strict)]);
+    h
+}
+
+fn finish_build_key(
+    prefix: &Sha256,
+    pkg_content_hash: &ContentHash,
+    deps: &[(&str, &ContentHash)],
+) -> ContentHash {
+    let mut h = prefix.clone();
     h.update(pkg_content_hash.as_bytes());
-    h.update(&(dep_count as u64).to_le_bytes());
+    h.update(&(deps.len() as u64).to_le_bytes());
+    for &(alias, api_hash) in deps {
+        encode_str(&mut h, alias);
+        h.update(api_hash.as_bytes());
+    }
+    ContentHash::from_bytes(h.finalize())
+}
+
+fn compute_build_key(
+    domain: &[u8],
+    cfg: &BuildKeyConfig,
+    vm_version: Option<&str>,
+    pkg_content_hash: &ContentHash,
+    dep_api_hashes: &BTreeMap<String, ContentHash>,
+) -> ContentHash {
+    let mut h = build_key_prefix(domain, cfg, vm_version);
+    h.update(pkg_content_hash.as_bytes());
+    h.update(&(dep_api_hashes.len() as u64).to_le_bytes());
     for (alias, api_hash) in dep_api_hashes {
         encode_str(&mut h, alias);
         h.update(api_hash.as_bytes());
@@ -222,45 +224,29 @@ impl BuildCache {
             }
         }
 
+        let iface_prefix = build_key_prefix(b"rush-build-iface-v1\0", cfg, None);
+        let bc_prefix = build_key_prefix(b"rush-build-bc-v1\0", cfg, Some(&cfg.vm_version));
+        let mut deps_scratch: Vec<(&str, &ContentHash)> = Vec::new();
+        let mut probe_path = PathBuf::with_capacity(self.root.as_os_str().len() + 80);
+        probe_path.push(&self.root);
+
         let mut layers = vec![Vec::new(); max_depth + 1];
         for (idx, pkg) in pkgs.iter().enumerate() {
             let depth = depths[idx].unwrap_or(0);
-            let dep_count = pkg
-                .direct_deps
-                .values()
-                .filter(|(dep_id, dep_epoch, _)| keys.binary_search(&(dep_id, *dep_epoch)).is_ok())
-                .count();
-            let dep_iter = || {
-                pkg.direct_deps
-                    .iter()
-                    .filter_map(|(alias, (dep_id, dep_epoch, _))| {
-                        keys.binary_search(&(dep_id, *dep_epoch))
-                            .ok()
-                            .map(|dep_idx| (alias.as_str(), &pkgs[dep_idx].api_hash))
-                    })
-            };
-            let iface_key = compute_build_key_iter(
-                b"rush-build-iface-v1\0",
-                cfg,
-                None,
-                &pkg.content_hash,
-                dep_count,
-                dep_iter(),
-            );
-            let bytecode_key = compute_build_key_iter(
-                b"rush-build-bc-v1\0",
-                cfg,
-                Some(&cfg.vm_version),
-                &pkg.content_hash,
-                dep_count,
-                dep_iter(),
-            );
-            let iface_action = if self.has_interface(&iface_key) {
+            deps_scratch.clear();
+            for (alias, (dep_id, dep_epoch, _)) in &pkg.direct_deps {
+                if let Ok(dep_idx) = keys.binary_search(&(dep_id, *dep_epoch)) {
+                    deps_scratch.push((alias.as_str(), &pkgs[dep_idx].api_hash));
+                }
+            }
+            let iface_key = finish_build_key(&iface_prefix, &pkg.content_hash, &deps_scratch);
+            let bytecode_key = finish_build_key(&bc_prefix, &pkg.content_hash, &deps_scratch);
+            let iface_action = if has_blob_with_buf(&mut probe_path, "iface", &iface_key) {
                 PackageBuildAction::Hit
             } else {
                 PackageBuildAction::Rebuild
             };
-            let bytecode_action = if self.has_bytecode(&bytecode_key) {
+            let bytecode_action = if has_blob_with_buf(&mut probe_path, "bc", &bytecode_key) {
                 PackageBuildAction::Hit
             } else {
                 PackageBuildAction::Rebuild
@@ -279,12 +265,7 @@ impl BuildCache {
     }
 
     fn blob_path(&self, tier: &str, key: &ContentHash) -> PathBuf {
-        let hex_bytes = key.to_hex_bytes();
-        let hex = std::str::from_utf8(&hex_bytes).expect("ASCII hex");
-        self.root
-            .join(tier)
-            .join(&hex[..2])
-            .join(format!("{hex}.bin"))
+        key.sharded_path(&self.root, &[tier], ".bin")
     }
 
     fn put_blob(&self, tier: &str, key: &ContentHash, bytes: &[u8]) -> Result<(), StoreError> {
@@ -315,6 +296,23 @@ impl BuildCache {
             }),
         }
     }
+}
+
+fn has_blob_with_buf(probe: &mut PathBuf, tier: &str, key: &ContentHash) -> bool {
+    let hex_bytes = key.to_hex_bytes();
+    let mut name_buf = [0u8; 68];
+    name_buf[..64].copy_from_slice(&hex_bytes);
+    name_buf[64..68].copy_from_slice(b".bin");
+    let shard = std::str::from_utf8(&name_buf[..2]).expect("ASCII hex");
+    let file_name = std::str::from_utf8(&name_buf).expect("ASCII hex");
+    probe.push(tier);
+    probe.push(shard);
+    probe.push(file_name);
+    let exists = probe.is_file();
+    probe.pop();
+    probe.pop();
+    probe.pop();
+    exists
 }
 
 fn compute_depth_idx(
