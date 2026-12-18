@@ -184,21 +184,21 @@ mod tests {
     fn arena_reuse_keeps_large_and_overflow_allocations_disjoint() {
         let program = Program::compile(
             r#"fn verify_arena_epoch() -> int {
-  let keep = i64_buf(32764)
-  let side = i64_buf(32765)
+  mut keep = i64_buf(32764)
+  mut side = i64_buf(32765)
   if len(keep) != 32764 { return -1 }
   if len(side) != 32765 { return -2 }
   if keep[0] != 0 || side[32764] != 0 { return -3 }
   keep[0] = 71
   side[32764] = 19
   for k in irange(0, 150) {
-    let b = i64_buf(32764)
+    mut b = i64_buf(32764)
     if len(b) != 32764 { return -4 }
     if b[0] != 0 || b[32763] != 0 { return -5 }
     b[0] = k + 1
     b[32763] = k + 2
   }
-  let tail = i64_buf(32765)
+  mut tail = i64_buf(32765)
   if len(tail) != 32765 || tail[0] != 0 { return -6 }
   tail[0] = 10
   return keep[0] + side[32764] + tail[0]
@@ -216,7 +216,7 @@ verify_arena_epoch()
         let parallel = Program::compile(
             r#"
             fn task(k) {
-                let a = i64_buf(128)
+                mut a = i64_buf(128)
                 a[127] += k
                 return a[127]
             }
@@ -227,7 +227,7 @@ verify_arena_epoch()
             x+y
         "#,
         );
-        let single = Program::compile("let a=i64_buf(128); a[127]+=3; a[127]");
+        let single = Program::compile("mut a=i64_buf(128); a[127]+=3; a[127]");
         for _ in 0..32 {
             assert_eq!(parallel.run(0), 42);
             assert_eq!(single.run(0), 3);
@@ -361,7 +361,7 @@ verify_arena_epoch()
         for (src, value) in [
             ("0", 0),
             ("let x = 9223372036854775807; x + 1", i64::MIN),
-            ("let x = 123; while x > 42 { x -= 1 }; x", 42),
+            ("mut x = 123; while x > 42 { x -= 1 }; x", 42),
             (crate::INC, 1000),
             (crate::SUM, 666_667_333_333),
         ] {
@@ -388,7 +388,7 @@ verify_arena_epoch()
     #[test]
     fn static_binding_respects_the_instruction_limit() {
         // Two setup words + 20 three-word updates + the final expression.
-        let prefix = format!("let x = 0; {}", "x += 1; ".repeat(20));
+        let prefix = format!("mut x = 0; {}", "x += 1; ".repeat(20));
         let at_limit = Program::compile(&format!("{prefix} x + 1"));
         let over_limit = Program::compile(&format!("{prefix} x + 1 + 1"));
         assert_eq!(at_limit.constant_i64(), Some(21));

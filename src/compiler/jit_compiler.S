@@ -7344,25 +7344,26 @@
     sub x4, x4, x3
     ldr x5, [x19, #COMP_CODE]
     add x5, x5, x3, lsl #2
-    cmp x4, #11                 // 4 prologue + 3 body + 4 epilogue
+    cmp x4, #17                 // 7 prologue + 3 body + 7 epilogue
     b.eq 1f
-    cmp x4, #12
+    cmp x4, #18
     b.ne .Lp_uc_sync
-    ldr w6, [x5, #28]
+    ldr w6, [x5, #40]
     movz w7, #0x1400, lsl #16
     add w7, w7, #1              // explicit return branches to epilogue
     cmp w6, w7
     b.ne .Lp_uc_sync
 1:
-    ldp w6, w7, [x5, #16]
-    movz w8, #0xF81F, lsl #16
-    movk w8, #0x83A0            // stur x0, [x29, #-8]
+    ldp w6, w7, [x5, #28]
+    movz w8, #0xAA00, lsl #16
+    movk w8, #0x03F5            // mov x21, x0
     cmp w6, w8
     b.ne .Lp_uc_sync
-    orr w8, w8, #0x400000       // ldur x0, [x29, #-8]
+    movz w8, #0xAA15, lsl #16
+    movk w8, #0x03E0            // mov x0, x21
     cmp w7, w8
     b.ne .Lp_uc_sync
-    ldr w0, [x5, #24]
+    ldr w0, [x5, #36]
     bic w6, w0, #0x003ffc00     // ignore imm12
     bic w6, w6, #0x40000000     // add or sub
     movz w7, #0x9100, lsl #16

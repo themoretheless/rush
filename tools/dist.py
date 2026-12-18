@@ -17,14 +17,14 @@ if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version):
     raise SystemExit("Invalid VERSION")
 name = f"rush-{version}-macos-arm64"
 archive = build / (name + ".tar.gz")
-files = {"bin/" + s: build / s for s in ("rush", "rush-asm", "obj/aot_main.o", "librush_asm.a")}
-if (build / "rush-pkg").is_file():
-    files["bin/rush-pkg"] = build / "rush-pkg"
+files = {"bin/" + s: build / s for s in ("rush", "rush-pkg", "obj/aot_main.o", "librush_asm.a")}
 files["README.md"] = root / "docs/DISTRIBUTION.md"
 for pattern in ("VERSION", "docs/PACKAGES.md", "docs/STDLIB.md", "docs/stdlib.json",
                 "examples/*.r", "std/*.r", "tests/py/test_packages.py",
-                "tests/py/test_std.py", "tests/rush/structures.r", "tests/rush/std_checks.r",
-                "tools/std_api.py", "src/kernels/math_functions.inc"):
+                "tests/py/test_std_packages.py", "tests/py/test_std.py", "tests/rush/structures.r", "tests/rush/std_checks.r",
+                "tools/std_api.py", "tools/pkg/Cargo.toml", "tools/pkg/Cargo.lock",
+                "tools/pkg/src/*.rs", "tools/pkg/src/*/*.rs",
+                "src/kernels/math_functions.inc"):
     for item in root.glob(pattern):
         files[item.relative_to(root).as_posix()] = item
 
@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory(dir=build) as stage:
                     content = content.replace("[План развития](PLAN.md)".encode(),
                                               "[Пакеты и Git](PACKAGES.md)".encode())
                 info = tarfile.TarInfo(f"{name}/{key}")
-                info.mode = 0o755 if key in ("bin/rush", "bin/rush-asm", "bin/rush-pkg") else 0o644
+                info.mode = 0o755 if key in ("bin/rush", "bin/rush-pkg") else 0o644
                 info.size = len(content)
                 tar.addfile(info, io.BytesIO(content))
 
@@ -63,18 +63,23 @@ with tempfile.TemporaryDirectory(dir=build) as stage:
                 if "://" not in link and not (guide.parent / link).exists():
                     raise SystemExit(f"Broken documentation link in {guide.name} to {link}")
         cli = kit / "bin/rush"
-        for binary in (cli, kit / "bin/rush-asm"):
-            if run(dest, binary, "--version") != f"rush {version}":
-                raise SystemExit("Mismatched toolchain versions")
-        run(dest, cli, "new", "--lib", "geometry")
-        run(dest, cli, "new", "scene")
+        pkg = kit / "bin/rush-pkg"
+        if run(dest, cli, "--version") != f"rush {version}":
+            raise SystemExit("Mismatched toolchain version")
+        run(dest, pkg, "new", "--lib", "geometry")
+        (dest / "geometry/src/lib.r").write_text("export fn geometry_answer() -> int { return 42 }\n")
+        run(dest, pkg, "new", "--bin", "scene")
         app = dest / "scene"
-        run(app, cli, "add", "--path", "../geometry")
+        (app / "Rush.toml").write_text(
+            (app / "Rush.toml").read_text() + '\n[dependencies]\ngeometry = { path = "../geometry" }\n'
+        )
         (app / "src/main.r").write_text("use geometry\nuse math\nvec3(geometry_answer(),1,2)*2\n")
+        run(app, pkg, "sync")
+        run(app, pkg, "verify")
+        if run(app, pkg, "run", "--offline") != "vec3(84, 2, 4)":
+            raise SystemExit("Relocated package check failed")
         link = dest / "rush"
         link.symlink_to(cli)
-        if run(app, link, "run", "--locked", "--offline") != "vec3(84, 2, 4)":
-            raise SystemExit("Relocated package check failed")
         if run(app, link, kit / "examples/kv.r") != "7.386351":
             raise SystemExit("Relocated LLM example failed")
         if run(app, link, "--io", kit / "examples/mesh.r", "--", dest / "test.png") != "1":

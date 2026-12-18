@@ -130,7 +130,7 @@ test-io: $(BUILD)/rush
 	python3 -B tests/py/test_io.py $<
 
 .PHONY: dist
-dist: all
+dist: all $(OBJ)/aot_main.o $(BUILD)/librush_asm.a $(BUILD)/rush-pkg
 	python3 -B tools/std_api.py --check
 	python3 -B tools/dist.py $(BUILD)
 
@@ -194,4 +194,4 @@ test-rush-pkg:
 test-packages: $(BUILD)/rush $(BUILD)/rush-pkg
 	python3 -B tests/py/test_std_packages.py $(BUILD)
 
-test-all: test test-std test-aot test-x64 test-generics test-traits test-impl-ops test-enum test-tuple test-record test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-io test-metal test-rush-pkg test-packages
+test-all: test test-std test-aot test-x64 test-generics test-traits test-impl-ops test-enum test-tuple test-record test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-io test-metal test-rush-pkg test-packages test-async test-http test-rust

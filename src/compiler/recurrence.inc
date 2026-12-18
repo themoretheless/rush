@@ -60,21 +60,22 @@
     ldr x2, [x20, #FNSPEC_END_OFF]
     add x1, x0, x1, lsl #2
     add x2, x0, x2, lsl #2
-    sub x2, x2, #16
-    add x3, x1, #20              // 4 prologue words + argument spill
-    add x5, x3, #64
+    sub x2, x2, #28
+    add x3, x1, #32              // 7 prologue words + register-local argument move
+    add x5, x3, #60
     cmp x5, x2
     b.hi 9f
     ldur w5, [x3, #-4]
-    movz w6, #0xf81f, lsl #16
-    movk w6, #0x83a0             // stur x0, [x29, #-8]
+    movz w6, #0xaa00, lsl #16
+    movk w6, #0x03f5             // mov x21, x0
     cmp w5, w6
     b.ne 9f
-    orr w6, w6, #0x400000       // ldur x0, [x29, #-8]
+    movz w6, #0xaa15, lsl #16
+    movk w6, #0x03e0             // mov x0, x21
     mov x7, #0                   // seen base case
     mov x8, #0                   // enclosing guard exit, if present
-    movz w9, #0x9a9f, lsl #16
-    movk w9, #0xc7e0             // cset x0, le
+    movz w9, #0x5400, lsl #16
+    movk w9, #0x000c             // b.gt
     movz w10, #0xf100, lsl #16
     movk w10, #0x001f            // cmp x0, #imm12
 1:
@@ -84,17 +85,14 @@
     bic w13, w12, #0x3ffc00
     cmp w13, w10
     b.ne 3f
-    ldp w13, w14, [x3, #8]
-    cmp w13, w9
+    ldr w13, [x3, #8]
+    bic w14, w13, #0xffffe0
+    cmp w14, w9
     b.ne 9f
-    bic w13, w14, #0xffffe0
-    movz w15, #0xb400, lsl #16  // cbz x0
-    cmp w13, w15
-    b.ne 9f
-    sbfx x14, x14, #5, #19
+    sbfx x14, x13, #5, #19
     add x14, x3, x14, lsl #2
-    add x14, x14, #12
-    add x3, x3, #16
+    add x14, x14, #8
+    add x3, x3, #12
     add x13, x3, #8
     cmp x14, x13
     b.ne 2f
@@ -116,7 +114,7 @@
     cbnz x8, 9f
     mov x8, x14
     // Enough space for both tests and the entire return expression?
-    add x13, x1, #100
+    add x13, x1, #104
     cmp x13, x2
     b.hi 9f
     b 1b

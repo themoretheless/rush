@@ -55,15 +55,15 @@ fn each_run_executes_the_query_with_its_own_input() {
 const COUNTER: &str = r#"
 struct Store { counter: i64_buf, text: u8_buf }
 fn init() -> Store {
-    let x = i64_buf(3)
+    mut x = i64_buf(3)
     x[1] = 17
-    let text = u8_buf(6)
+    mut text = u8_buf(6)
     u8_write_str(text,0,"active")
     return Store { counter:x, text:text }
 }
-fn query(store, delta) -> int {
-    let a = store.counter
-    let b = i64_buf(16)
+fn query(mut store, delta) -> int {
+    mut a = store.counter
+    mut b = i64_buf(16)
     if b[0] != 0 || b[15] != 0 { return -1 }
     b[0] = 1
     b[15] = 1
@@ -79,7 +79,7 @@ fn sessions_remain_independent_across_ordinary_executions() {
     let mut a = Session::new(&source).unwrap();
     drop(source); // Literals must outlive the original source buffer.
     let mut b = Session::new(COUNTER).unwrap();
-    let normal = super::engine::Program::compile("let t=i64_buf(16); t[0]+=3; t[0]");
+    let normal = super::engine::Program::compile("mut t=i64_buf(16); t[0]+=3; t[0]");
     for n in 1..=128 {
         assert_eq!(a.run(1), 17 + n);
         assert_eq!(normal.run(0), 3);
@@ -94,14 +94,14 @@ fn state_and_scratch_both_survive_overflow_then_reset_independently() {
     let mut s = Session::new(
         r#"
         fn init() {
-            let state=i64_buf(140000)
+            mut state=i64_buf(140000)
             state[139999]=55
             return state
         }
-        fn query(state,k) {
-            let first=i64_buf(32764)
-            let big=i64_buf(140000)
-            let last=i64_buf(32764)
+        fn query(mut state,k) {
+            mut first=i64_buf(32764)
+            mut big=i64_buf(140000)
+            mut last=i64_buf(32764)
             if len(big)!=140000 || len(first)!=32764 || len(last)!=32764 { return -1 }
             if first[32763]!=0 || big[139999]!=0 || last[0]!=0 { return -2 }
             first[32763]=8
@@ -224,7 +224,7 @@ fn string_keys_are_borrowed_only_during_each_call() {
     let s = Session::new(
         r#"
         fn init() { return u8_buf(8) }
-        fn query(data, key: str) {
+        fn query(mut data, key: str) {
             let n=u8_write_str(data,0,key)
             if n!=len(key) || u8_eq(data,0,n,key)==0 { return -1 }
             return n*1000+data[0]

@@ -122,6 +122,16 @@ _rush_asm_session_new:
     b.hs .Lentry_bad
     ldr x3, [x19, #COMP_TOKS]
     add x3, x3, x2, lsl #5
+    ldr w4, [x3, #(2 * TOK_SIZE)]
+    cmp w4, #TOK_KW_MUT
+    b.ne 10f
+    add x2, x2, #1
+    ldr x5, [x19, #COMP_TOK_CNT]
+    add x4, x2, #5
+    cmp x4, x5
+    b.hs .Lentry_bad
+    add x3, x3, #TOK_SIZE
+10:
     ldr w4, [x3, #(3 * TOK_SIZE)]
     cmp w4, #TOK_COMMA
     b.ne .Lentry_bad

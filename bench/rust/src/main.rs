@@ -13,7 +13,7 @@ const N: i64 = 1_000_000;
 const SUM: &str = "range_iter(0, 1000000) | map(x => x * 2 + 1) | filter(y => y % 3 != 0) | sum()";
 const PAR_SUM: &str =
     "range_iter(0, 1000000) | map(x => x * 2 + 1) | filter(y => y % 3 != 0) | par_sum()";
-const INC: &str = "fn inc(n) { return n + 1 }; let i = 0; while i < 1000 { i = inc(i) }; i";
+const INC: &str = "fn inc(n) { return n + 1 }; mut i = 0; while i < 1000 { i = inc(i) }; i";
 const FIB: &str = "fn fib(n) { if n <= 1 { return n }; return fib(n-1) + fib(n-2) }; fib(34)";
 const PAR_FIB: &str = "fn par_fib(n) { if n <= 20 { if n <= 1 { return n }; return par_fib(n-1) + par_fib(n-2) }; let t = spawn par_fib(n-1); let b = par_fib(n-2); return await t + b }; par_fib(34)";
 const FMA: &str = include_str!("../fma.r");
@@ -476,18 +476,18 @@ mod tests {
                     [("<", "+", start.max(end)), (">", "-", start.min(end))]
                 {
                     let body = format!("while x {cmp} {end} {{ x = x {step} 1 }}");
-                    check(&format!("let x = {start}; {body}; x"), expected);
+                    check(&format!("mut x = {start}; {body}; x"), expected);
                     check(
-                        &format!("fn f(x) {{ {body}; return x }}; f({start})"),
+                        &format!("fn f(mut x) {{ {body}; return x }}; f({start})"),
                         expected,
                     );
                 }
             }
         }
-        check("let i = 3; while i < 77 { i += 1 }; i", 77);
-        check("let i = 197; while i > 21 { i -= 1 }; i", 21);
-        check("let i = 1; i += 3 * 6; i -= 1 + 5; i", 13);
-        check("let i = 1; i += 4096; i", 4097);
+        check("mut i = 3; while i < 77 { i += 1 }; i", 77);
+        check("mut i = 197; while i > 21 { i -= 1 }; i", 21);
+        check("mut i = 1; i += 3 * 6; i -= 1 + 5; i", 13);
+        check("mut i = 1; i += 4096; i", 4097);
         for n in [0, 65535, 65536, 1i64 << 32, 0x1234_abcd_5678_eeee, i64::MAX] {
             check(
                 &format!("let a = {n}; let b = a + 3; b - 1"),
@@ -495,7 +495,7 @@ mod tests {
             );
         }
         check(
-            "let i = 0; while i < 44 { i = i + 1 }; if i == 44 { i + 8 } else { 0 }",
+            "mut i = 0; while i < 44 { i = i + 1 }; if i == 44 { i + 8 } else { 0 }",
             52,
         );
         check(

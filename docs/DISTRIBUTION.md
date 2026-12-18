@@ -13,12 +13,12 @@ out=$(mktemp -d)
 rush --io examples/mesh.r -- "$out/mesh.png"
 open "$out/mesh.png"
 cd "$out"
-rush new scene
+rush-pkg new --bin scene
 cd scene
-rush run
-rush test --locked
+rush-pkg sync
+rush-pkg run --offline
 ```
 
 [Управление проектом и зависимости из Git](PACKAGES.md) · [Математика, 2D, 3D и LLM](STDLIB.md) · [Сигнатуры для редактора и LLM](stdlib.json)
 
-В руководствах команды `make` относятся к работе с полным репозиторием. В распакованном комплекте заменяйте `build/rush-asm` на `rush-asm` и `build/rush` на `rush` после настройки PATH. В `bin/rush-pkg` находится пакетный менеджер (исходники в `tools/pkg`). Другие исходники в архиве — стандартные модули, примеры и файлы проверок для справки.
+В руководствах команды `make` относятся к работе с полным репозиторием. В распакованном комплекте используйте `rush` и `rush-pkg` (вместо `build/rush` и `build/rush-pkg`) после настройки PATH. В `bin/rush-pkg` находится пакетный менеджер (исходники в `tools/pkg`). Другие исходники в архиве — стандартные модули, примеры и файлы проверок для справки.

@@ -342,14 +342,14 @@ live_ui = { package = "@studio/ui", git = "https://github.com/studio/ui.git", ch
 ## 9. Протокол Sparse HTTP Index и CLI UX
 
 ### 9.1. Sparse HTTP Index, Scoped Routing и Transparency Log
-Реализованы в [`registry.rs`](../tools/pkg/src/registry.rs) без внешних зависимостей:
+Реализованы в [`registry.rs`](../../tools/pkg/src/registry.rs) без внешних зависимостей:
 - Индекс по предсказуемому пути: `index/v1/<scope>/<name>.ndjson` (одна JSON-строка на `release`, `yank` или `advisory`); `HttpSparseRegistry` кэширует ответы локально в `~/.rush/registry-cache/` с условными запросами `If-None-Match` / `ETag` (`304 Not Modified`, включая `Transfer-Encoding: chunked`).
 - Иммутабельные бинарные архивы `RPKG1`: `blobs/sha256/<2hex>/<64hex>.rpkg` с обязательной сверкой SHA-256 Merkle-дерева до записи в локальный кэш.
 - **Scoped Registry Routing (`ScopedRegistryRouter`, секция `[registries]`)**: пакеты из настроенного `@scope` направляются строго на выделенный endpoint без fallback в `default` (защита от dependency confusion).
 - Прозрачный журнал публикаций: `log/transparency.ndjson` (append-only цепочка SHA-256 хэшей `seq`, `prev_hash`, `entry_hash` и сверка каждого `.rpkg`-блоба через `verify_transparency_log`, поддерживающая как локальные директории/`file://`, так и `http://`/`https://`).
 
 ### 9.2. Основные команды CLI (`rush-pkg`)
-Реализованные в бинарнике [`tools/pkg/src/bin/rush-pkg.rs`](../tools/pkg/src/bin/rush-pkg.rs) с глобальной базольной директорией `$RUSH_HOME` / `~/.rush`:
+Реализованные в бинарнике [`tools/pkg/src/bin/rush-pkg.rs`](../../tools/pkg/src/bin/rush-pkg.rs) с глобальной базольной директорией `$RUSH_HOME` / `~/.rush`:
 - `~/.rush/packages/` — глобальный read-only CAS пакетов (`sha256/<2hex>/<64hex>/`);
 - `~/.rush/git/` — bare Git-зеркала (с `--filter=blob:none` для поддерживаемых remote URL) и неизменяемые дисковые кэши метаданных коммитов (`meta/<2hex>/<key>.meta`, формат `RGM2` с реальным `api_hash` из AST/поверхности `.r`) и workspace-индексов монорепо (`ws/<2hex>/<key>.ws`, формат `RWS1`);
 - `~/.rush/cache/` — L2-кэш интерфейсов (`iface/`) и L3-кэш байткода (`bc/`) с early cutoff по `api_hash`.
@@ -376,7 +376,7 @@ live_ui = { package = "@studio/ui", git = "https://github.com/studio/ui.git", ch
 
 ## 10. Архитектура движка `tools/pkg` и дорожная карта
 
-Пакетный менеджер реализован в крейте [`tools/pkg`](../tools/pkg/Cargo.toml) без внешних runtime-зависимостей (`std` only, `#![forbid(unsafe_code)]`) и является единственным каноническим движком Rush (**Вариант A** — формат `Rush.toml` + `Rush.lock`, с fallback-чтением `rush.pkg`/`rush.lock`):
+Пакетный менеджер реализован в крейте [`tools/pkg`](../../tools/pkg/Cargo.toml) без внешних runtime-зависимостей (`std` only, `#![forbid(unsafe_code)]`) и является единственным каноническим движком Rush (**Вариант A** — формат `Rush.toml` + `Rush.lock`, с fallback-чтением `rush.pkg`/`rush.lock`):
 
 ```text
 tools/pkg/src/

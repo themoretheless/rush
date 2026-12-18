@@ -7,12 +7,12 @@
     ldr x2, [x23, #PROG_RET_TY_OFF]
     cbnz x2, 9f
     ldr x2, [x19, #COMP_MAIN_LEN]
-    sub x2, x2, #9              // exclude five-word prologue and four-word epilogue
+    sub x2, x2, #15             // exclude eight-word prologue and seven-word epilogue
     sub x3, x2, #1
     cmp x3, #63
     b.hi 9f
     ldr x1, [x19, #COMP_CODE]
-    add x1, x1, #20
+    add x1, x1, #32
     add x2, x1, x2, lsl #2
     // Require the first instruction to define x0 independently of the caller.
     ldr w3, [x1]
