@@ -12,6 +12,43 @@ EXAMPLES = {"math": "math", "gfx2d": "orbits", "gfx3d": "wave", "llm": "attentio
 PARTS = {"math": ["tensor", "pipe"], "gfx3d": ["transform3", "mesh"], "llm": ["kv", "gguf"]}
 
 
+def _expand_derive_builders(declarations, structs):
+    struct_fields = {}
+    for _, sname, fields_raw in structs:
+        parsed = []
+        for item in fields_raw.split(","):
+            item = item.strip()
+            if not item or ":" not in item:
+                continue
+            lhs, rhs = item.split(":", 1)
+            tokens = lhs.strip().split()
+            if tokens:
+                parsed.append((tokens[-1], rhs.strip()))
+        struct_fields[sname] = parsed
+
+    generated = []
+    for kind, args_raw in re.findall(r"^derive_builder(_with|_as|_default)?!\(([^)]+)\)", declarations, re.M):
+        parts = [p.strip() for p in args_raw.split(",") if p.strip()]
+        if not parts:
+            continue
+        tname = parts[0]
+        fields = struct_fields.get(tname)
+        assert fields is not None, (kind, args_raw)
+        if not kind:
+            prefix, ret, ctor, has_seed = tname, tname, f"{tname}_builder", True
+        elif kind == "_as":
+            prefix, ret, ctor, has_seed = parts[1], tname, f"{parts[1]}_builder", True
+        elif kind == "_default":
+            prefix, ret, ctor, has_seed = parts[1], tname, f"{parts[1]}_builder", False
+        else:
+            prefix, ret, ctor, has_seed = parts[1], parts[2], f"{parts[1]}_from", True
+        generated.append((ctor, f"seed: {tname}" if has_seed else "", tname))
+        for fname, fty in fields:
+            generated.append((f"{prefix}_with_{fname}", f"mut b: {tname}, v: {fty}", tname))
+        generated.append((f"{prefix}_build", f"mut b: {tname}", ret))
+    return generated
+
+
 def describe(name):
     sources = [f"std/{n}.r" for n in [name, *PARTS.get(name, [])]]
     declarations = "\n".join((ROOT / filename).read_text() for filename in sources)
@@ -19,8 +56,9 @@ def describe(name):
     structs = re.findall(r"^(?:pub )?(readonly )?struct (\w+) \{([^}]+)\}", declarations, re.M)
     assert len(signatures) == len(re.findall(r"^(?:pub )?fn ", declarations, re.M)), name
     assert len(structs) == len(re.findall(r"^(?:pub )?(?:readonly )?struct ", declarations, re.M)), name
+    signatures.extend(_expand_derive_builders(declarations, structs))
     if name == "math":
-        native = (ROOT / "src/math_functions.inc").read_text()
+        native = (ROOT / "src/kernels/math_functions.inc").read_text()
         for fn, arity in re.findall(r"RUSH_MATH (\w+), ([12])", native):
             signatures.append((fn, "x:float" if arity == "1" else "x:float,y:float", "float"))
     return {
@@ -31,7 +69,7 @@ def describe(name):
             n: ("readonly " if is_ro else "") + re.sub(r"\s*,\s*", ",", " ".join(fields.split()))
             for is_ro, n, fields in structs
         },
-        "functions": {fn: f"({args}) -> {result}" for fn, args, result in sorted(signatures)},
+        "functions": {fn: f"({args}) -> {result}" for fn, args, result in sorted(signatures) if not fn.startswith("_")},
         "requires_io": [fn for fn, _, _ in signatures if fn == "save_png"],
     }
 

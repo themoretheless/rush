@@ -17,12 +17,38 @@
 .Lct_kw_struct:   .asciz "struct"
 .Lct_kw_for:      .asciz "for"
 .Lct_kw_in:       .asciz "in"
+.Lct_kw_pub:      .asciz "pub"
+.Lct_kw_readonly: .asciz "readonly"
 .Lct_at_fields:   .asciz "@fields"
 .Lct_at_name:     .asciz "@name"
 .Lct_at_sizeof:   .asciz "@size_of"
+.Lct_at_default:  .asciz "@default"
 .Lct_dot_name:    .asciz ".name"
 .Lct_dot_type:    .asciz ".type"
 .Lct_quote_ch:    .asciz "\""
+.Lct_def_0:       .asciz "0"
+.Lct_def_00:      .asciz "0.0"
+.Lct_def_str:     .asciz "\"\""
+.Lct_ty_float:    .asciz "float"
+.Lct_ty_f64:      .asciz "f64"
+.Lct_ty_f32:      .asciz "f32"
+.Lct_ty_str:      .asciz "str"
+.Lct_nm_db:       .asciz "derive_builder"
+.Lct_nm_db_as:    .asciz "derive_builder_as"
+.Lct_nm_db_with:  .asciz "derive_builder_with"
+.Lct_nm_db_def:   .asciz "derive_builder_default"
+.Lct_p_T:         .asciz "T"
+.Lct_p_P:         .asciz "P"
+.Lct_p_R:         .asciz "R"
+.Lct_p_B:         .asciz "B"
+.Lct_body_db:
+    .asciz "pub fn ${T}_builder(seed: $T) -> $T { return $T { comptime for f in @fields(T) { ${f.name}: seed.${f.name}, } } }\ncomptime for f in @fields(T) {\n  pub fn ${T}_with_${f.name}(mut b: $T, v: ${f.type}) -> $T { b.${f.name} = v; return b }\n}\npub fn ${T}_build(mut b: $T) -> $T { return b }\n"
+.Lct_body_db_as:
+    .asciz "pub fn ${P}_builder(seed: $T) -> $T { return $T { comptime for f in @fields(T) { ${f.name}: seed.${f.name}, } } }\ncomptime for f in @fields(T) {\n  pub fn ${P}_with_${f.name}(mut b: $T, v: ${f.type}) -> $T { b.${f.name} = v; return b }\n}\npub fn ${P}_build(mut b: $T) -> $T { return b }\n"
+.Lct_body_db_with:
+    .asciz "pub fn ${P}_from(seed: $T) -> $T { return $T { comptime for f in @fields(T) { ${f.name}: seed.${f.name}, } } }\ncomptime for f in @fields(T) {\n  pub fn ${P}_with_${f.name}(mut b: $T, v: ${f.type}) -> $T { b.${f.name} = v; return b }\n}\npub fn ${P}_build(mut b: $T) -> $R { return $B(b) }\n"
+.Lct_body_db_def:
+    .asciz "pub fn ${P}_builder() -> $T { return $T { comptime for f in @fields(T) { ${f.name}: @default(f.type), } } }\ncomptime for f in @fields(T) {\n  pub fn ${P}_with_${f.name}(mut b: $T, v: ${f.type}) -> $T { b.${f.name} = v; return b }\n}\npub fn ${P}_build(mut b: $T) -> $T { return b }\n"
 
 // Macro descriptor layout (192 bytes each, up to 32 macros = 6144 bytes):
 #define CT_M_NAME_PTR   0
@@ -192,18 +218,25 @@
     str x10, [x19, #CT_POS]
     ret
 
-// Helper: fast check if "comptime" appears anywhere in (x0=src, x1=len) -> w0 (1/0)
+// Helper: fast check if "comptime" or "derive_builder" appears anywhere in (x0=src, x1=len) -> w0 (1/0)
 .Lct_has_comptime:
     cmp x1, #8
-    b.lo 2f
-    sub x2, x1, #8
+    b.lo 4f
     mov x3, #0
 1:
-    cmp x3, x2
-    b.hi 2f
+    cmp x3, x1
+    b.hs 4f
     ldrb w5, [x0, x3]
     cmp w5, #'c'
-    b.ne 3f
+    b.eq 2f
+    cmp w5, #'d'
+    b.eq 5f
+    add x3, x3, #1
+    b 1b
+2:
+    add x4, x3, #8
+    cmp x4, x1
+    b.hi 3f
     add x6, x0, x3
     ldrb w7, [x6, #1]
     cmp w7, #'o'
@@ -228,10 +261,30 @@
     b.ne 3f
     mov w0, #1
     ret
+5:
+    add x4, x3, #14
+    cmp x4, x1
+    b.hi 3f
+    add x6, x0, x3
+    adrp x7, .Lct_nm_db@PAGE
+    add x7, x7, .Lct_nm_db@PAGEOFF
+    mov x8, #1
+6:
+    cmp x8, #14
+    b.hs 7f
+    ldrb w9, [x6, x8]
+    ldrb w10, [x7, x8]
+    cmp w9, w10
+    b.ne 3f
+    add x8, x8, #1
+    b 6b
+7:
+    mov w0, #1
+    ret
 3:
     add x3, x3, #1
     b 1b
-2:
+4:
     mov w0, #0
     ret
 
@@ -485,6 +538,29 @@
     cbz x1, .Lct_rs_finish
     mov x21, x0                     // fname_ptr
     mov x22, x1                     // fname_len
+
+    // Skip optional `pub` / `readonly` field modifiers
+    cmp x22, #3
+    b.ne 10f
+    adrp x1, .Lct_kw_pub@PAGE
+    add x1, x1, .Lct_kw_pub@PAGEOFF
+    mov x2, #3
+    bl _memcmp
+    cbnz w0, 11f
+    bl .Lct_skip_ws
+    b .Lct_rs_field_loop
+10:
+    cmp x22, #8
+    b.ne 11f
+    mov x0, x21
+    adrp x1, .Lct_kw_readonly@PAGE
+    add x1, x1, .Lct_kw_readonly@PAGEOFF
+    mov x2, #8
+    bl _memcmp
+    cbnz w0, 11f
+    bl .Lct_skip_ws
+    b .Lct_rs_field_loop
+11:
 
     bl .Lct_skip_ws
     ldr x9, [x19, #CT_SRC]
@@ -796,7 +872,7 @@
     add x1, x1, .Lct_at_sizeof@PAGEOFF
     mov x2, #8
     bl _memcmp
-    cbnz w0, .Lct_exp_lit
+    cbnz w0, .Lct_exp_chk_default
     add x24, x23, #8
     bl .Lct_slice_skip_ws
     cmp x24, x22
@@ -837,6 +913,126 @@
     mov x0, #8
 4:
     bl .Lct_append_u64
+    mov x23, x24
+    b .Lct_exp_loop
+
+.Lct_exp_chk_default:
+    sub x10, x22, x23
+    cmp x10, #10
+    b.lo .Lct_exp_lit
+    add x0, x21, x23
+    adrp x1, .Lct_at_default@PAGE
+    add x1, x1, .Lct_at_default@PAGEOFF
+    mov x2, #8
+    bl _memcmp
+    cbnz w0, .Lct_exp_lit
+    add x24, x23, #8
+    bl .Lct_slice_skip_ws
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w0, [x21, x24]
+    cmp w0, #'('
+    b.ne .Lct_exp_lit
+    add x24, x24, #1
+    bl .Lct_slice_skip_ws
+    mov x25, x24
+1:
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w0, [x21, x24]
+    cmp w0, #'.'
+    b.eq 10f
+    bl .Lct_is_ident
+    cbz w0, 2f
+10:
+    add x24, x24, #1
+    b 1b
+2:
+    sub x26, x24, x25
+    bl .Lct_slice_skip_ws
+    cmp x24, x22
+    b.hs .Lct_exp_lit
+    ldrb w0, [x21, x24]
+    cmp w0, #')'
+    b.ne .Lct_exp_lit
+    add x24, x24, #1
+
+    // Resolve <loop_var>.type or macro parameter
+    ldr x9, [x19, #CT_LOOP_VAR_LEN]
+    cbz x9, 3f
+    add x10, x9, #5
+    cmp x26, x10
+    b.ne 3f
+    ldr x0, [x19, #CT_LOOP_VAR_PTR]
+    add x1, x21, x25
+    mov x2, x9
+    bl _memcmp
+    cbnz w0, 3f
+    ldr x9, [x19, #CT_LOOP_VAR_LEN]
+    add x0, x21, x25
+    add x0, x0, x9
+    adrp x1, .Lct_dot_type@PAGE
+    add x1, x1, .Lct_dot_type@PAGEOFF
+    mov x2, #5
+    bl _memcmp
+    cbnz w0, 3f
+    ldr x25, [x19, #CT_LOOP_FT_PTR]
+    ldr x26, [x19, #CT_LOOP_FT_LEN]
+    b 4f
+3:
+    mov x0, x20
+    add x1, x21, x25
+    mov x2, x26
+    bl .Lct_resolve_param
+    mov x25, x0
+    mov x26, x1
+4:
+    cmp x26, #5
+    b.ne 5f
+    mov x0, x25
+    adrp x1, .Lct_ty_float@PAGE
+    add x1, x1, .Lct_ty_float@PAGEOFF
+    mov x2, #5
+    bl _memcmp
+    cbz w0, 7f
+5:
+    cmp x26, #3
+    b.ne 8f
+    mov x0, x25
+    adrp x1, .Lct_ty_f64@PAGE
+    add x1, x1, .Lct_ty_f64@PAGEOFF
+    mov x2, #3
+    bl _memcmp
+    cbz w0, 7f
+    mov x0, x25
+    adrp x1, .Lct_ty_f32@PAGE
+    add x1, x1, .Lct_ty_f32@PAGEOFF
+    mov x2, #3
+    bl _memcmp
+    cbz w0, 7f
+    mov x0, x25
+    adrp x1, .Lct_ty_str@PAGE
+    add x1, x1, .Lct_ty_str@PAGEOFF
+    mov x2, #3
+    bl _memcmp
+    cbz w0, 9f
+    b 8f
+7:
+    adrp x0, .Lct_def_00@PAGE
+    add x0, x0, .Lct_def_00@PAGEOFF
+    mov x1, #3
+    b 11f
+9:
+    adrp x0, .Lct_def_str@PAGE
+    add x0, x0, .Lct_def_str@PAGEOFF
+    mov x1, #2
+    b 11f
+8:
+    adrp x0, .Lct_def_0@PAGE
+    add x0, x0, .Lct_def_0@PAGEOFF
+    mov x1, #1
+11:
+    bl .Lct_append
     mov x23, x24
     b .Lct_exp_loop
 
@@ -1046,6 +1242,35 @@ _rush_comptime_expand:
     str xzr, [x19, #CT_OUT_LEN]
     str x22, [x19, #CT_OUT_CAP]
     strb wzr, [x0]
+
+    // Register built-in derive_builder macros (1..3 params)
+    adrp x0, .Lct_nm_db@PAGE
+    add x0, x0, .Lct_nm_db@PAGEOFF
+    adrp x1, .Lct_body_db@PAGE
+    add x1, x1, .Lct_body_db@PAGEOFF
+    mov x2, #1
+    bl .Lct_reg_builtin_builder
+
+    adrp x0, .Lct_nm_db_as@PAGE
+    add x0, x0, .Lct_nm_db_as@PAGEOFF
+    adrp x1, .Lct_body_db_as@PAGE
+    add x1, x1, .Lct_body_db_as@PAGEOFF
+    mov x2, #2
+    bl .Lct_reg_builtin_builder
+
+    adrp x0, .Lct_nm_db_with@PAGE
+    add x0, x0, .Lct_nm_db_with@PAGEOFF
+    adrp x1, .Lct_body_db_with@PAGE
+    add x1, x1, .Lct_body_db_with@PAGEOFF
+    mov x2, #4
+    bl .Lct_reg_builtin_builder
+
+    adrp x0, .Lct_nm_db_def@PAGE
+    add x0, x0, .Lct_nm_db_def@PAGEOFF
+    adrp x1, .Lct_body_db_def@PAGE
+    add x1, x1, .Lct_body_db_def@PAGEOFF
+    mov x2, #2
+    bl .Lct_reg_builtin_builder
 
 .Lct_main_loop:
     ldr x22, [x19, #CT_POS]
@@ -1418,4 +1643,68 @@ _rush_comptime_expand:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
+    ret
+
+// Helper: register a built-in builder macro (x0=name_cstr, x1=body_cstr, x2=nparams 1..3 for T[, P[, B]])
+.Lct_reg_builtin_builder:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    mov x20, x0                     // name_cstr
+    mov x21, x1                     // body_cstr
+    mov x22, x2                     // nparams
+
+    ldr x9, [x19, #CT_NMACROS]
+    cmp x9, #CT_MAX_MACROS
+    b.hs 9f
+    mov x10, #CT_M_SIZE
+    madd x23, x9, x10, x19
+    add x23, x23, #CT_MACROS
+
+    str x20, [x23, #CT_M_NAME_PTR]
+    mov x0, x20
+    bl _strlen
+    str x0, [x23, #CT_M_NAME_LEN]
+
+    str x21, [x23, #CT_M_BODY_PTR]
+    mov x0, x21
+    bl _strlen
+    str x0, [x23, #CT_M_BODY_LEN]
+
+    str x22, [x23, #CT_M_NPARAMS]
+    add x10, x23, #CT_M_PPTRS
+    add x11, x23, #CT_M_PLENS
+    mov x12, #1
+
+    adrp x0, .Lct_p_T@PAGE
+    add x0, x0, .Lct_p_T@PAGEOFF
+    str x0, [x10, #0]
+    str x12, [x11, #0]
+
+    cmp x22, #2
+    b.lo 8f
+    adrp x0, .Lct_p_P@PAGE
+    add x0, x0, .Lct_p_P@PAGEOFF
+    str x0, [x10, #8]
+    str x12, [x11, #8]
+
+    cmp x22, #4
+    b.lo 8f
+    adrp x0, .Lct_p_R@PAGE
+    add x0, x0, .Lct_p_R@PAGEOFF
+    str x0, [x10, #16]
+    str x12, [x11, #16]
+    adrp x0, .Lct_p_B@PAGE
+    add x0, x0, .Lct_p_B@PAGEOFF
+    str x0, [x10, #24]
+    str x12, [x11, #24]
+8:
+    ldr x9, [x19, #CT_NMACROS]
+    add x9, x9, #1
+    str x9, [x19, #CT_NMACROS]
+9:
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret

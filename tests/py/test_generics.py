@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
 
     # 1. Main generics positive suite (JIT + AOT + --check)
-    check_jit_and_aot(root, Path(__file__).with_name("generics_checks.r").read_text(), 1337)
+    check_jit_and_aot(root, (Path(__file__).resolve().parents[1] / "rush" / "generics_checks.r").read_text(), 1337)
 
     # 2. io_template / io_instance on generic struct (--io JIT + AOT)
     io_prog = """struct Box<T> { val: T, scale: float }

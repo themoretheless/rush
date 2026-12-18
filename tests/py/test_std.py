@@ -10,7 +10,7 @@ import sys
 import tempfile
 import zlib
 
-root = Path(__file__).resolve().parents[1]
+root = Path(__file__).resolve().parents[2]
 build = Path(sys.argv[1]).resolve()
 rush = build / "rush"
 
@@ -89,7 +89,7 @@ def example(name, width, height):
 
 
 def native_math():
-    src = (root / "src/math_functions.inc").read_text()
+    src = (root / "src/kernels/math_functions.inc").read_text()
     declarations = re.findall(r"RUSH_MATH (\w+), ([12])", src)
     assert len(declarations) == 26
     code = ["use math", "fn verify() -> int {"]
@@ -817,8 +817,8 @@ Early{a:2}.sec() + Holder{b:Box<int>{v:1}}.b.hidden() + await c.async_sec()
 
 with tempfile.TemporaryDirectory() as directory:
     tmp = Path(directory)
-    compare(root / "tests/std_checks.r", b"1337\n")
-    compare(root / "tests/structures.r", b"1337\n")
+    compare(root / "tests/rush/std_checks.r", b"1337\n")
+    compare(root / "tests/rush/structures.r", b"1337\n")
     compare(root / "examples/kv.r", b"7.386351\n")
     compare(root / "examples/math.r", b"6.324555\n")
     compare(root / "examples/attention.r", b"1\n")
@@ -847,8 +847,8 @@ with tempfile.TemporaryDirectory() as directory:
     cache_oracle()
     transformer_oracle()
     gguf_and_f32_transformer_oracle()
-    embedded("tests/std_checks.r")
-    embedded("tests/structures.r")
+    embedded("tests/rush/std_checks.r")
+    embedded("tests/rush/structures.r")
     example("mesh", 960, 640)
     example("wave", 900, 600)
     example("orbits", 760, 520)

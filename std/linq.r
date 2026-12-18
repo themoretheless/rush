@@ -265,6 +265,105 @@ readonly struct LeftJoinPair<A, B> { pub left: A, pub right: Option<B> }
 /// - `right: B` — right element
 readonly struct RightJoinPair<A, B> { pub left: Option<A>, pub right: B }
 
+/// # Group Join Item (`GroupJoinItem<A, B>`)
+///
+/// Outer left element paired with all matching right elements (`group_join`).
+///
+/// ## Fields
+/// - `left: A` — left element
+/// - `data: readonly B[]` — matching right elements array
+/// - `len: int` — number of matching right elements
+/// - `zero: B` — sentinel default
+readonly struct GroupJoinItem<A, B> { pub left: A, data: readonly B[], len: int, zero: B }
+
+impl<A, B> GroupJoinItem<A, B> {
+    /// Returns the number of matching right elements.
+    ///
+    /// ## Params
+    /// - `self: GroupJoinItem<A, B>` — group join item
+    ///
+    /// ## Returns
+    /// - `int` — match count
+    fn len(self) -> int { return self.len }
+
+    /// Reads the matching right element at index `i` (or `self.zero` if out of bounds).
+    ///
+    /// ## Params
+    /// - `self: GroupJoinItem<A, B>` — group join item
+    /// - `i: int` — zero-based index
+    ///
+    /// ## Returns
+    /// - `B` — matched element at `i`
+    fn get(self, i: int) -> B {
+        if i < 0 || i >= self.len { return self.zero }
+        return self.data[i]
+    }
+
+    /// Returns a forward iterator over the matching right elements.
+    ///
+    /// ## Params
+    /// - `self: GroupJoinItem<A, B>` — group join item
+    ///
+    /// ## Returns
+    /// - `GroupIter<B>` — forward iterator
+    fn iter(self) -> GroupIter<B> {
+        mut d = array(1, self.zero)
+        mut z = d[0]
+        return GroupIter<B> { data: self.data, idx: 0, len: self.len, zero: z }
+    }
+
+    /// Copies matching right elements into a new mutable `Vec<B>`.
+    ///
+    /// ## Params
+    /// - `self: GroupJoinItem<A, B>` — group join item
+    ///
+    /// ## Returns
+    /// - `Vec<B>` — copied vector
+    fn to_vec(self) -> Vec<B> {
+        mut d = array(1, self.zero)
+        mut z = d[0]
+        mut out = vec_with_cap(self.len, z)
+        mut i = 0
+        while i < self.len {
+            mut item = self.data[i]
+            out.push(item)
+            i += 1
+        }
+        return out
+    }
+}
+
+/// # Join Query Builder (`JoinBuilder<A, B>`)
+///
+/// Fluent builder pairing left and right sequences for `join_inner`, `join_left`, `join_right`, or `join_group`.
+///
+/// ## Fields
+/// - `left: readonly A[]` — left sequence snapshot
+/// - `left_len: int` — left element count
+/// - `zero_a: A` — left sentinel default
+/// - `right: readonly B[]` — right sequence snapshot
+/// - `right_len: int` — right element count
+/// - `zero_b: B` — right sentinel default
+struct JoinBuilder<A, B> {
+    left: readonly A[],
+    left_len: int,
+    zero_a: A,
+    right: readonly B[],
+    right_len: int,
+    zero_b: B
+}
+
+/// # Multi-Key Order Builder (`OrderBuilder<T>`)
+///
+/// Fluent builder supporting chained stable primary and secondary sort keys (`then_by_*`) before `order_to_vec`.
+///
+/// ## Fields
+/// - `data: T[]` — element buffer
+/// - `ranks: int[]` — equivalence class ranks from previous sort keys
+/// - `len: int` — element count
+/// - `zero: T` — sentinel default
+struct OrderBuilder<T> { data: T[], ranks: int[], len: int, zero: T }
+
 /// # Indexed Element (`IndexedItem<T>`)
 ///
 /// Zero-based index paired with an element (`index`).
@@ -1059,6 +1158,166 @@ pub fn except<T>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
     return out
 }
 
+/// # Keyed Set Union (`union_by`)
+///
+/// Produces elements with distinct keys appearing in either `a` or `b`, preserving first occurrence.
+///
+/// ## Params
+/// - `a: Vec<T>` — first vector
+/// - `b: Vec<T>` — second vector
+/// - `key_fn: F` — key selector (`Fn1<T, K>`)
+/// - `zero_k: K` — key sentinel default
+///
+/// ## Returns
+/// - `Vec<T>` — unique union by key
+pub fn union_by<T, K, F: Fn1<T, K>>(a: Vec<T>, b: Vec<T>, key_fn: F, mut zero_k: K) -> Vec<T> {
+    mut z = a.get(-1)
+    mut seen = set_new(zero_k)
+    mut out = vec_new(z)
+    mut i = 0
+    let na = a.len()
+    while i < na {
+        mut item = a.get(i)
+        if seen.insert(key_fn.call(item)) != 0 { out.push(item) }
+        i += 1
+    }
+    i = 0
+    let nb = b.len()
+    while i < nb {
+        mut item = b.get(i)
+        if seen.insert(key_fn.call(item)) != 0 { out.push(item) }
+        i += 1
+    }
+    return out
+}
+
+fn _set_filter_by<T, K, F: Fn1<T, K>>(a: Vec<T>, b: Vec<T>, key_fn: F, mut zero_k: K, want_present: int) -> Vec<T> {
+    mut z = a.get(-1)
+    mut set_b = set_new(zero_k)
+    mut i = 0
+    let nb = b.len()
+    while i < nb {
+        set_b.insert(key_fn.call(b.get(i)))
+        i += 1
+    }
+    mut seen = set_new(zero_k)
+    mut out = vec_new(z)
+    i = 0
+    let na = a.len()
+    while i < na {
+        mut item = a.get(i)
+        let k = key_fn.call(item)
+        let in_b = set_b.contains(k)
+        if ((want_present != 0 && in_b != 0) || (want_present == 0 && in_b == 0)) && seen.insert(k) != 0 {
+            out.push(item)
+        }
+        i += 1
+    }
+    return out
+}
+
+/// # Keyed Set Intersection (`intersect_by`)
+///
+/// Produces distinct-by-key elements of `a` whose key also appears in `b`.
+///
+/// ## Params
+/// - `a: Vec<T>` — first vector
+/// - `b: Vec<T>` — second vector
+/// - `key_fn: F` — key selector (`Fn1<T, K>`)
+/// - `zero_k: K` — key sentinel default
+///
+/// ## Returns
+/// - `Vec<T>` — unique intersection by key
+pub fn intersect_by<T, K, F: Fn1<T, K>>(a: Vec<T>, b: Vec<T>, key_fn: F, mut zero_k: K) -> Vec<T> {
+    return _set_filter_by(a, b, key_fn, zero_k, 1)
+}
+
+/// # Keyed Set Difference (`except_by`)
+///
+/// Produces distinct-by-key elements of `a` whose key does not appear in `b`.
+///
+/// ## Params
+/// - `a: Vec<T>` — first vector
+/// - `b: Vec<T>` — exclusion vector
+/// - `key_fn: F` — key selector (`Fn1<T, K>`)
+/// - `zero_k: K` — key sentinel default
+///
+/// ## Returns
+/// - `Vec<T>` — unique difference by key
+pub fn except_by<T, K, F: Fn1<T, K>>(a: Vec<T>, b: Vec<T>, key_fn: F, mut zero_k: K) -> Vec<T> {
+    return _set_filter_by(a, b, key_fn, zero_k, 0)
+}
+
+/// # Default Fallback Sequence (`default_if_empty`)
+///
+/// Returns a copy of `v` if non-empty, or a single-element vector containing `default_val`.
+///
+/// ## Params
+/// - `v: Vec<T>` — source vector
+/// - `default_val: T` — fallback item when `v` is empty
+///
+/// ## Returns
+/// - `Vec<T>` — non-empty vector
+pub fn default_if_empty<T>(v: Vec<T>, mut default_val: T) -> Vec<T> {
+    mut z = v.get(-1)
+    let n = v.len()
+    if n == 0 {
+        mut out = vec_with_cap(1, z)
+        out.push(default_val)
+        return out
+    }
+    mut out = vec_with_cap(n, z)
+    mut i = 0
+    while i < n {
+        out.push(v.get(i))
+        i += 1
+    }
+    return out
+}
+
+/// # Deterministic Sequence Shuffle (`shuffle`)
+///
+/// Returns a Fisher-Yates shuffled copy of `v` seeded by `seed`.
+///
+/// ## Params
+/// - `v: Vec<T>` — source vector
+/// - `seed: int` — PRNG seed (uses non-zero fallback if `0`)
+///
+/// ## Returns
+/// - `Vec<T>` — shuffled vector preserving all elements
+pub fn shuffle<T>(v: Vec<T>, seed: int) -> Vec<T> {
+    mut z = v.get(-1)
+    let n = v.len()
+    if n == 0 { return vec_new(z) }
+    mut arr = array(n, z)
+    mut i = 0
+    while i < n {
+        arr[i] = v.get(i)
+        i += 1
+    }
+    mut state = seed
+    if state == 0 { state = 88172645463325252 }
+    i = n - 1
+    while i > 0 {
+        state = state ^ (state << 13)
+        state = state ^ (state >> 7)
+        state = state ^ (state << 17)
+        let r = state & 9223372036854775807
+        let j = r % (i + 1)
+        let tmp = arr[i]
+        arr[i] = arr[j]
+        arr[j] = tmp
+        i -= 1
+    }
+    mut out = vec_with_cap(n, z)
+    i = 0
+    while i < n {
+        out.push(arr[i])
+        i += 1
+    }
+    return out
+}
+
 /// # Convert Vector To Set (`to_set`)
 ///
 /// Inserts all elements of `v` into a `Set<T>`.
@@ -1383,12 +1642,8 @@ fn _order_by_impl<T, F: Fn1<T, int>>(v: Vec<T>, key_fn: F, desc: int) -> Vec<T> 
             }
             left += width * 2
         }
-        i = 0
-        while i < n {
-            arr[i] = tmp_arr[i]
-            keys[i] = tmp_keys[i]
-            i += 1
-        }
+        array_copy(arr, 0, tmp_arr, 0, n)
+        buf_copy(keys, 0, tmp_keys, 0, n)
         width *= 2
     }
     mut out = vec_with_cap(n, z)
@@ -1427,6 +1682,199 @@ pub fn order_by_int<T, F: Fn1<T, int>>(v: Vec<T>, key_fn: F) -> Vec<T> {
 /// - `Vec<T>` — descending sorted vector
 pub fn order_by_int_desc<T, F: Fn1<T, int>>(v: Vec<T>, key_fn: F) -> Vec<T> {
     return _order_by_impl(v, key_fn, 1)
+}
+
+comptime fn _gen_order_builder_ops(Suffix, KeyTy, ZeroVal) {
+    fn _order_builder_${Suffix}_impl<T, F: Fn1<T, $KeyTy>>(b: OrderBuilder<T>, key_fn: F, desc: int) -> OrderBuilder<T> {
+        let n = b.len
+        mut z = b.zero
+        if n <= 1 {
+            mut cap = n
+            if cap < 1 { cap = 1 }
+            mut arr1 = array(cap, z)
+            mut ranks1 = array(cap, 0)
+            if n == 1 { arr1[0] = b.data[0] }
+            return OrderBuilder<T> { data: arr1, ranks: ranks1, len: n, zero: z }
+        }
+        if b.ranks[n - 1] == n - 1 {
+            mut arr_fast = array(n, z)
+            mut ranks_fast = array(n, 0)
+            array_copy(arr_fast, 0, b.data, 0, n)
+            array_copy(ranks_fast, 0, b.ranks, 0, n)
+            return OrderBuilder<T> { data: arr_fast, ranks: ranks_fast, len: n, zero: z }
+        }
+        mut arr = array(n, z)
+        mut ranks = array(n, 0)
+        mut keys = array(n, $ZeroVal)
+        mut i = 0
+        while i < n {
+            let item = b.data[i]
+            arr[i] = item
+            ranks[i] = b.ranks[i]
+            keys[i] = key_fn.call(item)
+            i += 1
+        }
+        mut tmp_arr = array(n, z)
+        mut tmp_ranks = array(n, 0)
+        mut tmp_keys = array(n, $ZeroVal)
+        mut width = 1
+        while width < n {
+            mut left = 0
+            while left < n {
+                mut mid = left + width
+                if mid > n { mid = n }
+                mut right = left + width * 2
+                if right > n { right = n }
+                mut ia = left
+                mut ib = mid
+                mut dst = left
+                while ia < mid && ib < right {
+                    let ra = ranks[ia]
+                    let rb = ranks[ib]
+                    let ka = keys[ia]
+                    let kb = keys[ib]
+                    mut take_a = 0
+                    if ra < rb {
+                        take_a = 1
+                    } else if ra == rb {
+                        if desc == 0 {
+                            if ka <= kb { take_a = 1 }
+                        } else {
+                            if ka >= kb { take_a = 1 }
+                        }
+                    }
+                    if take_a != 0 {
+                        tmp_arr[dst] = arr[ia]
+                        tmp_ranks[dst] = ra
+                        tmp_keys[dst] = ka
+                        ia += 1
+                    } else {
+                        tmp_arr[dst] = arr[ib]
+                        tmp_ranks[dst] = rb
+                        tmp_keys[dst] = kb
+                        ib += 1
+                    }
+                    dst += 1
+                }
+                while ia < mid {
+                    tmp_arr[dst] = arr[ia]
+                    tmp_ranks[dst] = ranks[ia]
+                    tmp_keys[dst] = keys[ia]
+                    ia += 1
+                    dst += 1
+                }
+                while ib < right {
+                    tmp_arr[dst] = arr[ib]
+                    tmp_ranks[dst] = ranks[ib]
+                    tmp_keys[dst] = keys[ib]
+                    ib += 1
+                    dst += 1
+                }
+                left += width * 2
+            }
+            array_copy(arr, 0, tmp_arr, 0, n)
+            array_copy(ranks, 0, tmp_ranks, 0, n)
+            array_copy(keys, 0, tmp_keys, 0, n)
+            width *= 2
+        }
+        tmp_ranks[0] = 0
+        mut cur_rank = 0
+        i = 1
+        while i < n {
+            if ranks[i] != ranks[i - 1] || keys[i] != keys[i - 1] {
+                cur_rank += 1
+            }
+            tmp_ranks[i] = cur_rank
+            i += 1
+        }
+        return OrderBuilder<T> { data: arr, ranks: tmp_ranks, len: n, zero: z }
+    }
+
+    pub fn then_by_${Suffix}<T, F: Fn1<T, $KeyTy>>(b: OrderBuilder<T>, key_fn: F) -> OrderBuilder<T> {
+        return _order_builder_${Suffix}_impl(b, key_fn, 0)
+    }
+
+    pub fn then_by_${Suffix}_desc<T, F: Fn1<T, $KeyTy>>(b: OrderBuilder<T>, key_fn: F) -> OrderBuilder<T> {
+        return _order_builder_${Suffix}_impl(b, key_fn, 1)
+    }
+}
+
+_gen_order_builder_ops!(int, int, 0)
+_gen_order_builder_ops!(float, float, 0.0)
+
+/// # Start Multi-Key Order Builder (`order_builder`)
+///
+/// Wraps `v` in an `OrderBuilder<T>` for chaining `then_by_int`, `then_by_float`, and `order_to_vec`.
+///
+/// ## Params
+/// - `v: Vec<T>` — source vector
+///
+/// ## Returns
+/// - `OrderBuilder<T>` — initial builder with uniform rank `0`
+pub fn order_builder<T>(v: Vec<T>) -> OrderBuilder<T> {
+    mut z = v.get(-1)
+    let n = v.len()
+    mut cap = n
+    if cap < 1 { cap = 1 }
+    mut arr = array(cap, z)
+    mut ranks = array(cap, 0)
+    mut i = 0
+    while i < n {
+        arr[i] = v.get(i)
+        ranks[i] = 0
+        i += 1
+    }
+    return OrderBuilder<T> { data: arr, ranks: ranks, len: n, zero: z }
+}
+
+/// # Materialize Sorted Builder (`order_to_vec`)
+///
+/// Copies the ordered elements of `b` into a `Vec<T>`.
+///
+/// ## Params
+/// - `b: OrderBuilder<T>` — completed order builder
+///
+/// ## Returns
+/// - `Vec<T>` — sorted vector
+pub fn order_to_vec<T>(b: OrderBuilder<T>) -> Vec<T> {
+    mut z = b.zero
+    if b.len <= 0 { return vec_new(z) }
+    mut out = vec_with_cap(b.len, z)
+    mut i = 0
+    while i < b.len {
+        mut item = b.data[i]
+        out.push(item)
+        i += 1
+    }
+    return out
+}
+
+/// # Stable Ascending Float Sort (`order_by_float`)
+///
+/// Sorts `v` in ascending order of `key_fn.call(item)` using stable merge sort.
+///
+/// ## Params
+/// - `v: Vec<T>` — source vector
+/// - `key_fn: F` — float key selector (`Fn1<T, float>`)
+///
+/// ## Returns
+/// - `Vec<T>` — sorted vector
+pub fn order_by_float<T, F: Fn1<T, float>>(v: Vec<T>, key_fn: F) -> Vec<T> {
+    return v | order_builder() | then_by_float(key_fn) | order_to_vec()
+}
+
+/// # Stable Descending Float Sort (`order_by_float_desc`)
+///
+/// Sorts `v` in descending order of `key_fn.call(item)` using stable merge sort.
+///
+/// ## Params
+/// - `v: Vec<T>` — source vector
+/// - `key_fn: F` — float key selector (`Fn1<T, float>`)
+///
+/// ## Returns
+/// - `Vec<T>` — descending sorted vector
+pub fn order_by_float_desc<T, F: Fn1<T, float>>(v: Vec<T>, key_fn: F) -> Vec<T> {
+    return v | order_builder() | then_by_float_desc(key_fn) | order_to_vec()
 }
 
 /// # Group By Key (`group_by`)
@@ -1720,3 +2168,121 @@ pub fn right_join<A, B, K, KA: Fn1<A, K>, KB: Fn1<B, K>>(a: Vec<A>, b: Vec<B>, k
     }
     return out
 }
+
+/// # Group Join (`group_join`)
+///
+/// Pairs every element of `a` with all matching elements of `b` sharing `ka.call(a[i]) == kb.call(b[j])`.
+///
+/// ## Params
+/// - `a: Vec<A>` — outer left sequence
+/// - `b: Vec<B>` — inner right sequence
+/// - `ka: KA` — left key selector (`Fn1<A, K>`)
+/// - `kb: KB` — right key selector (`Fn1<B, K>`)
+/// - `zero_k: K` — key sentinel default
+///
+/// ## Returns
+/// - `Vec<GroupJoinItem<A, B>>` — outer elements paired with matched sub-sequences
+pub fn group_join<A, B, K, KA: Fn1<A, K>, KB: Fn1<B, K>>(a: Vec<A>, b: Vec<B>, ka: KA, kb: KB, mut zero_k: K) -> Vec<GroupJoinItem<A, B>> {
+    mut za = a.get(-1)
+    mut zb = b.get(-1)
+    mut d0 = array(1, zb)
+    mut out = vec_new(GroupJoinItem<A, B> { left: za, data: d0, len: 0, zero: zb })
+    let na = a.len()
+    let nb = b.len()
+    if na == 0 { return out }
+
+    mut head_map = map_new(zero_k, -1)
+    mut next_b = i64_buf(nb + 1)
+    mut j = nb - 1
+    while j >= 0 {
+        mut k = kb.call(b.get(j))
+        next_b[j] = head_map.get(k)
+        head_map.insert(k, j)
+        j -= 1
+    }
+
+    mut i = 0
+    while i < na {
+        let la = a.get(i)
+        let k = ka.call(la)
+        mut cur = head_map.get(k)
+        mut cnt = 0
+        while cur >= 0 {
+            cnt += 1
+            cur = next_b[cur]
+        }
+        mut cap = cnt
+        if cap < 1 { cap = 1 }
+        mut arr = array(cap, zb)
+        cur = head_map.get(k)
+        mut wi = 0
+        while cur >= 0 {
+            arr[wi] = b.get(cur)
+            wi += 1
+            cur = next_b[cur]
+        }
+        out.push(GroupJoinItem<A, B> { left: la, data: arr, len: cnt, zero: zb })
+        i += 1
+    }
+    return out
+}
+
+fn _slice_to_vec<T>(data: readonly T[], len: int, mut zero: T) -> Vec<T> {
+    mut out = vec_with_cap(len, zero)
+    mut i = 0
+    while i < len {
+        mut item = data[i]
+        out.push(item)
+        i += 1
+    }
+    return out
+}
+
+fn _vec_to_arr<T>(v: Vec<T>) -> T[] {
+    mut z = v.get(-1)
+    let n = v.len()
+    mut cap = n
+    if cap < 1 { cap = 1 }
+    mut arr = array(cap, z)
+    mut i = 0
+    while i < n {
+        arr[i] = v.get(i)
+        i += 1
+    }
+    return arr
+}
+
+/// # Start Join Builder (`join_with`)
+///
+/// Wraps `a` and `b` in a fluent `JoinBuilder<A, B>` for `join_inner`, `join_left`, `join_right`, or `join_group`.
+///
+/// ## Params
+/// - `a: Vec<A>` — left sequence
+/// - `b: Vec<B>` — right sequence
+///
+/// ## Returns
+/// - `JoinBuilder<A, B>` — join builder
+pub fn join_with<A, B>(a: Vec<A>, b: Vec<B>) -> JoinBuilder<A, B> {
+    mut za = a.get(-1)
+    mut zb = b.get(-1)
+    return JoinBuilder<A, B> {
+        left: _vec_to_arr(a),
+        left_len: a.len(),
+        zero_a: za,
+        right: _vec_to_arr(b),
+        right_len: b.len(),
+        zero_b: zb
+    }
+}
+
+/// # Generated Join Builder Executors (`join_inner`, `join_left`, `join_right`, `join_group`)
+comptime fn _gen_join_builder_op(MethodName, TargetFn, PairTy) {
+    pub fn $MethodName<A, B, K, KA: Fn1<A, K>, KB: Fn1<B, K>>(jb: JoinBuilder<A, B>, ka: KA, kb: KB, mut zero_k: K) -> Vec<$PairTy<A, B>> {
+        return $TargetFn(_slice_to_vec(jb.left, jb.left_len, jb.zero_a), _slice_to_vec(jb.right, jb.right_len, jb.zero_b), ka, kb, zero_k)
+    }
+}
+
+_gen_join_builder_op!(join_inner, join, JoinPair)
+_gen_join_builder_op!(join_left, left_join, LeftJoinPair)
+_gen_join_builder_op!(join_right, right_join, RightJoinPair)
+_gen_join_builder_op!(join_group, group_join, GroupJoinItem)

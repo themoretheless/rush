@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-root = Path(__file__).resolve().parents[1]
+root = Path(__file__).resolve().parents[2]
 build = Path(sys.argv[1]).resolve()
 rush = build / "rush"
 compiler = build / "rush"

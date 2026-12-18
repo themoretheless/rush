@@ -342,8 +342,8 @@ let popped = mb.pop()
 int(p0.pos.length()) + cmp_ok + ps.len() + popped.v
 """, 10 + 1 + 2 + 42)
 
-    # 8. Negative --check diagnostics
-    check_reject('"a" + "b"', "string concatenation via +")
+    # 8. String concatenation & negative --check diagnostics
+    check_jit_and_aot(root, 'str_eq("a" + "b", "ab")', 1)
     check_reject('"a" * 3', "string multiplication")
     check_reject("struct P { x: int } let a = P{x:1}; let b = P{x:2}; a + b", "plain struct +")
     check_reject("struct P { x: int } let a = P{x:1}; let b = P{x:2}; a - b", "plain struct -")

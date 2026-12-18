@@ -141,6 +141,30 @@ Lstd_modules:
     b.eq .Lstd_skip
     ldr x0, [x21, #8]
     ldr w1, [x21, #16]
+    mov x14, x0
+    mov x15, x1
+    cbz x1, 13f
+    sub x12, x1, #1
+    ldrb w13, [x0, x12]
+    cbnz w13, 13f
+    mov x1, x12
+13:
+    stp x14, x15, [sp, #-16]!
+    bl _rush_comptime_expand
+    ldp x14, x15, [sp], #16
+    cmp x0, x14
+    b.eq 14f
+    ldr x9, [x19, #COMP_MOD_CT_COUNT]
+    cmp x9, #16
+    b.hs 15f
+    add x10, x19, #COMP_MOD_CT_BUFS
+    str x0, [x10, x9, lsl #3]
+    add x9, x9, #1
+    str x9, [x19, #COMP_MOD_CT_COUNT]
+    b 15f
+14:
+    mov x1, x15
+15:
     add x2, sp, #80
     add x3, sp, #88
     bl _rush_lex

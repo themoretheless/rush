@@ -43,28 +43,28 @@ make test-std test-pkg
 
 ## Архитектура и файлы
 
-- `src/defs.inc` — системные константы macOS ARM64 (`SYS_MAP_JIT_FLAGS`, `SYS_PROT_RWX`, `SYS_CLOCK_MONOTONIC_RAW`), смещения структур (`RushWorkDeque`, `RushTaskGroup`, `RushJitTask`, `RushChannel`, `RushToken`, `RushAsmBuf`, `RushAsmStr`, `RushAsmResult`), коды токенов и типов.
-- `src/io.S` — системный I/O (`_write`, `_open`/`_lseek`/`_read`), форматирование чисел (`i64`, `u64`, `f64`, hex), монотонное время (`_clock_gettime_nsec_np`) и рапорт ISA (`_rush_isa_report`).
-- `src/simd.S` — векторизованное сканирование лексера (`_rush_simd_skip_ws`, `_rush_simd_scan_ident` через NEON 16B `cmeq` + `shrn` + `rbit`/`clz`), векторная математика NEON (`_rush_simd_vec4_dot`, `_rush_simd_vec4_add`, `_rush_simd_vec4_fma`, `_rush_simd_f64_sum`), строковые/байтовые примитивы (`_rush_asm_str_hash`, `_rush_asm_u8_hash`, `_rush_asm_u8_eq`, `_rush_asm_u8_find`, `_rush_asm_u8_find_byte`) и аппаратное хэширование CRC32 (`crc32cx`/`crc32cb`).
-- `src/runtime.S` — многопоточный lock-free runtime + runtime буферов/структур:
+- `src/compiler/defs.inc` — системные константы macOS ARM64 (`SYS_MAP_JIT_FLAGS`, `SYS_PROT_RWX`, `SYS_CLOCK_MONOTONIC_RAW`), смещения структур (`RushWorkDeque`, `RushTaskGroup`, `RushJitTask`, `RushChannel`, `RushToken`, `RushAsmBuf`, `RushAsmStr`, `RushAsmResult`), коды токенов и типов.
+- `src/runtime/io.S` — системный I/O (`_write`, `_open`/`_lseek`/`_read`), форматирование чисел (`i64`, `u64`, `f64`, hex), монотонное время (`_clock_gettime_nsec_np`) и рапорт ISA (`_rush_isa_report`).
+- `src/kernels/simd.S` — векторизованное сканирование лексера (`_rush_simd_skip_ws`, `_rush_simd_scan_ident` через NEON 16B `cmeq` + `shrn` + `rbit`/`clz`), векторная математика NEON (`_rush_simd_vec4_dot`, `_rush_simd_vec4_add`, `_rush_simd_vec4_fma`, `_rush_simd_f64_sum`), строковые/байтовые примитивы (`_rush_asm_str_hash`, `_rush_asm_u8_hash`, `_rush_asm_u8_eq`, `_rush_asm_u8_find`, `_rush_asm_u8_find_byte`) и аппаратное хэширование CRC32 (`crc32cx`/`crc32cb`).
+- `src/runtime/runtime.S` — многопоточный lock-free runtime + runtime буферов/структур:
   - пул потоков с work-stealing очередями Chase-Lev на ARMv8.1 LSE атомиках (`casal`, `ldaddal`, `swpal`);
   - структурированный параллелизм (`RushTaskGroup`, `_rush_jit_spawn`, `_rush_jit_await`, `_rush_task_all`, `_rush_task_race`);
   - ограниченный MPMC-канал Vyukov (`_rush_chan_create`, `_rush_chan_send`, `_rush_chan_recv`, `_rush_chan_close`, `_rush_chan_free`) на LSE `casal`;
   - многоядерный исполнитель диапазонов `_rush_par_range_exec` для `par_sum`, `par_count` и `par_for`;
   - типизированные буферы и pointer `struct` (`_rush_asm_arena_alloc`/`_reset`, `_rush_asm_buf_alloc`, `_rush_asm_struct_alloc`, `_rush_asm_buf_fill_i64`/`_f64`/`_u8`, `_rush_asm_buf_copy`, `_rush_asm_u8_write_str`, `_rush_asm_u8_write_int`).
-- `src/lexer.S` — NEON-ускоренный лексер `_rush_lex`, строковые литералы `"..."`, побитовые/сдвиговые токены (`&`, `^`, `<<`, `>>`, `%=`), `.`, ключевое слово `struct`, float-литералы (`_strtod`) и хэши CRC32.
-- `src/jit_compiler.S` — рекурсивно-нисходящий компилятор с прямым эмиттером машинного кода ARM64 в память `MAP_JIT` (`_pthread_jit_write_protect_np`, `_sys_icache_invalidate`), pointer-`struct`, типизированными буферами (`i64_buf`, `f64_buf`, `u8_buf`, `len`, `buf_fill`, `buf_copy`), `irange`, inline `crc32cx` для `hash_i64`, 16-битными идентификаторами типов при специализации `fn`/`async fn`, аппаратным слиянием FMA (`fmadd`/`fmsub`), замыканиями и конвейерами `par_sum`/`par_count`/`par_for`, дизассемблером `_rush_asm_disasm` и многократно используемым C-ABI (`_rush_asm_compile`, `_rush_asm_exec`, `_rush_asm_free`).
-- `src/main.S` — CLI (`--version`, `--check`, `--isa`, `--disasm`, `--threads N`, `-e`, `<script.r>`).
-- `tests/test_main.S` — 12 наборов тестов на чистом ARM64 `.S`.
+- `src/compiler/lexer.S` — NEON-ускоренный лексер `_rush_lex`, строковые литералы `"..."`, побитовые/сдвиговые токены (`&`, `^`, `<<`, `>>`, `%=`), `.`, ключевое слово `struct`, float-литералы (`_strtod`) и хэши CRC32.
+- `src/compiler/jit_compiler.S` — рекурсивно-нисходящий компилятор с прямым эмиттером машинного кода ARM64 в память `MAP_JIT` (`_pthread_jit_write_protect_np`, `_sys_icache_invalidate`), pointer-`struct`, типизированными буферами (`i64_buf`, `f64_buf`, `u8_buf`, `len`, `buf_fill`, `buf_copy`), `irange`, inline `crc32cx` для `hash_i64`, 16-битными идентификаторами типов при специализации `fn`/`async fn`, аппаратным слиянием FMA (`fmadd`/`fmsub`), замыканиями и конвейерами `par_sum`/`par_count`/`par_for`, дизассемблером `_rush_asm_disasm` и многократно используемым C-ABI (`_rush_asm_compile`, `_rush_asm_exec`, `_rush_asm_free`).
+- `src/compiler/main.S` — CLI (`--version`, `--check`, `--isa`, `--disasm`, `--threads N`, `-e`, `<script.r>`).
+- `tests/asm/test_main.S` — 12 наборов тестов на чистом ARM64 `.S`.
 - `bench/bench_main.S` — бенчмарки на чистом ARM64 `.S`.
 
 - `tools/pkg/` — пакетный менеджер `rush-pkg` (Rust без внешних runtime-зависимостей, сборка через `make pkg` в `build/rush-pkg`).
-- `src/vector_ops.inc` и `src/vector_print.S` — арифметика векторов NEON и форматирование результатов до освобождения памяти.
-- `src/modules.inc`, `src/math.inc`, `src/math.S` и `std/` — встроенные модули, связь с функциями binary64 из libSystem и общая таблица символов для JIT и AOT.
-- `src/aot.inc` и `src/aot_main.S` — детерминированный вывод кода через `--emit-asm` и запуск сборки без компилятора. Дальние условные переходы arm64 используют зарезервированные промежуточные переходы. При отсутствии доступного перехода компиляция завершается ошибкой.
-- `src/io_regions.inc`, `src/lease.inc`, `src/template.S` и `src/image_regions.inc` — области памяти, `io_rewind` для активной области с номером больше нуля, `io_template` и `io_instance` для создания независимых копий шаблона структуры. При сбросе области все ссылки в неё теряют силу.
-- `src/gather.S`, `src/scatter.S`, `src/matvec.S` и `src/vectors.S` — работа с упакованными данными, в том числе `io_gather8`, `io_words8`, `io_sparse_tile8`, `io_tile8x4` и `io_normalize32`.
-- `src/metal.S` и `src/metal_commands.inc` — низкоуровневые `io_mtl_*` для Metal Compute. Для локальных сессий ONNX есть `io_ort_*` из `src/ort.S`. Устройство и внешняя библиотека загружаются по запросу. Эти API требуют доверенного кода и `--io`.
+- `src/compiler/vector_ops.inc` и `src/runtime/vector_print.S` — арифметика векторов NEON и форматирование результатов до освобождения памяти.
+- `src/compiler/modules.inc`, `src/compiler/math.inc`, `src/kernels/math.S` и `std/` — встроенные модули, связь с функциями binary64 из libSystem и общая таблица символов для JIT и AOT.
+- `src/compiler/aot.inc` и `src/compiler/aot_main.S` — детерминированный вывод кода через `--emit-asm` и запуск сборки без компилятора. Дальние условные переходы arm64 используют зарезервированные промежуточные переходы. При отсутствии доступного перехода компиляция завершается ошибкой.
+- `src/runtime/io_regions.inc`, `src/runtime/lease.inc`, `src/runtime/template.S` и `src/runtime/image_regions.inc` — области памяти, `io_rewind` для активной области с номером больше нуля, `io_template` и `io_instance` для создания независимых копий шаблона структуры. При сбросе области все ссылки в неё теряют силу.
+- `src/kernels/gather.S`, `src/kernels/scatter.S`, `src/kernels/matvec.S` и `src/kernels/vectors.S` — работа с упакованными данными, в том числе `io_gather8`, `io_words8`, `io_sparse_tile8`, `io_tile8x4` и `io_normalize32`.
+- `src/kernels/metal.S` и `src/kernels/metal_commands.inc` — низкоуровневые `io_mtl_*` для Metal Compute. Для локальных сессий ONNX есть `io_ort_*` из `src/kernels/ort.S`. Устройство и внешняя библиотека загружаются по запросу. Эти API требуют доверенного кода и `--io`.
 
 ### Память при повторном вызове JIT
 
@@ -90,7 +90,7 @@ make test-std test-pkg
 
 ```sh
 make all      # собирает build/rush-asm, build/librush_asm.a и symbol-isolated build/librush_asm.dylib
-make test     # прогоняет 12/12 наборов тестов (tests/test_main.S)
+make test     # прогоняет 12/12 наборов тестов (tests/asm/test_main.S) и 13 .r-проверок
 make bench    # прогоняет 5 нативных бенчмарков (bench/bench_main.S)
 make test-reload  # дополнительная проверка выгрузки dylib через Python 3
 make test-io test-aot test-std
@@ -149,7 +149,7 @@ make test-metal   # на машине с физическим Metal
 
 При `mask == 0` достаточно `M` слов `state`. В них хранится последнее окончание записи для каждого ключа. При ненулевой маске записи требуется `3 * M` слов. Во второй части накапливается побитовое ИЛИ масок всех кандидатов, включая коллизии. В третьей хранится `(offset << 4) | length` для общего префикса всех вхождений первого ключа ячейки, максимум 15 байт. Такой префикс пригоден для поиска по неизменяемому буферу.
 
-Реализация и проверки находятся в [records.inc](src/records.inc), [grams.inc](src/grams.inc) и [bytes.rs](bench/rust/src/bytes.rs).
+Реализация и проверки находятся в [records.inc](src/kernels/records.inc), [grams.inc](src/kernels/grams.inc) и [bytes.rs](bench/rust/src/bytes.rs).
 
 ## Сравнение с нативным Rust
 
@@ -190,7 +190,7 @@ Rust и Cargo нужны только для этих дополнительны
   сохранить у клиента, а программу освободить через `rush_asm_free`.
   При нуле выходной аргумент не изменяется и нужен обычный `rush_asm_exec`.
   Сам запрос не исполняет программу.
-- [Тело скалярного произведения](src/vec4_dot.inc) можно включить в код
+- [Тело скалярного произведения](src/kernels/vec4_dot.inc) можно включить в код
   ARM64 через `#include`. В `x0` и `x1` передаются адреса четырёхэлементных
   векторов `f64`. Результат находится в `d0`, используются регистры
   `v0`–`v3`. Этот же файл входит в реализацию `rush_simd_vec4_dot`.
@@ -295,34 +295,34 @@ void rush_asm_session_free(RushSession *session);
 
 ### Оптимизации JIT и runtime
 
-- [Счётчики](src/induction.inc). Если целочисленный цикл идёт с единичным шагом
+- [Счётчики](src/compiler/induction.inc). Если целочисленный цикл идёт с единичным шагом
   к строгой границе, JIT заменяет его вычислением максимума или минимума.
   Проверяется весь машинный код условия и тела после подстановки простых функций.
   Дополнительная запись, другой шаг или `break` сохраняют исходный цикл.
-- [Константы](src/constants.inc). Для коротких линейных программ до 64 инструкций
+- [Константы](src/compiler/constants.inc). Для коротких линейных программ до 64 инструкций
   компилятор отслеживает целые значения в регистре и локальных переменных.
   При полностью известном результате `rush_asm_exec` заполняет ответ сразу.
   Любой вызов, переход, неизвестная операция или чтение неопределённого значения
   исключают этот путь. Пользовательский код при компиляции не исполняется.
-- [Рекурсия](src/recurrence.inc). Для целых функций с базой `f(n) = n` при
+- [Рекурсия](src/compiler/recurrence.inc). Для целых функций с базой `f(n) = n` при
   `n <= k` и шагом `f(n-a) + f(n-b)`, где `a` и `b` от 1 до 64,
   компилятор сверяет цели обоих вызовов после связывания. Промежуточные
   значения вычисляются за линейное время в кольцевом буфере на стеке
   размером 512 байт. Если ветвь ограничена сверху, остальной код,
   включая запуск задач, сохраняется.
-- [Канал](src/runtime.S). Счётчики записи и чтения разнесены на 128 байт.
+- [Канал](src/runtime/runtime.S). Счётчики записи и чтения разнесены на 128 байт.
   Слот занимает 16 байт. Пауза перед повтором растёт вдвое до 2048
   инструкций `isb`. При ёмкости меньше 64 слотов начальная пауза равна
   одной инструкции, порог уступки процессора при полном или пустом
   канале равен 64. Для более длинных очередей эти параметры равны
   64 и 2048. Публикация и освобождение значения синхронизируются
   через номер поколения слота.
-- [Арены](src/runtime.S). Обычный вызов `rush_asm_exec` сохраняет
+- [Арены](src/runtime/runtime.S). Обычный вызов `rush_asm_exec` сохраняет
   блокировку на время работы с общей ареной. Только у программ, для
   которых компилятор исключил группу задач, нет дополнительной блокировки
   при каждом выделении из неё. Сессии используют собственные
-  [области памяти](src/region.inc).
-- [Пакетный SIMD](src/simd.S). В статической библиотеке доступна
+  [области памяти](src/runtime/region.inc).
+- [Пакетный SIMD](src/kernels/simd.S). В статической библиотеке доступна
   `rush_simd_vec4_dot_many(out, a, b, n)`. Входы содержат по `n` четвёрок
   `f64`, выход содержит `n` чисел `f64` и не пересекается с входами.
   Каждая пара обрабатывается в том же порядке округления, что и в

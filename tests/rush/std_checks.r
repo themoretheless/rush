@@ -3,6 +3,8 @@ use llm
 use gfx3d
 use math
 use gfx2d
+use json
+use collections
 
 fn almost(a:float,b:float) -> int {return abs(a-b)<0.000000000001}
 fn mixed8(a:float,b:float,c:float,d:float,e:float,f:float,g:float,h:float) -> float {
@@ -216,6 +218,43 @@ fn check_columnar() -> int {
   if u8_ht_lookup(i64_buf(3),ht_hash,ht_bytes,ht_off,ht_len,"alpha",3)!= -1 {return 81}
   return 0
 }
+fn check_builders() -> int {
+  let jarr = json_arr() | json_push_int(1) | json_push_str("x") | json_push_bool(0) | json_push_raw("null") | json_build()
+  if !str_eq(jarr, "[1," + json_str("x") + ",false,null]") { return 82 }
+
+  let jobj = json_obj()
+    | json_field_str("name", "rush")
+    | json_field_int("ver", 2)
+    | json_field_bool("ok", 1)
+    | json_field_str("long_field", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    | json_field_raw("arr", jarr)
+    | json_build()
+  if json_has_key(jobj, "ok") != 1 || json_get_int(jobj, "ver") != 2 { return 83 }
+  if !str_eq(json_get_str(jobj, "name"), "rush") { return 84 }
+
+  let vb = vec_builder(0) | vec_add(10) | vec_add(20) | vec_add(30)
+  let vc = vec_builder_cap(4, 0) | vec_add(7)
+  if vb.len() != 3 || vb.get(2) != 30 || vc.len() != 1 || vc.get(0) != 7 { return 85 }
+
+  let mb = map_builder("", 0) | map_put("a", 1) | map_put("b", 2)
+  if mb.len() != 2 || mb.get("b") != 2 { return 86 }
+
+  let sb = set_builder(0) | set_add(5) | set_add(6) | set_add(5)
+  if sb.len() != 2 || sb.contains(6) != 1 { return 87 }
+
+  mut pq = pipe_builder(8) | pipe_with_policy(2) | pipe_with_limit(3) | pipe_build()
+  if pipe_cap(pq) != 8 || pipe_limit(pq) != 3 || pipe_policy(pq) != 2 { return 88 }
+  pipe_push(pq, 1.0); pipe_push(pq, 2.0); pipe_push(pq, 3.0); pipe_push(pq, 4.0)
+  if pipe_len(pq) != 3 || pipe_dropped(pq) != 1 { return 89 }
+
+  mut ct = cancel_builder() | cancel_with_budget(100) | cancel_with_timeout(5000) | cancel_build()
+  if cancel_check(ct) != 0 || cancel_budget(ct) != 100 { return 90 }
+  if cancel_charge(ct, 60) != 1 || cancel_used(ct) != 60 { return 91 }
+  if cancel_charge(ct, 50) != 0 || cancel_check(ct) != 1 { return 92 }
+
+  return 0
+}
+
 fn run_checks() -> int {
   let a=check_math()
   if a {return a}
@@ -225,6 +264,8 @@ fn run_checks() -> int {
   if c {return c}
   let d=check_columnar()
   if d {return d}
+  let e=check_builders()
+  if e {return e}
   return 1337
 }
 run_checks()

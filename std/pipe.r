@@ -37,8 +37,8 @@ struct PipeQueue {data: f64_buf, head: int, count: int, cap: int, limit: int, po
 /// ## Returns
 /// - `CancelToken` — uncancelled root token
 pub fn cancel_token(budget_bytes: int) -> CancelToken {
-  let cap=if budget_bytes<0 {0} else {budget_bytes}
-  return CancelToken{cancelled:0,budget_bytes:cap,used_bytes:0,has_parent:0,deadline_ns:0}
+  let cap = if budget_bytes < 0 { 0 } else { budget_bytes }
+  return CancelToken { cancelled: 0, budget_bytes: cap, used_bytes: 0, has_parent: 0, deadline_ns: 0 }
 }
 
 /// Creates a child cancellation token linked to `parent` with its own byte budget.
@@ -50,8 +50,8 @@ pub fn cancel_token(budget_bytes: int) -> CancelToken {
 /// ## Returns
 /// - `CancelToken` — child token linked to `parent`
 pub fn cancel_child(mut parent: CancelToken, budget_bytes: int) -> CancelToken {
-  let cap=if budget_bytes<0 {0} else {budget_bytes}
-  return CancelToken{cancelled:0,budget_bytes:cap,used_bytes:0,parent:parent,has_parent:1,deadline_ns:0}
+  let cap = if budget_bytes < 0 { 0 } else { budget_bytes }
+  return CancelToken { cancelled: 0, budget_bytes: cap, used_bytes: 0, parent: parent, has_parent: 1, deadline_ns: 0 }
 }
 
 /// Creates a cancellation token that automatically expires after `ms` milliseconds.
@@ -62,9 +62,9 @@ pub fn cancel_child(mut parent: CancelToken, budget_bytes: int) -> CancelToken {
 /// ## Returns
 /// - `CancelToken` — deadline-bearing cancellation token
 pub fn cancel_timeout(ms: int) -> CancelToken {
-  if ms<=0 {return CancelToken{cancelled:1,budget_bytes:0,used_bytes:0,has_parent:0,deadline_ns:0}}
-  let clamped=if ms>1000000000000 {1000000000000} else {ms}
-  return CancelToken{cancelled:0,budget_bytes:0,used_bytes:0,has_parent:0,deadline_ns:clock_ns()+clamped*1000000}
+  if ms <= 0 { return CancelToken { cancelled: 1, budget_bytes: 0, used_bytes: 0, has_parent: 0, deadline_ns: 0 } }
+  let clamped = if ms > 1000000000000 { 1000000000000 } else { ms }
+  return CancelToken { cancelled: 0, budget_bytes: 0, used_bytes: 0, has_parent: 0, deadline_ns: clock_ns() + clamped * 1000000 }
 }
 
 /// Creates a child token linked to `parent` that expires after `ms` milliseconds.
@@ -76,10 +76,10 @@ pub fn cancel_timeout(ms: int) -> CancelToken {
 /// ## Returns
 /// - `CancelToken` — child deadline token
 pub fn cancel_after(mut parent: CancelToken, ms: int) -> CancelToken {
-  let clamped=if ms>1000000000000 {1000000000000} else {ms}
-  let dl=if ms<=0 {0} else {clock_ns()+clamped*1000000}
-  let cancelled=if ms<=0 {1} else {0}
-  return CancelToken{cancelled:cancelled,budget_bytes:0,used_bytes:0,parent:parent,has_parent:1,deadline_ns:dl}
+  let clamped = if ms > 1000000000000 { 1000000000000 } else { ms }
+  let dl = if ms <= 0 { 0 } else { clock_ns() + clamped * 1000000 }
+  let cancelled = if ms <= 0 { 1 } else { 0 }
+  return CancelToken { cancelled: cancelled, budget_bytes: 0, used_bytes: 0, parent: parent, has_parent: 1, deadline_ns: dl }
 }
 
 /// Manually triggers cancellation on token `t`.
@@ -90,7 +90,7 @@ pub fn cancel_after(mut parent: CancelToken, ms: int) -> CancelToken {
 /// ## Returns
 /// - `int` — `1`
 pub fn cancel_trigger(mut t: CancelToken) -> int {
-  t.cancelled=1
+  t.cancelled = 1
   return 1
 }
 
@@ -102,15 +102,15 @@ pub fn cancel_trigger(mut t: CancelToken) -> int {
 /// ## Returns
 /// - `int` — `1` if cancelled/expired/over-budget/too-deep, `0` if active
 pub fn cancel_check(t: CancelToken) -> int {
-  mut cur=t
-  mut hops=0
-  while hops<32 {
-    if cur.cancelled {return 1}
-    if cur.budget_bytes>0 && cur.used_bytes>cur.budget_bytes {return 1}
-    if cur.deadline_ns>0 && clock_ns()>=cur.deadline_ns {return 1}
-    if !cur.has_parent {return 0}
-    cur=cur.parent
-    hops+=1
+  mut cur = t
+  mut hops = 0
+  while hops < 32 {
+    if cur.cancelled { return 1 }
+    if cur.budget_bytes > 0 && cur.used_bytes > cur.budget_bytes { return 1 }
+    if cur.deadline_ns > 0 && clock_ns() >= cur.deadline_ns { return 1 }
+    if !cur.has_parent { return 0 }
+    cur = cur.parent
+    hops += 1
   }
   return 1
 }
@@ -127,16 +127,16 @@ pub fn cancel_check(t: CancelToken) -> int {
 /// ## Errors
 /// - `0` — budget exceeded (affected token marked cancelled)
 pub fn cancel_can_charge(mut t: CancelToken, bytes: int) -> int {
-  mut cur=t
-  mut hops=0
-  while hops<32 {
-    if cur.budget_bytes>0 && bytes>cur.budget_bytes-cur.used_bytes {
-      cur.cancelled=1
+  mut cur = t
+  mut hops = 0
+  while hops < 32 {
+    if cur.budget_bytes > 0 && bytes > cur.budget_bytes - cur.used_bytes {
+      cur.cancelled = 1
       return 0
     }
-    if !cur.has_parent {return 1}
-    cur=cur.parent
-    hops+=1
+    if !cur.has_parent { return 1 }
+    cur = cur.parent
+    hops += 1
   }
   return 1
 }
@@ -150,13 +150,13 @@ pub fn cancel_can_charge(mut t: CancelToken, bytes: int) -> int {
 /// ## Returns
 /// - `int` — `1`
 pub fn cancel_apply_charge(mut t: CancelToken, bytes: int) -> int {
-  mut dst=t
-  mut d=0
-  while d<32 {
-    dst.used_bytes+=bytes
-    if !dst.has_parent {return 1}
-    dst=dst.parent
-    d+=1
+  mut dst = t
+  mut d = 0
+  while d < 32 {
+    dst.used_bytes += bytes
+    if !dst.has_parent { return 1 }
+    dst = dst.parent
+    d += 1
   }
   return 1
 }
@@ -173,9 +173,9 @@ pub fn cancel_apply_charge(mut t: CancelToken, bytes: int) -> int {
 /// ## Errors
 /// - `0` — negative `bytes`, already cancelled, or budget exceeded
 pub fn cancel_charge(mut t: CancelToken, bytes: int) -> int {
-  if cancel_check(t) || bytes<0 {return 0}
-  if !cancel_can_charge(t,bytes) {return 0}
-  return cancel_apply_charge(t,bytes)
+  if cancel_check(t) || bytes < 0 { return 0 }
+  if !cancel_can_charge(t, bytes) { return 0 }
+  return cancel_apply_charge(t, bytes)
 }
 
 /// Returns the configured byte budget on `t` (`0` means unlimited).
@@ -185,7 +185,7 @@ pub fn cancel_charge(mut t: CancelToken, bytes: int) -> int {
 ///
 /// ## Returns
 /// - `int` — byte budget
-pub fn cancel_budget(t: CancelToken) -> int {return t.budget_bytes}
+pub fn cancel_budget(t: CancelToken) -> int { return t.budget_bytes }
 
 /// Updates the byte budget on `t` when `budget_bytes >= 0`.
 ///
@@ -199,8 +199,8 @@ pub fn cancel_budget(t: CancelToken) -> int {return t.budget_bytes}
 /// ## Errors
 /// - `0` — negative `budget_bytes`
 pub fn cancel_set_budget(mut t: CancelToken, budget_bytes: int) -> int {
-  if budget_bytes<0 {return 0}
-  t.budget_bytes=budget_bytes
+  if budget_bytes < 0 { return 0 }
+  t.budget_bytes = budget_bytes
   return 1
 }
 
@@ -211,7 +211,7 @@ pub fn cancel_set_budget(mut t: CancelToken, budget_bytes: int) -> int {
 ///
 /// ## Returns
 /// - `int` — bytes charged
-pub fn cancel_used(t: CancelToken) -> int {return t.used_bytes}
+pub fn cancel_used(t: CancelToken) -> int { return t.used_bytes }
 
 // policy: 0 = reject when full (backpressure), 1 = drop_newest, 2 = drop_oldest.
 
@@ -227,14 +227,14 @@ pub fn cancel_used(t: CancelToken) -> int {return t.used_bytes}
 /// ## Errors
 /// - `PipeQueue { cap: 0, ... }` — invalid `cap`, invalid `policy`, or allocation failure
 pub fn pipe_queue(cap: int, policy: int) -> PipeQueue {
-  if cap<1 || cap>33554432 || policy<0 || policy>2 {
-    return PipeQueue{data:f64_buf(0),head:0,count:0,cap:0,limit:0,policy:0,pushed:0,popped:0,dropped:0}
+  if cap < 1 || cap > 33554432 || policy < 0 || policy > 2 {
+    return PipeQueue { data: f64_buf(0), head: 0, count: 0, cap: 0, limit: 0, policy: 0, pushed: 0, popped: 0, dropped: 0 }
   }
-  mut buf=f64_buf(cap)
-  if len(buf)!=cap {
-    return PipeQueue{data:f64_buf(0),head:0,count:0,cap:0,limit:0,policy:0,pushed:0,popped:0,dropped:0}
+  mut buf = f64_buf(cap)
+  if len(buf) != cap {
+    return PipeQueue { data: f64_buf(0), head: 0, count: 0, cap: 0, limit: 0, policy: 0, pushed: 0, popped: 0, dropped: 0 }
   }
-  return PipeQueue{data:buf,head:0,count:0,cap:cap,limit:cap,policy:policy,pushed:0,popped:0,dropped:0}
+  return PipeQueue { data: buf, head: 0, count: 0, cap: cap, limit: cap, policy: policy, pushed: 0, popped: 0, dropped: 0 }
 }
 
 /// Returns the current number of buffered elements in `q`.
@@ -248,7 +248,7 @@ pub fn pipe_queue(cap: int, policy: int) -> PipeQueue {
 /// ## Errors
 /// - `-1` — invalid queue state
 pub fn pipe_len(q: PipeQueue) -> int {
-  if q.cap<1 || len(q.data)!=q.cap || q.count<0 || q.count>q.cap {return -1}
+  if q.cap < 1 || len(q.data) != q.cap || q.count < 0 || q.count > q.cap { return -1 }
   return q.count
 }
 
@@ -259,7 +259,7 @@ pub fn pipe_len(q: PipeQueue) -> int {
 ///
 /// ## Returns
 /// - `int` — capacity in elements
-pub fn pipe_cap(q: PipeQueue) -> int {return q.cap}
+pub fn pipe_cap(q: PipeQueue) -> int { return q.cap }
 
 /// Returns the active soft high-water limit (`<= cap`) of `q`.
 ///
@@ -268,7 +268,7 @@ pub fn pipe_cap(q: PipeQueue) -> int {return q.cap}
 ///
 /// ## Returns
 /// - `int` — soft limit
-pub fn pipe_limit(q: PipeQueue) -> int {return q.limit}
+pub fn pipe_limit(q: PipeQueue) -> int { return q.limit }
 
 /// Sets the soft high-water `limit` (`1..cap`) on `q`.
 ///
@@ -282,8 +282,8 @@ pub fn pipe_limit(q: PipeQueue) -> int {return q.limit}
 /// ## Errors
 /// - `0` — invalid queue or out-of-range `limit`
 pub fn pipe_set_limit(mut q: PipeQueue, limit: int) -> int {
-  if q.cap<1 || len(q.data)!=q.cap || limit<1 || limit>q.cap {return 0}
-  q.limit=limit
+  if q.cap < 1 || len(q.data) != q.cap || limit < 1 || limit > q.cap { return 0 }
+  q.limit = limit
   return 1
 }
 
@@ -294,7 +294,7 @@ pub fn pipe_set_limit(mut q: PipeQueue, limit: int) -> int {
 ///
 /// ## Returns
 /// - `int` — overflow policy code
-pub fn pipe_policy(q: PipeQueue) -> int {return q.policy}
+pub fn pipe_policy(q: PipeQueue) -> int { return q.policy }
 
 /// Updates the overflow `policy` (`0..2`) on `q`.
 ///
@@ -308,8 +308,8 @@ pub fn pipe_policy(q: PipeQueue) -> int {return q.policy}
 /// ## Errors
 /// - `0` — invalid queue or invalid policy
 pub fn pipe_set_policy(mut q: PipeQueue, policy: int) -> int {
-  if q.cap<1 || policy<0 || policy>2 {return 0}
-  q.policy=policy
+  if q.cap < 1 || policy < 0 || policy > 2 { return 0 }
+  q.policy = policy
   return 1
 }
 
@@ -320,7 +320,7 @@ pub fn pipe_set_policy(mut q: PipeQueue, policy: int) -> int {
 ///
 /// ## Returns
 /// - `int` — cumulative pushed item count
-pub fn pipe_pushed(q: PipeQueue) -> int {return q.pushed}
+pub fn pipe_pushed(q: PipeQueue) -> int { return q.pushed }
 
 /// Returns total items popped from `q`.
 ///
@@ -329,7 +329,7 @@ pub fn pipe_pushed(q: PipeQueue) -> int {return q.pushed}
 ///
 /// ## Returns
 /// - `int` — cumulative popped item count
-pub fn pipe_popped(q: PipeQueue) -> int {return q.popped}
+pub fn pipe_popped(q: PipeQueue) -> int { return q.popped }
 
 /// Returns total items dropped by `q` overflow policies.
 ///
@@ -338,7 +338,7 @@ pub fn pipe_popped(q: PipeQueue) -> int {return q.popped}
 ///
 /// ## Returns
 /// - `int` — cumulative dropped item count
-pub fn pipe_dropped(q: PipeQueue) -> int {return q.dropped}
+pub fn pipe_dropped(q: PipeQueue) -> int { return q.dropped }
 
 /// Pushes `value` into `q`, enforcing high-water `limit` and overflow policy.
 ///
@@ -352,23 +352,23 @@ pub fn pipe_dropped(q: PipeQueue) -> int {return q.dropped}
 /// ## Errors
 /// - `0` — invalid queue or rejected because queue is full under policy `0`
 pub fn pipe_push(mut q: PipeQueue, value: float) -> int {
-  if q.cap<1 || len(q.data)!=q.cap || q.head<0 || q.head>=q.cap || q.count<0 || q.count>q.cap || q.limit<1 || q.limit>q.cap {return 0}
-  if q.count>=q.limit {
-    if q.policy==0 {return 0}
-    if q.policy==1 {
-      q.dropped+=1
+  if q.cap < 1 || len(q.data) != q.cap || q.head < 0 || q.head >= q.cap || q.count < 0 || q.count > q.cap || q.limit < 1 || q.limit > q.cap { return 0 }
+  if q.count >= q.limit {
+    if q.policy == 0 { return 0 }
+    if q.policy == 1 {
+      q.dropped += 1
       return 1
     }
-    while q.count>=q.limit {
-      q.head=(q.head+1)%q.cap
-      q.count-=1
-      q.dropped+=1
+    while q.count >= q.limit {
+      q.head = (q.head + 1) % q.cap
+      q.count -= 1
+      q.dropped += 1
     }
   }
-  let tail=(q.head+q.count)%q.cap
-  q.data[tail]=value
-  q.count+=1
-  q.pushed+=1
+  let tail = (q.head + q.count) % q.cap
+  q.data[tail] = value
+  q.count += 1
+  q.pushed += 1
   return 1
 }
 
@@ -385,8 +385,8 @@ pub fn pipe_push(mut q: PipeQueue, value: float) -> int {
 /// ## Errors
 /// - `0` — token cancelled or `pipe_push` rejected
 pub fn pipe_push_ct(mut q: PipeQueue, value: float, ct: CancelToken) -> int {
-  if cancel_check(ct) {return 0}
-  return pipe_push(q,value)
+  if cancel_check(ct) { return 0 }
+  return pipe_push(q, value)
 }
 
 /// Pops the oldest value from `q` into `out[pos]`.
@@ -402,11 +402,73 @@ pub fn pipe_push_ct(mut q: PipeQueue, value: float, ct: CancelToken) -> int {
 /// ## Errors
 /// - `0` — invalid or empty queue, or out-of-bounds `pos`
 pub fn pipe_pop_into(mut q: PipeQueue, mut out: f64_buf, pos: int) -> int {
-  if q.cap<1 || len(q.data)!=q.cap || q.head<0 || q.head>=q.cap || q.count<1 || q.count>q.cap {return 0}
-  if pos<0 || pos>=len(out) {return 0}
-  out[pos]=q.data[q.head]
-  q.head=(q.head+1)%q.cap
-  q.count-=1
-  q.popped+=1
+  if q.cap < 1 || len(q.data) != q.cap || q.head < 0 || q.head >= q.cap || q.count < 1 || q.count > q.cap { return 0 }
+  if pos < 0 || pos >= len(out) { return 0 }
+  out[pos] = q.data[q.head]
+  q.head = (q.head + 1) % q.cap
+  q.count -= 1
+  q.popped += 1
   return 1
 }
+
+/// # Pipeline Queue Builder (`PipeQueueBuilder`)
+///
+/// Fluent configuration builder for `PipeQueue` (`pipe_with_cap`, `pipe_with_policy`, `pipe_with_limit`, `pipe_build`).
+///
+/// ## Fields
+/// - `cap: int` — requested ring buffer capacity
+/// - `policy: int` — overflow mode (`0`, `1`, or `2`)
+/// - `limit: int` — soft high-water limit (`<= 0` defaults to `cap`)
+struct PipeQueueBuilder { cap: int, policy: int, limit: int }
+
+/// Starts a fluent `PipeQueue` builder with ring capacity `cap`.
+///
+/// ## Params
+/// - `cap: int` — ring buffer capacity
+///
+/// ## Returns
+/// - `PipeQueueBuilder` — default queue builder (`policy = 0`, `limit = cap`)
+pub fn pipe_builder(cap: int) -> PipeQueueBuilder {
+  return PipeQueueBuilder { cap: cap, policy: 0, limit: cap }
+}
+
+fn _pipe_build_impl(b: PipeQueueBuilder) -> PipeQueue {
+  mut q = pipe_queue(b.cap, b.policy)
+  if q.cap > 0 && b.limit > 0 && b.limit < q.cap {
+    pipe_set_limit(q, b.limit)
+  }
+  return q
+}
+
+derive_builder_with!(PipeQueueBuilder, pipe, PipeQueue, _pipe_build_impl)
+
+/// # Cancellation Token Builder (`CancelBuilder`)
+///
+/// Fluent configuration builder for `CancelToken` (`cancel_with_budget`, `cancel_with_timeout`, `cancel_build`).
+///
+/// ## Fields
+/// - `budget: int` — maximum byte quota (`0` = unlimited)
+/// - `timeout: int` — relative timeout in ms (`<= 0` = no deadline)
+struct CancelBuilder { budget: int, timeout: int }
+
+/// Starts a fluent `CancelToken` builder.
+///
+/// ## Returns
+/// - `CancelBuilder` — empty builder
+pub fn cancel_builder() -> CancelBuilder {
+  return CancelBuilder { budget: 0, timeout: 0 }
+}
+
+fn _cancel_build_impl(b: CancelBuilder) -> CancelToken {
+  let cap = if b.budget < 0 { 0 } else { b.budget }
+  let dl = if b.timeout > 0 {
+    let clamped = if b.timeout > 1000000000000 { 1000000000000 } else { b.timeout }
+    clock_ns() + clamped * 1000000
+  } else {
+    0
+  }
+  return CancelToken { cancelled: 0, budget_bytes: cap, used_bytes: 0, has_parent: 0, deadline_ns: dl }
+}
+
+derive_builder_with!(CancelBuilder, cancel, CancelToken, _cancel_build_impl)
+

@@ -19,7 +19,7 @@ def main():
     args = sys.argv[1:]
     aot = "--aot" in args
     pos = [a for a in args if a != "--aot"]
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     build = (root / (pos[0] if pos else "build")).resolve()
     rush_bin = build / "rush"
     rush_pkg = build / "rush-pkg"

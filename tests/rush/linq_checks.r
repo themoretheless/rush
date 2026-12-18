@@ -72,6 +72,107 @@ impl Fn2<int, int, int> for SumAcc {
     fn call(self, acc: int, x: int) -> int { return acc + x }
 }
 
+fn run_extra_linq_tests(nums: Vec<int>, users: Vec<User>, depts: Vec<DeptInfo>) -> int {
+    // 11. union_by, intersect_by, except_by, default_if_empty, shuffle
+    mut u_b = vec_new(User { id: 0, dept: "", score: 0 })
+    u_b.push(User { id: 10, dept: "ops", score: 60 })
+    u_b.push(User { id: 11, dept: "sec", score: 99 })
+
+    let ub = union_by(users, u_b, (u: User) => u.dept, "")
+    if ub.len() != 4 || ub.get(0).id != 1 || ub.get(1).id != 2 || ub.get(2).id != 4 || ub.get(3).id != 11 { return 59 }
+
+    let ib = intersect_by(users, u_b, (u: User) => u.dept, "")
+    if ib.len() != 1 || ib.get(0).id != 2 { return 60 }
+
+    let eb = except_by(users, u_b, (u: User) => u.dept, "")
+    if eb.len() != 2 || eb.get(0).id != 1 || eb.get(1).id != 4 { return 61 }
+
+    let def_empty = range_vec(0, 0) | default_if_empty(77)
+    if def_empty.len() != 1 || def_empty.get(0) != 77 { return 62 }
+    let def_non = range_vec(1, 3) | default_if_empty(77)
+    if def_non.len() != 3 || sum_int(def_non) != 6 { return 63 }
+
+    let shuf1 = nums | shuffle(12345)
+    let shuf2 = nums | shuffle(12345)
+    let shuf0 = nums | shuffle(0)
+    if shuf1.len() != 6 || sum_int(shuf1) != 21 || sequence_equal(shuf1, shuf2) != 1 { return 64 }
+    if shuf0.len() != 6 || sum_int(shuf0) != 21 { return 65 }
+
+    // 12. order_by_float / order_by_float_desc & OrderBuilder (then_by_*)
+    mut flts = vec_new(0.0)
+    flts.push(3.5); flts.push(1.2); flts.push(2.8)
+    let flt_asc = flts | order_by_float((x: float) => x)
+    let flt_desc = flts | order_by_float_desc((x: float) => x)
+    if flt_asc.get(0) > 1.21 || flt_asc.get(2) < 3.49 { return 66 }
+    if flt_desc.get(0) < 3.49 || flt_desc.get(2) > 1.21 { return 67 }
+
+    mut m_users = vec_new(User { id: 0, dept: "", score: 0 })
+    m_users.push(User { id: 1, dept: "eng", score: 80 })
+    m_users.push(User { id: 2, dept: "eng", score: 95 })
+    m_users.push(User { id: 3, dept: "ops", score: 95 })
+    m_users.push(User { id: 4, dept: "ops", score: 50 })
+
+    // Primary: score desc (95, 95, 80, 50), secondary: id asc -> [2, 3, 1, 4]
+    let ob1 = m_users
+        | order_builder()
+        | then_by_int_desc((u: User) => u.score)
+        | then_by_int((u: User) => u.id)
+        | order_to_vec()
+    if ob1.len() != 4 || ob1.get(0).id != 2 || ob1.get(1).id != 3 || ob1.get(2).id != 1 || ob1.get(3).id != 4 { return 68 }
+
+    // Tie-break with then_by_int_desc + then_by_float_desc
+    let ob2 = m_users
+        | order_builder()
+        | then_by_int_desc((u: User) => u.score)
+        | then_by_float_desc((u: User) => u.id * 1.0)
+        | order_to_vec()
+    if ob2.get(0).id != 3 || ob2.get(1).id != 2 { return 69 }
+
+    // 13. group_join & JoinBuilder (join_with + join_inner / join_left / join_right / join_group)
+    let gj = group_join(depts, users, (d: DeptInfo) => d.dept, (u: User) => u.dept, "")
+    if gj.len() != 2 || !str_eq(gj.get(0).left.dept, "eng") || gj.get(0).len() != 2 || gj.get(1).len() != 0 { return 70 }
+    if gj.get(0).get(0).id != 1 || gj.get(0).get(1).id != 3 { return 71 }
+    mut gj_sum = 0
+    for gu in gj.get(0) { gj_sum += gu.score }
+    if gj_sum != 175 { return 72 }
+
+    let jb_in = users | join_with(depts) | join_inner((u: User) => u.dept, (d: DeptInfo) => d.dept, "")
+    let jb_lt = users | join_with(depts) | join_left((u: User) => u.dept, (d: DeptInfo) => d.dept, "")
+    let jb_rt = users | join_with(depts) | join_right((u: User) => u.dept, (d: DeptInfo) => d.dept, "")
+    let jb_gp = depts | join_with(users) | join_group((d: DeptInfo) => d.dept, (u: User) => u.dept, "")
+    if jb_in.len() != 2 || jb_lt.len() != 4 || jb_rt.len() != 3 || jb_gp.len() != 2 { return 73 }
+    if jb_gp.get(0).to_vec().len() != 2 { return 74 }
+
+    // Edge cases: empty & single-element sequences
+    let empty_ints = range_vec(0, 0)
+    let single_int = range_vec(9, 1)
+    let emp_ord = empty_ints | order_builder() | then_by_int((x: int) => x) | order_to_vec()
+    let sgl_ord = single_int | order_builder() | then_by_int_desc((x: int) => x) | order_to_vec()
+    let emp_shf = empty_ints | shuffle(7)
+    let sgl_shf = single_int | shuffle(7)
+    let emp_jn = empty_ints | join_with(single_int) | join_inner((x: int) => x, (y: int) => y, 0)
+    if emp_ord.len() != 0 { return 75 }
+    if sgl_ord.get(0) != 9 { return 76 }
+    if emp_shf.len() != 0 || sgl_shf.get(0) != 9 { return 77 }
+    if emp_jn.len() != 0 { return 78 }
+    if union_by(empty_ints, single_int, (x: int) => x, 0).len() != 1 { return 79 }
+
+    let shuf_neg = nums | shuffle(-1)
+    let shuf_min = nums | shuffle(-9223372036854775807 - 1)
+    if shuf_neg.len() != 6 || sum_int(shuf_neg) != 21 { return 80 }
+    if shuf_min.len() != 6 || sum_int(shuf_min) != 21 { return 81 }
+
+    // Distinct primary ranks: secondary tie-breaker must preserve primary order via early exit
+    let ob_uniq = nums
+        | order_builder()
+        | then_by_int((x: int) => x)
+        | then_by_int_desc((x: int) => x)
+        | order_to_vec()
+    if ob_uniq.len() != 6 || ob_uniq.get(0) != 1 || ob_uniq.get(5) != 6 { return 82 }
+
+    return 1337
+}
+
 fn run_tests() -> int {
     // 1. range_vec, repeat_vec, where_vec, select, select_many, reverse, pipe chain
     let nums = range_vec(1, 6) // [1, 2, 3, 4, 5, 6] -> wait 1..6: count=6 => [1,2,3,4,5,6]
@@ -237,6 +338,9 @@ fn run_tests() -> int {
     let f_bias = 1.5
     let lam_flt = fv | select((v: float) => v + f_bias, 0.0) | sum_float()
     if lam_flt < 13.49 || lam_flt > 13.51 { return 58 }
+
+    let rc_extra = run_extra_linq_tests(nums, users, depts)
+    if rc_extra != 1337 { return rc_extra }
 
     return 1337
 }

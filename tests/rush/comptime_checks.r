@@ -50,6 +50,48 @@ if User_eq(u1, u3) != 0 { ok = 0 }
 if len(User_type_name()) != 4 { ok = 0 }
 if User_byte_size() != 24 { ok = 0 }
 
+// 3. Built-in flexible builder codegen: derive_builder!, derive_builder_as!, derive_builder_with!
+derive_builder!(User)
+
+let ub = User { id: 0, age: 0, score: 0 }
+  | User_builder()
+  | User_with_id(7)
+  | User_with_age(25)
+  | User_with_score(99)
+  | User_build()
+if ub.id != 7 || ub.age != 25 || ub.score != 99 { ok = 0 }
+
+struct Config { pub name: str, pub port: int, scale: float }
+derive_builder_as!(Config, cfg)
+
+let c1 = Config { name: "", port: 80, scale: 1.0 }
+  | cfg_builder()
+  | cfg_with_name("rush")
+  | cfg_with_port(8080)
+  | cfg_with_scale(2.5)
+  | cfg_build()
+if !str_eq(c1.name, "rush") || c1.port != 8080 || c1.scale < 2.49 || c1.scale > 2.51 { ok = 0 }
+
+fn clamp_config(mut c: Config) -> Config {
+  if c.port <= 0 { c.port = 3000 }
+  if c.scale <= 0.0 { c.scale = 1.0 }
+  return c
+}
+derive_builder_with!(Config, vcfg, Config, clamp_config)
+
+let c2 = Config { name: "app", port: -5, scale: 0.0 }
+  | vcfg_from()
+  | vcfg_with_name("api")
+  | vcfg_build()
+if !str_eq(c2.name, "api") || c2.port != 3000 || c2.scale < 0.99 || c2.scale > 1.01 { ok = 0 }
+
+derive_builder_default!(Config, dcfg)
+let c3 = dcfg_builder()
+  | dcfg_with_name("auto")
+  | dcfg_with_port(9090)
+  | dcfg_build()
+if !str_eq(c3.name, "auto") || c3.port != 9090 || c3.scale < -0.01 || c3.scale > 0.01 { ok = 0 }
+
 mut res = 0
 if ok { res = 1337 }
 res

@@ -171,6 +171,8 @@
 #define COMP_BR_TARGET_FN       3632  // latest branch target patched in fn code region
 #define COMP_BLOCK_DISCARD      3640  // 1 inside while/loop block bodies whose stmt values are ignored
 #define COMP_STMT_DISCARD       3648  // 1 when evaluating a bare expr-statement in a discard block
+#define COMP_MOD_CT_COUNT       3656  // count of owned malloc'd module comptime buffers
+#define COMP_MOD_CT_BUFS        3664  // 16 * 8B: module comptime buffer pointers to free on release
 #define ISLAND_PERIOD_WORDS     131072
 #define ISLAND_SLOTS            128
 #define COMP_AOT_EXTERNALS      4194304
@@ -18305,6 +18307,18 @@ _rush_asm_try_constant:
     str xzr, [x19, #COMP_COMPTIME_BUF]
     bl _free
 .Lcr_no_ct_buf:
+    ldr x20, [x19, #COMP_MOD_CT_COUNT]
+    cbz x20, .Lcr_no_mod_ct
+.Lcr_mod_ct_loop:
+    sub x20, x20, #1
+    add x9, x19, #COMP_MOD_CT_BUFS
+    ldr x0, [x9, x20, lsl #3]
+    cbz x0, 1f
+    bl _free
+1:
+    cbnz x20, .Lcr_mod_ct_loop
+    str xzr, [x19, #COMP_MOD_CT_COUNT]
+.Lcr_no_mod_ct:
 
     ldr x20, [x19, #COMP_NFNS]
     cbz x20, 1f

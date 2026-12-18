@@ -22,9 +22,9 @@ if (build / "rush-pkg").is_file():
     files["bin/rush-pkg"] = build / "rush-pkg"
 files["README.md"] = root / "docs/DISTRIBUTION.md"
 for pattern in ("VERSION", "docs/PACKAGES.md", "docs/STDLIB.md", "docs/stdlib.json",
-                "examples/*.r", "std/*.r", "tests/test_packages.py",
-                "tests/test_std.py", "tests/structures.r", "tests/std_checks.r",
-                "tools/std_api.py", "src/math_functions.inc"):
+                "examples/*.r", "std/*.r", "tests/py/test_packages.py",
+                "tests/py/test_std.py", "tests/rush/structures.r", "tests/rush/std_checks.r",
+                "tools/std_api.py", "src/kernels/math_functions.inc"):
     for item in root.glob(pattern):
         files[item.relative_to(root).as_posix()] = item
 

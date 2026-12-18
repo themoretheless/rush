@@ -52,7 +52,7 @@ io_argc()+12""", (14, "ёж %x; .globl _main".encode()), root/"created", "--io",
 io_ip_bytes("::1",b)==16 && b[15]==1 && io_ip_bytes("127.0.0.5",b)==4 && b[3]==5 &&
 io_ip_bytes("127.0.0.1",u8_buf(4)) == -22 && io_ip_bytes("host",b)== -22""", 1)
     for path in ["scatter_checks.r","template_checks.r","gather_checks.r","vector_checks.r"]:
-        compare(root, Path(__file__).with_name(path).read_text(), 1337)
+        compare(root, (Path(__file__).resolve().parents[1] / "rush" / path).read_text(), 1337)
     # Nested specialization expands at its first call. Force both a
     # forward short circuit and forward/backward loop branches beyond 1 MiB.
     wide = ("fn wide(n) {mut total=0\nif n {for j in irange(0,n) {\n"

@@ -10,7 +10,7 @@ import tempfile
 
 build = Path(sys.argv[1]).resolve()
 compiler = build / "rush"
-http_example = Path(__file__).resolve().parent.parent / "examples" / "http_client.r"
+http_example = Path(__file__).resolve().parents[2] / "examples" / "http_client.r"
 
 
 def run_prog(program, *args, threads=2, io=True, aot_dir=None):

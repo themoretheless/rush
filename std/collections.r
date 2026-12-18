@@ -1542,3 +1542,105 @@ impl<K, V> SyncMap<K, V> {
     }
 }
 
+/// Starts a fluent `Vec<T>` builder with sentinel `zero`.
+///
+/// ## Params
+/// - `zero: T` — sentinel default value
+///
+/// ## Returns
+/// - `Vec<T>` — empty vector builder
+pub fn vec_builder<T>(mut zero: T) -> Vec<T> {
+    return vec_new(zero)
+}
+
+/// Starts a preallocated fluent `Vec<T>` builder with capacity `cap`.
+///
+/// ## Params
+/// - `cap: int` — minimum initial capacity
+/// - `zero: T` — sentinel default value
+///
+/// ## Returns
+/// - `Vec<T>` — empty preallocated vector builder
+pub fn vec_builder_cap<T>(cap: int, mut zero: T) -> Vec<T> {
+    return vec_with_cap(cap, zero)
+}
+
+/// Appends `item` to `v` and returns `v` for pipe chaining.
+///
+/// ## Params
+/// - `v: Vec<T>` — mutable vector builder
+/// - `item: T` — element to append
+///
+/// ## Returns
+/// - `Vec<T>` — updated vector
+pub fn vec_add<T>(mut v: Vec<T>, mut item: T) -> Vec<T> {
+    v.push(item)
+    return Vec<T> { data: v.data, len: v.len, cap: v.cap, zero: v.zero }
+}
+
+/// Starts a fluent `Map<K, V>` builder with sentinels `zero_k` and `zero_v`.
+///
+/// ## Params
+/// - `zero_k: K` — default sentinel key
+/// - `zero_v: V` — default sentinel value
+///
+/// ## Returns
+/// - `Map<K, V>` — empty map builder
+pub fn map_builder<K, V>(mut zero_k: K, mut zero_v: V) -> Map<K, V> {
+    return map_new(zero_k, zero_v)
+}
+
+/// Inserts `(k, v)` into `m` and returns `m` for pipe chaining.
+///
+/// ## Params
+/// - `m: Map<K, V>` — mutable map builder
+/// - `k: K` — entry key
+/// - `v: V` — entry value
+///
+/// ## Returns
+/// - `Map<K, V>` — updated map
+pub fn map_put<K, V>(mut m: Map<K, V>, mut k: K, mut v: V) -> Map<K, V> {
+    m.insert(k, v)
+    return Map<K, V> {
+        states: m.states,
+        keys: m.keys,
+        vals: m.vals,
+        len: m.len,
+        used: m.used,
+        cap: m.cap,
+        zero_k: m.zero_k,
+        zero_v: m.zero_v
+    }
+}
+
+/// Starts a fluent `Set<T>` builder with sentinel `zero`.
+///
+/// ## Params
+/// - `zero: T` — default sentinel element
+///
+/// ## Returns
+/// - `Set<T>` — empty set builder
+pub fn set_builder<T>(mut zero: T) -> Set<T> {
+    return set_new(zero)
+}
+
+/// Inserts `item` into `s` and returns `s` for pipe chaining.
+///
+/// ## Params
+/// - `s: Set<T>` — mutable set builder
+/// - `item: T` — element to insert
+///
+/// ## Returns
+/// - `Set<T>` — updated set
+pub fn set_add<T>(mut s: Set<T>, mut item: T) -> Set<T> {
+    s.insert(item)
+    return Set<T> {
+        states: s.states,
+        keys: s.keys,
+        len: s.len,
+        used: s.used,
+        cap: s.cap,
+        zero: s.zero
+    }
+}
+
