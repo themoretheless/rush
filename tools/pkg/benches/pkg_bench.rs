@@ -631,11 +631,11 @@ fn find_release_binary() -> PathBuf {
     if let Ok(p) = env::var("RUSH_PKG_BIN") {
         return PathBuf::from(p);
     }
-    let standalone = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/rush-pkg");
+    let standalone = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/pkg");
     if standalone.is_file() {
         return standalone;
     }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/release/rush-pkg")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/release/pkg")
 }
 
 fn run_cli(bin: &str, args: &[&str]) {

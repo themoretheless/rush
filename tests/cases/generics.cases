@@ -1,0 +1,96 @@
+=== case: generics_checks | mode: jit_aot | det: 1 | file: tests/rush/generics_checks.r | expect: 1337
+=== case: io_template_generic | mode: jit_aot | flags: --io | det: 1 | expect: 1337
+struct Box<T> { val: T, scale: float }
+let tpl: Box<int>[] = io_template(Box { val: 42, scale: 1.5 })
+let inst: Box<int> = io_instance(tpl)
+if inst.val == 42 && int(inst.scale * 2.0) == 3 { 1337 } else { 1 }
+=== case: disasm_generic | mode: disasm | stdout_has: === ARM64 JIT Disassembly ===
+fn id<T>(x: T) -> T { return x }; id(7) + int(id(2.0))
+=== case: wrong_struct_arity | mode: fail_both | eval: 1
+struct Box<T> { v: T }; Box<int, float> { v: 1 }
+=== case: wrong_fn_arity | mode: fail_both | eval: 1
+fn id<T>(x: T) -> T { return x }; id<int, float>(1)
+=== case: bare_generic_type_field | mode: fail_both | eval: 1
+struct Box<T> { v: T }; struct Bad { b: Box }; 0
+=== case: bare_generic_type_param | mode: fail_both | eval: 1
+struct Box<T> { v: T }; fn f(x: Box) -> int { return 1 }; f(1)
+=== case: type_args_on_concrete | mode: fail_both | eval: 1
+struct Pt { x: int }; Pt<int> { x: 1 }
+=== case: type_args_on_non_generic_fn | mode: fail_both | eval: 1
+fn f(x: int) -> int { return x }; f<int>(1)
+=== case: empty_tparams | mode: fail_both | eval: 1
+struct Empty<> { x: int }; 0
+=== case: empty_fn_tparams | mode: fail_both | eval: 1
+fn bad<>() -> int { return 0 }; 0
+=== case: dup_tparams | mode: fail_both | eval: 1
+struct Dup<T, T> { a: T, b: T }; 0
+=== case: dup_fn_tparams | mode: fail_both | eval: 1
+fn bad<T, T>(x: T) -> T { return x }; 0
+=== case: conflict_fn_infer | mode: fail_both | eval: 1
+fn same<T>(a: T, b: T) -> T { return a }; same(1, 2.5)
+=== case: conflict_struct_infer | mode: fail_both | eval: 1
+struct Same<T> { a: T, b: T }; Same { a: 1, b: 2.5 }
+=== case: unbound_fn_tparam | mode: fail_both | eval: 1
+struct Box<T> { v: T }; fn zero<T>() -> Box<T> { return Box<T> { } }; zero()
+=== case: unbound_phantom_struct | mode: fail_both | eval: 1
+struct Phantom<T> { x: int }; Phantom { x: 1 }
+=== case: return_type_mismatch | mode: fail_both | eval: 1
+fn bad<T>(x: T) -> int { return x }; bad(1.5)
+=== case: return_generic_struct_mismatch | mode: fail_both | eval: 1
+struct Box<T> { v: T }; fn bad<T>(x: T) -> Box<T> { return x }; bad(1)
+=== case: let_type_mismatch | mode: fail_both | eval: 1
+let x: int = 1.5; x
+=== case: let_generic_mismatch | mode: fail_both | eval: 1
+struct Box<T> { v: T }; let b: Box<int> = Box<float> { v: 1.5 }; 0
+=== case: struct_field_mismatch | mode: fail_both | eval: 1
+struct Box<T> { v: T }; Box<int> { v: 1.5 }
+=== case: unknown_type_name | mode: fail_both | eval: 1
+fn f(x: NoSuchType) -> int { return 1 }; f(1)
+=== case: infinite_poly_struct | mode: fail_both | eval: 1
+struct Inf<T> { x: Inf<Box<T>> }
+struct Box<T> { v: T }
+let a = Inf<int> { }; 0
+=== case: bare_task_type | mode: fail_both | eval: 1
+fn f(t: Task) -> int { return 1 }; f(1)
+=== case: nested_task_type | mode: fail_both | eval: 1
+fn f(t: Task<Task<int>>) -> int { return 1 }; f(1)
+=== case: task_array_type | mode: fail_both | eval: 1
+fn f(xs: Task<int>[]) -> int { return 1 }; f(1)
+=== case: nested_task_array_type | mode: fail_both | eval: 1
+struct Box<T> { v: T }; fn f(xs: Task<Box<int>>[]) -> int { return 1 }; f(1)
+=== case: bare_generic_fn_angle | mode: fail_both | eval: 1
+fn id<T>(x: T) -> T { return x }; id<int>
+=== case: auto_await_int_field_err | mode: fail_both | eval: 1
+async fn f() -> int { return 1 }; f().x
+=== case: auto_await_pipe_int_field_err | mode: fail_both | eval: 1
+async fn f() -> int { return 1 }; f() | .x
+=== case: auto_await_let_mismatch | mode: fail_both | eval: 1
+struct Box<T> { v: T }; async fn f() -> Box<float> { return Box { v: 1.5 } }; let b: Box<int> = f(); 0
+=== case: auto_await_fn_arg_mismatch | mode: fail_both | eval: 1
+struct Box<T> { v: T }; fn takes_int_box(b: Box<int>) -> int { return b.v }; async fn f() -> Box<float> { return Box { v: 1.5 } }; takes_int_box(f())
+=== case: task_let_mismatch | mode: fail_both | eval: 1
+async fn f() -> float { return 1.5 }; let t: Task<int> = f(); 0
+=== case: task_race_mismatch | mode: fail_both | eval: 1
+async fn fi() -> int { return 1 }; async fn ff() -> float { return 1.5 }; task_race(fi(), ff())
+=== case: task_all_non_task | mode: fail_both | eval: 1
+task_all(42)
+=== case: wait_it_non_task | mode: fail_both | eval: 1
+fn wait_it<T>(t: Task<T>) -> T { return await t }; wait_it(42)
+=== case: pipe_await_non_task | mode: fail_both | eval: 1
+let x = 42; x | await
+=== case: pipe_await_double | mode: fail_both | eval: 1
+async fn f() -> int { return 1 }; f() | await | await
+=== case: dot_await_rejected | mode: fail_both | eval: 1
+async fn f() -> int { return 1 }; f().await
+=== case: pipe_await_dot_without_pipe | mode: fail_both | eval: 1
+struct Box<T> { v: T }; async fn f() -> Box<int> { return Box { v: 1 } }; f() | await.v
+=== case: pipe_wrong_arity | mode: fail_both | eval: 1
+fn add(a: int, b: int) -> int { return a + b }; 1 | add(2, 3)
+=== case: readonly_generic_struct_write | mode: fail_both | eval: 1
+readonly struct ReadBox<T> { val: T }; let b = ReadBox { val: 1 }; b.val = 2
+=== case: readonly_generic_field_write | mode: fail_both | eval: 1
+struct Tagged<T> { readonly key: int, val: T }; let t = Tagged { key: 1, val: 2 }; t.key = 3
+=== case: generic_update_type_mismatch | mode: fail_both | eval: 1
+readonly struct A<T> { v: T }; readonly struct B<T> { v: T }; let a = A { v: 1 }; B { ..a }
+=== case: generic_update_explicit_mismatch | mode: fail_both | eval: 1
+readonly struct A<T> { v: T }; let a = A { v: 1 }; A<float> { ..a }

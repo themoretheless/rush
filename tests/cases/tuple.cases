@@ -1,0 +1,53 @@
+=== case: basic_tuples | mode: jit_aot | expect: 336
+fn bounds(a: int, b: int) -> (int, int) {
+  if a < b { (a, b) } else { (b, a) }
+}
+
+let p = (10, "ok", 2.5)
+let (lo, hi) = bounds(9, 3)
+let (x, _, f) = p
+let (a, (b, c)) = (1, (2.5, 4))
+lo * 100 + hi + x + len(p.1) + int(f * 2.0) + a + int(b * 2.0) + c
+=== case: tuple_du_generics | mode: jit_aot | flags: --threads 2 | expect: 91
+enum Option<T> { None, Some(T) }
+enum Shape { Point, Rect((float, float)) }
+
+fn swap<A, B>(p: (A, B)) -> (B, A) {
+  let (a, b) = p
+  return (b, a)
+}
+
+fn area(s: Shape) -> float {
+  match s {
+    Shape.Point => 0.0,
+    Rect((w, h)) => w * h,
+  }
+}
+
+async fn async_pair(x: int) -> (int, int) {
+  return (x, x * 10)
+}
+
+let swapped = swap((7, "abc"))
+let r = Option.Some((10, 20))
+let s1 = if let Some((a, b)) = r { a + b } else { 0 }
+let (ax, ay) = spawn async_pair(4)
+int(area(Shape.Rect((3.5, 2.0)))) + swapped.1 + len(swapped.0) + s1 + ax + ay
+=== case: tuple_index_oob | mode: fail_check | eval: 1
+let p = (1, 2)
+p.2
+=== case: tuple_named_field | mode: fail_check | eval: 1
+let p = (1, 2)
+p.x
+=== case: tuple_destr_too_many | mode: fail_check | eval: 1
+let (a, b, c) = (1, 2)
+0
+=== case: tuple_destr_too_few | mode: fail_check | eval: 1
+let (a, b) = (1, 2, 3)
+0
+=== case: tuple_destr_non_tuple | mode: fail_check | eval: 1
+let (a, b) = 42
+0
+=== case: tuple_nested_non_tuple | mode: fail_check | eval: 1
+let (a, (b, c)) = (1, 2)
+0

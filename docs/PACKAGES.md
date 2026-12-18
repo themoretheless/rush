@@ -47,7 +47,7 @@ rush tree
 rush build --offline --locked
 ```
 
-[Интеграционный тест](../tests/py/test_packages.py) создаёт временный Git-репозиторий. В `release` функция возвращает 12, в `preview` сначала 14, затем 19. Программа выдаёт 1412 до обновления и 1912 после `rush update preview`. Коммит `release` остаётся прежним. Скопируйте `Rush.toml` и `Rush.lock` в систему контроля версий своего проекта.
+[Интеграционный тест](../tests/rush/test_std_packages.r) проверяет сборку и тесты всех пакетов рабочего пространства через `rush pkg`. Скопируйте `Rush.toml` и `Rush.lock` в систему контроля версий своего проекта.
 
 ### Выбрать источник
 
@@ -128,4 +128,4 @@ colors = "~1.2.3"
 
 ## Проверка реализации
 
-`make test-rush-pkg` и `make test-packages` проверяют пакетный менеджер `rush-pkg` и все workspace-пакеты в `packages/*`. Реализация в [`tools/pkg`](../tools/pkg/Cargo.toml) разделена на [манифест](../tools/pkg/src/manifest.rs), [Git](../tools/pkg/src/git/mod.rs), [разрешение зависимостей](../tools/pkg/src/resolver.rs), [сборку бандла](../tools/pkg/src/bundle.rs), [операции](../tools/pkg/src/ops.rs) и [CLI](../tools/pkg/src/bin/rush-pkg.rs).
+`make test-rush-pkg` и `make test-packages` проверяют пакетный менеджер `rush pkg` и все workspace-пакеты в `packages/*`. Реализация в [`tools/pkg`](../tools/pkg/Cargo.toml) разделена на [манифест](../tools/pkg/src/manifest.rs), [Git](../tools/pkg/src/git/mod.rs), [разрешение зависимостей](../tools/pkg/src/resolver.rs), [сборку бандла](../tools/pkg/src/bundle.rs), [операции](../tools/pkg/src/ops.rs) и [CLI](../tools/pkg/src/bin/pkg.rs).

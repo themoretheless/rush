@@ -1,0 +1,55 @@
+=== case: panic_stack_trace | mode: panic | msg: boom | stderr_has: at inner (line 1) | stderr_has: at outer (line 8) | stderr_has: at <main> (line 1)
+fn inner(x: int) -> int {
+  if x > 0 {
+    panic("boom")
+  }
+  return x
+}
+
+fn outer(x: int) -> int {
+  return inner(x) + 1
+}
+
+outer(1)
+=== case: reflect_all | mode: jit_aot | expect: 28
+struct User { id: int, score: float, tag: str }
+struct Pair { a: int, b: int }
+
+let xi = 42
+let xf = 3.5
+let xs = "ok"
+mut mb = i64_buf(4)
+let rb = i64_buf(2)
+mut mu = User { id: 1, score: 2.5, tag: "hi" }
+let ru = User { id: 2, score: 3.5, tag: "yo" }
+
+mut b = u8_buf(64)
+mut ok = 1
+if str_hash(type_name(xi)) != str_hash("int") || u8_write_str(b, 0, type_name(xi)) != 3 || !u8_eq(b, 0, 3, "int") { ok = 0 }
+if str_hash(type_name(xf)) != str_hash("float") { ok = 0 }
+if str_hash(type_name(xs)) != str_hash("str") { ok = 0 }
+if str_hash(type_name(mb)) != str_hash("i64_buf") { ok = 0 }
+if str_hash(type_name(rb)) != str_hash("readonly i64_buf") { ok = 0 }
+if str_hash(type_name(mu)) != str_hash("User") { ok = 0 }
+if str_hash(type_name(ru)) != str_hash("readonly User") { ok = 0 }
+
+if size_of<int>() != 8 || size_of<float>() != 8 || size_of<i64_buf>() != 8 { ok = 0 }
+if size_of<User>() != 24 || size_of<Pair>() != 16 { ok = 0 }
+if field_count<int>() != 0 || field_count<User>() != 3 || field_count<Pair>() != 2 { ok = 0 }
+if str_hash(field_name<User>(0)) != str_hash("id") || str_hash(field_name<User>(1)) != str_hash("score") || str_hash(field_name<User>(2)) != str_hash("tag") { ok = 0 }
+if str_hash(field_name<Pair>(0)) != str_hash("a") || str_hash(field_name<Pair>(1)) != str_hash("b") { ok = 0 }
+
+ok + size_of<User>() + field_count<User>()
+=== case: inspect_json | mode: inspect_json | stdout_has: "name":"Metric" | stdout_has: "fields":["name","count","total_ns"] | stdout_has: "name":"compute","async":false | stdout_has: "name":"fetch_async","async":true
+struct Metric { name: str, count: int, total_ns: float }
+
+fn compute(n: int) -> int {
+  return n * 2
+}
+
+async fn fetch_async(x: int) -> int {
+  return x + 1
+}
+
+let m = Metric { name: "cpu", count: 1, total_ns: 10.0 }
+compute(m.count) + fetch_async(1)

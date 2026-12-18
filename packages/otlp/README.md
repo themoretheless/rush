@@ -12,6 +12,6 @@
 
 ## Проверка
 ```sh
-./build/rush-pkg --manifest-dir packages/otlp check
+./build/rush pkg --manifest-dir packages/otlp check
 make test-packages
 ```

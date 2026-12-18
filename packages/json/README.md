@@ -57,7 +57,7 @@
 ## Проверка и запуск
 
 ```sh
-./build/rush-pkg --manifest-dir packages/json check
+./build/rush pkg --manifest-dir packages/json check
 ```
 
 ## Compile-Time кодогенерация (`derive_json!`)

@@ -1,0 +1,332 @@
+=== case: sd_01 | mode: fail_both | eval: 1
+use unknown
+1
+=== case: sd_02 | mode: fail_both | eval: 1
+use gfx2d
+1
+=== case: sd_03 | mode: fail_both | eval: 1
+use gfx3d
+1
+=== case: sd_04 | mode: fail_both | eval: 1
+use llm
+1
+=== case: sd_05 | mode: fail_both | eval: 1
+use airbug
+1
+=== case: sd_06 | mode: fail_both | eval: 1
+use math sin(2)
+=== case: sd_07 | mode: fail_both | eval: 1
+use math
+struct Vec3 {x:int}
+7
+=== case: sd_08 | mode: fail_both | eval: 1
+use math
+fn sin(x) {return x}
+sin(4)
+=== case: sd_09 | mode: fail_both | eval: 1
+use math
+cos("hello")
+=== case: sd_10 | mode: fail_both | eval: 1
+use math
+pow(1)
+=== case: sd_11 | mode: fail_both | eval: 1
+use math
+sin(1,2)
+=== case: sd_12 | mode: fail_both | eval: 1
+use math
+length3(42)
+=== case: sd_13 | mode: fail_both | eval: 1
+use math
+fn bad() -> Vec3 {return 1}
+bad()
+=== case: sd_14 | mode: fail_both | eval: 1
+use math
+fn bad(x:int) -> Vec3 {if x {return 1};return vec3(0,0,0)}
+bad(1)
+=== case: sd_15 | mode: fail_both | eval: 1
+use math
+fn bad() -> float {vec3(0,0,0)}
+bad()
+=== case: sd_16 | mode: fail_both | eval: 1
+use math
+mut x=vec3(1,2,3);x=42;x
+=== case: sd_17 | mode: fail_both | eval: 1
+use math
+fn bad(x:int) {if x {return vec2(1,2)};return 1}
+bad(1)
+=== case: sd_18 | mode: fail_both | eval: 1
+use math
+vec2(1,2)+vec3(3,4,5)
+=== case: sd_19 | mode: fail_both | eval: 1
+use math
+vec3(1,2,3)*vec3(3,2,1)
+=== case: sd_20 | mode: fail_both | eval: 1
+use math
+vec2(1,2)+3
+=== case: sd_21 | mode: fail_both | eval: 1
+use math
+vec2(1,2)%2
+=== case: sd_22 | mode: fail_both | eval: 1
+use math
+1/vec2(1,2)
+=== case: sd_23 | mode: fail_both | eval: 1
+use math
+sqrt(vec2(1,2))
+=== case: sd_24 | mode: fail_both | eval: 1
+use math
+-int(vec2(1,2))
+=== case: sd_25 | mode: fail_both | eval: 1
+use math
+mut a=vec2(1,2);a+=vec3(0,0,0)
+=== case: sd_26 | mode: fail_both | eval: 1
+use math
+mut a=1;a*=vec2(0,0)
+=== case: sd_27 | mode: fail_both | eval: 1
+use math
+Vec2{x:vec2(1,2),y:2}
+=== case: sd_28 | mode: fail_both | eval: 1
+use math
+-matrix(1,1,f64_buf(1))
+=== case: sd_29 | mode: fail_both | eval: 1
+use math
+length3(vec2(1,2))
+=== case: sd_30 | mode: fail_both | eval: 1
+use math
+tensor(f64_buf(4),f64_buf(2))
+=== case: sd_31 | mode: fail_both | eval: 1
+use math
+pipe_queue(2,0).head
+=== case: sd_32 | mode: fail_both | eval: 1
+use math
+let q=pipe_queue(2,0); q.cap=1
+=== case: sd_33 | mode: fail_both | eval: 1
+use math
+let t=cancel_token(10); t.used_bytes=0
+=== case: sd_34 | mode: fail_both | eval: 1
+use math
+let v=vec3(1,2,3); v.x=9.0
+=== case: sd_35 | mode: fail_both | eval: 1
+use math
+let v=vec3(1,2,3); v.x+=1.0
+=== case: sd_36 | mode: fail_both | eval: 1
+use math
+let m=matrix(2,2,f64_buf(4)); m.rows=9
+=== case: sd_37 | mode: fail_both | eval: 1
+use math
+let t=tensor(f64_buf(4),i64_buf(1)); t.offset=1
+=== case: sd_38 | mode: fail_both | eval: 1
+use math
+let q=pipe_queue(4,0); PipeQueue{..q}
+=== case: sd_39 | mode: fail_both | eval: 1
+readonly struct P { x: int }; let p = P { x: 1 }; p.x = 2
+=== case: sd_40 | mode: fail_both | eval: 1
+struct Mix { readonly id: int, val: int }; let m = Mix { id: 1, val: 2 }; m.id = 3
+=== case: sd_41 | mode: fail_both | eval: 1
+readonly struct P { x: int }; readonly struct Q { x: int }; let p = P { x: 1 }; Q { ..p }
+=== case: sd_42 | mode: fail_both | eval: 1
+let x = 1; x = 2
+=== case: sd_43 | mode: fail_both | eval: 1
+let x = 1; x += 1
+=== case: sd_44 | mode: fail_both | eval: 1
+const x = 1
+=== case: sd_45 | mode: fail_both | eval: 1
+readonly x = 1
+=== case: sd_46 | mode: fail_both | eval: 1
+fn f(x: int) -> int { x = 2; return x }; f(1)
+=== case: sd_47 | mode: fail_both | eval: 1
+let b = f64_buf(2); let c: readonly f64_buf = b; c[0] = 1.0
+=== case: sd_48 | mode: fail_both | eval: 1
+let b = f64_buf(2); let c: readonly f64_buf = b; c[0] += 1.0
+=== case: sd_49 | mode: fail_both | eval: 1
+let b = f64_buf(2); let c: readonly f64_buf = b; buf_fill(c, 1.0)
+=== case: sd_50 | mode: fail_both | eval: 1
+let dst: readonly i64_buf = i64_buf(2); buf_copy(dst, 0, i64_buf(2), 0, 2)
+=== case: sd_51 | mode: fail_both | eval: 1
+fn bad(c: readonly f64_buf) -> f64_buf { return c }; bad(f64_buf(1))
+=== case: sd_52 | mode: fail_both | eval: 1
+fn take_mut(mut b: f64_buf) -> int { return len(b) }; let c: readonly f64_buf = f64_buf(1); take_mut(c)
+=== case: sd_53 | mode: fail_both | eval: 1
+use math
+let a = array(2, vec3(0,0,0)); let ca: readonly Vec3[] = a; ca[0] = vec3(1,1,1)
+=== case: sd_54 | mode: fail_both | eval: 1
+i64_buf[1.5]
+=== case: sd_55 | mode: fail_both | eval: 1
+f64_buf["hi"]
+=== case: sd_56 | mode: fail_both | eval: 1
+readonly struct P { x: int }; P { x }
+=== case: sd_57 | mode: fail_both | eval: 1
+0x
+=== case: sd_58 | mode: fail_both | eval: 1
+0b
+=== case: sd_59 | mode: fail_both | eval: 1
+sin(0)
+=== case: sd_utf8_diag | mode: fail_check | eval: 1 | stderr_has: line 2, column 13 | stderr_has: source byte 23
+use math
+let x="ёж"; missing
+=== case: sd_arg_diag | mode: fail_check | eval: 1 | stderr_has: line 2 | stderr_has: argument
+use math
+matmul(f64_buf(1),1)
+=== case: sd_fn_use | mode: jit | eval: 1 | expect: 13
+fn use(a) {return a};use(13)
+=== case: sd_legacy_num | mode: jit | eval: 1 | expect: 18
+fn legacy(x:num) {return x*2.0};legacy(9)
+=== case: vis_ok_normal | mode: jit | eval: 1 | expect: 111
+struct Box<T> { pub v: T }
+impl<T> Box<T> {
+  priv fn secret(self) -> int { return 11 }
+  pub(test) fn peek_test(self) -> int { return self.secret() + 2 }
+  fn run_box(self) -> int {
+    let f = (d: int) => { return self.secret() + d }
+    return self.peek_test() + f.call(3)
+  }
+}
+struct Counter { pub n: int }
+impl Counter {
+  priv fn hidden(self) -> int { return self.n * 2 }
+  priv async fn ahidden(self) -> int { return self.n + 5 }
+  pub(test) fn for_test(self) -> int { return self.hidden() + 1 }
+  pub(test) async fn afor_test(self) -> int { return await self.ahidden() }
+}
+impl Counter {
+  async fn api(self) -> int {
+    let f = (d: int) => { return self.hidden() + self.for_test() + d }
+    return f.call(0) + await self.ahidden() + await self.afor_test()
+  }
+}
+struct Plain { priv: int, pub_only: int }
+let priv = 3
+let test = 4
+let testable = 5
+let pl = Plain { priv: 1, pub_only: 2 }
+let c = Counter { n: 10 }
+let b = Box<int> { v: 1 }
+await c.api() + b.run_box() + priv + test + testable + pl.priv
+=== case: vis_rej_01 | mode: fail_both | eval: 1
+struct C { pub n: int }
+impl C { priv fn sec(self) -> int { return self.n } }
+let c = C{n:1}; c.sec()
+=== case: vis_rej_02 | mode: fail_both | eval: 1
+struct C { pub n: int }
+impl C { priv fn sec(self) -> int { return self.n } }
+fn f(c: C) -> int { return c.sec() }
+f(C{n:1})
+=== case: vis_rej_03 | mode: fail_both | eval: 1
+struct A { pub x: int }
+struct B { pub y: int }
+impl A { priv fn sec(self) -> int { return self.x } }
+impl B { fn bad(self, a: A) -> int { return a.sec() } }
+B{y:0}.bad(A{x:1})
+=== case: vis_rej_04 | mode: fail_both | eval: 1
+struct C { pub n: int }
+impl C { pub(test) fn dbg_n(self) -> int { return self.n } }
+let c = C{n:1}; c.dbg_n()
+=== case: vis_rej_05 | mode: fail_both | eval: 1
+struct C { pub n: int }
+impl C { pub(test) async fn dbg_n(self) -> int { return self.n } }
+let c = C{n:1}; await c.dbg_n()
+=== case: vis_rej_06 | mode: fail_both | eval: 1
+struct B<T> { pub v: T }
+impl<T> B<T> { priv fn sec(self) -> int { return 1 } }
+B<int>{v:1}.sec()
+=== case: vis_rej_07 | mode: fail_both | eval: 1
+trait T { fn m(self) -> int }
+struct S { pub x: int }
+impl T for S { priv fn m(self) -> int { return self.x } }
+0
+=== case: vis_rej_08 | mode: fail_both | eval: 1
+trait T { fn m(self) -> int }
+struct S { pub x: int }
+impl T for S { pub(test) fn m(self) -> int { return self.x } }
+0
+=== case: vis_rej_09 | mode: fail_both | eval: 1
+struct S { pub x: int }
+testable S
+0
+=== case: vis_rej_10 | mode: fail_both | eval: 1
+testable use math
+0
+=== case: vis_rej_11 | mode: fail_both | eval: 1
+use math
+testable PipeQueue
+pipe_queue(2,0).head
+=== case: vis_test_rej_01 | mode: fail_check | eval: 1 | flags: --test
+struct C { pub n: int }
+impl C { priv fn sec(self) -> int { return self.n } }
+C{n:1}.sec()
+=== case: vis_test_rej_02 | mode: fail_check | eval: 1 | flags: --test
+struct B<T> { pub v: T }
+impl<T> B<T> { priv fn sec(self) -> int { return 1 } }
+B<int>{v:1}.sec()
+=== case: vis_test_rej_03 | mode: fail_check | eval: 1 | flags: --test
+testable use collections
+use math
+pipe_queue(2, 0).head
+=== case: vis_test_rej_04 | mode: fail_check | eval: 1 | flags: --test
+testable use math
+use collections
+vec_new(0).cap
+=== case: vis_test_rej_05 | mode: fail_check | eval: 1 | flags: --test
+testable use linq
+vec_new(0).cap
+=== case: vis_test_rej_06 | mode: fail_check | eval: 1 | flags: --test
+use collections
+vec_new(0).cap
+=== case: vis_test_rej_07 | mode: fail_check | eval: 1 | flags: --test
+use json
+len(_json_join_kv("a", "1"))
+=== case: vis_test_ok_pub | mode: jit | eval: 1 | flags: --test | expect: 34
+struct Box<T> { pub v: T }
+impl<T> Box<T> {
+  pub(test) fn test_tag(self) -> int { return 7 }
+}
+struct Counter { pub n: int }
+impl Counter {
+  pub(test) fn t(self) -> int { return self.n + 3 }
+  pub(test) async fn at(self) -> int { return self.n + 4 }
+}
+let c = Counter { n: 10 }
+let b = Box<int> { v: 1 }
+c.t() + await c.at() + b.test_tag()
+=== case: vis_test_ok_types | mode: jit | eval: 1 | flags: --test | expect: 30
+testable Early
+struct Early { pub a: int }
+impl Early { priv fn sec(self) -> int { return self.a * 3 } }
+struct Box<T> { pub v: T }
+impl<T> Box<T> { priv fn hidden(self) -> int { return 9 } }
+struct Holder { b: Box<int> }
+testable Box
+struct Counter { pub n: int }
+impl Counter { priv async fn async_sec(self) -> int { return self.n + 5 } }
+testable Counter
+let c = Counter { n: 10 }
+Early{a:2}.sec() + Holder{b:Box<int>{v:1}}.b.hidden() + await c.async_sec()
+=== case: vis_test_ok_pq_type | mode: jit | eval: 1 | flags: --test | expect: 4
+use math
+testable PipeQueue
+pipe_queue(4, 0).cap
+=== case: vis_test_ok_pq_mod | mode: jit | eval: 1 | flags: --test | expect: 6
+testable use math
+mut q = pipe_queue(4, 0)
+let q2 = PipeQueue { ..q, head: 2 }
+q2.head + q2.cap
+=== case: vis_test_ok_coll | mode: jit | eval: 1 | flags: --test | expect: 4
+testable use collections
+use math
+vec_new(0).cap
+=== case: vis_test_ok_math_coll | mode: jit | eval: 1 | flags: --test | expect: 4
+testable use math
+use collections
+pipe_queue(4, 0).cap
+=== case: vis_test_ok_json | mode: jit | eval: 1 | flags: --test | expect: 5
+testable use json
+len(_json_join_kv("a", "1"))
+=== case: def_err_01 | mode: fail_both | eval: 1
+fn f(a: int, b: int = 2) -> int { return a + b }; f()
+=== case: def_err_02 | mode: fail_both | eval: 1
+fn f(a: int, b: int = 2) -> int { return a + b }; f(1, 2, 3)
+=== case: def_err_03 | mode: fail_both | eval: 1
+fn bad(a: int = 1, b: int) -> int { return a + b }; bad(1, 2)
+=== case: def_err_04 | mode: fail_both | eval: 1
+fn f(a: int = "bad") -> int { return a }; f()
+=== case: def_err_05 | mode: fail_both | eval: 1
+fn f(a: int = secret) -> int { return a }; let secret = 5; f()

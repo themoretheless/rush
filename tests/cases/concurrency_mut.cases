@@ -1,0 +1,102 @@
+=== case: par_chunks_mut_all | mode: jit_aot | flags: --threads 4 | expect: 405
+mut ib = i64_buf(10)
+mut i = 0
+while i < 10 { ib[i] = i; i += 1 }
+let scale = 2
+par_chunks_mut(ib, 3, chunk => {
+  mut k = 0
+  while k < len(chunk) {
+    chunk[k] = (chunk[k] + 10) * scale
+    k += 1
+  }
+})
+ib[0] += 1
+
+mut isum = 0
+i = 0
+while i < 10 { isum += ib[i]; i += 1 }
+
+mut fb = f64_buf(7)
+i = 0
+while i < 7 { fb[i] = 1.0; i += 1 }
+par_chunks_mut(fb, 2, chunk => {
+  mut k = 0
+  while k < len(chunk) {
+    chunk[k] *= 3.5
+    k += 1
+  }
+})
+mut fsum = 0.0
+i = 0
+while i < 7 { fsum += fb[i]; i += 1 }
+
+mut ub = u8_buf(5)
+i = 0
+while i < 5 { ub[i] = i + 1; i += 1 }
+par_chunks_mut(ub, 2, chunk => {
+  mut k = 0
+  while k < len(chunk) {
+    chunk[k] += 10
+    k += 1
+  }
+})
+mut usum = 0
+i = 0
+while i < 5 { usum += ub[i]; i += 1 }
+
+isum + int(fsum * 2.0) + usum
+=== case: mutex_shared_writers | mode: jit_aot | flags: --threads 4 | expect: 1710
+mut data = i64_buf(2)
+data[0] = 0
+data[1] = 0
+let m = mutex(data)
+
+let t1 = spawn {
+  mut i = 0
+  while i < 100 { m.lock(d => { d[0] += 1; d[1] += 2; 0 }); i += 1 }
+  1
+}
+let t2 = spawn {
+  mut i = 0
+  while i < 100 { m.lock(d => { d[0] += 1; d[1] += 2; 0 }); i += 1 }
+  1
+}
+let t3 = spawn {
+  mut i = 0
+  while i < 100 { m.lock(d => { d[0] += 1; d[1] += 2; 0 }); i += 1 }
+  1
+}
+let t4 = spawn {
+  mut i = 0
+  while i < 100 { m.lock(d => { d[0] += 1; d[1] += 2; 0 }); i += 1 }
+  1
+}
+let wait_spawns = (t1 + t2 + t3 + t4) - 4
+
+par_for(0, 200, i => {
+  m.lock(d => {
+    d[0] += 1
+    d[1] += 1
+    0
+  })
+})
+
+let mc = mutex(10)
+par_for(0, 50, i => {
+  mc.lock(n => {
+    n += 2
+    n
+  })
+})
+
+m.lock(d => d[0] + d[1]) + mc.lock(n => n) + wait_spawns
+=== case: par_chunks_mut_readonly | mode: fail_both | eval: 1
+let b = i64_buf(4); par_chunks_mut(b, 2, c => { c[0] = 1 })
+=== case: par_chunks_mut_capture_outer | mode: fail_both | eval: 1
+mut b = i64_buf(4); par_chunks_mut(b, 2, c => { c[0] = b[0] })
+=== case: mutex_use_after_move | mode: fail_both | eval: 1
+mut data = i64_buf(4); let m = mutex(data); data[0]
+=== case: mutex_return_buf | mode: fail_both | eval: 1
+mut data = i64_buf(4); let m = mutex(data); let leak = m.lock(d => d); len(leak)
+=== case: mutex_escape_buf | mode: fail_both | eval: 1
+mut out = i64_buf(1); mut data = i64_buf(4); let m = mutex(data); m.lock(d => { out = d; 0 }); len(out)

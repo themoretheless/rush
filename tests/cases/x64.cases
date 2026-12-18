@@ -1,0 +1,65 @@
+=== case: arith_let_mut_arch | mode: x64 | expect: 31 | check_arch: 1
+let a = 10; mut b = 5; b += a * 3; b -= 4; b
+=== case: immutable_let_reject | mode: fail_x64
+let x = 1; x = 2; x
+=== case: control_flow_while_break | mode: x64 | expect: 55
+mut s = 0
+mut i = 1
+while i <= 100 {
+    if i == 11 { break }
+    s += i
+    i += 1
+}
+s
+=== case: labeled_while_break_continue | mode: x64 | expect: 171
+mut acc = 0
+mut i = 0
+outer: while i < 5 {
+    i += 1
+    if i == 2 { continue }
+    mut j = 0
+    while j < 4 {
+        j += 1
+        if j == 1 { continue }
+        if i == 3 {
+            if j == 3 { continue outer }
+        }
+        if i == 4 {
+            if j == 2 { break outer }
+        }
+        acc += i * 10 + j
+    }
+    acc += 100
+}
+acc
+=== case: unknown_loop_label_reject | mode: fail_x64
+while 1 { break nope }
+=== case: loop_bitwise_ops | mode: x64 | expect: 203
+mut m = 0
+mut c = 0
+lp_out: loop {
+    c += 1
+    if c == 2 { continue lp_out }
+    if c == 4 { break }
+    m += c * 10
+}
+mut bits = 165
+bits &= 243
+bits |= 12
+bits ^= 255
+bits <<= 2
+bits >>= 1
+m + bits + (~0)
+=== case: fib20_add6_sysv_abi | mode: x64 | expect: 6786
+fn fib(n) {
+    if n <= 1 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+fn add6(a, b, c, d, e, f) {
+    return a + b + c + d + e + f
+}
+fib(20) + add6(1, 2, 3, 4, 5, 6)
+=== case: inline_x64_asm | mode: x64 | expect: 42
+let a = 41; asm("incq %rax", a)
+=== case: arm64_target_sanity | mode: jit | eval: 1 | flags: --target=arm64 | expect: 42
+40 + 2

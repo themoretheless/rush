@@ -431,7 +431,8 @@ fn format_hex32(digest: u8_buf) -> str {
 fn build_archive(root: str, build: str, name: str) -> Buf {
     mut e = entries_new(128)
     entries_add(e, "bin/rush", join_path(build, "rush"))
-    entries_add(e, "bin/rush-pkg", join_path(build, "rush-pkg"))
+    entries_add(e, "bin/pkg", join_path(build, "pkg"))
+    entries_add(e, "bin/mcp", join_path(build, "mcp"))
     entries_add(e, "bin/obj/aot_main.o", join_path(build, "obj/aot_main.o"))
     entries_add(e, "bin/librush_asm.a", join_path(build, "librush_asm.a"))
     entries_add(e, "README.md", join_path(root, "docs/DISTRIBUTION.md"))
@@ -439,9 +440,9 @@ fn build_archive(root: str, build: str, name: str) -> Buf {
     entries_add(e, "docs/PACKAGES.md", join_path(root, "docs/PACKAGES.md"))
     entries_add(e, "docs/STDLIB.md", join_path(root, "docs/STDLIB.md"))
     entries_add(e, "docs/stdlib.json", join_path(root, "docs/stdlib.json"))
-    entries_add(e, "tests/py/test_packages.py", join_path(root, "tests/py/test_packages.py"))
-    entries_add(e, "tests/py/test_std_packages.py", join_path(root, "tests/py/test_std_packages.py"))
-    entries_add(e, "tests/py/test_std.py", join_path(root, "tests/py/test_std.py"))
+    entries_add(e, "tests/rush/test_std_packages.r", join_path(root, "tests/rush/test_std_packages.r"))
+    entries_add(e, "tests/rush/test_std.r", join_path(root, "tests/rush/test_std.r"))
+    entries_add(e, "tests/rush/harness.r", join_path(root, "tests/rush/harness.r"))
     entries_add(e, "tests/rush/structures.r", join_path(root, "tests/rush/structures.r"))
     entries_add(e, "tests/rush/std_checks.r", join_path(root, "tests/rush/std_checks.r"))
     entries_add(e, "tools/std_api.r", join_path(root, "tools/std_api.r"))
@@ -468,7 +469,7 @@ fn build_archive(root: str, build: str, name: str) -> Buf {
             content = buf_replace_all(content, "[План развития](PLAN.md)", "[Пакеты и Git](PACKAGES.md)")
         }
         mut mode = 420
-        if str_eq(key, "bin/rush") != 0 || str_eq(key, "bin/rush-pkg") != 0 {
+        if str_eq(key, "bin/rush") != 0 || str_eq(key, "bin/pkg") != 0 || str_eq(key, "bin/mcp") != 0 {
             mode = 493
         }
         write_tar_entry(tar, join_path(name, key), mode, content)
@@ -594,7 +595,6 @@ fn verify_archive(artifact_path: str, name: str, version: str) {
     check_md_links_dir(kit)
 
     let cli = join_path(kit, "bin/rush")
-    let pkg = join_path(kit, "bin/rush-pkg")
 
     // 2. Check version
     mut c_ver = env_argv_start(dest, home)
@@ -603,9 +603,9 @@ fn verify_archive(artifact_path: str, name: str, version: str) {
     let got_ver = run_capture(out_file, c_ver)
     assert(str_eq(got_ver, str_cat2("rush ", version)) != 0, "Mismatched toolchain version")
 
-    // 3. Create geometry library and scene binary
+    // 3. Create geometry library and scene binary via `rush pkg`
     mut c_lib = env_argv_start(dest, home)
-    buf_cstr(c_lib, pkg); buf_cstr(c_lib, "new"); buf_cstr(c_lib, "--lib"); buf_cstr(c_lib, "geometry")
+    buf_cstr(c_lib, cli); buf_cstr(c_lib, "pkg"); buf_cstr(c_lib, "new"); buf_cstr(c_lib, "--lib"); buf_cstr(c_lib, "geometry")
     run_capture(out_file, c_lib)
     mut lib_r = buf_new(128)
     buf_str(lib_r, "export fn geometry_answer() -> int { return 42 }")
@@ -613,7 +613,7 @@ fn verify_archive(artifact_path: str, name: str, version: str) {
     write_bytes_all(join_path(dest, "geometry/src/lib.r"), lib_r.data, lib_r.len)
 
     mut c_bin = env_argv_start(dest, home)
-    buf_cstr(c_bin, pkg); buf_cstr(c_bin, "new"); buf_cstr(c_bin, "--bin"); buf_cstr(c_bin, "scene")
+    buf_cstr(c_bin, cli); buf_cstr(c_bin, "pkg"); buf_cstr(c_bin, "new"); buf_cstr(c_bin, "--bin"); buf_cstr(c_bin, "scene")
     run_capture(out_file, c_bin)
 
     let app = join_path(dest, "scene")
@@ -639,36 +639,40 @@ fn verify_archive(artifact_path: str, name: str, version: str) {
     buf_byte(main_r, 10)
     write_bytes_all(join_path(app, "src/main.r"), main_r.data, main_r.len)
 
-    // 4. sync, verify, run --offline
+    // 4. sync, verify, run --offline via `rush pkg`
     mut c_sync = env_argv_start(app, home)
-    buf_cstr(c_sync, pkg); buf_cstr(c_sync, "sync")
+    buf_cstr(c_sync, cli); buf_cstr(c_sync, "pkg"); buf_cstr(c_sync, "sync")
     run_capture(out_file, c_sync)
 
     mut c_chk = env_argv_start(app, home)
-    buf_cstr(c_chk, pkg); buf_cstr(c_chk, "verify")
+    buf_cstr(c_chk, cli); buf_cstr(c_chk, "pkg"); buf_cstr(c_chk, "verify")
     run_capture(out_file, c_chk)
 
     mut c_run = env_argv_start(app, home)
-    buf_cstr(c_run, pkg); buf_cstr(c_run, "run"); buf_cstr(c_run, "--offline")
+    buf_cstr(c_run, cli); buf_cstr(c_run, "pkg"); buf_cstr(c_run, "run"); buf_cstr(c_run, "--offline")
     let run_out = run_capture(out_file, c_run)
     assert(str_eq(run_out, "vec3(84, 2, 4)") != 0, "Relocated package check failed")
 
-    // 5. Symlinked CLI runs relocated kv.r and mesh.r examples
+    // 5. Symlinked CLI runs relocated math.r, --io script check, and `rush pkg --help`
     let link = join_path(dest, "rush")
     mut c_ln = buf_new(256)
     buf_cstr(c_ln, "/bin/ln"); buf_cstr(c_ln, "-s"); buf_cstr(c_ln, cli); buf_cstr(c_ln, link)
     run_raw_ok(c_ln)
 
-    mut c_kv = env_argv_start(app, home)
-    buf_cstr(c_kv, link); buf_cstr(c_kv, join_path(kit, "examples/kv.r"))
-    let kv_out = run_capture(out_file, c_kv)
-    assert(str_eq(kv_out, "7.386351") != 0, "Relocated LLM example failed")
+    mut c_phelp = env_argv_start(app, home)
+    buf_cstr(c_phelp, link); buf_cstr(c_phelp, "pkg"); buf_cstr(c_phelp, "--help")
+    run_capture(out_file, c_phelp)
 
-    mut c_mesh = env_argv_start(app, home)
-    buf_cstr(c_mesh, link); buf_cstr(c_mesh, "--io"); buf_cstr(c_mesh, join_path(kit, "examples/mesh.r"))
-    buf_cstr(c_mesh, "--"); buf_cstr(c_mesh, join_path(dest, "test.png"))
-    let mesh_out = run_capture(out_file, c_mesh)
-    assert(str_eq(mesh_out, "1") != 0, "Relocated mesh example failed")
+    mut c_math = env_argv_start(app, home)
+    buf_cstr(c_math, link); buf_cstr(c_math, join_path(kit, "examples/math.r"))
+    let math_out = run_capture(out_file, c_math)
+    assert(str_eq(math_out, "6.324555") != 0, "Relocated math example failed")
+
+    mut c_io = env_argv_start(app, home)
+    buf_cstr(c_io, link); buf_cstr(c_io, "--io"); buf_cstr(c_io, "-e"); buf_cstr(c_io, "io_argc()")
+    buf_cstr(c_io, "--"); buf_cstr(c_io, join_path(dest, "probe.txt"))
+    let io_out = run_capture(out_file, c_io)
+    assert(str_eq(io_out, "1") != 0, "Relocated --io check failed")
 
     // 6. Clean up temp dir
     mut c_rm = buf_new(256)

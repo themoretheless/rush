@@ -11,6 +11,6 @@ Zero-alloc / low-overhead логгер с уровнями OpenTelemetry (`Sever
 
 ## Проверка
 ```sh
-./build/rush-pkg --manifest-dir packages/log check
+./build/rush pkg --manifest-dir packages/log check
 make test-packages
 ```

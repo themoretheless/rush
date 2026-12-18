@@ -1,0 +1,390 @@
+=== case: region_basic | mode: jit_aot | expect: 170
+struct Pair { a: int, b: int }
+
+mut out = i64_buf(4)
+mut side = 0
+
+let r1 = region {
+  mut tmp = i64_buf(4)
+  tmp[0] = 10
+  tmp[1] = 20
+  let p = Pair { a: 3, b: 4 }
+  out[0] = tmp[0] + p.a
+  tmp[1] + p.b
+}
+
+let r2 = region {
+  mut fb = f64_buf(3)
+  fb[0] = 1.5
+  fb[1] = 2.5
+  fb[0] + fb[1] + 0.5
+}
+
+region {
+  mut b = i64_buf(8)
+  b[7] = 99
+  side = b[7] + 1
+  out[1] = side
+}
+
+let r3 = region {
+  let x = 5
+  let inner = region {
+    mut b1 = i64_buf(3)
+    b1[0] = 7
+    let deeply = region {
+      mut b2 = i64_buf(2)
+      b2[1] = 11
+      b2[1] + 1
+    }
+    b1[0] + deeply
+  }
+  mut b0 = i64_buf(2)
+  b0[0] = x + inner
+  b0[0]
+}
+
+r1 + int(r2 * 2.0) + out[0] + out[1] + r3
+=== case: region_hot_loop | mode: jit_aot | expect: 12502500
+mut acc = 0.0
+mut i = 0
+while i < 5000 {
+  let s = region {
+    mut buf = f64_buf(4096)
+    buf[0] = float(i)
+    buf[4095] = 1.0
+    buf[0] + buf[4095]
+  }
+  acc += s
+  i += 1
+}
+int(acc)
+=== case: region_early_exit | mode: jit_aot | expect: 159
+fn early_ret(flag: int) -> int {
+  let a = region {
+    mut b = i64_buf(16)
+    b[0] = 42
+    if flag > 0 {
+      return b[0] + 8
+    }
+    1
+  }
+  return a
+}
+
+mut loop_sum = 0
+mut k = 0
+while k < 10 {
+  let step = region {
+    mut tmp = i64_buf(32)
+    tmp[0] = k
+    if k == 5 {
+      break
+    }
+    tmp[0]
+  }
+  loop_sum += step
+  k += 1
+}
+
+mut k2 = 0
+mut nested_sum = 0
+while k2 < 6 {
+  let v = region {
+    mut b1 = i64_buf(8)
+    b1[0] = 10
+    let w = region {
+      mut b2 = i64_buf(8)
+      b2[0] = 3
+      if k2 == 3 {
+        break
+      }
+      b2[0]
+    }
+    b1[0] + w
+  }
+  nested_sum += v
+  k2 += 1
+}
+
+mut lbl_sum = 0
+mut oi = 0
+r_outer: while oi < 4 {
+  oi += 1
+  let rv = region {
+    mut rb = i64_buf(8)
+    rb[0] = oi * 10
+    mut oj = 0
+    while oj < 3 {
+      oj += 1
+      let inner_v = region {
+        mut ib = i64_buf(8)
+        ib[0] = oj
+        if oi == 2 && oj == 2 {
+          continue r_outer
+        }
+        if oi == 4 && oj == 1 {
+          break r_outer
+        }
+        ib[0]
+      }
+      rb[0] += inner_v
+    }
+    rb[0]
+  }
+  lbl_sum += rv
+}
+
+mut post = i64_buf(4)
+post[0] = 7
+early_ret(1) + early_ret(0) + loop_sum + nested_sum + lbl_sum + post[0]
+=== case: region_multithreaded | mode: jit_aot | flags: --threads 4 | expect: 88250
+fn worker_task(base: int) -> int {
+  mut total = 0
+  mut iter = 0
+  while iter < 200 {
+    let part = region {
+      mut scratch = i64_buf(256)
+      scratch[0] = base
+      scratch[255] = iter
+      let inner = region {
+        mut inner_buf = f64_buf(64)
+        inner_buf[0] = 2.0
+        int(inner_buf[0])
+      }
+      scratch[0] + scratch[255] + inner
+    }
+    total += part
+    iter += 1
+  }
+  return total
+}
+
+let t1 = spawn { worker_task(1) }
+let t2 = spawn { worker_task(2) }
+let t3 = spawn { worker_task(3) }
+let t4 = spawn { worker_task(4) }
+
+let ch = chan(128)
+par_for(0, 100, i => {
+  let v = region {
+    mut b = i64_buf(512)
+    b[0] = i
+    b[511] = 1
+    b[0] + b[511]
+  }
+  send(ch, v)
+})
+close(ch)
+
+mut psum = 0
+mut c = 0
+while c < 100 {
+  psum += recv(ch)
+  c += 1
+}
+
+let ssum = (t1 | await) + (t2 | await) + (t3 | await) + (t4 | await)
+ssum + psum
+=== case: dual_mut_ok | mode: jit_aot | expect: 71
+fn swap_bufs(mut a: i64_buf, mut b: i64_buf) -> int {
+  let t = a[0]
+  a[0] = b[0]
+  b[0] = t
+  return a[0] + b[0]
+}
+
+fn norm_ro_mut(src: readonly f64_buf, mut dst: f64_buf) -> int {
+  dst[0] = src[0] + src[1]
+  return 1
+}
+
+mut x = i64_buf(2); x[0] = 10
+mut y = i64_buf(2); y[0] = 25
+let s = swap_bufs(x, y)
+
+mut scores = f64_buf(3); scores[0] = 1.0; scores[1] = 2.0; scores[2] = 3.0
+let ok = norm_ro_mut(scores, scores)
+
+s + ok + x[0] + y[0]
+=== case: region_str_and_slice | mode: jit_aot | expect: 144
+mut acc = 0
+for round in 0..3 {
+  let step = region {
+    mut b = i64_buf[1, 2, 3, 4, 5]
+    mut sl = b[1..=3]
+    sl[0] += 10
+    let s = "round-" + "ok"
+    let eq = s == "round-ok"
+    mut fa = f32_buf[1.0, 2.0]
+    let fb = f32_buf[3.0, 4.0]
+    mut fc = f32_buf(1)
+    let ok = f32_matmul(fa[0..2], fb, fc, 1, 2, 1)
+    let d = f32_dot(fa, fb)
+    b[1] + sl[2] + len(s) + eq + ok + int(fc[0] + d)
+  }
+  acc += step
+}
+acc
+=== case: par_for_borrow_loop | mode: jit_aot | flags: --threads 4 | expect: 726
+mut buf = i64_buf(4)
+mut total = 0
+mut round = 0
+while round < 3 {
+  buf[0] = round + 1
+  buf[1] = round + 2
+  buf[2] = round + 3
+  buf[3] = round + 4
+
+  let ch = chan(16)
+  par_for(0, 4, i => {
+    send(ch, buf[i] * 10)
+  })
+  close(ch)
+  mut c = 0
+  while c < 4 {
+    total += recv(ch)
+    c += 1
+  }
+
+  buf[0] += 100
+  total += buf[0]
+  round += 1
+}
+total
+=== case: scope_borrow_spawn | mode: jit_aot | flags: --threads 4 | expect: 1215
+fn sum_slice(b: i64_buf, n: int) -> int {
+  mut s = 0
+  mut i = 0
+  while i < n { s += b[i]; i += 1 }
+  return s
+}
+
+fn early_in_scope(flag: int) -> int {
+  mut local = i64_buf(3)
+  local[0] = 5; local[1] = 6; local[2] = 7
+  let r = scope {
+    let t1 = spawn { sum_slice(local, 2) }
+    if flag > 0 {
+      return 99
+    }
+    t1 + local[2]
+  }
+  local[0] = 10
+  return r + local[0]
+}
+
+mut data = i64_buf(4)
+data[0] = 1; data[1] = 2; data[2] = 3; data[3] = 4
+
+mut acc = 0
+mut iter = 0
+while iter < 3 {
+  let res = scope {
+    let done = atomic_i64(0)
+    let t1 = spawn { sum_slice(data, 4) }
+    let t2 = spawn { data[0] + data[3] }
+    spawn { done.add(data[1] + data[2]) }
+    let inner = scope {
+      let t3 = spawn { data[2] }
+      await t3
+    }
+    if iter == 2 {
+      acc += 1000
+      break
+    }
+    t1 + t2 + inner
+  }
+  data[0] += 10
+  acc += res + data[0]
+  iter += 1
+}
+
+acc + early_in_scope(1) + early_in_scope(0)
+=== case: region_ranges | mode: jit_aot | expect: 87
+let res = region {
+  let r: Range = (0..8).step(2).rev()
+  mut b = i64_buf[10, 20, 30, 40, 50]
+  let sub = b[1..^1]
+  let rsub = b[(..).rev()]
+  let s = "hello"[(..).rev()]
+  (if s == "olleh" { 1 } else { 0 }) + r.start + sub[0] + rsub[0] + (0..5 | sum())
+}
+res
+=== case: neg_ret_i64_buf | mode: fail_both | eval: 1
+let b = region { mut x = i64_buf(4); x }; len(b)
+=== case: neg_ret_struct | mode: fail_both | eval: 1
+struct S { x: int }
+let s = region { S { x: 1 } }; s.x
+=== case: neg_ret_tuple | mode: fail_both | eval: 1
+let t = region { (1, 2) }; t.0
+=== case: neg_ret_record | mode: fail_both | eval: 1
+let r = region { { a: 1, b: 2 } }; r.a
+=== case: neg_ret_enum | mode: fail_both | eval: 1
+enum Opt { None, Some(int) }
+let o = region { Opt.Some(5) }; 0
+=== case: neg_ret_array | mode: fail_both | eval: 1
+let a = region { mut xs = array(2, 1); xs }; len(a)
+=== case: neg_ret_str | mode: fail_both | eval: 1
+let s = region { "hi" }; len(s)
+=== case: neg_assign_outer_mut | mode: fail_both | eval: 1
+mut outer = i64_buf(2)
+region { mut inner = i64_buf(2); outer = inner; 0 }
+len(outer)
+=== case: neg_assign_outer_field | mode: fail_both | eval: 1
+struct Box { b: i64_buf }
+mut box = Box { b: i64_buf(1) }
+region { mut inner = i64_buf(2); box.b = inner; 0 }
+len(box.b)
+=== case: neg_store_outer_array | mode: fail_both | eval: 1
+mut outer = array(2, i64_buf(1))
+region { mut inner = i64_buf(2); outer[0] = inner; 0 }
+len(outer[0])
+=== case: neg_capture_spawn | mode: fail_both | eval: 1
+region { mut b = i64_buf(2); let rb = b; let t = spawn { rb[0] }; await t }
+=== case: neg_pass_async | mode: fail_both | eval: 1
+async fn rd(b: i64_buf) -> int { return b[0] }
+region { mut b = i64_buf(2); let rb = b; let t = rd(rb); await t }
+=== case: neg_early_ret_buf | mode: fail_both | eval: 1
+fn f() -> i64_buf { region { mut b = i64_buf(4); return b }
+ return i64_buf(1) }
+len(f())
+=== case: neg_assign_slice_outer | mode: fail_both | eval: 1
+mut outer = i64_buf[1, 2, 3]
+region { mut b = i64_buf[4, 5, 6]; outer = b[0..2]; 0 }
+len(outer)
+=== case: neg_append_str_outer | mode: fail_both | eval: 1
+mut s = "a"
+region { let b = "b"; s += b; 0 }
+len(s)
+=== case: neg_ret_f32_buf | mode: fail_both | eval: 1
+let b = region { mut x = f32_buf[1.0, 2.0]; x }
+len(b)
+=== case: neg_alias_direct | mode: fail_both | eval: 1
+fn swap_bufs(mut a: i64_buf, mut b: i64_buf) -> int { return a[0] + b[0] }
+mut x = i64_buf(2)
+swap_bufs(x, x)
+=== case: neg_alias_ufcs | mode: fail_both | eval: 1
+fn swap_bufs(mut a: i64_buf, mut b: i64_buf) -> int { return a[0] + b[0] }
+mut x = i64_buf(2)
+x.swap_bufs(x)
+=== case: neg_alias_pipe | mode: fail_both | eval: 1
+fn swap_bufs(mut a: i64_buf, mut b: i64_buf) -> int { return a[0] + b[0] }
+mut x = i64_buf(2)
+x | swap_bufs(x)
+=== case: neg_par_for_mut | mode: fail_both | eval: 1
+mut b = i64_buf(4); par_for(0, 4, i => { b[i] = i }); b[0]
+=== case: neg_par_for_mut_param | mode: fail_both | eval: 1
+fn touch(mut x: i64_buf) -> int { return len(x) }
+mut b = i64_buf(4)
+par_for(0, 2, i => { touch(b) })
+b[0]
+=== case: neg_scope_mut_direct | mode: fail_both | eval: 1
+mut b = i64_buf(4); scope { b[0] = 1; 0 }; b[0]
+=== case: neg_scope_mut_spawn | mode: fail_both | eval: 1
+mut b = i64_buf(4); scope { spawn { b[0] = 1 } }; b[0]
+=== case: neg_scope_ret_task | mode: fail_both | eval: 1
+let t = scope { spawn { 42 } }; t
+=== case: neg_scope_early_ret_task | mode: fail_both | eval: 1
+fn f() -> Task<int> { scope { let t = spawn { 42 }; return t }; return spawn { 0 } }
+f()

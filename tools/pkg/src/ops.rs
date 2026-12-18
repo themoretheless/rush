@@ -112,7 +112,7 @@ impl fmt::Display for OpsError {
             Self::AlreadyExists(p) => write!(f, "manifest already exists at '{}'", p.display()),
             Self::MissingLockfile(p) => write!(
                 f,
-                "lockfile missing at '{}' (run `rush-pkg sync` first)",
+                "lockfile missing at '{}' (run `rush pkg sync` first)",
                 p.display()
             ),
             Self::FrozenLockMismatch { diff_summary } => {
@@ -124,7 +124,7 @@ impl fmt::Display for OpsError {
                 hash,
             } => write!(
                 f,
-                "offline cache miss for {package}@{version} ({hash}): run `rush-pkg sync` online or pass `--vendor-dir`"
+                "offline cache miss for {package}@{version} ({hash}): run `rush pkg sync` online or pass `--vendor-dir`"
             ),
             Self::InvalidArgument(msg) => write!(f, "invalid argument: {msg}"),
             Self::CompilerFailed { message } => write!(f, "{message}"),

@@ -1,3 +1,10 @@
+ifeq (,$(filter -j%,$(MAKEFLAGS)))
+ifeq (,$(filter clean,$(MAKECMDGOALS)))
+JOBS ?= $(shell sysctl -n hw.ncpu 2>/dev/null || echo 4)
+MAKEFLAGS += -j$(JOBS)
+endif
+endif
+
 CC      := clang
 ASFLAGS := -arch arm64 -mcpu=native -Isrc/compiler -Isrc/runtime -Isrc/kernels -MMD -MP
 LDFLAGS := -arch arm64
@@ -7,9 +14,16 @@ OBJ     := $(BUILD)/obj
 
 vpath %.S src/compiler src/runtime src/net src/kernels
 
+# Ordered LPT-first (longest-assembling files first) for parallel builds.
 LIB_SRCS := \
-	src/runtime/io.S src/runtime/vector_print.S \
+	src/compiler/jit_compiler.S \
+	src/runtime/runtime.S \
+	src/compiler/lexer.S \
+	src/compiler/codegen_x64.S \
+	src/runtime/reactor.S \
+	src/runtime/io.S \
 	src/runtime/file_io.S \
+	src/runtime/vector_print.S \
 	src/runtime/process.S src/runtime/run.S \
 	src/runtime/network.S \
 	src/runtime/host_lib.S src/kernels/ort.S src/kernels/metal.S \
@@ -18,22 +32,18 @@ LIB_SRCS := \
 	src/net/tls.S \
 	src/net/quic.S \
 	src/kernels/math.S src/kernels/simd.S src/kernels/bitmaps.S src/kernels/vectors.S src/kernels/matvec.S src/kernels/topk.S src/kernels/gather.S src/kernels/scatter.S src/runtime/template.S \
-	src/runtime/runtime.S \
-	src/runtime/reactor.S \
 	src/compiler/code_mode.S \
 	src/compiler/debugger.S \
-	src/compiler/codegen_x64.S \
 	src/compiler/comptime.S \
-	src/compiler/lexer.S src/compiler/tokens.S \
-	src/compiler/jit_compiler.S
+	src/compiler/tokens.S
 
 LIB_OBJS := $(patsubst %.S,$(OBJ)/%.o,$(notdir $(LIB_SRCS)))
 
 .PHONY: all mcp test test-all test-reload bench clean dirs
 
-all: $(BUILD)/rush $(BUILD)/librush_asm.dylib $(BUILD)/rush-mcp
+all: $(BUILD)/rush $(BUILD)/librush_asm.dylib $(BUILD)/mcp
 
-mcp: $(BUILD)/rush $(BUILD)/rush-mcp
+mcp: $(BUILD)/rush $(BUILD)/mcp
 
 dirs:
 	@mkdir -p $(OBJ)
@@ -72,18 +82,24 @@ $(BUILD)/librush_asm.dylib: $(LIB_OBJS)
 $(BUILD)/rush: $(OBJ)/main.o $(LIB_OBJS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
-$(BUILD)/rush-mcp: tools/rush_mcp.r $(BUILD)/rush $(OBJ)/aot_main.o $(BUILD)/librush_asm.a | dirs
-	$(BUILD)/rush --io --status --emit-asm $< > $(OBJ)/rush_mcp.s
-	$(CC) $(LDFLAGS) -Wl,-dead_strip $(OBJ)/rush_mcp.s $(OBJ)/aot_main.o $(BUILD)/librush_asm.a -o $@
+$(BUILD)/mcp: tools/mcp.r $(BUILD)/rush $(OBJ)/aot_main.o $(BUILD)/librush_asm.a | dirs
+	$(BUILD)/rush --io --status --emit-asm $< > $(OBJ)/mcp.s
+	$(CC) $(LDFLAGS) -Wl,-dead_strip $(OBJ)/mcp.s $(OBJ)/aot_main.o $(BUILD)/librush_asm.a -o $@
 
-$(BUILD)/rush-test: $(OBJ)/test_main.o $(LIB_OBJS)
+$(BUILD)/test: $(OBJ)/test_main.o $(LIB_OBJS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
-$(BUILD)/rush-bench: $(OBJ)/bench_main.o $(LIB_OBJS)
+$(BUILD)/bench: $(OBJ)/bench_main.o $(LIB_OBJS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
-test: $(BUILD)/rush $(BUILD)/rush-test
-	$(BUILD)/rush-test
+$(BUILD)/reload: tests/asm/reload_main.S | dirs
+	$(CC) $(LDFLAGS) $< -o $@
+
+$(BUILD)/cabi: tests/asm/cabi_main.S | dirs
+	$(CC) $(LDFLAGS) $< -o $@
+
+test: $(BUILD)/rush $(BUILD)/test
+	$(BUILD)/rush test
 	@test "$$($(BUILD)/rush tests/rush/std_checks.r)" = 1337
 	@test "$$($(BUILD)/rush tests/rush/structures.r)" = 1337
 	@test "$$($(BUILD)/rush tests/rush/generics_checks.r)" = 1337
@@ -98,12 +114,12 @@ test: $(BUILD)/rush $(BUILD)/rush-test
 	@test "$$(RUSH_CODE_INPUT='{"user":"alex","limit":42}' RUSH_TOOL_MOCK='{"status":"ok","count":7}' $(BUILD)/rush --code-mode tests/rush/code_mode_checks.r)" = '{"ok":true,"result":1337}'
 	@test "$$($(BUILD)/rush --io tests/rush/metal_unified.r)" = 1337
 
-# Optional macOS process-level check. Keep Python out of the core build and test.
-test-reload: $(BUILD)/librush_asm.dylib
-	python3 -B tests/py/reload.py $<
+# Darwin/arm64 pure-ASM process-level reload check (no Python, no C).
+test-reload: $(BUILD)/rush $(BUILD)/reload $(BUILD)/librush_asm.dylib
+	$(BUILD)/rush reload $(BUILD)/librush_asm.dylib
 
-bench: $(BUILD)/rush $(BUILD)/rush-bench
-	./$(BUILD)/rush-bench
+bench: $(BUILD)/rush $(BUILD)/bench
+	./$(BUILD)/rush bench
 
 clean:
 	rm -rf $(BUILD)
@@ -125,74 +141,74 @@ bench-rust: $(BUILD)/rush $(BUILD)/librush_asm.a
 test-metal: all
 	@set -e; test "$$($(BUILD)/rush --io tests/rush/metal_checks.r)" = 1337; $(BUILD)/rush --io --emit-asm tests/rush/metal_checks.r > $(BUILD)/metal_checks.s; $(CC) $(LDFLAGS) $(BUILD)/metal_checks.s $(OBJ)/aot_main.o $(BUILD)/librush_asm.a -o $(BUILD)/metal_checks; test "$$($(BUILD)/metal_checks)" = 1337; echo "Metal JIT and AOT passed"
 test-aot: all
-	python3 -B tests/py/test_aot.py $(BUILD)
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/aot.cases
 
 test-io: $(BUILD)/rush
-	python3 -B tests/py/test_io.py $<
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/io_snippets.cases
+	$(BUILD)/rush --io tests/rush/test_io.r -- $(BUILD)/rush
 
 .PHONY: dist
-dist: all $(OBJ)/aot_main.o $(BUILD)/librush_asm.a $(BUILD)/rush-pkg
+dist: all $(OBJ)/aot_main.o $(BUILD)/librush_asm.a $(BUILD)/pkg
 	$(BUILD)/rush --io tools/std_api.r -- --check
 	$(BUILD)/rush --io tools/dist.r -- $(BUILD)
 
-.PHONY: test-std test-pkg test-generics test-enum test-tuple test-record test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-traits test-impl-ops test-async test-http
+.PHONY: test-std test-generics test-enum test-tuple test-record test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-traits test-impl-ops test-async test-http test-x64
 test-const: all
-	python3 -B tests/py/test_const.py $(BUILD)
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/const.cases
 test-region: all
-	python3 -B tests/py/test_region.py $(BUILD)
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/region.cases
 test-concurrency-mut: all
-	python3 -B tests/py/test_concurrency_mut.py $(BUILD)
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/concurrency_mut.cases
 test-diagnostics: all
-	python3 -B tests/py/test_diagnostics.py $(BUILD)
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/diagnostics.cases
 test-debug: $(BUILD)/rush
-	python3 -B tests/py/test_debugger.py $(BUILD)
+	$(BUILD)/rush --io tests/rush/test_debugger.r -- $(BUILD)
 test-trace-reflect: all
-	python3 -B tests/py/test_trace_reflect.py $(BUILD)
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/trace_reflect.cases
 test-generics: all
-	python3 -B tests/py/test_generics.py $(BUILD)
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/generics.cases
 
 test-traits: all
-	python3 -B tests/py/test_traits_dyn.py $(BUILD)
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/traits_dyn.cases
 
 test-impl-ops: all
-	python3 -B tests/py/test_impl_ops_collections.py $(BUILD)
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/impl_ops_collections.cases
 
 test-enum: all
-	python3 -B tests/py/test_enum.py $(BUILD)
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/enum.cases
 
 test-tuple: all
-	python3 -B tests/py/test_tuple.py $(BUILD)
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/tuple.cases
 
 test-record: all
-	python3 -B tests/py/test_record.py $(BUILD)
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/record.cases
 
 test-async: all
-	python3 -B tests/py/test_async_net.py $(BUILD)
+	$(BUILD)/rush --io --threads 4 tests/rush/test_async_net.r -- $(BUILD)
 
 test-http: all
-	python3 -B tests/py/test_http23.py $(BUILD)
-
-test-pkg: all
-	python3 -B tests/py/test_packages.py $(BUILD)
+	$(BUILD)/rush --io --threads 4 tests/rush/test_http23.r -- $(BUILD)
 
 test-x64: all
-	python3 -B tests/py/test_x64.py $(BUILD)
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/x64.cases
 
-test-std: all
+test-std: all $(BUILD)/pkg $(BUILD)/cabi
 	$(BUILD)/rush --io tools/std_api.r -- --check
-	python3 -B tests/py/test_std.py $(BUILD)
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/std_diag.cases
+	$(BUILD)/rush --io --threads 4 tests/rush/test_std.r -- $(BUILD)
+	$(BUILD)/rush cabi $(BUILD)/librush_asm.dylib tests/rush/std_checks.r tests/rush/structures.r
 
 .PHONY: pkg test-rush-pkg test-packages
-pkg: $(BUILD)/rush-pkg
+pkg: $(BUILD)/pkg
 
-$(BUILD)/rush-pkg: tools/pkg/Cargo.toml $(wildcard tools/pkg/src/*.rs) $(wildcard tools/pkg/src/*/*.rs) | dirs
+$(BUILD)/pkg: tools/pkg/Cargo.toml $(wildcard tools/pkg/src/*.rs) $(wildcard tools/pkg/src/*/*.rs) | dirs
 	cargo build --release --locked --manifest-path tools/pkg/Cargo.toml
-	cp tools/pkg/target/release/rush-pkg $(BUILD)/rush-pkg
+	cp tools/pkg/target/release/pkg $(BUILD)/pkg
 
 test-rush-pkg:
 	cargo test --locked --manifest-path tools/pkg/Cargo.toml
 
-test-packages: $(BUILD)/rush $(BUILD)/rush-pkg
-	python3 -B tests/py/test_std_packages.py $(BUILD)
+test-packages: $(BUILD)/rush $(BUILD)/pkg
+	$(BUILD)/rush --io --threads 8 tests/rush/test_std_packages.r -- $(BUILD)
 
 test-all: test test-std test-aot test-x64 test-generics test-traits test-impl-ops test-enum test-tuple test-record test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-io test-metal test-rush-pkg test-packages test-async test-http test-rust

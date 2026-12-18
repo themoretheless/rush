@@ -1,8 +1,6 @@
-use llm
-use gfx3d
+use math
 
 fn near_f64(a:float,b:float) -> int {return abs(a-b)<0.000000000001}
-fn same3(a:Vec3,b:Vec3) -> int {return length3(a-b)<0.000000000001}
 
 readonly struct PointR { x:int, y:int }
 struct MixedCfg { pub readonly id:int, readonly secret:int, pub val:int, pub:int }
@@ -105,135 +103,7 @@ fn tensors() -> int {
   if tensor_valid(r) || pack_tensor(r).count {return 16}
   return 0
 }
-fn transforms() -> int {
-  let q=axis_angle(vec3(0,3,0),radians(90))
-  let v=vec3(1,2,3)
-  if !same3(rotate3(q,v),rotate_y(v,radians(90))) {return 20}
-  if quat_valid(axis_angle(vec3(0,0,0),1)) || quat_valid(quat(0,0,0,0)) {return 21}
-  let t=transform3(vec3(3,0,1),q,vec3(2,3,4))
-  let p=transform_point3(t,v)
-  if !same3(p,vec3(15,6,-1)) || !same3(transform_point3(inverse3(t),p),v) {return 22}
-  let axis=axis_angle(vec3(1,0,0),radians(45))
-  if !same3(rotate3(quat_mul(axis,q),v),rotate3(axis,rotate3(q,v))) {return 23}
-  let second=transform3(vec3(0,1,0),axis,vec3(-2,4,1))
-  let total=compose3(second,t)
-  if !same3(transform_point3(total,v),transform_point3(second,p)) {return 24}
-  let n=transform_normal3(total,vec3(1,2,3))
-  if !near_f64(length3(n),1) || !near_f64(dot3(n,transform_direction3(total,vec3(2,-1,0))),0) {return 25}
-  let flat=transform3(v,q,vec3(0,1,1))
-  if inverse3(flat).valid || !same3(transform_normal3(flat,v),vec3(0,0,0)) {return 26}
-  mut xyz=f64_buf(300000)
-  for i in irange(0,100000) {
-    xyz[i*3]=1;xyz[i*3+1]=2;xyz[i*3+2]=3
-  }
-  if !transform_points3_into(t,xyz,xyz) || transform_points3_into(t,xyz,f64_buf(7)) {return 27}
-  for j in irange(0,100000) {
-    let k=j*3
-    if !near_f64(xyz[k],15) || !near_f64(xyz[k+1],6) || !near_f64(xyz[k+2],-1) {return 28}
-  }
-  return 0
-}
-fn mesh_checks() -> int {
-  let m=box3(vec3(2,4,6))
-  let b=bounds3(m)
-  if !b.valid || m.vertices!=8 || m.triangles!=12 || !same3(b.min,vec3(-1,-2,-3)) {return 30}
-  let cam=look_at(vec3(0,0,0),vec3(0,0,-1),vec3(0,1,0),radians(90),1,7)
-  let sun=light3(vec3(0,0,1),1)
-  let red=rgb(255,0,0)
-  let blue=rgb(0,0,255)
-  mut box=box3(vec3(2,2,2))
-  mut frame=frame3(canvas(65,65))
-  let near=transform3(vec3(0,0,-4),quat(0,0,0,1),vec3(1,1,1))
-  let far=transform3(vec3(0,0,-6),quat(0,0,0,1),vec3(1,1,1))
-  if !draw_mesh3(frame,cam,box,near,red,sun) || !near_f64(frame.depth[2112],7.0/9.0) {return 31}
-  draw_mesh3(frame,cam,box,far,blue,sun)
-  if pixel(frame.color,32,32)!=red || pixel(frame.color,0,0)!=0 {return 32}
-  if !clear3(frame,0) || frame.depth[2112]!=2.0 {return 33}
-  draw_mesh3(frame,cam,box,far,blue,sun)
-  if pixel(frame.color,32,32)!=blue {return 34}
-  draw_mesh3(frame,cam,box,near,red,sun)
-  if pixel(frame.color,32,32)!=red || !near_f64(frame.depth[2112],7.0/9.0) {return 35}
-  mut vertices=f64_buf(9)
-  vertices[0]= -1;vertices[1]= -1;vertices[2]= -2
-  vertices[3]=1;vertices[4]= -1;vertices[5]= -2
-  vertices[7]=1;vertices[8]=0
-  mut ids=i64_buf(3)
-  ids[1]=1;ids[2]=2
-  let tri=mesh_tensor3(tensor2(vertices,3,3),ids)
-  clear3(frame,0)
-  if !draw_mesh3(frame,cam,tri,identity3(),blue,sun) || pixel(frame.color,32,40)!=blue {return 36}
-  if pixel(frame.color,32,25)!=0 {return 37}
-  for i in irange(0,len(frame.depth)) {
-    let z=frame.depth[i]
-    if z!=2.0 && !(z>=0.0 && z<=1.0) {return 38}
-  }
-  ids[0]=3
-  if mesh_valid(tri) || draw_mesh3(frame,cam,tri,identity3(),red,sun) {return 39}
-  ids[0]=0;vertices[0]=log(-1)
-  if mesh_valid(tri) || mesh_valid(box3(vec3(1,0,1))) {return 40}
-  if draw_mesh3_into(frame,cam,box,near,red,sun,box.positions) {return 41}
-  return 0
-}
-fn cache_checks() -> int {
-  mut c=kv_cache(2,2,2,1)
-  mut other=kv_cache(2,2,2,1)
-  if !kv_valid(c) || kv_valid(kv_cache(0,4,2,2)) || kv_valid(kv_cache(4,4,9999999999,2)) {return 50}
-  let q=f64_buf(8)
-  mut k=f64_buf(4)
-  mut v=f64_buf(2)
-  mut out=f64_buf(4)
-  v[0]=11;v[1]=23
-  if len(kv_attention(c,q)) || !kv_step_into(c,q,k,v,out) {return 51}
-  if out[0]!=11.0 || out[1]!=11.0 || out[2]!=23.0 || out[3]!=23.0 {return 52}
-  v[0]=99
-  if c.values.data[0]!=11.0 || other.length || c.length!=1 {return 53}
-  if kv_step_into(c,f64_buf(6),k,v,out) || c.length!=1 || c.values.data[2]!=0.0 {return 54}
-  k[1]=exp(900)
-  if kv_push(c,k,v) || c.length!=1 || kv_attention_into(c,q,c.values.data) {return 55}
-  k[1]=0;v[1]=17
-  if !kv_push(c,k,v) || kv_push(c,k,v) || kv_truncate(c,3) {return 56}
-  if !kv_attention_into(c,q,out) || out[0]!=55.0 || out[3]!=20.0 {return 57}
-  if !kv_truncate(c,1) || c.values.data[2]!=0.0 || !kv_step_into(other,q,k,v,out) {return 58}
-  if !kv_reset(c) || c.length || c.values.data[0]!=0.0 || other.length!=1 {return 59}
-  if !kv_step_into(c,q,k,v,out) || out[0]!=99.0 || len(kv_attention(c,f64_buf(0))) {return 60}
-  // Sliding window with attention sink preservation + failure preservation
-  mut sw=kv_cache(3,1,2,2)
-  mut sk=f64_buf(2); mut sv=f64_buf(2); mut sq=f64_buf(2); mut sout=f64_buf(2)
-  for step in irange(0,4) {
-    sk[0]=float(step+1); sk[1]=0.5
-    sv[0]=float((step+1)*10); sv[1]=float(step+1)
-    if !kv_push_sliding(sw,sk,sv,1) {return 170}
-  }
-  if sw.length!=3 || sw.values.data[0]!=10.0 || sw.values.data[2]!=30.0 || sw.values.data[4]!=40.0 {return 171}
-  sk[0]=exp(900)
-  if kv_push_sliding(sw,sk,sv,1) || sw.length!=3 || sw.values.data[0]!=10.0 {return 172}
-  if kv_push_sliding(sw,f64_buf(2),f64_buf(2),3) || kv_evict_prefix(sw,1,3) {return 173}
-  // Batched causal prefill parity against token-by-token kv_step_into
-  mut pf=kv_cache(4,1,2,2)
-  mut ref_kv=kv_cache(4,1,2,2)
-  mut pq=matrix(3,4,f64_buf(12))
-  mut pk=matrix(3,2,f64_buf(6))
-  mut pv=matrix(3,2,f64_buf(6))
-  mut po=matrix(3,4,f64_buf(12))
-  for i in irange(0,12) {pq.data[i]=float(i+1)*0.25}
-  for i in irange(0,6) {pk.data[i]=float(i+2)*0.3; pv.data[i]=float(i+1)*1.5}
-  if !kv_prefill_into(pf,pq,pk,pv,po) || pf.length!=3 {return 174}
-  mut rq=f64_buf(4); mut rk=f64_buf(2); mut rv=f64_buf(2); mut ro=f64_buf(4)
-  for t in irange(0,3) {
-    buf_copy(rq,0,pq.data,t*4,4)
-    buf_copy(rk,0,pk.data,t*2,2)
-    buf_copy(rv,0,pv.data,t*2,2)
-    if !kv_step_into(ref_kv,rq,rk,rv,ro) {return 175}
-    for d in irange(0,4) {
-      if !near_f64(po.data[t*4+d],ro[d]) {return 176}
-    }
-  }
-  mut bad_pv=matrix(3,2,f64_buf(6))
-  bad_pv.data[5]=log(-1)
-  if kv_prefill_into(ref_kv,pq,pk,bad_pv,po) || ref_kv.length!=3 {return 177}
-  return 0
-}
-fn math_ray_llm_checks() -> int {
+fn math_checks() -> int {
   mut ad=f64_buf(4)
   ad[0]=0.0;ad[1]=2.0;ad[2]=1.0;ad[3]=3.0
   let am=matrix(2,2,ad)
@@ -258,23 +128,6 @@ fn math_ray_llm_checks() -> int {
   mut sing=f64_buf(4)
   sing[0]=1.0;sing[1]=2.0;sing[2]=2.0;sing[3]=4.0
   if len(solve(matrix(2,2,sing),rhs)) {return 74}
-  let cam=look_at(vec3(0,0,0),vec3(0,0,-1),vec3(0,1,0),radians(90),1,10)
-  let c=canvas(65,65)
-  let r=ray3(c,cam,32.0,32.0)
-  if !r.valid || !same3(r.origin,vec3(0,0,0)) || !same3(r.dir,vec3(0,0,-1)) {return 75}
-  let hit=ray_triangle3(r,vec3(-1,-1,-3),vec3(1,-1,-3),vec3(0,1,-3))
-  if !near_f64(hit,3.0) {return 76}
-  if ray_triangle3(r,vec3(2,2,-3),vec3(3,2,-3),vec3(2,3,-3))>=0.0 {return 77}
-  mut rx=f64_buf(4)
-  rx[0]=1.0;rx[1]=0.0;rx[2]=0.0;rx[3]=1.0
-  if !rope_into(rx,1,10000.0) || !near_f64(rx[0],cos(1.0)) || !near_f64(rx[1],sin(1.0)) {return 78}
-  if rope_into(f64_buf(3),1,10000.0) || rope_into(rx,-1,10000.0) {return 79}
-  mut w=f64_buf(4)
-  w[0]=1.0;w[1]=1.0;w[2]=1.0;w[3]=1.0
-  mut rn=f64_buf(4)
-  if !rms_norm_into(rx,w,0.000001,rn) || !near_f64(rn[0]*rn[0]+rn[1]*rn[1]+rn[2]*rn[2]+rn[3]*rn[3],4.0*2.0/(2.0+0.000004)) {return 80}
-  mut sw=f64_buf(4)
-  if !swiglu_into(w,w,sw) || !near_f64(sw[0],silu(1.0)) {return 81}
   return 0
 }
 fn pipeline_checks() -> int {
@@ -1136,13 +989,7 @@ fn llm_accel_ops_and_quant() -> int {
 fn structure_checks() -> int {
   let a=tensors()
   if a {return a}
-  let b=transforms()
-  if b {return b}
-  let c=mesh_checks()
-  if c {return c}
-  let d=cache_checks()
-  if d {return d}
-  let e=math_ray_llm_checks()
+  let e=math_checks()
   if e {return e}
   let f=pipeline_checks()
   if f {return f}

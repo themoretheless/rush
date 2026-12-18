@@ -39,8 +39,9 @@
 .Ls_flag_h:         .asciz "-h"
 .Ls_flag_help:      .asciz "--help"
 
+.Ls_self_rush:       .asciz "rush"
 .Ls_usage:
-    .asciz "Usage:\n  rush --version\n  rush --isa\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] [--test] -e '<expr>'\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] [--test] [--io] [--status] [--debug | --debug-json] [--check | --emit-asm] <script.r> [-- args...]\n"
+    .asciz "Usage:\n  rush --version\n  rush --isa\n  rush <tool> [args...]  (pkg, mcp, test, bench, ...)\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] [--test] -e '<expr>'\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] [--test] [--io] [--status] [--debug | --debug-json] [--check | --emit-asm] <script.r> [-- args...]\n"
 .Ls_err_read:       .asciz "rush-asm: failed to read file\n"
 .Ls_err_check:      .asciz "rush-asm: compilation failed\n"
 .Ls_err_eval:       .asciz "rush-asm: compile/runtime error\n"
@@ -83,6 +84,11 @@ _main:
     mov w0, #0
     b .Lexit
 1:
+    // Dispatch `rush <tool> [args...]` to sibling executable `<dir(rush)>/<tool>`
+    ldr x0, [x20, #8]
+    add x1, x20, #8
+    bl .Ltry_subcmd
+
     mov w25, #1                 // i = 1
 .Larg_loop:
     cmp w25, w19
@@ -488,4 +494,109 @@ _main:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
+    ret
+
+// Try dispatching `rush <tool> [args...]` to sibling executable `<realpath_dir(rush)>/<tool>`.
+// x0 = argv[1] (subcommand name), x1 = &argv[1] (argv vector for execv).
+// Returns cleanly if argv[1] is not a sibling executable tool.
+.Ltry_subcmd:
+    cbz x0, .Lsub_ret
+    ldrb w9, [x0]
+    cbz w9, .Lsub_ret
+    cmp w9, #45                 // '-'
+    b.eq .Lsub_ret
+
+    // Reject names containing '/' or '.', or longer than 64 bytes.
+    mov x10, x0
+    mov x11, #0
+.Lsub_scan:
+    ldrb w9, [x10], #1
+    cbz w9, .Lsub_scan_done
+    cmp w9, #47                 // '/'
+    b.eq .Lsub_ret
+    cmp w9, #46                 // '.'
+    b.eq .Lsub_ret
+    add x11, x11, #1
+    cmp x11, #64
+    b.hi .Lsub_ret
+    b .Lsub_scan
+.Lsub_scan_done:
+    cbz x11, .Lsub_ret
+
+    // Save frame: callee-saved regs (64 B) + exe_buf[1024] + real_buf[1024] + stat_buf[160] + size[4]
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    sub sp, sp, #2240
+
+    mov x19, x0                 // subcmd name
+    mov x20, x1                 // &argv[1]
+    mov x21, x11                // subcmd len
+
+    // Guard against self-exec loop (`rush rush`).
+    mov x0, x19
+    adrp x1, .Ls_self_rush@PAGE
+    add x1, x1, .Ls_self_rush@PAGEOFF
+    bl _strcmp
+    cbz w0, .Lsub_done
+
+    // Resolve realpath of running `rush` binary.
+    mov w9, #1024
+    str w9, [sp, #2208]
+    mov x0, sp                  // exe_buf
+    add x1, sp, #2208           // &size
+    bl __NSGetExecutablePath
+    cbnz w0, .Lsub_done
+
+    mov x0, sp                  // exe_buf
+    add x1, sp, #1024           // real_buf
+    bl _realpath
+    cbz x0, .Lsub_done
+
+    // Locate last '/' in real_buf and append `<subcmd>\0`.
+    add x0, sp, #1024
+    mov w1, #47                 // '/'
+    bl _strrchr
+    cbz x0, .Lsub_done
+    add x22, x0, #1             // dir_end
+    add x23, sp, #1024          // real_buf base
+    sub x9, x22, x23            // dir prefix len
+    add x9, x9, x21
+    add x9, x9, #1
+    cmp x9, #1024
+    b.hi .Lsub_done
+
+    mov x0, x22
+    mov x1, x19
+    add x2, x21, #1             // copy NUL too
+    bl _memcpy
+
+    // Must exist, be a regular file (S_IFREG), and be executable (X_OK).
+    add x0, sp, #1024
+    add x1, sp, #2048           // stat_buf
+    bl _stat
+    cbnz w0, .Lsub_done
+    ldrh w9, [sp, #2052]        // st_mode at offset 4 on Darwin arm64
+    and w9, w9, #0xf000
+    cmp w9, #0x8000             // S_IFREG
+    b.ne .Lsub_done
+
+    add x0, sp, #1024
+    mov w1, #1                  // X_OK
+    bl _access
+    cbnz w0, .Lsub_done
+
+    add x0, sp, #1024
+    mov x1, x20
+    bl _execv
+
+.Lsub_done:
+    add sp, sp, #2240
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+.Lsub_ret:
     ret

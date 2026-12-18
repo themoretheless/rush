@@ -64,7 +64,7 @@ fn make_writable(dir: &Path) {
 }
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_rush-pkg")
+    env!("CARGO_BIN_EXE_pkg")
 }
 
 fn run_cli(args: &[&str]) -> Output {

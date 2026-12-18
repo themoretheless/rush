@@ -11,13 +11,13 @@
 ## Проверка и запуск
 
 ```sh
-./build/rush-pkg --manifest-dir packages/hub check
-./build/rush-pkg --manifest-dir packages/hub/cli check
+./build/rush pkg --manifest-dir packages/hub check
+./build/rush pkg --manifest-dir packages/hub/cli check
 make test-packages
 ```
 
 Запуск CLI-сервера (`port` и опциональный `stack.json`):
 
 ```sh
-./build/rush-pkg --manifest-dir packages/hub/cli run -- 8790 stack.json
+./build/rush pkg --manifest-dir packages/hub/cli run -- 8790 stack.json
 ```

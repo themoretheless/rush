@@ -5,7 +5,7 @@
 Lstd_use: .asciz "use"
 Lstd_testable: .asciz "testable"
 Lstd_testable_err: .asciz "rush-asm: testable use requires --test\n"
-Lstd_unknown: .asciz "rush-asm: expected use math, gfx2d, gfx3d, llm, airbug, collections, json, result or linq on its own line\n"
+Lstd_unknown: .asciz "rush-asm: expected use math, collections, json, result or linq on its own line\n"
 .macro STD_MODULE
 .section __TEXT,__cstring,cstring_literals
 Lstd_name_$0: .asciz "$0"
@@ -15,12 +15,6 @@ Lstd_begin_$0:
     .if $2 == 1
         .incbin "std/tensor.r"
         .incbin "std/pipe.r"
-    .elseif $2 == 4
-        .incbin "std/transform3.r"
-        .incbin "std/mesh.r"
-    .elseif $2 == 8
-        .incbin "std/kv.r"
-        .incbin "std/gguf.r"
     .endif
 Lstd_end_$0:
     .byte 0
@@ -31,11 +25,7 @@ Lstd_end_$0:
 .section __DATA_CONST,__const
 .p2align 3
 Lstd_modules:
-    STD_MODULE gfx3d, 5, 4, 7
-    STD_MODULE gfx2d, 5, 2, 3
-    STD_MODULE llm,   3, 8, 9
     STD_MODULE math,  4, 1, 1
-    STD_MODULE airbug, 6, 16, 16
     STD_MODULE linq, 4, 256, 416
     STD_MODULE collections, 11, 32, 32
     STD_MODULE json, 4, 64, 64
@@ -48,13 +38,13 @@ Lstd_modules:
 .Lstd_atexit_done:
     .long 0
 .p2align 3
-// 9 entries * 32B: [0]=ready, [8]=toks_ptr, [16]=tok_cnt_no_eof, [24]=ct_buf
+// 5 entries * 32B: [0]=ready, [8]=toks_ptr, [16]=tok_cnt_no_eof, [24]=ct_buf
 .Lstd_cache:
-    .space (9 * 32)
+    .space (5 * 32)
 .text
 .p2align 2
 // Thread-safe lazy cache for expanded & lexed std modules.
-// Input: x0 = mod_idx (0..8), x1 = Lstd_modules entry*.
+// Input: x0 = mod_idx (0..4), x1 = Lstd_modules entry*.
 // Output: x0 = toks_ptr (or 0 on failure), x1 = tok_cnt (excluding EOF).
 .Lstd_get_cached:
     adrp x9, .Lstd_cache@PAGE
@@ -161,7 +151,7 @@ Lstd_modules:
     str x21, [sp, #32]
     adrp x19, .Lstd_cache@PAGE
     add x19, x19, .Lstd_cache@PAGEOFF
-    mov x20, #9
+    mov x20, #5
 1:
     ldp x21, x0, [x19]
     cbz x21, 2f

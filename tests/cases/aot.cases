@@ -1,0 +1,136 @@
+=== case: mul | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | expect: 42
+7*6
+=== case: float_fn | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | expect: 6.25
+fn f(n) {return n*2.5}; f(2.5)
+=== case: fib30 | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | expect: 832040
+fn f(n) {if n<=1 {return n};return f(n-2)+f(n-1)};f(30)
+=== case: async_spawn | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | expect: 151
+async fn square(x) {return x*x}; let t=spawn {7}; await square(12) + await t
+=== case: spawn_in_fn | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | expect: 29
+fn f(x) {let t=spawn {3};return x+await t}; f(26)
+=== case: par_sum | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | expect: 100000000
+range_iter(0,10000) | map(x => 2*x+1) | par_sum()
+=== case: io_status_utf8 | mode: jit_aot | flags: --io --status | det: 1 | no_space: 1 | check: 0 | no_file: created | unlink: created | args: ${TMP}/created --io | rc: 14 | raw: 1 | expect: ёж %x; .globl _main
+mut b=u8_buf(64)
+let fd=io_open(io_arg(0),2)
+if fd>=0 {io_close(fd)}
+let n=u8_write_str(b,0,"ёж %x; .globl _main")
+io_write(1,b,0,n)
+io_argc()+12
+=== case: status_neg_one | mode: jit_aot | flags: --io --status | det: 1 | no_space: 1 | check: 0 | rc: 1 | expect_empty: 1
+-1
+=== case: ip_bytes | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | expect: 1
+mut b=u8_buf(16)
+io_ip_bytes("::1",b)==16 && b[15]==1 && io_ip_bytes("127.0.0.5",b)==4 && b[3]==5 &&
+io_ip_bytes("127.0.0.1",u8_buf(4)) == -22 && io_ip_bytes("host",b)== -22
+=== case: scatter_checks | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | file: tests/rush/scatter_checks.r | expect: 1337
+=== case: template_checks | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | file: tests/rush/template_checks.r | expect: 1337
+=== case: gather_checks | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | file: tests/rush/gather_checks.r | expect: 1337
+=== case: vector_checks | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | file: tests/rush/vector_checks.r | expect: 1337
+=== case: wide_reloc_stress | mode: aot_stress_wide | flags: --io | det: 1 | no_space: 1 | check: 0 | expect: 100001
+=== case: bitwise_str_slice_loop | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | expect: 132
+mut x = 0b1010
+x |= 0b0101
+x ^= 0b0011
+x <<= 2
+x >>= 1
+let s = "ru" + "sh"
+mut b = i64_buf[10, 20, 30, 40]
+mut sl = b[1..=2]
+sl[0] = 99
+mut acc = 0
+loop {
+  acc += 1
+  if acc == 3 { break }
+}
+for k in 1..=3 { acc += k }
+if s == "rush" && s != "no" && ~0 == -1 { acc + x + b[1] } else { 0 }
+=== case: f32_matmul_slice | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | expect: 10
+let a = f32_buf[1.0, 2.0, 3.0, 4.0]
+mut ffill = f32_buf(4)
+buf_fill(ffill, 0.5)
+let d = f32_dot(a, ffill[..])
+mut out = f32_buf(4)
+let ok = f32_matmul(a, ffill, out, 2, 2, 2)
+let sl = out[1..3]
+if ok == 1 { int(d + sl[0] + sl[1]) } else { 0 }
+=== case: assert_dbg | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | expect: 55
+assert(2 + 2 == 4)
+assert(1, "should pass")
+assert_eq(10 + 5, 15)
+assert_eq(1.5 * 2.0, 3.0)
+assert_eq(3, 3.0)
+assert_eq("a" + "b", "ab")
+dbg(2 + 3) * 10 + int(dbg(1.5)) + len(dbg("ok")) + len(dbg(f32_buf[1.0, 2.0]))
+=== case: testable_priv_update | mode: jit_aot | flags: --io --test | det: 1 | no_space: 1 | check: 0 | expect: 38
+testable use math
+testable Secret
+struct Secret { pub x: int }
+impl Secret {
+  priv fn hidden(self) -> int { return self.x + 10 }
+  pub(test) fn for_test(self) -> int { return self.hidden() + 1 }
+}
+let s = Secret { x: 5 }
+mut q = pipe_queue(4, 0)
+let q2 = PipeQueue { ..q, head: 3 }
+s.hidden() + s.for_test() + q2.head + q2.cap
+=== case: default_params | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | expect: 92
+fn scale(x: int, k: int = 3, bias: int = 2) -> int { return x * k + bias }
+async fn bump(x: int, d: int = 5) -> int { return x + d }
+struct Box { pub v: int }
+impl Box { fn get(self, d: int = 10) -> int { return self.v + d } }
+let b = Box { v: 4 }
+scale(5) + scale(5, 2) + (10 | scale) + await bump(7) + b.get() + b.get(1)
+=== case: ranges_match_par | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | expect: 276
+let r: Range = (0..10).step(2).rev()
+mut ib = i64_buf[10, 20, 30, 40, 50]
+let sub = ib[1..^1]
+let rev_b = ib[(..).rev()]
+let s = "abcdef"
+let sr = s[(..).rev()]
+mut arr = array(3, 5)
+arr[1] = 10
+arr[2] = 15
+let ra = arr[(..).rev()]
+let psum = (0..20).rev() | filter(x => x % 2 == 0) | par_sum()
+let m = match r.start {
+  ..0 => 0,
+  0..8 => 1,
+  8 => 100,
+  _ => 2,
+}
+assert_eq(sr, "fedcba")
+assert_eq(dbg(r).len(), 5)
+r.contains(4) + sub[0] + rev_b[0] + ra[0] + psum + m
+=== case: ml_kernels | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | expect: 88
+mut raw = u8_buf(32 * 34)
+u8_put_le(raw, 0, 2, 0x3C00)
+for j in 0..32 { raw[2 + j] = 1 }
+mut x = f32_buf(32)
+buf_fill(x, 1.0)
+mut qo = f32_buf(1)
+assert_eq(q8_0_matvec(raw, x, qo, 1, 32), 1)
+mut q4 = u8_buf(18)
+u8_put_le(q4, 0, 2, 0x3C00)
+for j in 0..16 { q4[2 + j] = 0x99 }
+mut q4o = f32_buf(1)
+assert_eq(q4_0_matvec(q4, x, q4o, 1, 32), 1)
+mut rbuf = u8_buf(16)
+mut fv = u8_as_f32(rbuf, 0, 4)
+fv[0] = 2.0; fv[1] = 2.0; fv[2] = 2.0; fv[3] = 2.0
+mut mv_o = f32_buf(1)
+assert_eq(f32_matvec(fv, fv, mv_o, 1, 4), 1)
+mut rn = f32_buf(4)
+assert_eq(f32_rms_norm(fv, fv, 0.0, rn), 1)
+mut sm = f32_buf[0.0, 0.0]
+assert_eq(f32_softmax(sm, sm), 1)
+mut sw = f32_buf(2)
+assert_eq(f32_swiglu(sm, sm, sw), 1)
+assert_eq(f32_axpy(rn, fv, 0.5), 1)
+assert_eq(f32_rope(rn, 1, 4, 0, 10000.0, 0), 1)
+int(qo[0]) + int(q4o[0]) + int(mv_o[0]) + int(rn[0]) + int(sm[0] * 10.0)
+=== case: spec_table_overflow | mode: aot_stress_spec | flags: --io | det: 1 | no_space: 1 | check: 0 | expect: 2187
+=== case: emit_reject_io_argc | mode: fail_emit | empty_stdout: 1
+io_argc()
+=== case: emit_reject_syntax | mode: fail_emit | empty_stdout: 1
+let bad = 

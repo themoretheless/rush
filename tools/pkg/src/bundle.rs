@@ -707,7 +707,7 @@ impl ModuleBundle {
 fn is_rush_std_module(name: &str) -> bool {
     matches!(
         name,
-        "math" | "gfx2d" | "gfx3d" | "llm" | "airbug" | "linq" | "collections" | "json" | "result"
+        "math" | "linq" | "collections" | "json" | "result"
     )
 }
 

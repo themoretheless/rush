@@ -1,0 +1,46 @@
+=== case: basic_records | mode: jit_aot | expect: 59
+struct Pt { x: int, y: float }
+
+fn make_user(n: str, a: int) -> { name: str, age: int } {
+  return { name: n, age: a }
+}
+
+mut u = make_user("Alex", 25)
+u.age = 26
+let { name, age } = u
+let u2 = make_user("Alex", 25)
+let { name: alias_n, age: _ } = u2
+let p = Pt { x: 10, y: 2.5 }
+let { x, y } = p
+let nested = { pos: { x: 3, y: 4 }, score: 1.5 }
+let { pos, score } = nested
+len(name) + len(alias_n) + age + x + int(y * 2.0) + pos.x + pos.y + int(score * 2.0)
+=== case: record_du_generics | mode: jit_aot | flags: --threads 2 | expect: 236
+enum Option<T> { None, Some(T) }
+
+fn get_x<T>(r: { x: T, y: int }) -> T {
+  let { x, y: _ } = r
+  return x
+}
+
+async fn async_rec(v: int) -> { x: int, y: int } {
+  return { x: v, y: v + 1 }
+}
+
+let gx = get_x({ x: 15, y: 9 })
+let opt = Option.Some({ code: 200, body: "ok" })
+let code = if let Some(res) = opt { res.code } else { 0 }
+let { x, y } = spawn async_rec(10)
+gx + code + x + y
+=== case: missing_field_record | mode: fail_check | eval: 1
+let u = { name: "A", age: 1 }
+u.missing
+=== case: dup_field_record_lit | mode: fail_check | eval: 1
+let u = { a: 1, a: 2 }
+0
+=== case: destruct_missing_field | mode: fail_check | eval: 1
+let { z } = { a: 1 }
+0
+=== case: destruct_non_record | mode: fail_check | eval: 1
+let { a } = 42
+0

@@ -1,0 +1,196 @@
+=== case: unit_enum | mode: jit_aot | expect: 67
+enum Color { Red, Green, Blue }
+
+fn code(c: Color) -> int {
+  match c {
+    Color.Red => 10,
+    Green => 20,
+    Blue => 30,
+  }
+}
+
+let mut acc = code(Color.Red) + code(Color.Green) + code(Color.Blue)
+let c = Color.Green
+match c {
+  Red => { acc += 1000 },
+  _ => { acc += 7 },
+}
+acc
+=== case: payload_enum | mode: jit_aot | expect: 85
+struct Pair { a: int, b: int }
+enum Shape {
+  Point,
+  Circle(float),
+  Box(int),
+  Named(str),
+  Custom(Pair),
+}
+
+fn area(s: Shape) -> float {
+  match s {
+    Shape.Point => 0.0,
+    Shape.Circle(r) => 3.0 * r * r,
+    Box(w) => float(w * w),
+    Named(_) => 1.5,
+    Custom(p) => float(p.a * p.b),
+  }
+}
+
+let t = area(Shape.Point)
+      + area(Shape.Circle(2))
+      + area(Shape.Box(3))
+      + area(Shape.Named("sq"))
+      + area(Shape.Custom(Pair { a: 4, b: 5 }))
+int(t * 2.0)
+=== case: generic_enum | mode: jit_aot | flags: --threads 2 | expect: 110
+enum Option<T> { None, Some(T) }
+enum Result<T, E> { Ok(T), Err(E) }
+
+fn unwrap_or<T, E>(r: Result<T, E>, def: T) -> T {
+  match r {
+    Ok(v) => v,
+    Err(_) => def,
+  }
+}
+
+fn map_opt(o: Option<int>, addv: int) -> Option<int> {
+  match o {
+    Option.None => Option.None,
+    Option.Some(v) => Option.Some(v + addv),
+  }
+}
+
+async fn compute(ok: int, x: int) -> Result<int, str> {
+  if ok != 0 {
+    return Result.Ok(x * 2)
+  }
+  return Result.Err("bad")
+}
+
+fn nested_inferred() -> Option<Result<int, str>> {
+  Option.Some(Result.Ok(7))
+}
+
+let typed_none: Option<int> = Option.None
+let sibling_if = if 0 != 0 { Option.Some(1) } else { Option.None }
+let v_bidi = match typed_none { None => 1, Some(x) => x }
+           + match sibling_if { None => 2, Some(x) => x }
+
+let r1 = spawn compute(1, 20)
+let r2 = spawn compute(0, 99)
+let v1 = match r1 { Ok(x) => x, Err(_) => -1 }
+let v2 = unwrap_or(r2, 5)
+let o = Option.Some(10) | map_opt(3)
+let v3 = match o { Some(x) => x, _ => 0 }
+
+let oflt = Option.Some(3.5)
+let ostr = Option.Some("hi")
+let vflt = match oflt { Some(f) => int(f * 2.0), None => 0 }
+let vstr = match ostr { Some(s) => len(s), None => 0 }
+
+let nested = nested_inferred()
+let v4 = match nested {
+  None => 0,
+  Some(inner) => match inner {
+    Ok(x) => x,
+    Err(_) => -1,
+  },
+}
+
+let nested_match = match nested {
+  None => 0,
+  Option.Some(Result.Ok(x)) => x + 4,
+  Some(Err(_)) => -1,
+  _ => -2,
+}
+
+let nested2 = Option<Result<int, str>>.Some(Result<int, str>.Err("oops"))
+let il1 = if let Some(Ok(x)) = nested {
+  x
+} else {
+  -100
+}
+let il2 = if let Some(Ok(x)) = nested2 {
+  x
+} else if let Some(Err(_)) = nested2 {
+  5
+} else {
+  0
+}
+let mut il_stmt = 0
+if let Ok(x) = spawn compute(1, 4) {
+  il_stmt += x
+}
+if let None = Option<int>.None {
+  il_stmt += 2
+}
+
+v1 + v2 + v3 + v4 + vflt + vstr + nested_match + il1 + il2 + il_stmt + v_bidi
+=== case: empty_enum | mode: fail_check | eval: 1
+enum Empty {}
+=== case: dup_variant | mode: fail_check | eval: 1
+enum Dup { A, A }
+0
+=== case: non_exhaustive_match | mode: fail_check | eval: 1
+enum E { A, B }
+match E.A { A => 1 }
+=== case: dup_arm_match | mode: fail_check | eval: 1
+enum E { A, B }
+match E.A { A => 1, A => 2, B => 3 }
+=== case: arm_after_wildcard | mode: fail_check | eval: 1
+enum E { A, B }
+match E.A { _ => 1, B => 2 }
+=== case: unknown_variant_match | mode: fail_check | eval: 1
+enum E { A, B }
+match E.A { C => 1, _ => 2 }
+=== case: wrong_qualifier_match | mode: fail_check | eval: 1
+enum E { A }
+enum F { A }
+match E.A { F.A => 1 }
+=== case: unknown_variant_ctor | mode: fail_check | eval: 1
+enum E { A }
+E.B
+=== case: payload_on_unit_ctor | mode: fail_check | eval: 1
+enum E { A }
+E.A(1)
+=== case: missing_payload_ctor | mode: fail_check | eval: 1
+enum E { A(int) }
+E.A
+=== case: wrong_payload_type_ctor | mode: fail_check | eval: 1
+enum E { A(int) }
+E.A("hi")
+=== case: payload_pat_on_unit | mode: fail_check | eval: 1
+enum E { A }
+match E.A { A(x) => x }
+=== case: unit_pat_on_payload | mode: fail_check | eval: 1
+enum E { A(int) }
+match E.A(1) { A => 1 }
+=== case: mismatched_arm_types | mode: fail_check | eval: 1
+enum E { A, B }
+let v = match E.A { A => 1, B => "no" }
+v
+=== case: match_on_float | mode: fail_check | eval: 1
+match 1.5 { _ => 1 }
+=== case: match_on_struct | mode: fail_check | eval: 1
+struct S { x: int }
+match (S { x: 1 }) { _ => 1 }
+=== case: struct_lit_on_enum | mode: fail_check | eval: 1
+enum E { A }
+E { A: 1 }
+=== case: field_access_on_enum | mode: fail_check | eval: 1
+enum E { A(int) }
+let x = E.A(1)
+x.A
+=== case: unconstrained_none | mode: fail_check | eval: 1
+enum Option<T> { None, Some(T) }
+Option.None
+=== case: partially_unconstrained_result | mode: fail_check | eval: 1
+enum Result<T, E> { Ok(T), Err(E) }
+Result.Ok(1)
+=== case: non_exhaustive_nested_match | mode: fail_check | eval: 1
+enum Option<T> { None, Some(T) }
+enum Result<T, E> { Ok(T), Err(E) }
+let n = Option.Some(Result<int, str>.Ok(1))
+match n { None => 0, Some(Ok(x)) => x }
+=== case: if_let_non_enum | mode: fail_check | eval: 1
+if let Some(x) = 5 { x } else { 0 }

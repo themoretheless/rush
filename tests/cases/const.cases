@@ -1,0 +1,589 @@
+=== case: deep_let_readonly | mode: jit_aot | expect: 317
+use math
+
+struct Sub { x: int }
+struct Holder { sub: Sub, arr: i64_buf }
+enum Option<T> { None, Some(T) }
+enum Result<T, E> { Ok(T), Err(E) }
+
+fn read_box(b: Sub) -> int { return b.x }
+fn read_rec(r: { pos: Sub, arr: i64_buf }) -> int {
+  let { pos, arr } = r
+  return pos.x + arr[0]
+}
+fn read_generic<T>(x: T) -> readonly T { return x }
+fn sum_first<A, B>(p: (A, B)) -> int { return len(p.0) }
+fn opt_arr0<T>(o: Option<T>) -> int {
+  return match o {
+    Some(v) => len(v),
+    None => 0
+  }
+}
+
+mut b1_m = i64_buf(3); b1_m[0] = 10; b1_m[1] = 20; b1_m[2] = 30
+let b1 = b1_m
+mut b2_m = i64_buf(2); b2_m[0] = 4; b2_m[1] = 5
+let b2 = b2_m
+mut b_ch = i64_buf(3); b_ch[0] = 10; b_ch[1] = 20; b_ch[2] = 30
+let ch = Holder { sub: Sub { x: 7 }, arr: b_ch }
+let s1 = ch.sub.x + ch.arr[1] + len(ch.arr)
+
+mut fb_m = f64_buf(4); fb_m[0] = 1.5; fb_m[1] = 2.5; fb_m[2] = 3.0; fb_m[3] = 4.0
+let cm = matrix(2, 2, fb_m)
+let fb = fb_m
+let s2 = int(cm.data[0] + cm.data[1]) + int(buf_iter(cm.data) | sum())
+
+mut va_m = array(2, vec3(1, 2, 3)); va_m[1] = vec3(4, 5, 6)
+let ca = va_m
+let vs = ca[0] + ca[1]
+let s3 = int(vs.x + vs.y + vs.z)
+
+mut b_cr = i64_buf(3); b_cr[0] = 10; b_cr[1] = 20; b_cr[2] = 30
+let cr = { pos: Sub { x: 9 }, arr: b_cr }
+let s4 = cr.pos.x + cr.arr[2] + read_rec(cr)
+
+mut b_ct = i64_buf(3); b_ct[0] = 10; b_ct[1] = 20; b_ct[2] = 30
+let ct = (b_ct, Sub { x: 5 })
+let (ca_buf, ca_sub) = ct
+let s5 = ct.0[0] + ct.1.x + ca_buf[1] + ca_sub.x
+
+mut b_co = i64_buf(3); b_co[0] = 10; b_co[1] = 20; b_co[2] = 30
+let co = Option.Some(b_co)
+let s6 = match co {
+  Some(arr) => arr[0] + arr[2],
+  None => 0
+}
+let s7 = if let Some(arr) = co { arr[1] } else { 0 }
+
+let cnested = Option.Some(Result<Sub, i64_buf>.Ok(Sub { x: 11 }))
+let s8 = match cnested {
+  Some(Ok(sb)) => sb.x,
+  _ => 0
+}
+
+mut ba_m = array(2, Sub { x: 3 }); ba_m[1] = Sub { x: 8 }
+let cba = ba_m
+let s9 = read_box(cba[1]) + cba[0].x + read_box(read_generic<Sub>(Sub { x: 4 })) + sum_first(ct) + opt_arr0(co)
+
+mut mc: readonly i64_buf = b1
+mc = b2
+let joined = if 1 { mc } else { b1 }
+let s10 = joined[0] + joined[1]
+
+mut ub_m = u8_buf(6); u8_write_str(ub_m, 0, "abccba")
+let cub = ub_m
+let idx_b = u8_find(cub, 0, 6, "cc")
+let eq_b = u8_eq(cub, 0, 6, "abccba")
+let le_b = u8_le(cub, 0, 1)
+let hb = u8_hash(cub, 0, 6)
+mut dst = i64_buf(3)
+let copied = buf_copy(dst, 0, b1, 0, 3)
+mut fmm_a_m = f64_buf(4); buf_fill(fmm_a_m, 1.0)
+let ca_mat = fmm_a_m
+mut fmm_out = f64_buf(4)
+f64_matmul(ca_mat, ca_mat, fmm_out, 2, 2, 2)
+mut gt_idx = i64_buf(4)
+let n_gt = f64_filter_gt(fb, 2.0, gt_idx)
+mut g_dst = i64_buf(2); mut g_idx_m = i64_buf(2); g_idx_m[0] = 2; g_idx_m[1] = 0
+let cg_idx = g_idx_m
+buf_gather(g_dst, b1, cg_idx, 2)
+let s11 = idx_b + eq_b + (if le_b == 97 { 1 } else { 0 }) + (if hb != 0 { 1 } else { 0 }) + copied + int(fmm_out[0]) + n_gt + g_dst[0] + g_dst[1]
+
+s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11
+=== case: let_io_readonly | mode: jit_aot | flags: --io | expect: 17
+mut src_m = u8_buf(4); u8_write_str(src_m, 0, "rush")
+let csrc = src_m
+mut d1 = u8_buf(32)
+io_sha256(csrc, 0, 4, d1)
+let cmp_r = io_compare(csrc, 0, csrc, 0, 4)
+mut fvals_m = f64_buf(3); fvals_m[0] = 1.5; fvals_m[1] = 2.5; fvals_m[2] = 6.0
+let cfvals = fvals_m
+let nsum = io_neumaier(cfvals, 0, 3)
+mut tok_out = i64_buf(16)
+let nt = io_tokens(csrc, 4, tok_out)
+let st = io_string(csrc, 0, 4)
+(if cmp_r == 0 { 1 } else { 0 }) + int(nsum) + nt + len(st)
+=== case: rust_ownership_and_sync | mode: jit_aot | flags: --threads 4 | expect: 476
+use math
+
+struct Sub { x: int }
+struct Holder { sub: Sub, arr: i64_buf }
+struct Box<T> { value: T }
+enum Option<T> { None, Some(T) }
+
+async fn sum_ro(b: i64_buf) -> int {
+  return buf_iter(b) | sum()
+}
+
+fn fill_buf(mut b: i64_buf, val: int) -> int {
+  buf_fill(b, val)
+  return b[0]
+}
+
+fn bump_untyped(mut s) -> int {
+  s.x += 5
+  return s.x
+}
+
+fn add_box<T>(mut b: Box<T>, d: T) -> T {
+  b.value = b.value + d
+  return b.value
+}
+
+fn worker_consume(mut b: i64_buf) -> int {
+  b[0] += 10
+  return b[0] + b[1]
+}
+
+async fn pipe_inc(mut b: i64_buf) -> i64_buf {
+  b[0] += 3
+  return b
+}
+
+mut b = i64_buf(4); b[0] = 10; b[1] = 20; b[2] = 30; b[3] = 40
+let ro = b
+let t1 = spawn sum_ro(ro)
+let t2 = spawn sum_ro(ro)
+let par_total = atomic_i64(0)
+par_for(0, 4, i => {
+  par_total.add(ro[i])
+})
+
+mut shad_b = i64_buf(2); shad_b[0] = 8
+let shad_b = shad_b
+
+mut b_src = i64_buf(2); b_src[0] = 1; b_src[1] = 2
+mut b_dst = b_src
+let fill_v = fill_buf(b_dst, 6)
+
+mut sub_m = Sub { x: 4 }
+let bump_v = bump_untyped(sub_m)
+mut gb = Box { value: 10 }
+let g_v = add_box(gb, 7)
+
+mut hb_m = i64_buf(2); hb_m[0] = 7
+let ch = Holder { sub: Sub { x: 5 }, arr: hb_m }
+
+mut rb_m = i64_buf(1); rb_m[0] = 3
+let cr = { pos: Sub { x: 3 }, arr: rb_m }
+
+mut tb = i64_buf(1); tb[0] = 9
+let ctup = (tb, Sub { x: 4 })
+
+mut mb_a = i64_buf(1); mut mb_b = i64_buf(1)
+mut (da, db) = (mb_a, mb_b)
+da[0] = 5; db[0] = 6
+
+mut ob_m = i64_buf(2)
+mut mut_opt = Option.Some(ob_m)
+let opt_mut_v = match mut_opt {
+  Some(mut oa) => { oa[0] = 11; oa[0] },
+  None => 0
+}
+
+let carr = array(2, Sub { x: 6 })
+let fexpr = i64_buf(3)
+
+let v = vec3(1, 2, 3)
+let v_arr = array(2, v)
+let tv = spawn { int(v.x + v.y + v.z) }
+par_for(0, 2, i => {
+  par_total.add(int(v.x))
+})
+
+mut b2 = i64_buf(2); b2[0] = 2; b2[1] = 3
+let wres = await (spawn worker_consume(b2))
+
+mut pb = i64_buf(1); pb[0] = 4
+mut pb2 = await (pb | pipe_inc)
+let pipe_v = pb2[0]
+
+mut sb_in = i64_buf(2); sb_in[0] = 12; sb_in[1] = 13
+let sb_out = await (spawn {
+  mut owned = sb_in
+  owned[0] += 5
+  owned
+})
+
+mut mb = i64_buf(2); mb[0] = 1
+let mro = mb
+mb = i64_buf(3); mb[0] = 7
+
+mut bcond = i64_buf(2)
+let cond_v = if 0 {
+  let br = bcond
+  br[0]
+} else {
+  bcond[0] = 9
+  bcond[0]
+}
+
+mut loop_sum = 0
+for i in irange(0, 4) {
+  mut lbuf = i64_buf(1)
+  lbuf[0] = i + 1
+  let lro = lbuf
+  loop_sum += lro[0]
+}
+
+(await t1) + (await t2) + par_total.load() + shad_b[0] + fill_v + bump_v + g_v +
+  ch.sub.x + ch.arr[0] + cr.pos.x + ctup.0[0] + ctup.1.x + da[0] + db[0] +
+  opt_mut_v + carr[0].x + len(fexpr) + int(v_arr[1].z) + (await tv) + wres +
+  pipe_v + sb_out[0] + mro[0] + mb[0] + cond_v + loop_sum
+=== case: atomics_lse | mode: jit_aot | flags: --threads 4 | expect: 6106
+enum Option<T> { None, Some(T) }
+readonly struct Shared { cnt: atomic_i64 }
+
+fn pass_through<T>(x: T) -> T { return x }
+
+fn cas_inc(a: atomic_i64, times: int) -> int {
+  for i in irange(0, times) {
+    mut done = 0
+    while !done {
+      let old = a.load()
+      done = a.cas(old, old + 1)
+    }
+  }
+  return a.load()
+}
+
+let a = atomic_i64(10)
+let prev_add = atomic_add(a, 5)
+let prev_sub = a.sub(3)
+let prev_swap = a.swap(20)
+let cas_fail = a.cas(99, 100)
+let cas_ok = atomic_cas(a, 20, 42)
+let loaded = atomic_load(a)
+atomic_store(a, 7)
+let stored = a.load()
+let cs = Shared { cnt: atomic_i64(0) }
+cs.cnt.add(4)
+let opt = Option.Some(atomic_i64(1))
+let o_val = if let Some(oa) = opt { oa.add(2) } else { 0 }
+let tup = (atomic_i64(3), 1)
+let rec = { atom: atomic_i64(6) }
+let gid = pass_through(atomic_i64(5))
+
+let par_cnt = atomic_i64(0)
+par_for(0, 4000, i => {
+  par_cnt.add(1)
+})
+
+let cas_cnt = atomic_i64(0)
+let f1 = spawn cas_inc(cas_cnt, 500)
+let f2 = spawn cas_inc(cas_cnt, 500)
+let f3 = spawn cas_inc(cas_cnt, 500)
+let f4 = spawn cas_inc(cas_cnt, 500)
+let _d1 = await f1
+let _d2 = await f2
+let _d3 = await f3
+let _d4 = await f4
+
+prev_add + prev_sub + prev_swap + cas_fail + cas_ok + loaded + stored +
+  cs.cnt.load() + o_val + tup.0.load() + rec.atom.swap(8) + gid.load() +
+  par_cnt.load() + cas_cnt.load()
+=== prefix: const_neg
+struct Sub { x: int }
+struct Holder { sub: Sub, arr: i64_buf }
+enum Option<T> { None, Some(T) }
+enum Result<T, E> { Ok(T), Err(E) }
+=== case: cn_01 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let x = 1; x = 2
+=== case: cn_02 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let x = 1; x += 1
+=== case: cn_03 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let b = i64_buf(2); b[0] = 1
+=== case: cn_04 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let b = i64_buf(2); b[0] += 1
+=== case: cn_05 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let c = Sub { x: 1 }; c.x = 2
+=== case: cn_06 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let c = Holder { sub: Sub { x: 1 }, arr: i64_buf(2) }; c.sub.x = 2
+=== case: cn_07 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let c = Holder { sub: Sub { x: 1 }, arr: i64_buf(2) }; c.arr[0] = 2
+=== case: cn_08 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let c = Holder { sub: Sub { x: 1 }, arr: i64_buf(2) }; let s = c.sub; s.x = 2
+=== case: cn_09 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let c = Holder { sub: Sub { x: 1 }, arr: i64_buf(2) }; let a = c.arr; a[0] = 2
+=== case: cn_10 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+use math
+let cm = matrix(1, 1, f64_buf(1)); cm.data[0] = 1.0
+=== case: cn_11 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let cr = { pos: Sub { x: 1 }, arr: i64_buf(2) }; cr.pos.x = 2
+=== case: cn_12 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let cr = { pos: Sub { x: 1 }, arr: i64_buf(2) }; cr.arr[0] = 2
+=== case: cn_13 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let cr = { pos: Sub { x: 1 }, arr: i64_buf(2) }; let { pos, arr } = cr; pos.x = 2
+=== case: cn_14 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let cr = { pos: Sub { x: 1 }, arr: i64_buf(2) }; let { pos, arr } = cr; arr[0] = 2
+=== case: cn_15 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let ct = (i64_buf(2), Sub { x: 1 }); let (a, b) = ct; a[0] = 2
+=== case: cn_16 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let ct = (i64_buf(2), Sub { x: 1 }); let (a, b) = ct; b.x = 2
+=== case: cn_17 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let nt = (1, (Sub { x: 1 }, i64_buf(2))); let (_, (s, b)) = nt; b[0] = 3
+=== case: cn_18 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let ct = (i64_buf(2), Sub { x: 1 }); let s = ct.1; s.x = 2
+=== case: cn_19 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let co = Option.Some(i64_buf(2)); match co { Some(b) => { b[0] = 1 }, None => {} }
+=== case: cn_20 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let co = Option.Some(i64_buf(2)); match co { Some(mut b) => { b[0] = 1 }, None => {} }
+=== case: cn_21 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let co = Option.Some(i64_buf(2)); if let Some(b) = co { b[0] = 1 }
+=== case: cn_22 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let co = Option.Some(Result<Sub, i64_buf>.Ok(Sub { x: 1 })); match co { Some(Ok(s)) => { s.x = 2 }, _ => {} }
+=== case: cn_23 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let ca = array(2, Sub { x: 1 }); let s = ca[0]; s.x = 2
+=== case: cn_24 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let c = Holder { sub: Sub { x: 1 }, arr: i64_buf(2) }; Holder { ..c }
+=== case: cn_25 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let b = i64_buf(2); Holder { sub: Sub { x: 1 }, arr: b }
+=== case: cn_26 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+struct GBox<T> { v: T }; let c: readonly GBox<int> = GBox { v: 1 }; GBox { ..c }
+=== case: cn_27 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let c = i64_buf(2); mut b = c; b[0] = 1
+=== case: cn_28 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); let c: readonly i64_buf = b; mut x = i64_buf(1); x = c
+=== case: cn_29 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let cb = i64_buf(2); mut mb = i64_buf(2); let x = if 1 { cb } else { mb }; x[0] = 1
+=== case: cn_30 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+fn f(x: int) -> int { x = 2; return x }; f(1)
+=== case: cn_31 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+fn f(b: i64_buf) -> int { b[0] = 1; return 0 }; f(i64_buf(1))
+=== case: cn_32 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+fn f(b) -> int { b[0] = 1; return 0 }; f(i64_buf(1))
+=== case: cn_33 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+fn f(mut b: i64_buf) -> int { return len(b) }; let c = i64_buf(1); f(c)
+=== case: cn_34 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+fn f(mut b) -> int { return len(b) }; let c = i64_buf(1); f(c)
+=== case: cn_35 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+fn f<T>(mut b: T) -> int { return len(b) }; let c = i64_buf(1); f(c)
+=== case: cn_36 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+fn bad(c: f64_buf) -> f64_buf { return c }; bad(f64_buf(1))
+=== case: cn_37 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+fn f<A, B>(mut p: (A, B)) -> int { return 0 }; let ct = (i64_buf(1), 2); f(ct)
+=== case: cn_38 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+fn f<T>(mut r: { x: T }) -> int { return 0 }; let cr = { x: i64_buf(1) }; f(cr)
+=== case: cn_39 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+fn f<T>(mut o: Option<T>) -> int { return 0 }; let co = Option.Some(i64_buf(1)); f(co)
+=== case: cn_40 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let x: readonly int = 1; x
+=== case: cn_41 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let x: readonly str = "hi"; x
+=== case: cn_42 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let x: readonly readonly i64_buf = i64_buf(1); x
+=== case: cn_43 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+async fn g() -> int { return 1 }
+let t: readonly Task<int> = g(); t
+=== case: cn_44 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); let ro = b; b[0]
+=== case: cn_45 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); let ro = b; b[0] = 1
+=== case: cn_46 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); let ro = b; len(b)
+=== case: cn_47 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); mut x = b; mut y = b
+=== case: cn_48 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut s = Sub { x: 1 }; let x = s; s.x = 2
+=== case: cn_49 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); let h = Holder { sub: Sub { x: 1 }, arr: b }; b[0]
+=== case: cn_50 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); let t = (b, 1); b[0]
+=== case: cn_51 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); let r = { buf: b }; b[0]
+=== case: cn_52 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); let o = Option.Some(b); b[0]
+=== case: cn_53 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut s = Sub { x: 1 }; let a = array(2, s); s.x
+=== case: cn_54 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut h = Holder { sub: Sub { x: 1 }, arr: i64_buf(1) }; let h2 = Holder { ..h }; h.sub.x
+=== case: cn_55 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); let ro = b; b = b
+=== case: cn_56 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); for i in irange(0, 2) { let ro = b }
+=== case: cn_57 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); mut i = 0; while i < 1 { mut x = b; i += 1 }
+=== case: cn_58 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); if 1 { let ro = b }; b[0]
+=== case: cn_59 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); if 1 { let ro = b } else { b[0] = 1 }; b[0]
+=== case: cn_60 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); let o = Option.Some(1); match o { Some(_) => { let ro = b }, None => { b[0] = 1 } }; b[0]
+=== case: cn_61 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); let t = spawn { b[0] }; b[0]
+=== case: cn_62 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); let t1 = spawn { b[0] }; let t2 = spawn { b[0] }
+=== case: cn_63 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+fn f(mut b: i64_buf) -> int { return len(b) }; mut b = i64_buf(2); let t = spawn f(b); b[0]
+=== case: cn_64 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+async fn f(mut b: i64_buf) -> int { return len(b) }; mut b = i64_buf(2); let t = f(b); b[0]
+=== case: cn_65 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+async fn f(b: i64_buf) -> int { return len(b) }; mut b = i64_buf(2); let t = b | f; b[0]
+=== case: cn_66 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); par_for(0, 2, i => { b[0] = 1 })
+=== case: cn_67 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+fn f(mut b: i64_buf) -> int { return len(b) }; mut h = Holder { sub: Sub { x: 1 }, arr: i64_buf(2) }; spawn f(h.arr)
+=== case: cn_68 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+async fn f(mut b: i64_buf) -> int { return len(b) }; mut h = Holder { sub: Sub { x: 1 }, arr: i64_buf(2) }; f(h.arr)
+=== case: cn_69 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let a = 1; let b = 2; let c = 3; let d = 4; let e = 5; spawn { a + b + c + d + e }
+=== case: cn_70 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); freeze(b)
+=== case: cn_71 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut b = i64_buf(2); move(b)
+=== case: cn_72 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+const x = 1
+=== case: cn_73 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+const struct P { x: int }
+=== case: cn_74 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+readonly x = 1
+=== case: cn_75 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let a: readonly atomic_i64 = atomic_i64(0); a
+=== case: cn_76 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let a = atomic_i64(0); a[0]
+=== case: cn_77 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let a = atomic_i64(0); a[0] = 1
+=== case: cn_78 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+atomic_i64(1.5)
+=== case: cn_79 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let a = atomic_i64(0); a.add(1.5)
+=== case: cn_80 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+atomic_load(42)
+=== case: cn_81 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let a = atomic_i64(0); atomic_cas(a, 0, 1.5)
+=== case: cn_82 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let a = atomic_i64(0); a.store(a)
+=== case: cn_83 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let b = i64_buf(2); buf_fill(b, 1)
+=== case: cn_84 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let cd = i64_buf(2); buf_copy(cd, 0, i64_buf(2), 0, 2)
+=== case: cn_85 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let co = f64_buf(4); f64_matmul(f64_buf(4), f64_buf(4), co, 2, 2, 2)
+=== case: cn_86 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let ub = u8_buf(8); u8_write_str(ub, 0, "hi")
+=== case: cn_87 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let ub = u8_buf(8); u8_write_int(ub, 0, 42)
+=== case: cn_88 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let cb = i64_buf(8); u8_gram_add(u8_buf(8), 0, 4, 2, 0, cb, i64_buf(8), i64_buf(24))
+=== case: cn_89 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let cb = i64_buf(8); u8_gram_add(u8_buf(8), 0, 4, 2, 0, i64_buf(8), cb, i64_buf(24))
+=== case: cn_90 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let cb = i64_buf(24); u8_gram_add(u8_buf(8), 0, 4, 2, 0, i64_buf(8), i64_buf(8), cb)
+=== case: cn_91 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let cd = i64_buf(2); buf_gather(cd, i64_buf(4), i64_buf(2), 2)
+=== case: cn_92 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let cd = i64_buf(2); buf_gather2(cd, i64_buf(4), i64_buf(2), i64_buf(2), 2)
+=== case: cn_93 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let cd = i64_buf(2); buf_gather_join3(cd, i64_buf(2), i64_buf(2), i64_buf(2), i64_buf(2), i64_buf(2), i64_buf(2), i64_buf(2))
+=== case: cn_94 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let cd = i64_buf(2); buf_gather_join3(i64_buf(2), cd, i64_buf(2), i64_buf(2), i64_buf(2), i64_buf(2), i64_buf(2), i64_buf(2))
+=== case: cn_95 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let cd = i64_buf(2); buf_gather_join3(i64_buf(2), i64_buf(2), cd, i64_buf(2), i64_buf(2), i64_buf(2), i64_buf(2), i64_buf(2))
+=== case: cn_96 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let co = i64_buf(4); f64_filter_gt(f64_buf(4), 0.0, co)
+=== case: cn_97 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let cd = f64_buf(4); f64_scatter_add(cd, i64_buf(2), f64_buf(2), 2)
+=== case: cn_98 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let cd = i64_buf(4); range_iter(0, 4) | collect_into(cd)
+=== case: cn_99 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let ro = f64_buf[1.0, 2.0, 3.0]; mut s = ro[0..2]; s[0] = 9.0
+=== case: cn_100 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let ro = i64_buf[1, 2, 3, 4]; mut s = ro[1..^1]; s[0] = 9
+=== case: cn_101 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let ro = i64_buf[1, 2, 3, 4]; mut s = ro[(..).rev()]; s[0] = 9
+=== case: cn_102 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut a = array(3, 1); let ra = a; mut s = ra[1..^1]; s[0] = 9
+=== case: cn_103 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let ro = u8_buf(8); mut fv = u8_as_f32(ro, 0, 2); fv[0] = 1.0
+=== case: cn_104 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let ro = f32_buf[1.0, 2.0]; let x = f32_buf[1.0, 1.0]; f32_matvec(ro, x, ro, 1, 2)
+=== case: cn_105 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let w = u8_buf(34); let x = f32_buf(32); let ro = f32_buf(1); q8_0_matvec(w, x, ro, 1, 32)
+=== case: cn_106 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let w = u8_buf(18); let x = f32_buf(32); let ro = f32_buf(1); q4_0_matvec(w, x, ro, 1, 32)
+=== case: cn_107 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let x = f32_buf[1.0, 1.0]; f32_rms_norm(x, x, 0.0, x)
+=== case: cn_108 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let x = f32_buf[1.0, 1.0]; f32_softmax(x, x)
+=== case: cn_109 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let x = f32_buf[1.0, 1.0]; f32_swiglu(x, x, x)
+=== case: cn_110 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let x = f32_buf[1.0, 1.0]; f32_axpy(x, x, 1.0)
+=== case: cn_111 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let x = f32_buf[1.0, 1.0, 1.0, 1.0]; f32_rope(x, 1, 4, 0, 10000.0, 0)
+=== case: cn_112 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let ro = f32_buf[1.0, 2.0]; ro[0] = 3.0
+=== case: cn_113 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let ro = f32_buf[1.0, 2.0]; buf_fill(ro, 1.0)
+=== case: cn_114 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+let ro = f32_buf[1.0, 2.0]; f32_matmul(ro, ro, ro, 1, 1, 1)
+=== case: cn_115 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+mut x = 1.0; x |= 1
+=== case: cn_116 | mode: fail_both | eval: 1 | prefix: const_neg | suffix: 0
+~1.5
+=== case: cio_01 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(8); io_read(0, c, 0, 8)
+=== case: cio_02 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(8); io_pread(0, c, 0, 8, 0)
+=== case: cio_03 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(8); io_net_read(0, c, 0, 8, 1)
+=== case: cio_04 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(8); io_quic_read(0, c, 0, 8, 1)
+=== case: cio_05 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(8); io_tls_step(0, 1, c, 0, 8)
+=== case: cio_06 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(8); io_tls_net(0, 1, c, 0, 8, 1)
+=== case: cio_07 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(8); io_random(c, 0, 8)
+=== case: cio_08 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(8); io_poll(c, 1, 0)
+=== case: cio_09 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(32); io_sha256(u8_buf(4), 0, 4, c)
+=== case: cio_10 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(32); io_hmac256(u8_buf(4), 4, u8_buf(4), 4, c)
+=== case: cio_11 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(32); io_aead(0, u8_buf(32), u8_buf(12), u8_buf(0), u8_buf(4), 0, 4, c)
+=== case: cio_12 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(32); io_zstd(1, u8_buf(8), 0, 8, c)
+=== case: cio_13 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(32); io_gzip(1, u8_buf(8), 0, 8, c)
+=== case: cio_14 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = i64_buf(16); io_tokens(u8_buf(4), 4, c)
+=== case: cio_15 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = i64_buf(4); io_mask64(i64_buf(4), 0, 4, 0, 1, c)
+=== case: cio_16 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = i64_buf(4); io_compact64(i64_buf(4), 0, 4, i64_buf(1), c)
+=== case: cio_17 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = i64_buf(4); io_ramp64(c, 0, 4, 0, 1, 0)
+=== case: cio_18 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(16); io_format(c, 0, 1.5)
+=== case: cio_19 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(16); io_short32(c, 0, 1.5)
+=== case: cio_20 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(32); io_shortest(c, 0, 1.5)
+=== case: cio_21 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(16); io_concat8(c, 0, u8_buf(8), i64_buf(2))
+=== case: cio_22 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(16); io_gather8(u8_buf(8), i64_buf(4), i64_buf(2), 0, 1, c, i64_buf(2), i64_buf(2))
+=== case: cio_23 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = i64_buf(2); io_gather8(u8_buf(8), i64_buf(4), i64_buf(2), 0, 1, u8_buf(16), c, i64_buf(2))
+=== case: cio_24 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = i64_buf(2); io_gather8(u8_buf(8), i64_buf(4), i64_buf(2), 0, 1, u8_buf(16), i64_buf(2), c)
+=== case: cio_25 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = i64_buf(4); io_top64(f64_buf(4), u8_buf(4), 4, c, f64_buf(4), 2)
+=== case: cio_26 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = f64_buf(4); io_top64(f64_buf(4), u8_buf(4), 4, i64_buf(4), c, 2)
+=== case: cio_27 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = f64_buf(4); io_matvec8(u8_buf(4), 0, u8_buf(16), 4, 2, 4, f64_buf(2), c)
+=== case: cio_28 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(8); io_unit8(u8_buf(16), 0, c, 0, 4)
+=== case: cio_29 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(8); io_pack_i8(u8_buf(16), 0, c, 0, 4)
+=== case: cio_30 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(16); io_normalize32(f64_buf(4), c, 0, 4)
+=== case: cio_31 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(16); io_ip_bytes("127.0.0.1", c)
+=== case: cio_32 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+let c = u8_buf(64); io_listdir(".", c)
+=== case: cio_33 | mode: fail_both | eval: 1 | flags: --io | suffix: 0
+mut m = io_mmap("README.md"); m[0] = 1

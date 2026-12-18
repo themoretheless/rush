@@ -1,0 +1,102 @@
+=== case: d01_E030 | mode: diag | code: E030 | line: 1
+let b = region { mut x = i64_buf(4); x }
+len(b)
+=== case: d02_E031 | mode: diag | code: E031 | line: 3
+fn swap_bufs(mut a: i64_buf, mut b: i64_buf) -> int { return a[0] + b[0] }
+mut x = i64_buf(2)
+swap_bufs(x, x)
+=== case: d03_E033 | mode: diag | code: E033 | line: 1
+let t = scope { spawn { 42 } }
+t
+=== case: d04_E001_paren | mode: diag | code: E001 | line: 2
+let x = (1 + 2
+x
+=== case: d05_E012_mut | mode: diag | code: E012 | line: 2
+let x = 10
+x = 20
+=== case: d06_E001_break | mode: diag | code: E001 | line: 1
+break
+=== case: d07_E001_cont | mode: diag | code: E001 | line: 1
+continue
+=== case: d08_E001_label | mode: diag | code: E001 | line: 1
+bad_label: let x = 1
+=== case: d09_E010_break_lbl | mode: diag | code: E010 | line: 2
+while 1 {
+  break missing
+}
+=== case: d10_E010_cont_lbl | mode: diag | code: E010 | line: 2
+outer: while 1 {
+  continue typo
+  break
+}
+=== case: d11_E010_spawn_lbl | mode: diag | code: E010 | line: 2
+outer: while 1 {
+  let t = spawn { break outer; 1 }
+  break
+}
+0
+=== case: d12_E020_assert_eq | mode: diag | code: E020 | line: 1
+assert_eq(1, "1")
+=== case: d13_E020_dbg | mode: diag | code: E020 | line: 1
+dbg(array(2, 1))
+=== case: d14_E013_priv | mode: diag | code: E013 | line: 4
+struct S { pub v: int }
+impl S { priv fn secret(self) -> int { return self.v } }
+let s = S { v: 7 }
+s.secret()
+=== case: d15_E013_pub_test | mode: diag | code: E013 | line: 4
+struct S { pub v: int }
+impl S { pub(test) fn dbg_val(self) -> int { return self.v } }
+let s = S { v: 7 }
+s.dbg_val()
+=== case: d16_E013_testable | mode: diag | code: E013 | line: 2
+struct S { pub v: int }
+testable S
+0
+=== case: d17_E020_idx_str | mode: diag | code: E020 | line: 2
+let b = i64_buf[1, 2, 3]
+b["x"]
+=== case: d18_E020_range_hi | mode: diag | code: E020 | line: 2
+let b = i64_buf[1, 2, 3]
+b[0.."x"]
+=== case: d19_E020_range_lo | mode: diag | code: E020 | line: 2
+let b = i64_buf[1, 2, 3]
+b["x"..2]
+=== case: d20_E001_def_order | mode: diag | code: E001 | line: 1
+fn bad(a: int = 1, b: int) -> int { return a + b }
+bad(1, 2)
+=== case: d21_E020_def_type | mode: diag | code: E020 | line: 2
+fn f(a: int = "bad") -> int { return a }
+f()
+=== case: d22_E010_def_scope | mode: diag | code: E010 | line: 1
+fn f(a: int = secret) -> int { return a }
+let secret = 5
+f()
+=== case: d23_E001_range_inc1 | mode: diag | code: E001 | line: 1
+let r = 1..=
+0
+=== case: d24_E001_range_inc2 | mode: diag | code: E001 | line: 1
+let r = ..=
+0
+=== case: d25_E020_range_str | mode: diag | code: E020 | line: 1
+let r = "bad"..5
+0
+=== case: human_format_override | mode: fail_check | eval: 1 | flags: --ai --error-format human | stderr_has: error[E012]:
+let x = 1
+x = 2
+=== case: io_region_diag | mode: fail_check | eval: 1 | flags: --io | stderr_has: error[E030]: | stderr_has:  = help: 
+let b = region { mut x = i64_buf(2); x }
+0
+=== case: assert_expr_fail | mode: assert_fail | stderr_has: assertion failed at line 2: x == 2
+let x = 1
+assert(x == 2)
+=== case: assert_custom_msg_fail | mode: assert_fail | stderr_has: assertion failed at line 1: custom boom
+assert(0, "custom boom")
+=== case: assert_eq_int_fail | mode: assert_fail | stderr_has: assertion failed at line 1: 2 + 2, 5 | stderr_has: left:  4 | stderr_has: right: 5
+assert_eq(2 + 2, 5)
+=== case: assert_eq_float_fail | mode: assert_fail | stderr_has: assertion failed at line 1: 1.5, 2.25 | stderr_has: left:  1.5 | stderr_has: right: 2.25
+assert_eq(1.5, 2.25)
+=== case: assert_eq_str_fail | mode: assert_fail | stderr_has: assertion failed at line 1: "abc", "xyz" | stderr_has: left:  "abc" | stderr_has: right: "xyz"
+assert_eq("abc", "xyz")
+=== case: dbg_runtime_format | mode: jit | eval: 1 | expect: 55 | stderr_has: [line 1] 2 + 3 = 5 | stderr_has: [line 1] 1.5 = 1.5 | stderr_has: [line 1] "hi" = "hi" | stderr_has: [line 1] f32_buf[1.0, 2.0] = <buf len=2>
+dbg(2 + 3) * 10 + int(dbg(1.5)) + len(dbg("hi")) + len(dbg(f32_buf[1.0, 2.0]))
