@@ -2180,12 +2180,14 @@ pub fn ab_metric(mut s: AbSuite, name: str, val: num, unit: str) {
 /// - `name: str` — span operation name
 /// - `trace_id: str` — 32-char hex W3C trace ID
 /// - `span_id: str` — 16-char hex span ID
+/// - `parent_span_id: str` — 16-char hex parent span ID (or `""` for root)
 /// - `t0_epoch: int` — wall-clock start timestamp in nanoseconds
 /// - `t0_mono: int` — monotonic start timestamp in nanoseconds
 struct AbSpan {
   name: str,
   trace_id: str,
   span_id: str,
+  parent_span_id: str,
   t0_epoch: int,
   t0_mono: int,
 }
@@ -2208,9 +2210,45 @@ pub fn ab_span_start(mut s: AbSuite, name: str) -> AbSpan {
     name: name,
     trace_id: tr,
     span_id: sp,
+    parent_span_id: "",
     t0_epoch: ms * 1000000,
     t0_mono: mono,
   }
+}
+
+/// Starts a child trace span under `parent` sharing the same `trace_id`.
+///
+/// ## Params
+/// - `s: AbSuite` — mutable test suite
+/// - `parent: AbSpan` — parent trace span
+/// - `name: str` — child operation name
+///
+/// ## Returns
+/// - `AbSpan` — newly started child span handle
+pub fn ab_span_child(mut s: AbSuite, parent: AbSpan, name: str) -> AbSpan {
+  let ms = io_now_ms()
+  let mono = clock_ns()
+  let ser = io_serial()
+  let sp = _ab_hex_id(mono ^ (ser * 11400714819323198485), ms + 7, 16)
+  return AbSpan {
+    name: name,
+    trace_id: parent.trace_id,
+    span_id: sp,
+    parent_span_id: parent.span_id,
+    t0_epoch: ms * 1000000,
+    t0_mono: mono,
+  }
+}
+
+/// Formats `sp` as a W3C `traceparent` header value (`00-<trace_id>-<span_id>-01`).
+pub fn ab_traceparent(sp: AbSpan) -> str {
+  mut b = _ab_buf(64)
+  _ab_add(b, "00-")
+  _ab_add(b, sp.trace_id)
+  _ab_byte(b, 45)
+  _ab_add(b, sp.span_id)
+  _ab_add(b, "-01")
+  return _ab_str(b)
 }
 
 /// Ends trace span `sp` with status `ok` (`1=OK`, `0=ERROR`) and emits an OTEL span event.
@@ -2232,7 +2270,7 @@ pub fn ab_span_end(mut s: AbSuite, sp: AbSpan, ok: int) {
   _ab_add_safe(out, s.cur_name); _ab_byte(out, 124)
   _ab_add_safe(out, sp.trace_id); _ab_byte(out, 124)
   _ab_add_safe(out, sp.span_id); _ab_byte(out, 124)
-  _ab_add(out, ""); _ab_byte(out, 124)
+  _ab_add_safe(out, sp.parent_span_id); _ab_byte(out, 124)
   _ab_add_safe(out, sp.name); _ab_byte(out, 124)
   _ab_int(out, sp.t0_epoch); _ab_byte(out, 124)
   _ab_int(out, t1_epoch); _ab_byte(out, 124)
@@ -2326,6 +2364,99 @@ pub fn ab_container_port(name: str) -> int {
     }
   }
   return val
+}
+
+// =========================================================================
+// Rush Hub / Aspire Service Discovery & Live Telemetry Push
+// =========================================================================
+
+/// Returns the active Hub URL from `RUSH_HUB_URL` (or `AIRBUG_HUB` fallback).
+pub fn ab_hub_url() -> str {
+  let u = io_env("RUSH_HUB_URL")
+  if len(u) > 0 { return u }
+  return io_env("AIRBUG_HUB")
+}
+
+/// Resolves Aspire-style service URL from `SERVICES__<NAME>__HTTP`, `HTTPS`, or `TCP`.
+pub fn ab_service_url(name: str) -> str {
+  let upper = _ab_upper_key(name)
+  mut k = _ab_buf(64)
+  _ab_add(k, "SERVICES__")
+  _ab_add(k, upper)
+  _ab_add(k, "__HTTP")
+  let http_v = io_env(_ab_str(k))
+  if len(http_v) > 0 { return http_v }
+
+  mut ks = _ab_buf(64)
+  _ab_add(ks, "SERVICES__")
+  _ab_add(ks, upper)
+  _ab_add(ks, "__HTTPS")
+  let https_v = io_env(_ab_str(ks))
+  if len(https_v) > 0 { return https_v }
+
+  mut kt = _ab_buf(64)
+  _ab_add(kt, "SERVICES__")
+  _ab_add(kt, upper)
+  _ab_add(kt, "__TCP")
+  return io_env(_ab_str(kt))
+}
+
+/// Resolves Aspire-style connection string from `CONNECTIONSTRINGS__<NAME>` or `ConnectionStrings__<name>`.
+pub fn ab_conn_str(name: str) -> str {
+  mut ku = _ab_buf(64)
+  _ab_add(ku, "CONNECTIONSTRINGS__")
+  _ab_add(ku, _ab_upper_key(name))
+  let v1 = io_env(_ab_str(ku))
+  if len(v1) > 0 { return v1 }
+
+  mut kc = _ab_buf(64)
+  _ab_add(kc, "ConnectionStrings__")
+  _ab_add(kc, name)
+  return io_env(_ab_str(kc))
+}
+
+/// Pushes a single `@@AIRBUG|...` line directly to a running Rush Hub over HTTP/1.1 (`POST /api/v1/ingest/airbug`).
+///
+/// ## Returns
+/// - `int` — `1` if the Hub acknowledged with `HTTP/1.1 2xx`, `0` otherwise
+pub fn ab_hub_push_line(host: str, port: int, line: str) -> int {
+  let fd = io_net_dial(host, port, 1000)
+  if fd < 0 { return 0 }
+  let body_len = len(line) + 1
+  mut req = _ab_buf(body_len + 160)
+  _ab_add(req, "POST /api/v1/ingest/airbug HTTP/1.1")
+  _ab_byte(req, 13); _ab_byte(req, 10)
+  _ab_add(req, "Host: ")
+  _ab_add(req, host)
+  _ab_byte(req, 13); _ab_byte(req, 10)
+  _ab_add(req, "Content-Type: text/plain")
+  _ab_byte(req, 13); _ab_byte(req, 10)
+  _ab_add(req, "Content-Length: ")
+  _ab_int(req, body_len)
+  _ab_byte(req, 13); _ab_byte(req, 10)
+  _ab_add(req, "Connection: close")
+  _ab_byte(req, 13); _ab_byte(req, 10)
+  _ab_byte(req, 13); _ab_byte(req, 10)
+  _ab_add(req, line)
+  _ab_byte(req, 10)
+
+  mut off = 0
+  while off < req.n {
+    let wn = io_net_write(fd, req.data, off, req.n - off, 1000)
+    if wn <= 0 {
+      io_close(fd)
+      return 0
+    }
+    off += wn
+  }
+
+  mut resp = u8_buf(256)
+  let rn = io_net_read(fd, resp, 0, 255, 1000)
+  io_close(fd)
+  if rn >= 12 && u8_eq(resp, 0, 9, "HTTP/1.1 ") != 0 && resp[9] == 50 {
+    return 1
+  }
+  return 0
 }
 
 // =========================================================================

@@ -36,7 +36,7 @@ def main():
             cwd=root,
         )
         subdirs = [line.split()[0] for line in ws_list.stdout.splitlines() if line.strip()]
-        assert len(subdirs) == 11, f"expected 11 workspace packages, got {len(subdirs)}: {subdirs}"
+        assert len(subdirs) == 12, f"expected 12 workspace packages, got {len(subdirs)}: {subdirs}"
 
         run(
             [str(rush_pkg), "--manifest-dir", str(root), "--cache-dir", str(cache_dir), "workspace", "check"],
@@ -111,7 +111,32 @@ def main():
             mode = "JIT+AOT" if aot else "JIT"
             print(f"PASS {name} ({mode})")
 
-    print(f"All {len(subdirs)} packages passed")
+        subpkgs = [
+            "packages/http/bench",
+            "packages/json/bench",
+            "packages/time/bench",
+            "packages/uuid/bench",
+            "packages/yaml/bench",
+            "packages/serde/cli",
+        ]
+        for sub_rel in subpkgs:
+            sub_dir = root / sub_rel
+            slug = sub_rel.replace("/", "_")
+            prog_r = tmp / f"{slug}.r"
+            run(
+                [
+                    str(rush_pkg),
+                    "--manifest-dir", str(sub_dir),
+                    "--cache-dir", str(cache_dir),
+                    "bundle",
+                    "--emit-program", str(prog_r),
+                ],
+                cwd=root,
+            )
+            run([str(rush_bin), "--io", "--check", str(prog_r)], cwd=tmp)
+            print(f"PASS {sub_rel} (check)")
+
+    print(f"All {len(subdirs)} packages and {len(subpkgs)} sub-packages passed")
 
 
 if __name__ == "__main__":
