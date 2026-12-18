@@ -72,8 +72,9 @@ $(BUILD)/librush_asm.dylib: $(LIB_OBJS)
 $(BUILD)/rush: $(OBJ)/main.o $(LIB_OBJS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
-$(BUILD)/rush-mcp: tools/rush_mcp.c | dirs
-	$(CC) $(LDFLAGS) -O2 -Wall -Wextra $< -o $@
+$(BUILD)/rush-mcp: tools/rush_mcp.r $(BUILD)/rush $(OBJ)/aot_main.o $(BUILD)/librush_asm.a | dirs
+	$(BUILD)/rush --io --status --emit-asm $< > $(OBJ)/rush_mcp.s
+	$(CC) $(LDFLAGS) -Wl,-dead_strip $(OBJ)/rush_mcp.s $(OBJ)/aot_main.o $(BUILD)/librush_asm.a -o $@
 
 $(BUILD)/rush-test: $(OBJ)/test_main.o $(LIB_OBJS)
 	$(CC) $(LDFLAGS) $^ -o $@
@@ -131,8 +132,8 @@ test-io: $(BUILD)/rush
 
 .PHONY: dist
 dist: all $(OBJ)/aot_main.o $(BUILD)/librush_asm.a $(BUILD)/rush-pkg
-	python3 -B tools/std_api.py --check
-	python3 -B tools/dist.py $(BUILD)
+	$(BUILD)/rush --io tools/std_api.r -- --check
+	$(BUILD)/rush --io tools/dist.r -- $(BUILD)
 
 .PHONY: test-std test-pkg test-generics test-enum test-tuple test-record test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-traits test-impl-ops test-async test-http
 test-const: all
@@ -178,7 +179,7 @@ test-x64: all
 	python3 -B tests/py/test_x64.py $(BUILD)
 
 test-std: all
-	python3 -B tools/std_api.py --check
+	$(BUILD)/rush --io tools/std_api.r -- --check
 	python3 -B tests/py/test_std.py $(BUILD)
 
 .PHONY: pkg test-rush-pkg test-packages
