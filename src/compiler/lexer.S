@@ -3,278 +3,220 @@
 .section __TEXT,__text,regular,pure_instructions
 .p2align 2
 
-// static uint32_t classify_keyword(const char *x0_s, size_t x1_len)
+// static uint32_t classify_keyword(const char *x0_s, size_t x1_len) -> w0 = kind
+// Leaf, zero-memcmp, exact-width loads; preserves x1..x8, x19..x28.
 .Lkw_lookup:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    mov x19, x0
-    mov x20, x1
-
-    cmp x20, #2
+    cmp x1, #2
     b.eq .Lkw_2
-    cmp x20, #3
+    cmp x1, #3
     b.eq .Lkw_3
-    cmp x20, #4
+    cmp x1, #4
     b.eq .Lkw_4
-    cmp x20, #5
+    cmp x1, #5
     b.eq .Lkw_5
-    cmp x20, #6
+    cmp x1, #6
     b.eq .Lkw_6
-    cmp x20, #8
+    cmp x1, #8
     b.eq .Lkw_8
-    b .Lkw_ident
+    mov w0, #TOK_IDENT
+    ret
 
 .Lkw_2:
-    ldrh w9, [x19]
+    ldrh w9, [x0]
     movz w10, #('f' | ('n' << 8))
     cmp w9, w10
     mov w0, #TOK_KW_FN
-    b.eq .Lkw_ret
+    b.eq 9f
     movz w10, #('i' | ('f' << 8))
     cmp w9, w10
     mov w0, #TOK_KW_IF
-    b.eq .Lkw_ret
+    b.eq 9f
     movz w10, #('i' | ('n' << 8))
     cmp w9, w10
     mov w0, #TOK_KW_IN
-    b.eq .Lkw_ret
+    b.eq 9f
     movz w10, #('a' | ('s' << 8))
     cmp w9, w10
     mov w0, #TOK_KW_AS
-    b.eq .Lkw_ret
+    b.eq 9f
     movz w10, #('i' | ('s' << 8))
     cmp w9, w10
     mov w0, #TOK_KW_IS
-    b.eq .Lkw_ret
-    b .Lkw_ident
+    b.eq 9f
+    mov w0, #TOK_IDENT
+9:
+    ret
 
 .Lkw_3:
-    mov x0, x19
-    adrp x1, .Lkw_let@PAGE
-    add x1, x1, .Lkw_let@PAGEOFF
-    mov x2, #3
-    bl _memcmp
-    cbnz w0, .Lkw_3_mut
+    ldrh w9, [x0]
+    ldrb w10, [x0, #2]
+    orr w9, w9, w10, lsl #16
+    movz w10, #('l' | ('e' << 8))
+    movk w10, #'t', lsl #16
+    cmp w9, w10
     mov w0, #TOK_KW_LET
-    b .Lkw_ret
-.Lkw_3_mut:
-    mov x0, x19
-    adrp x1, .Lkw_mut@PAGE
-    add x1, x1, .Lkw_mut@PAGEOFF
-    mov x2, #3
-    bl _memcmp
-    cbnz w0, .Lkw_3_for
+    b.eq 9f
+    movz w10, #('m' | ('u' << 8))
+    movk w10, #'t', lsl #16
+    cmp w9, w10
     mov w0, #TOK_KW_MUT
-    b .Lkw_ret
-.Lkw_3_for:
-    mov x0, x19
-    adrp x1, .Lkw_for@PAGE
-    add x1, x1, .Lkw_for@PAGEOFF
-    mov x2, #3
-    bl _memcmp
-    cbnz w0, .Lkw_3_dyn
+    b.eq 9f
+    movz w10, #('f' | ('o' << 8))
+    movk w10, #'r', lsl #16
+    cmp w9, w10
     mov w0, #TOK_KW_FOR
-    b .Lkw_ret
-.Lkw_3_dyn:
-    mov x0, x19
-    adrp x1, .Lkw_dyn@PAGE
-    add x1, x1, .Lkw_dyn@PAGEOFF
-    mov x2, #3
-    bl _memcmp
-    cbnz w0, .Lkw_ident
+    b.eq 9f
+    movz w10, #('d' | ('y' << 8))
+    movk w10, #'n', lsl #16
+    cmp w9, w10
     mov w0, #TOK_KW_DYN
-    b .Lkw_ret
+    b.eq 9f
+    mov w0, #TOK_IDENT
+9:
+    ret
 
 .Lkw_4:
-    mov x0, x19
-    adrp x1, .Lkw_else@PAGE
-    add x1, x1, .Lkw_else@PAGEOFF
-    mov x2, #4
-    bl _memcmp
-    cbnz w0, .Lkw_4_true
+    ldr w9, [x0]
+    movz w10, #('e' | ('l' << 8))
+    movk w10, #('s' | ('e' << 8)), lsl #16
+    cmp w9, w10
     mov w0, #TOK_KW_ELSE
-    b .Lkw_ret
-.Lkw_4_true:
-    mov x0, x19
-    adrp x1, .Lkw_true@PAGE
-    add x1, x1, .Lkw_true@PAGEOFF
-    mov x2, #4
-    bl _memcmp
-    cbnz w0, .Lkw_4_enum
+    b.eq 9f
+    movz w10, #('t' | ('r' << 8))
+    movk w10, #('u' | ('e' << 8)), lsl #16
+    cmp w9, w10
     mov w0, #TOK_KW_TRUE
-    b .Lkw_ret
-.Lkw_4_enum:
-    mov x0, x19
-    adrp x1, .Lkw_enum@PAGE
-    add x1, x1, .Lkw_enum@PAGEOFF
-    mov x2, #4
-    bl _memcmp
-    cbnz w0, .Lkw_4_impl
+    b.eq 9f
+    movz w10, #('e' | ('n' << 8))
+    movk w10, #('u' | ('m' << 8)), lsl #16
+    cmp w9, w10
     mov w0, #TOK_KW_ENUM
-    b .Lkw_ret
-.Lkw_4_impl:
-    mov x0, x19
-    adrp x1, .Lkw_impl@PAGE
-    add x1, x1, .Lkw_impl@PAGEOFF
-    mov x2, #4
-    bl _memcmp
-    cbnz w0, .Lkw_4_type
+    b.eq 9f
+    movz w10, #('i' | ('m' << 8))
+    movk w10, #('p' | ('l' << 8)), lsl #16
+    cmp w9, w10
     mov w0, #TOK_KW_IMPL
-    b .Lkw_ret
-.Lkw_4_type:
-    mov x0, x19
-    adrp x1, .Lkw_type@PAGE
-    add x1, x1, .Lkw_type@PAGEOFF
-    mov x2, #4
-    bl _memcmp
-    cbnz w0, .Lkw_4_loop
+    b.eq 9f
+    movz w10, #('t' | ('y' << 8))
+    movk w10, #('p' | ('e' << 8)), lsl #16
+    cmp w9, w10
     mov w0, #TOK_KW_TYPE
-    b .Lkw_ret
-.Lkw_4_loop:
-    mov x0, x19
-    adrp x1, .Lkw_loop@PAGE
-    add x1, x1, .Lkw_loop@PAGEOFF
-    mov x2, #4
-    bl _memcmp
-    cbnz w0, .Lkw_ident
+    b.eq 9f
+    movz w10, #('l' | ('o' << 8))
+    movk w10, #('o' | ('p' << 8)), lsl #16
+    cmp w9, w10
     mov w0, #TOK_KW_LOOP
-    b .Lkw_ret
+    b.eq 9f
+    mov w0, #TOK_IDENT
+9:
+    ret
 
 .Lkw_5:
-    mov x0, x19
-    adrp x1, .Lkw_async@PAGE
-    add x1, x1, .Lkw_async@PAGEOFF
-    mov x2, #5
-    bl _memcmp
-    cbnz w0, .Lkw_5_await
+    ldr w9, [x0]
+    ldrb w10, [x0, #4]
+    orr x9, x9, x10, lsl #32
+    movz x10, #('a' | ('s' << 8))
+    movk x10, #('y' | ('n' << 8)), lsl #16
+    movk x10, #'c', lsl #32
+    cmp x9, x10
     mov w0, #TOK_KW_ASYNC
-    b .Lkw_ret
-.Lkw_5_await:
-    mov x0, x19
-    adrp x1, .Lkw_await@PAGE
-    add x1, x1, .Lkw_await@PAGEOFF
-    mov x2, #5
-    bl _memcmp
-    cbnz w0, .Lkw_5_spawn
+    b.eq 9f
+    movz x10, #('a' | ('w' << 8))
+    movk x10, #('a' << 0 | ('i' << 8)), lsl #16
+    movk x10, #'t', lsl #32
+    cmp x9, x10
     mov w0, #TOK_KW_AWAIT
-    b .Lkw_ret
-.Lkw_5_spawn:
-    mov x0, x19
-    adrp x1, .Lkw_spawn@PAGE
-    add x1, x1, .Lkw_spawn@PAGEOFF
-    mov x2, #5
-    bl _memcmp
-    cbnz w0, .Lkw_5_while
+    b.eq 9f
+    movz x10, #('s' | ('p' << 8))
+    movk x10, #('a' | ('w' << 8)), lsl #16
+    movk x10, #'n', lsl #32
+    cmp x9, x10
     mov w0, #TOK_KW_SPAWN
-    b .Lkw_ret
-.Lkw_5_while:
-    mov x0, x19
-    adrp x1, .Lkw_while@PAGE
-    add x1, x1, .Lkw_while@PAGEOFF
-    mov x2, #5
-    bl _memcmp
-    cbnz w0, .Lkw_5_break
+    b.eq 9f
+    movz x10, #('w' | ('h' << 8))
+    movk x10, #('i' | ('l' << 8)), lsl #16
+    movk x10, #'e', lsl #32
+    cmp x9, x10
     mov w0, #TOK_KW_WHILE
-    b .Lkw_ret
-.Lkw_5_break:
-    mov x0, x19
-    adrp x1, .Lkw_break@PAGE
-    add x1, x1, .Lkw_break@PAGEOFF
-    mov x2, #5
-    bl _memcmp
-    cbnz w0, .Lkw_5_false
+    b.eq 9f
+    movz x10, #('b' | ('r' << 8))
+    movk x10, #('e' | ('a' << 8)), lsl #16
+    movk x10, #'k', lsl #32
+    cmp x9, x10
     mov w0, #TOK_KW_BREAK
-    b .Lkw_ret
-.Lkw_5_false:
-    mov x0, x19
-    adrp x1, .Lkw_false@PAGE
-    add x1, x1, .Lkw_false@PAGEOFF
-    mov x2, #5
-    bl _memcmp
-    cbnz w0, .Lkw_5_match
+    b.eq 9f
+    movz x10, #('f' | ('a' << 8))
+    movk x10, #('l' | ('s' << 8)), lsl #16
+    movk x10, #'e', lsl #32
+    cmp x9, x10
     mov w0, #TOK_KW_FALSE
-    b .Lkw_ret
-.Lkw_5_match:
-    mov x0, x19
-    adrp x1, .Lkw_match@PAGE
-    add x1, x1, .Lkw_match@PAGEOFF
-    mov x2, #5
-    bl _memcmp
-    cbnz w0, .Lkw_5_scope
+    b.eq 9f
+    movz x10, #('m' | ('a' << 8))
+    movk x10, #('t' | ('c' << 8)), lsl #16
+    movk x10, #'h', lsl #32
+    cmp x9, x10
     mov w0, #TOK_KW_MATCH
-    b .Lkw_ret
-.Lkw_5_scope:
-    mov x0, x19
-    adrp x1, .Lkw_scope@PAGE
-    add x1, x1, .Lkw_scope@PAGEOFF
-    mov x2, #5
-    bl _memcmp
-    cbnz w0, .Lkw_5_trait
+    b.eq 9f
+    movz x10, #('s' | ('c' << 8))
+    movk x10, #('o' | ('p' << 8)), lsl #16
+    movk x10, #'e', lsl #32
+    cmp x9, x10
     mov w0, #TOK_KW_SCOPE
-    b .Lkw_ret
-.Lkw_5_trait:
-    mov x0, x19
-    adrp x1, .Lkw_trait@PAGE
-    add x1, x1, .Lkw_trait@PAGEOFF
-    mov x2, #5
-    bl _memcmp
-    cbnz w0, .Lkw_ident
+    b.eq 9f
+    movz x10, #('t' | ('r' << 8))
+    movk x10, #('a' | ('i' << 8)), lsl #16
+    movk x10, #'t', lsl #32
+    cmp x9, x10
     mov w0, #TOK_KW_TRAIT
-    b .Lkw_ret
+    b.eq 9f
+    mov w0, #TOK_IDENT
+9:
+    ret
 
 .Lkw_6:
-    mov x0, x19
-    adrp x1, .Lkw_return@PAGE
-    add x1, x1, .Lkw_return@PAGEOFF
-    mov x2, #6
-    bl _memcmp
-    cbnz w0, .Lkw_6_struct
+    ldr w9, [x0]
+    ldrh w10, [x0, #4]
+    orr x9, x9, x10, lsl #32
+    movz x10, #('r' | ('e' << 8))
+    movk x10, #('t' | ('u' << 8)), lsl #16
+    movk x10, #('r' | ('n' << 8)), lsl #32
+    cmp x9, x10
     mov w0, #TOK_KW_RETURN
-    b .Lkw_ret
-.Lkw_6_struct:
-    mov x0, x19
-    adrp x1, .Lkw_struct@PAGE
-    add x1, x1, .Lkw_struct@PAGEOFF
-    mov x2, #6
-    bl _memcmp
-    cbnz w0, .Lkw_6_region
+    b.eq 9f
+    movz x10, #('s' | ('t' << 8))
+    movk x10, #('r' | ('u' << 8)), lsl #16
+    movk x10, #('c' | ('t' << 8)), lsl #32
+    cmp x9, x10
     mov w0, #TOK_KW_STRUCT
-    b .Lkw_ret
-.Lkw_6_region:
-    mov x0, x19
-    adrp x1, .Lkw_region@PAGE
-    add x1, x1, .Lkw_region@PAGEOFF
-    mov x2, #6
-    bl _memcmp
-    cbnz w0, .Lkw_ident
+    b.eq 9f
+    movz x10, #('r' | ('e' << 8))
+    movk x10, #('g' | ('i' << 8)), lsl #16
+    movk x10, #('o' | ('n' << 8)), lsl #32
+    cmp x9, x10
     mov w0, #TOK_KW_REGION
-    b .Lkw_ret
+    b.eq 9f
+    mov w0, #TOK_IDENT
+9:
+    ret
 
 .Lkw_8:
-    mov x0, x19
-    adrp x1, .Lkw_readonly@PAGE
-    add x1, x1, .Lkw_readonly@PAGEOFF
-    mov x2, #8
-    bl _memcmp
-    cbnz w0, .Lkw_8_continue
+    ldr x9, [x0]
+    movz x10, #('r' | ('e' << 8))
+    movk x10, #('a' | ('d' << 8)), lsl #16
+    movk x10, #('o' | ('n' << 8)), lsl #32
+    movk x10, #('l' | ('y' << 8)), lsl #48
+    cmp x9, x10
     mov w0, #TOK_KW_READONLY
-    b .Lkw_ret
-.Lkw_8_continue:
-    mov x0, x19
-    adrp x1, .Lkw_continue@PAGE
-    add x1, x1, .Lkw_continue@PAGEOFF
-    mov x2, #8
-    bl _memcmp
-    cbnz w0, .Lkw_ident
+    b.eq 9f
+    movz x10, #('c' | ('o' << 8))
+    movk x10, #('n' | ('t' << 8)), lsl #16
+    movk x10, #('i' | ('n' << 8)), lsl #32
+    movk x10, #('u' | ('e' << 8)), lsl #48
+    cmp x9, x10
     mov w0, #TOK_KW_CONTINUE
-    b .Lkw_ret
-
-.Lkw_ident:
+    b.eq 9f
     mov w0, #TOK_IDENT
-.Lkw_ret:
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+9:
     ret
 
 // int _rush_lex(const char *x0_src, size_t x1_len, RushToken **x2_out_toks, size_t *x3_out_cnt)
@@ -295,8 +237,10 @@ _rush_lex:
     mov x20, x1                 // len
     mov x21, #0                 // pos
     mov x23, #0                 // count
-    mov x24, #1024              // cap
-    mov x25, #0                 // saw_nl
+    lsr x24, x20, #2
+    add x24, x24, #64           // proportional initial cap (min 64)
+    mov x25, #1
+    lsl x25, x25, #32           // cur_line=1 (hi32) | saw_nl=0 (lo32)
     mov x26, x2                 // out_toks
     mov x27, x3                 // out_cnt
 
@@ -306,27 +250,32 @@ _rush_lex:
     mov x22, x0
 
 .Llex_next:
-    // Skip whitespace (NEON 16B) & comments, tracking whether any '\n' appeared
-    mov x28, x21                // old_pos
-    mov x0, x19
-    mov x1, x20
-    mov x2, x21
-    bl _rush_simd_skip_ws
-    mov x21, x0
-    cmp x28, x21
-    b.hs .Llex_chk_comment
-    // Check for '\n' in [x28..x21)
-    mov x9, x28
-.Llex_nl_scan:
-    ldrb w10, [x19, x9]
+    // Inline scalar whitespace skip with single-pass newline/line tracking
+    cmp x21, x20
+    b.hs .Llex_eof_emit
+.Llex_ws_loop:
+    ldrb w10, [x19, x21]
+    cmp w10, #' '
+    b.eq .Llex_ws_adv
     cmp w10, #10
-    b.ne .Llex_nl_step
-    mov x25, #1
-    b .Llex_chk_comment
-.Llex_nl_step:
-    add x9, x9, #1
-    cmp x9, x21
-    b.lo .Llex_nl_scan
+    b.eq .Llex_ws_nl
+    cmp w10, #9
+    b.eq .Llex_ws_adv
+    cmp w10, #13
+    b.ne .Llex_chk_comment
+.Llex_ws_adv:
+    add x21, x21, #1
+    cmp x21, x20
+    b.lo .Llex_ws_loop
+    b .Llex_eof_emit
+.Llex_ws_nl:
+    mov x11, #1
+    add x25, x25, x11, lsl #32
+    orr x25, x25, #1
+    add x21, x21, #1
+    cmp x21, x20
+    b.lo .Llex_ws_loop
+    b .Llex_eof_emit
 
 .Llex_chk_comment:
     add x9, x21, #1
@@ -359,7 +308,9 @@ _rush_lex:
     ldrb w10, [x19, x21]
     cmp w10, #10
     b.ne .Llex_bc_star
-    mov x25, #1
+    mov x11, #1
+    add x25, x25, x11, lsl #32
+    orr x25, x25, #1
 .Llex_bc_star:
     cmp w10, #'*'
     b.ne .Llex_bc_adv
@@ -375,6 +326,7 @@ _rush_lex:
 .Llex_eof_chk:
     cmp x21, x20
     b.lo .Llex_token
+.Llex_eof_emit:
     // Emit TOK_EOF
     mov w0, #TOK_EOF
     mov w1, #0
@@ -632,28 +584,26 @@ _rush_lex:
     add x2, x19, x21
     mov x3, #0
     add x21, x21, #1
-    bl .Lemit_tok
-    b .Llex_next
+    b .Lemit_tok_next
 
 .Lemit_punct2:
     mov w1, #2
     add x2, x19, x21
     mov x3, #0
     add x21, x21, #2
-    bl .Lemit_tok
-    b .Llex_next
+    b .Lemit_tok_next
 
 .Lemit_punct3:
     mov w1, #3
     add x2, x19, x21
     mov x3, #0
     add x21, x21, #3
-    bl .Lemit_tok
-    b .Llex_next
+    b .Lemit_tok_next
 
 .Llex_string:
     add x9, x21, #1             // start of chars
     mov x10, x9                 // cur
+    mov x12, #0                 // raw newlines inside literal
 .Lstr_loop:
     cmp x10, x20
     b.hs .Llex_err_free
@@ -661,10 +611,18 @@ _rush_lex:
     cmp w11, #'"'
     b.eq .Lstr_end
     cmp w11, #'\\'
-    b.ne .Lstr_adv1
-    add x10, x10, #2
+    b.ne .Lstr_chk_nl
+    add x10, x10, #1
+    cmp x10, x20
+    b.hs .Llex_err_free
+    ldrb w11, [x19, x10]
+    cmp w11, #'\n'
+    cinc x12, x12, eq
+    add x10, x10, #1
     b .Lstr_loop
-.Lstr_adv1:
+.Lstr_chk_nl:
+    cmp w11, #'\n'
+    cinc x12, x12, eq
     add x10, x10, #1
     b .Lstr_loop
 .Lstr_end:
@@ -673,7 +631,23 @@ _rush_lex:
     add x2, x19, x9             // ptr
     mov x3, #0
     add x21, x10, #1            // advance past closing quote
+    cmp x23, x24
+    b.hs 1f
+    add x9, x22, x23, lsl #5
+    str w0, [x9, #TOK_KIND_OFF]
+    str w1, [x9, #TOK_LEN_OFF]
+    str x2, [x9, #TOK_PTR_OFF]
+    str x3, [x9, #TOK_VAL_OFF]
+    str x25, [x9, #TOK_EXTRA_OFF]
+    bic x25, x25, #1
+    add x23, x23, #1
+    add x25, x25, x12, lsl #32
+    b .Llex_next
+1:
+    str x12, [sp, #96]
     bl .Lemit_tok
+    ldr x12, [sp, #96]
+    add x25, x25, x12, lsl #32
     b .Llex_next
 
 .Llex_ident:
@@ -684,22 +658,23 @@ _rush_lex:
     mov x28, x0                 // end
     add x0, x19, x21            // ptr
     sub x1, x28, x21            // tok_len
-    bl .Lkw_lookup              // w0 = kind
-    sub x1, x28, x21            // len
-    add x2, x19, x21            // ptr
-    mov x3, #0                  // hash filled cleanly on demand or here: save w0, call crc32?
-    // Wait: let's store CRC32 hash in TOK_VAL_OFF for TOK_IDENT so O(1) compare in compiler!
-    str x0, [sp, #96]           // spare 16B slot in frame [sp+96..111]
-    str x1, [sp, #104]
-    mov x0, x2
+    bl .Lkw_lookup              // w0 = kind (preserves x1)
+    cmp w0, #TOK_IDENT
+    b.ne .Llex_kw_emit
+    str x1, [sp, #96]
+    add x0, x19, x21
     bl _rush_crc32_hash
-    mov x3, x0                  // TOK_VAL_OFF = CRC32 hash!
-    ldr x0, [sp, #96]
-    ldr x1, [sp, #104]
+    mov x3, x0                  // TOK_VAL_OFF = CRC32 hash
+    mov w0, #TOK_IDENT
+    ldr x1, [sp, #96]
     add x2, x19, x21
     mov x21, x28
-    bl .Lemit_tok
-    b .Llex_next
+    b .Lemit_tok_next
+.Llex_kw_emit:
+    add x2, x19, x21
+    mov x3, #0
+    mov x21, x28
+    b .Lemit_tok_next
 
 .Llex_number:
     mov x9, x21                 // cur
@@ -883,8 +858,7 @@ _rush_lex:
     mov w1, w28
     add x2, x19, x21
     add x21, x21, x28
-    bl .Lemit_tok
-    b .Llex_next
+    b .Lemit_tok_next
 
 .Lnum_int_done:
     mov w0, #TOK_INT
@@ -892,10 +866,47 @@ _rush_lex:
     add x2, x19, x21
     mov x3, x10
     mov x21, x9
-    bl .Lemit_tok
+    b .Lemit_tok_next
+
+// Inline zero-spill token emit fast path -> jumps to .Llex_next
+.Lemit_tok_next:
+    cmp x23, x24
+    b.hs .Lemit_grow_next
+    add x9, x22, x23, lsl #5
+    str w0, [x9, #TOK_KIND_OFF]
+    str w1, [x9, #TOK_LEN_OFF]
+    str x2, [x9, #TOK_PTR_OFF]
+    str x3, [x9, #TOK_VAL_OFF]
+    str x25, [x9, #TOK_EXTRA_OFF]
+    bic x25, x25, #1
+    add x23, x23, #1
+    b .Llex_next
+.Lemit_grow_next:
+    str w0, [sp, #96]
+    str w1, [sp, #100]
+    str x2, [sp, #104]
+    mov x28, x3
+    lsl x24, x24, #1
+    mov x0, x22
+    lsl x1, x24, #5
+    bl _realloc
+    cbz x0, .Llex_err_free
+    mov x22, x0
+    ldr w0, [sp, #96]
+    ldr w1, [sp, #100]
+    ldr x2, [sp, #104]
+    mov x3, x28
+    add x9, x22, x23, lsl #5
+    str w0, [x9, #TOK_KIND_OFF]
+    str w1, [x9, #TOK_LEN_OFF]
+    str x2, [x9, #TOK_PTR_OFF]
+    str x3, [x9, #TOK_VAL_OFF]
+    str x25, [x9, #TOK_EXTRA_OFF]
+    bic x25, x25, #1
+    add x23, x23, #1
     b .Llex_next
 
-// static void emit_tok(w0=kind, w1=len, x2=ptr, x3=val_or_hash) using x22..x25
+// static void emit_tok(w0=kind, w1=len, x2=ptr, x3=val_or_hash) using x22..x25 (for EOF / str overflow)
 .Lemit_tok:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
@@ -927,8 +938,8 @@ _rush_lex:
     str w20, [x9, #TOK_LEN_OFF]
     str x21, [x9, #TOK_PTR_OFF]
     str x28, [x9, #TOK_VAL_OFF]
-    str x25, [x9, #TOK_EXTRA_OFF]
-    mov x25, #0                 // consume saw_nl
+    str x25, [x9, #TOK_EXTRA_OFF] // writes saw_nl (lo32) + line (hi32)
+    bic x25, x25, #1            // consume saw_nl, preserve cur_line
     add x23, x23, #1
     ldp x21, x28, [sp, #32]
     ldp x19, x20, [sp, #16]
@@ -948,29 +959,3 @@ _rush_lex:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #112
     ret
-
-.section __TEXT,__const
-.Lkw_let:    .ascii "let"
-.Lkw_mut:    .ascii "mut"
-.Lkw_for:    .ascii "for"
-.Lkw_dyn:    .ascii "dyn"
-.Lkw_else:   .ascii "else"
-.Lkw_true:   .ascii "true"
-.Lkw_enum:   .ascii "enum"
-.Lkw_impl:   .ascii "impl"
-.Lkw_type:   .ascii "type"
-.Lkw_loop:   .ascii "loop"
-.Lkw_async:  .ascii "async"
-.Lkw_await:  .ascii "await"
-.Lkw_spawn:    .ascii "spawn"
-.Lkw_readonly: .ascii "readonly"
-.Lkw_continue: .ascii "continue"
-.Lkw_while:    .ascii "while"
-.Lkw_break:  .ascii "break"
-.Lkw_false:  .ascii "false"
-.Lkw_match:  .ascii "match"
-.Lkw_scope:  .ascii "scope"
-.Lkw_trait:  .ascii "trait"
-.Lkw_return: .ascii "return"
-.Lkw_struct: .ascii "struct"
-.Lkw_region: .ascii "region"

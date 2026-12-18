@@ -38,7 +38,7 @@ _rush_io_tokens:
     ldr w12, [x10, #TOK_KIND_OFF]
     ldr w13, [x10, #TOK_LEN_OFF]
     ldr x14, [x10, #TOK_PTR_OFF]
-    ldr x15, [x10, #TOK_EXTRA_OFF]
+    ldr w15, [x10, #TOK_EXTRA_OFF]
     sub x14, x14, x8
     orr x12, x12, x15, lsl #7
     orr x12, x12, x13, lsl #8

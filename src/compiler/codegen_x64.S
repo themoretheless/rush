@@ -817,7 +817,7 @@
     b.eq 9f
     mov w1, w0
     bl .Lx_cur_tok
-    ldr x9, [x0, #TOK_EXTRA_OFF]
+    ldr w9, [x0, #TOK_EXTRA_OFF]
     cbz x9, 2f
     cmp w1, #TOK_PLUS
     b.eq 2f
@@ -1141,7 +1141,7 @@
     b.hs 8f                         // EOF after operand -> always safe
     add x5, x4, x2, lsl #5
     ldr w6, [x5, #TOK_KIND_OFF]
-    ldr x7, [x5, #TOK_EXTRA_OFF]
+    ldr w7, [x5, #TOK_EXTRA_OFF]
     cmp w0, #4
     b.ne 1f
     cbz w6, 8f
@@ -2519,7 +2519,7 @@
     cmp w0, #TOK_IDENT
     b.ne 1f
     bl .Lx_cur_tok
-    ldr x9, [x0, #TOK_EXTRA_OFF]
+    ldr w9, [x0, #TOK_EXTRA_OFF]
     cbnz x9, 1f
     mov x21, x0
     bl .Lx_adv

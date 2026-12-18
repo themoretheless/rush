@@ -108,12 +108,14 @@
 #define MAX_RETURNS             128
 
 // Token layout (32 bytes):
-// [0]=kind (u32), [4]=len (u32), [8]=ptr (const char*), [16]=i64_val / f64_bits (u64), [24]=pad/flags (u64)
+// [0]=kind (u32), [4]=len (u32), [8]=ptr (const char*), [16]=i64_val / f64_bits / hash (u64),
+// [24]=saw_nl (u32, 0 or 1), [28]=line (u32, 1-based source line)
 #define TOK_KIND_OFF            0
 #define TOK_LEN_OFF             4
 #define TOK_PTR_OFF             8
 #define TOK_VAL_OFF             16
 #define TOK_EXTRA_OFF           24
+#define TOK_LINE_OFF            28
 #define TOK_SIZE                32
 
 // Token Kinds

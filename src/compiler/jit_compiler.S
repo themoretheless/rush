@@ -171,8 +171,6 @@
 #define COMP_BR_TARGET_FN       3632  // latest branch target patched in fn code region
 #define COMP_BLOCK_DISCARD      3640  // 1 inside while/loop block bodies whose stmt values are ignored
 #define COMP_STMT_DISCARD       3648  // 1 when evaluating a bare expr-statement in a discard block
-#define COMP_MOD_CT_COUNT       3656  // count of owned malloc'd module comptime buffers
-#define COMP_MOD_CT_BUFS        3664  // 16 * 8B: module comptime buffer pointers to free on release
 #define ISLAND_PERIOD_WORDS     131072
 #define ISLAND_SLOTS            128
 #define COMP_AOT_EXTERNALS      4194304
@@ -571,6 +569,8 @@
     .quad 0
 .Ljit_cache:
     .quad 0
+.Lcomp_atexit_done:
+    .long 0
 
 .section __TEXT,__text,regular,pure_instructions
 .align 2
@@ -649,17 +649,17 @@
 
 // w0 = kind at (pos + 1)
 .Lpeek_next_kind:
-    mov w0, #1
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
-    bl .Lpeek_at
-    cbz x0, 1f
-    ldr w0, [x0, #TOK_KIND_OFF]
-    ldp x29, x30, [sp], #16
+    ldr x1, [x19, #COMP_POS]
+    add x1, x1, #1
+    ldr x2, [x19, #COMP_TOK_CNT]
+    cmp x1, x2
+    b.hs 1f
+    ldr x0, [x19, #COMP_TOKS]
+    lsl x1, x1, #5
+    ldr w0, [x0, x1]
     ret
 1:
     mov w0, #TOK_EOF
-    ldp x29, x30, [sp], #16
     ret
 
 .Ladvance:
@@ -674,22 +674,25 @@
 
 // w0 = expected kind -> w0 = 1 matched & advanced, 0 otherwise
 .Lmatch:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    str x20, [sp, #16]
-    mov w20, w0
-    bl .Lpeek_kind
-    cmp w0, w20
+    ldr x1, [x19, #COMP_POS]
+    ldr x2, [x19, #COMP_TOK_CNT]
+    cmp x1, x2
+    b.hs 2f
+    ldr x3, [x19, #COMP_TOKS]
+    lsl x4, x1, #5
+    ldr w5, [x3, x4]
+    cmp w5, w0
     b.ne 1f
-    bl .Ladvance
+    add x1, x1, #1
+    str x1, [x19, #COMP_POS]
     mov w0, #1
-    ldr x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+    ret
+2:
+    cmp w0, #TOK_EOF
+    cset w0, eq
     ret
 1:
     mov w0, #0
-    ldr x20, [sp, #16]
-    ldp x29, x30, [sp], #32
     ret
 
 // w0 = expected kind -> records the failure if missing, returns 0 ok / -1 err
@@ -709,13 +712,61 @@
     ret
 
 .Lskip_semis:
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
+    ldr x1, [x19, #COMP_POS]
+    ldr x2, [x19, #COMP_TOK_CNT]
+    cmp x1, x2
+    b.hs 3f
+    ldr x3, [x19, #COMP_TOKS]
+    add x4, x3, x1, lsl #5
 1:
-    mov w0, #TOK_SEMI
-    bl .Lmatch
-    cbnz w0, 1b
-    ldp x29, x30, [sp], #16
+    ldr w5, [x4]
+    cmp w5, #TOK_SEMI
+    b.ne 2f
+    add x1, x1, #1
+    add x4, x4, #TOK_SIZE
+    cmp x1, x2
+    b.lo 1b
+2:
+    str x1, [x19, #COMP_POS]
+3:
+    ret
+
+// Leaf byte-equality helper: x0=a, x1=b, x2=len -> w0=1 if equal, 0 if not.
+// Uses only x0..x5.
+.Lbytes_eq:
+    cmp x2, #8
+    b.lo 4f
+1:
+    ldr x3, [x0], #8
+    ldr x4, [x1], #8
+    cmp x3, x4
+    b.ne 9f
+    sub x2, x2, #8
+    cmp x2, #8
+    b.hs 1b
+4:
+    tbz x2, #2, 2f
+    ldr w3, [x0], #4
+    ldr w4, [x1], #4
+    cmp w3, w4
+    b.ne 9f
+2:
+    tbz x2, #1, 3f
+    ldrh w3, [x0], #2
+    ldrh w4, [x1], #2
+    cmp w3, w4
+    b.ne 9f
+3:
+    tbz x2, #0, 8f
+    ldrb w3, [x0]
+    ldrb w4, [x1]
+    cmp w3, w4
+    b.ne 9f
+8:
+    mov w0, #1
+    ret
+9:
+    mov w0, #0
     ret
 
 // w0 = tok_eq_cstr(x0_tok, x1_cstr, w2_len) -> 1 eq, 0 ne
@@ -723,16 +774,9 @@
     ldr w3, [x0, #TOK_LEN_OFF]
     cmp w3, w2
     b.ne 1f
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
     ldr x0, [x0, #TOK_PTR_OFF]
-    mov w2, w2
     uxtw x2, w2
-    bl _memcmp
-    cmp w0, #0
-    cset w0, eq
-    ldp x29, x30, [sp], #16
-    ret
+    b .Lbytes_eq
 1:
     mov w0, #0
     ret
@@ -1343,7 +1387,7 @@
     cbz x0, 2f
     cmp w20, w22
     b.eq 10f
-    ldr x9, [x0, #TOK_EXTRA_OFF]
+    ldr w9, [x0, #TOK_EXTRA_OFF]
     cbnz x9, 2f
 10:
     ldr w21, [x0, #TOK_KIND_OFF]
@@ -1587,41 +1631,61 @@
 // =========================================================================
 
 // Find token x0_tok in locals array (x1_arr, x2_count), searching top-down
-// Returns x0 = LocalEntry* or 0
+// Returns x0 = LocalEntry* or 0 (leaf, zero stack frame)
 .Lfind_local_in:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x20, x21, [sp, #16]
-    stp x22, x23, [sp, #32]
-    mov x20, x0                 // tok
-    mov x21, x2                 // i = count
-    mov x22, x1                 // arr
+    cbz x2, 3f
+    ldr x6, [x0, #TOK_VAL_OFF]
+    ldr w7, [x0, #TOK_LEN_OFF]
+    ldr x8, [x0, #TOK_PTR_OFF]
+    lsl x9, x2, #5
+    add x9, x1, x9
 1:
-    cbz x21, 3f
-    sub x21, x21, #1
-    lsl x3, x21, #5
-    add x23, x22, x3
-    ldr x4, [x23, #LOC_HASH_OFF]
-    ldr x5, [x20, #TOK_VAL_OFF]
-    cmp x4, x5
+    sub x9, x9, #LOC_SIZE
+    ldr x10, [x9, #LOC_HASH_OFF]
+    cmp x10, x6
+    b.ne 2f
+    ldr w10, [x9, #LOC_LEN_OFF]
+    cmp w10, w7
+    b.ne 2f
+    ldr x11, [x9, #LOC_PTR_OFF]
+    mov x12, x8
+    uxtw x13, w7
+    cmp x13, #8
+    b.lo 4f
+11:
+    ldr x14, [x11], #8
+    ldr x15, [x12], #8
+    cmp x14, x15
+    b.ne 2f
+    sub x13, x13, #8
+    cmp x13, #8
+    b.hs 11b
+4:
+    tbz x13, #2, 5f
+    ldr w14, [x11], #4
+    ldr w15, [x12], #4
+    cmp w14, w15
+    b.ne 2f
+5:
+    tbz x13, #1, 6f
+    ldrh w14, [x11], #2
+    ldrh w15, [x12], #2
+    cmp w14, w15
+    b.ne 2f
+6:
+    tbz x13, #0, 7f
+    ldrb w14, [x11]
+    ldrb w15, [x12]
+    cmp w14, w15
+    b.ne 2f
+7:
+    mov x0, x9
+    ret
+2:
+    cmp x9, x1
     b.ne 1b
-    ldr w4, [x23, #LOC_LEN_OFF]
-    ldr w5, [x20, #TOK_LEN_OFF]
-    cmp w4, w5
-    b.ne 1b
-    ldr x0, [x23, #LOC_PTR_OFF]
-    ldr x1, [x20, #TOK_PTR_OFF]
-    uxtw x2, w4
-    bl _memcmp
-    cbnz w0, 1b
-    mov x0, x23
-    b 4f
 3:
     mov x0, #0
-4:
-    ldp x22, x23, [sp, #32]
-    ldp x20, x21, [sp, #16]
-    ldp x29, x30, [sp], #48
     ret
 
 // Helpers for flow-sensitive move/freeze tracking over up to 64 locals.
@@ -2215,8 +2279,9 @@
     b.ne 2f
     ldr x0, [x5, #FNDEF_PTR_OFF]
     ldr x1, [x20, #TOK_PTR_OFF]
-    bl _memcmp
-    cbnz w0, 2f
+    uxtw x2, w2
+    bl .Lbytes_eq
+    cbz w0, 2f
     cmp w27, #6
     b.ne .Lln_match
     lsl x5, x22, #6
@@ -2293,26 +2358,27 @@
     ldr w21, [x2, #SDEF_NFIELDS_OFF]
     add x22, x2, #SDEF_FIELDS_OFF
     mov x23, #0
+    ldr x11, [x20, #TOK_VAL_OFF]
+    ldr w12, [x20, #TOK_LEN_OFF]
+    ldr x13, [x20, #TOK_PTR_OFF]
 1:
     cmp x23, x21
     b.hs 3f
     lsl x3, x23, #5
     add x4, x22, x3
     ldr x5, [x4, #SFLD_HASH_OFF]
-    ldr x6, [x20, #TOK_VAL_OFF]
-    cmp x5, x6
+    cmp x5, x11
     b.ne 2f
     ldr w5, [x4, #SFLD_LEN_OFF]
-    ldr w6, [x20, #TOK_LEN_OFF]
-    cmp w5, w6
+    cmp w5, w12
     b.ne 2f
-    stp x4, xzr, [sp, #-16]!
+    mov x9, x4
     ldr x0, [x4, #SFLD_PTR_OFF]
-    ldr x1, [x20, #TOK_PTR_OFF]
+    mov x1, x13
     uxtw x2, w5
-    bl _memcmp
-    ldp x4, xzr, [sp], #16
-    cbnz w0, 2f
+    bl .Lbytes_eq
+    mov x4, x9
+    cbz w0, 2f
     ldr w9, [x4, #SFLD_PRIV_OFF]
     tbz w9, #0, 5f
     tbz w9, #2, 51f
@@ -2371,71 +2437,84 @@
 
 // Skip balanced { ... } starting at cur pos (if at '{', advances past matching '}')
 .Lskip_brace_block:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    str x20, [sp, #16]
-    bl .Lpeek_kind
-    cmp w0, #TOK_LBRACE
+    ldr x1, [x19, #COMP_POS]
+    ldr x2, [x19, #COMP_TOK_CNT]
+    cmp x1, x2
+    b.hs 9f
+    ldr x3, [x19, #COMP_TOKS]
+    add x4, x3, x1, lsl #5
+    ldr w5, [x4]
+    cmp w5, #TOK_LBRACE
     b.ne 9f
-    bl .Ladvance
-    mov w20, #1
+    add x1, x1, #1
+    add x4, x4, #TOK_SIZE
+    mov w6, #1
 1:
-    cbz w20, 9f
-    bl .Lpeek_kind
-    cbz w0, 9f
-    cmp w0, #TOK_LBRACE
+    cbz w6, 8f
+    cmp x1, x2
+    b.hs 8f
+    ldr w5, [x4]
+    cbz w5, 8f
+    cmp w5, #TOK_LBRACE
     b.ne 2f
-    add w20, w20, #1
+    add w6, w6, #1
     b 3f
 2:
-    cmp w0, #TOK_RBRACE
+    cmp w5, #TOK_RBRACE
     b.ne 3f
-    sub w20, w20, #1
+    sub w6, w6, #1
 3:
-    bl .Ladvance
+    add x1, x1, #1
+    add x4, x4, #TOK_SIZE
     b 1b
+8:
+    str x1, [x19, #COMP_POS]
 9:
-    ldr x20, [sp, #16]
-    ldp x29, x30, [sp], #32
     ret
 
 // Skip balanced ( ... ) starting at cur pos; returns w0 = 1 if any '=' at paren depth 1.
 .Lskip_paren_check_def:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    stp x20, x21, [sp, #16]
-    mov w21, #0
-    bl .Lpeek_kind
-    cmp w0, #TOK_LPAREN
+    mov w0, #0
+    ldr x1, [x19, #COMP_POS]
+    ldr x2, [x19, #COMP_TOK_CNT]
+    cmp x1, x2
+    b.hs 9f
+    ldr x3, [x19, #COMP_TOKS]
+    add x4, x3, x1, lsl #5
+    ldr w5, [x4]
+    cmp w5, #TOK_LPAREN
     b.ne 9f
-    bl .Ladvance
-    mov w20, #1
+    add x1, x1, #1
+    add x4, x4, #TOK_SIZE
+    mov w6, #1
 1:
-    cbz w20, 9f
-    bl .Lpeek_kind
-    cbz w0, 9f
-    cmp w0, #TOK_LPAREN
+    cbz w6, 8f
+    cmp x1, x2
+    b.hs 8f
+    ldr w5, [x4]
+    cbz w5, 8f
+    cmp w5, #TOK_LPAREN
     b.ne 2f
-    add w20, w20, #1
+    add w6, w6, #1
     b 3f
 2:
-    cmp w0, #TOK_RPAREN
+    cmp w5, #TOK_RPAREN
     b.ne 21f
-    sub w20, w20, #1
+    sub w6, w6, #1
     b 3f
 21:
-    cmp w20, #1
+    cmp w6, #1
     b.ne 3f
-    cmp w0, #TOK_EQ
+    cmp w5, #TOK_EQ
     b.ne 3f
-    mov w21, #1
+    mov w0, #1
 3:
-    bl .Ladvance
+    add x1, x1, #1
+    add x4, x4, #TOK_SIZE
     b 1b
+8:
+    str x1, [x19, #COMP_POS]
 9:
-    mov w0, w21
-    ldp x20, x21, [sp, #16]
-    ldp x29, x30, [sp], #32
     ret
 
 // Skip default argument expression after '=', stopping before ',' or ')' at delimiter depth 0.
@@ -2826,7 +2905,7 @@
     ldr w9, [x0, #TOK_KIND_OFF]
     cmp w9, #TOK_IDENT
     b.ne 1f
-    ldr x9, [x0, #TOK_EXTRA_OFF]
+    ldr w9, [x0, #TOK_EXTRA_OFF]
     cbnz x9, 1f
     mov w0, #1
     b 2f
@@ -3347,52 +3426,53 @@
     ldp x29, x30, [sp], #64
     ret
 
-// Heuristic scan inside function body tokens from cur pos: returns w0 = 1 if TOK_FLOAT or float/sqrt present
+// Heuristic scan inside function body tokens from cur pos: returns w0 = 1 if TOK_FLOAT present
+// Leaf, read-only (does not mutate COMP_POS).
 .Lfn_hint_float:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    stp x20, x21, [sp, #16]
-    ldr x20, [x19, #COMP_POS]
-    mov w21, #0
+    ldr x1, [x19, #COMP_POS]
+    ldr x2, [x19, #COMP_TOK_CNT]
+    ldr x3, [x19, #COMP_TOKS]
+    add x4, x3, x1, lsl #5
 1:
-    bl .Lpeek_kind
-    cbz w0, 8f
-    cmp w0, #TOK_LBRACE
+    cmp x1, x2
+    b.hs 8f
+    ldr w5, [x4]
+    cbz w5, 8f
+    cmp w5, #TOK_LBRACE
     b.eq 2f
-    bl .Ladvance
+    add x1, x1, #1
+    add x4, x4, #TOK_SIZE
     b 1b
 2:
-    bl .Ladvance
-    mov w21, #1                 // brace depth
+    add x1, x1, #1
+    add x4, x4, #TOK_SIZE
+    mov w6, #1
 3:
-    cbz w21, 8f
-    bl .Lpeek_kind
-    cbz w0, 8f
-    cmp w0, #TOK_LBRACE
+    cbz w6, 8f
+    cmp x1, x2
+    b.hs 8f
+    ldr w5, [x4]
+    cbz w5, 8f
+    cmp w5, #TOK_LBRACE
     b.ne 4f
-    add w21, w21, #1
+    add w6, w6, #1
     b 7f
 4:
-    cmp w0, #TOK_RBRACE
+    cmp w5, #TOK_RBRACE
     b.ne 5f
-    sub w21, w21, #1
+    sub w6, w6, #1
     b 7f
 5:
-    cmp w0, #TOK_FLOAT
+    cmp w5, #TOK_FLOAT
     b.ne 7f
-    str x20, [x19, #COMP_POS]
     mov w0, #1
-    ldp x20, x21, [sp, #16]
-    ldp x29, x30, [sp], #32
     ret
 7:
-    bl .Ladvance
+    add x1, x1, #1
+    add x4, x4, #TOK_SIZE
     b 3b
 8:
-    str x20, [x19, #COMP_POS]
     mov w0, #0
-    ldp x20, x21, [sp, #16]
-    ldp x29, x30, [sp], #32
     ret
 
 // Search only the specializations of this function. The list is
@@ -8050,15 +8130,7 @@
     b.lo 9f
     cmp x1, x3
     b.hs 9f
-    mov x0, #1
-1:
-    cmp x2, x1
-    b.hs 2f
-    ldrb w4, [x2], #1
-    cmp w4, #10
-    cinc x0, x0, eq
-    b 1b
-2:
+    ldr w0, [x0, #TOK_LINE_OFF]
     ret
 9:
     mov x0, #0
@@ -12983,7 +13055,7 @@
     cbnz w0, 10f
     bl .Lcur_tok
     cbz x0, .Lpr_has_end
-    ldr x9, [x0, #TOK_EXTRA_OFF]
+    ldr w9, [x0, #TOK_EXTRA_OFF]
     cbz x9, .Lpr_has_end
     // Newline ended the line right after '..' / '..=': reject '..=' on that '..=' token
     tbz w20, #0, 10f
@@ -14979,7 +15051,7 @@
     cmp w0, #TOK_IDENT
     b.ne 1f
     bl .Lcur_tok
-    ldr x9, [x0, #TOK_EXTRA_OFF]
+    ldr w9, [x0, #TOK_EXTRA_OFF]
     cbnz x9, 1f                 // newline before ident -> starts next stmt
     mov x22, x0
     ldr x21, [x19, #COMP_POS]
@@ -16321,7 +16393,7 @@
     b.eq 61f
     cbz w0, 61f
     bl .Lcur_tok
-    ldr x1, [x0, #TOK_EXTRA_OFF]
+    ldr w1, [x0, #TOK_EXTRA_OFF]
     cbnz x1, 61f                // newline after `return`
     ldr x9, [x19, #COMP_EXPECTED_TY]
     stp x9, xzr, [sp, #-16]!
@@ -17865,15 +17937,7 @@ _rush_asm_compile:
     b.lo 32f
     cmp x13, x15
     b.hs 32f
-    mov x11, #1
-33:
-    cmp x14, x13
-    b.hs 32f
-    ldrb w9, [x14], #1
-    cmp w9, #10
-    b.ne 33b
-    add x11, x11, #1
-    b 33b
+    ldr w11, [x12, #TOK_LINE_OFF]
 32:
     str x11, [x24, #24]
     b 38f
@@ -18308,18 +18372,6 @@ _rush_asm_try_constant:
     str xzr, [x19, #COMP_COMPTIME_BUF]
     bl _free
 .Lcr_no_ct_buf:
-    ldr x20, [x19, #COMP_MOD_CT_COUNT]
-    cbz x20, .Lcr_no_mod_ct
-.Lcr_mod_ct_loop:
-    sub x20, x20, #1
-    add x9, x19, #COMP_MOD_CT_BUFS
-    ldr x0, [x9, x20, lsl #3]
-    cbz x0, 1f
-    bl _free
-1:
-    cbnz x20, .Lcr_mod_ct_loop
-    str xzr, [x19, #COMP_MOD_CT_COUNT]
-.Lcr_no_mod_ct:
 
     ldr x20, [x19, #COMP_NFNS]
     cbz x20, 1f
@@ -18419,6 +18471,7 @@ _rush_asm_try_constant:
     mov x1, #COMP_SIZE
     bl _munmap
 6:
+    bl .Lensure_cache_atexit
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
@@ -18453,11 +18506,58 @@ _rush_asm_try_constant:
     ldaxr x10, [x8]
     stlxr w9, x0, [x8]
     cbnz w9, 1b
-    cbz x10, 2f
+    cbz x10, 3f
     mov x0, x10
     mov x1, #MAP_JIT_BYTES
     b _munmap
+3:
+    adrp x8, .Lcomp_atexit_done@PAGE
+    add x8, x8, .Lcomp_atexit_done@PAGEOFF
+    ldar w9, [x8]
+    cbz w9, .Lensure_cache_atexit
 2:
+    ret
+
+.Lcomp_jit_cache_fini:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    adrp x8, .Lcomp_cache@PAGE
+    add x8, x8, .Lcomp_cache@PAGEOFF
+    mov x9, #0
+    swpal x9, x0, [x8]
+    cbz x0, 1f
+    mov x1, #COMP_SIZE
+    bl _munmap
+1:
+    adrp x8, .Ljit_cache@PAGE
+    add x8, x8, .Ljit_cache@PAGEOFF
+    mov x9, #0
+    swpal x9, x0, [x8]
+    cbz x0, 2f
+    mov x1, #MAP_JIT_BYTES
+    bl _munmap
+2:
+    ldp x29, x30, [sp], #16
+    ret
+
+.Lensure_cache_atexit:
+    adrp x8, .Lcomp_atexit_done@PAGE
+    add x8, x8, .Lcomp_atexit_done@PAGEOFF
+    ldar w9, [x8]
+    cbnz w9, 9f
+    mov w10, #1
+    swpal w10, w9, [x8]
+    cbnz w9, 9f
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    adrp x0, .Lcomp_jit_cache_fini@PAGE
+    add x0, x0, .Lcomp_jit_cache_fini@PAGEOFF
+    mov x1, #0
+    adrp x2, ___dso_handle@PAGE
+    add x2, x2, ___dso_handle@PAGEOFF
+    bl ___cxa_atexit
+    ldp x29, x30, [sp], #16
+9:
     ret
 
 // Emit a debugger safepoint if COMP_DEBUG bit 8 is set and not inside eval (bit 10).
@@ -18502,14 +18602,7 @@ _rush_asm_try_constant:
     b.lo 2f
     cmp x21, x15
     b.hs 2f
-1:
-    cmp x14, x21
-    b.hs 2f
-    ldrb w9, [x14], #1
-    cmp w9, #10
-    b.ne 1b
-    add x22, x22, #1
-    b 1b
+    ldr w22, [x13, #TOK_LINE_OFF]
 2:
     ldr x9, [x19, #COMP_CUR_FN_IDX]
     cmp x9, #0

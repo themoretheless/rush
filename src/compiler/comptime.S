@@ -219,10 +219,77 @@
     ret
 
 // Helper: fast check if "comptime" or "derive_builder" appears anywhere in (x0=src, x1=len) -> w0 (1/0)
+// Uses NEON 16B/step scan for 'c' and 'd' + 64-bit word match.
 .Lct_has_comptime:
     cmp x1, #8
     b.lo 4f
+    movi v1.16b, #'c'
+    movi v2.16b, #'d'
+    movz x7, #('c' | ('o' << 8))
+    movk x7, #('m' | ('p' << 8)), lsl #16
+    movk x7, #('t' | ('i' << 8)), lsl #32
+    movk x7, #('m' | ('e' << 8)), lsl #48
     mov x3, #0
+.Lct_hc_vec:
+    add x9, x3, #16
+    cmp x9, x1
+    b.hi .Lct_hc_scalar
+    add x10, x0, x3
+    ld1 {v0.16b}, [x10]
+    cmeq v3.16b, v0.16b, v1.16b
+    cmeq v4.16b, v0.16b, v2.16b
+    orr v3.16b, v3.16b, v4.16b
+    shrn v5.8b, v3.8h, #4
+    fmov x11, d5
+    cbnz x11, .Lct_hc_vec_hit
+    mov x3, x9
+    b .Lct_hc_vec
+.Lct_hc_vec_hit:
+    rbit x12, x11
+    clz x13, x12
+    lsr x13, x13, #2
+    add x4, x3, x13
+    ldrb w5, [x0, x4]
+    cmp w5, #'c'
+    b.ne .Lct_hc_vec_d
+    add x14, x4, #8
+    cmp x14, x1
+    b.hi .Lct_hc_vec_next
+    ldr x6, [x0, x4]
+    cmp x6, x7
+    b.eq 7f
+    b .Lct_hc_vec_next
+.Lct_hc_vec_d:
+    add x14, x4, #14
+    cmp x14, x1
+    b.hi .Lct_hc_vec_next
+    add x6, x0, x4
+    ldr x14, [x6]
+    movz x15, #('d' | ('e' << 8))
+    movk x15, #('r' | ('i' << 8)), lsl #16
+    movk x15, #('v' | ('e' << 8)), lsl #32
+    movk x15, #('_' | ('b' << 8)), lsl #48
+    cmp x14, x15
+    b.ne .Lct_hc_vec_next
+    ldr w14, [x6, #8]
+    movz w15, #('u' | ('i' << 8))
+    movk w15, #('l' | ('d' << 8)), lsl #16
+    cmp w14, w15
+    b.ne .Lct_hc_vec_next
+    ldrh w14, [x6, #12]
+    movz w15, #('e' | ('r' << 8))
+    cmp w14, w15
+    b.eq 7f
+.Lct_hc_vec_next:
+    mov x14, #0xF
+    lsl x15, x13, #2
+    lsl x14, x14, x15
+    bic x11, x11, x14
+    cbnz x11, .Lct_hc_vec_hit
+    mov x3, x9
+    b .Lct_hc_vec
+
+.Lct_hc_scalar:
 1:
     cmp x3, x1
     b.hs 4f
@@ -237,53 +304,37 @@
     add x4, x3, #8
     cmp x4, x1
     b.hi 3f
-    add x6, x0, x3
-    ldrb w7, [x6, #1]
-    cmp w7, #'o'
-    b.ne 3f
-    ldrb w7, [x6, #2]
-    cmp w7, #'m'
-    b.ne 3f
-    ldrb w7, [x6, #3]
-    cmp w7, #'p'
-    b.ne 3f
-    ldrb w7, [x6, #4]
-    cmp w7, #'t'
-    b.ne 3f
-    ldrb w7, [x6, #5]
-    cmp w7, #'i'
-    b.ne 3f
-    ldrb w7, [x6, #6]
-    cmp w7, #'m'
-    b.ne 3f
-    ldrb w7, [x6, #7]
-    cmp w7, #'e'
-    b.ne 3f
-    mov w0, #1
-    ret
+    ldr x6, [x0, x3]
+    cmp x6, x7
+    b.eq 7f
+    b 3f
 5:
     add x4, x3, #14
     cmp x4, x1
     b.hi 3f
     add x6, x0, x3
-    adrp x7, .Lct_nm_db@PAGE
-    add x7, x7, .Lct_nm_db@PAGEOFF
-    mov x8, #1
-6:
-    cmp x8, #14
-    b.hs 7f
-    ldrb w9, [x6, x8]
-    ldrb w10, [x7, x8]
-    cmp w9, w10
+    ldr x14, [x6]
+    movz x15, #('d' | ('e' << 8))
+    movk x15, #('r' | ('i' << 8)), lsl #16
+    movk x15, #('v' | ('e' << 8)), lsl #32
+    movk x15, #('_' | ('b' << 8)), lsl #48
+    cmp x14, x15
     b.ne 3f
-    add x8, x8, #1
-    b 6b
-7:
-    mov w0, #1
-    ret
+    ldr w14, [x6, #8]
+    movz w15, #('u' | ('i' << 8))
+    movk w15, #('l' | ('d' << 8)), lsl #16
+    cmp w14, w15
+    b.ne 3f
+    ldrh w14, [x6, #12]
+    movz w15, #('e' | ('r' << 8))
+    cmp w14, w15
+    b.eq 7f
 3:
     add x3, x3, #1
     b 1b
+7:
+    mov w0, #1
+    ret
 4:
     mov w0, #0
     ret
@@ -330,28 +381,30 @@
 
 // Helper: parse identifier at CT_POS -> x0=ptr, x1=len (updates CT_POS)
 .Lct_parse_ident:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    stp x20, x21, [sp, #16]
-    ldr x20, [x19, #CT_POS]
-    mov x21, x20
+    ldr x9, [x19, #CT_POS]
+    ldr x10, [x19, #CT_LEN]
+    ldr x11, [x19, #CT_SRC]
+    mov x12, x9
 1:
-    ldr x9, [x19, #CT_LEN]
-    cmp x21, x9
+    cmp x12, x10
     b.hs 2f
-    ldr x10, [x19, #CT_SRC]
-    ldrb w0, [x10, x21]
-    bl .Lct_is_ident
-    cbz w0, 2f
-    add x21, x21, #1
+    ldrb w0, [x11, x12]
+    cmp w0, #'_'
+    b.eq 3f
+    sub w1, w0, #'0'
+    cmp w1, #10
+    b.lo 3f
+    orr w1, w0, #0x20
+    sub w1, w1, #'a'
+    cmp w1, #26
+    b.hs 2f
+3:
+    add x12, x12, #1
     b 1b
 2:
-    str x21, [x19, #CT_POS]
-    ldr x10, [x19, #CT_SRC]
-    add x0, x10, x20
-    sub x1, x21, x20
-    ldp x20, x21, [sp, #16]
-    ldp x29, x30, [sp], #32
+    str x12, [x19, #CT_POS]
+    add x0, x11, x9
+    sub x1, x12, x9
     ret
 
 // Helper: find macro by (x0=name_ptr, x1=name_len) -> x0=macro_ptr or 0

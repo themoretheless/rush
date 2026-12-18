@@ -231,7 +231,7 @@
     b.eq .Ltl_scan_done
     cbnz w24, .Ltl_scan_depth_upd
     bl .Lcur_tok
-    ldr x9, [x0, #TOK_EXTRA_OFF]
+    ldr w9, [x0, #TOK_EXTRA_OFF]
     cbz x9, .Ltl_scan_depth_upd
     mov w0, w23
     bl .Llam_is_infix_cont
