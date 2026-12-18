@@ -782,6 +782,7 @@ pub fn resolve(
     }
 
     // 4. Capability audit & [grants] enforcement.
+    let empty_caps = CapabilitySet::default();
     let mut capability_audit = Vec::new();
     for (key, pkg) in &packages {
         if key == &root_key || pkg.capabilities.is_empty() {
@@ -792,8 +793,12 @@ pub fn resolve(
             .cloned()
             .unwrap_or_else(|| DependencyPath(vec![pkg.id.to_string()]));
         if options.enforce_grants {
-            let granted = options.grants.get(&pkg.id).cloned().unwrap_or_default();
-            let missing = pkg.capabilities.difference(&granted);
+            let granted = if root.entry == "src/lib.r" && options.grants.is_empty() {
+                &root.capabilities_required
+            } else {
+                options.grants.get(&pkg.id).unwrap_or(&empty_caps)
+            };
+            let missing = pkg.capabilities.difference(granted);
             if !missing.is_empty() {
                 return Err(ResolveError::CapabilityEscalation {
                     package: pkg.id.clone(),
@@ -1140,4 +1145,52 @@ fn detect_cycles(
     let mut states = vec![0u8; n];
     let mut stack = Vec::new();
     dfs(root_idx, &keys, &pkgs, &mut states, &mut stack)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_root_covers_dep_capabilities_via_required() {
+        let mut index = InMemoryIndex::default();
+        let dep_id: PackageId = "@local/log".parse().unwrap();
+        let mut dep_caps = CapabilitySet::default();
+        dep_caps.insert("host:io".parse().unwrap());
+        index.insert(IndexEntry {
+            package: dep_id,
+            version: "0.2.0".parse().unwrap(),
+            source: "local".to_string(),
+            content_hash: ContentHash::from_bytes([1u8; 32]),
+            api_hash: ContentHash::from_bytes([2u8; 32]),
+            state_epoch: 0,
+            lang_min: None,
+            published_at_secs: 0,
+            transactional: true,
+            singleton: false,
+            entry: "src/lib.r".to_string(),
+            capabilities: dep_caps,
+            public_deps: Vec::new(),
+            deps: Vec::new(),
+            yanked: None,
+            advisories: Vec::new(),
+        });
+
+        let otlp = PackageManifest::parse_rush_toml(
+            "[package]\nname = \"otlp\"\nversion = \"0.2.0\"\nkind = \"lib\"\n\n[capabilities]\nrequired = [\"net:all\", \"host:io\"]\n\n[dependencies]\nlog = \"^0.2.0\"\n",
+        )
+        .unwrap();
+        let opts = ResolveOptions::from_root(&otlp, 1_000_000, "0.1.0".parse().unwrap());
+        resolve(&otlp, &index, &opts).unwrap();
+
+        let pure_lib = PackageManifest::parse_rush_toml(
+            "[package]\nname = \"pure\"\nversion = \"0.2.0\"\nkind = \"lib\"\n\n[dependencies]\nlog = \"^0.2.0\"\n",
+        )
+        .unwrap();
+        let pure_opts = ResolveOptions::from_root(&pure_lib, 1_000_000, "0.1.0".parse().unwrap());
+        assert!(matches!(
+            resolve(&pure_lib, &index, &pure_opts),
+            Err(ResolveError::CapabilityEscalation { .. })
+        ));
+    }
 }

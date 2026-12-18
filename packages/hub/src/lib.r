@@ -2,5 +2,6 @@
 
 pub mod store
 pub mod ingest
+pub mod otlp_ingest
 pub mod resources
 pub mod server

@@ -270,6 +270,28 @@ pub fn hub_emit_dashboard_html(mut b: u8_buf) -> int {
     return p
 }
 
+fn hub_handle_otlp_post(c: int, mut srv: HubServer, path_off: int, path_len: int, body_off: int, body_len: int) -> int {
+    mut rc = -2
+    if path_len == 10 && u8_eq(srv.rbuf, path_off, path_len, "/v1/traces") != 0 {
+        rc = hub_ingest_otlp_traces(srv.store, srv.rbuf, body_off, body_len)
+    } else if path_len == 8 && u8_eq(srv.rbuf, path_off, path_len, "/v1/logs") != 0 {
+        rc = hub_ingest_otlp_logs(srv.store, srv.rbuf, body_off, body_len)
+    } else if path_len == 11 && u8_eq(srv.rbuf, path_off, path_len, "/v1/metrics") != 0 {
+        rc = hub_ingest_otlp_metrics(srv.store, srv.rbuf, body_off, body_len)
+    } else {
+        return 0
+    }
+    if rc < 0 {
+        hub_send_json_msg(c, "400 Bad Request", 0, "invalid OTLP JSON payload", srv.jw)
+    } else {
+        jw_reset(srv.jw)
+        jw_begin_obj(srv.jw)
+        jw_end_obj(srv.jw)
+        hub_send_json_ok(c, srv.jw)
+    }
+    return 1
+}
+
 pub fn hub_server_handle_one(mut srv: HubServer, accept_timeout_ms: int) -> int {
     if srv.srv_fd < 0 { return -1 }
     let c = io_net_accept(srv.srv_fd, accept_timeout_ms)
@@ -378,6 +400,8 @@ pub fn hub_server_handle_one(mut srv: HubServer, accept_timeout_ms: int) -> int 
                     jw_key_raw(srv.jw, "ingested"); jw_i64(srv.jw, n_in)
                     jw_end_obj(srv.jw)
                     hub_send_json_ok(c, srv.jw)
+                } else if method == 2 && hub_handle_otlp_post(c, srv, path_off, path_len, body_off, body_len) != 0 {
+                    // handled OTLP/HTTP JSON endpoint
                 } else {
                     hub_send_json_msg(c, "404 Not Found", 0, "not found", srv.jw)
                 }

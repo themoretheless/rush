@@ -36,7 +36,7 @@ def main():
             cwd=root,
         )
         subdirs = [line.split()[0] for line in ws_list.stdout.splitlines() if line.strip()]
-        assert len(subdirs) == 12, f"expected 12 workspace packages, got {len(subdirs)}: {subdirs}"
+        assert len(subdirs) == 14, f"expected 14 workspace packages, got {len(subdirs)}: {subdirs}"
 
         run(
             [str(rush_pkg), "--manifest-dir", str(root), "--cache-dir", str(cache_dir), "workspace", "check"],

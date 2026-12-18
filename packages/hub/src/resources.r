@@ -581,9 +581,9 @@ pub fn hub_build_spawn_packed(stack: HubStack, idx: int, mut out: u8_buf, cap: i
     buf_copy(out, pos, stack.text, no, nl); pos += nl
     out[pos] = 0; pos += 1
 
-    // RUSH_HUB_URL & AIRBUG_HUB
+    // RUSH_HUB_URL, AIRBUG_HUB & standard OTLP/HTTP JSON env vars
     let hub_port = stack.meta[2]
-    if hub_port > 0 {
+    if hub_port > 0 && pos + 256 <= cap {
         u8_write_str(out, pos, "RUSH_HUB_URL=http://127.0.0.1:"); pos += 30
         pos += u8_write_int(out, pos, hub_port)
         out[pos] = 0; pos += 1
@@ -591,6 +591,12 @@ pub fn hub_build_spawn_packed(stack: HubStack, idx: int, mut out: u8_buf, cap: i
         u8_write_str(out, pos, "AIRBUG_HUB=http://127.0.0.1:"); pos += 28
         pos += u8_write_int(out, pos, hub_port)
         out[pos] = 0; pos += 1
+
+        u8_write_str(out, pos, "OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:"); pos += 45
+        pos += u8_write_int(out, pos, hub_port)
+        out[pos] = 0; pos += 1
+
+        pos = hub_pack_kv_prefix_val(out, pos, "OTEL_EXPORTER_OTLP_PROTOCOL", "http/json")
     }
 
     // Service discovery across all stack resources: SERVICES__<NAME>__<SCHEME> & CONNECTIONSTRINGS__<NAME>

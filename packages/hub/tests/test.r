@@ -90,6 +90,8 @@ fn test_stack_manifest_and_discovery() -> int {
     if plen <= 0 || argc[0] != 1 { return 206 }
     if t_has_substr(packed, plen, "OTEL_SERVICE_NAME=api") == 0 { return 207 }
     if t_has_substr(packed, plen, "RUSH_HUB_URL=http://127.0.0.1:8790") == 0 { return 208 }
+    if t_has_substr(packed, plen, "OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:8790") == 0 { return 217 }
+    if t_has_substr(packed, plen, "OTEL_EXPORTER_OTLP_PROTOCOL=http/json") == 0 { return 218 }
     if t_has_substr(packed, plen, "SERVICES__DB__TCP=127.0.0.1:5432") == 0 { return 209 }
     if t_has_substr(packed, plen, "CONNECTIONSTRINGS__DB=127.0.0.1:5432") == 0 { return 210 }
     if t_has_substr(packed, plen, "DB_PASSWORD=secret123") == 0 { return 211 }
@@ -238,6 +240,58 @@ fn test_http_server_and_healthcheck() -> int {
     return 0
 }
 
+fn test_otlp_http_ingest() -> int {
+    mut st = hub_store_new()
+    mut stack = hub_stack_new(0)
+    mut srv = hub_server_bind(0, st, stack)
+    let srv_fd = hub_server_fd(srv)
+    if srv_fd < 0 { return 501 }
+    let port = hub_server_port(srv)
+    if port <= 0 { return 502 }
+
+    let h = spawn hub_server_serve_n(srv, 7, 5000)
+    let ep = OtelEndpoint { host: "127.0.0.1", port: port, base_path: "", valid: 1 }
+
+    // 1. Export OTLP traces (root + child)
+    mut tr = otel_tracer_new("billing")
+    let root = otel_span_start("charge", otel_span_kind_server())
+    let child = otel_span_child(root, "pg.insert", otel_span_kind_client())
+    otel_span_end(tr, child, otel_status_ok(), "")
+    otel_span_end(tr, root, otel_status_ok(), "")
+    if otel_export_traces(ep, tr, 2000) != 200 { return 503 }
+
+    // 2. Export OTLP logs
+    mut lb = otel_log_batch_new("billing")
+    otel_log_record_traced(lb, log_level_error(), "card declined", root.trace_id, root.span_id)
+    if otel_export_logs(ep, lb, 2000) != 200 { return 504 }
+
+    // 3. Export OTLP metrics (gauge + counter)
+    mut m = otel_meter_new("billing")
+    otel_gauge_set(m, "queue_depth", "1", 12.0)
+    otel_counter_add(m, "charges_total", "1", 3.0)
+    if otel_export_metrics(ep, m, 2000) != 200 { return 505 }
+
+    // 4. Malformed OTLP JSON returns 400
+    mut resp = u8_buf(16384)
+    let rbad = t_http_exchange(port, 1, "/v1/traces", "{bad", resp, 16384)
+    if rbad <= 0 || t_has_substr(resp, rbad, "400 Bad Request") == 0 { return 506 }
+
+    // 5. Verify Hub API exposes ingested OTLP telemetry
+    let rt = t_http_exchange(port, 0, "/api/v1/traces", "", resp, 16384)
+    if rt <= 0 || t_has_substr(resp, rt, "pg.insert") == 0 || t_has_substr(resp, rt, root.trace_id) == 0 { return 507 }
+
+    let rl = t_http_exchange(port, 0, "/api/v1/logs", "", resp, 16384)
+    if rl <= 0 || t_has_substr(resp, rl, "card declined") == 0 || t_has_substr(resp, rl, "ERROR") == 0 { return 508 }
+
+    let rm = t_http_exchange(port, 0, "/api/v1/metrics", "", resp, 16384)
+    if rm <= 0 || t_has_substr(resp, rm, "queue_depth") == 0 || t_has_substr(resp, rm, "charges_total") == 0 { return 509 }
+
+    let handled = await h
+    io_close(srv_fd)
+    if handled != 7 { return 510 }
+    return 0
+}
+
 fn run_all_tests() -> int {
     mut rc = test_ingest_and_store()
     if rc != 0 { return rc }
@@ -246,6 +300,8 @@ fn run_all_tests() -> int {
     rc = test_process_spawn_and_live_ingest()
     if rc != 0 { return rc }
     rc = test_http_server_and_healthcheck()
+    if rc != 0 { return rc }
+    rc = test_otlp_http_ingest()
     if rc != 0 { return rc }
     return 0
 }
