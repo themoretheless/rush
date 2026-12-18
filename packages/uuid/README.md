@@ -44,7 +44,7 @@ if uuid_parse_buf(codec, out, 0, n36, pair) == 0 {
 
 ## Тесты и бенчмарк (macOS ARM64)
 
-### Тесты ([tests/test.r](file:///Users/themoretheless/Documents/Sources/rush/packages/uuid/tests/test.r)) — JIT и AOT ARM64 -> `0`
+### Тесты ([tests/test.r](tests/test.r)) — JIT и AOT ARM64 -> `0`
 
 1. Вектор RFC 9562 Appendix A.6 (`017f22e2-79b0-7cc3-98c4-dc0c0c07398f`), проверка `ts = 1645557742000`, `seq = 3267`, кодировка в Base32 (`01FWHE4YDGFK1SHH6W1G60EECF`), 16B wire, `uuid_nil` / `uuid_max` и unsigned 128-bit `uuid_cmp` через знаковую границу `0x7fff... < 0x8000...`.
 2. Монотонность `20 000` UUIDv7 (и бинарно, и строково в `36B` и `26B`), защита от отката часов назад (`-4s`) и sub-ms burst перенос (`5 000` ID на одном `unix_ms`).
@@ -54,7 +54,7 @@ if uuid_parse_buf(codec, out, 0, n36, pair) == 0 {
 6. `uuid_v7_batch(2048)` + 4 конкурентных потока (`spawn` / `--threads 4`) на общем `UuidSharedGen`: строгий локальный рост и 0 дубликатов.
 7. E2E связка `http` + `json` + `uuid`: `Uuid v7` -> `JsonWriter` -> HTTP -> `JsonReader` zero-copy срез `HttpExchange.resp_buf` -> `uuid_parse_buf` (JIT и AOT -> `0`).
 
-### Производительность ([bench/src/main.r](file:///Users/themoretheless/Documents/Sources/rush/packages/uuid/bench/src/main.r), 2M ops/kernel)
+### Производительность ([bench/src/main.r](bench/src/main.r), 2M ops/kernel)
 
 | Операция | JIT (`--io --threads 4`) | AOT (`clang -arch arm64 -O3`) |
 |---|---:|---:|

@@ -6,10 +6,10 @@
 - **Буферный эмиттер (`CgOut`, `cg_out_new`, `cg_emit_*`):** zero-allocation запись сгенерированного кода с отслеживанием переполнения (`cg_err_cap()` = `8`).
 - **Генератор конструкторов (`cg_emit_default_for`, `cg_emit_defaults`):** генерирует `${T}_default() -> ${T}` для любой разобранной схемы.
 
-Генераторы сериализации/десериализации поверх `codegen` вынесены в отдельный пакет [`serde`](file:///Users/themoretheless/Documents/Sources/rush/packages/serde/README.md).
+Генераторы сериализации/десериализации поверх `codegen` вынесены в отдельный пакет [`serde`](../serde/README.md).
 
 ## Файлы
 
-- [Rush.toml](file:///Users/themoretheless/Documents/Sources/rush/packages/codegen/Rush.toml) — манифест библиотеки (`kind = "lib"`)
-- [src/lib.r](file:///Users/themoretheless/Documents/Sources/rush/packages/codegen/src/lib.r) — парсер схем и эмиттер
-- [tests/test.r](file:///Users/themoretheless/Documents/Sources/rush/packages/codegen/tests/test.r) — юнит-тесты парсера, `CgOut`, ошибок и `cg_emit_defaults`
+- [Rush.toml](Rush.toml) — манифест библиотеки (`kind = "lib"`)
+- [src/lib.r](src/lib.r) — парсер схем и эмиттер
+- [tests/test.r](tests/test.r) — юнит-тесты парсера, `CgOut`, ошибок и `cg_emit_defaults`

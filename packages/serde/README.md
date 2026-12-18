@@ -1,6 +1,6 @@
 # `serde` — сериализация/десериализация и кодеки JSON / YAML на чистом Rush
 
-Пакет сериализации и десериализации поверх [`codegen`](file:///Users/themoretheless/Documents/Sources/rush/packages/codegen/README.md), [`json`](file:///Users/themoretheless/Documents/Sources/rush/packages/json/Rush.toml) и [`yaml`](file:///Users/themoretheless/Documents/Sources/rush/packages/yaml/Rush.toml) для схем любой величины (до 256 структур / 2048 полей без лимита `comptime`).
+Пакет сериализации и десериализации поверх [`codegen`](../codegen/README.md), [`json`](../json/Rush.toml) и [`yaml`](../yaml/Rush.toml) для схем любой величины (до 256 структур / 2048 полей без лимита `comptime`).
 
 ## Возможности
 
@@ -14,7 +14,7 @@
 
 ## Файлы
 
-- [Rush.toml](file:///Users/themoretheless/Documents/Sources/rush/packages/serde/Rush.toml) — манифест библиотеки (`kind = "lib"`, зависимость от `codegen`)
-- [src/lib.r](file:///Users/themoretheless/Documents/Sources/rush/packages/serde/src/lib.r) — рантайм-хелперы битовых масок и эмиттеры кодеков
-- [cli/Rush.toml](file:///Users/themoretheless/Documents/Sources/rush/packages/serde/cli/Rush.toml) и [cli/src/main.r](file:///Users/themoretheless/Documents/Sources/rush/packages/serde/cli/src/main.r) — CLI (`rush --io <cli> -- <schema.r> [all|json|yaml]`)
-- [tests/test.r](file:///Users/themoretheless/Documents/Sources/rush/packages/serde/tests/test.r) — юнит-тесты рантайм-хелперов и генератора
+- [Rush.toml](Rush.toml) — манифест библиотеки (`kind = "lib"`, зависимость от `codegen`)
+- [src/lib.r](src/lib.r) — рантайм-хелперы битовых масок и эмиттеры кодеков
+- [cli/Rush.toml](cli/Rush.toml) и [cli/src/main.r](cli/src/main.r) — CLI (`rush --io <cli> -- <schema.r> [all|json|yaml]`)
+- [tests/test.r](tests/test.r) — юнит-тесты рантайм-хелперов и генератора

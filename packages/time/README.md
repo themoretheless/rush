@@ -53,7 +53,7 @@ let _rc3 = dt_parse_http_date_any_str("Sunday, 06-Nov-94 08:49:37 GMT", tri)
 
 ## Тесты и бенчмарк (macOS ARM64)
 
-### Тесты ([tests/test.r](file:///Users/themoretheless/Documents/Sources/rush/packages/time/tests/test.r)) — 14 сьютов, JIT и AOT ARM64 -> `0`
+### Тесты ([tests/test.r](tests/test.r)) — 14 сьютов, JIT и AOT ARM64 -> `0`
 
 1. Якорные даты (`1970-01-01`, `1969-12-31`, `2000-02-29`, `1900-02-28`, `0001-01-01`, `2026-12-17`), **150 000 последовательных дней** (`1800`..`2210+`) round-trip + монотонность дня недели, клемпинг месяцев/високосных лет, отказ на невалидных датах.
 2. `TimeOnly` wrap через полночь (`23:30 + 1h`, `00:15 - 30m`), наносекундные компоненты, `dur_fmt_iso`, монотонный `Instant`.
@@ -71,7 +71,7 @@ let _rc3 = dt_parse_http_date_any_str("Sunday, 06-Nov-94 08:49:37 GMT", tri)
 14. ISO 8601 Week Date (`2026-W51-4`, `2020-W53-4`, `2020-W53-5`, `2020-W01-1`, отказ на `2025-W53-1`), кварталы/границы месяца и года, DST-aware `dt_add_days_in_tz` (23ч spring-forward / 25ч fall-back) и `dt_add_months_in_tz`.
 15. 4-пакетный E2E (`http` + `json` + `uuid` + `time`, 0 коллизий символов): UUIDv7 -> timestamp -> HTTP `Date` + JSON RFC 3339 + JSON RFC 9557 `[America/New_York]` -> zero-copy парсинг из `HttpExchange.resp_buf` (JIT и AOT -> `0`).
 
-### Производительность ([bench/src/main.r](file:///Users/themoretheless/Documents/Sources/rush/packages/time/bench/src/main.r), 2M ops/kernel)
+### Производительность ([bench/src/main.r](bench/src/main.r), 2M ops/kernel)
 
 | Операция | JIT (`--io --threads 4`) | AOT (`clang -arch arm64 -O3`) |
 |---|---:|---:|
@@ -90,7 +90,7 @@ let _rc3 = dt_parse_http_date_any_str("Sunday, 06-Nov-94 08:49:37 GMT", tri)
 
 ## Структура пакета
 
-- [Rush.toml](file:///Users/themoretheless/Documents/Sources/rush/packages/time/Rush.toml) — манифест с capability (`fs:read`, `host:io`)
-- [src/lib.r](file:///Users/themoretheless/Documents/Sources/rush/packages/time/src/lib.r) — точка входа и реэкспорт модулей (`core`, `civil`, `format`, `tz`, `pattern`, `standards`)
+- [Rush.toml](Rush.toml) — манифест с capability (`fs:read`, `host:io`)
+- [src/lib.r](src/lib.r) — точка входа и реэкспорт модулей (`core`, `civil`, `format`, `tz`, `pattern`, `standards`)
 - Подмодули: `core.r` (`Duration`/`Instant`), `civil.r` (`DateOnly`/`TimeOnly`/`DateTime`), `format.r` (`TimeCodec` и строгие парсеры), `tz.r` (`TimeZone` TZif/POSIX/IXDTF), `pattern.r` (`TimePattern`), `standards.r` (пресеты и DST-календарь)
-- [tests/test.r](file:///Users/themoretheless/Documents/Sources/rush/packages/time/tests/test.r) и [bench/src/main.r](file:///Users/themoretheless/Documents/Sources/rush/packages/time/bench/src/main.r)
+- [tests/test.r](tests/test.r) и [bench/src/main.r](bench/src/main.r)

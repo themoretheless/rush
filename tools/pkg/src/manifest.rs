@@ -458,9 +458,13 @@ impl PackageManifest {
         if let Some(grants_table) = doc.tables.get("grants") {
             has_root_only_sections = true;
             for (pkg_key, val) in grants_table {
-                let pkg: PackageId = pkg_key
-                    .parse()
-                    .map_err(|e| ParseError::new(val.line, format!("invalid grants key: {e}")))?;
+                let pkg: PackageId = if legacy_rush_toml {
+                    normalize_legacy_package_id(pkg_key, val.line)?
+                } else {
+                    pkg_key.parse().map_err(|e| {
+                        ParseError::new(val.line, format!("invalid grants key: {e}"))
+                    })?
+                };
                 let mut set = CapabilitySet::new();
                 for item in val.as_str_array()? {
                     let cap: Capability = item
@@ -476,9 +480,13 @@ impl PackageManifest {
         if let Some(ov_table) = doc.tables.get("overrides") {
             has_root_only_sections = true;
             for (pkg_key, val) in ov_table {
-                let pkg: PackageId = pkg_key.parse().map_err(|e| {
-                    ParseError::new(val.line, format!("invalid overrides key: {e}"))
-                })?;
+                let pkg: PackageId = if legacy_rush_toml {
+                    normalize_legacy_package_id(pkg_key, val.line)?
+                } else {
+                    pkg_key.parse().map_err(|e| {
+                        ParseError::new(val.line, format!("invalid overrides key: {e}"))
+                    })?
+                };
                 let path = match &val.kind {
                     TomlKind::Str(s) => s.clone(),
                     TomlKind::InlineTable(map) => map.get("path").cloned().ok_or_else(|| {
@@ -1743,5 +1751,31 @@ serde_codegen = { path = ".." }
 
         // Strict `rush.pkg` still rejects unscoped identifiers.
         assert!(PackageManifest::parse(lib_src).is_err());
+
+        let grants_src = r#"
+[package]
+name = "app_bench"
+version = "0.2.0"
+kind = "bin"
+
+[dependencies]
+http = { path = ".." }
+
+[grants]
+http = ["net:all", "fs:all"]
+"@local/time" = ["host:io"]
+
+[overrides]
+http = "../local_http"
+"@local/time" = { path = "../local_time" }
+"#;
+        let gm = PackageManifest::parse_rush_toml(grants_src).unwrap();
+        let http_id: PackageId = "@local/http".parse().unwrap();
+        let time_id: PackageId = "@local/time".parse().unwrap();
+        assert_eq!(gm.grants[&http_id].len(), 2);
+        assert_eq!(gm.grants[&time_id].len(), 1);
+        assert_eq!(gm.overrides[&http_id], "../local_http");
+        assert_eq!(gm.overrides[&time_id], "../local_time");
+        assert!(gm.validate(true).is_ok());
     }
 }

@@ -40,13 +40,13 @@ let errs = scope_close(sc_ref)
 ## Проверка (check, JIT и ARM64 AOT)
 
 ```sh
-/Users/themoretheless/Documents/Sources/rush/build/rush --check packages/lifecycle/src/lib.r
+./build/rush --check packages/lifecycle/src/lib.r
 cat packages/lifecycle/src/lib.r packages/lifecycle/tests/test.r > /tmp/lifecycle_suite.r
-/Users/themoretheless/Documents/Sources/rush/build/rush --check /tmp/lifecycle_suite.r
-/Users/themoretheless/Documents/Sources/rush/build/rush --threads 4 /tmp/lifecycle_suite.r
-/Users/themoretheless/Documents/Sources/rush/build/rush --emit-asm /tmp/lifecycle_suite.r > /tmp/lifecycle_suite.s
+./build/rush --check /tmp/lifecycle_suite.r
+./build/rush --threads 4 /tmp/lifecycle_suite.r
+./build/rush --emit-asm /tmp/lifecycle_suite.r > /tmp/lifecycle_suite.s
 clang -arch arm64 -Wl,-dead_strip /tmp/lifecycle_suite.s \
-  /Users/themoretheless/Documents/Sources/rush/build/obj/aot_main.o \
-  /Users/themoretheless/Documents/Sources/rush/build/librush_asm.a -o /tmp/lifecycle_suite_aot
+  ./build/obj/aot_main.o \
+  ./build/librush_asm.a -o /tmp/lifecycle_suite_aot
 /tmp/lifecycle_suite_aot
 ```

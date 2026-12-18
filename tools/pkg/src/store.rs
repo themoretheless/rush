@@ -154,6 +154,9 @@ fn collect_dir(
             format!("{rel_prefix}/{name}")
         };
         if is_dir {
+            if path.join("Rush.toml").is_file() || path.join("rush.pkg").is_file() {
+                continue;
+            }
             collect_dir(&path, &rel_posix, out)?;
         } else if is_file {
             validate_rel_path(&rel_posix)?;
@@ -317,7 +320,7 @@ impl CasStore {
         let target = Self::new(vendor_root.to_path_buf());
         let mut exported = 0usize;
         for pkg in &lockfile.packages {
-            if pkg.source.starts_with("override+") {
+            if pkg.source.starts_with("override+") || pkg.source.starts_with("path+") {
                 continue;
             }
             let files = self.get_tree(&pkg.content_hash)?;

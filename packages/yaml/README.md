@@ -45,11 +45,11 @@
 
 ## Структура пакета
 
-- [Rush.toml](file:///Users/themoretheless/Documents/Sources/rush/packages/yaml/Rush.toml) — манифест библиотеки (`kind = "lib"`, `rush = "^0.1.0"`)
-- [src/lib.r](file:///Users/themoretheless/Documents/Sources/rush/packages/yaml/src/lib.r) — точка входа и реэкспорт модулей (`core`, `tape`, `reader`, `writer`, `stream`, `derive`)
+- [Rush.toml](Rush.toml) — манифест библиотеки (`kind = "lib"`, `rush = "^0.1.0"`)
+- [src/lib.r](src/lib.r) — точка входа и реэкспорт модулей (`core`, `tape`, `reader`, `writer`, `stream`, `derive`)
 - Подмодули: `core.r` (схема YAML 1.2 + SWAR/NEON), `tape.r` (`YamlTape`), `reader.r` (`YamlReader`), `writer.r` (`YamlWriter`), `stream.r` (`YamlRing4`, `YamlDocStream`, `yaml_par_parse_docs`), `derive.r` (`derive_yaml!`)
-- [tests/test.r](file:///Users/themoretheless/Documents/Sources/rush/packages/yaml/tests/test.r) — тесты YAML 1.2, блочных/flow-структур, якорей/алиасов, многодокументности, `YamlReader`, `YamlWriter` и async/parallel конвейеров
-- [bench/Rush.toml](file:///Users/themoretheless/Documents/Sources/rush/packages/yaml/bench/Rush.toml) и [bench/src/main.r](file:///Users/themoretheless/Documents/Sources/rush/packages/yaml/bench/src/main.r) — нативные бенчмарки
+- [tests/test.r](tests/test.r) — тесты YAML 1.2, блочных/flow-структур, якорей/алиасов, многодокументности, `YamlReader`, `YamlWriter` и async/parallel конвейеров
+- [bench/Rush.toml](bench/Rush.toml) и [bench/src/main.r](bench/src/main.r) — нативные бенчмарки
 
 ## Compile-Time кодогенерация (`derive_yaml!`)
 
@@ -67,4 +67,4 @@ mut w = yw_new(1024, 32)
 Service_to_yaml_doc(w, s)
 ```
 
-Генерирует `yaml_default_${T}`, `${T}_to_yaml`, `${T}_to_yaml_doc`, `${T}_from_yaml_into`, `${T}_from_yaml_tape` (с авто-разыменованием якорей/алиасов) и вложенные хуки. Для крупных схем доступен AOT-генератор [`serde`](file:///Users/themoretheless/Documents/Sources/rush/packages/serde/README.md) поверх [`codegen`](file:///Users/themoretheless/Documents/Sources/rush/packages/codegen/README.md).
+Генерирует `yaml_default_${T}`, `${T}_to_yaml`, `${T}_to_yaml_doc`, `${T}_from_yaml_into`, `${T}_from_yaml_tape` (с авто-разыменованием якорей/алиасов) и вложенные хуки. Для крупных схем доступен AOT-генератор [`serde`](../serde/README.md) поверх [`codegen`](../codegen/README.md).

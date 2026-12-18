@@ -518,6 +518,7 @@ pub fn new_project(dir: &Path, name: &PackageId, is_bin: bool) -> Result<PathBuf
     init_project_with_kind(dir, name, is_bin)
 }
 
+#[allow(clippy::result_large_err)]
 fn read_root_manifest_source(dir: &Path) -> Result<(PathBuf, String), OpsError> {
     let toml_path = dir.join("Rush.toml");
     let pkg_path = dir.join("rush.pkg");
@@ -668,6 +669,58 @@ pub struct LocalAndCasIndex {
     last_error: Mutex<Option<OpsError>>,
 }
 
+fn relative_path_between(base: &Path, target: &Path) -> Option<String> {
+    use std::path::Component;
+
+    let base_comps: Vec<_> = base.components().collect();
+    let target_comps: Vec<_> = target.components().collect();
+
+    if let (Some(b0 @ (Component::Prefix(_) | Component::RootDir)), t0) =
+        (base_comps.first(), target_comps.first())
+        && t0 != Some(b0)
+    {
+        return None;
+    }
+
+    let common = base_comps
+        .iter()
+        .zip(target_comps.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+
+    let mut parts = Vec::new();
+    for c in &base_comps[common..] {
+        if matches!(c, Component::Normal(_)) {
+            parts.push("..");
+        }
+    }
+    for c in &target_comps[common..] {
+        match c {
+            Component::Normal(os) => parts.push(os.to_str()?),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    if parts.is_empty() {
+        Some(".".to_string())
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+fn rebase_local_dep_paths(deps: &mut [DependencySpec], base_dir: &Path) {
+    for d in deps {
+        if let Some(rel) = &d.path {
+            let p = Path::new(rel);
+            if !p.is_absolute() {
+                let joined = base_dir.join(p);
+                let resolved = fs::canonicalize(&joined).unwrap_or(joined);
+                d.path = Some(resolved.to_string_lossy().into_owned());
+            }
+        }
+    }
+}
+
 impl LocalAndCasIndex {
     /// Creates an online index backed by `GitPackageIndex` that populates `cas_store`.
     pub fn online(
@@ -752,17 +805,20 @@ impl LocalAndCasIndex {
         } else {
             self.project_dir.join(p)
         };
-        let files = read_dir_tree(&dir)?;
-        let manifest = parse_manifest_from_tree(&files, &dir.display().to_string())?;
+        let canon_dir = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        let files = read_dir_tree(&canon_dir)?;
+        let mut manifest = parse_manifest_from_tree(&files, &canon_dir.display().to_string())?;
         manifest.validate_for_git_repo()?;
         if manifest.name != dep.package {
             return Err(OpsError::InvalidArgument(format!(
                 "{origin_prefix} at '{}' declares package {}, expected {}",
-                dir.display(),
+                canon_dir.display(),
                 manifest.name,
                 dep.package
             )));
         }
+        rebase_local_dep_paths(&mut manifest.public_dependencies, &canon_dir);
+        rebase_local_dep_paths(&mut manifest.dependencies, &canon_dir);
 
         let version = if manifest.version_explicit {
             manifest.version.clone()
@@ -783,10 +839,20 @@ impl LocalAndCasIndex {
             .expect("mutex")
             .insert((manifest.name.clone(), version.clone()), files);
 
+        let source = if origin_prefix == "path" {
+            let canon_root =
+                fs::canonicalize(&self.project_dir).unwrap_or_else(|_| self.project_dir.clone());
+            let rel = relative_path_between(&canon_root, &canon_dir)
+                .unwrap_or_else(|| canon_dir.display().to_string());
+            format!("path+{rel}")
+        } else {
+            format!("{origin_prefix}+{rel_or_abs_path}")
+        };
+
         Ok(IndexEntry {
             package: manifest.name,
             version,
-            source: format!("{origin_prefix}+{rel_or_abs_path}"),
+            source,
             content_hash,
             api_hash,
             state_epoch: manifest.state_epoch,
@@ -816,16 +882,38 @@ impl LocalAndCasIndex {
             if !locked_matches_dep(pkg, dep) {
                 continue;
             }
-            let files = match self.cas_read.get_tree(&pkg.content_hash) {
-                Ok(files) => files,
-                Err(StoreError::MissingEntry(_)) => {
-                    return Err(OpsError::OfflineCacheMiss {
-                        package: pkg.id.clone(),
-                        version: pkg.version.clone(),
-                        hash: pkg.content_hash,
-                    });
+            let files = if let Some(local_path) = pkg
+                .source
+                .strip_prefix("path+")
+                .or_else(|| pkg.source.strip_prefix("override+"))
+            {
+                let p = Path::new(local_path);
+                let dir = if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    self.project_dir.join(p)
+                };
+                let files = read_dir_tree(&dir)?;
+                let actual = hash_source_tree(&files);
+                if actual != pkg.content_hash {
+                    return Err(OpsError::Store(StoreError::CorruptedEntry {
+                        expected: pkg.content_hash,
+                        actual,
+                    }));
                 }
-                Err(other) => return Err(OpsError::Store(other)),
+                files
+            } else {
+                match self.cas_read.get_tree(&pkg.content_hash) {
+                    Ok(files) => files,
+                    Err(StoreError::MissingEntry(_)) => {
+                        return Err(OpsError::OfflineCacheMiss {
+                            package: pkg.id.clone(),
+                            version: pkg.version.clone(),
+                            hash: pkg.content_hash,
+                        });
+                    }
+                    Err(other) => return Err(OpsError::Store(other)),
+                }
             };
 
             let entry_rel = parse_manifest_from_tree(&files, &pkg.id.to_string())
@@ -904,6 +992,15 @@ fn locked_matches_dep(pkg: &LockedPackage, dep: &DependencySpec) -> bool {
             GitRef::Channel(ch) => locked_git.channel.as_deref() == Some(ch.as_str()),
             GitRef::Rev(oid) => &locked_git.commit == oid,
             GitRef::Tag(_) => true,
+        }
+    } else if dep.path.is_some() {
+        if !pkg.source.starts_with("path+") {
+            return false;
+        }
+        if dep.req == VersionReq::Compatible(Version::new(0, 0, 0)) {
+            true
+        } else {
+            dep.req.matches(&pkg.version)
         }
     } else {
         dep.req.matches(&pkg.version)
@@ -1317,7 +1414,11 @@ pub fn verify_project_with_options(
     let mut verified_signatures = 0usize;
 
     for pkg in &lock.packages {
-        if let Some(ov_path) = pkg.source.strip_prefix("override+") {
+        if let Some(ov_path) = pkg
+            .source
+            .strip_prefix("override+")
+            .or_else(|| pkg.source.strip_prefix("path+"))
+        {
             let p = Path::new(ov_path);
             let dir = if p.is_absolute() {
                 p.to_path_buf()
@@ -2168,7 +2269,7 @@ pub fn discover_rush_compiler(explicit: Option<&Path>) -> Result<PathBuf, OpsErr
     if let Ok(exe) = std::env::current_exe()
         && let Some(exe_dir) = exe.parent()
     {
-        for name in ["rush-asm", "rush"] {
+        for name in ["rush", "rush-asm"] {
             let candidate = exe_dir.join(name);
             if candidate.is_file() {
                 return Ok(candidate);
@@ -2196,13 +2297,9 @@ pub fn discover_rush_compiler(explicit: Option<&Path>) -> Result<PathBuf, OpsErr
             }
         }
     }
-    let fallback = Path::new("/Users/themoretheless/Documents/Sources/rush/build/rush");
-    if fallback.is_file() {
-        return Ok(fallback.to_path_buf());
-    }
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            for name in ["rush-asm", "rush"] {
+            for name in ["rush", "rush-asm"] {
                 let candidate = dir.join(name);
                 if candidate.is_file() {
                     return Ok(candidate);

@@ -2170,6 +2170,240 @@ fn cli_canonical_rush_toml_git_publish_tlog_and_real_packages() {
             dir.display()
         );
     }
+
+    for rel in [
+        "http/bench",
+        "json/bench",
+        "time/bench",
+        "uuid/bench",
+        "yaml/bench",
+        "serde/cli",
+    ] {
+        let dir = packages_root.join(rel);
+        let cache_dir = tmp.path().join("sub_cache");
+        let paths = rush_pkg::ProjectPaths {
+            project_dir: dir.clone(),
+            cache_dir,
+            vendor_dir: None,
+        };
+        let bundle = rush_pkg::bundle_project(&paths, false, 500_000, "0.1.0".parse().unwrap())
+            .unwrap_or_else(|e| panic!("failed to bundle {}: {e}", dir.display()));
+        let emitted = bundle.emit_rush_program().unwrap();
+        assert!(!emitted.is_empty(), "empty bundle for {}", dir.display());
+    }
+}
+
+#[test]
+fn transitive_and_diamond_relative_path_deps_resolve_and_bundle() {
+    let tmp = TempDir::new("diamond_path");
+    let root = tmp.path();
+    let app = root.join("nested/app");
+    let b = root.join("mid/b");
+    let c = root.join("shared/c");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::create_dir_all(b.join("src")).unwrap();
+    fs::create_dir_all(c.join("src")).unwrap();
+
+    fs::write(
+        c.join("Rush.toml"),
+        "[package]\nname = \"c\"\nversion = \"0.2.0\"\nkind = \"lib\"\n",
+    )
+    .unwrap();
+    fs::write(
+        c.join("src/lib.r"),
+        "export fn c_num() -> int { return 40 }\n",
+    )
+    .unwrap();
+
+    fs::write(
+        b.join("Rush.toml"),
+        "[package]\nname = \"b\"\nversion = \"0.2.0\"\nkind = \"lib\"\n\n[dependencies]\nc = { path = \"../../shared/c\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        b.join("src/lib.r"),
+        "export fn b_num() -> int { return c_num() + 2 }\n",
+    )
+    .unwrap();
+
+    fs::write(
+        app.join("Rush.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.2.0\"\nkind = \"bin\"\n\n[dependencies]\nb = { path = \"../../mid/b\" }\nc = { path = \"../../shared/c\" }\n",
+    )
+    .unwrap();
+    fs::write(app.join("src/main.r"), "b_num() + c_num()\n").unwrap();
+
+    let paths = rush_pkg::ProjectPaths {
+        project_dir: app,
+        cache_dir: root.join("cache"),
+        vendor_dir: None,
+    };
+    let bundle =
+        rush_pkg::bundle_project(&paths, false, 500_000, "0.1.0".parse().unwrap()).unwrap();
+    let emitted = bundle.emit_rush_program().unwrap();
+    assert!(emitted.contains("fn c_num()"));
+    assert!(emitted.contains("fn b_num()"));
+    assert!(emitted.contains("b_num() + c_num()"));
+}
+
+#[test]
+fn path_deps_portable_lock_verify_offline_and_vendor() {
+    let tmp = TempDir::new("path_lock");
+    let root = tmp.path();
+    let app = root.join("nested/app");
+    let mid = root.join("mid/b");
+    let shared = root.join("shared/c");
+    let cache = root.join("cache");
+    let vendor_out = root.join("vendor_out");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::create_dir_all(mid.join("src")).unwrap();
+    fs::create_dir_all(shared.join("src")).unwrap();
+
+    fs::write(
+        shared.join("Rush.toml"),
+        "[package]\nname = \"c\"\nversion = \"0.2.0\"\nkind = \"lib\"\n",
+    )
+    .unwrap();
+    fs::write(
+        shared.join("src/lib.r"),
+        "export fn c_num() -> int { return 40 }\n",
+    )
+    .unwrap();
+
+    fs::write(
+        mid.join("Rush.toml"),
+        "[package]\nname = \"b\"\nversion = \"0.2.0\"\nkind = \"lib\"\n\n[dependencies]\nc = { path = \"../../shared/c\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        mid.join("src/lib.r"),
+        "export fn b_num() -> int { return c_num() + 2 }\n",
+    )
+    .unwrap();
+
+    fs::write(
+        app.join("Rush.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.2.0\"\nkind = \"bin\"\n\n[dependencies]\nb = { path = \"../../mid/b\" }\nc = { path = \"../../shared/c\" }\n",
+    )
+    .unwrap();
+    fs::write(app.join("src/main.r"), "b_num() + c_num()\n").unwrap();
+
+    let app_s = app.to_string_lossy().to_string();
+    let cache_s = cache.to_string_lossy().to_string();
+    let vendor_s = vendor_out.to_string_lossy().to_string();
+
+    // 1. `sync` writes portable relative `path+...` entries in Rush.lock (no host-specific prefix).
+    let sync_out = assert_cli_ok(&["--manifest-dir", &app_s, "--cache-dir", &cache_s, "sync"]);
+    assert!(sync_out.contains("synced 2 package(s)"));
+    let lock_text = fs::read_to_string(app.join("Rush.lock")).unwrap();
+    assert!(lock_text.contains("source = \"path+../../mid/b\""));
+    assert!(lock_text.contains("source = \"path+../../shared/c\""));
+    assert!(!lock_text.contains("source = \"path+/"));
+
+    // 2. `verify`, `sync --frozen --offline`, and `vendor` all succeed on `path+` locks.
+    let ver_out = assert_cli_ok(&["--manifest-dir", &app_s, "--cache-dir", &cache_s, "verify"]);
+    assert!(ver_out.contains("verified 2 locked package(s)"));
+
+    let off_out = assert_cli_ok(&[
+        "--manifest-dir",
+        &app_s,
+        "--cache-dir",
+        &cache_s,
+        "sync",
+        "--frozen",
+        "--offline",
+    ]);
+    assert!(off_out.contains("lock_updated=false"));
+
+    let vend_out = assert_cli_ok(&[
+        "--manifest-dir",
+        &app_s,
+        "--cache-dir",
+        &cache_s,
+        "vendor",
+        "--out",
+        &vendor_s,
+    ]);
+    assert!(vend_out.contains("vendored 0 package(s)"));
+
+    // 3. Tampering with a `path+` dependency invalidates both `verify` and `--frozen --offline`.
+    fs::write(
+        shared.join("src/lib.r"),
+        "export fn c_num() -> int { return 999 }\n",
+    )
+    .unwrap();
+    let bad_verify = run_cli(&["--manifest-dir", &app_s, "--cache-dir", &cache_s, "verify"]);
+    assert!(!bad_verify.status.success());
+    assert!(String::from_utf8_lossy(&bad_verify.stderr).contains("corrupted CAS entry"));
+
+    let bad_offline = run_cli(&[
+        "--manifest-dir",
+        &app_s,
+        "--cache-dir",
+        &cache_s,
+        "sync",
+        "--frozen",
+        "--offline",
+    ]);
+    assert!(!bad_offline.status.success());
+    assert!(String::from_utf8_lossy(&bad_offline.stderr).contains("corrupted CAS entry"));
+}
+
+#[test]
+fn nested_subpackage_sync_and_verify_excludes_child_package() {
+    let tmp = TempDir::new("nested_subpkg");
+    let root = tmp.path();
+    let parent = root.join("parent");
+    let bench = parent.join("bench");
+    let cache = root.join("cache");
+    fs::create_dir_all(parent.join("src")).unwrap();
+    fs::create_dir_all(bench.join("src")).unwrap();
+
+    fs::write(
+        parent.join("Rush.toml"),
+        "[package]\nname = \"parent\"\nversion = \"0.2.0\"\nkind = \"lib\"\n",
+    )
+    .unwrap();
+    fs::write(
+        parent.join("src/lib.r"),
+        "export fn p_val() -> int { return 7 }\n",
+    )
+    .unwrap();
+
+    fs::write(
+        bench.join("Rush.toml"),
+        "[package]\nname = \"parent_bench\"\nversion = \"0.2.0\"\nkind = \"bin\"\n\n[dependencies]\nparent = { path = \"..\" }\n",
+    )
+    .unwrap();
+    fs::write(bench.join("src/main.r"), "p_val()\n").unwrap();
+
+    let bench_s = bench.to_string_lossy().to_string();
+    let cache_s = cache.to_string_lossy().to_string();
+
+    let sync_out = assert_cli_ok(&["--manifest-dir", &bench_s, "--cache-dir", &cache_s, "sync"]);
+    assert!(sync_out.contains("synced 1 package(s)"));
+    let lock_text = fs::read_to_string(bench.join("Rush.lock")).unwrap();
+    assert!(lock_text.contains("source = \"path+..\""));
+
+    let ver_out = assert_cli_ok(&[
+        "--manifest-dir",
+        &bench_s,
+        "--cache-dir",
+        &cache_s,
+        "verify",
+    ]);
+    assert!(ver_out.contains("verified 1 locked package(s)"));
+
+    let off_out = assert_cli_ok(&[
+        "--manifest-dir",
+        &bench_s,
+        "--cache-dir",
+        &cache_s,
+        "sync",
+        "--frozen",
+        "--offline",
+    ]);
+    assert!(off_out.contains("lock_updated=false"));
 }
 
 #[test]
@@ -2191,13 +2425,21 @@ fn virtual_workspace_root_lists_and_checks_members() {
         "[package]\nname = \"alpha\"\nversion = \"0.2.0\"\nkind = \"lib\"\n",
     )
     .unwrap();
-    fs::write(pkg_a.join("src/lib.r"), "export fn a_val() -> int { return 1 }\n").unwrap();
+    fs::write(
+        pkg_a.join("src/lib.r"),
+        "export fn a_val() -> int { return 1 }\n",
+    )
+    .unwrap();
     fs::write(
         pkg_b.join("Rush.toml"),
         "[package]\nname = \"beta\"\nversion = \"0.2.0\"\nkind = \"lib\"\n\n[dependencies]\nalpha = { path = \"../alpha\" }\n",
     )
     .unwrap();
-    fs::write(pkg_b.join("src/lib.r"), "export fn b_val() -> int { return a_val() + 1 }\n").unwrap();
+    fs::write(
+        pkg_b.join("src/lib.r"),
+        "export fn b_val() -> int { return a_val() + 1 }\n",
+    )
+    .unwrap();
 
     let members = rush_pkg::list_workspace_packages(ws).unwrap();
     assert_eq!(members.len(), 2);

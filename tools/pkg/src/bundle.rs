@@ -1231,7 +1231,8 @@ mod tests {
             capability_audit: Vec::new(),
         };
 
-        let bundle = ModuleBundle::build(&graph, &root_files, &InMemorySourceProvider::new()).unwrap();
+        let bundle =
+            ModuleBundle::build(&graph, &root_files, &InMemorySourceProvider::new()).unwrap();
         let emitted = bundle.emit_rush_program().unwrap();
         assert!(emitted.starts_with("use math\n"));
         assert_eq!(emitted.matches("use math\n").count(), 1);

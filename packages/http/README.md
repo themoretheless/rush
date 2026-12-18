@@ -3,8 +3,8 @@
 Библиотека высокопроизводительного HTTP/1.1, HTTPS (TLS 1.3 + ALPN `"h2"`), потокового чтения, HTTP/2 (`h2c` / `h2`) и HTTP/3 поверх QUIC (`h3` / RFC 9114 + QPACK RFC 9204) клиента для Rush 0.1.0 с минимальными/нулевыми аллокациями на горячем пути:
 
 - **Модульная архитектура поверх `crypto`, `encoding`, `compress`:**
-  - Базовые примитивы вынесены в отдельные пакеты без лишних зависимостей: [`crypto`](file:///Users/themoretheless/Documents/Sources/rush/packages/crypto/README.md) (`sha256`, `md5`, `crc32`, `adler32`), [`encoding`](file:///Users/themoretheless/Documents/Sources/rush/packages/encoding/README.md) (`base64`, `url`) и [`compress`](file:///Users/themoretheless/Documents/Sources/rush/packages/compress/README.md) (`inflate`, `deflate`, `gzip`), с полным сохранением совместимости `http_*` обёрток.
-  - Сам пакет [src/lib.r](file:///Users/themoretheless/Documents/Sources/rush/packages/http/src/lib.r) разбит на 16 подмодулей по зонам ответственности: `core`, `cts`, `exchange`, `pool`, `h1`, `stream`, `async_pool`, `h2`, `h3`, `context`, `handlers`, `cookies`, `decompress`, `auth`, `content`, `client`.
+  - Базовые примитивы вынесены в отдельные пакеты без лишних зависимостей: [`crypto`](../crypto/README.md) (`sha256`, `md5`, `crc32`, `adler32`), [`encoding`](../encoding/README.md) (`base64`, `url`) и [`compress`](../compress/README.md) (`inflate`, `deflate`, `gzip`), с полным сохранением совместимости `http_*` обёрток.
+  - Сам пакет [src/lib.r](src/lib.r) разбит на 16 подмодулей по зонам ответственности: `core`, `cts`, `exchange`, `pool`, `h1`, `stream`, `async_pool`, `h2`, `h3`, `context`, `handlers`, `cookies`, `decompress`, `auth`, `content`, `client`.
 - **Синглтон-фабрика `HttpFactory` и единый асинхронный/потоковый клиент `Http`:**
   - Одна синглтон-фабрика на приложение (`http_factory()` / `http_factory_with_ca(...)`), разделяющая keep-alive пулы, TLS/QUIC контексты и кэш протоколов по `(host, port)`.
   - Настройка через `{}` литерал `HttpOptions { ... }` без обязательного указания версии (режим в стиле C#): авто-выбор `HTTP/3 -> HTTP/2 (ALPN "h2") -> HTTP/1.1` с нулевыми лишними хендшейками (подсадка живого TLS-сокета в keep-alive пул при откате), авто-апгрейд по заголовку `Alt-Svc: h3` и политиками `http_policy_{auto,or_lower,or_higher,exact}` при едином коде (`get_async` / `post_async` / `await_any` / `await_req`, `batch_get`, `stream_get` / `stream_read` / `stream_close`).
@@ -313,7 +313,7 @@ http3_ctx_close(qctx)
 
 ### 5. Zero-copy интеграция с `json` (`derive_json!`)
 
-`http` проектировался для прямой связки с `json`: `JsonReader` парсит тело ответа прямо из `ex.resp_buf` по смещению `[boff .. boff + blen]` без преобразования в `str` (при текстовой конкатенации подключайте `http/src/lib.r` первым из-за `use math` в строке 1).
+`http` проектировался для прямой связки с `json`: `JsonReader` парсит тело ответа прямо из `ex.resp_buf` по смещению `[boff .. boff + blen]` без преобразования в `str` (при сборке через `rush-pkg` директива `use math` автоматически поднимается в начало программы).
 
 ### 6. Основные символы API
 
