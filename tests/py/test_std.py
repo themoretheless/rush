@@ -1,13 +1,16 @@
 """Run native standard modules through JIT, AOT, and the public C ABI."""
 from pathlib import Path
 import ctypes as ct
+import http.server
 import math
+import os
 import re
 import random
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import zlib
 
 root = Path(__file__).resolve().parents[2]
@@ -815,6 +818,121 @@ Early{a:2}.sec() + Holder{b:Box<int>{v:1}}.b.hidden() + await c.async_sec()
         lib.rush_asm_free(prog2)
 
 
+def airbug_hub_sdk():
+    captured = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length).decode("utf-8")
+            captured.append((self.path, body))
+            resp = b'{"ok":true,"ingested":1}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+        def log_message(self, fmt, *args):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        src = tmp / "airbug_hub_sdk.r"
+        src.write_text(f"""use airbug
+
+fn eq_str(a: str, b: str) -> int {{
+    if len(a) != len(b) {{ return 0 }}
+    if len(a) == 0 {{ return 1 }}
+    mut ba = u8_buf(len(a))
+    u8_write_str(ba, 0, a)
+    return u8_eq(ba, 0, len(a), b)
+}}
+
+mut s = ab_suite("hub_sdk")
+let root = ab_span_start(s, "root_op")
+let child = ab_span_child(s, root, "child_op")
+let tp_root = ab_traceparent(root)
+let tp = ab_traceparent(child)
+if len(tp_root) != 55 || len(tp) != 55 {{ return 101 }}
+mut broot = u8_buf(64)
+mut btp = u8_buf(64)
+u8_write_str(broot, 0, tp_root)
+u8_write_str(btp, 0, tp)
+if u8_eq(btp, 0, 3, "00-") == 0 || btp[35] != 45 || u8_eq(btp, 52, 3, "-01") == 0 {{ return 102 }}
+for i in irange(3, 35) {{
+    if broot[i] != btp[i] {{ return 103 }}
+}}
+mut diff_span = 0
+for i in irange(36, 52) {{
+    if broot[i] != btp[i] {{ diff_span = 1 }}
+}}
+if diff_span == 0 {{ return 104 }}
+ab_span_end(s, child, 1)
+ab_span_end(s, root, 1)
+
+if eq_str(ab_hub_url(), "http://127.0.0.1:{port}") == 0 {{ return 107 }}
+if eq_str(ab_service_url("api"), "http://127.0.0.1:3001") == 0 {{ return 108 }}
+if eq_str(ab_service_url("cache"), "127.0.0.1:6379") == 0 {{ return 109 }}
+if eq_str(ab_conn_str("db"), "postgres://local/db") == 0 {{ return 110 }}
+if eq_str(ab_conn_str("LegacyDb"), "sqlite://legacy.db") == 0 {{ return 111 }}
+if ab_hub_push_line("127.0.0.1", {port}, "@@AIRBUG|LOG|s|t|INFO|1|hello") != 1 {{ return 112 }}
+return 1337
+""")
+        env1 = dict(os.environ)
+        env1.pop("RUSH_HUB_URL", None)
+        env1["RUSH_HUB_URL"] = f"http://127.0.0.1:{port}"
+        env1["AIRBUG_HUB"] = "http://127.0.0.1:9"
+        env1["SERVICES__API__HTTP"] = "http://127.0.0.1:3001"
+        env1["SERVICES__CACHE__TCP"] = "127.0.0.1:6379"
+        env1["CONNECTIONSTRINGS__DB"] = "postgres://local/db"
+        env1["ConnectionStrings__LegacyDb"] = "sqlite://legacy.db"
+
+        p_jit = subprocess.run([str(rush), "--io", str(src)], capture_output=True, text=True, env=env1, cwd=tmp, timeout=30)
+        assert p_jit.returncode == 0 and p_jit.stdout.splitlines()[-1].strip() == "1337", (p_jit.returncode, p_jit.stdout, p_jit.stderr)
+        spans = {
+            parts[7]: parts
+            for ln in p_jit.stdout.splitlines()
+            if ln.startswith("@@AIRBUG|SPAN|")
+            for parts in [ln.split("|")]
+        }
+        assert "root_op" in spans and "child_op" in spans, spans
+        assert spans["child_op"][4] == spans["root_op"][4], spans
+        assert spans["child_op"][6] == spans["root_op"][5], spans
+        assert spans["child_op"][5] != spans["root_op"][5], spans
+
+        exe = binary(src, io=True)
+        p_aot = subprocess.run([str(exe)], capture_output=True, text=True, env=env1, cwd=tmp, timeout=30)
+        assert p_aot.returncode == 0 and p_aot.stdout.splitlines()[-1].strip() == "1337", (p_aot.returncode, p_aot.stdout, p_aot.stderr)
+        assert "@@AIRBUG|SPAN|hub_sdk|" in p_aot.stdout and "|child_op|" in p_aot.stdout
+
+        assert captured == [
+            ("/api/v1/ingest/airbug", "@@AIRBUG|LOG|s|t|INFO|1|hello\n"),
+            ("/api/v1/ingest/airbug", "@@AIRBUG|LOG|s|t|INFO|1|hello\n"),
+        ], captured
+
+        fb_src = tmp / "airbug_hub_fallback.r"
+        fb_src.write_text("""use airbug
+mut b = u8_buf(64)
+let u = ab_hub_url()
+if len(u) != 21 { return 1 }
+u8_write_str(b, 0, u)
+if u8_eq(b, 0, 21, "http://127.0.0.1:7777") == 0 { return 2 }
+return 1337
+""")
+        env2 = dict(os.environ)
+        env2.pop("RUSH_HUB_URL", None)
+        env2["AIRBUG_HUB"] = "http://127.0.0.1:7777"
+        p_fb = subprocess.run([str(rush), "--io", str(fb_src)], capture_output=True, text=True, env=env2, cwd=tmp, timeout=30)
+        assert p_fb.returncode == 0 and p_fb.stdout.strip() == "1337", (p_fb.returncode, p_fb.stdout, p_fb.stderr)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 with tempfile.TemporaryDirectory() as directory:
     tmp = Path(directory)
     compare(root / "tests/rush/std_checks.r", b"1337\n")
@@ -847,6 +965,7 @@ with tempfile.TemporaryDirectory() as directory:
     cache_oracle()
     transformer_oracle()
     gguf_and_f32_transformer_oracle()
+    airbug_hub_sdk()
     embedded("tests/rush/std_checks.r")
     embedded("tests/rush/structures.r")
     example("mesh", 960, 640)

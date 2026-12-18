@@ -118,6 +118,7 @@ def main():
             "packages/uuid/bench",
             "packages/yaml/bench",
             "packages/serde/cli",
+            "packages/hub/cli",
         ]
         for sub_rel in subpkgs:
             sub_dir = root / sub_rel

@@ -642,40 +642,46 @@ pub fn hub_healthcheck_tcp(port: int, timeout_ms: int) -> int {
 }
 
 pub fn hub_healthcheck_http(port: int, path_buf: u8_buf, path_off: int, path_len: int, timeout_ms: int) -> int {
-    if port <= 0 { return 0 }
+    if port <= 0 || path_len < 0 || path_len > 400 { return 0 }
     let fd = io_net_dial("127.0.0.1", port, timeout_ms)
     if fd < 0 { return 0 }
-    mut req = u8_buf(512)
-    mut p = u8_write_str(req, 0, "GET ")
-    if path_len > 0 {
-        buf_copy(req, p, path_buf, path_off, path_len)
-        p += path_len
-    } else {
-        req[p] = 47 // '/'
-        p += 1
-    }
-    p += u8_write_str(req, p, " HTTP/1.1")
-    req[p] = 13; req[p + 1] = 10; p += 2
-    p += u8_write_str(req, p, "Host: 127.0.0.1")
-    req[p] = 13; req[p + 1] = 10; p += 2
-    p += u8_write_str(req, p, "Connection: close")
-    req[p] = 13; req[p + 1] = 10; p += 2
-    req[p] = 13; req[p + 1] = 10; p += 2
+    mut ok = 0
+    region {
+        mut req = u8_buf(512)
+        mut p = u8_write_str(req, 0, "GET ")
+        if path_len > 0 {
+            buf_copy(req, p, path_buf, path_off, path_len)
+            p += path_len
+        } else {
+            req[p] = 47 // '/'
+            p += 1
+        }
+        p += u8_write_str(req, p, " HTTP/1.1")
+        req[p] = 13; req[p + 1] = 10; p += 2
+        p += u8_write_str(req, p, "Host: 127.0.0.1")
+        req[p] = 13; req[p + 1] = 10; p += 2
+        p += u8_write_str(req, p, "Connection: close")
+        req[p] = 13; req[p + 1] = 10; p += 2
+        req[p] = 13; req[p + 1] = 10; p += 2
 
-    mut off = 0
-    while off < p {
-        let wn = io_net_write(fd, req, off, p - off, timeout_ms)
-        if wn <= 0 { io_close(fd); return 0 }
-        off += wn
-    }
+        mut off = 0
+        mut write_ok = 1
+        while off < p {
+            let wn = io_net_write(fd, req, off, p - off, timeout_ms)
+            if wn <= 0 { write_ok = 0; break }
+            off += wn
+        }
 
-    mut resp = u8_buf(256)
-    let rn = io_net_read(fd, resp, 0, 255, timeout_ms)
+        if write_ok != 0 {
+            mut resp = u8_buf(256)
+            let rn = io_net_read(fd, resp, 0, 255, timeout_ms)
+            if rn >= 12 && u8_eq(resp, 0, 7, "HTTP/1.") != 0 && resp[8] == 32 && resp[9] == 50 {
+                ok = 1
+            }
+        }
+    }
     io_close(fd)
-    if rn >= 12 && u8_eq(resp, 0, 7, "HTTP/1.") != 0 && resp[8] == 32 && resp[9] == 50 {
-        return 1
-    }
-    return 0
+    return ok
 }
 
 pub fn hub_resource_start(mut stack: HubStack, idx: int) -> int {
@@ -707,49 +713,51 @@ pub fn hub_resource_drain_logs(mut stack: HubStack, mut st: HubStore, idx: int, 
     let fd = stack.res[base + 17]
     if fd < 0 { return 0 }
 
-    mut pfd = u8_buf(8)
-    pfd[0] = fd & 255
-    pfd[1] = (fd >> 8) & 255
-    pfd[2] = (fd >> 16) & 255
-    pfd[3] = (fd >> 24) & 255
-    pfd[4] = 1 // POLLIN
-
     mut total_read = 0
-    mut wait_ms = timeout_ms
-    let stride = stack.meta[5]
-    let log_base = idx * stride
-    mut rounds = 0
-    while rounds < 16 {
-        pfd[6] = 0
-        pfd[7] = 0
-        let ready = io_poll(pfd, 1, wait_ms)
-        wait_ms = 0
-        if ready <= 0 { break }
-        let nr = io_read(fd, stack.scratch, 0, 4096)
-        if nr <= 0 { break }
-        total_read += nr
+    region {
+        mut pfd = u8_buf(8)
+        pfd[0] = fd & 255
+        pfd[1] = (fd >> 8) & 255
+        pfd[2] = (fd >> 16) & 255
+        pfd[3] = (fd >> 24) & 255
+        pfd[4] = 1 // POLLIN
 
-        // Auto-ingest @@AIRBUG|* lines emitted to stdout/stderr
-        hub_ingest_bytes(st, stack.scratch, 0, nr)
+        mut wait_ms = timeout_ms
+        let stride = stack.meta[5]
+        let log_base = idx * stride
+        mut rounds = 0
+        while rounds < 16 {
+            pfd[6] = 0
+            pfd[7] = 0
+            let ready = io_poll(pfd, 1, wait_ms)
+            wait_ms = 0
+            if ready <= 0 { break }
+            let nr = io_read(fd, stack.scratch, 0, 4096)
+            if nr <= 0 { break }
+            total_read += nr
 
-        // Append to per-resource 16 KiB console buffer
-        mut used = stack.res[base + 22]
-        if used + nr > stride {
-            used = 0
-        }
-        mut copy_n = nr
-        if copy_n > stride { copy_n = stride }
-        buf_copy(stack.logs, log_base + used, stack.scratch, 0, copy_n)
-        stack.res[base + 22] = used + copy_n
+            // Auto-ingest @@AIRBUG|* lines emitted to stdout/stderr
+            hub_ingest_bytes(st, stack.scratch, 0, nr)
 
-        mut i = 0
-        while i < nr {
-            if stack.scratch[i] == 10 {
-                stack.res[base + 23] = stack.res[base + 23] + 1
+            // Append to per-resource 16 KiB console buffer
+            mut used = stack.res[base + 22]
+            if used + nr > stride {
+                used = 0
             }
-            i += 1
+            mut copy_n = nr
+            if copy_n > stride { copy_n = stride }
+            buf_copy(stack.logs, log_base + used, stack.scratch, 0, copy_n)
+            stack.res[base + 22] = used + copy_n
+
+            mut i = 0
+            while i < nr {
+                if stack.scratch[i] == 10 {
+                    stack.res[base + 23] = stack.res[base + 23] + 1
+                }
+                i += 1
+            }
+            rounds += 1
         }
-        rounds += 1
     }
     return total_read
 }

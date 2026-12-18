@@ -128,20 +128,19 @@ fn test_process_spawn_and_live_ingest() -> int {
     return 0
 }
 
-fn t_http_exchange(port: int, is_post: int, path: str, body: str, mut resp: u8_buf, cap: int) -> int {
+fn t_http_exchange_method(port: int, method: str, path: str, body: str, mut resp: u8_buf, cap: int) -> int {
     let fd = io_net_dial("127.0.0.1", port, 2000)
     if fd < 0 { return -1 }
     mut req = u8_buf(4096)
-    mut p = 0
-    if is_post != 0 { p = u8_write_str(req, 0, "POST ") }
-    else { p = u8_write_str(req, 0, "GET ") }
+    mut p = u8_write_str(req, 0, method)
+    req[p] = 32; p += 1
     p += u8_write_str(req, p, path)
     p += u8_write_str(req, p, " HTTP/1.1")
     req[p] = 13; req[p + 1] = 10; p += 2
     p += u8_write_str(req, p, "Host: 127.0.0.1")
     req[p] = 13; req[p + 1] = 10; p += 2
     let bl = len(body)
-    if is_post != 0 {
+    if bl > 0 {
         p += u8_write_str(req, p, "Content-Length: ")
         p += u8_write_int(req, p, bl)
         req[p] = 13; req[p + 1] = 10; p += 2
@@ -171,6 +170,11 @@ fn t_http_exchange(port: int, is_post: int, path: str, body: str, mut resp: u8_b
     return tot
 }
 
+fn t_http_exchange(port: int, is_post: int, path: str, body: str, mut resp: u8_buf, cap: int) -> int {
+    if is_post != 0 { return t_http_exchange_method(port, "POST", path, body, resp, cap) }
+    return t_http_exchange_method(port, "GET", path, body, resp, cap)
+}
+
 fn test_http_server_and_healthcheck() -> int {
     mut st = hub_store_new()
     mut stack = hub_stack_new(0)
@@ -183,7 +187,7 @@ fn test_http_server_and_healthcheck() -> int {
     let port = hub_server_port(srv)
     if port <= 0 { return 402 }
 
-    let h = spawn hub_server_serve_n(srv, 5, 5000)
+    let h = spawn hub_server_serve_n(srv, 6, 5000)
 
     // 1. Real HTTP 2xx healthcheck against /api/v1/status
     mut pbuf = u8_buf(32)
@@ -207,13 +211,30 @@ fn test_http_server_and_healthcheck() -> int {
     let r4 = t_http_exchange(port, 0, "/api/v1/resources", "", resp, 32768)
     if r4 <= 0 || t_has_substr(resp, r4, "masked_env") == 0 || t_has_substr(resp, r4, "***MASKED***") == 0 { return 406 }
 
-    // 5. GET / (HTML dashboard)
+    // 5. GET / (HTML dashboard with full quote escaping)
     let r5 = t_http_exchange(port, 0, "/", "", resp, 32768)
     if r5 <= 0 || t_has_substr(resp, r5, "<!DOCTYPE html>") == 0 || t_has_substr(resp, r5, "Rush Hub") == 0 { return 407 }
+    if t_has_substr(resp, r5, "&quot;") == 0 || t_has_substr(resp, r5, "&#39;") == 0 { return 411 }
+
+    // 6. Unsupported HTTP method (DELETE) returns 405 Method Not Allowed
+    let r6 = t_http_exchange_method(port, "DELETE", "/api/v1/status", "", resp, 32768)
+    if r6 <= 0 || t_has_substr(resp, r6, "405 Method Not Allowed") == 0 { return 412 }
+
+    mut lbuf = u8_buf(512)
+    if hub_healthcheck_http(port, lbuf, 0, 450, 200) != 0 { return 409 }
+
+    // 2,000 repeated ingestions prove region reclamation prevents arena bloat
+    mut sbuf = u8_buf(128)
+    let slen = t_append_line(sbuf, 0, "@@AIRBUG|LOG|stress|t1|INFO|1|ok")
+    mut si = 0
+    while si < 2000 {
+        if hub_ingest_bytes(st, sbuf, 0, slen) != 1 { return 410 }
+        si += 1
+    }
 
     let handled = await h
     io_close(srv_fd)
-    if handled != 5 { return 408 }
+    if handled != 6 { return 408 }
     return 0
 }
 

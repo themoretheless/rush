@@ -107,89 +107,83 @@ pub fn hub_ingest_line(mut st: HubStore, buf: u8_buf, start: int, end: int) -> i
     if e - s < 10 { return 0 }
     if u8_eq(buf, s, 9, "@@AIRBUG|") == 0 { return 0 }
 
-    mut offs = i64_buf(24)
-    mut lens = i64_buf(24)
-    let nf = hub_split_pipes(buf, s, e, offs, lens, 22)
-    if nf < 3 { return 0 }
+    mut ingested = 0
+    region {
+        mut offs = i64_buf(24)
+        mut lens = i64_buf(24)
+        let nf = hub_split_pipes(buf, s, e, offs, lens, 22)
+        if nf >= 3 {
+            let k_off = offs[1]
+            let k_len = lens[1]
 
-    let k_off = offs[1]
-    let k_len = lens[1]
-
-    if hub_slice_eq(buf, k_off, k_len, "SPAN") != 0 && nf >= 11 {
-        mut args = i64_buf(16)
-        mut k = 0
-        while k < 6 {
-            args[k * 2] = offs[2 + k]
-            args[k * 2 + 1] = lens[2 + k]
-            k += 1
+            if hub_slice_eq(buf, k_off, k_len, "SPAN") != 0 && nf >= 11 {
+                mut args = i64_buf(16)
+                mut k = 0
+                while k < 6 {
+                    args[k * 2] = offs[2 + k]
+                    args[k * 2 + 1] = lens[2 + k]
+                    k += 1
+                }
+                args[12] = hub_parse_i64(buf, offs[8], lens[8])
+                args[13] = hub_parse_i64(buf, offs[9], lens[9])
+                args[14] = hub_parse_i64(buf, offs[10], lens[10])
+                hub_store_add_span(st, buf, args)
+                ingested = 1
+            } else if hub_slice_eq(buf, k_off, k_len, "LOG") != 0 && nf >= 7 {
+                mut args = i64_buf(10)
+                args[0] = offs[2]; args[1] = lens[2]
+                args[2] = offs[3]; args[3] = lens[3]
+                args[4] = offs[4]; args[5] = lens[4]
+                args[6] = offs[6]; args[7] = lens[6]
+                args[8] = hub_parse_i64(buf, offs[5], lens[5])
+                hub_store_add_log(st, buf, args)
+                ingested = 1
+            } else if hub_slice_eq(buf, k_off, k_len, "METRIC") != 0 && nf >= 8 {
+                mut args = i64_buf(8)
+                args[0] = offs[2]; args[1] = lens[2]
+                args[2] = offs[4]; args[3] = lens[4]
+                args[4] = offs[6]; args[5] = lens[6]
+                args[6] = hub_parse_i64(buf, offs[7], lens[7])
+                let val = hub_parse_f64(buf, offs[5], lens[5])
+                hub_store_add_metric(st, buf, args, val)
+                ingested = 1
+            } else if hub_slice_eq(buf, k_off, k_len, "TEST_END") != 0 && nf >= 6 {
+                mut tst = 2
+                if hub_slice_eq(buf, offs[4], lens[4], "pass") != 0 {
+                    tst = 0
+                } else if hub_slice_eq(buf, offs[4], lens[4], "fail") != 0 {
+                    tst = 1
+                }
+                mut args = i64_buf(8)
+                args[0] = offs[2]; args[1] = lens[2]
+                args[2] = offs[3]; args[3] = lens[3]
+                args[4] = tst
+                args[5] = hub_parse_i64(buf, offs[5], lens[5])
+                if nf >= 7 {
+                    args[6] = offs[6]
+                    args[7] = lens[6]
+                }
+                hub_store_add_test(st, buf, args)
+                ingested = 1
+            } else if hub_slice_eq(buf, k_off, k_len, "BENCH") != 0 && nf >= 16 {
+                mut args = i64_buf(6)
+                args[0] = offs[2]; args[1] = lens[2]
+                args[2] = offs[3]; args[3] = lens[3]
+                args[4] = hub_parse_i64(buf, offs[15], lens[15])
+                if nf >= 19 {
+                    args[5] = hub_parse_i64(buf, offs[18], lens[18])
+                }
+                mut vals = f64_buf(4)
+                vals[0] = hub_parse_f64(buf, offs[4], lens[4])
+                vals[1] = hub_parse_f64(buf, offs[5], lens[5])
+                vals[2] = hub_parse_f64(buf, offs[6], lens[6])
+                vals[3] = hub_parse_f64(buf, offs[9], lens[9])
+                hub_store_add_bench(st, buf, args, vals)
+                ingested = 1
+            }
         }
-        args[12] = hub_parse_i64(buf, offs[8], lens[8])
-        args[13] = hub_parse_i64(buf, offs[9], lens[9])
-        args[14] = hub_parse_i64(buf, offs[10], lens[10])
-        hub_store_add_span(st, buf, args)
-        return 1
     }
-
-    if hub_slice_eq(buf, k_off, k_len, "LOG") != 0 && nf >= 7 {
-        mut args = i64_buf(10)
-        args[0] = offs[2]; args[1] = lens[2]
-        args[2] = offs[3]; args[3] = lens[3]
-        args[4] = offs[4]; args[5] = lens[4]
-        args[6] = offs[6]; args[7] = lens[6]
-        args[8] = hub_parse_i64(buf, offs[5], lens[5])
-        hub_store_add_log(st, buf, args)
-        return 1
-    }
-
-    if hub_slice_eq(buf, k_off, k_len, "METRIC") != 0 && nf >= 8 {
-        mut args = i64_buf(8)
-        args[0] = offs[2]; args[1] = lens[2]
-        args[2] = offs[4]; args[3] = lens[4]
-        args[4] = offs[6]; args[5] = lens[6]
-        args[6] = hub_parse_i64(buf, offs[7], lens[7])
-        let val = hub_parse_f64(buf, offs[5], lens[5])
-        hub_store_add_metric(st, buf, args, val)
-        return 1
-    }
-
-    if hub_slice_eq(buf, k_off, k_len, "TEST_END") != 0 && nf >= 6 {
-        mut tst = 2
-        if hub_slice_eq(buf, offs[4], lens[4], "pass") != 0 {
-            tst = 0
-        } else if hub_slice_eq(buf, offs[4], lens[4], "fail") != 0 {
-            tst = 1
-        }
-        mut args = i64_buf(8)
-        args[0] = offs[2]; args[1] = lens[2]
-        args[2] = offs[3]; args[3] = lens[3]
-        args[4] = tst
-        args[5] = hub_parse_i64(buf, offs[5], lens[5])
-        if nf >= 7 {
-            args[6] = offs[6]
-            args[7] = lens[6]
-        }
-        hub_store_add_test(st, buf, args)
-        return 1
-    }
-
-    if hub_slice_eq(buf, k_off, k_len, "BENCH") != 0 && nf >= 16 {
-        mut args = i64_buf(6)
-        args[0] = offs[2]; args[1] = lens[2]
-        args[2] = offs[3]; args[3] = lens[3]
-        args[4] = hub_parse_i64(buf, offs[15], lens[15])
-        if nf >= 19 {
-            args[5] = hub_parse_i64(buf, offs[18], lens[18])
-        }
-        mut vals = f64_buf(4)
-        vals[0] = hub_parse_f64(buf, offs[4], lens[4])
-        vals[1] = hub_parse_f64(buf, offs[5], lens[5])
-        vals[2] = hub_parse_f64(buf, offs[6], lens[6])
-        vals[3] = hub_parse_f64(buf, offs[9], lens[9])
-        hub_store_add_bench(st, buf, args, vals)
-        return 1
-    }
-
-    return 0
+    return ingested
 }
 
 pub fn hub_ingest_bytes(mut st: HubStore, buf: u8_buf, off: int, n: int) -> int {
