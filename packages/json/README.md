@@ -57,7 +57,7 @@
 ## Проверка и запуск
 
 ```sh
-/Users/themoretheless/Documents/Sources/rush/tools/rush-pkg/target/release/rush-pkg --manifest-dir /Users/themoretheless/Documents/Sources/rush/packages/json check
+./build/rush-pkg --manifest-dir packages/json check
 ```
 
 ## Compile-Time кодогенерация (`derive_json!`)

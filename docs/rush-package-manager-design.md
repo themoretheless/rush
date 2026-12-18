@@ -342,14 +342,14 @@ live_ui = { package = "@studio/ui", git = "https://github.com/studio/ui.git", ch
 ## 9. Протокол Sparse HTTP Index и CLI UX
 
 ### 9.1. Sparse HTTP Index, Scoped Routing и Transparency Log
-Реализованы в [`registry.rs`](../tools/rush-pkg/src/registry.rs) без внешних зависимостей:
+Реализованы в [`registry.rs`](../tools/pkg/src/registry.rs) без внешних зависимостей:
 - Индекс по предсказуемому пути: `index/v1/<scope>/<name>.ndjson` (одна JSON-строка на `release`, `yank` или `advisory`); `HttpSparseRegistry` кэширует ответы локально в `~/.rush/registry-cache/` с условными запросами `If-None-Match` / `ETag` (`304 Not Modified`, включая `Transfer-Encoding: chunked`).
 - Иммутабельные бинарные архивы `RPKG1`: `blobs/sha256/<2hex>/<64hex>.rpkg` с обязательной сверкой SHA-256 Merkle-дерева до записи в локальный кэш.
 - **Scoped Registry Routing (`ScopedRegistryRouter`, секция `[registries]`)**: пакеты из настроенного `@scope` направляются строго на выделенный endpoint без fallback в `default` (защита от dependency confusion).
 - Прозрачный журнал публикаций: `log/transparency.ndjson` (append-only цепочка SHA-256 хэшей `seq`, `prev_hash`, `entry_hash` и сверка каждого `.rpkg`-блоба через `verify_transparency_log`, поддерживающая как локальные директории/`file://`, так и `http://`/`https://`).
 
 ### 9.2. Основные команды CLI (`rush-pkg`)
-Реализованные в бинарнике [`tools/rush-pkg/src/bin/rush-pkg.rs`](../tools/rush-pkg/src/bin/rush-pkg.rs) с глобальной базовой директорией `$RUSH_HOME` / `~/.rush`:
+Реализованные в бинарнике [`tools/pkg/src/bin/rush-pkg.rs`](../tools/pkg/src/bin/rush-pkg.rs) с глобальной базольной директорией `$RUSH_HOME` / `~/.rush`:
 - `~/.rush/packages/` — глобальный read-only CAS пакетов (`sha256/<2hex>/<64hex>/`);
 - `~/.rush/git/` — bare Git-зеркала (с `--filter=blob:none` для поддерживаемых remote URL) и неизменяемые дисковые кэши метаданных коммитов (`meta/<2hex>/<key>.meta`, формат `RGM2` с реальным `api_hash` из AST/поверхности `.r`) и workspace-индексов монорепо (`ws/<2hex>/<key>.ws`, формат `RWS1`);
 - `~/.rush/cache/` — L2-кэш интерфейсов (`iface/`) и L3-кэш байткода (`bc/`) с early cutoff по `api_hash`.
@@ -374,12 +374,12 @@ live_ui = { package = "@studio/ui", git = "https://github.com/studio/ui.git", ch
 
 ---
 
-## 10. Архитектура движка `tools/rush-pkg` и дорожная карта
+## 10. Архитектура движка `tools/pkg` и дорожная карта
 
-Пакетный менеджер реализован в крейте [`tools/rush-pkg`](../tools/rush-pkg/Cargo.toml) без внешних runtime-зависимостей (`std` only, `#![forbid(unsafe_code)]`) и является единственным каноническим движком Rush (**Вариант A** — формат `Rush.toml` + `Rush.lock`, с fallback-чтением `rush.pkg`/`rush.lock`):
+Пакетный менеджер реализован в крейте [`tools/pkg`](../tools/pkg/Cargo.toml) без внешних runtime-зависимостей (`std` only, `#![forbid(unsafe_code)]`) и является единственным каноническим движком Rush (**Вариант A** — формат `Rush.toml` + `Rush.lock`, с fallback-чтением `rush.pkg`/`rush.lock`):
 
 ```text
-tools/rush-pkg/src/
+tools/pkg/src/
   ├── hash.rs          # FIPS 180-4 SHA-256, ContentHash, канонический Merkle-хеш дерева
   ├── core.rs          # PackageId (@scope/name), Version, ApiEpoch, VersionReq, CapabilitySet
   ├── api.rs           # ApiSnapshot, api_hash, leaked-private-dependency, Machine-Checked SemVer
@@ -402,6 +402,6 @@ tools/rush-pkg/src/
 3. **Этап 3 (реализован)**: парсер публичного API `surface.rs` по исходникам `.r`, реальный `api_hash` в `RGM2` и оверрайдах, автоматический `verify_channel_update` в `update`, команды `check-semver`, `workspace list/check`, `release`, `build-plan` и `ModuleBundle::filter_host_capabilities`.
 4. **Этап 4 (реализован)**: проверка подписей Git-тегов (`verify --verify-signatures`), Sparse Index + архивы `RPKG1` + `publish` + hash-chained Transparency Log (`registry verify`).
 5. **Этап 5 (реализован)**: HTTP/HTTPS-клиент `HttpSparseRegistry` (`ETag`/`If-None-Match`/`304`, защита заголовков и `Content-Length`, сессионный кэш хэшей, телеметрия `take_last_error`), строгий `ScopedRegistryRouter` без fallback для `[registries]`, сквозная маршрутизация `why`/`caps` (`resolve_project_graph`), а также многофайловые подмодули `mod`/`pub mod`/`export mod` с отображением `public_submodules` в `rush-pkg bundle`.
-6. **Этап 6 (реализован)**: удалённый HTTP(S) `rush-pkg publish` (`POST /api/v1/publish` с Bearer-авторизацией через `--token`/`--token-env`/`RUSH_REGISTRY_TOKEN` и роутингом `[registries]`), приёмщик `SparseRegistry::accept_rpkg_publish`, канонические **`Rush.toml` + `Rush.lock`** (c fallback-чтением `rush.pkg`/`rush.lock`) и локальных `{ path = "..." }` зависимостей, генерация единой программы `ModuleBundle::emit_rush_program`, команды `new`/`init`/`check`/`build`/`run` с capability-gate (`--io`), сборка `make pkg` + упаковка `tools/dist.py` и единый роутинг через `rush/tools/pkg/main.r` (**Вариант A**).
+6. **Этап 6 (реализован)**: удалённый HTTP(S) `rush-pkg publish` (`POST /api/v1/publish` с Bearer-авторизацией через `--token`/`--token-env`/`RUSH_REGISTRY_TOKEN` и роутингом `[registries]`), приёмщик `SparseRegistry::accept_rpkg_publish`, канонические **`Rush.toml` + `Rush.lock`** (c fallback-чтением `rush.pkg`/`rush.lock`) и локальных `{ path = "..." }` зависимостей, генерация единой программы `ModuleBundle::emit_rush_program`, команды `new`/`init`/`check`/`build`/`run` с capability-gate (`--io`), сборка `make pkg` и упаковка `tools/dist.py` (**Вариант A**).
 
-Движок `tools/rush-pkg` полностью переведён на канонический формат `Rush.toml` + `Rush.lock` и объединён с CLI/сборкой компилятора `rush` в единую точку входа (`rush` / `make pkg`).
+Движок `tools/pkg` полностью переведён на канонический формат `Rush.toml` + `Rush.lock` и объединён со сборкой `rush` (`make pkg`).

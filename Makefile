@@ -170,12 +170,12 @@ test-std: all
 .PHONY: pkg test-rush-pkg test-packages
 pkg: $(BUILD)/rush-pkg
 
-$(BUILD)/rush-pkg: tools/rush-pkg/Cargo.toml $(wildcard tools/rush-pkg/src/*.rs) $(wildcard tools/rush-pkg/src/*/*.rs) | dirs
-	cargo build --release --locked --manifest-path tools/rush-pkg/Cargo.toml
-	cp tools/rush-pkg/target/release/rush-pkg $(BUILD)/rush-pkg
+$(BUILD)/rush-pkg: tools/pkg/Cargo.toml $(wildcard tools/pkg/src/*.rs) $(wildcard tools/pkg/src/*/*.rs) | dirs
+	cargo build --release --locked --manifest-path tools/pkg/Cargo.toml
+	cp tools/pkg/target/release/rush-pkg $(BUILD)/rush-pkg
 
 test-rush-pkg:
-	cargo test --locked --manifest-path tools/rush-pkg/Cargo.toml
+	cargo test --locked --manifest-path tools/pkg/Cargo.toml
 
 test-packages: $(BUILD)/rush $(BUILD)/rush-pkg
 	python3 -B tests/test_std_packages.py $(BUILD)

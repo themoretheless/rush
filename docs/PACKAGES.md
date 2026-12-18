@@ -128,4 +128,4 @@ colors = "~1.2.3"
 
 ## Проверка реализации
 
-`make test-pkg` использует временные файлы и локальные Git-репозитории. Тестам нужен Python 3, самому менеджеру — только нативный инструментальный комплект. Реализация разделена на [версии](../tools/pkg/versions.r), [манифест](../tools/pkg/manifest.r), [Git](../tools/pkg/git.r), [разрешение зависимостей](../tools/pkg/resolve.r), [обработку импортов](../tools/pkg/source.r), [сборку](../tools/pkg/commands.r) и [командный интерфейс](../tools/pkg/main.r).
+`make test-rush-pkg` и `make test-packages` проверяют пакетный менеджер `rush-pkg` и все workspace-пакеты в `packages/*`. Реализация в [`tools/pkg`](../tools/pkg/Cargo.toml) разделена на [манифест](../tools/pkg/src/manifest.rs), [Git](../tools/pkg/src/git/mod.rs), [разрешение зависимостей](../tools/pkg/src/resolver.rs), [сборку бандла](../tools/pkg/src/bundle.rs), [операции](../tools/pkg/src/ops.rs) и [CLI](../tools/pkg/src/bin/rush-pkg.rs).
