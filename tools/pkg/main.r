@@ -211,36 +211,35 @@ fn find_rush_pkg_bin() -> str {
   let c1=tool("rush-pkg")
   let m1=io_stat(c1,1)&61440
   if m1==32768 || m1==40960 {return c1}
-  let c2="/Users/themoretheless/Documents/Sources/tokenizer/target/debug/rush-pkg"
+  let c2="/Users/themoretheless/Documents/Sources/rush/build/rush-pkg"
   let m2=io_stat(c2,1)&61440
   if m2==32768 || m2==40960 {return c2}
-  let c3="/Users/themoretheless/Documents/Sources/tokenizer/target/release/rush-pkg"
+  let c3="/Users/themoretheless/Documents/Sources/rush/tools/rush-pkg/target/release/rush-pkg"
   let m3=io_stat(c3,1)&61440
   if m3==32768 || m3==40960 {return c3}
+  let c4="/Users/themoretheless/Documents/Sources/rush/tools/rush-pkg/target/debug/rush-pkg"
+  let m4=io_stat(c4,1)&61440
+  if m4==32768 || m4==40960 {return c4}
   return ""
 }
 fn forward_rush_pkg(start:int) -> int {
   let bin=find_rush_pkg_bin()
-  if !len(bin) {return fail("rush-pkg binary not found; set RUSH_PKG_BIN or build crates/rush-pkg")}
+  if !len(bin) {return fail("rush-pkg binary not found; set RUSH_PKG_BIN or build tools/rush-pkg")}
   mut args=bytes(256)
   arg(args,bin)
   for i in irange(start,io_argc()) {arg(args,io_arg(i))}
   return execute(args,-1,-1)
-}
-fn find_rush_pkg_project() -> str {
-  mut root=io_realpath(".")
-  while len(root)>1 {
-    if io_stat(path(root,"rush.pkg"),1)!= -2 {return root}
-    if io_stat(path(root,"Rush.toml"),1)!= -2 {return ""}
-    root=parent(root)
-  }
-  return ""
 }
 fn is_rush_pkg_cmd(cmd:str) -> int {
   return same(cmd,"sync") || same(cmd,"why") || same(cmd,"caps") ||
          same(cmd,"verify") || same(cmd,"check-semver") || same(cmd,"workspace") ||
          same(cmd,"release") || same(cmd,"build-plan") || same(cmd,"vendor") ||
          same(cmd,"gc") || same(cmd,"bundle") || same(cmd,"registry")
+}
+fn is_project_pkg_cmd(cmd:str) -> int {
+  return same(cmd,"new") || same(cmd,"init") || same(cmd,"add") ||
+         same(cmd,"update") || same(cmd,"publish") || same(cmd,"check") ||
+         same(cmd,"build") || same(cmd,"run")
 }
 fn cli() -> int {
   let cmd=io_arg(0)
@@ -252,7 +251,7 @@ fn cli() -> int {
   if same(cmd,"test") && wants_airbug_test() {return forward_airbug("run")}
   if same(cmd,"pkg") {return forward_rush_pkg(1)}
   if is_rush_pkg_cmd(cmd) {return forward_rush_pkg(0)}
-  if len(find_rush_pkg_project()) && (same(cmd,"check") || same(cmd,"build") || same(cmd,"run") || same(cmd,"add") || same(cmd,"update") || same(cmd,"publish")) {
+  if !len(io_env("RUSH_LEGACY_PKG")) && len(find_rush_pkg_bin()) && is_project_pkg_cmd(cmd) {
     return forward_rush_pkg(0)
   }
   mut opt=parse_args(cmd)

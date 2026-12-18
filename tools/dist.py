@@ -18,6 +18,8 @@ if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version):
 name = f"rush-{version}-macos-arm64"
 archive = build / (name + ".tar.gz")
 files = {"bin/" + s: build / s for s in ("rush", "rush-asm", "obj/aot_main.o", "librush_asm.a")}
+if (build / "rush-pkg").is_file():
+    files["bin/rush-pkg"] = build / "rush-pkg"
 files["README.md"] = root / "docs/DISTRIBUTION.md"
 for pattern in ("VERSION", "docs/PACKAGES.md", "docs/STDLIB.md", "docs/stdlib.json",
                 "examples/*.r", "std/*.r", "tools/pkg/*.r", "tests/test_packages.py",
@@ -46,7 +48,7 @@ with tempfile.TemporaryDirectory(dir=build) as stage:
                     content = content.replace("[План развития](PLAN.md)".encode(),
                                               "[Пакеты и Git](PACKAGES.md)".encode())
                 info = tarfile.TarInfo(f"{name}/{key}")
-                info.mode = 0o755 if key in ("bin/rush", "bin/rush-asm") else 0o644
+                info.mode = 0o755 if key in ("bin/rush", "bin/rush-asm", "bin/rush-pkg") else 0o644
                 info.size = len(content)
                 tar.addfile(info, io.BytesIO(content))
 

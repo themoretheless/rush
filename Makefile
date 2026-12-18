@@ -166,3 +166,16 @@ test-x64: all
 test-std: all
 	python3 -B tools/std_api.py --check
 	python3 -B tests/test_std.py $(BUILD)
+
+.PHONY: pkg test-rush-pkg test-packages
+pkg: $(BUILD)/rush-pkg
+
+$(BUILD)/rush-pkg: tools/rush-pkg/Cargo.toml $(wildcard tools/rush-pkg/src/*.rs) $(wildcard tools/rush-pkg/src/*/*.rs) | dirs
+	cargo build --release --locked --manifest-path tools/rush-pkg/Cargo.toml
+	cp tools/rush-pkg/target/release/rush-pkg $(BUILD)/rush-pkg
+
+test-rush-pkg:
+	cargo test --locked --manifest-path tools/rush-pkg/Cargo.toml
+
+test-packages: $(BUILD)/rush $(BUILD)/rush-pkg
+	python3 -B tests/test_std_packages.py $(BUILD)
