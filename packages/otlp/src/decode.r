@@ -3,18 +3,24 @@
 // items stride 16:
 //   [0..1]=service, [2..3]=scope, [4..5]=trace_id, [6..7]=span_id,
 //   [8..9]=parent_span_id, [10..11]=name, [12]=start_ns, [13]=end_ns, [14]=status (1=OK,2=ERR), [15]=kind
+// extras stride 4:
+//   [0..1]=error_msg, [2..3]=stacktrace
 struct OtlpDecodedSpans {
     meta: i64_buf, // [0]=count, [1]=cap, [2]=text_used, [3]=text_cap, [4]=err
     text: u8_buf,
     items: i64_buf,
+    extras: i64_buf,
 }
 
 // items stride 12:
 //   [0..1]=service, [2..3]=scope, [4..5]=level, [6..7]=body, [8]=time_ms, [9]=severity_num, [10..11]=trace_id
+// extras stride 4:
+//   [0..1]=span_id, [2..3]=stacktrace
 struct OtlpDecodedLogs {
     meta: i64_buf, // [0]=count, [1]=cap, [2]=text_used, [3]=text_cap, [4]=err
     text: u8_buf,
     items: i64_buf,
+    extras: i64_buf,
 }
 
 // items stride 8:
@@ -30,14 +36,14 @@ pub fn otlp_decoded_spans_new(cap: int) -> OtlpDecodedSpans {
     mut m = i64_buf(8)
     m[1] = cap
     m[3] = 262144
-    return OtlpDecodedSpans { meta: m, text: u8_buf(262144), items: i64_buf(cap * 16) }
+    return OtlpDecodedSpans { meta: m, text: u8_buf(262144), items: i64_buf(cap * 16), extras: i64_buf(cap * 4) }
 }
 
 pub fn otlp_decoded_logs_new(cap: int) -> OtlpDecodedLogs {
     mut m = i64_buf(8)
     m[1] = cap
     m[3] = 262144
-    return OtlpDecodedLogs { meta: m, text: u8_buf(262144), items: i64_buf(cap * 12) }
+    return OtlpDecodedLogs { meta: m, text: u8_buf(262144), items: i64_buf(cap * 12), extras: i64_buf(cap * 4) }
 }
 
 pub fn otlp_decoded_metrics_new(cap: int) -> OtlpDecodedMetrics {
@@ -168,10 +174,38 @@ fn otlp_extract_scope_name(src: u8_buf, t: JsonTape, scope_wrapper: int, mut dst
     return 0
 }
 
+fn otlp_find_attr_str(src: u8_buf, t: JsonTape, obj_idx: int, attr_key: str, mut dst: u8_buf, mut meta: i64_buf, mut out_pair: i64_buf) -> int {
+    out_pair[0] = 0
+    out_pair[1] = 0
+    if obj_idx < 0 || json_tape_kind(t, obj_idx) != 8 { return 0 }
+    let attrs = json_tape_obj_get(src, t, obj_idx, "attributes")
+    if attrs < 0 || json_tape_kind(t, attrs) != 10 { return 0 }
+    let end_idx = t.a[attrs]
+    mut cur = attrs + 1
+    while cur < end_idx {
+        if json_tape_kind(t, cur) == 8 {
+            let k_idx = json_tape_obj_get(src, t, cur, "key")
+            if k_idx >= 0 && json_tape_str_eq(src, t, k_idx, attr_key) != 0 {
+                let v_obj = json_tape_obj_get(src, t, cur, "value")
+                if v_obj >= 0 && json_tape_kind(t, v_obj) == 8 {
+                    let sv = json_tape_obj_get(src, t, v_obj, "stringValue")
+                    if sv >= 0 {
+                        otlp_arena_put_tape_str(src, t, sv, dst, meta, out_pair)
+                        if out_pair[1] > 0 { return 1 }
+                    }
+                }
+            }
+        }
+        cur = json_tape_next(t, cur)
+    }
+    return 0
+}
+
 fn otlp_decode_one_span(src: u8_buf, t: JsonTape, sp_obj: int, svc_pair: i64_buf, sc_pair: i64_buf, mut out: OtlpDecodedSpans, mut pair: i64_buf) -> int {
     let idx = out.meta[0]
     if idx >= out.meta[1] { return 0 }
     let base = idx * 16
+    let eb = idx * 4
 
     out.items[base + 0] = svc_pair[0]; out.items[base + 1] = svc_pair[1]
     out.items[base + 2] = sc_pair[0];  out.items[base + 3] = sc_pair[1]
@@ -192,10 +226,46 @@ fn otlp_decode_one_span(src: u8_buf, t: JsonTape, sp_obj: int, svc_pair: i64_buf
     out.items[base + 13] = otlp_tape_i64(src, t, json_tape_obj_get(src, t, sp_obj, "endTimeUnixNano"))
 
     mut status = 1
+    out.extras[eb + 0] = 0; out.extras[eb + 1] = 0
+    out.extras[eb + 2] = 0; out.extras[eb + 3] = 0
     let st_obj = json_tape_obj_get(src, t, sp_obj, "status")
     if st_obj >= 0 && json_tape_kind(t, st_obj) == 8 {
         if otlp_tape_i64(src, t, json_tape_obj_get(src, t, st_obj, "code")) == 2 {
             status = 2
+        }
+        let sm_idx = json_tape_obj_get(src, t, st_obj, "message")
+        if sm_idx >= 0 {
+            otlp_arena_put_tape_str(src, t, sm_idx, out.text, out.meta, pair)
+            out.extras[eb + 0] = pair[0]; out.extras[eb + 1] = pair[1]
+        }
+    }
+    if out.extras[eb + 1] == 0 {
+        if otlp_find_attr_str(src, t, sp_obj, "exception.message", out.text, out.meta, pair) != 0 {
+            out.extras[eb + 0] = pair[0]; out.extras[eb + 1] = pair[1]
+        }
+    }
+    if otlp_find_attr_str(src, t, sp_obj, "exception.stacktrace", out.text, out.meta, pair) != 0 {
+        out.extras[eb + 2] = pair[0]; out.extras[eb + 3] = pair[1]
+    } else if otlp_find_attr_str(src, t, sp_obj, "code.stacktrace", out.text, out.meta, pair) != 0 {
+        out.extras[eb + 2] = pair[0]; out.extras[eb + 3] = pair[1]
+    }
+    let evs = json_tape_obj_get(src, t, sp_obj, "events")
+    if evs >= 0 && json_tape_kind(t, evs) == 10 {
+        let ev_end = t.a[evs]
+        mut ei = evs + 1
+        while ei < ev_end {
+            if json_tape_kind(t, ei) == 8 {
+                let enm = json_tape_obj_get(src, t, ei, "name")
+                if enm >= 0 && json_tape_str_eq(src, t, enm, "exception") != 0 {
+                    if out.extras[eb + 1] == 0 && otlp_find_attr_str(src, t, ei, "exception.message", out.text, out.meta, pair) != 0 {
+                        out.extras[eb + 0] = pair[0]; out.extras[eb + 1] = pair[1]
+                    }
+                    if out.extras[eb + 3] == 0 && otlp_find_attr_str(src, t, ei, "exception.stacktrace", out.text, out.meta, pair) != 0 {
+                        out.extras[eb + 2] = pair[0]; out.extras[eb + 3] = pair[1]
+                    }
+                }
+            }
+            ei = json_tape_next(t, ei)
         }
     }
     out.items[base + 14] = status
@@ -292,6 +362,17 @@ fn otlp_decode_one_log(src: u8_buf, t: JsonTape, lr_obj: int, svc_pair: i64_buf,
 
     otlp_arena_put_tape_str(src, t, json_tape_obj_get(src, t, lr_obj, "traceId"), out.text, out.meta, pair)
     out.items[base + 10] = pair[0]; out.items[base + 11] = pair[1]
+
+    let eb = idx * 4
+    otlp_arena_put_tape_str(src, t, json_tape_obj_get(src, t, lr_obj, "spanId"), out.text, out.meta, pair)
+    out.extras[eb + 0] = pair[0]; out.extras[eb + 1] = pair[1]
+    if otlp_find_attr_str(src, t, lr_obj, "exception.stacktrace", out.text, out.meta, pair) != 0 {
+        out.extras[eb + 2] = pair[0]; out.extras[eb + 3] = pair[1]
+    } else if otlp_find_attr_str(src, t, lr_obj, "code.stacktrace", out.text, out.meta, pair) != 0 {
+        out.extras[eb + 2] = pair[0]; out.extras[eb + 3] = pair[1]
+    } else {
+        out.extras[eb + 2] = 0; out.extras[eb + 3] = 0
+    }
 
     out.meta[0] = idx + 1
     return 1

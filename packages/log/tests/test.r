@@ -97,6 +97,62 @@ fn test_from_env() -> int {
     return 0
 }
 
+fn t_emit_stack_inner(mut e: LogEntry) -> int {
+    return log_field_stack(e, 16)
+}
+
+fn test_sync_stack_field() -> int {
+    mut l = logger_new_fd("svc", log_level_info(), log_fmt_json(), -1)
+    mut e = log_entry_new(log_level_error(), "db fail")
+    if t_emit_stack_inner(e) != 1 { return 501 }
+    if log_write_entry(l, e) != 1 { return 502 }
+    let n = logger_buf_len(l)
+    if t_has(l.out, n, "exception.stacktrace") == 0 { return 503 }
+    if t_has(l.out, n, "t_emit_stack_inner") == 0 && t_has(l.out, n, "0x") == 0 { return 504 }
+    return 0
+}
+
+fn t_async_err_inner(al: AsyncLogger) -> int {
+    return async_log_error_traced(al, "async boom", "11112222333344445555666677778888", "aaaabbbbccccdddd")
+}
+
+fn test_async_logger() -> int {
+    let al = async_logger_start("async_svc", log_level_info(), log_fmt_json(), -1, 16, 20)
+    if async_log_info(al, "started ok") != 1 { return 601 }
+    // Repeated error from the same call site exercises the PC-hash symbolication cache
+    mut i = 0
+    while i < 3 {
+        if t_async_err_inner(al) != 1 { return 602 }
+        i += 1
+    }
+    if async_logger_flush(al, 2000) != 1 { return 603 }
+    let n = async_logger_out_len(al)
+    if n <= 0 { return 604 }
+    if async_logger_emitted(al) != 4 { return 605 }
+    if async_logger_dropped(al) != 0 { return 606 }
+    if async_logger_cache_hits(al) < 1 { return 607 }
+    mut snap = u8_buf(n + 8)
+    let sn = async_logger_copy_out(al, snap, 0, n)
+    if t_has(snap, sn, "started ok") == 0 { return 608 }
+    if t_has(snap, sn, "async boom") == 0 { return 609 }
+    if t_has(snap, sn, "exception.stacktrace") == 0 { return 610 }
+    if t_has(snap, sn, "11112222333344445555666677778888") == 0 { return 611 }
+    if t_has(snap, sn, "t_async_err_inner") == 0 && t_has(snap, sn, "0x") == 0 { return 612 }
+    if async_logger_close(al) != 1 { return 613 }
+
+    // Non-blocking drop check when flooding a tiny queue
+    let al2 = async_logger_start("drop_svc", log_level_info(), log_fmt_text(), -1, 8, 50)
+    mut j = 0
+    while j < 200 {
+        async_log_error(al2, "flood")
+        j += 1
+    }
+    let _f = async_logger_flush(al2, 2000)
+    let _c = async_logger_close(al2)
+    if async_logger_emitted(al2) + async_logger_dropped(al2) != 200 { return 614 }
+    return 0
+}
+
 fn run_all() -> int {
     mut rc = test_levels()
     if rc != 0 { return rc }
@@ -105,6 +161,10 @@ fn run_all() -> int {
     rc = test_json_logger()
     if rc != 0 { return rc }
     rc = test_from_env()
+    if rc != 0 { return rc }
+    rc = test_sync_stack_field()
+    if rc != 0 { return rc }
+    rc = test_async_logger()
     if rc != 0 { return rc }
     return 0
 }

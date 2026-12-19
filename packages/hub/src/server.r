@@ -41,7 +41,7 @@ pub fn hub_server_bind(port: int, mut store: HubStore, mut stack: HubStack) -> H
         store: store,
         stack: stack,
         rbuf: u8_buf(65536),
-        wbuf: u8_buf(131072),
+        wbuf: u8_buf(196608),
         jw: jw_new(262144, 32),
         tests_dir: hub_default_tests_dir(),
         tls_ctx: 0,
@@ -104,7 +104,22 @@ pub fn hub_server_bind_tls_pem(port: int, cert_pem: str, key_pem: str, mut store
 
 pub fn hub_server_bind_tls_auto(port: int, mut store: HubStore, mut stack: HubStack) -> HubServer {
     mut seed = u8_buf(32)
-    io_random(seed, 0, 32)
+    if io_random(seed, 0, 32) != 0 {
+        return HubServer {
+            srv_fd: -1,
+            port: 0,
+            store: store,
+            stack: stack,
+            rbuf: u8_buf(0),
+            wbuf: u8_buf(0),
+            jw: jw_new(16, 4),
+            tests_dir: "",
+            tls_ctx: 0,
+            is_tls: 0,
+            tls_cert_pem: "",
+            tls_fingerprint: "",
+        }
+    }
     let cert_pem = x509_generate_self_signed_ed25519(seed, "localhost", "Rush Hub", "localhost", "127.0.0.1", 1)
     let key_pem = pkcs8_encode_ed25519_pem(seed)
     buf_fill(seed, 0)
@@ -266,15 +281,18 @@ fn hub_read_req(fd: int, tls: int, mut buf: u8_buf, cap: int, mut meta: i64_buf)
         hdr_end = hub_find_hdr_end(buf, sf, tot)
     }
 
-    // Parse method & request-target on line 0 (1=GET, 2=POST, 0=unsupported)
-    mut sp1 = u8_find_byte(buf, 0, hdr_end, 32)
+    // Parse method & request-target strictly on line 0 (1=GET, 2=POST, 0=unsupported)
+    let nl0 = hub_find_crlf(buf, 0, hdr_end)
+    mut line0_end = hdr_end
+    if nl0 >= 0 { line0_end = nl0 }
+    mut sp1 = u8_find_byte(buf, 0, line0_end, 32)
     if sp1 <= 0 { return -1 }
     mut method = 0
     if sp1 == 3 && u8_eq(buf, 0, 3, "GET") != 0 { method = 1 }
     else if sp1 == 4 && u8_eq(buf, 0, 4, "POST") != 0 { method = 2 }
 
     let tgt_start = sp1 + 1
-    let sp2 = u8_find_byte(buf, tgt_start, hdr_end, 32)
+    let sp2 = u8_find_byte(buf, tgt_start, line0_end, 32)
     if sp2 <= tgt_start { return -1 }
 
     let qm = u8_find_byte(buf, tgt_start, sp2, 63) // '?'
@@ -287,27 +305,43 @@ fn hub_read_req(fd: int, tls: int, mut buf: u8_buf, cap: int, mut meta: i64_buf)
         q_len = sp2 - q_off
     }
 
-    // Parse Content-Length
+    // Parse Content-Length strictly; reject Transfer-Encoding and duplicate/overflowing Content-Length
     mut cl = 0
-    let nl0 = hub_find_crlf(buf, 0, hdr_end)
+    mut seen_cl = 0
     mut p = nl0 + 2
     while nl0 >= 0 && p < hdr_end {
         mut nl = hub_find_crlf(buf, p, hdr_end)
         if nl < 0 { nl = hdr_end }
         let col = u8_find_byte(buf, p, nl, 58)
         if col > p {
+            if hub_ascii_eq_ci(buf, p, col - p, "transfer-encoding") != 0 {
+                return -1
+            }
             if hub_ascii_eq_ci(buf, p, col - p, "content-length") != 0 {
+                if seen_cl != 0 { return -1 }
+                seen_cl = 1
                 mut v0 = col + 1
-                while v0 < nl && buf[v0] == 32 { v0 += 1 }
-                cl = hub_parse_i64(buf, v0, nl - v0)
-                if cl < 0 { cl = 0 }
+                while v0 < nl && (buf[v0] == 32 || buf[v0] == 9) { v0 += 1 }
+                mut v1 = nl
+                while v1 > v0 && (buf[v1 - 1] == 32 || buf[v1 - 1] == 9) { v1 -= 1 }
+                if v1 <= v0 { return -1 }
+                mut acc = 0
+                mut vi = v0
+                while vi < v1 {
+                    let d = (buf[vi] & 255) - 48
+                    if d < 0 || d > 9 { return -1 }
+                    if acc > 922337203685477580 || (acc == 922337203685477580 && d > 7) { return -1 }
+                    acc = acc * 10 + d
+                    vi += 1
+                }
+                cl = acc
             }
         }
         p = nl + 2
     }
 
     let bstart = hdr_end + 4
-    if bstart + cl > cap { return -1 }
+    if bstart > cap || cl > cap - bstart { return -1 }
     while tot < bstart + cl {
         let nr = hub_conn_read(fd, tls, buf, tot, bstart + cl - tot, 2000)
         if nr <= 0 { return -1 }
@@ -347,6 +381,59 @@ fn hub_query_param(buf: u8_buf, q_off: int, q_len: int, key_eq: str, mut out_spa
 
 fn hub_query_name(buf: u8_buf, q_off: int, q_len: int, mut out_span: i64_buf) -> int {
     return hub_query_param(buf, q_off, q_len, "name=", out_span)
+}
+
+// Matches `/api/<project_id>/envelope[/]` (returns 1) or `/api/<project_id>/store[/]` (returns 2).
+fn hub_match_sentry_path(buf: u8_buf, path_off: int, path_len: int, mut proj_span: i64_buf) -> int {
+    proj_span[0] = 0
+    proj_span[1] = 0
+    if path_len < 12 || u8_eq(buf, path_off, 5, "/api/") == 0 { return 0 }
+    mut end = path_off + path_len
+    if buf[end - 1] == 47 { end -= 1 }
+    let p_start = path_off + 5
+    let sl = u8_find_byte(buf, p_start, end, 47)
+    if sl <= p_start || sl >= end { return 0 }
+    let plen = sl - p_start
+    if plen > 64 { return 0 }
+    let tail_off = sl + 1
+    let tail_len = end - tail_off
+    if tail_len == 8 && u8_eq(buf, tail_off, 8, "envelope") != 0 {
+        proj_span[0] = p_start; proj_span[1] = plen
+        return 1
+    }
+    if tail_len == 5 && u8_eq(buf, tail_off, 5, "store") != 0 {
+        proj_span[0] = p_start; proj_span[1] = plen
+        return 2
+    }
+    return 0
+}
+
+fn hub_write_sentry_dsn_json(port: int, mut w: JsonWriter) -> int {
+    mut b = u8_buf(256)
+    mut p = u8_write_str(b, 0, "http://rush@127.0.0.1:")
+    p += u8_write_int(b, p, port)
+    p += u8_write_str(b, p, "/1")
+    let dsn = io_string(b, 0, p)
+
+    p = u8_write_str(b, 0, "http://127.0.0.1:")
+    p += u8_write_int(b, p, port)
+    p += u8_write_str(b, p, "/api/1/envelope/")
+    let env_url = io_string(b, 0, p)
+
+    p = u8_write_str(b, 0, "http://127.0.0.1:")
+    p += u8_write_int(b, p, port)
+    p += u8_write_str(b, p, "/api/1/store/")
+    let st_url = io_string(b, 0, p)
+
+    jw_reset(w)
+    jw_begin_obj(w)
+    jw_key_raw(w, "ok"); jw_bool(w, 1)
+    jw_key_raw(w, "dsn"); jw_str(w, dsn)
+    jw_key_raw(w, "project_id"); jw_str(w, "1")
+    jw_key_raw(w, "envelope_url"); jw_str(w, env_url)
+    jw_key_raw(w, "store_url"); jw_str(w, st_url)
+    jw_end_obj(w)
+    return jw_err(w)
 }
 
 fn _hs(mut b: u8_buf, p: int, line: str) -> int {
@@ -392,10 +479,10 @@ pub fn hub_emit_dashboard_html(mut b: u8_buf) -> int {
     p = _hs(b, p, ".grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:900px){.grid2{grid-template-columns:1fr}}")
     p = _hs(b, p, ".muted{color:var(--mut);font-size:12px}")
     p = _hs(b, p, "</style></head><body>")
-    p = _hs(b, p, "<header><div><strong>Rush Hub</strong> <span class='muted'>Aspire + OTEL + Allure + TestOps</span></div><div id='st' class='muted'>loading...</div></header>")
-    p = _hs(b, p, "<nav><button class='tab on' data-tab='resources' onclick='go(this.dataset.tab,this)'>Resources &amp; Graph</button><button class='tab' data-tab='traces' onclick='go(this.dataset.tab,this)'>Traces</button><button class='tab' data-tab='logs' onclick='go(this.dataset.tab,this)'>Logs</button><button class='tab' data-tab='metrics' onclick='go(this.dataset.tab,this)'>Metrics</button><button class='tab' data-tab='tests' onclick='go(this.dataset.tab,this)'>Tests (Allure / TestOps)</button><button class='tab' data-tab='benches' onclick='go(this.dataset.tab,this)'>Benchmarks</button></nav>")
+    p = _hs(b, p, "<header><div><strong>Rush Hub</strong> <span class='muted'>Aspire + OTEL + Sentry + Allure + TestOps</span></div><div id='st' class='muted'>loading...</div></header>")
+    p = _hs(b, p, "<nav><button class='tab on' data-tab='resources' onclick='go(this.dataset.tab,this)'>Resources &amp; Graph</button><button class='tab' data-tab='errors' onclick='go(this.dataset.tab,this)'>Errors (Sentry)</button><button class='tab' data-tab='traces' onclick='go(this.dataset.tab,this)'>Traces</button><button class='tab' data-tab='logs' onclick='go(this.dataset.tab,this)'>Logs</button><button class='tab' data-tab='metrics' onclick='go(this.dataset.tab,this)'>Metrics</button><button class='tab' data-tab='tests' onclick='go(this.dataset.tab,this)'>Tests (Allure / TestOps)</button><button class='tab' data-tab='benches' onclick='go(this.dataset.tab,this)'>Benchmarks</button></nav>")
     p = _hs(b, p, "<main><div class='cards' id='summary'></div><div id='view'></div></main><script>")
-    p = _hs(b, p, "let cur='resources',tTab='overview',selRes=null,selTid=null,openGrp={},fQ='',fSt='',fSev='',fLay='',fOwn='',fSui='',lastD=null;")
+    p = _hs(b, p, "let cur='resources',tTab='overview',selRes=null,selTid=null,selIid=null,selEidx=0,openGrp={},fQ='',fSt='',fSev='',fLay='',fOwn='',fSui='',eQ='',eSt='unresolved',eLv='',eEnv='',eRel='',lastD=null,lastErr=null;")
     p = _hs(b, p, "const esc=s=>String(s??'').replace(/[&<>'\x22]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\x22':'&quot;','\x27':'&#39;'}[c]));")
     p = _hs(b, p, "const pil=(v,t)=>{const c=v==='running'||v==='healthy'||v==='pass'||v===1?'ok':(v==='failed'||v==='unhealthy'||v==='fail'||v===2?'bad':'warn');return `<span class='pill ${c}'>${esc(t||v)}</span>`};")
     p = _hs(b, p, "const sevPil=s=>{const c=s==='blocker'||s==='critical'?'bad':(s==='minor'||s==='trivial'?'info':'warn');return `<span class='pill ${c}'>${esc(s||'normal')}</span>`};")
@@ -407,6 +494,24 @@ pub fn hub_emit_dashboard_html(mut b: u8_buf) -> int {
     p = _hs(b, p, "async function reloadTests(){await fetch('/api/v1/tests/reload',{method:'POST'});render();}")
     p = _hs(b, p, "async function act(name,op){await fetch('/api/v1/resources/'+op+'?name='+encodeURIComponent(name),{method:'POST'});render();}")
     p = _hs(b, p, "async function inspectRes(name){selRes=name;render();}")
+    p = _hs(b, p, "async function selIssue(id){selIid=id;selEidx=0;render();}")
+    p = _hs(b, p, "async function setIssueSt(id,st){await fetch('/api/v1/issues/status?id='+id+'&status='+encodeURIComponent(st),{method:'POST'});render();}")
+    p = _hs(b, p, "function drawErrors(ctx){const {d,dsn,det,logs,spans}=ctx;const all=d.issues||[];const opts=(arr,curv,lbl)=>`<option value=''>${lbl}</option>`+[...new Set(arr.filter(Boolean))].sort().map(x=>`<option value='${esc(x)}' ${x===curv?'selected':''}>${esc(x)}</option>`).join('');const sTot=(d.sessions_ok||0)+(d.sessions_errored||0)+(d.sessions_crashed||0);const cfr=sTot>0?(((sTot-(d.sessions_crashed||0))*100)/sTot).toFixed(1)+'%':'n/a';")
+    p = _hs(b, p, "const flt=all.filter(x=>{if(eSt&&x.status!==eSt)return false;if(eLv&&x.level!==eLv)return false;if(eEnv&&x.environment!==eEnv)return false;if(eRel&&x.release!==eRel)return false;if(eQ){const q=eQ.toLowerCase(),hay=[x.title,x.type,x.culprit,x.project,x.environment,x.release].join(' ').toLowerCase();if(!hay.includes(q))return false;}return true;});")
+    p = _hs(b, p, "let h=`<div class='panel' style='margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px'><div><strong>DSN:</strong> <code>${esc(dsn.dsn||'')}</code></div><div class='muted'>Crash-free sessions: <strong>${cfr}</strong> (${d.sessions_ok||0} ok / ${d.sessions_errored||0} err / ${d.sessions_crashed||0} crash)</div></div>`;")
+    p = _hs(b, p, "h+=`<div class='fbar'><input class='ctl' style='min-width:190px' placeholder='Search type, title, culprit...' value='${esc(eQ)}' oninput='eQ=this.value;drawErrors(lastErr)'><select class='ctl' onchange='eSt=this.value;drawErrors(lastErr)'><option value=''>All Status</option><option value='unresolved' ${eSt==='unresolved'?'selected':''}>unresolved</option><option value='resolved' ${eSt==='resolved'?'selected':''}>resolved</option><option value='ignored' ${eSt==='ignored'?'selected':''}>ignored</option></select><select class='ctl' onchange='eLv=this.value;drawErrors(lastErr)'>${opts(all.map(x=>x.level),eLv,'All Level')}</select><select class='ctl' onchange='eEnv=this.value;drawErrors(lastErr)'>${opts(all.map(x=>x.environment),eEnv,'All Env')}</select><select class='ctl' onchange='eRel=this.value;drawErrors(lastErr)'>${opts(all.map(x=>x.release),eRel,'All Release')}</select></div>`;")
+    p = _hs(b, p, "let lh=flt.map(x=>`<div class='tree-row ${selIid===x.id?'sel':''}' onclick='selIssue(${x.id})'><div style='min-width:0'><div>${pil(x.status==='resolved'?'pass':(x.status==='ignored'?'skip':'fail'),x.status)}${x.regressed?`<span class='pill flaky'>REGRESSED</span>`:''}<strong>${esc(x.title||x.type)}</strong></div><div class='muted'>${esc(x.culprit||x.project)} &middot; ${esc(x.level)} &middot; ${esc(x.environment||'-')} ${esc(x.release||'')}</div></div><span class='pill info'>${x.count}x</span></div>`).join('')||`<div class='muted'>No matching issues.</div>`;")
+    p = _hs(b, p, "let rh=`<div class='panel muted'>Select an issue to inspect stacktrace frames, breadcrumbs, tags, user, extra, and correlated traces/logs.</div>`;")
+    p = _hs(b, p, "if(det&&det.ok&&det.issue){const iss=det.issue,evs=det.events||[],ev=evs[selEidx]||evs[0]||null;rh=`<div class='panel'><div style='display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap'><div>${pil(iss.status==='resolved'?'pass':(iss.status==='ignored'?'skip':'fail'),iss.status)}${iss.regressed?`<span class='pill flaky'>REGRESSED</span>`:''}<strong>#${iss.id} ${esc(iss.title)}</strong></div><div><button class='act' onclick='setIssueSt(${iss.id},\x22resolved\x22)'>Resolve</button><button class='act' onclick='setIssueSt(${iss.id},\x22unresolved\x22)'>Unresolve</button><button class='act' onclick='setIssueSt(${iss.id},\x22ignored\x22)'>Ignore</button></div></div>`;")
+    p = _hs(b, p, "if(evs.length>1){rh+=`<div style='margin-top:8px'><span class='muted'>Event: </span><select class='ctl' onchange='selEidx=Number(this.value);drawErrors(lastErr)'>`+evs.map((e,i)=>`<option value='${i}' ${i===selEidx?'selected':''}>${esc(e.event_id)} (${esc(e.environment||'-')})</option>`).join('')+`</select></div>`;}")
+    p = _hs(b, p, "if(ev){rh+=`<div class='kv' style='margin-top:8px'><b>Event</b><span><code>${esc(ev.event_id)}</code> &middot; ${esc(ev.platform)} &middot; ${esc(ev.release||'-')}</span></div>`;if(ev.trace_id)rh+=`<div class='kv'><b>Trace</b><span><code>${esc(ev.trace_id)}</code> / <code>${esc(ev.span_id||'-')}</code></span></div>`;")
+    p = _hs(b, p, "const fr=ev.frames||[];if(fr.length){rh+=`<h4 style='margin:10px 0 4px'>Stacktrace (${fr.length} frames)</h4>`+fr.map(f=>`<div class='step' style='border-left-color:${f.in_app?'var(--bad)':'var(--mut)'}'><strong>${esc(f.function||f.instruction_addr||'(frame)')}</strong> ${f.lineno?':'+f.lineno:''} ${f.in_app?`<span class='pill bad'>in_app</span>`:''}<div class='muted'>${esc(f.filename||'')} ${esc(f.instruction_addr||'')}</div></div>`).join('');}else if(ev.stacktrace){rh+=`<h4 style='margin:10px 0 4px'>Stacktrace</h4><pre>${esc(ev.stacktrace)}</pre>`;}")
+    p = _hs(b, p, "const tg=ev.tags||[];if(tg.length)rh+=`<h4 style='margin:10px 0 4px'>Tags</h4><div>`+tg.map(t=>`<span class='pill info'>${esc(t.key)}=${esc(t.value)}</span>`).join('')+`</div>`;")
+    p = _hs(b, p, "const u=ev.user||{};if(Object.keys(u).length)rh+=`<h4 style='margin:10px 0 4px'>User</h4>`+Object.entries(u).map(([k,v])=>`<div class='kv'><b>${esc(k)}</b><span>${esc(v)}</span></div>`).join('');")
+    p = _hs(b, p, "const bc=ev.breadcrumbs||[];if(bc.length)rh+=`<h4 style='margin:10px 0 4px'>Breadcrumbs (${bc.length})</h4>`+bc.map(x=>`<div class='kv'><b>${esc(x.category||'bc')}</b><span>${pil(x.level==='error'?'fail':'pass',x.level||'info')}${esc(x.message||'')}</span></div>`).join('');")
+    p = _hs(b, p, "const ex=ev.extra||[];if(ex.length)rh+=`<h4 style='margin:10px 0 4px'>Extra</h4>`+ex.map(x=>`<div class='kv'><b>${esc(x.key)}</b><span>${esc(x.value)}</span></div>`).join('');")
+    p = _hs(b, p, "if(ev.trace_id){const cl=logs.filter(l=>l.trace_id===ev.trace_id),cs=spans.filter(s=>s.trace_id===ev.trace_id);if(cs.length)rh+=`<h4 style='margin:10px 0 4px'>Correlated Spans (${cs.length})</h4>`+cs.map(s=>`<div class='kv'><b>${esc(s.name)}</b><span>${fmtD(Math.round((s.duration_ns||0)/1000))} ${pil(s.status,s.status===1?'OK':'ERR')}</span></div>`).join('');if(cl.length)rh+=`<h4 style='margin:10px 0 4px'>Correlated Logs (${cl.length})</h4><pre>${cl.map(l=>esc('['+l.level+'] '+l.message)).join(String.fromCharCode(10))}</pre>`;}}")
+    p = _hs(b, p, "rh+='</div>';}h+=`<div class='split'><div class='panel'>${lh}</div>${rh}</div>`;document.getElementById('view').innerHTML=h;}")
     p = _hs(b, p, "function drawGraph(list){if(!list.length)return '';const n=list.length,pos={};let out='<svg class=\x22g\x22 viewBox=\x220 0 880 180\x22>';list.forEach((r,i)=>{const x=80+i*(720/Math.max(n-1,1)),y=85+(i%2?26:-26);pos[r.name]={x,y};});list.forEach(r=>(r.depends_on||[]).forEach(d=>{if(pos[d]&&pos[r.name]){const a=pos[d],b=pos[r.name];out+=`<line x1='${a.x}' y1='${a.y}' x2='${b.x}' y2='${b.y}' stroke='#58a6ff' stroke-width='2' stroke-opacity='.55'/>`;}}));list.forEach(r=>{const p=pos[r.name],c=r.health==='healthy'?'#3fb950':(r.state==='running'?'#d29922':'#8b949e');out+=`<circle cx='${p.x}' cy='${p.y}' r='14' fill='#161b22' stroke='${c}' stroke-width='2.5'/><text x='${p.x}' y='${p.y+28}' text-anchor='middle' fill='#e6edf3' font-size='12'>${esc(r.name)}</text>`;});return out+'</svg>';}")
     p = _hs(b, p, "function donutSvg(ps,fl,sk){const tot=Math.max(1,ps+fl+sk),r=46,c=2*Math.PI*r,lp=ps/tot*c,lf=fl/tot*c,ls=sk/tot*c,pct=ps+fl+sk?Math.round(ps*100/tot):0;return `<svg width='120' height='120' viewBox='0 0 120 120'><circle cx='60' cy='60' r='${r}' fill='none' stroke='#30363d' stroke-width='14'/><circle cx='60' cy='60' r='${r}' fill='none' stroke='#3fb950' stroke-width='14' stroke-dasharray='${lp} ${c}' transform='rotate(-90 60 60)'/><circle cx='60' cy='60' r='${r}' fill='none' stroke='#f85149' stroke-width='14' stroke-dasharray='${lf} ${c}' stroke-dashoffset='${-lp}' transform='rotate(-90 60 60)'/><circle cx='60' cy='60' r='${r}' fill='none' stroke='#d29922' stroke-width='14' stroke-dasharray='${ls} ${c}' stroke-dashoffset='${-(lp+lf)}' transform='rotate(-90 60 60)'/><text x='60' y='65' text-anchor='middle' fill='#e6edf3' font-size='18' font-weight='700'>${pct}%</text></svg>`;}")
     p = _hs(b, p, "function calcFlaky(all){const m={};all.forEach(t=>{const k=t.suite+'::'+t.name;(m[k]||(m[k]=[])).push(t);});const out={};Object.keys(m).forEach(k=>{const a=m[k],st=new Set(a.map(x=>x.status));if(st.has('pass')&&st.has('fail'))out[k]={count:a.length,pass:a.filter(x=>x.status==='pass').length,items:a};});return out;}")
@@ -437,11 +542,12 @@ pub fn hub_emit_dashboard_html(mut b: u8_buf) -> int {
     p = _hs(b, p, "else if(tTab==='testops'){const lh='<table><thead><tr><th>Launch</th><th>Suite</th><th>Pass</th><th>Fail</th><th>Skip</th><th>Duration</th><th>Jobs</th><th>Source</th><th>Filter</th></tr></thead><tbody>'+lau.slice().reverse().map(l=>`<tr><td>#${l.id}</td><td>${esc(l.suite)}</td><td>${l.passed}</td><td>${l.failed}</td><td>${l.skipped}</td><td>${fmtD(l.duration_us)}</td><td>${l.jobs||'-'}</td><td>${esc(l.source)}</td><td>${esc(l.filter||'-')}</td></tr>`).join('')+'</tbody></table>';const fkh='<table><thead><tr><th>Flaky Test</th><th>Runs</th><th>Pass Rate</th></tr></thead><tbody>'+Object.entries(flaky).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${v.count}</td><td>${Math.round(v.pass*100/v.count)}%</td></tr>`).join('')+'</tbody></table>';const mat={};flt.forEach(t=>{const k=(t.owner||'(none)')+' / '+(t.layer||'(none)');const r=mat[k]||(mat[k]={p:0,f:0,s:0});r[t.status==='pass'?'p':(t.status==='fail'?'f':'s')]++;});const mh='<table><thead><tr><th>Owner / Layer</th><th>Pass</th><th>Fail</th><th>Skip</th></tr></thead><tbody>'+Object.entries(mat).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${v.p}</td><td>${v.f}</td><td>${v.s}</td></tr>`).join('')+'</tbody></table>';h+=`<h3>Launches</h3>${lh}<div class='grid2'><div><h3>Flaky Tests</h3>${fkh}</div><div><h3>Owners &amp; Layers</h3>${mh}</div></div>`;}")
     p = _hs(b, p, "document.getElementById('view').innerHTML=h;}")
     p = _hs(b, p, "async function render(){const st=await (await fetch('/api/v1/status')).json();document.getElementById('st').textContent='port '+st.port+' | uptime '+Math.floor((st.uptime_ms||0)/1000)+'s';")
-    p = _hs(b, p, "document.getElementById('summary').innerHTML=[['Resources',st.resources_running+'/'+st.resources_total],['Spans',st.spans],['Logs',st.logs],['Metrics',st.metrics],['Tests',st.tests_passed+' pass / '+st.tests_failed+' fail'],['Benches',st.benches]].map(x=>`<div class='card'><div class='k'>${x[0]}</div><div class='v'>${esc(x[1])}</div></div>`).join('');")
+    p = _hs(b, p, "document.getElementById('summary').innerHTML=[['Resources',st.resources_running+'/'+st.resources_total],['Issues',(st.issues_unresolved||0)+' open / '+(st.issues||0)],['Spans',st.spans],['Logs',st.logs],['Metrics',st.metrics],['Tests',st.tests_passed+' pass / '+st.tests_failed+' fail'],['Benches',st.benches]].map(x=>`<div class='card'><div class='k'>${x[0]}</div><div class='v'>${esc(x[1])}</div></div>`).join('');")
     p = _hs(b, p, "const v=document.getElementById('view');")
     p = _hs(b, p, "if(cur==='resources'){const d=await (await fetch('/api/v1/resources')).json();const ls=d.resources||[];let h=drawGraph(ls)+'<table><thead><tr><th>Name</th><th>State</th><th>Health</th><th>Endpoint</th><th>PID</th><th>Actions</th></tr></thead><tbody>';ls.forEach(r=>{h+=`<tr><td><strong>${esc(r.name)}</strong></td><td>${pil(r.state)}</td><td>${pil(r.health)}</td><td>${esc(r.endpoint||'-')}</td><td>${r.pid||'-'}</td><td><button class='act' data-n='${esc(r.name)}' onclick=\x22act(this.dataset.n,'start')\x22>Start</button><button class='act' data-n='${esc(r.name)}' onclick=\x22act(this.dataset.n,'stop')\x22>Stop</button><button class='act' data-n='${esc(r.name)}' onclick=\x22act(this.dataset.n,'restart')\x22>Restart</button><button class='act' data-n='${esc(r.name)}' onclick=\x22inspectRes(this.dataset.n)\x22>Console &amp; Env</button></td></tr>`;});h+='</tbody></table>';if(selRes){const lg=await (await fetch('/api/v1/resources/logs?name='+encodeURIComponent(selRes))).json();const rr=ls.find(x=>x.name===selRes);h+=`<h3 style='margin-top:16px'>Console: ${esc(selRes)}</h3><pre>${esc(lg.output||'(empty)')}</pre>`;if(rr)h+='<h3>Masked Env</h3><pre>'+esc(JSON.stringify(rr.masked_env,null,2))+'</pre>';}v.innerHTML=h;}")
-    p = _hs(b, p, "else if(cur==='traces'){const d=await (await fetch('/api/v1/traces')).json();const sp=d.spans||[];const mx=Math.max(1,...sp.map(x=>x.duration_ns||1));let h='<table><thead><tr><th>Operation</th><th>Trace</th><th>Span</th><th>Parent</th><th>Duration</th><th>Status</th></tr></thead><tbody>';sp.forEach(s=>{const w=Math.max(4,Math.round(((s.duration_ns||1)/mx)*140));h+=`<tr><td>${esc(s.name)}</td><td><code>${esc(s.trace_id)}</code></td><td><code>${esc(s.span_id)}</code></td><td><code>${esc(s.parent_span_id||'-')}</code></td><td><div class='bar' style='width:${w}px'></div> ${Math.round((s.duration_ns||0)/1000)} us</td><td>${pil(s.status,s.status===1?'OK':'ERR')}</td></tr>`;});v.innerHTML=h+'</tbody></table>';}")
-    p = _hs(b, p, "else if(cur==='logs'){const d=await (await fetch('/api/v1/logs')).json();let h='<table><thead><tr><th>Suite</th><th>Test</th><th>Level</th><th>Message</th></tr></thead><tbody>';(d.logs||[]).forEach(l=>{h+='<tr><td>'+esc(l.suite)+'</td><td>'+esc(l.test)+'</td><td>'+pil(l.level==='ERROR'?'fail':'pass',l.level)+'</td><td>'+esc(l.message)+'</td></tr>';});v.innerHTML=h+'</tbody></table>';}")
+    p = _hs(b, p, "else if(cur==='errors'){const [d,dsn,lg,tr]=await Promise.all([fetch('/api/v1/issues').then(r=>r.json()),fetch('/api/v1/sentry/dsn').then(r=>r.json()),fetch('/api/v1/logs').then(r=>r.json()),fetch('/api/v1/traces').then(r=>r.json())]);if(!selIid&&(d.issues||[]).length)selIid=d.issues[0].id;let det=null;if(selIid){const dr=await fetch('/api/v1/issues/detail?id='+selIid);if(dr.ok)det=await dr.json();}lastErr={d,dsn,det,logs:lg.logs||[],spans:tr.spans||[]};drawErrors(lastErr);}")
+    p = _hs(b, p, "else if(cur==='traces'){const d=await (await fetch('/api/v1/traces')).json();const sp=d.spans||[];const mx=Math.max(1,...sp.map(x=>x.duration_ns||1));let h='<table><thead><tr><th>Operation</th><th>Trace</th><th>Span</th><th>Parent</th><th>Duration</th><th>Status</th></tr></thead><tbody>';sp.forEach(s=>{const w=Math.max(4,Math.round(((s.duration_ns||1)/mx)*140));h+=`<tr><td>${esc(s.name)}${s.error_message?`<div class='muted'>${esc(s.error_message)}</div>`:''}${s.stacktrace?`<pre>${esc(s.stacktrace)}</pre>`:''}</td><td><code>${esc(s.trace_id)}</code></td><td><code>${esc(s.span_id)}</code></td><td><code>${esc(s.parent_span_id||'-')}</code></td><td><div class='bar' style='width:${w}px'></div> ${Math.round((s.duration_ns||0)/1000)} us</td><td>${pil(s.status,s.status===1?'OK':'ERR')}</td></tr>`;});v.innerHTML=h+'</tbody></table>';}")
+    p = _hs(b, p, "else if(cur==='logs'){const d=await (await fetch('/api/v1/logs')).json();let h='<table><thead><tr><th>Suite</th><th>Test</th><th>Level</th><th>Trace</th><th>Message</th></tr></thead><tbody>';(d.logs||[]).forEach(l=>{h+='<tr><td>'+esc(l.suite)+'</td><td>'+esc(l.test)+'</td><td>'+pil(l.level==='ERROR'||l.level==='FATAL'?'fail':'pass',l.level)+'</td><td><code>'+esc(l.trace_id||'-')+'</code></td><td>'+esc(l.message)+(l.stacktrace?'<pre>'+esc(l.stacktrace)+'</pre>':'')+'</td></tr>';});v.innerHTML=h+'</tbody></table>';}")
     p = _hs(b, p, "else if(cur==='metrics'){const d=await (await fetch('/api/v1/metrics')).json();let h='<table><thead><tr><th>Suite</th><th>Metric</th><th>Value</th><th>Unit</th></tr></thead><tbody>';(d.metrics||[]).forEach(m=>{h+='<tr><td>'+esc(m.suite)+'</td><td>'+esc(m.name)+'</td><td>'+esc(m.value)+'</td><td>'+esc(m.unit)+'</td></tr>';});v.innerHTML=h+'</tbody></table>';}")
     p = _hs(b, p, "else if(cur==='tests'){const [d,lg,tr]=await Promise.all([fetch('/api/v1/tests').then(r=>r.json()),fetch('/api/v1/logs').then(r=>r.json()),fetch('/api/v1/traces').then(r=>r.json())]);lastD={d,logs:lg.logs||[],spans:tr.spans||[]};drawTests(lastD);}")
     p = _hs(b, p, "else if(cur==='benches'){const d=await (await fetch('/api/v1/benches')).json();let h='<table><thead><tr><th>Suite</th><th>Benchmark</th><th>Median ns</th><th>Ops/s</th><th>Alloc B</th></tr></thead><tbody>';(d.benches||[]).forEach(x=>{h+='<tr><td>'+esc(x.suite)+'</td><td>'+esc(x.name)+'</td><td>'+esc(x.median_ns)+'</td><td>'+esc(x.ops_per_sec)+'</td><td>'+esc(x.alloc_bytes)+'</td></tr>';});v.innerHTML=h+'</tbody></table>';}}")
@@ -623,8 +729,71 @@ pub fn hub_server_handle_one(mut srv: HubServer, accept_timeout_ms: int) -> int 
                 } else if method == 2 && path_len == 21 && u8_eq(srv.rbuf, path_off, 21, "/api/v1/ingest/airbug") != 0 {
                     let n_in = hub_ingest_bytes(srv.store, srv.rbuf, body_off, body_len)
                     hub_send_json_ingested(c, tls, n_in, srv.jw)
+                } else if method == 1 && path_len == 14 && u8_eq(srv.rbuf, path_off, 14, "/api/v1/issues") != 0 {
+                    hub_write_issues_json(srv.store, srv.jw)
+                    hub_send_json_ok(c, tls, srv.jw)
+                } else if method == 1 && path_len == 21 && u8_eq(srv.rbuf, path_off, 21, "/api/v1/issues/detail") != 0 {
+                    mut qspan = i64_buf(4)
+                    if hub_query_param(srv.rbuf, q_off, q_len, "id=", qspan) == 0 {
+                        hub_send_json_msg(c, tls, "400 Bad Request", 0, "missing ?id=", srv.jw)
+                    } else {
+                        let iid = hub_parse_i64(srv.rbuf, qspan[0], qspan[1])
+                        if hub_write_issue_detail_json(srv.store, iid, srv.jw) != 0 {
+                            hub_send_json_msg(c, tls, "404 Not Found", 0, "issue not found", srv.jw)
+                        } else {
+                            hub_send_json_ok(c, tls, srv.jw)
+                        }
+                    }
+                } else if method == 2 && path_len == 21 && u8_eq(srv.rbuf, path_off, 21, "/api/v1/issues/status") != 0 {
+                    mut id_sp = i64_buf(4)
+                    mut st_sp = i64_buf(4)
+                    if hub_query_param(srv.rbuf, q_off, q_len, "id=", id_sp) == 0 ||
+                       hub_query_param(srv.rbuf, q_off, q_len, "status=", st_sp) == 0 {
+                        hub_send_json_msg(c, tls, "400 Bad Request", 0, "missing ?id= or &status=", srv.jw)
+                    } else {
+                        let iid = hub_parse_i64(srv.rbuf, id_sp[0], id_sp[1])
+                        mut code = -1
+                        if st_sp[1] == 10 && u8_eq(srv.rbuf, st_sp[0], 10, "unresolved") != 0 { code = 0 }
+                        else if st_sp[1] == 8 && u8_eq(srv.rbuf, st_sp[0], 8, "resolved") != 0 { code = 1 }
+                        else if st_sp[1] == 7 && u8_eq(srv.rbuf, st_sp[0], 7, "ignored") != 0 { code = 2 }
+                        if code < 0 {
+                            hub_send_json_msg(c, tls, "400 Bad Request", 0, "invalid status", srv.jw)
+                        } else if hub_store_set_issue_status(srv.store, iid, code) == 0 {
+                            hub_send_json_msg(c, tls, "404 Not Found", 0, "issue not found", srv.jw)
+                        } else {
+                            hub_send_json_msg(c, tls, "200 OK", 1, "updated", srv.jw)
+                        }
+                    }
+                } else if method == 1 && path_len == 14 && u8_eq(srv.rbuf, path_off, 14, "/api/v1/events") != 0 {
+                    hub_write_events_json(srv.store, srv.jw)
+                    hub_send_json_ok(c, tls, srv.jw)
+                } else if method == 1 && path_len == 18 && u8_eq(srv.rbuf, path_off, 18, "/api/v1/sentry/dsn") != 0 {
+                    hub_write_sentry_dsn_json(srv.port, srv.jw)
+                    hub_send_json_ok(c, tls, srv.jw)
                 } else if method == 2 && hub_handle_otlp_post(c, tls, srv, path_off, path_len, body_off, body_len) != 0 {
                     // handled OTLP/HTTP JSON endpoint
+                } else if method == 2 {
+                    mut pspan = i64_buf(4)
+                    let sm = hub_match_sentry_path(srv.rbuf, path_off, path_len, pspan)
+                    if sm == 1 || sm == 2 {
+                        mut oid = u8_buf(64)
+                        let oln = if sm == 1 {
+                            hub_ingest_sentry_envelope(srv.store, srv.rbuf, body_off, body_len, srv.rbuf, pspan[0], pspan[1], oid)
+                        } else {
+                            hub_ingest_sentry_event_json(srv.store, srv.rbuf, body_off, body_len, srv.rbuf, pspan[0], pspan[1], oid)
+                        }
+                        if oln < 0 {
+                            hub_send_json_msg(c, tls, "400 Bad Request", 0, "invalid Sentry payload", srv.jw)
+                        } else {
+                            jw_reset(srv.jw)
+                            jw_begin_obj(srv.jw)
+                            jw_key_raw(srv.jw, "id"); jw_str_bytes(srv.jw, oid, 0, oln)
+                            jw_end_obj(srv.jw)
+                            hub_send_json_ok(c, tls, srv.jw)
+                        }
+                    } else {
+                        hub_send_json_msg(c, tls, "404 Not Found", 0, "not found", srv.jw)
+                    }
                 } else {
                     hub_send_json_msg(c, tls, "404 Not Found", 0, "not found", srv.jw)
                 }

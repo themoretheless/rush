@@ -92,17 +92,17 @@ fn otel_has_ctl(s: str) -> int {
     return found
 }
 
-pub fn otel_http_post_json(host: str, port: int, path: str, body: u8_buf, body_len: int, timeout_ms: int) -> int {
+pub fn otel_http_post_raw(host: str, port: int, path: str, content_type: str, extra_hdr: str, body: u8_buf, body_len: int, timeout_ms: int) -> int {
     if body_len < 0 || body_len > len(body) { return -7 }
-    if len(path) == 0 || len(host) == 0 { return -7 }
-    if len(path) + len(host) + 128 > 512 { return -7 }
-    if otel_has_ctl(host) != 0 || otel_has_ctl(path) != 0 { return -7 }
+    if len(path) == 0 || len(host) == 0 || len(content_type) == 0 { return -7 }
+    if len(path) + len(host) + len(content_type) + len(extra_hdr) + 128 > 1024 { return -7 }
+    if otel_has_ctl(host) != 0 || otel_has_ctl(path) != 0 || otel_has_ctl(content_type) != 0 || otel_has_ctl(extra_hdr) != 0 { return -7 }
     let fd = io_net_dial(host, port, timeout_ms)
     if fd < 0 { return -1 }
 
     mut status = -4
     region {
-        mut hdr = u8_buf(512)
+        mut hdr = u8_buf(1024)
         mut p = u8_write_str(hdr, 0, "POST ")
         p += u8_write_str(hdr, p, path)
         p += u8_write_str(hdr, p, " HTTP/1.1")
@@ -110,8 +110,13 @@ pub fn otel_http_post_json(host: str, port: int, path: str, body: u8_buf, body_l
         p += u8_write_str(hdr, p, "Host: ")
         p += u8_write_str(hdr, p, host)
         hdr[p] = 13; hdr[p + 1] = 10; p += 2
-        p += u8_write_str(hdr, p, "Content-Type: application/json")
+        p += u8_write_str(hdr, p, "Content-Type: ")
+        p += u8_write_str(hdr, p, content_type)
         hdr[p] = 13; hdr[p + 1] = 10; p += 2
+        if len(extra_hdr) > 0 {
+            p += u8_write_str(hdr, p, extra_hdr)
+            hdr[p] = 13; hdr[p + 1] = 10; p += 2
+        }
         p += u8_write_str(hdr, p, "Content-Length: ")
         p += u8_write_int(hdr, p, body_len)
         hdr[p] = 13; hdr[p + 1] = 10; p += 2
@@ -162,6 +167,10 @@ pub fn otel_http_post_json(host: str, port: int, path: str, body: u8_buf, body_l
     }
     io_close(fd)
     return status
+}
+
+pub fn otel_http_post_json(host: str, port: int, path: str, body: u8_buf, body_len: int, timeout_ms: int) -> int {
+    return otel_http_post_raw(host, port, path, "application/json", "", body, body_len, timeout_ms)
 }
 
 pub fn otel_export_traces(ep: OtelEndpoint, tr: OtelTracer, timeout_ms: int) -> int {

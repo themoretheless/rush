@@ -1,0 +1,36 @@
+[hub]
+port = 8790
+
+[services.inventory]
+project = "inventory"
+command = "build/inventory"
+port = 18101
+scheme = "http"
+health = "http:/health"
+
+[services.inventory.env]
+RUSH_LOG_LEVEL = "info"
+INVENTORY_API_KEY = "sk-demo-secret-123"
+
+[services.orders]
+project = "orders"
+command = "build/orders"
+port = 18102
+scheme = "http"
+depends_on = ["inventory"]
+health = "http:/health"
+
+[services.orders.env]
+RUSH_LOG_LEVEL = "info"
+BILLING_TOKEN = "tok-demo-secret-456"
+
+[services.gateway]
+project = "gateway"
+command = "build/gateway"
+port = 18103
+scheme = "http"
+depends_on = ["orders"]
+health = "http:/health"
+
+[services.gateway.env]
+RUSH_LOG_LEVEL = "info"

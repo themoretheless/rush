@@ -209,7 +209,8 @@ pub fn hub_stack_add(
 }
 
 pub fn hub_stack_add_arg_bytes(mut stack: HubStack, idx: int, buf: u8_buf, off: int, n: int) -> int {
-    if idx < 0 || idx >= stack.meta[0] { return -1 }
+    if idx < 0 || idx >= stack.meta[0] || n < 0 || off < 0 || off > len(buf) || n > len(buf) - off { return -1 }
+    if n > 0 && u8_find_byte(buf, off, off + n, 0) >= 0 { return -1 }
     let base = idx * 24
     let a_off = stack.res[base + 4]
     let a_len = stack.res[base + 5]
@@ -239,7 +240,11 @@ pub fn hub_stack_set_env_bytes(
     k_buf: u8_buf, k_off: int, k_len: int,
     v_buf: u8_buf, v_off: int, v_len: int
 ) -> int {
-    if idx < 0 || idx >= stack.meta[0] || k_len <= 0 { return -1 }
+    if idx < 0 || idx >= stack.meta[0] || k_len <= 0 || v_len < 0 { return -1 }
+    if k_off < 0 || k_off > len(k_buf) || k_len > len(k_buf) - k_off { return -1 }
+    if v_off < 0 || v_off > len(v_buf) || v_len > len(v_buf) - v_off { return -1 }
+    if u8_find_byte(k_buf, k_off, k_off + k_len, 0) >= 0 || u8_find_byte(k_buf, k_off, k_off + k_len, 61) >= 0 { return -1 }
+    if v_len > 0 && u8_find_byte(v_buf, v_off, v_off + v_len, 0) >= 0 { return -1 }
     let base = idx * 24
     let e_off = stack.res[base + 14]
     let e_len = stack.res[base + 15]
@@ -575,6 +580,13 @@ pub fn hub_build_spawn_packed(stack: HubStack, idx: int, mut out: u8_buf, cap: i
         out[pos] = 0; pos += 1
 
         pos = hub_pack_kv_prefix_val(out, pos, "OTEL_EXPORTER_OTLP_PROTOCOL", "http/json")
+
+        u8_write_str(out, pos, "SENTRY_DSN=http://rush@127.0.0.1:"); pos += 33
+        pos += u8_write_int(out, pos, hub_port)
+        u8_write_str(out, pos, "/1"); pos += 2
+        out[pos] = 0; pos += 1
+
+        pos = hub_pack_kv_prefix_val(out, pos, "SENTRY_ENVIRONMENT", "local")
     }
 
     // Service discovery across all stack resources: SERVICES__<NAME>__<SCHEME> & CONNECTIONSTRINGS__<NAME>
@@ -583,9 +595,9 @@ pub fn hub_build_spawn_packed(stack: HubStack, idx: int, mut out: u8_buf, cap: i
     while peer < cnt {
         let pbase = peer * 24
         let pp = stack.res[pbase + 7]
-        if pp > 0 && pos + 256 <= cap {
-            let pno = stack.res[pbase + 0]
-            let pnl = stack.res[pbase + 1]
+        let pno = stack.res[pbase + 0]
+        let pnl = stack.res[pbase + 1]
+        if pp > 0 && pnl >= 0 && pnl <= (cap - pos) / 2 && pos + 2 * pnl + 128 <= cap {
             let sch = stack.res[pbase + 8]
             u8_write_str(out, pos, "SERVICES__"); pos += 10
             pos = hub_pack_upper_bytes(out, pos, stack.text, pno, pnl)
@@ -626,7 +638,13 @@ pub fn hub_healthcheck_tcp(port: int, timeout_ms: int) -> int {
 }
 
 pub fn hub_healthcheck_http(port: int, path_buf: u8_buf, path_off: int, path_len: int, timeout_ms: int) -> int {
-    if port <= 0 || path_len < 0 || path_len > 400 { return 0 }
+    if port <= 0 || path_len < 0 || path_len > 400 || path_off < 0 || path_off > len(path_buf) || path_len > len(path_buf) - path_off { return 0 }
+    mut pi = 0
+    while pi < path_len {
+        let ch = path_buf[path_off + pi] & 255
+        if ch <= 32 || ch >= 127 { return 0 }
+        pi += 1
+    }
     let fd = io_net_dial("127.0.0.1", port, timeout_ms)
     if fd < 0 { return 0 }
     mut ok = 0

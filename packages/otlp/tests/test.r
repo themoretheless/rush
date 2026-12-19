@@ -152,6 +152,169 @@ fn test_endpoint_and_errors() -> int {
     return 0
 }
 
+fn t_has(hay: u8_buf, n: int, needle: str) -> int {
+    if n < len(needle) { return 0 }
+    if u8_find(hay, 0, n, needle) >= 0 { return 1 }
+    return 0
+}
+
+fn t_rec_err_span(mut sp: OtelSpan) -> int {
+    return otel_span_record_error(sp, "DbError", "connection reset")
+}
+
+fn test_stacktrace_encode_decode() -> int {
+    mut tr = otel_tracer_new("billing")
+    mut sp = otel_span_start("charge", otel_span_kind_server())
+    if t_rec_err_span(sp) != 1 { return 601 }
+    otel_span_end(tr, sp, otel_status_error(), "connection reset")
+    mut jw = jw_new(65536, 32)
+    if otel_encode_traces_json(tr, jw) != 0 { return 602 }
+    mut ds = otlp_decoded_spans_new(8)
+    if otlp_decode_traces(jw.buf, 0, jw_len(jw), ds) != 1 { return 603 }
+    if t_eq(ds.text, ds.extras[0], ds.extras[1], "connection reset") == 0 { return 604 }
+    if ds.extras[3] <= 0 { return 605 }
+    if t_has(ds.text, ds.extras[2] + ds.extras[3], "t_rec_err_span") == 0 &&
+       t_has(ds.text, ds.extras[2] + ds.extras[3], "0x") == 0 { return 606 }
+
+    mut lb = otel_log_batch_new("billing")
+    otel_log_record_error(lb, log_level_error(), "charge failed", sp.trace_id, sp.span_id, "  at charge (line 10)")
+    if otel_encode_logs_json(lb, jw) != 0 { return 607 }
+    mut dl = otlp_decoded_logs_new(8)
+    if otlp_decode_logs(jw.buf, 0, jw_len(jw), dl) != 1 { return 608 }
+    if t_eq(dl.text, dl.extras[0], dl.extras[1], sp.span_id) == 0 { return 609 }
+    if t_eq(dl.text, dl.extras[2], dl.extras[3], "  at charge (line 10)") == 0 { return 610 }
+    return 0
+}
+
+struct MockSentrySrv {
+    srv: int,
+    reqs: atomic_i64,
+    ok_env: atomic_i64,
+    ok_sess: atomic_i64,
+    ok_log: atomic_i64,
+    ok_span: atomic_i64,
+    done: atomic_i64,
+}
+
+fn mock_sentry_serve(ms: MockSentrySrv) -> int {
+    mut buf = u8_buf(32768)
+    mut resp = u8_buf(128)
+    mut rp = u8_write_str(resp, 0, "HTTP/1.1 200 OK")
+    resp[rp] = 13; resp[rp + 1] = 10; rp += 2
+    rp += u8_write_str(resp, rp, "Content-Length: 10")
+    resp[rp] = 13; resp[rp + 1] = 10; rp += 2
+    rp += u8_write_str(resp, rp, "Connection: close")
+    resp[rp] = 13; resp[rp + 1] = 10; rp += 2
+    resp[rp] = 13; resp[rp + 1] = 10; rp += 2
+    resp[rp] = 123; resp[rp + 1] = 34; resp[rp + 2] = 105; resp[rp + 3] = 100
+    resp[rp + 4] = 34; resp[rp + 5] = 58; resp[rp + 6] = 34; resp[rp + 7] = 49
+    resp[rp + 8] = 34; resp[rp + 9] = 125; rp += 10
+
+    mut handled = 0
+    while handled < 4 {
+        let c = io_net_accept(ms.srv, 3000)
+        if c < 0 { break }
+        mut tot = 0
+        mut idle = 0
+        while tot < 32000 && idle < 200 {
+            let nr = io_net_read(c, buf, tot, 32000 - tot, 50)
+            if nr <= 0 {
+                if tot > 0 { break }
+                idle += 1
+            } else {
+                tot += nr
+                if u8_find(buf, 0, tot, "exception") >= 0 || u8_find(buf, 0, tot, "session") >= 0 ||
+                   u8_find(buf, 0, tot, "resourceLogs") >= 0 || u8_find(buf, 0, tot, "resourceSpans") >= 0 {
+                    break
+                }
+            }
+        }
+        ms.reqs.add(1)
+        if t_has(buf, tot, "POST /api/7/envelope/") != 0 &&
+           t_has(buf, tot, "application/x-sentry-envelope") != 0 &&
+           t_has(buf, tot, "X-Sentry-Auth: Sentry sentry_version=7, sentry_key=pub123") != 0 {
+            if t_has(buf, tot, "stacktrace") != 0 && t_has(buf, tot, "breadcrumbs") != 0 &&
+               t_has(buf, tot, "orders-api") == 0 && t_has(buf, tot, "alice@example.com") != 0 &&
+               t_has(buf, tot, "region") != 0 {
+                ms.ok_env.add(1)
+            } else if t_has(buf, tot, "session") != 0 {
+                ms.ok_sess.add(1)
+            }
+        } else if t_has(buf, tot, "POST /v1/logs") != 0 && t_has(buf, tot, "exception.stacktrace") != 0 {
+            ms.ok_log.add(1)
+        } else if t_has(buf, tot, "POST /v1/traces") != 0 && t_has(buf, tot, "exception.stacktrace") != 0 {
+            ms.ok_span.add(1)
+        }
+        io_net_write(c, resp, 0, rp, 1000)
+        io_close(c)
+        handled += 1
+    }
+    ms.done.store(1)
+    return 0
+}
+
+fn t_fire_sentry(c: SentryClient, sc: SentryScope, tid: str, sid: str) -> int {
+    return sentry_capture_exception(c, sc, "TimeoutError", "db timed out", "error", tid, sid)
+}
+
+fn test_sentry_dsn_and_async_client() -> int {
+    let d1 = sentry_parse_dsn("http://pub123@127.0.0.1:8790/7")
+    if d1.valid != 1 || d1.port != 8790 || t_eq_str(d1.public_key, "pub123") == 0 ||
+       t_eq_str(d1.host, "127.0.0.1") == 0 || t_eq_str(d1.project_id, "7") == 0 { return 701 }
+    let d2 = sentry_parse_dsn("https://abc:sec@sentry.local/42/")
+    if d2.valid != 1 || d2.port != 443 || t_eq_str(d2.public_key, "abc") == 0 ||
+       t_eq_str(d2.project_id, "42") == 0 { return 702 }
+    let bad = sentry_parse_dsn("ftp://x@y/1")
+    if bad.valid != 0 { return 703 }
+
+    let srv = io_listen("127.0.0.1", 0, 8)
+    if srv < 0 { return 704 }
+    let port = io_socket(srv, 1)
+    let reqs = atomic_i64(0)
+    let ok_env = atomic_i64(0)
+    let ok_sess = atomic_i64(0)
+    let ok_log = atomic_i64(0)
+    let ok_span = atomic_i64(0)
+    let done = atomic_i64(0)
+    spawn mock_sentry_serve(MockSentrySrv {
+        srv: srv, reqs: reqs, ok_env: ok_env, ok_sess: ok_sess, ok_log: ok_log, ok_span: ok_span, done: done
+    })
+
+    mut db = u8_buf(128)
+    mut dp = u8_write_str(db, 0, "http://pub123@127.0.0.1:")
+    dp += u8_write_int(db, dp, port)
+    dp += u8_write_str(db, dp, "/7")
+    let dsn = io_string(db, 0, dp)
+
+    let cl = sentry_init(dsn, "checkout", "v1.2.3", "prod", 16, 10)
+    mut sc = sentry_scope_new("v1.2.3", "prod")
+    sentry_scope_set_user(sc, "u-42", "alice@example.com", "alice")
+    sentry_scope_set_tag(sc, "region", "eu-west")
+    sentry_scope_set_extra(sc, "attempt", "3")
+    sentry_scope_add_breadcrumb(sc, "http", "POST /pay", "info")
+
+    let tid = otel_new_trace_id()
+    let sid = otel_new_span_id()
+    let sp = otel_span_from_traceparent(otel_format_traceparent(tid, sid, 1), "db.query", otel_span_kind_client())
+    if t_fire_sentry(cl, sc, tid, sid) != 1 { return 705 }
+    if sentry_send_session(cl, "ok", 0) != 1 { return 706 }
+    if otel_async_log_error(cl, log_level_error(), "db err", tid, sid) != 1 { return 707 }
+    if otel_async_span_error(cl, sp, "DbError", "reset") != 1 { return 708 }
+    if sentry_flush(cl, 3000) != 1 { return 709 }
+    let _cl = sentry_close(cl)
+
+    mut w = 0
+    while done.load() == 0 && w < 3000 { io_sleep(1); w += 1 }
+    io_close(srv)
+    if sentry_sent_count(cl) != 4 { return 710 }
+    if sentry_dropped_count(cl) != 0 { return 711 }
+    if ok_env.load() != 1 { return 712 }
+    if ok_sess.load() != 1 { return 713 }
+    if ok_log.load() != 1 { return 714 }
+    if ok_span.load() != 1 { return 715 }
+    return 0
+}
+
 fn run_all() -> int {
     mut rc = test_traceparent()
     if rc != 0 { return rc }
@@ -162,6 +325,10 @@ fn run_all() -> int {
     rc = test_metrics_roundtrip()
     if rc != 0 { return rc }
     rc = test_endpoint_and_errors()
+    if rc != 0 { return rc }
+    rc = test_stacktrace_encode_decode()
+    if rc != 0 { return rc }
+    rc = test_sentry_dsn_and_async_client()
     if rc != 0 { return rc }
     return 0
 }

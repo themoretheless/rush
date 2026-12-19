@@ -3,6 +3,8 @@
 pub mod store
 pub mod ingest
 pub mod otlp_ingest
+pub mod sentry_ingest
 pub mod tests_ingest
 pub mod resources
+pub mod toml_stack
 pub mod server

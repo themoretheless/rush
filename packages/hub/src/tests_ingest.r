@@ -189,7 +189,7 @@ pub fn hub_store_load_tests_dir(mut st: HubStore, dir: str, force: int) -> int {
                 mut ne = ns
                 while ne < ln && listing[ne] != 0 { ne += 1 }
                 let flen = ne - ns
-                if flen >= 5 && dtype != 4 && hub_ti_ends_json(listing, ns, flen) != 0 {
+                if flen >= 5 && dtype == 8 && hub_ti_ends_json(listing, ns, flen) != 0 {
                     let is_latest = if flen == 11 && u8_eq(listing, ns, 11, "latest.json") != 0 { 1 } else { 0 }
                     if is_latest == 0 {
                         region {
@@ -201,7 +201,7 @@ pub fn hub_store_load_tests_dir(mut st: HubStore, dir: str, force: int) -> int {
                             let path = io_string(pb, 0, pp)
                             let fsz = io_stat(path, 0)
                             let fmtime = io_stat(path, 2)
-                            let nh = hub_ti_str_hash(listing, ns, flen)
+                            let nh = u8_hash(listing, ns, flen)
                             if fsz > 2 && fsz <= 1048576 && hub_store_check_file_sig(st, nh, fsz, fmtime, force) != 0 {
                                 let fd = io_open(path, 0)
                                 if fd >= 0 {

@@ -6,3 +6,4 @@ pub mod metrics
 pub mod logs
 pub mod http_export
 pub mod decode
+pub mod sentry

@@ -475,10 +475,181 @@ fn test_hub_https_and_mtls() -> int {
     return 0
 }
 
+fn test_stack_toml_manifest() -> int {
+    mut tb = u8_buf(2048)
+    mut p = 0
+    p = t_append_line(tb, p, "[workspace]")
+    p = t_append_line(tb, p, "members = ['web', 'api', 'db']")
+    p = t_append_line(tb, p, "[hub]")
+    p = t_append_line(tb, p, "port = 8791 # custom port")
+    p = t_append_line(tb, p, "[services.web]")
+    p = t_append_line(tb, p, "command = 'build/web'")
+    p = t_append_line(tb, p, "port = 8080")
+    p = t_append_line(tb, p, "args = ['--fast']")
+    p = t_append_line(tb, p, "depends_on = ['api']")
+    p = t_append_line(tb, p, "[services.api]")
+    p = t_append_line(tb, p, "project = 'api'")
+    p = t_append_line(tb, p, "command = 'build/api'")
+    p = t_append_line(tb, p, "port = 3000")
+    p = t_append_line(tb, p, "scheme = 'http'")
+    p = t_append_line(tb, p, "health = 'http:/health'")
+    p = t_append_line(tb, p, "depends_on = ['db']")
+    p = t_append_line(tb, p, "[services.api.env]")
+    p = t_append_line(tb, p, "DB_PASSWORD = 'secret'")
+    p = t_append_line(tb, p, "APP_ENV = 'dev'")
+    p = t_append_line(tb, p, "[services.db]")
+    p = t_append_line(tb, p, "port = 5432")
+    p = t_append_line(tb, p, "scheme = 'tcp'")
+    p = t_append_line(tb, p, "health = 'tcp'")
+
+    mut stack = hub_stack_new(8790)
+    let added = hub_stack_load_auto(stack, tb, 0, p, "examples/shop")
+    if added != 3 { return 801 }
+    if hub_stack_port(stack) != 8791 { return 802 }
+
+    mut order = i64_buf(8)
+    let on = hub_stack_topo_sort(stack, order)
+    if on != 3 { return 803 }
+    let db_i = hub_stack_find_str(stack, "db")
+    let api_i = hub_stack_find_str(stack, "api")
+    let web_i = hub_stack_find_str(stack, "web")
+    if db_i < 0 || api_i < 0 || web_i < 0 { return 804 }
+    if order[0] != db_i || order[1] != api_i || order[2] != web_i { return 805 }
+
+    mut packed = u8_buf(8192)
+    mut argc = i64_buf(2)
+    let plen = hub_build_spawn_packed(stack, api_i, packed, 8192, argc)
+    if plen <= 0 || argc[0] != 1 { return 806 }
+    if t_has_substr(packed, plen, "examples/shop/build/api") == 0 { return 807 }
+    if t_has_substr(packed, plen, "DB_PASSWORD=secret") == 0 { return 808 }
+    if t_has_substr(packed, plen, "SERVICES__DB__TCP=127.0.0.1:5432") == 0 { return 809 }
+    if t_has_substr(packed, plen, "SENTRY_DSN=http://rush@127.0.0.1:8791/1") == 0 { return 810 }
+    if t_has_substr(packed, plen, "SENTRY_ENVIRONMENT=local") == 0 { return 811 }
+    return 0
+}
+
+fn t_fire_hub_sentry(c: SentryClient, sc: SentryScope, tid: str, sid: str) -> int {
+    return sentry_capture_exception(c, sc, "SqlError", "deadlock detected", "error", tid, sid)
+}
+
+fn t_qstr(s: str) -> str {
+    let b = t_buf_with_quotes(s)
+    return io_string(b, 0, len(s))
+}
+
+fn test_sentry_end_to_end() -> int {
+    mut st = hub_store_new()
+    mut stack = hub_stack_new(0)
+    mut srv = hub_server_bind(0, st, stack)
+    if hub_server_fd(srv) < 0 { return 901 }
+    let port = hub_server_port(srv)
+
+    // Serve up to 20 requests across direct HTTP + live SentryClient tests
+    let h = spawn hub_server_serve_n(srv, 20, 5000)
+
+    mut resp = u8_buf(65536)
+
+    // 1. Verify dashboard HTML exposes Errors (Sentry) tab & API
+    let r_html = t_http_exchange(port, 0, "/", "", resp, 65536)
+    if r_html <= 0 || t_has_substr(resp, r_html, "Errors (Sentry)") == 0 ||
+       t_has_substr(resp, r_html, "/api/v1/issues") == 0 { return 902 }
+
+    // 2. GET /api/v1/sentry/dsn
+    let r_dsn = t_http_exchange(port, 0, "/api/v1/sentry/dsn", "", resp, 65536)
+    if r_dsn <= 0 || t_has_substr(resp, r_dsn, "http://rush@127.0.0.1:") == 0 ||
+       t_has_substr(resp, r_dsn, "/api/1/envelope/") == 0 { return 903 }
+
+    // 3. POST /api/1/store/ twice with same error -> grouped into 1 issue (count == 2)
+    let ev1 = t_qstr("{'event_id':'aaaa1111bbbb2222cccc3333dddd4444','level':'error','release':'1.0.0','environment':'prod','exception':{'values':[{'type':'KeyError','value':'missing user_id','stacktrace':{'frames':[{'function':'handle_req','lineno':42,'in_app':true}]}}]},'breadcrumbs':[{'category':'http','message':'GET /me','level':'info'}],'tags':{'region':'us-east'},'user':{'id':'u1','email':'dev@example.com'}}")
+    let rs1 = t_http_exchange(port, 1, "/api/1/store/", ev1, resp, 65536)
+    if rs1 <= 0 || t_has_substr(resp, rs1, "200 OK") == 0 ||
+       t_has_substr(resp, rs1, "aaaa1111bbbb2222cccc3333dddd4444") == 0 { return 904 }
+    let rs2 = t_http_exchange(port, 1, "/api/1/store/", ev1, resp, 65536)
+    if rs2 <= 0 || t_has_substr(resp, rs2, "200 OK") == 0 { return 905 }
+
+    // 4. GET /api/v1/issues & detail
+    let ri1 = t_http_exchange(port, 0, "/api/v1/issues", "", resp, 65536)
+    if ri1 <= 0 || t_has_substr(resp, ri1, "KeyError") == 0 ||
+       t_has_substr(resp, ri1, t_qstr("'count':2")) == 0 ||
+       t_has_substr(resp, ri1, t_qstr("'total':1")) == 0 { return 906 }
+    let rd1 = t_http_exchange(port, 0, "/api/v1/issues/detail?id=1", "", resp, 65536)
+    if rd1 <= 0 || t_has_substr(resp, rd1, "handle_req") == 0 ||
+       t_has_substr(resp, rd1, "GET /me") == 0 ||
+       t_has_substr(resp, rd1, "us-east") == 0 ||
+       t_has_substr(resp, rd1, "dev@example.com") == 0 { return 907 }
+
+    // 5. Resolve issue #1, then re-send matching event -> auto-reopened with regressed:true!
+    let r_res = t_http_exchange(port, 1, "/api/v1/issues/status?id=1&status=resolved", "", resp, 65536)
+    if r_res <= 0 || t_has_substr(resp, r_res, "200 OK") == 0 { return 908 }
+    let ri_res = t_http_exchange(port, 0, "/api/v1/issues", "", resp, 65536)
+    if ri_res <= 0 || t_has_substr(resp, ri_res, t_qstr("'resolved':1")) == 0 { return 909 }
+    let _rs3 = t_http_exchange(port, 1, "/api/1/store/", ev1, resp, 65536)
+    let ri_reg = t_http_exchange(port, 0, "/api/v1/issues", "", resp, 65536)
+    if ri_reg <= 0 || t_has_substr(resp, ri_reg, t_qstr("'unresolved':1")) == 0 ||
+       t_has_substr(resp, ri_reg, t_qstr("'regressed':true")) == 0 ||
+       t_has_substr(resp, ri_reg, t_qstr("'count':3")) == 0 { return 910 }
+
+    // 6. POST /api/1/envelope/ directly (session + transaction)
+    mut envb = u8_buf(2048)
+    mut ep = 0
+    ep = t_append_line(envb, ep, t_qstr("{'event_id':'eeeeeeee111122223333444455556666'}"))
+    ep = t_append_line(envb, ep, t_qstr("{'type':'session'}"))
+    ep = t_append_line(envb, ep, t_qstr("{'status':'crashed','errors':1}"))
+    ep = t_append_line(envb, ep, t_qstr("{'type':'transaction'}"))
+    ep = t_append_line(envb, ep, t_qstr("{'transaction':'GET /orders','contexts':{'trace':{'trace_id':'t111','span_id':'s111'}}}"))
+    let env_str = io_string(envb, 0, ep)
+    let re = t_http_exchange(port, 1, "/api/1/envelope/", env_str, resp, 65536)
+    if re <= 0 || t_has_substr(resp, re, "eeeeeeee111122223333444455556666") == 0 { return 911 }
+
+    // 7. Live non-blocking SentryClient -> HubServer (exception + session + async OTLP error log + span)
+    mut db = u8_buf(128)
+    mut dp = u8_write_str(db, 0, "http://rush@127.0.0.1:")
+    dp += u8_write_int(db, dp, port)
+    dp += u8_write_str(db, dp, "/1")
+    let cl = sentry_init(io_string(db, 0, dp), "orders", "2.0.0", "staging", 16, 10)
+    mut sc = sentry_scope_new("2.0.0", "staging")
+    sentry_scope_set_user(sc, "u99", "sre@example.com", "sre")
+    sentry_scope_set_tag(sc, "pod", "ord-1")
+    sentry_scope_add_breadcrumb(sc, "sql", "BEGIN TX", "info")
+    let tid = otel_new_trace_id()
+    let sid = otel_new_span_id()
+    let sp = otel_span_from_traceparent(otel_format_traceparent(tid, sid, 1), "db.tx", otel_span_kind_client())
+    t_fire_hub_sentry(cl, sc, tid, sid)
+    sentry_send_session(cl, "ok", 0)
+    otel_async_log_error(cl, log_level_error(), "tx rolled back", tid, sid)
+    otel_async_span_error(cl, sp, "SqlError", "deadlock")
+    if sentry_flush(cl, 3000) != 1 { return 912 }
+    sentry_close(cl)
+
+    // 8. Query issues, events, logs, traces, status
+    let ri_f = t_http_exchange(port, 0, "/api/v1/issues", "", resp, 65536)
+    if ri_f <= 0 || t_has_substr(resp, ri_f, "SqlError") == 0 ||
+       t_has_substr(resp, ri_f, "deadlock") == 0 ||
+       t_has_substr(resp, ri_f, t_qstr("'sessions_crashed':1")) == 0 ||
+       t_has_substr(resp, ri_f, t_qstr("'sessions_ok':1")) == 0 { return 913 }
+    let r_ev = t_http_exchange(port, 0, "/api/v1/events", "", resp, 65536)
+    if r_ev <= 0 || t_has_substr(resp, r_ev, tid) == 0 { return 914 }
+    let r_lg = t_http_exchange(port, 0, "/api/v1/logs", "", resp, 65536)
+    if r_lg <= 0 || t_has_substr(resp, r_lg, "tx rolled back") == 0 ||
+       t_has_substr(resp, r_lg, "stacktrace") == 0 { return 915 }
+    let r_tr = t_http_exchange(port, 0, "/api/v1/traces", "", resp, 65536)
+    if r_tr <= 0 || t_has_substr(resp, r_tr, "GET /orders") == 0 ||
+       t_has_substr(resp, r_tr, "db.tx") == 0 ||
+       t_has_substr(resp, r_tr, "stacktrace") == 0 { return 916 }
+    let _st = t_http_exchange(port, 0, "/api/v1/status", "", resp, 65536)
+    if t_has_substr(resp, _st, "issues_unresolved") == 0 { return 917 }
+
+    let handled = await h
+    if handled < 14 { return 918 }
+    return 0
+}
+
 fn run_all_tests() -> int {
     mut rc = test_ingest_and_store()
     if rc != 0 { return rc }
     rc = test_stack_manifest_and_discovery()
+    if rc != 0 { return rc }
+    rc = test_stack_toml_manifest()
     if rc != 0 { return rc }
     rc = test_process_spawn_and_live_ingest()
     if rc != 0 { return rc }
@@ -489,6 +660,8 @@ fn run_all_tests() -> int {
     rc = test_allure_testops_and_dot_tests()
     if rc != 0 { return rc }
     rc = test_hub_https_and_mtls()
+    if rc != 0 { return rc }
+    rc = test_sentry_end_to_end()
     if rc != 0 { return rc }
     return 0
 }

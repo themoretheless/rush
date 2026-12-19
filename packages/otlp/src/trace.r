@@ -156,6 +156,41 @@ pub fn otel_span_attr_int(mut sp: OtelSpan, key: str, val: int) -> int {
     return 1
 }
 
+// Records OTel semantic exception attributes (`exception.type`, `exception.message`, `exception.stacktrace`).
+pub fn otel_span_record_error_stack(mut sp: OtelSpan, err_type: str, err_msg: str, stacktrace: str) -> int {
+    mut ok = 1
+    if len(err_type) > 0 {
+        if otel_span_attr_str(sp, "exception.type", err_type) == 0 { ok = 0 }
+    }
+    if len(err_msg) > 0 {
+        if otel_span_attr_str(sp, "exception.message", err_msg) == 0 { ok = 0 }
+    }
+    if len(stacktrace) > 0 {
+        if otel_span_attr_str(sp, "exception.stacktrace", stacktrace) == 0 { ok = 0 }
+    }
+    return ok
+}
+
+// Captures & symbolicates the current call stack and attaches OTel exception attributes to `sp`.
+pub fn otel_span_record_error(mut sp: OtelSpan, err_type: str, err_msg: str) -> int {
+    mut pcs = i64_buf(24)
+    let n = capture_pcs(pcs, 0, 24)
+    mut st = ""
+    if n > 0 {
+        mut out = u8_buf(2048)
+        let bn = symbolicate_pcs(pcs, 0, n, out, 0, 2048)
+        if bn > 0 {
+            st = io_string(out, 0, bn)
+        }
+    }
+    return otel_span_record_error_stack(sp, err_type, err_msg, st)
+}
+
+// Non-blocking async OTLP error span submission (captures raw PCs on caller thread).
+pub fn otel_async_span_error(c: SentryClient, sp: OtelSpan, err_type: str, err_msg: str) -> int {
+    return otel_async_span_err(c, sp.trace_id, sp.span_id, sp.parent_span_id, sp.name, err_type, err_msg, sp.start_ns)
+}
+
 fn otel_tr_put_bytes(mut tr: OtelTracer, src: u8_buf, off: int, n: int) -> int {
     if n <= 0 { return tr.meta[0] }
     let used = tr.meta[0]

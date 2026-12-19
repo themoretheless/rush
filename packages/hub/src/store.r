@@ -5,7 +5,9 @@ struct HubStore {
     meta: i64_buf,
     text: u8_buf,
     spans: i64_buf,
+    span_extras: i64_buf,
     logs: i64_buf,
+    log_extras: i64_buf,
     metrics: i64_buf,
     metric_vals: f64_buf,
     tests: i64_buf,
@@ -14,15 +16,21 @@ struct HubStore {
     file_sigs: i64_buf,
     benches: i64_buf,
     bench_vals: f64_buf,
+    issues: i64_buf,
+    events: i64_buf,
+    event_details: i64_buf,
 }
 
-// meta layout (24 i64):
+// meta layout (32 i64):
 //   [0]=started_at_ms, [1]=text_used, [2]=text_cap,
 //   [3]=span_count, [4]=log_count, [5]=metric_count,
 //   [6]=test_count, [7]=test_pass, [8]=test_fail, [9]=test_skip,
 //   [10]=bench_count, [11]=text_wraps,
 //   [12]=detail_count, [13]=launch_count, [14]=current_run_id,
-//   [15]=file_sig_count
+//   [15]=file_sig_count,
+//   [16]=issue_count, [17]=event_count, [18]=event_detail_count,
+//   [19]=issues_unresolved, [20]=issues_resolved, [21]=issues_ignored,
+//   [22]=sessions_ok, [23]=sessions_crashed, [24]=sessions_errored
 
 // caps
 fn hub_span_cap() -> int { return 256 }
@@ -33,18 +41,23 @@ fn hub_detail_cap() -> int { return 2048 }
 fn hub_launch_cap() -> int { return 64 }
 fn hub_file_sig_cap() -> int { return 64 }
 fn hub_bench_cap() -> int { return 128 }
+fn hub_issue_cap() -> int { return 128 }
+fn hub_event_cap() -> int { return 256 }
+fn hub_event_detail_cap() -> int { return 4096 }
 
 pub fn hub_store_new() -> HubStore {
-    mut m = i64_buf(24)
+    mut m = i64_buf(32)
     m[0] = io_now_ms()
     m[1] = 0
-    m[2] = 1048576
+    m[2] = 2097152
     m[14] = 1
     return HubStore {
         meta: m,
-        text: u8_buf(1048576),
+        text: u8_buf(2097152),
         spans: i64_buf(256 * 16),
+        span_extras: i64_buf(256 * 4),
         logs: i64_buf(512 * 10),
+        log_extras: i64_buf(512 * 4),
         metrics: i64_buf(256 * 10),
         metric_vals: f64_buf(256),
         tests: i64_buf(256 * 28),
@@ -53,6 +66,9 @@ pub fn hub_store_new() -> HubStore {
         file_sigs: i64_buf(64 * 4),
         benches: i64_buf(128 * 8),
         bench_vals: f64_buf(128 * 4),
+        issues: i64_buf(128 * 24),
+        events: i64_buf(256 * 28),
+        event_details: i64_buf(4096 * 12),
     }
 }
 
@@ -123,6 +139,28 @@ pub fn hub_store_check_file_sig(mut st: HubStore, name_hash: int, size: int, mti
 //   [8]=parent_off, [9]=parent_len, [10]=name_off, [11]=name_len,
 //   [12]=t0_ns, [13]=t1_ns, [14]=status (1=OK, 2=ERR)
 // Packed into args[0..15] to respect the 8-register ABI call limit.
+pub fn hub_store_add_span_ext(mut st: HubStore, src: u8_buf, args: i64_buf, ext: i64_buf) -> int {
+    let idx = st.meta[3] % hub_span_cap()
+    let base = idx * 16
+    mut k = 0
+    while k < 6 {
+        let s = k * 2
+        st.spans[base + s] = hub_arena_put(st, src, args[s], args[s + 1])
+        st.spans[base + s + 1] = args[s + 1]
+        k += 1
+    }
+    st.spans[base + 12] = args[12]
+    st.spans[base + 13] = args[13]
+    st.spans[base + 14] = args[14]
+    let eb = idx * 4
+    st.span_extras[eb + 0] = hub_arena_put(st, src, ext[0], ext[1])
+    st.span_extras[eb + 1] = ext[1]
+    st.span_extras[eb + 2] = hub_arena_put(st, src, ext[2], ext[3])
+    st.span_extras[eb + 3] = ext[3]
+    st.meta[3] = st.meta[3] + 1
+    return st.meta[3]
+}
+
 pub fn hub_store_add_span(mut st: HubStore, src: u8_buf, args: i64_buf) -> int {
     let idx = st.meta[3] % hub_span_cap()
     let base = idx * 16
@@ -136,6 +174,11 @@ pub fn hub_store_add_span(mut st: HubStore, src: u8_buf, args: i64_buf) -> int {
     st.spans[base + 12] = args[12]
     st.spans[base + 13] = args[13]
     st.spans[base + 14] = args[14]
+    let eb = idx * 4
+    st.span_extras[eb + 0] = 0
+    st.span_extras[eb + 1] = 0
+    st.span_extras[eb + 2] = 0
+    st.span_extras[eb + 3] = 0
     st.meta[3] = st.meta[3] + 1
     return st.meta[3]
 }
@@ -143,6 +186,28 @@ pub fn hub_store_add_span(mut st: HubStore, src: u8_buf, args: i64_buf) -> int {
 // logs stride 10:
 //   [0]=suite_off, [1]=suite_len, [2]=test_off, [3]=test_len,
 //   [4]=level_off, [5]=level_len, [6]=msg_off, [7]=msg_len, [8]=time_ms
+// log_extras stride 4:
+//   [0..1]=trace_id, [2..3]=stacktrace
+pub fn hub_store_add_log_ext(mut st: HubStore, src: u8_buf, args: i64_buf, ext: i64_buf) -> int {
+    let idx = st.meta[4] % hub_log_cap()
+    let base = idx * 10
+    mut k = 0
+    while k < 4 {
+        let s = k * 2
+        st.logs[base + s] = hub_arena_put(st, src, args[s], args[s + 1])
+        st.logs[base + s + 1] = args[s + 1]
+        k += 1
+    }
+    st.logs[base + 8] = args[8]
+    let eb = idx * 4
+    st.log_extras[eb + 0] = hub_arena_put(st, src, ext[0], ext[1])
+    st.log_extras[eb + 1] = ext[1]
+    st.log_extras[eb + 2] = hub_arena_put(st, src, ext[2], ext[3])
+    st.log_extras[eb + 3] = ext[3]
+    st.meta[4] = st.meta[4] + 1
+    return st.meta[4]
+}
+
 pub fn hub_store_add_log(mut st: HubStore, src: u8_buf, args: i64_buf) -> int {
     let idx = st.meta[4] % hub_log_cap()
     let base = idx * 10
@@ -154,6 +219,11 @@ pub fn hub_store_add_log(mut st: HubStore, src: u8_buf, args: i64_buf) -> int {
         k += 1
     }
     st.logs[base + 8] = args[8]
+    let eb = idx * 4
+    st.log_extras[eb + 0] = 0
+    st.log_extras[eb + 1] = 0
+    st.log_extras[eb + 2] = 0
+    st.log_extras[eb + 3] = 0
     st.meta[4] = st.meta[4] + 1
     return st.meta[4]
 }
@@ -448,6 +518,14 @@ pub fn hub_write_status_json(st: HubStore, port: int, res_total: int, res_runnin
     jw_key_raw(w, "tests_failed"); jw_i64(w, st.meta[8])
     jw_key_raw(w, "tests_skipped"); jw_i64(w, st.meta[9])
     jw_key_raw(w, "benches"); jw_i64(w, st.meta[10])
+    jw_key_raw(w, "issues"); jw_i64(w, st.meta[16])
+    jw_key_raw(w, "issues_unresolved"); jw_i64(w, st.meta[19])
+    jw_key_raw(w, "issues_resolved"); jw_i64(w, st.meta[20])
+    jw_key_raw(w, "issues_ignored"); jw_i64(w, st.meta[21])
+    jw_key_raw(w, "events"); jw_i64(w, st.meta[17])
+    jw_key_raw(w, "sessions_ok"); jw_i64(w, st.meta[22])
+    jw_key_raw(w, "sessions_crashed"); jw_i64(w, st.meta[23])
+    jw_key_raw(w, "sessions_errored"); jw_i64(w, st.meta[24])
     jw_end_obj(w)
     return jw_err(w)
 }
@@ -466,7 +544,9 @@ pub fn hub_write_traces_json(st: HubStore, mut w: JsonWriter) -> int {
     }
     mut k = start
     while k < count {
-        let base = (k % cap) * 16
+        let idx = k % cap
+        let base = idx * 16
+        let eb = idx * 4
         let dur_ns = st.spans[base + 13] - st.spans[base + 12]
         jw_begin_obj(w)
         jw_key_raw(w, "suite"); jw_str_bytes(w, st.text, st.spans[base + 0], st.spans[base + 1])
@@ -479,6 +559,12 @@ pub fn hub_write_traces_json(st: HubStore, mut w: JsonWriter) -> int {
         jw_key_raw(w, "t1_ns"); jw_i64(w, st.spans[base + 13])
         jw_key_raw(w, "duration_ns"); jw_i64(w, dur_ns)
         jw_key_raw(w, "status"); jw_i64(w, st.spans[base + 14])
+        if st.span_extras[eb + 1] > 0 {
+            jw_key_raw(w, "error_message"); jw_str_bytes(w, st.text, st.span_extras[eb + 0], st.span_extras[eb + 1])
+        }
+        if st.span_extras[eb + 3] > 0 {
+            jw_key_raw(w, "stacktrace"); jw_str_bytes(w, st.text, st.span_extras[eb + 2], st.span_extras[eb + 3])
+        }
         jw_end_obj(w)
         k += 1
     }
@@ -501,13 +587,21 @@ pub fn hub_write_logs_json(st: HubStore, mut w: JsonWriter) -> int {
     }
     mut k = start
     while k < count {
-        let base = (k % cap) * 10
+        let idx = k % cap
+        let base = idx * 10
+        let eb = idx * 4
         jw_begin_obj(w)
         jw_key_raw(w, "suite"); jw_str_bytes(w, st.text, st.logs[base + 0], st.logs[base + 1])
         jw_key_raw(w, "test"); jw_str_bytes(w, st.text, st.logs[base + 2], st.logs[base + 3])
         jw_key_raw(w, "level"); jw_str_bytes(w, st.text, st.logs[base + 4], st.logs[base + 5])
         jw_key_raw(w, "message"); jw_str_bytes(w, st.text, st.logs[base + 6], st.logs[base + 7])
         jw_key_raw(w, "time_ms"); jw_i64(w, st.logs[base + 8])
+        if st.log_extras[eb + 1] > 0 {
+            jw_key_raw(w, "trace_id"); jw_str_bytes(w, st.text, st.log_extras[eb + 0], st.log_extras[eb + 1])
+        }
+        if st.log_extras[eb + 3] > 0 {
+            jw_key_raw(w, "stacktrace"); jw_str_bytes(w, st.text, st.log_extras[eb + 2], st.log_extras[eb + 3])
+        }
         jw_end_obj(w)
         k += 1
     }
@@ -693,6 +787,424 @@ pub fn hub_write_benches_json(st: HubStore, mut w: JsonWriter) -> int {
         jw_key_raw(w, "alloc_bytes"); jw_i64(w, st.benches[base + 5])
         jw_end_obj(w)
         k += 1
+    }
+    jw_end_arr(w)
+    jw_end_obj(w)
+    return jw_err(w)
+}
+
+// ===========================================================================
+// Sentry Issues, Events, Details & Release Health
+// ===========================================================================
+// issues stride 24:
+//   [0]=issue_id (1-based), [1]=fp_hash, [2..3]=fp, [4..5]=project, [6..7]=err_type,
+//   [8..9]=title, [10..11]=culprit, [12..13]=level, [14]=status (0=unresolved,1=resolved,2=ignored),
+//   [15]=count, [16]=first_seen_ms, [17]=last_seen_ms, [18]=latest_event_seq,
+//   [19..20]=release, [21..22]=environment, [23]=regressed
+// events stride 28:
+//   [0]=seq, [1]=issue_id, [2..3]=event_id, [4..5]=project, [6..7]=platform, [8..9]=level,
+//   [10..11]=err_type, [12..13]=err_value, [14..15]=culprit, [16..17]=release,
+//   [18..19]=environment, [20..21]=server_name, [22..23]=trace_id, [24..25]=span_id,
+//   [26]=timestamp_ms, [27]=detail_head_seq1
+// event_details stride 12:
+//   [0]=event_seq, [1]=kind (0=frame,1=breadcrumb,2=tag,3=extra,4=user,5=raw_stacktrace),
+//   [2..3]=a, [4..5]=b, [6..7]=c, [8]=num, [9]=in_app, [10]=next_seq1, [11]=0
+
+pub fn hub_store_issue_count(st: HubStore) -> int { return st.meta[16] }
+pub fn hub_store_event_count(st: HubStore) -> int { return st.meta[17] }
+
+pub fn hub_store_record_session(mut st: HubStore, status_code: int) -> int {
+    if status_code == 2 {
+        st.meta[23] = st.meta[23] + 1
+    } else if status_code == 1 {
+        st.meta[24] = st.meta[24] + 1
+    } else {
+        st.meta[22] = st.meta[22] + 1
+    }
+    return 1
+}
+
+// args (16 i64): [0..1]=fp, [2..3]=project, [4..5]=err_type, [6..7]=title,
+//   [8..9]=culprit, [10..11]=level, [12..13]=release, [14..15]=environment
+pub fn hub_store_upsert_issue(mut st: HubStore, src: u8_buf, args: i64_buf, ts_ms: int) -> int {
+    let fph = u8_hash(src, args[0], args[1])
+    let cnt = st.meta[16]
+    let cap = hub_issue_cap()
+    mut low = 0
+    if cnt > cap { low = cnt - cap }
+    mut k = cnt - 1
+    while k >= low {
+        let base = (k % cap) * 24
+        if st.issues[base + 1] == fph &&
+           hub_arena_eq(st, st.issues[base + 2], st.issues[base + 3], src, args[0], args[1]) != 0 {
+            st.issues[base + 15] = st.issues[base + 15] + 1
+            st.issues[base + 17] = ts_ms
+            if args[13] > 0 {
+                st.issues[base + 19] = hub_arena_put(st, src, args[12], args[13])
+                st.issues[base + 20] = args[13]
+            }
+            if args[15] > 0 {
+                st.issues[base + 21] = hub_arena_put(st, src, args[14], args[15])
+                st.issues[base + 22] = args[15]
+            }
+            if st.issues[base + 14] == 1 {
+                st.issues[base + 14] = 0
+                st.issues[base + 23] = 1
+                if st.meta[20] > 0 { st.meta[20] = st.meta[20] - 1 }
+                st.meta[19] = st.meta[19] + 1
+            }
+            return st.issues[base + 0]
+        }
+        k -= 1
+    }
+
+    let issue_id = cnt + 1
+    let idx = cnt % cap
+    let base = idx * 24
+    if cnt >= cap {
+        let old_st = st.issues[base + 14]
+        if old_st == 0 && st.meta[19] > 0 { st.meta[19] = st.meta[19] - 1 }
+        else if old_st == 1 && st.meta[20] > 0 { st.meta[20] = st.meta[20] - 1 }
+        else if old_st == 2 && st.meta[21] > 0 { st.meta[21] = st.meta[21] - 1 }
+    }
+    st.issues[base + 0] = issue_id
+    st.issues[base + 1] = fph
+    st.issues[base + 2] = hub_arena_put(st, src, args[0], args[1]); st.issues[base + 3] = args[1]
+    st.issues[base + 4] = hub_arena_put(st, src, args[2], args[3]); st.issues[base + 5] = args[3]
+    st.issues[base + 6] = hub_arena_put(st, src, args[4], args[5]); st.issues[base + 7] = args[5]
+    st.issues[base + 8] = hub_arena_put(st, src, args[6], args[7]); st.issues[base + 9] = args[7]
+    st.issues[base + 10] = hub_arena_put(st, src, args[8], args[9]); st.issues[base + 11] = args[9]
+    st.issues[base + 12] = hub_arena_put(st, src, args[10], args[11]); st.issues[base + 13] = args[11]
+    st.issues[base + 14] = 0
+    st.issues[base + 15] = 1
+    st.issues[base + 16] = ts_ms
+    st.issues[base + 17] = ts_ms
+    st.issues[base + 18] = 0
+    st.issues[base + 19] = hub_arena_put(st, src, args[12], args[13]); st.issues[base + 20] = args[13]
+    st.issues[base + 21] = hub_arena_put(st, src, args[14], args[15]); st.issues[base + 22] = args[15]
+    st.issues[base + 23] = 0
+    st.meta[16] = issue_id
+    st.meta[19] = st.meta[19] + 1
+    return issue_id
+}
+
+// args (26 i64): [0..1]=event_id, [2..3]=project, [4..5]=platform, [6..7]=level,
+//   [8..9]=err_type, [10..11]=err_value, [12..13]=culprit, [14..15]=release,
+//   [16..17]=environment, [18..19]=server_name, [20..21]=trace_id, [22..23]=span_id, [24]=timestamp_ms
+pub fn hub_store_add_event(mut st: HubStore, issue_id: int, src: u8_buf, args: i64_buf) -> int {
+    let seq = st.meta[17]
+    let idx = seq % hub_event_cap()
+    let base = idx * 28
+    st.events[base + 0] = seq
+    st.events[base + 1] = issue_id
+    mut k = 0
+    while k < 12 {
+        let s = k * 2
+        st.events[base + 2 + s] = hub_arena_put(st, src, args[s], args[s + 1])
+        st.events[base + 2 + s + 1] = args[s + 1]
+        k += 1
+    }
+    st.events[base + 26] = args[24]
+    st.events[base + 27] = 0
+    st.meta[17] = seq + 1
+
+    let icap = hub_issue_cap()
+    let icnt = st.meta[16]
+    if issue_id > 0 && issue_id <= icnt && issue_id > icnt - icap {
+        let ib = ((issue_id - 1) % icap) * 24
+        if st.issues[ib + 0] == issue_id {
+            st.issues[ib + 18] = seq
+        }
+    }
+    return seq
+}
+
+// dargs (8 i64): [0..1]=a, [2..3]=b, [4..5]=c, [6]=num, [7]=in_app
+pub fn hub_store_add_event_detail(mut st: HubStore, event_seq: int, kind: int, src: u8_buf, dargs: i64_buf) -> int {
+    let ecap = hub_event_cap()
+    if event_seq < 0 || event_seq >= st.meta[17] || event_seq < st.meta[17] - ecap { return 0 }
+    let dseq = st.meta[18]
+    let dcap = hub_event_detail_cap()
+    let db = (dseq % dcap) * 12
+    let ebase = (event_seq % ecap) * 28
+    st.event_details[db + 0] = event_seq
+    st.event_details[db + 1] = kind
+    st.event_details[db + 2] = hub_arena_put(st, src, dargs[0], dargs[1]); st.event_details[db + 3] = dargs[1]
+    st.event_details[db + 4] = hub_arena_put(st, src, dargs[2], dargs[3]); st.event_details[db + 5] = dargs[3]
+    st.event_details[db + 6] = hub_arena_put(st, src, dargs[4], dargs[5]); st.event_details[db + 7] = dargs[5]
+    st.event_details[db + 8] = dargs[6]
+    st.event_details[db + 9] = dargs[7]
+    st.event_details[db + 10] = st.events[ebase + 27]
+    st.event_details[db + 11] = 0
+    st.events[ebase + 27] = dseq + 1
+    st.meta[18] = dseq + 1
+    return 1
+}
+
+pub fn hub_store_set_issue_status(mut st: HubStore, issue_id: int, new_status: int) -> int {
+    if new_status < 0 || new_status > 2 { return 0 }
+    let cnt = st.meta[16]
+    let cap = hub_issue_cap()
+    if issue_id <= 0 || issue_id > cnt || issue_id <= cnt - cap { return 0 }
+    let base = ((issue_id - 1) % cap) * 24
+    if st.issues[base + 0] != issue_id { return 0 }
+    let old = st.issues[base + 14]
+    if old != new_status {
+        if old == 0 && st.meta[19] > 0 { st.meta[19] = st.meta[19] - 1 }
+        else if old == 1 && st.meta[20] > 0 { st.meta[20] = st.meta[20] - 1 }
+        else if old == 2 && st.meta[21] > 0 { st.meta[21] = st.meta[21] - 1 }
+        if new_status == 0 { st.meta[19] = st.meta[19] + 1 }
+        else if new_status == 1 { st.meta[20] = st.meta[20] + 1 }
+        else { st.meta[21] = st.meta[21] + 1 }
+        st.issues[base + 14] = new_status
+    }
+    if new_status == 1 { st.issues[base + 23] = 0 }
+    return 1
+}
+
+fn hub_issue_status_str(code: int) -> str {
+    if code == 1 { return "resolved" }
+    if code == 2 { return "ignored" }
+    return "unresolved"
+}
+
+fn hub_write_issue_obj(st: HubStore, base: int, mut w: JsonWriter) {
+    jw_begin_obj(w)
+    jw_key_raw(w, "id"); jw_i64(w, st.issues[base + 0])
+    jw_key_raw(w, "project"); jw_str_bytes(w, st.text, st.issues[base + 4], st.issues[base + 5])
+    jw_key_raw(w, "type"); jw_str_bytes(w, st.text, st.issues[base + 6], st.issues[base + 7])
+    jw_key_raw(w, "title"); jw_str_bytes(w, st.text, st.issues[base + 8], st.issues[base + 9])
+    jw_key_raw(w, "culprit"); jw_str_bytes(w, st.text, st.issues[base + 10], st.issues[base + 11])
+    jw_key_raw(w, "level"); jw_str_bytes(w, st.text, st.issues[base + 12], st.issues[base + 13])
+    jw_key_raw(w, "status"); jw_str(w, hub_issue_status_str(st.issues[base + 14]))
+    jw_key_raw(w, "count"); jw_i64(w, st.issues[base + 15])
+    jw_key_raw(w, "first_seen_ms"); jw_i64(w, st.issues[base + 16])
+    jw_key_raw(w, "last_seen_ms"); jw_i64(w, st.issues[base + 17])
+    jw_key_raw(w, "latest_event_seq"); jw_i64(w, st.issues[base + 18])
+    jw_key_raw(w, "release"); jw_str_bytes(w, st.text, st.issues[base + 19], st.issues[base + 20])
+    jw_key_raw(w, "environment"); jw_str_bytes(w, st.text, st.issues[base + 21], st.issues[base + 22])
+    jw_key_raw(w, "regressed"); jw_bool(w, st.issues[base + 23])
+    jw_end_obj(w)
+}
+
+pub fn hub_write_issues_json(st: HubStore, mut w: JsonWriter) -> int {
+    jw_reset(w)
+    jw_begin_obj(w)
+    jw_key_raw(w, "total"); jw_i64(w, st.meta[16])
+    jw_key_raw(w, "unresolved"); jw_i64(w, st.meta[19])
+    jw_key_raw(w, "resolved"); jw_i64(w, st.meta[20])
+    jw_key_raw(w, "ignored"); jw_i64(w, st.meta[21])
+    jw_key_raw(w, "sessions_ok"); jw_i64(w, st.meta[22])
+    jw_key_raw(w, "sessions_crashed"); jw_i64(w, st.meta[23])
+    jw_key_raw(w, "sessions_errored"); jw_i64(w, st.meta[24])
+    jw_key_raw(w, "issues")
+    jw_begin_arr(w)
+    let cnt = st.meta[16]
+    let cap = hub_issue_cap()
+    mut low = 0
+    if cnt > cap { low = cnt - cap }
+    mut k = cnt - 1
+    while k >= low {
+        hub_write_issue_obj(st, (k % cap) * 24, w)
+        k -= 1
+    }
+    jw_end_arr(w)
+    jw_end_obj(w)
+    return jw_err(w)
+}
+
+fn hub_write_event_details(st: HubStore, event_seq: int, head1: int, mut w: JsonWriter) {
+    let dcount = st.meta[18]
+    let dcap = hub_event_detail_cap()
+    mut dstart = 0
+    if dcount > dcap { dstart = dcount - dcap }
+
+    jw_key_raw(w, "frames")
+    jw_begin_arr(w)
+    mut cur1 = head1
+    mut guard = 0
+    while cur1 > 0 && guard < dcap {
+        let j = cur1 - 1
+        if j < dstart || j >= dcount { break }
+        let db = (j % dcap) * 12
+        if st.event_details[db + 0] != event_seq { break }
+        if st.event_details[db + 1] == 0 {
+            jw_begin_obj(w)
+            jw_key_raw(w, "function"); jw_str_bytes(w, st.text, st.event_details[db + 2], st.event_details[db + 3])
+            jw_key_raw(w, "filename"); jw_str_bytes(w, st.text, st.event_details[db + 4], st.event_details[db + 5])
+            jw_key_raw(w, "instruction_addr"); jw_str_bytes(w, st.text, st.event_details[db + 6], st.event_details[db + 7])
+            jw_key_raw(w, "lineno"); jw_i64(w, st.event_details[db + 8])
+            jw_key_raw(w, "in_app"); jw_bool(w, st.event_details[db + 9])
+            jw_end_obj(w)
+        }
+        cur1 = st.event_details[db + 10]
+        guard += 1
+    }
+    jw_end_arr(w)
+
+    jw_key_raw(w, "breadcrumbs")
+    jw_begin_arr(w)
+    cur1 = head1; guard = 0
+    while cur1 > 0 && guard < dcap {
+        let j = cur1 - 1
+        if j < dstart || j >= dcount { break }
+        let db = (j % dcap) * 12
+        if st.event_details[db + 0] != event_seq { break }
+        if st.event_details[db + 1] == 1 {
+            jw_begin_obj(w)
+            jw_key_raw(w, "category"); jw_str_bytes(w, st.text, st.event_details[db + 2], st.event_details[db + 3])
+            jw_key_raw(w, "message"); jw_str_bytes(w, st.text, st.event_details[db + 4], st.event_details[db + 5])
+            jw_key_raw(w, "level"); jw_str_bytes(w, st.text, st.event_details[db + 6], st.event_details[db + 7])
+            jw_key_raw(w, "timestamp_ms"); jw_i64(w, st.event_details[db + 8])
+            jw_end_obj(w)
+        }
+        cur1 = st.event_details[db + 10]
+        guard += 1
+    }
+    jw_end_arr(w)
+
+    jw_key_raw(w, "tags")
+    jw_begin_arr(w)
+    cur1 = head1; guard = 0
+    while cur1 > 0 && guard < dcap {
+        let j = cur1 - 1
+        if j < dstart || j >= dcount { break }
+        let db = (j % dcap) * 12
+        if st.event_details[db + 0] != event_seq { break }
+        if st.event_details[db + 1] == 2 {
+            jw_begin_obj(w)
+            jw_key_raw(w, "key"); jw_str_bytes(w, st.text, st.event_details[db + 2], st.event_details[db + 3])
+            jw_key_raw(w, "value"); jw_str_bytes(w, st.text, st.event_details[db + 4], st.event_details[db + 5])
+            jw_end_obj(w)
+        }
+        cur1 = st.event_details[db + 10]
+        guard += 1
+    }
+    jw_end_arr(w)
+
+    jw_key_raw(w, "extra")
+    jw_begin_arr(w)
+    cur1 = head1; guard = 0
+    while cur1 > 0 && guard < dcap {
+        let j = cur1 - 1
+        if j < dstart || j >= dcount { break }
+        let db = (j % dcap) * 12
+        if st.event_details[db + 0] != event_seq { break }
+        if st.event_details[db + 1] == 3 {
+            jw_begin_obj(w)
+            jw_key_raw(w, "key"); jw_str_bytes(w, st.text, st.event_details[db + 2], st.event_details[db + 3])
+            jw_key_raw(w, "value"); jw_str_bytes(w, st.text, st.event_details[db + 4], st.event_details[db + 5])
+            jw_end_obj(w)
+        }
+        cur1 = st.event_details[db + 10]
+        guard += 1
+    }
+    jw_end_arr(w)
+
+    jw_key_raw(w, "user")
+    jw_begin_obj(w)
+    cur1 = head1; guard = 0
+    while cur1 > 0 && guard < dcap {
+        let j = cur1 - 1
+        if j < dstart || j >= dcount { break }
+        let db = (j % dcap) * 12
+        if st.event_details[db + 0] != event_seq { break }
+        if st.event_details[db + 1] == 4 {
+            jw_key_bytes(w, st.text, st.event_details[db + 2], st.event_details[db + 3])
+            jw_str_bytes(w, st.text, st.event_details[db + 4], st.event_details[db + 5])
+        }
+        cur1 = st.event_details[db + 10]
+        guard += 1
+    }
+    jw_end_obj(w)
+
+    jw_key_raw(w, "stacktrace")
+    mut wrote_st = 0
+    cur1 = head1; guard = 0
+    while cur1 > 0 && guard < dcap {
+        let j = cur1 - 1
+        if j < dstart || j >= dcount { break }
+        let db = (j % dcap) * 12
+        if st.event_details[db + 0] != event_seq { break }
+        if st.event_details[db + 1] == 5 && wrote_st == 0 {
+            jw_str_bytes(w, st.text, st.event_details[db + 2], st.event_details[db + 3])
+            wrote_st = 1
+        }
+        cur1 = st.event_details[db + 10]
+        guard += 1
+    }
+    if wrote_st == 0 { jw_str(w, "") }
+}
+
+fn hub_write_event_obj(st: HubStore, base: int, with_details: int, mut w: JsonWriter) {
+    jw_begin_obj(w)
+    jw_key_raw(w, "seq"); jw_i64(w, st.events[base + 0])
+    jw_key_raw(w, "issue_id"); jw_i64(w, st.events[base + 1])
+    jw_key_raw(w, "event_id"); jw_str_bytes(w, st.text, st.events[base + 2], st.events[base + 3])
+    jw_key_raw(w, "project"); jw_str_bytes(w, st.text, st.events[base + 4], st.events[base + 5])
+    jw_key_raw(w, "platform"); jw_str_bytes(w, st.text, st.events[base + 6], st.events[base + 7])
+    jw_key_raw(w, "level"); jw_str_bytes(w, st.text, st.events[base + 8], st.events[base + 9])
+    jw_key_raw(w, "type"); jw_str_bytes(w, st.text, st.events[base + 10], st.events[base + 11])
+    jw_key_raw(w, "value"); jw_str_bytes(w, st.text, st.events[base + 12], st.events[base + 13])
+    jw_key_raw(w, "culprit"); jw_str_bytes(w, st.text, st.events[base + 14], st.events[base + 15])
+    jw_key_raw(w, "release"); jw_str_bytes(w, st.text, st.events[base + 16], st.events[base + 17])
+    jw_key_raw(w, "environment"); jw_str_bytes(w, st.text, st.events[base + 18], st.events[base + 19])
+    jw_key_raw(w, "server_name"); jw_str_bytes(w, st.text, st.events[base + 20], st.events[base + 21])
+    jw_key_raw(w, "trace_id"); jw_str_bytes(w, st.text, st.events[base + 22], st.events[base + 23])
+    jw_key_raw(w, "span_id"); jw_str_bytes(w, st.text, st.events[base + 24], st.events[base + 25])
+    jw_key_raw(w, "timestamp_ms"); jw_i64(w, st.events[base + 26])
+    if with_details != 0 {
+        hub_write_event_details(st, st.events[base + 0], st.events[base + 27], w)
+    }
+    jw_end_obj(w)
+}
+
+pub fn hub_write_issue_detail_json(st: HubStore, issue_id: int, mut w: JsonWriter) -> int {
+    let cnt = st.meta[16]
+    let cap = hub_issue_cap()
+    if issue_id <= 0 || issue_id > cnt || issue_id <= cnt - cap { return -1 }
+    let ibase = ((issue_id - 1) % cap) * 24
+    if st.issues[ibase + 0] != issue_id { return -1 }
+    jw_reset(w)
+    jw_begin_obj(w)
+    jw_key_raw(w, "ok"); jw_bool(w, 1)
+    jw_key_raw(w, "issue")
+    hub_write_issue_obj(st, ibase, w)
+    jw_key_raw(w, "events")
+    jw_begin_arr(w)
+    let ecnt = st.meta[17]
+    let ecap = hub_event_cap()
+    mut low = 0
+    if ecnt > ecap { low = ecnt - ecap }
+    mut emitted = 0
+    mut k = ecnt - 1
+    while k >= low && emitted < 20 {
+        let ebase = (k % ecap) * 28
+        if st.events[ebase + 1] == issue_id {
+            hub_write_event_obj(st, ebase, 1, w)
+            emitted += 1
+        }
+        k -= 1
+    }
+    jw_end_arr(w)
+    jw_end_obj(w)
+    return jw_err(w)
+}
+
+pub fn hub_write_events_json(st: HubStore, mut w: JsonWriter) -> int {
+    jw_reset(w)
+    jw_begin_obj(w)
+    jw_key_raw(w, "total"); jw_i64(w, st.meta[17])
+    jw_key_raw(w, "events")
+    jw_begin_arr(w)
+    let ecnt = st.meta[17]
+    let ecap = hub_event_cap()
+    mut low = 0
+    if ecnt > ecap { low = ecnt - ecap }
+    mut k = ecnt - 1
+    while k >= low {
+        hub_write_event_obj(st, (k % ecap) * 28, 0, w)
+        k -= 1
     }
     jw_end_arr(w)
     jw_end_obj(w)

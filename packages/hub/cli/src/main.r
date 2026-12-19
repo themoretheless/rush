@@ -1,15 +1,46 @@
 // CLI entrypoint for Rush Hub (.NET Aspire-style local orchestrator & telemetry dashboard)
-// Usage: rush hub [port] [stack.json]
+// Usage: rush hub [hub.toml | Rush.toml | stack.json | port] [manifest]
+
+fn hub_cli_is_digits(s: str) -> int {
+    let n = len(s)
+    if n <= 0 { return 0 }
+    mut b = u8_buf(n + 2)
+    u8_write_str(b, 0, s)
+    mut i = 0
+    while i < n {
+        let ch = b[i]
+        if ch < 48 || ch > 57 { return 0 }
+        i += 1
+    }
+    return 1
+}
+
+fn hub_cli_dirname(path: str) -> str {
+    let n = len(path)
+    if n <= 0 { return "" }
+    mut b = u8_buf(n + 2)
+    u8_write_str(b, 0, path)
+    mut last = -1
+    mut i = 0
+    while i < n {
+        if b[i] == 47 { last = i }
+        i += 1
+    }
+    if last < 0 { return "" }
+    if last == 0 { return "/" }
+    return io_string(b, 0, last)
+}
 
 fn cli_main() -> int {
     mut port = 8790
+    mut explicit_port = 0
     mut has_stack = 0
     mut stack_path = ""
     if io_argc() >= 1 {
         let arg0 = io_arg(0)
         if hub_str_eq_lit(arg0, "-h") != 0 || hub_str_eq_lit(arg0, "--help") != 0 {
-            mut hb = u8_buf(64)
-            mut hp = u8_write_str(hb, 0, "Usage: rush hub [port] [stack.json]")
+            mut hb = u8_buf(96)
+            mut hp = u8_write_str(hb, 0, "Usage: rush hub [hub.toml | Rush.toml | stack.json | port] [manifest]")
             hb[hp] = 10
             hp += 1
             io_write(1, hb, 0, hp)
@@ -17,17 +48,36 @@ fn cli_main() -> int {
         }
         let n0 = len(arg0)
         if n0 > 0 {
-            mut b0 = u8_buf(n0 + 4)
-            u8_write_str(b0, 0, arg0)
-            let p0 = hub_parse_i64(b0, 0, n0)
-            if p0 > 0 && p0 < 65536 {
-                port = p0
+            if hub_cli_is_digits(arg0) != 0 {
+                mut b0 = u8_buf(n0 + 4)
+                u8_write_str(b0, 0, arg0)
+                let p0 = hub_parse_i64(b0, 0, n0)
+                if p0 > 0 && p0 < 65536 {
+                    port = p0
+                    explicit_port = 1
+                }
+            } else {
+                stack_path = arg0
+                has_stack = 1
             }
         }
     }
     if io_argc() >= 2 {
         stack_path = io_arg(1)
         if len(stack_path) > 0 { has_stack = 1 }
+    }
+
+    if has_stack == 0 {
+        if io_stat("hub.toml", 1) >= 0 {
+            stack_path = "hub.toml"
+            has_stack = 1
+        } else if io_stat("Rush.toml", 1) >= 0 {
+            stack_path = "Rush.toml"
+            has_stack = 1
+        } else if io_stat("stack.json", 1) >= 0 {
+            stack_path = "stack.json"
+            has_stack = 1
+        }
     }
 
     mut st = hub_store_new()
@@ -52,7 +102,13 @@ fn cli_main() -> int {
                     if nr <= 0 { break }
                     got += nr
                 }
-                hub_stack_load_json(stack, raw, 0, got)
+                let base_dir = hub_cli_dirname(stack_path)
+                hub_stack_load_auto(stack, raw, 0, got, base_dir)
+                if explicit_port == 0 {
+                    port = hub_stack_port(stack)
+                } else {
+                    hub_stack_set_port(stack, port)
+                }
             }
             io_close(fd)
         }

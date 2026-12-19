@@ -1,5 +1,7 @@
 // log — Structured logging for Rush 0.1.0 (OpenTelemetry SeverityNumber levels, text & JSON formats).
 
+pub mod async_log
+
 // Severity levels aligned with OpenTelemetry SeverityNumber.
 pub fn log_level_trace() -> int { return 1 }
 pub fn log_level_debug() -> int { return 5 }
@@ -244,6 +246,26 @@ pub fn log_field_bool(mut e: LogEntry, key: str, val: int) -> int {
     e.fidx[b + 5] = 0
     e.meta[1] = fc + 1
     return 1
+}
+
+// Captures and symbolicates the current call stack into `"exception.stacktrace"`.
+pub fn log_field_stack(mut e: LogEntry, max_frames: int) -> int {
+    mut mf = max_frames
+    if mf <= 0 { return 0 }
+    if mf > 32 { mf = 32 }
+    mut res = 0
+    region {
+        mut pcs = i64_buf(32)
+        let n = capture_pcs(pcs, 0, mf)
+        if n > 0 {
+            mut out = u8_buf(2048)
+            let bn = symbolicate_pcs(pcs, 0, n, out, 0, 2048)
+            if bn > 0 {
+                res = log_field_str(e, "exception.stacktrace", io_string(out, 0, bn))
+            }
+        }
+    }
+    return res
 }
 
 fn log_sink_bytes(mut l: Logger, src: u8_buf, n: int) {
