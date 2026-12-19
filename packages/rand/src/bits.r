@@ -58,6 +58,7 @@ pub fn rand_st_le_u64(mut b: u8_buf, off: int, v: int) -> int {
 // Rejection ceiling for unbiased modulo over 63-bit domain [0, 2^63).
 // Returns largest multiple of bound minus 1 within [0, 2^63 - 1] (no overflow).
 pub fn rand_unbiased_limit63(bound: int) -> int {
+    if bound <= 1 { return 0 }
     let m = 9223372036854775807
     return m - (((m - bound) + 1) % bound)
 }

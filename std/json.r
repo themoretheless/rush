@@ -227,11 +227,16 @@ fn _json_builder_new(open_ch: int, is_arr: int) -> JsonBuilder {
 }
 
 fn _jb_reserve(mut b: JsonBuilder, extra: int) {
+    if extra <= 0 { return }
+    if b.len > 4611686018427387904 - extra { return }
     let need = b.len + extra
     if need <= b.cap { return }
     mut cap = b.cap
     if cap < 64 { cap = 64 }
-    while cap < need { cap *= 2 }
+    while cap < need {
+        if cap >= 2305843009213693952 { cap = need; break }
+        cap *= 2
+    }
     mut next_buf = u8_buf(cap)
     buf_copy(next_buf, 0, b.buf, 0, b.len)
     b.buf = next_buf
@@ -383,16 +388,41 @@ pub fn json_build(mut b: JsonBuilder) -> str {
 fn _json_find_val(buf: u8_buf, n: int, key: str) -> int {
     let pat = json_str(key)
     let plen = len(pat)
-    mut pos = u8_find(buf, 0, n, pat)
-    while pos >= 0 {
-        mut p = pos + plen
-        while p < n && (buf[p] == 32 || buf[p] == 9 || buf[p] == 10 || buf[p] == 13) { p += 1 }
-        if p < n && buf[p] == 58 {
+    mut p = 0
+    mut depth = 0
+    while p < n {
+        let c = buf[p] & 255
+        if c == 34 {
+            if depth == 1 && plen <= n - p && u8_eq(buf, p, plen, pat) != 0 {
+                mut q = p + plen
+                while q < n && (buf[q] == 32 || buf[q] == 9 || buf[q] == 10 || buf[q] == 13) { q += 1 }
+                if q < n && buf[q] == 58 {
+                    q += 1
+                    while q < n && (buf[q] == 32 || buf[q] == 9 || buf[q] == 10 || buf[q] == 13) { q += 1 }
+                    return q
+                }
+            }
             p += 1
-            while p < n && (buf[p] == 32 || buf[p] == 9 || buf[p] == 10 || buf[p] == 13) { p += 1 }
-            return p
+            while p < n {
+                let sc = buf[p] & 255
+                if sc == 92 {
+                    if p + 1 < n { p += 2 } else { p += 1 }
+                } else if sc == 34 {
+                    p += 1
+                    break
+                } else {
+                    p += 1
+                }
+            }
+        } else if c == 123 || c == 91 {
+            depth += 1
+            p += 1
+        } else if c == 125 || c == 93 {
+            if depth > 0 { depth -= 1 }
+            p += 1
+        } else {
+            p += 1
         }
-        pos = u8_find(buf, pos + plen, n, pat)
     }
     return -1
 }
@@ -418,9 +448,10 @@ fn _json_decode_str_at(buf: u8_buf, n: int, p0: int, fallback: str) -> str {
     let start = p0 + 1
     mut p = start
     mut has_esc = 0
+    mut closed = 0
     while p < n {
         let c = buf[p] & 255
-        if c == 34 { break }
+        if c == 34 { closed = 1; break }
         if c == 92 {
             has_esc = 1
             if p + 1 < n { p += 2 } else { p += 1 }
@@ -428,6 +459,7 @@ fn _json_decode_str_at(buf: u8_buf, n: int, p0: int, fallback: str) -> str {
             p += 1
         }
     }
+    if closed == 0 { return fallback }
     if has_esc == 0 {
         return str_from_u8(buf, start, p - start)
     }
@@ -470,10 +502,13 @@ fn _json_decode_int_at(buf: u8_buf, n: int, p0: int, fallback: int) -> int {
     while p < n {
         let c = buf[p] & 255
         if c < 48 || c > 57 { break }
-        acc = acc * 10 - (c - 48)
+        let d = c - 48
+        if acc < -922337203685477580 || (acc == -922337203685477580 && d > 8) { return fallback }
+        acc = acc * 10 - d
         p += 1
     }
     if neg != 0 { return acc }
+    if acc == (1 << 63) { return fallback }
     return 0 - acc
 }
 

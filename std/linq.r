@@ -806,7 +806,7 @@ pub fn chunk<T>(v: Vec<T>, size: int) -> Vec<Chunk<T>> {
     mut sz = size
     if sz < 1 { sz = 1 }
     let n = v.len()
-    let nchunks = if n > 0 { (n + sz - 1) / sz } else { 0 }
+    let nchunks = if n > 0 { (n - 1) / sz + 1 } else { 0 }
     mut out = vec_with_cap(nchunks, Chunk<T> { data: d0, len: 0, zero: z })
     mut i = 0
     while i < n {

@@ -568,7 +568,10 @@ pub fn h3_qpack_decode_block_dyn(
     let delta = pr[0]
     p = pr[1]
     mut base = ric + delta
-    if sign { base = ric - delta - 1 }
+    if sign {
+        if delta >= ric { return -105 }
+        base = ric - delta - 1
+    }
 
     http_exchange_reset(ex)
     mut wp = 0
@@ -582,6 +585,7 @@ pub fn h3_qpack_decode_block_dyn(
             let idx = pr[0]
             p = pr[1]
             if is_stat {
+                if idx < 0 || idx > 98 { return -105 }
                 let sn = h3_qpack_static_name(idx)
                 let sv = h3_qpack_static_val(idx)
                 let nl = len(sn); let vl = len(sv)
@@ -591,7 +595,7 @@ pub fn h3_qpack_decode_block_dyn(
                 wp = h3_qpack_record_hdr(ex, wp, nl, vl)
             } else {
                 let abs = base - 1 - idx
-                if abs < d.dropped || abs >= d.inserted { return -105 }
+                if ric == 0 || abs < d.dropped || abs >= ric || abs >= d.inserted { return -105 }
                 let sl = abs % d.ring_cap
                 let nl = d.n_len[sl]; let vl = d.v_len[sl]
                 if wp + nl + vl > ex.resp_cap { return -106 }
@@ -604,7 +608,7 @@ pub fn h3_qpack_decode_block_dyn(
             if h2_hpack_read_int(src, p, end, 4, pr) != 0 { return -105 }
             let abs = base + pr[0]
             p = pr[1]
-            if abs < d.dropped || abs >= d.inserted { return -105 }
+            if ric == 0 || abs < d.dropped || abs >= ric || abs >= d.inserted { return -105 }
             let sl = abs % d.ring_cap
             let nl = d.n_len[sl]; let vl = d.v_len[sl]
             if wp + nl + vl > ex.resp_cap { return -106 }
@@ -1009,6 +1013,21 @@ fn h3_drain_unknown_frame(
     return 0
 }
 
+fn h3_conn_invalid(host: str, port: int) -> Http3Conn {
+    mut t0 = i64_buf(4)
+    return Http3Conn {
+        host: host,
+        port: port,
+        qconn: -1,
+        ctrl_strm: -1,
+        timeout_ms: 5000,
+        huff_trie: t0,
+        open_flag: atomic_i64(0),
+        streams_served: atomic_i64(0),
+        goaway_id: atomic_i64(-1)
+    }
+}
+
 fn h3_read_resp_frames(
     conn: Http3Conn,
     strm: int,
@@ -1046,14 +1065,19 @@ fn h3_read_resp_frames(
             if flen > ex.req_cap { err = -106; break }
             let eh = h3_ensure_bytes(strm, ex.req_buf, ex.req_cap, state, flen, cts, ex)
             if eh != 0 { err = eh; break }
-            if ex.meta[0] >= 100 && ex.meta[0] < 200 {
-                hdr_wp = 0
-                ex.meta[4] = 0
+            if body_started != 0 {
+                // RFC 9114 §4.1: trailing HEADERS must not overwrite received body or status
+                state[0] = state[0] + flen
+            } else {
+                if ex.meta[0] >= 100 && ex.meta[0] < 200 {
+                    hdr_wp = 0
+                    ex.meta[4] = 0
+                }
+                let nw = h3_qpack_decode_block(conn.huff_trie, ex.req_buf, state[0], flen, ex, hdr_wp)
+                if nw < 0 { err = nw; break }
+                hdr_wp = nw
+                state[0] = state[0] + flen
             }
-            let nw = h3_qpack_decode_block(conn.huff_trie, ex.req_buf, state[0], flen, ex, hdr_wp)
-            if nw < 0 { err = nw; break }
-            hdr_wp = nw
-            state[0] = state[0] + flen
         } else if ftype == 0 {
             if body_started == 0 {
                 body_off_out = hdr_wp
@@ -1084,18 +1108,9 @@ fn h3_read_resp_frames(
             }
             if err != 0 { break }
         } else if ftype == 7 {
-            if flen > 0 && flen <= ex.req_cap {
-                let eg = h3_ensure_bytes(strm, ex.req_buf, ex.req_cap, state, flen, cts, ex)
-                if eg != 0 { err = eg; break }
-                mut gv = ex.rel_tmp
-                if h3_read_varint(ex.req_buf, state[0], state[0] + flen, gv) > 0 {
-                    atomic_store(conn.goaway_id, gv[0])
-                }
-                state[0] = state[0] + flen
-            } else {
-                let de = h3_drain_unknown_frame(strm, ex, state, flen, cts)
-                if de != 0 { err = de; break }
-            }
+            // RFC 9114 §7.2.6: GOAWAY is only valid on the control stream, never a request stream
+            err = -105
+            break
         } else {
             let de = h3_drain_unknown_frame(strm, ex, state, flen, cts)
             if de != 0 { err = de; break }

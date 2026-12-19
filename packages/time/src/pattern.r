@@ -745,9 +745,17 @@ pub fn dt_fmt_pattern(c: TimeCodec, dt: DateTime, pat: str, mut dst: u8_buf, off
     return tm_fmt_compiled_no_tz(c, dt, cp, dst, off)
 }
 
+fn tm_pat_buf_cap(cp: TimePattern, tz_name_len: int) -> int {
+    mut nops = len(cp.ops) / 2
+    if nops < 0 { nops = 0 }
+    mut cap = 256 + nops * 16 + tz_name_len * 2 + len(cp.lits)
+    if cap > 65536 { cap = 65536 }
+    return cap
+}
+
 pub fn dt_to_pattern_str(c: TimeCodec, dt: DateTime, pat: str) -> str {
     let cp = time_pattern_compile(pat)
-    mut b = u8_buf(192)
+    mut b = u8_buf(tm_pat_buf_cap(cp, 0))
     let n = tm_fmt_compiled_no_tz(c, dt, cp, b, 0)
     if n < 0 { return "" }
     return str_from_u8(b, 0, n)
@@ -755,7 +763,7 @@ pub fn dt_to_pattern_str(c: TimeCodec, dt: DateTime, pat: str) -> str {
 
 pub fn dt_to_pattern_tz_str(c: TimeCodec, dt: DateTime, tz: TimeZone, pat: str) -> str {
     let cp = time_pattern_compile(pat)
-    mut b = u8_buf(256)
+    mut b = u8_buf(tm_pat_buf_cap(cp, len(tz.name)))
     let n = tm_fmt_compiled_core(c, dt, cp, 1, tz, b, 0)
     if n < 0 { return "" }
     return str_from_u8(b, 0, n)
@@ -768,7 +776,7 @@ pub fn dt_fmt_strftime(c: TimeCodec, dt: DateTime, pat: str, mut dst: u8_buf, of
 
 pub fn dt_to_strftime_str(c: TimeCodec, dt: DateTime, pat: str) -> str {
     let cp = time_pattern_compile_strftime(pat)
-    mut b = u8_buf(192)
+    mut b = u8_buf(tm_pat_buf_cap(cp, 0))
     let n = tm_fmt_compiled_no_tz(c, dt, cp, b, 0)
     if n < 0 { return "" }
     return str_from_u8(b, 0, n)

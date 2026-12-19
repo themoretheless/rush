@@ -84,7 +84,18 @@ fn rc20_block(key: i64_buf, nonce: i64_buf, counter: int, mut out: u8_buf) -> in
 
 fn rc20_refill(mut rng: ChaCha20Rng) -> int {
     rc20_block(rng.key, rng.nonce, rng.counter, rng.buf)
-    rng.counter = (rng.counter + 1) & 4294967295
+    let next_c = (rng.counter + 1) & 4294967295
+    rng.counter = next_c
+    if next_c == 0 {
+        // Advance 96-bit nonce on 32-bit counter wraparound to prevent keystream reuse.
+        let n0 = (rng.nonce[0] + 1) & 4294967295
+        rng.nonce[0] = n0
+        if n0 == 0 {
+            let n1 = (rng.nonce[1] + 1) & 4294967295
+            rng.nonce[1] = n1
+            if n1 == 0 { rng.nonce[2] = (rng.nonce[2] + 1) & 4294967295 }
+        }
+    }
     rng.pos = 0
     return 0
 }
@@ -129,7 +140,7 @@ pub fn csprng_from_u64(seed: int) -> ChaCha20Rng {
 }
 
 pub fn csprng_fill_bytes(mut rng: ChaCha20Rng, mut dst: u8_buf, off: int, n: int) -> int {
-    if n < 0 || off < 0 || off + n > len(dst) { return -22 }
+    if n < 0 || off < 0 || off > len(dst) || n > len(dst) - off { return -22 }
     mut written = 0
     while written < n {
         if rng.pos >= 64 { rc20_refill(rng) }
@@ -137,20 +148,22 @@ pub fn csprng_fill_bytes(mut rng: ChaCha20Rng, mut dst: u8_buf, off: int, n: int
         let need = n - written
         if avail > need { avail = need }
         buf_copy(dst, off + written, rng.buf, rng.pos, avail)
+        mut wi = 0
+        while wi < avail { rng.buf[rng.pos + wi] = 0; wi += 1 }
         rng.pos += avail
         written += avail
     }
     return n
 }
 
-// Mixes 32 bytes of fresh entropy into a forward-derived key, resetting counter and keystream buffer.
+// Mixes 32 bytes of fresh entropy into the existing key and forward-derived keystream.
 pub fn csprng_reseed(mut rng: ChaCha20Rng, seed32: u8_buf) -> int {
     if len(seed32) < 32 { return -22 }
     mut derived = u8_buf(32)
     csprng_fill_bytes(rng, derived, 0, 32)
     mut i = 0
     while i < 8 {
-        rng.key[i] = (rand_le_u32(derived, i * 4) ^ rand_le_u32(seed32, i * 4)) & 4294967295
+        rng.key[i] = (rng.key[i] ^ rand_le_u32(derived, i * 4) ^ rand_le_u32(seed32, i * 4)) & 4294967295
         i += 1
     }
     buf_fill(derived, 0)

@@ -204,54 +204,6 @@ fn http_build_request(
     return p
 }
 
-fn http_days_from_civil(y: int, m: int, d: int) -> int {
-    mut yr = y
-    if m <= 2 { yr -= 1 }
-    mut era = yr / 400
-    if yr < 0 { era = (yr - 399) / 400 }
-    let yoe = yr - era * 400
-    mut mo = m
-    if m > 2 { mo = m - 3 } else { mo = m + 9 }
-    let doy = (153 * mo + 2) / 5 + d - 1
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
-    return era * 146097 + doe - 719468
-}
-
-fn http_date_parse_digits(buf: u8_buf, off: int, digits: int) -> int {
-    mut acc = 0
-    mut i = 0
-    while i < digits {
-        let d = buf[off + i] - 48
-        if d < 0 || d > 9 { return -1 }
-        acc = acc * 10 + d
-        i += 1
-    }
-    return acc
-}
-
-fn http_date_month_num(buf: u8_buf, off: int) -> int {
-    mut c0 = buf[off] & 255
-    mut c1 = buf[off + 1] & 255
-    mut c2 = buf[off + 2] & 255
-    if c0 >= 65 && c0 <= 90 { c0 += 32 }
-    if c1 >= 65 && c1 <= 90 { c1 += 32 }
-    if c2 >= 65 && c2 <= 90 { c2 += 32 }
-    let k = (c0 << 16) + (c1 << 8) + c2
-    if k == 6971758 { return 1 }  // jan
-    if k == 6710626 { return 2 }  // feb
-    if k == 7168370 { return 3 }  // mar
-    if k == 6385778 { return 4 }  // apr
-    if k == 7168377 { return 5 }  // may
-    if k == 6976878 { return 6 }  // jun
-    if k == 6976876 { return 7 }  // jul
-    if k == 6387047 { return 8 }  // aug
-    if k == 7562608 { return 9 }  // sep
-    if k == 7299956 { return 10 } // oct
-    if k == 7237494 { return 11 } // nov
-    if k == 6579555 { return 12 } // dec
-    return -1
-}
-
 
 fn http_parse_response_headers(mut ex: HttpExchange, hdr_end: int) -> int {
     let st = http_parse_status(ex.resp_buf, hdr_end)

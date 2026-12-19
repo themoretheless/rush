@@ -313,8 +313,9 @@ fn pki_hex_nib(ch: int) -> int {
 }
 
 fn pki_parse_hex_bytes(src: u8_buf, off: int, n: int, mut out: u8_buf) -> int {
-    if n <= 0 || (n % 2) != 0 { return 0 }
+    if n <= 0 || (n % 2) != 0 || off < 0 || off > len(src) || n > len(src) - off { return 0 }
     let blen = n / 2
+    if blen > len(out) { return 0 }
     mut i = 0
     while i < blen {
         let hi = pki_hex_nib(src[off + i * 2] & 255)
@@ -419,6 +420,7 @@ pub fn crl_parse_pem(pem: str) -> X509Crl {
         let nu_t = asn1_read_tlv(der, p, tbs_end)
         if nu_t.ok != 0 && (nu_t.tag == 23 || nu_t.tag == 24) {
             next_upd = asn1_parse_time(nu_t.tag, der, nu_t.val_off, nu_t.val_len)
+            if next_upd < 0 { return crl_empty() }
             p = nu_t.next_off
         }
     }
@@ -946,7 +948,7 @@ pub fn pkcs8_encrypt_pem(plain_pkcs8_pem: str, password: str, salt16: u8_buf, iv
     }
     mut pder = u8_buf(len(plain_pkcs8_pem) + 16)
     let p_len = pem_decode_first(plain_pkcs8_pem, "PRIVATE KEY", pder, 0)
-    if p_len <= 0 { return "" }
+    if p_len <= 0 { buf_fill(pder, 0); return "" }
 
     mut pass_b = u8_buf(len(password))
     u8_write_str(pass_b, 0, password)
@@ -954,7 +956,7 @@ pub fn pkcs8_encrypt_pem(plain_pkcs8_pem: str, password: str, salt16: u8_buf, iv
     buf_copy(salt_exact, 0, salt16, 0, 16)
     mut key32 = u8_buf(32)
     if pbkdf2_hmac_sha256_bytes(pass_b, salt_exact, iterations, key32, 32) != 32 {
-        buf_fill(pass_b, 0); buf_fill(pder, 0); return ""
+        buf_fill(pass_b, 0); buf_fill(key32, 0); buf_fill(pder, 0); return ""
     }
     buf_fill(pass_b, 0)
 
@@ -1041,6 +1043,7 @@ pub fn pkcs8_decrypt_pem(enc_pem: str, password: str) -> str {
     if salt_t.ok == 0 || salt_t.tag != 4 || salt_t.val_len <= 0 { return "" }
     let iter_t = asn1_read_tlv(der, salt_t.next_off, kdf_p.val_off + kdf_p.val_len)
     if iter_t.ok == 0 || iter_t.tag != 2 || iter_t.val_len <= 0 || iter_t.val_len > 4 { return "" }
+    if (der[iter_t.val_off] & 128) != 0 { return "" }
     mut iters = 0
     mut ii = 0
     while ii < iter_t.val_len {
@@ -1092,6 +1095,11 @@ pub fn pkcs8_decrypt_pem(enc_pem: str, password: str) -> str {
     let pt_len = aes_cbc_decrypt(key32, iv16, ct_b, ct_t.val_len, pt)
     buf_fill(key32, 0)
     if pt_len <= 0 { buf_fill(pt, 0); return "" }
+    let pchk = asn1_read_tlv(pt, 0, pt_len)
+    if pchk.ok == 0 || pchk.tag != 48 || pchk.next_off != pt_len {
+        buf_fill(pt, 0)
+        return ""
+    }
     let s = pem_encode("PRIVATE KEY", pt, 0, pt_len)
     buf_fill(pt, 0)
     return s

@@ -202,8 +202,8 @@ pub fn deflate_encode(
     mut dst: u8_buf,
     dst_off: int
 ) -> int {
-    if n < 0 || off < 0 || off + n > len(src) { return -106 }
-    if dst_off + 6 > len(dst) { return -106 }
+    if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return -106 }
+    if dst_off < 0 || dst_off > len(dst) || len(dst) - dst_off < 6 { return -106 }
     mut p = dst_off
     dst[p] = 120; dst[p + 1] = 156 // CMF=0x78, FLG=0x9C (0x789C % 31 == 0)
     p += 2

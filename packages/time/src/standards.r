@@ -336,14 +336,25 @@ pub fn dur_parse_iso(src: u8_buf, off: int, n: int, mut out_ns: i64_buf) -> int 
             if p >= end { return -3 }
             let unit = src[p]
             if in_time == 0 {
-                if unit == 68 { total_ns += val * 86400000000000; p += 1 }
-                else if unit == 87 { total_ns += val * 7 * 86400000000000; p += 1 }
-                else { return -3 }
+                if unit == 68 {
+                    if val > (9223372036854775807 - total_ns) / 86400000000000 { return -4 }
+                    total_ns += val * 86400000000000; p += 1
+                } else if unit == 87 {
+                    if val > (9223372036854775807 - total_ns) / 604800000000000 { return -4 }
+                    total_ns += val * 604800000000000; p += 1
+                } else { return -3 }
             } else {
-                if unit == 72 { total_ns += val * 3600000000000; p += 1 }
-                else if unit == 77 { total_ns += val * 60000000000; p += 1 }
-                else if unit == 83 { total_ns += val * 1000000000; p += 1 }
-                else if unit == 46 {
+                if unit == 72 {
+                    if val > (9223372036854775807 - total_ns) / 3600000000000 { return -4 }
+                    total_ns += val * 3600000000000; p += 1
+                } else if unit == 77 {
+                    if val > (9223372036854775807 - total_ns) / 60000000000 { return -4 }
+                    total_ns += val * 60000000000; p += 1
+                } else if unit == 83 {
+                    if val > (9223372036854775807 - total_ns) / 1000000000 { return -4 }
+                    total_ns += val * 1000000000; p += 1
+                } else if unit == 46 {
+                    if val > (9223372036854775807 - total_ns) / 1000000000 { return -4 }
                     total_ns += val * 1000000000
                     p += 1
                     mut scale = 100000000
@@ -351,7 +362,12 @@ pub fn dur_parse_iso(src: u8_buf, off: int, n: int, mut out_ns: i64_buf) -> int 
                     while p < end {
                         let d = src[p] - 48
                         if d < 0 || d > 9 { break }
-                        if scale > 0 { total_ns += d * scale; scale = scale / 10 }
+                        if scale > 0 {
+                            let add = d * scale
+                            if add > 9223372036854775807 - total_ns { return -4 }
+                            total_ns += add
+                            scale = scale / 10
+                        }
                         fcnt += 1
                         p += 1
                     }

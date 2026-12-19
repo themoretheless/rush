@@ -237,10 +237,10 @@ pub fn inflate_raw_into(
     max_out: int,
     mut out_end_pos: i64_buf
 ) -> int {
-    if n <= 0 || off < 0 || off + n > len(src) { return compress_err() }
-    if dst_off < 0 || max_out < 0 || dst_off > len(dst) { return compress_err() }
-    mut cap = dst_off + max_out
-    if cap > len(dst) { cap = len(dst) }
+    if n <= 0 || off < 0 || off > len(src) || n > len(src) - off { return compress_err() }
+    if dst_off < 0 || max_out < 0 || dst_off > len(dst) || len(out_end_pos) < 1 { return compress_err() }
+    mut cap = len(dst)
+    if max_out < cap - dst_off { cap = dst_off + max_out }
     mut w = compress_inflate_work_new(off, off + n)
     mut op = dst_off
     mut last = 0
@@ -280,9 +280,13 @@ pub fn inflate_raw_into(
             op = compress_inf_codes(src, dst, dst_off, op, cap, w)
             if op < 0 { return compress_err() }
         } else if btype == 2 {
-            let nlen = compress_inf_bits(src, w.bs, 5) + 257
-            let ndist = compress_inf_bits(src, w.bs, 5) + 1
-            let ncode = compress_inf_bits(src, w.bs, 4) + 4
+            let hl = compress_inf_bits(src, w.bs, 5)
+            let hd = compress_inf_bits(src, w.bs, 5)
+            let hc = compress_inf_bits(src, w.bs, 4)
+            if hl < 0 || hd < 0 || hc < 0 { return compress_err() }
+            let nlen = hl + 257
+            let ndist = hd + 1
+            let ncode = hc + 4
             if nlen > 286 || ndist > 30 || ncode > 19 { return compress_err() }
             mut idx = 0
             while idx < ncode {

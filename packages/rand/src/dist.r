@@ -28,7 +28,7 @@ pub fn rand_exponential(mut rng: Xoshiro256pp, lambda: float) -> float {
 
 // Gamma(shape, scale) via Marsaglia & Tsang (2000) with Ahrens-Dieter boost for 0 < shape < 1.
 pub fn rand_gamma(mut rng: Xoshiro256pp, shape: float, scale: float) -> float {
-    if shape <= 0.0 || scale <= 0.0 { return 0.0 }
+    if !(shape > 0.0) || !(scale > 0.0) { return 0.0 }
     if shape < 1.0 {
         let u = rng_f64_open(rng)
         return rand_gamma(rng, shape + 1.0, scale) * pow(u, 1.0 / shape)
@@ -82,7 +82,7 @@ fn rand_poisson_knuth(mut rng: Xoshiro256pp, lambda: float) -> int {
 // Exact Poisson(lambda): Knuth for small lambda, exact chunked Knuth sum up to 10000,
 // normal approximation fallback only for extreme lambda > 10000.
 pub fn rand_poisson(mut rng: Xoshiro256pp, lambda: float) -> int {
-    if lambda <= 0.0 { return 0 }
+    if !(lambda > 0.0) { return 0 }
     if lambda > 10000.0 {
         let v = int(floor(rand_normal(rng, lambda, sqrt(lambda)) + 0.5))
         if v < 0 { return 0 }
@@ -103,15 +103,17 @@ pub fn rand_poisson(mut rng: Xoshiro256pp, lambda: float) -> int {
 // Geometric distribution: number of failures before the first success (p in (0, 1]).
 pub fn rand_geometric(mut rng: Xoshiro256pp, p: float) -> int {
     if p >= 1.0 { return 0 }
-    if p <= 0.0 { return 0 }
-    let g = int(floor(log(rng_f64_open(rng)) / log(1.0 - p)))
+    if !(p > 0.0) { return 0 }
+    let log_q = log(1.0 - p)
+    if !(log_q < 0.0) { return 0 }
+    let g = int(floor(log(rng_f64_open(rng)) / log_q))
     if g < 0 { return 0 }
     return g
 }
 
 // Exact Binomial(n, p) using Bernoulli trials for small n and geometric waiting times for larger n.
 pub fn rand_binomial(mut rng: Xoshiro256pp, n: int, p: float) -> int {
-    if n <= 0 || p <= 0.0 { return 0 }
+    if n <= 0 || !(p > 0.0) { return 0 }
     if p >= 1.0 { return n }
     if p > 0.5 {
         return n - rand_binomial(rng, n, 1.0 - p)
@@ -127,6 +129,7 @@ pub fn rand_binomial(mut rng: Xoshiro256pp, n: int, p: float) -> int {
     }
     // Geometric waiting-time algorithm (exact, O(n*p))
     let log_q = log(1.0 - p)
+    if !(log_q < 0.0) { return 0 }
     mut pos = -1
     mut ok = 0
     while 1 == 1 {

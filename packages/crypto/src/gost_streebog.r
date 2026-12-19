@@ -188,18 +188,16 @@ fn sb_spl(tb: StreebogTables, mut st: u8_buf, mut tmp: u8_buf) -> int {
         mut rl = 0
         mut j = 0
         while j < 32 {
-            if ((vh >> (31 - j)) & 1) != 0 {
-                rh = rh ^ tb.a[j * 2]
-                rl = rl ^ tb.a[j * 2 + 1]
-            }
+            let m = 0 - ((vh >> (31 - j)) & 1)
+            rh = rh ^ (tb.a[j * 2] & m)
+            rl = rl ^ (tb.a[j * 2 + 1] & m)
             j += 1
         }
         j = 0
         while j < 32 {
-            if ((vl >> (31 - j)) & 1) != 0 {
-                rh = rh ^ tb.a[(32 + j) * 2]
-                rl = rl ^ tb.a[(32 + j) * 2 + 1]
-            }
+            let m = 0 - ((vl >> (31 - j)) & 1)
+            rh = rh ^ (tb.a[(32 + j) * 2] & m)
+            rl = rl ^ (tb.a[(32 + j) * 2 + 1] & m)
             j += 1
         }
         st[off]     = (rh >> 24) & 255

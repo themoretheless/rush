@@ -513,7 +513,9 @@ struct KVCacheF32 { pub capacity: int, pub used: int, pub heads: int, pub head_d
 
 /// Allocates a float32 KV cache for `capacity` tokens with `heads` KV heads of width `head_dim`.
 pub fn kv_f32_cache(capacity: int, heads: int, head_dim: int) -> KVCacheF32 {
-  if capacity<1 || heads<1 || head_dim<1 {return KVCacheF32{capacity:0,used:0,heads:0,head_dim:0,keys:f32_buf(0),values:f32_buf(0)}}
+  if capacity<1 || heads<1 || head_dim<1 || capacity>33554432/heads || capacity*heads>33554432/head_dim {
+    return KVCacheF32{capacity:0,used:0,heads:0,head_dim:0,keys:f32_buf(0),values:f32_buf(0)}
+  }
   let total=capacity*heads*head_dim
   return KVCacheF32{capacity:capacity,used:0,heads:heads,head_dim:head_dim,keys:f32_buf(total),values:f32_buf(total)}
 }
@@ -526,8 +528,9 @@ pub fn kv_f32_reset(mut c: KVCacheF32) -> int {
 
 /// Appends one `[heads * head_dim]` key/value token slice to `c`.
 pub fn kv_f32_push(mut c: KVCacheF32, key: readonly f32_buf, value: readonly f32_buf) -> int {
+  if c.capacity<1 || c.heads<1 || c.head_dim<1 || c.used<0 || c.used>=c.capacity {return 0}
   let stride=c.heads*c.head_dim
-  if c.capacity<1 || c.used>=c.capacity || len(key)!=stride || len(value)!=stride {return 0}
+  if len(c.keys)<c.capacity*stride || len(c.values)<c.capacity*stride || len(key)!=stride || len(value)!=stride {return 0}
   let base=c.used*stride
   if buf_copy(c.keys,base,key,0,stride)!=stride || buf_copy(c.values,base,value,0,stride)!=stride {return 0}
   c.used+=1
@@ -617,7 +620,7 @@ struct TransformerScratchF32 { pub readonly xb: f32_buf, pub readonly q: f32_buf
 
 /// Allocates reusable `f32_buf` scratch space for `transformer_layer_f32_into`.
 pub fn transformer_scratch_f32(dim: int, n_heads: int, n_kv_heads: int, head_dim: int, hidden_dim: int) -> TransformerScratchF32 {
-  if dim<1 || n_heads<1 || n_kv_heads<1 || head_dim<2 || head_dim%2!=0 || hidden_dim<1 || n_heads%n_kv_heads!=0 {
+  if dim<1 || n_heads<1 || n_kv_heads<1 || head_dim<2 || head_dim%2!=0 || hidden_dim<1 || n_heads%n_kv_heads!=0 || n_heads>33554432/head_dim || n_kv_heads>33554432/head_dim {
     return TransformerScratchF32{xb:f32_buf(0),q:f32_buf(0),k:f32_buf(0),v:f32_buf(0),attn_out:f32_buf(0),proj:f32_buf(0),gate:f32_buf(0),up:f32_buf(0)}
   }
   let q_dim=n_heads*head_dim
@@ -643,11 +646,11 @@ pub fn transformer_layer_f32_into(mut x: f32_buf, w: TransformerWeightsF32, mut 
   if !_tqw_proj(w.wq,sc.xb,sc.q) || !_tqw_proj(w.wk,sc.xb,sc.k) || !_tqw_proj(w.wv,sc.xb,sc.v) {return 0}
   if !f32_rope(sc.q,n_heads,hd,pos,rope_base,1) || !f32_rope(sc.k,n_kv,hd,pos,rope_base,1) {return 0}
   if !kv_f32_push(kv,sc.k,sc.v) {return 0}
-  if !kv_f32_attention_into(kv,sc.q,n_heads,sc.attn_out) {return 0}
-  if !_tqw_proj(w.wo,sc.attn_out,sc.proj) || !f32_axpy(x,sc.proj,1.0) {return 0}
-  if !f32_rms_norm(x,w.norm_ffn,eps,sc.xb) {return 0}
-  if !_tqw_proj(w.w_gate,sc.xb,sc.gate) || !_tqw_proj(w.w_up,sc.xb,sc.up) {return 0}
-  if !f32_swiglu(sc.gate,sc.up,sc.gate) {return 0}
-  if !_tqw_proj(w.w_down,sc.gate,sc.proj) || !f32_axpy(x,sc.proj,1.0) {return 0}
+  if !kv_f32_attention_into(kv,sc.q,n_heads,sc.attn_out) {kv.used-=1; return 0}
+  if !_tqw_proj(w.wo,sc.attn_out,sc.proj) || !f32_axpy(x,sc.proj,1.0) {kv.used-=1; return 0}
+  if !f32_rms_norm(x,w.norm_ffn,eps,sc.xb) {kv.used-=1; return 0}
+  if !_tqw_proj(w.w_gate,sc.xb,sc.gate) || !_tqw_proj(w.w_up,sc.xb,sc.up) {kv.used-=1; return 0}
+  if !f32_swiglu(sc.gate,sc.up,sc.gate) {kv.used-=1; return 0}
+  if !_tqw_proj(w.w_down,sc.gate,sc.proj) || !f32_axpy(x,sc.proj,1.0) {kv.used-=1; return 0}
   return 1
 }

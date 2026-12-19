@@ -1,14 +1,15 @@
 // OS cryptographic entropy backed by io_random (Darwin arc4random_buf) (Pure Rush)
 
 pub fn rand_os_bytes(mut dst: u8_buf, off: int, n: int) -> int {
-    if n < 0 || off < 0 || off + n > len(dst) { return -22 }
+    if n < 0 || off < 0 || off > len(dst) || n > len(dst) - off { return -22 }
     if n == 0 { return 0 }
     return io_random(dst, off, n)
 }
 
 pub fn rand_os_u64() -> int {
     mut b = u8_buf(8)
-    let _rc = io_random(b, 0, 8)
+    let rc = io_random(b, 0, 8)
+    assert(rc == 0, "CSPRNG io_random failed")
     let v = rand_le_u64(b, 0)
     buf_fill(b, 0)
     return v
@@ -16,7 +17,8 @@ pub fn rand_os_u64() -> int {
 
 pub fn rand_os_u32() -> int {
     mut b = u8_buf(4)
-    let _rc = io_random(b, 0, 4)
+    let rc = io_random(b, 0, 4)
+    assert(rc == 0, "CSPRNG io_random failed")
     let v = rand_le_u32(b, 0)
     buf_fill(b, 0)
     return v
@@ -102,7 +104,9 @@ pub fn rand_os_token_urlsafe(n_bytes: int) -> str {
         i += 3
     }
     buf_fill(src, 0)
-    return str_from_u8(out, 0, w)
+    let res = str_from_u8(out, 0, w)
+    buf_fill(out, 0)
+    return res
 }
 
 pub fn rand_os_alnum(length: int) -> str {
@@ -132,7 +136,9 @@ pub fn rand_os_alnum(length: int) -> str {
         }
     }
     buf_fill(raw, 0)
-    return str_from_u8(out, 0, length)
+    let res = str_from_u8(out, 0, length)
+    buf_fill(out, 0)
+    return res
 }
 
 // Seeds a Xoshiro256++ instance from 32 bytes of OS entropy (guaranteed non-zero state).
@@ -156,8 +162,9 @@ pub fn rng_from_os() -> Xoshiro256pp {
 pub fn csprng_from_os() -> ChaCha20Rng {
     mut key = u8_buf(32)
     mut nonce = u8_buf(12)
-    let _r1 = io_random(key, 0, 32)
-    let _r2 = io_random(nonce, 0, 12)
+    let r1 = io_random(key, 0, 32)
+    let r2 = io_random(nonce, 0, 12)
+    assert(r1 == 0 && r2 == 0, "CSPRNG io_random failed")
     mut rng = csprng_from_key_nonce(key, nonce, 0)
     buf_fill(key, 0)
     buf_fill(nonce, 0)

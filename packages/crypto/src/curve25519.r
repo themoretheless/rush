@@ -299,6 +299,13 @@ fn c255_x25519_scalarmult(mut out32: u8_buf, n32: u8_buf, p32: u8_buf) {
     c255_fe_mul_w(a, a, c, t31)
     c255_fe_to_bytes(out32, 0, a)
     buf_fill(z, 0)
+    mut zi = 0
+    while zi < 16 {
+        x[zi] = 0; a[zi] = 0; b[zi] = 0; c[zi] = 0; d[zi] = 0; e[zi] = 0; f[zi] = 0; a24[zi] = 0
+        zi += 1
+    }
+    zi = 0
+    while zi < 31 { t31[zi] = 0; zi += 1 }
     return 0
 }
 
@@ -534,6 +541,21 @@ fn ed_scalarmult(mut r: i64_buf, q: i64_buf, s32: u8_buf) {
         bi -= 1
     }
     ed_pt_set(r, p)
+    mut zi = 0
+    while zi < 16 {
+        ws.px[zi] = 0; ws.py[zi] = 0; ws.pz[zi] = 0; ws.pt[zi] = 0
+        ws.qx[zi] = 0; ws.qy[zi] = 0; ws.qz[zi] = 0; ws.qt[zi] = 0
+        ws.a[zi] = 0; ws.b[zi] = 0; ws.c[zi] = 0; ws.d[zi] = 0
+        ws.e[zi] = 0; ws.f[zi] = 0; ws.g[zi] = 0; ws.h[zi] = 0
+        ws.t[zi] = 0
+        zi += 1
+    }
+    zi = 0
+    while zi < 31 { ws.t31[zi] = 0; zi += 1 }
+    zi = 0
+    while zi < 64 { sel[zi] = 0; p[zi] = 0; zi += 1 }
+    zi = 0
+    while zi < 1024 { tab[zi] = 0; zi += 1 }
     return 0
 }
 
@@ -772,7 +794,7 @@ pub fn ed25519_sign(
     buf_copy(sig64, sig_off + 32, s_norm, 0, 32)
 
     mut zi = 0
-    while zi < 64 { x[zi] = 0; zi += 1 }
+    while zi < 64 { x[zi] = 0; p[zi] = 0; zi += 1 }
     buf_fill(kh64, 0)
     buf_fill(k32, 0)
     buf_fill(s_raw, 0)

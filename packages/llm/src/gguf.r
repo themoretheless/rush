@@ -19,9 +19,9 @@ fn _gguf_scalar_size(vtype: int) -> int {
 }
 
 fn _gguf_skip_str(buf: readonly u8_buf, off: int) -> int {
-  if off<0 || off+8>len(buf) {return -1}
+  if off<0 || len(buf)-off<8 {return -1}
   let slen=u8_le(buf,off,8)
-  if slen<0 || off+8+slen>len(buf) {return -1}
+  if slen<0 || slen>len(buf)-(off+8) {return -1}
   return off+8+slen
 }
 
@@ -90,10 +90,10 @@ fn _gguf_empty() -> GgufFile {
 fn _gguf_parse_kvs(buf: readonly u8_buf, start_pos: int, kv_cnt: int, mut kno: i64_buf, mut knl: i64_buf, mut kt: i64_buf, mut kvo: i64_buf, mut align_out: i64_buf) -> int {
   mut pos=start_pos
   for i in 0..kv_cnt {
-    if pos+8>len(buf) {return -1}
+    if pos<0 || len(buf)-pos<8 {return -1}
     let klen=u8_le(buf,pos,8)
     let koff=pos+8
-    if klen<0 || koff+klen+4>len(buf) {return -1}
+    if klen<0 || len(buf)-koff<4 || klen>len(buf)-koff-4 {return -1}
     pos=koff+klen
     let vtype=u8_le(buf,pos,4)
     pos+=4
@@ -103,7 +103,7 @@ fn _gguf_parse_kvs(buf: readonly u8_buf, start_pos: int, kv_cnt: int, mut kno: i
     kvo[i]=pos
     if u8_eq(buf,koff,klen,"general.alignment") {
       let al=_gguf_read_int(buf,pos,vtype,32)
-      if al>=1 && (al&(al-1))==0 {align_out[0]=al}
+      if al>=1 && al<=65536 && (al&(al-1))==0 {align_out[0]=al}
     }
     pos=_gguf_skip_val(buf,pos,vtype,0)
     if pos<0 {return -1}
@@ -114,14 +114,14 @@ fn _gguf_parse_kvs(buf: readonly u8_buf, start_pos: int, kv_cnt: int, mut kno: i
 fn _gguf_parse_tensors(buf: readonly u8_buf, start_pos: int, t_cnt: int, mut tmeta: i64_buf, mut td: i64_buf) -> int {
   mut pos=start_pos
   for i in 0..t_cnt {
-    if pos+8>len(buf) {return -1}
+    if pos<0 || len(buf)-pos<8 {return -1}
     let nlen=u8_le(buf,pos,8)
     let noff=pos+8
-    if nlen<0 || noff+nlen+4>len(buf) {return -1}
+    if nlen<0 || len(buf)-noff<4 || nlen>len(buf)-noff-4 {return -1}
     pos=noff+nlen
     let ndims=u8_le(buf,pos,4)
     pos+=4
-    if ndims<1 || ndims>4 || pos+ndims*8+12>len(buf) {return -1}
+    if ndims<1 || ndims>4 || len(buf)-pos<ndims*8+12 {return -1}
     let b=i*5
     tmeta[b]=noff
     tmeta[b+1]=nlen
@@ -147,6 +147,7 @@ pub fn gguf_parse(buf: readonly u8_buf) -> GgufFile {
   let t_cnt=u8_le(buf,8,8)
   let kv_cnt=u8_le(buf,16,8)
   if t_cnt<0 || kv_cnt<0 || t_cnt>1048576 || kv_cnt>1048576 {return _gguf_empty()}
+  if kv_cnt>(len(buf)-24)/12 || t_cnt>(len(buf)-24)/28 {return _gguf_empty()}
   mut kno=i64_buf(kv_cnt)
   mut knl=i64_buf(kv_cnt)
   mut kt=i64_buf(kv_cnt)
@@ -217,9 +218,9 @@ pub fn gguf_meta_str(g: GgufFile, key: str) -> str {
   let idx=gguf_find_kv(g,key)
   if idx<0 || g.kv_type[idx]!=8 {return ""}
   let off=g.kv_val_off[idx]
-  if off+8>len(g.buf) {return ""}
+  if off<0 || len(g.buf)-off<8 {return ""}
   let slen=u8_le(g.buf,off,8)
-  if slen<0 || off+8+slen>len(g.buf) {return ""}
+  if slen<0 || slen>len(g.buf)-(off+8) {return ""}
   return str_from_u8(g.buf,off+8,slen)
 }
 
@@ -260,7 +261,7 @@ pub fn gguf_tensor_nelems(g: GgufFile, idx: int) -> int {
   let nd=g.t_ndims[idx]
   for d in 0..nd {
     let dim=g.t_dims[idx*4+d]
-    if dim<=0 {return 0}
+    if dim<=0 || dim>9223372036854775807/n {return 0}
     n*=dim
   }
   return n
@@ -271,16 +272,40 @@ pub fn gguf_tensor_nbytes(g: GgufFile, idx: int) -> int {
   let n=gguf_tensor_nelems(g,idx)
   if n<=0 {return 0}
   let tt=g.t_type[idx]
-  if tt==0 {return n*4}
-  if tt==1 || tt==30 {return n*2}
+  if tt==0 {
+    if n>9223372036854775807/4 {return 0}
+    return n*4
+  }
+  if tt==1 || tt==30 {
+    if n>9223372036854775807/2 {return 0}
+    return n*2
+  }
   if n%32!=0 {return 0}
   let nb=n/32
-  if tt==2 {return nb*18}
-  if tt==3 {return nb*20}
-  if tt==6 {return nb*22}
-  if tt==7 {return nb*24}
-  if tt==8 {return nb*34}
-  if tt==9 {return nb*36}
+  if tt==2 {
+    if nb>9223372036854775807/18 {return 0}
+    return nb*18
+  }
+  if tt==3 {
+    if nb>9223372036854775807/20 {return 0}
+    return nb*20
+  }
+  if tt==6 {
+    if nb>9223372036854775807/22 {return 0}
+    return nb*22
+  }
+  if tt==7 {
+    if nb>9223372036854775807/24 {return 0}
+    return nb*24
+  }
+  if tt==8 {
+    if nb>9223372036854775807/34 {return 0}
+    return nb*34
+  }
+  if tt==9 {
+    if nb>9223372036854775807/36 {return 0}
+    return nb*36
+  }
   return 0
 }
 
@@ -288,8 +313,9 @@ pub fn gguf_tensor_nbytes(g: GgufFile, idx: int) -> int {
 pub fn gguf_tensor_bytes(g: GgufFile, idx: int) -> readonly u8_buf {
   let nb=gguf_tensor_nbytes(g,idx)
   if nb<=0 {return g.buf[0..0]}
+  if g.data_offset<0 || g.t_off[idx]<0 || g.t_off[idx]>len(g.buf)-g.data_offset {return g.buf[0..0]}
   let start=g.data_offset+g.t_off[idx]
-  if start<0 || start+nb>len(g.buf) {return g.buf[0..0]}
+  if nb>len(g.buf)-start {return g.buf[0..0]}
   return g.buf[start..start+nb]
 }
 
@@ -297,6 +323,9 @@ pub fn gguf_tensor_bytes(g: GgufFile, idx: int) -> readonly u8_buf {
 pub fn gguf_tensor_f32(g: GgufFile, idx: int) -> readonly f32_buf {
   if !g.valid || idx<0 || idx>=g.tensor_count || g.t_type[idx]!=0 {return u8_as_f32(g.buf,0,0)}
   let n=gguf_tensor_nelems(g,idx)
+  if n<=0 || n>len(g.buf)/4 {return u8_as_f32(g.buf,0,0)}
+  if g.data_offset<0 || g.t_off[idx]<0 || g.t_off[idx]>len(g.buf)-g.data_offset {return u8_as_f32(g.buf,0,0)}
   let start=g.data_offset+g.t_off[idx]
+  if n*4>len(g.buf)-start {return u8_as_f32(g.buf,0,0)}
   return u8_as_f32(g.buf,start,n)
 }

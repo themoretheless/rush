@@ -214,13 +214,17 @@ fn s512_finish_iv(mut h: i64_buf, src: u8_buf, off: int, n: int, words: int, mut
         out[p + 7] = lv & 255
         oi += 1
     }
+    mut zi = 0
+    while zi < 160 { w[zi] = 0; zi += 1 }
+    zi = 0
+    while zi < 16 { h[zi] = 0; zi += 1 }
     return words * 8
 }
 
 // Pure-Rush SHA-512 (FIPS 180-4) writing 64 raw digest bytes to out[out_off..out_off+64].
 // Zero-copy over full 128-byte blocks; only allocates a 256-byte tail for padding.
 pub fn sha512_bytes(src: u8_buf, off: int, n: int, mut out: u8_buf, out_off: int) -> int {
-    if n < 0 || off < 0 || off + n > len(src) || out_off < 0 || out_off + 64 > len(out) { return -1 }
+    if n < 0 || off < 0 || off > len(src) || n > len(src) - off || out_off < 0 || len(out) < 64 || out_off > len(out) - 64 { return -1 }
 
     mut h = i64_buf(16)
     h[0] = 1779033703;  h[1] = 4089235720

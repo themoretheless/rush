@@ -50,7 +50,7 @@ fn http_decompress_resp_locked(mut st: HttpDecompressState, mut ctx: HttpContext
     mut tb = i64_buf(4)
     mut p = voff
     let vend = voff + vlen
-    while p < vend && tok_cnt < 8 {
+    while p < vend {
         mut com = u8_find_byte(ctx.ex.resp_buf, p, vend, 44)
         if com < 0 { com = vend }
         let cl = http_trim_bounds(ctx.ex.resp_buf, p, com, tb)
@@ -69,6 +69,11 @@ fn http_decompress_resp_locked(mut st: HttpDecompressState, mut ctx: HttpContext
             }
             if k < 0 { return 0 }
             if k > 0 {
+                if tok_cnt >= 8 {
+                    let _e = ctx.set_err(http_err_decompress())
+                    ctx.ex.meta[3] = 0
+                    return -1
+                }
                 ks[tok_cnt] = k
                 tok_cnt += 1
             }
@@ -97,6 +102,12 @@ fn http_decompress_resp_locked(mut st: HttpDecompressState, mut ctx: HttpContext
         } else if k == 2 {
             cur_dec = http_deflate_decode(cur_src, cur_off, cur_len, dst, max_fit)
         } else {
+            let est = io_zstd(21, cur_src, cur_off, cur_len, dst)
+            if est < 0 || est > max_fit {
+                let _e = ctx.set_err(http_err_decompress())
+                ctx.ex.meta[3] = 0
+                return -1
+            }
             cur_dec = io_zstd(1, cur_src, cur_off, cur_len, dst)
         }
         if cur_dec < 0 || cur_dec > max_fit {

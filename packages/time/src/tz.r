@@ -704,8 +704,7 @@ pub fn tz_local() -> TimeZone {
                 mut tz_abs = tz_load_file(tm_zoneinfo_tail(spec), spec)
                 if tz_is_valid(tz_abs) == 1 { return tz_abs }
             } else {
-                let zp = tm_path_join("/usr/share/zoneinfo/", spec)
-                mut tz_rel = tz_load_file(spec, zp)
+                mut tz_rel = tz_load(spec)
                 if tz_is_valid(tz_rel) == 1 { return tz_rel }
                 if spec == "UTC" || spec == "Etc/UTC" || spec == "GMT" || spec == "Z" {
                     return tz_utc()
@@ -912,8 +911,9 @@ pub fn dt_fmt_rfc9557(
 }
 
 pub fn dt_to_rfc9557_str(c: TimeCodec, dt: DateTime, tz: TimeZone, frac_digits: int) -> str {
-    mut b = u8_buf(192)
+    mut b = u8_buf(64 + len(tz.name))
     let n = dt_fmt_rfc9557(c, dt, tz, frac_digits, b, 0)
+    if n < 0 { return "" }
     return str_from_u8(b, 0, n)
 }
 

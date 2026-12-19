@@ -112,11 +112,11 @@ pub fn pem_b64_decode_into(src: u8_buf, off: int, n: int, mut dst: u8_buf, dst_o
 
 // Encodes DER bytes into a PEM block wrapped at 64 chars/line with LF.
 pub fn pem_encode(label: str, der: u8_buf, der_off: int, der_len: int) -> str {
-    if der_len < 0 || der_off < 0 || der_off + der_len > len(der) { return "" }
+    if der_len < 0 || der_off < 0 || der_off > len(der) || der_len > len(der) - der_off { return "" }
     let b64_len = ((der_len + 2) / 3) * 4
     mut b64 = u8_buf(b64_len + 4)
     let enc_n = pem_b64_encode_into(der, der_off, der_len, b64, 0)
-    if enc_n < 0 { return "" }
+    if enc_n < 0 { buf_fill(b64, 0); return "" }
 
     let ln = len(label)
     let n_lines = (enc_n + 63) / 64
@@ -141,7 +141,10 @@ pub fn pem_encode(label: str, der: u8_buf, der_off: int, der_len: int) -> str {
     p += u8_write_str(out, p, label)
     p += u8_write_str(out, p, "-----")
     out[p] = 10; p += 1
-    return str_from_u8(out, 0, p)
+    let res = str_from_u8(out, 0, p)
+    buf_fill(b64, 0)
+    buf_fill(out, 0)
+    return res
 }
 
 pub fn pem_encode_str(label: str, raw: str) -> str {

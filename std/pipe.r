@@ -132,6 +132,7 @@ pub fn cancel_check(t: CancelToken) -> int {
 /// ## Errors
 /// - `0` — budget exceeded (affected token marked cancelled)
 pub fn cancel_can_charge(mut t: CancelToken, bytes: int) -> int {
+  if bytes < 0 { return 0 }
   mut cur = t
   mut hops = 0
   while hops < 32 {
@@ -155,10 +156,15 @@ pub fn cancel_can_charge(mut t: CancelToken, bytes: int) -> int {
 /// ## Returns
 /// - `int` — `1`
 pub fn cancel_apply_charge(mut t: CancelToken, bytes: int) -> int {
+  if bytes < 0 { return 0 }
   mut dst = t
   mut d = 0
   while d < 32 {
-    dst.used_bytes += bytes
+    if dst.used_bytes > 9223372036854775807 - bytes {
+      dst.used_bytes = 9223372036854775807
+    } else {
+      dst.used_bytes += bytes
+    }
     if !dst.has_parent { return 1 }
     dst = dst.parent
     d += 1

@@ -54,9 +54,10 @@ pub fn asn1_read_tlv(buf: u8_buf, off: int, end: int) -> Asn1Tlv {
 }
 
 pub fn asn1_oid_to_str(buf: u8_buf, off: int, n: int) -> str {
-    if n <= 0 || off < 0 || off + n > len(buf) { return "" }
+    if n <= 0 || off < 0 || off > len(buf) || n > len(buf) - off { return "" }
     mut out = u8_buf(n * 4 + 16)
     let first = buf[off] & 255
+    if (first & 128) != 0 { return "" }
     mut arc0 = 0
     mut arc1 = 0
     if first < 40 { arc0 = 0; arc1 = first }
@@ -70,10 +71,14 @@ pub fn asn1_oid_to_str(buf: u8_buf, off: int, n: int) -> str {
     while i < n {
         mut val = 0
         mut cont = 1
+        mut first_byte = 1
         while cont != 0 {
             if i >= n { return "" }
             let bv = buf[off + i] & 255
+            if first_byte != 0 && bv == 128 { return "" }
+            first_byte = 0
             i += 1
+            if val > 72057594037927935 { return "" }
             val = (val << 7) + (bv & 127)
             if (bv & 128) == 0 { cont = 0 }
         }
@@ -142,6 +147,7 @@ fn asn1_unix_to_civil(ts: int, mut out6: i64_buf) {
 
 // Parses DER UTCTime (tag 0x17) or GeneralizedTime (tag 0x18) into Unix seconds.
 pub fn asn1_parse_time(tag: int, buf: u8_buf, off: int, n: int) -> int {
+    if off < 0 || n <= 0 || off > len(buf) || n > len(buf) - off { return -1 }
     if tag == 23 && n == 13 && (buf[off + 12] & 255) == 90 {
         let yy = asn1_dec2(buf, off)
         let mo = asn1_dec2(buf, off + 2)

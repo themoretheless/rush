@@ -17,10 +17,10 @@ fn aes_gmul(a: int, b: int) -> int {
     mut p = 0
     mut i = 0
     while i < 8 {
-        if (y & 1) != 0 { p = p ^ x }
-        let hi = x & 128
-        x = (x << 1) & 255
-        if hi != 0 { x = x ^ 27 }
+        let m = 0 - (y & 1)
+        p = p ^ (x & m)
+        let hi = 0 - ((x >> 7) & 1)
+        x = ((x << 1) & 255) ^ (27 & hi)
         y = (y >> 1) & 255
         i += 1
     }
@@ -171,17 +171,20 @@ pub fn aes_cbc_decrypt(key: u8_buf, iv16: u8_buf, ct: u8_buf, ct_len: int, mut o
     let nr = aes_expand_key(key, key_len, sbox, rk)
     buf_copy(prev, 0, iv16, 0, 16)
 
+    mut next_prev = u8_buf(16)
     mut pos = 0
     while pos < ct_len {
+        buf_copy(next_prev, 0, ct, pos, 16)
         aes_decrypt_with_rk(rk, nr, inv_sbox, st, ct, pos, dec)
         mut i = 0
         while i < 16 {
             out[pos + i] = (dec[i] & 255) ^ (prev[i] & 255)
             i += 1
         }
-        buf_copy(prev, 0, ct, pos, 16)
+        buf_copy(prev, 0, next_prev, 0, 16)
         pos += 16
     }
+    buf_fill(next_prev, 0)
     buf_fill(st, 0); buf_fill(prev, 0); buf_fill(dec, 0); buf_fill(rk, 0)
     return pkcs7_unpad_ct(out, ct_len)
 }

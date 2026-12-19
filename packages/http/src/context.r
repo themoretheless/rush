@@ -301,21 +301,6 @@ fn http_record_alt_svc(cache: Mutex<HttpProtoCache>, host: str, port: int, mut e
     return 0
 }
 
-fn h3_conn_invalid(host: str, port: int) -> Http3Conn {
-    mut t0 = i64_buf(4)
-    return Http3Conn {
-        host: host,
-        port: port,
-        qconn: -1,
-        ctrl_strm: -1,
-        timeout_ms: 5000,
-        huff_trie: t0,
-        open_flag: atomic_i64(0),
-        streams_served: atomic_i64(0),
-        goaway_id: atomic_i64(-1)
-    }
-}
-
 fn http_fac_mut_ref(f: HttpClientFactory) -> HttpClientFactory {
     return HttpClientFactory {
         pool: f.pool,
@@ -353,9 +338,14 @@ fn http_req_append_custom_line(
     let nlen = len(name)
     let plen = len(prefix)
     let vlen = len(val)
+    if nlen <= 0 || http_has_ctl_or_sp(name) != 0 { return -105 }
+    if http_has_ctl(prefix) != 0 || (use_int == 0 && http_has_ctl(val) != 0) { return -105 }
     let p = ex.meta[5]
-    if p + nlen + plen + vlen + 32 > ex.custom_hdr_cap { return -106 }
+    if p < 0 || nlen > ex.custom_hdr_cap - p || plen > ex.custom_hdr_cap - p - nlen || vlen > ex.custom_hdr_cap - p - nlen - plen - 32 {
+        return -106
+    }
     mut q = p + u8_write_str(ex.custom_hdrs, p, name)
+    if u8_find_byte(ex.custom_hdrs, p, q, 58) >= 0 { return -105 }
     ex.custom_hdrs[q] = 58
     ex.custom_hdrs[q + 1] = 32
     q += 2
@@ -379,9 +369,16 @@ fn http_req_append_custom_bytes(
 ) -> int {
     let nlen = len(name)
     let plen = len(prefix)
+    if nlen <= 0 || n < 0 || off < 0 || off > len(src) || n > len(src) - off { return -105 }
+    if http_has_ctl_or_sp(name) != 0 || http_has_ctl(prefix) != 0 || http_has_ctl_buf(src, off, n) != 0 {
+        return -105
+    }
     let p = ex.meta[5]
-    if p + nlen + plen + n + 8 > ex.custom_hdr_cap { return -106 }
+    if p < 0 || nlen > ex.custom_hdr_cap - p || plen > ex.custom_hdr_cap - p - nlen || n > ex.custom_hdr_cap - p - nlen - plen - 8 {
+        return -106
+    }
     mut q = p + u8_write_str(ex.custom_hdrs, p, name)
+    if u8_find_byte(ex.custom_hdrs, p, q, 58) >= 0 { return -105 }
     ex.custom_hdrs[q] = 58
     ex.custom_hdrs[q + 1] = 32
     q += 2

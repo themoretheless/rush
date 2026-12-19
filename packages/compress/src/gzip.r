@@ -71,11 +71,11 @@ pub fn gzip_encode_stored(
     mut dst: u8_buf,
     dst_off: int
 ) -> int {
-    if n < 0 || off < 0 || off + n > len(src) { return -106 }
+    if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return -106 }
+    if dst_off < 0 || dst_off > len(dst) { return -106 }
     mut blocks = 1
-    if n > 0 { blocks = (n + 65534) / 65535 }
-    let need = 18 + blocks * 5 + n
-    if dst_off + need > len(dst) { return -106 }
+    if n > 0 { blocks = (n - 1) / 65535 + 1 }
+    if n > len(dst) - dst_off - 18 || blocks > (len(dst) - dst_off - 18 - n) / 5 { return -106 }
 
     mut p = dst_off
     dst[p] = 31; dst[p + 1] = 139; dst[p + 2] = 8; dst[p + 3] = 0
@@ -122,8 +122,8 @@ pub fn gzip_encode(
     mut dst: u8_buf,
     dst_off: int
 ) -> int {
-    if n < 0 || off < 0 || off + n > len(src) { return -106 }
-    if dst_off + 18 > len(dst) { return -106 }
+    if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return -106 }
+    if dst_off < 0 || dst_off > len(dst) || len(dst) - dst_off < 18 { return -106 }
     mut p = dst_off
     dst[p] = 31; dst[p + 1] = 139; dst[p + 2] = 8; dst[p + 3] = 0
     dst[p + 4] = 0; dst[p + 5] = 0; dst[p + 6] = 0; dst[p + 7] = 0

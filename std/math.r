@@ -628,7 +628,7 @@ impl Vec4 {
     ///
     /// ## Returns
     /// - `float` — Euclidean norm
-    fn length(self) -> float { return sqrt(self.dot(self)) }
+    fn length(self) -> float { return hypot(hypot(self.x, self.y), hypot(self.z, self.w)) }
 
     /// Returns the unit vector along `self` (or zero vector if zero length).
     ///
@@ -722,11 +722,14 @@ pub fn clamp_i64(x: int, lo: int, hi: int) -> int {
 pub fn gcd(a0: int, b0: int) -> int {
     mut a = a0
     mut b = b0
+    if a == (1 << 63) && b == -1 { return 1 }
+    if b == (1 << 63) && a == -1 { return 1 }
     while b != 0 {
         let t = a % b
         a = b
         b = t
     }
+    if a == (1 << 63) { return 9223372036854775807 }
     return abs_i64(a)
 }
 

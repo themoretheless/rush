@@ -88,7 +88,10 @@ impl<T> Vec<T> {
         if need <= self.cap { return self.cap }
         mut nc = self.cap
         if nc < 4 { nc = 4 }
-        while nc < need { nc = nc * 2 }
+        while nc < need {
+            if nc >= 2305843009213693952 { nc = need; break }
+            nc = nc * 2
+        }
         mut nd = array(nc, self.zero)
         if self.len > 0 { array_copy(nd, 0, self.data, 0, self.len) }
         self.data = nd
@@ -325,8 +328,15 @@ impl<K, V> Map<K, V> {
     /// ## Returns
     /// - `int` — resulting table capacity
     fn rehash(mut self, new_cap: int) -> int {
-        mut nc = new_cap
-        if nc < 8 { nc = 8 }
+        mut min_cap = 8
+        if self.len > 0 && self.len <= 2305843009213693952 {
+            let twice = self.len * 2
+            if twice > min_cap { min_cap = twice }
+        }
+        mut want = new_cap
+        if want < min_cap { want = min_cap }
+        mut nc = 8
+        while nc < want && nc < 2305843009213693952 { nc = nc * 2 }
         mut ns = u8_buf(nc)
         mut nk = array(nc, self.zero_k)
         mut nv = array(nc, self.zero_v)
@@ -691,8 +701,15 @@ impl<T> Set<T> {
     /// ## Returns
     /// - `int` — resulting table capacity
     fn rehash(mut self, new_cap: int) -> int {
-        mut nc = new_cap
-        if nc < 8 { nc = 8 }
+        mut min_cap = 8
+        if self.len > 0 && self.len <= 2305843009213693952 {
+            let twice = self.len * 2
+            if twice > min_cap { min_cap = twice }
+        }
+        mut want = new_cap
+        if want < min_cap { want = min_cap }
+        mut nc = 8
+        while nc < want && nc < 2305843009213693952 { nc = nc * 2 }
         mut ns = u8_buf(nc)
         mut nk = array(nc, self.zero)
         let mask = nc - 1
@@ -2307,7 +2324,9 @@ struct BitSet {
 pub fn bitset_new(nbits0: int) -> BitSet {
     mut nbits = nbits0
     if nbits < 0 { nbits = 0 }
-    mut nwords = (nbits + 63) / 64
+    if nbits > 1073741824 { nbits = 1073741824 }
+    mut nwords = nbits / 64
+    if (nbits & 63) != 0 { nwords += 1 }
     if nwords < 1 { nwords = 1 }
     return BitSet {
         words: i64_buf(nwords),

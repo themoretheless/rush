@@ -20,7 +20,9 @@ pub fn url_encode_into(
     mut dst: u8_buf,
     dst_off: int
 ) -> int {
-    if n <= 0 { return 0 }
+    if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return -106 }
+    if dst_off < 0 || dst_off > len(dst) { return -106 }
+    if n == 0 { return 0 }
     let dcap = len(dst)
     mut w = dst_off
     mut i = 0
@@ -68,7 +70,9 @@ pub fn url_decode_into(
     mut dst: u8_buf,
     dst_off: int
 ) -> int {
-    if n <= 0 { return 0 }
+    if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return -106 }
+    if dst_off < 0 || dst_off > len(dst) { return -106 }
+    if n == 0 { return 0 }
     let dcap = len(dst)
     mut i = 0
     mut w = dst_off

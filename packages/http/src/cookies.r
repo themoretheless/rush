@@ -491,7 +491,9 @@ fn http_cookie_apply_req_locked(mut st: HttpCookieState, mut ctx: HttpContext) -
             st.used[i] = 0
         }
         if st.used[i] != 0 {
-            if (st.secure[i] == 0 || is_tls != 0) && (is_cross == 0 || st.samesite[i] != 1) {
+            let ss = st.samesite[i]
+            let ss_ok = if is_cross == 0 || ss == 2 { 1 } else if ss == 0 && (ctx.method() == 1 || ctx.method() == 5) { 1 } else { 0 }
+            if (st.secure[i] == 0 || is_tls != 0) && ss_ok != 0 {
                 if http_cookie_domain_matches(st.tmp_buf, 0, hlen, st.arena, st.d_off[i], st.d_len[i], st.host_only[i]) != 0 {
                     // Check path against st.tmp_buf[1024..1024+plen]
                     let cpo = st.p_off[i]
@@ -537,9 +539,9 @@ fn http_cookie_apply_req_locked(mut st: HttpCookieState, mut ctx: HttpContext) -
         let idx = st.match_idx[k]
         let nl = st.n_len[idx]
         let vl = st.v_len[idx]
-        let sep = if k > 0 { 2 } else { 0 }
+        let sep = if wp > 0 { 2 } else { 0 }
         if wp + sep + nl + 1 + vl <= hcap {
-            if k > 0 {
+            if wp > 0 {
                 st.hdr_buf[wp] = 59
                 st.hdr_buf[wp + 1] = 32
                 wp += 2

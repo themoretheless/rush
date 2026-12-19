@@ -87,11 +87,7 @@ fn _ab_str(b: _AbBuf) -> str {
 }
 
 fn _ab_eq(a: str, b: str) -> int {
-  if len(a) != len(b) { return 0 }
-  if len(a) == 0 { return 1 }
-  mut tmp = u8_buf(len(a))
-  u8_write_str(tmp, 0, a)
-  return u8_eq(tmp, 0, len(a), b)
+  return str_eq(a, b)
 }
 
 fn _ab_has(hay: str, needle: str) -> int {
@@ -1745,9 +1741,10 @@ fn _ab_ensure_dir(p: str) {
 pub fn ab_snap(mut s: AbSuite, name: str, actual: str) -> int {
   _ab_ensure_dir(".airbug")
   _ab_ensure_dir(".airbug/snapshots")
-  mut pbuf = _ab_buf(len(name) + 32)
+  let safe_name = _ab_safe_filename(name)
+  mut pbuf = _ab_buf(len(safe_name) + 32)
   _ab_add(pbuf, ".airbug/snapshots/")
-  _ab_add(pbuf, name)
+  _ab_add(pbuf, safe_name)
   _ab_add(pbuf, ".snap")
   let path = _ab_str(pbuf)
 
@@ -3008,7 +3005,7 @@ pub fn one_of_three(a: AbAssert<int>, x1: int, x2: int, x3: int) -> AbAssert<int
 pub fn approximately(a: AbAssert<num>, want: num, tol: num) -> AbAssert<num> {
   mut d = a.val - want
   if d < 0.0 { d = -d }
-  if d > tol { _ab_fl_fail(a, _ab_fl_lbl_msg(a.label, "approx mismatch")) }
+  if !(d <= tol) { _ab_fl_fail(a, _ab_fl_lbl_msg(a.label, "approx mismatch")) }
   return _ab_fl_next(a)
 }
 

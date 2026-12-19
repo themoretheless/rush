@@ -27,10 +27,10 @@ fn kuz_gf_mul(a: int, b: int) -> int {
     mut p = 0
     mut i = 0
     while i < 8 {
-        if (y & 1) != 0 { p = p ^ x }
-        let hi = x & 128
-        x = (x << 1) & 255
-        if hi != 0 { x = x ^ 195 }
+        let m = 0 - (y & 1)
+        p = p ^ (x & m)
+        let hi = 0 - ((x >> 7) & 1)
+        x = ((x << 1) & 255) ^ (195 & hi)
         y = (y >> 1) & 255
         i += 1
     }
@@ -432,8 +432,7 @@ fn omac_dbl(src: u8_buf, n: int, rb: int, mut dst: u8_buf) -> int {
         dst[i] = (((src[i] & 255) << 1) + ((src[i + 1] >> 7) & 1)) & 255
         i += 1
     }
-    dst[n - 1] = ((src[n - 1] & 255) << 1) & 255
-    if msb != 0 { dst[n - 1] = (dst[n - 1] & 255) ^ (rb & 255) }
+    dst[n - 1] = (((src[n - 1] & 255) << 1) & 255) ^ ((rb & 255) & (0 - msb))
     return 0
 }
 
@@ -459,7 +458,7 @@ pub fn kuznyechik_omac(key32: u8_buf, msg: u8_buf, n: int, mut out16: u8_buf) ->
         mut i = 0
         while i < 16 { blk[i] = (blk[i] & 255) ^ (k2[i] & 255); i += 1 }
         kuz_enc_with_rk(rk, pi, lc, blk, 0, out16)
-        buf_fill(rk, 0); buf_fill(k1, 0); buf_fill(k2, 0)
+        buf_fill(rk, 0); buf_fill(rblk, 0); buf_fill(blk, 0); buf_fill(k1, 0); buf_fill(k2, 0)
         return 16
     }
 
@@ -485,7 +484,7 @@ pub fn kuznyechik_omac(key32: u8_buf, msg: u8_buf, n: int, mut out16: u8_buf) ->
         while i < 16 { blk[i] = (st[i] & 255) ^ (blk[i] & 255) ^ (k2[i] & 255); i += 1 }
     }
     kuz_enc_with_rk(rk, pi, lc, blk, 0, out16)
-    buf_fill(rk, 0); buf_fill(k1, 0); buf_fill(k2, 0); buf_fill(st, 0); buf_fill(blk, 0)
+    buf_fill(rk, 0); buf_fill(rblk, 0); buf_fill(k1, 0); buf_fill(k2, 0); buf_fill(st, 0); buf_fill(blk, 0)
     return 16
 }
 
@@ -539,7 +538,7 @@ pub fn magma_omac(key32: u8_buf, msg: u8_buf, n: int, mut out8: u8_buf) -> int {
         mut i = 0
         while i < 8 { blk[i] = (blk[i] & 255) ^ (k2[i] & 255); i += 1 }
         magma_run(rk, pi, blk, 0, out8, 0)
-        buf_fill(k1, 0); buf_fill(k2, 0)
+        buf_fill(rblk, 0); buf_fill(blk, 0); buf_fill(k1, 0); buf_fill(k2, 0)
         mut zi = 0; while zi < 32 { rk[zi] = 0; zi += 1 }
         return 8
     }
@@ -566,7 +565,7 @@ pub fn magma_omac(key32: u8_buf, msg: u8_buf, n: int, mut out8: u8_buf) -> int {
         while i < 8 { blk[i] = (st[i] & 255) ^ (blk[i] & 255) ^ (k2[i] & 255); i += 1 }
     }
     magma_run(rk, pi, blk, 0, out8, 0)
-    buf_fill(k1, 0); buf_fill(k2, 0); buf_fill(st, 0); buf_fill(blk, 0)
+    buf_fill(rblk, 0); buf_fill(k1, 0); buf_fill(k2, 0); buf_fill(st, 0); buf_fill(blk, 0)
     mut zi = 0; while zi < 32 { rk[zi] = 0; zi += 1 }
     return 8
 }
@@ -586,18 +585,16 @@ fn mgm_mul128(a16: u8_buf, b16: u8_buf, mut out16: u8_buf) -> int {
         let bw = magma_ld32_be(b16, wi * 4)
         mut bit = 0
         while bit < 32 {
-            if ((bw >> bit) & 1) != 0 {
-                z0 = z0 ^ a0
-                z1 = z1 ^ a1
-                z2 = z2 ^ a2
-                z3 = z3 ^ a3
-            }
-            let hi = (a0 >> 31) & 1
+            let m = 0 - ((bw >> bit) & 1)
+            z0 = z0 ^ (a0 & m)
+            z1 = z1 ^ (a1 & m)
+            z2 = z2 ^ (a2 & m)
+            z3 = z3 ^ (a3 & m)
+            let hi = 0 - ((a0 >> 31) & 1)
             a0 = (((a0 << 1) & 4294967295) + ((a1 >> 31) & 1)) & 4294967295
             a1 = (((a1 << 1) & 4294967295) + ((a2 >> 31) & 1)) & 4294967295
             a2 = (((a2 << 1) & 4294967295) + ((a3 >> 31) & 1)) & 4294967295
-            a3 = (a3 << 1) & 4294967295
-            if hi != 0 { a3 = a3 ^ 135 }
+            a3 = ((a3 << 1) & 4294967295) ^ (135 & hi)
             bit += 1
         }
         wi -= 1

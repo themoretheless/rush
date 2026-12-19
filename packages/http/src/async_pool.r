@@ -43,52 +43,6 @@ struct HttpAsyncPool {
     started_flag: atomic_i64
 }
 
-fn http_ring_push(mut q: i64_buf, val: int) -> int {
-    let tail = q[1]
-    let cap = q[2]
-    q[3 + (tail % cap)] = val
-    q[1] = tail + 1
-    return 0
-}
-
-fn http_ring_pop(mut q: i64_buf) -> int {
-    let head = q[0]
-    let tail = q[1]
-    if head >= tail { return -1 }
-    let cap = q[2]
-    let val = q[3 + (head % cap)]
-    q[0] = head + 1
-    if head + 1 == tail {
-        q[0] = 0
-        q[1] = 0
-    }
-    return val
-}
-
-fn http_ring_pop_target(mut q: i64_buf, target: int) -> int {
-    let head = q[0]
-    let tail = q[1]
-    let cap = q[2]
-    mut i = head
-    while i < tail {
-        if q[3 + (i % cap)] == target {
-            mut j = i
-            while j > head {
-                q[3 + (j % cap)] = q[3 + ((j - 1) % cap)]
-                j -= 1
-            }
-            q[0] = head + 1
-            if head + 1 == tail {
-                q[0] = 0
-                q[1] = 0
-            }
-            return 1
-        }
-        i += 1
-    }
-    return 0
-}
-
 fn http_async_pop_work_locked(
     mut st: HttpAsyncState,
     mut w_body: u8_buf,

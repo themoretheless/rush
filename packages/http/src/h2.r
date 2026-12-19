@@ -426,12 +426,15 @@ fn h2_hpack_encode_req(
     }
     if conn.is_tls != 0 { dst[p] = 135 } else { dst[p] = 134 }
     p += 1
+    if http_has_ctl_or_sp(path) != 0 || http_has_ctl_or_sp(conn.host) != 0 { return -105 }
     if path == "/" || len(path) == 0 {
         dst[p] = 132; p += 1
     } else {
+        if p + 8 + len(path) > len(dst) { return -106 }
         dst[p] = 4; p += 1
         p = h2_hpack_write_str(dst, p, path)
     }
+    if p + 8 + len(conn.host) > len(dst) { return -106 }
     dst[p] = 1; p += 1
     if (conn.is_tls == 0 && conn.port == 80) || (conn.is_tls != 0 && conn.port == 443) {
         p = h2_hpack_write_str(dst, p, conn.host)
@@ -587,8 +590,8 @@ fn h2_decode_headers_locked(mut st: Http2State, mut rctx: H2ReaderCtx, src: u8_b
             h2_decode_slot_hdr_entry(st, slot, ha_base, max_hdrs, cur_used, nlen, vlen)
         } else if (b & 224) == 32 {
             if h2_hpack_read_int(src, p, end, 5, pr) != 0 { err = -105; break }
-            mut nsz = pr[0]
-            if nsz > 4096 { nsz = 4096 }
+            let nsz = pr[0]
+            if nsz < 0 || nsz > 4096 || st.stream_meta[sm + 2] > 0 { err = -105; break }
             rctx.hpack_dyn_meta[0] = nsz
             h2_dyn_evict_to(rctx, nsz)
             p = pr[1]
@@ -790,13 +793,17 @@ fn h2_handle_headers_payload(conn: Http2Conn, mut rctx: H2ReaderCtx, sid: int, f
         mut big = u8_buf(65536)
         if frag_len > 0 { buf_copy(big, 0, rctx.rx_buf, poff, frag_len) }
         mut done_hdr = 0
+        mut cont_cnt = 0
         while done_hdr == 0 {
+            cont_cnt += 1
+            if cont_cnt > 16 { return -105 }
             if h2_wire_read_exact(conn, rctx.rx_buf, 0, 9, rctx.pfd) <= 0 { return -103 }
             let clen = h2_read_u24_be(rctx.rx_buf, 0)
             let ctype = rctx.rx_buf[3] & 255
             let cflags = rctx.rx_buf[4] & 255
             let csid = h2_read_u32_be(rctx.rx_buf, 5) & 2147483647
             if ctype != 9 || csid != sid || clen > len(rctx.rx_buf) { return -105 }
+            if clen == 0 && (cflags & 4) == 0 { return -105 }
             if clen > 0 {
                 if h2_wire_read_exact(conn, rctx.rx_buf, 0, clen, rctx.pfd) <= 0 { return -103 }
                 if htot + clen > len(big) { return -106 }

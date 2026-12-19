@@ -118,7 +118,7 @@ pub fn clear(mut c: Canvas, color: int) -> int {
 /// ## Errors
 /// - `0` — coordinate outside canvas bounds
 pub fn pixel(c: Canvas, x: int, y: int) -> int {
-  if x<0 || x>=c.width || y<0 || y>=c.height {return 0}
+  if !canvas_valid(c) || x<0 || x>=c.width || y<0 || y>=c.height {return 0}
   return u8_le(c.pixels,(y*c.width+x)*4,4)
 }
 
@@ -136,7 +136,7 @@ pub fn pixel(c: Canvas, x: int, y: int) -> int {
 /// ## Errors
 /// - `0` — coordinate outside canvas bounds
 pub fn put_pixel(mut c: Canvas, x: int, y: int, color: int) -> int {
-  if x<0 || x>=c.width || y<0 || y>=c.height {return 0}
+  if !canvas_valid(c) || x<0 || x>=c.width || y<0 || y>=c.height {return 0}
   mut data=c.pixels
   let offset=(y*c.width+x)*4
   let alpha=(color>>24)&255
@@ -144,7 +144,6 @@ pub fn put_pixel(mut c: Canvas, x: int, y: int, color: int) -> int {
   if !alpha {return 1}
   let src=alpha*255
   let dst=data[offset+3]*(255-alpha)
-  let total=src+dst
   let total=src+dst
   let r=(((color&255)*src)+data[offset]*dst+total/2)/total
   let g=((((color>>8)&255)*src)+data[offset+1]*dst+total/2)/total
@@ -290,6 +289,7 @@ pub fn fill_circle(mut c: Canvas, center: Vec2, radius: float, color: int) -> in
 /// ## Returns
 /// - `int` — next byte offset `p + 4`
 pub fn png_be32(mut data: u8_buf, p: int, x: int) -> int {
+  if p<0 || len(data)<4 || p>len(data)-4 {return -1}
   data[p]=(x>>24)&255
   data[p+1]=(x>>16)&255
   data[p+2]=(x>>8)&255
@@ -307,6 +307,7 @@ pub fn png_be32(mut data: u8_buf, p: int, x: int) -> int {
 /// ## Returns
 /// - `int` — byte offset immediately following the chunk CRC32
 pub fn png_chunk(mut data: u8_buf, p: int, n: int) -> int {
+  if p<0 || n<0 || len(data)<12 || p>len(data)-12 || n>len(data)-p-12 {return -1}
   png_be32(data,p,n)
   return png_be32(data,p+n+8,u8_crc32(data,p+4,n+4,0))
 }

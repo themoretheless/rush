@@ -84,6 +84,7 @@ pub fn uuid_v7_seq(u: Uuid) -> int {
 }
 
 pub fn uuid_to_bytes(u: Uuid, mut dst: u8_buf, off: int) -> int {
+    if off < 0 || off > len(dst) - 16 { return -1 }
     dst[off] = (u.hi >> 56) & 255
     dst[off + 1] = (u.hi >> 48) & 255
     dst[off + 2] = (u.hi >> 40) & 255
@@ -104,6 +105,7 @@ pub fn uuid_to_bytes(u: Uuid, mut dst: u8_buf, off: int) -> int {
 }
 
 pub fn uuid_from_bytes(src: u8_buf, off: int) -> Uuid {
+    if off < 0 || off > len(src) - 16 { return Uuid { hi: 0, lo: 0 } }
     let hi = (src[off] << 56) + (src[off + 1] << 48) + (src[off + 2] << 40) + (src[off + 3] << 32) +
              (src[off + 4] << 24) + (src[off + 5] << 16) + (src[off + 6] << 8) + src[off + 7]
     let lo = (src[off + 8] << 56) + (src[off + 9] << 48) + (src[off + 10] << 40) + (src[off + 11] << 32) +
@@ -208,7 +210,8 @@ pub fn uuid_gen_new() -> UuidGen {
 fn uuid_ent_next64(mut g: UuidGen) -> int {
     mut pos = g.meta[0]
     if pos + 8 > 4096 {
-        let _rc = io_random(g.ent, 0, 4096)
+        let rc = io_random(g.ent, 0, 4096)
+        assert(rc == 0, "CSPRNG io_random failed")
         pos = 0
     }
     let v = u8_le(g.ent, pos, 8)

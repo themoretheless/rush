@@ -651,14 +651,30 @@ fn x509_lower_eq_bytes(a: u8_buf, a_off: int, a_len: int, b: u8_buf, b_off: int,
     return 1
 }
 
+fn x509_is_ipv4_literal(buf: u8_buf, n: int) -> int {
+    if n < 7 || n > 15 { return 0 }
+    mut dots = 0
+    mut i = 0
+    while i < n {
+        let c = buf[i] & 255
+        if c == 46 { dots += 1 }
+        else if c < 48 || c > 57 { return 0 }
+        i += 1
+    }
+    if dots == 3 { return 1 }
+    return 0
+}
+
 // RFC 6125 single-label wildcard DNS matching.
 fn x509_dns_match(pat: u8_buf, p_off: int, p_len: int, host: u8_buf, h_len: int) -> int {
     if p_len == 0 || h_len == 0 { return 0 }
     if x509_lower_eq_bytes(pat, p_off, p_len, host, 0, h_len) == 1 { return 1 }
+    if x509_is_ipv4_literal(host, h_len) != 0 || u8_find_byte(host, 0, h_len, 58) >= 0 { return 0 }
     if p_len >= 4 && (pat[p_off] & 255) == 42 && (pat[p_off + 1] & 255) == 46 {
         let suf_off = p_off + 2
         let suf_len = p_len - 2
-        // Must have at least one dot in suffix
+        // Disallow trailing dot or leading dot or bare TLD suffix
+        if (pat[suf_off] & 255) == 46 || (pat[suf_off + suf_len - 1] & 255) == 46 { return 0 }
         if u8_find_byte(pat, suf_off, suf_off + suf_len, 46) < 0 { return 0 }
         let dot = u8_find_byte(host, 0, h_len, 46)
         if dot <= 0 { return 0 }
@@ -703,8 +719,14 @@ pub fn x509_matches_host(cert: X509Cert, host: str) -> int {
         if x509_csv_match(cert.san_dns, hb, hl, 1) == 1 { return 1 }
         return 0
     }
-    // Fallback to CN only when certificate carries no SAN entries
-    return x509_csv_match(cert.subject_cn, hb, hl, 1)
+    // Fallback to CN only when certificate carries no SAN entries (never split CN on comma).
+    let cn = cert.subject_cn
+    let cn_len = len(cn)
+    if cn_len <= 0 { return 0 }
+    mut cnb = u8_buf(cn_len + 1)
+    let _wc = u8_write_str(cnb, 0, cn)
+    if u8_find_byte(cnb, 0, cn_len, 44) >= 0 { return 0 }
+    return x509_dns_match(cnb, 0, cn_len, hb, hl)
 }
 
 pub fn x509_verify_signature(cert: X509Cert, issuer: X509Cert) -> int {
@@ -773,10 +795,9 @@ pub fn x509_verify_chain(leaf: X509Cert, ca: X509Cert, host: str, now_unix_secs:
         return 0
     }
     if x509_verify_signature(leaf, ca) == 0 { return 0 }
-    if now_unix_secs > 0 {
-        if x509_is_valid_at(ca, now_unix_secs) == 0 { return 0 }
-        if x509_is_valid_at(leaf, now_unix_secs) == 0 { return 0 }
-    }
+    if now_unix_secs <= 0 { return 0 }
+    if x509_is_valid_at(ca, now_unix_secs) == 0 { return 0 }
+    if x509_is_valid_at(leaf, now_unix_secs) == 0 { return 0 }
     if len(host) > 0 {
         if x509_matches_host(leaf, host) == 0 { return 0 }
     }
@@ -801,11 +822,10 @@ pub fn x509_verify_chain_3(leaf: X509Cert, inter: X509Cert, root: X509Cert, host
     if x509_verify_signature(root, root) == 0 { return 0 }
     if x509_verify_signature(inter, root) == 0 { return 0 }
     if x509_verify_signature(leaf, inter) == 0 { return 0 }
-    if now_unix_secs > 0 {
-        if x509_is_valid_at(root, now_unix_secs) == 0 { return 0 }
-        if x509_is_valid_at(inter, now_unix_secs) == 0 { return 0 }
-        if x509_is_valid_at(leaf, now_unix_secs) == 0 { return 0 }
-    }
+    if now_unix_secs <= 0 { return 0 }
+    if x509_is_valid_at(root, now_unix_secs) == 0 { return 0 }
+    if x509_is_valid_at(inter, now_unix_secs) == 0 { return 0 }
+    if x509_is_valid_at(leaf, now_unix_secs) == 0 { return 0 }
     if len(host) > 0 {
         if x509_matches_host(leaf, host) == 0 { return 0 }
     }
@@ -839,8 +859,14 @@ pub fn pkcs8_encode_ed25519_der(seed32: u8_buf, mut out_der: u8_buf, out_off: in
     asn1_write_octet_string(seq, key_oct.data, 0, key_oct.len)
     mut wrap = asn1_buf_new(64)
     asn1_write_seq(wrap, seq)
-    if out_off < 0 || out_off + wrap.len > len(out_der) { return -106 }
+    buf_fill(key_oct.data, 0)
+    buf_fill(seq.data, 0)
+    if out_off < 0 || out_off > len(out_der) || wrap.len > len(out_der) - out_off {
+        buf_fill(wrap.data, 0)
+        return -106
+    }
     buf_copy(out_der, out_off, wrap.data, 0, wrap.len)
+    buf_fill(wrap.data, 0)
     return wrap.len
 }
 
@@ -857,7 +883,7 @@ pub fn pkcs8_decode_ed25519_pem(pem: str, mut seed32: u8_buf) -> int {
     if len(seed32) < 32 { return -22 }
     mut der = u8_buf(len(pem) + 16)
     let n = pem_decode_first(pem, "PRIVATE KEY", der, 0)
-    if n <= 0 { return -22 }
+    if n <= 0 { buf_fill(der, 0); return -22 }
     let seq = asn1_read_tlv(der, 0, n)
     if seq.ok == 0 || seq.tag != 48 { buf_fill(der, 0); return -22 }
     let ver = asn1_read_tlv(der, seq.val_off, seq.val_off + seq.val_len)
@@ -884,8 +910,13 @@ pub fn spki_encode_ed25519_der(pub32: u8_buf, mut out_der: u8_buf, out_off: int)
     asn1_write_bit_string(seq, pub32, 0, 32)
     mut wrap = asn1_buf_new(64)
     asn1_write_seq(wrap, seq)
-    if out_off < 0 || out_off + wrap.len > len(out_der) { return -106 }
+    buf_fill(seq.data, 0)
+    if out_off < 0 || out_off > len(out_der) || wrap.len > len(out_der) - out_off {
+        buf_fill(wrap.data, 0)
+        return -106
+    }
     buf_copy(out_der, out_off, wrap.data, 0, wrap.len)
+    buf_fill(wrap.data, 0)
     return wrap.len
 }
 

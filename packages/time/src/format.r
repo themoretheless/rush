@@ -163,6 +163,10 @@ pub fn dur_fmt_iso(dur: Duration, mut dst: u8_buf, off: int) -> int {
     if total < 0 {
         dst[p] = 45
         p += 1
+        if total == (1 << 63) {
+            p += u8_write_str(dst, p, "PT2562047H47M16.854775808S")
+            return p - off
+        }
         total = 0 - total
     }
     p += u8_write_str(dst, p, "PT")
