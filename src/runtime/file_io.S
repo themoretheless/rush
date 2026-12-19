@@ -2,7 +2,6 @@
 // Descriptor functions return the POSIX result or a negative errno.
 #include "defs.inc"
 // Darwin sys/fcntl.h and sys/errno.h (the SDK headers also emit C types).
-#define EINTR 4
 #define EINVAL 22
 #define O_CLOEXEC 0x01000000
 #define O_CREAT 0x00000200

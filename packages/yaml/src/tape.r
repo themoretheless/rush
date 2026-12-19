@@ -81,6 +81,17 @@ pub fn yaml_tape_resolve(t: YamlTape, idx0: int) -> int {
     return idx
 }
 
+pub fn yaml_tape_has_alias_cycle(t: YamlTape, idx0: int) -> int {
+    mut idx = idx0
+    mut hops = 0
+    while idx >= 0 && t.kinds[idx] == 12 && hops < 16 {
+        idx = t.a[idx]
+        hops += 1
+    }
+    if idx >= 0 && t.kinds[idx] == 12 { return 1 }
+    return 0
+}
+
 pub fn yaml_tape_f64(t: YamlTape, idx0: int) -> float {
     let idx = yaml_tape_resolve(t, idx0)
     let k = t.kinds[idx]
@@ -165,6 +176,10 @@ fn yaml_tape_emit(mut t: YamlTape, k: int, va: int, vb: int) -> int {
 fn yaml_buf_slice_eq(a: u8_buf, aoff: int, alen: int, b: u8_buf, boff: int, blen: int) -> int {
     if alen != blen { return 0 }
     mut i = 0
+    while i + 8 <= alen {
+        if u8_le(a, aoff + i, 8) != u8_le(b, boff + i, 8) { return 0 }
+        i += 8
+    }
     while i < alen {
         if a[aoff + i] != b[boff + i] { return 0 }
         i += 1
@@ -229,7 +244,9 @@ fn yaml_tape_parse_quoted(src: u8_buf, p0: int, end: int, mut t: YamlTape, anc_o
         }
         let idx = yaml_tape_emit(t, kind, t.tmp[1], t.tmp[2])
         if idx < 0 { t.meta[4] = p0; return -1 }
-        if anc_len > 0 { yaml_tape_reg_anchor(t, src, anc_off, anc_len, idx) }
+        if anc_len > 0 {
+            if yaml_tape_reg_anchor(t, src, anc_off, anc_len, idx) != 0 { t.meta[4] = p0; return -1 }
+        }
         return t.tmp[0]
     }
 
@@ -237,7 +254,9 @@ fn yaml_tape_parse_quoted(src: u8_buf, p0: int, end: int, mut t: YamlTape, anc_o
     if q >= 0 {
         let idx = yaml_tape_emit(t, 6, p0 + 1, q - (p0 + 1))
         if idx < 0 { t.meta[4] = p0; return -1 }
-        if anc_len > 0 { yaml_tape_reg_anchor(t, src, anc_off, anc_len, idx) }
+        if anc_len > 0 {
+            if yaml_tape_reg_anchor(t, src, anc_off, anc_len, idx) != 0 { t.meta[4] = p0; return -1 }
+        }
         return q + 1
     }
     let soff = t.meta[2]
@@ -247,7 +266,9 @@ fn yaml_tape_parse_quoted(src: u8_buf, p0: int, end: int, mut t: YamlTape, anc_o
     t.meta[2] = new_soff
     let idx = yaml_tape_emit(t, 7, soff, new_soff - soff)
     if idx < 0 { t.meta[4] = p0; return -1 }
-    if anc_len > 0 { yaml_tape_reg_anchor(t, src, anc_off, anc_len, idx) }
+    if anc_len > 0 {
+        if yaml_tape_reg_anchor(t, src, anc_off, anc_len, idx) != 0 { t.meta[4] = p0; return -1 }
+    }
     return t.tmp[0]
 }
 

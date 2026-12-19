@@ -8,6 +8,11 @@ pub fn url_is_unreserved(c: int) -> int {
     return 0
 }
 
+fn _url_hex_upper(v: int) -> int {
+    if v < 10 { return 48 + v }
+    return 55 + v
+}
+
 pub fn url_encode_into(
     src: u8_buf,
     off: int,
@@ -16,8 +21,6 @@ pub fn url_encode_into(
     dst_off: int
 ) -> int {
     if n <= 0 { return 0 }
-    mut hex = u8_buf(20)
-    let _wh = u8_write_str(hex, 0, "0123456789ABCDEF")
     let dcap = len(dst)
     mut w = dst_off
     mut i = 0
@@ -30,8 +33,8 @@ pub fn url_encode_into(
         } else {
             if w + 3 > dcap { return -106 }
             dst[w] = 37
-            dst[w + 1] = hex[(c >> 4) & 15]
-            dst[w + 2] = hex[c & 15]
+            dst[w + 1] = _url_hex_upper((c >> 4) & 15)
+            dst[w + 2] = _url_hex_upper(c & 15)
             w += 3
         }
         i += 1
@@ -69,6 +72,29 @@ pub fn url_decode_into(
     let dcap = len(dst)
     mut i = 0
     mut w = dst_off
+    if dst_off >= 0 && dst_off <= dcap && n <= dcap - dst_off {
+        while i < n {
+            let c = src[off + i] & 255
+            if c == 37 && i + 2 < n {
+                let hi = url_hex_val(src[off + i + 1] & 255)
+                let lo = url_hex_val(src[off + i + 2] & 255)
+                if hi >= 0 && lo >= 0 {
+                    dst[w] = (hi << 4) + lo
+                    w += 1
+                    i += 3
+                    continue
+                }
+            }
+            if c == 43 {
+                dst[w] = 32
+            } else {
+                dst[w] = c
+            }
+            w += 1
+            i += 1
+        }
+        return w - dst_off
+    }
     while i < n {
         let c = src[off + i] & 255
         if c == 37 && i + 2 < n {
@@ -82,15 +108,13 @@ pub fn url_decode_into(
                 continue
             }
         }
+        if w + 1 > dcap { return -106 }
         if c == 43 {
-            if w + 1 > dcap { return -106 }
             dst[w] = 32
-            w += 1
         } else {
-            if w + 1 > dcap { return -106 }
             dst[w] = c
-            w += 1
         }
+        w += 1
         i += 1
     }
     return w - dst_off

@@ -92,6 +92,23 @@ let c3 = dcfg_builder()
   | dcfg_build()
 if !str_eq(c3.name, "auto") || c3.port != 9090 || c3.scale < -0.01 || c3.scale > 0.01 { ok = 0 }
 
+// 4. Lifted comptime limits: 20-field struct (previously capped at 16)
+struct BigStruct {
+  f0: int, f1: int, f2: int, f3: int, f4: int,
+  f5: int, f6: int, f7: int, f8: int, f9: int,
+  f10: int, f11: int, f12: int, f13: int, f14: int,
+  f15: int, f16: int, f17: int, f18: int, f19: int
+}
+derive_eq!(BigStruct)
+derive_builder_default!(BigStruct, big)
+if BigStruct_byte_size() != 160 { ok = 0 }
+let bs1 = big_builder() | big_with_f0(1) | big_with_f19(42) | big_build()
+let bs2 = big_builder() | big_with_f0(1) | big_with_f19(42) | big_build()
+let bs3 = big_builder() | big_with_f0(1) | big_with_f19(99) | big_build()
+if bs1.f0 != 1 || bs1.f19 != 42 { ok = 0 }
+if BigStruct_eq(bs1, bs2) != 1 { ok = 0 }
+if BigStruct_eq(bs1, bs3) != 0 { ok = 0 }
+
 mut res = 0
 if ok { res = 1337 }
 res

@@ -6,7 +6,7 @@
 
 ## Проекты и пакеты
 
-Первая версия Rush — `0.1.0`. Пакетный менеджер `rush pkg` находится в [tools/pkg](tools/pkg/Cargo.toml) и собирается через `make pkg` (`build/pkg`). Нужна macOS arm64 с Clang. Для зависимостей из репозиториев используется системный Git.
+Первая версия Rush — `0.1.0`. Пакетный менеджер `rush pkg` находится в [tools/pkg](tools/pkg/Cargo.toml) и собирается через `make pkg` (`build/libexec/pkg`). Нужна macOS arm64 с Clang. Для зависимостей из репозиториев используется системный Git.
 
 ```sh
 make all
@@ -26,14 +26,15 @@ rush test --locked
 
 ```sh
 make all
-build/rush-asm -e 'use math; length3(vec3(2,3,6))'
-build/rush-asm --check examples/attention.r
-build/rush-asm examples/attention.r
-build/rush examples/kv.r
+build/rush -e 'use math; length3(vec3(2,3,6))'
+build/rush --check packages/llm/examples/attention.r
+build/rush packages/llm/examples/attention.r
+build/rush packages/llm/examples/kv.r
 out=$(mktemp -d)
-build/rush-asm --io examples/orbits.r -- "$out/orbits.png"
-build/rush-asm --io examples/wave.r -- "$out/wave.png"
-build/rush --io examples/mesh.r -- "$out/mesh.png"
+build/rush --io packages/gfx/examples/orbits.r -- "$out/orbits.png"
+build/rush --io packages/gfx/examples/wave.r -- "$out/wave.png"
+build/rush --io packages/gfx/examples/mesh.r -- "$out/mesh.png"
+printf '#!/usr/bin/env rush\n20 + 22\n' | build/rush -
 make test-std test-pkg
 ```
 
@@ -58,7 +59,7 @@ make test-std test-pkg
 - `tests/asm/test_main.S` — 12 наборов тестов на чистом ARM64 `.S`.
 - `bench/bench_main.S` — бенчмарки на чистом ARM64 `.S`.
 
-- `tools/pkg/` — пакетный менеджер `rush pkg` (Rust без внешних runtime-зависимостей, сборка через `make pkg` в `build/pkg`).
+- `tools/pkg/` — пакетный менеджер `rush pkg` (Rust без внешних runtime-зависимостей, сборка через `make pkg` в `build/libexec/pkg`).
 - `src/compiler/vector_ops.inc` и `src/runtime/vector_print.S` — арифметика векторов NEON и форматирование результатов до освобождения памяти.
 - `src/compiler/modules.inc`, `src/compiler/math.inc`, `src/kernels/math.S` и `std/` — встроенные модули, связь с функциями binary64 из libSystem и общая таблица символов для JIT и AOT.
 - `src/compiler/aot.inc` и `src/compiler/aot_main.S` — детерминированный вывод кода через `--emit-asm` и запуск сборки без компилятора. Дальние условные переходы arm64 используют зарезервированные промежуточные переходы. При отсутствии доступного перехода компиляция завершается ошибкой.
@@ -74,9 +75,9 @@ make test-std test-pkg
 Для дополнительных блоков по 3 МиБ и крупных выделений память возвращается
 после каждого исполнения. Подготовленные сессии владеют своими областями.
 
-Тест `make test-reload` проверяет очистку буферов и фактическую выгрузку
+Тест `make test-reload` (чистый ARM64 ASM `tests/asm/reload_main.S`) проверяет очистку буферов и фактическую выгрузку
 библиотеки. После пяти прогревов он отслеживает рост пика RSS за 40 циклов.
-Учитывается память всего процесса, включая Python и загрузчик.
+Учитывается память всего процесса.
 
 ## Современные инструкции ARM64
 
@@ -89,23 +90,24 @@ make test-std test-pkg
 ## Сборка, тесты, C-ABI и CLI
 
 ```sh
-make all      # собирает build/rush-asm, build/librush_asm.a и symbol-isolated build/librush_asm.dylib
+make all      # собирает build/rush, build/librush_asm.dylib и build/libexec/mcp
 make test     # прогоняет 12/12 наборов тестов (tests/asm/test_main.S) и 13 .r-проверок
 make bench    # прогоняет 5 нативных бенчмарков (bench/bench_main.S)
-make test-reload  # дополнительная проверка выгрузки dylib через Python 3
+make test-reload  # дополнительная проверка выгрузки dylib (чистый ARM64 ASM)
 make test-io test-aot test-std
 make test-metal   # на машине с физическим Metal
 ```
 
-`build/librush_asm.dylib` экспортирует только три функции C-ABI: `rush_asm_compile`, `rush_asm_exec`, `rush_asm_free`.
+`build/librush_asm.dylib` экспортирует C-ABI, описанный в [include/rush.h](include/rush.h): `rush_asm_compile`, `rush_asm_exec`, `rush_asm_free` и `rush_code_mode_set_handler`.
 
 Примеры запуска CLI:
 
 ```sh
-./build/rush-asm --isa
-./build/rush-asm --disasm -e 'fn f(a, b, c) { return c + a * b }; f(2.0, 3.0, 5.0)'
-./build/rush-asm --threads 8 -e 'range_iter(0, 100000) | map(x => x * 2 + 1) | filter(y => y % 3 != 0) | par_sum()'
-./build/rush-asm path/to/script.r
+./build/rush --isa
+./build/rush --disasm -e 'fn f(a, b, c) { return c + a * b }; f(2.0, 3.0, 5.0)'
+./build/rush --threads 8 -e 'range_iter(0, 100000) | map(x => x * 2 + 1) | filter(y => y % 3 != 0) | par_sum()'
+./build/rush path/to/script.r
+printf '#!/usr/bin/env rush\n"hello"\n' | ./build/rush -
 ```
 
 ## Целочисленные диапазоны

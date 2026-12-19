@@ -100,3 +100,65 @@ assert_eq(1.5, 2.25)
 assert_eq("abc", "xyz")
 === case: dbg_runtime_format | mode: jit | eval: 1 | expect: 55 | stderr_has: [line 1] 2 + 3 = 5 | stderr_has: [line 1] 1.5 = 1.5 | stderr_has: [line 1] "hi" = "hi" | stderr_has: [line 1] f32_buf[1.0, 2.0] = <buf len=2>
 dbg(2 + 3) * 10 + int(dbg(1.5)) + len(dbg("hi")) + len(dbg(f32_buf[1.0, 2.0]))
+=== case: d26_E014_dup_fn | mode: diag | code: E014 | line: 2
+fn dup_f() -> int { return 1 }
+fn dup_f() -> int { return 2 }
+dup_f()
+=== case: d27_E014_dup_struct | mode: diag | code: E014 | line: 2
+struct DupS { x: int }
+struct DupS { y: int }
+0
+=== case: d28_cli_str_literal | mode: jit | eval: 1 | expect: hello
+"hello"
+=== case: d29_cli_str_concat | mode: jit | eval: 1 | expect: ab
+let s = "a"
+s + "b"
+=== case: d30_shebang_skip | mode: jit | eval: 1 | expect: 42
+#!/usr/bin/env rush
+40 + 2
+=== case: d31_json_token_field | mode: fail_check | eval: 1 | flags: --error-format json | stderr_has: "token":"2"
+let x = 1
+x = 2
+=== case: d32_E010_call_token | mode: fail_check | eval: 1 | flags: --error-format json | stderr_has: "code":"E010" | stderr_has: "column":1 | stderr_has: "token":"nosuchfn"
+nosuchfn(1)
+=== case: d33_E010_ufcs_token | mode: fail_check | eval: 1 | flags: --error-format json | stderr_has: "code":"E010" | stderr_has: "column":3 | stderr_has: "token":"nosuchufcs"
+let x = 1
+x.nosuchufcs()
+=== case: d34_div_zero | mode: assert_fail | stderr_has: integer division by zero
+let z = 0
+10 / z
+=== case: d35_mod_zero | mode: assert_fail | stderr_has: integer division by zero
+let z = 0
+10 % z
+=== case: d36_struct_field_default | mode: diag | code: E001 | line: 1
+struct P { x: int, y: int = 5 }
+0
+=== case: d37_uncalled_fn_err | mode: diag | code: E010 | line: 1
+fn bad() { nosuchfn(1) }
+1
+=== case: d38_uncalled_typed_fn_err | mode: diag | code: E020 | line: 1
+fn bad(x: int) -> int { return x + "oops" }
+1
+=== case: d39_did_you_mean_fn | mode: fail_check | eval: 1 | flags: --error-format json | stderr_has: "suggestion":"compute"
+fn compute(x: int) -> int { return x }
+comput(1)
+=== case: d40_did_you_mean_local | mode: fail_check | eval: 1 | stderr_has: did you mean `counter`?
+let counter = 5
+countr
+=== case: d41_E020_arg_types | mode: fail_check | eval: 1 | stderr_has: error[E020] | stderr_has: expected `int`, found `str`
+fn take_int(x: int) -> int { return x }
+take_int("oops")
+=== case: d42_E020_ret_types | mode: fail_check | eval: 1 | stderr_has: error[E020] | stderr_has: expected `int`, found `str`
+fn bad_ret() -> int { return "nope" }
+0
+=== case: d43_E020_json_types | mode: fail_check | eval: 1 | flags: --error-format json | stderr_has: "code":"E020" | stderr_has: "expected":"int","got":"str"
+fn take_int(x: int) -> int { return x }
+take_int("oops")
+=== case: d44_E022_did_you_mean_field | mode: fail_check | eval: 1 | stderr_has: error[E022] | stderr_has: did you mean `xcoord`?
+struct Pt { xcoord: int, ycoord: int }
+let p = Pt { xcoord: 1, ycoord: 2 }
+p.xcoort
+=== case: d45_E022_json_field_sug | mode: fail_check | eval: 1 | flags: --error-format json | stderr_has: "code":"E022" | stderr_has: "suggestion":"xcoord"
+struct Pt { xcoord: int, ycoord: int }
+let p = Pt { xcoord: 1, ycoord: 2 }
+p.xcoort

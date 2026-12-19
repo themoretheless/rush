@@ -50,7 +50,7 @@ Lscalar_end_$0:
 .Lp_math:
     mov x0, x20
     bl .Lscalar_lookup
-    cbz x0, .Lp_undef
+    cbz x0, .Lp_undef_x20
     mov x21, x0
     bl .Lparse_expr
     cmp w0, #TY_FLOAT

@@ -1,5 +1,13 @@
 // RFC 4648 Base64 Encoder (Pure Rush)
 
+fn _b64_char(v: int) -> int {
+    if v < 26 { return 65 + v }
+    if v < 52 { return 71 + v }
+    if v < 62 { return v - 4 }
+    if v == 62 { return 43 }
+    return 47
+}
+
 pub fn base64_encode_into(
     src: u8_buf,
     off: int,
@@ -9,33 +17,38 @@ pub fn base64_encode_into(
 ) -> int {
     if n <= 0 { return 0 }
     let need = ((n + 2) / 3) * 4
-    if dst_off + need > len(dst) { return -106 }
-    mut alpha = u8_buf(68)
-    let _wa = u8_write_str(alpha, 0, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+    if dst_off < 0 || dst_off + need > len(dst) { return -106 }
     mut i = 0
     mut w = dst_off
-    while i < n {
+    let full_end = n - 2
+    while i < full_end {
         let b0 = src[off + i] & 255
-        mut b1 = 0
-        mut b2 = 0
-        let has1 = i + 1 < n
-        let has2 = i + 2 < n
-        if has1 { b1 = src[off + i + 1] & 255 }
-        if has2 { b2 = src[off + i + 2] & 255 }
+        let b1 = src[off + i + 1] & 255
+        let b2 = src[off + i + 2] & 255
         let triple = (b0 << 16) + (b1 << 8) + b2
-        dst[w] = alpha[(triple >> 18) & 63]
-        dst[w + 1] = alpha[(triple >> 12) & 63]
-        if has1 {
-            dst[w + 2] = alpha[(triple >> 6) & 63]
-        } else {
-            dst[w + 2] = 61
-        }
-        if has2 {
-            dst[w + 3] = alpha[triple & 63]
-        } else {
-            dst[w + 3] = 61
-        }
+        dst[w] = _b64_char((triple >> 18) & 63)
+        dst[w + 1] = _b64_char((triple >> 12) & 63)
+        dst[w + 2] = _b64_char((triple >> 6) & 63)
+        dst[w + 3] = _b64_char(triple & 63)
         i += 3
+        w += 4
+    }
+    let rem = n - i
+    if rem == 1 {
+        let b0 = src[off + i] & 255
+        dst[w] = _b64_char((b0 >> 2) & 63)
+        dst[w + 1] = _b64_char((b0 & 3) << 4)
+        dst[w + 2] = 61
+        dst[w + 3] = 61
+        w += 4
+    } else if rem == 2 {
+        let b0 = src[off + i] & 255
+        let b1 = src[off + i + 1] & 255
+        let triple = (b0 << 16) + (b1 << 8)
+        dst[w] = _b64_char((triple >> 18) & 63)
+        dst[w + 1] = _b64_char((triple >> 12) & 63)
+        dst[w + 2] = _b64_char((triple >> 6) & 63)
+        dst[w + 3] = 61
         w += 4
     }
     return w - dst_off

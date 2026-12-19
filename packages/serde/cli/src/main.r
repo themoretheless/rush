@@ -22,19 +22,19 @@ fn cli_main() -> int {
     mut flags = serde_flag_all()
     if io_argc() >= 2 {
         let mode = io_arg(1)
-        let mlen = len(mode)
-        mut mb = u8_buf(mlen + 4)
-        u8_write_str(mb, 0, mode)
-        if u8_eq(mb, 0, mlen, "json") != 0 { flags = serde_flag_json() }
-        else if u8_eq(mb, 0, mlen, "yaml") != 0 { flags = serde_flag_yaml() }
+        if str_eq(mode, "json") != 0 { flags = serde_flag_json() }
+        else if str_eq(mode, "yaml") != 0 { flags = serde_flag_yaml() }
     }
 
     mut sc = cg_schema_new(256, 2048)
     let perr = cg_parse_structs(src, 0, got, sc)
     if perr != 0 { return 10 + perr }
 
-    mut out = u8_buf(4 * 1024 * 1024)
-    let out_len = serde_emit(src, sc, out, 4 * 1024 * 1024, flags)
+    mut out_cap = got * 24
+    if out_cap < 65536 { out_cap = 65536 }
+    if out_cap > 4 * 1024 * 1024 { out_cap = 4 * 1024 * 1024 }
+    mut out = u8_buf(out_cap)
+    let out_len = serde_emit(src, sc, out, out_cap, flags)
     if out_len < 0 { return 20 - out_len }
 
     mut wrote = 0

@@ -2454,3 +2454,200 @@ fn virtual_workspace_root_lists_and_checks_members() {
     let out = assert_cli_ok(&["--manifest-dir", &ws_s, "workspace", "check"]);
     assert!(out.contains("checked 2 workspace member(s), 0 leak(s)"));
 }
+
+#[test]
+fn cli_keygen_sign_verify_and_signed_publish() {
+    let tmp = TempDir::new("cli-crypto-sign");
+    let pkg_dir = tmp.path().join("signed_pkg");
+    let reg_signed = tmp.path().join("reg_signed");
+    let reg_unsigned = tmp.path().join("reg_unsigned");
+    let keys_dir = tmp.path().join("keys");
+    fs::create_dir_all(pkg_dir.join("src")).unwrap();
+    fs::create_dir_all(&keys_dir).unwrap();
+
+    fs::write(
+        pkg_dir.join("rush.pkg"),
+        "[package]\nname = \"@sec/signed\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg_dir.join("src/lib.r"),
+        "pub fn greet() -> int { return 42i }\n",
+    )
+    .unwrap();
+
+    let key1 = keys_dir.join("signer1.key.pem");
+    let pub1 = keys_dir.join("signer1.pub.pem");
+    let cert1 = keys_dir.join("signer1.cert.pem");
+    let key2 = keys_dir.join("signer2.key.pem");
+    let pub2 = keys_dir.join("signer2.pub.pem");
+    let sig_file = tmp.path().join("pkg.sig.json");
+
+    let key1_s = key1.to_string_lossy().to_string();
+    let pub1_s = pub1.to_string_lossy().to_string();
+    let cert1_s = cert1.to_string_lossy().to_string();
+    let key2_s = key2.to_string_lossy().to_string();
+    let pub2_s = pub2.to_string_lossy().to_string();
+    let sig_s = sig_file.to_string_lossy().to_string();
+    let pkg_s = pkg_dir.to_string_lossy().to_string();
+    let reg_s = reg_signed.to_string_lossy().to_string();
+    let reg_u = reg_unsigned.to_string_lossy().to_string();
+
+    // 1. Keygen (PKCS#8 key + SPKI pub + self-signed X.509 v3 cert)
+    assert_cli_ok(&[
+        "keygen",
+        "--out-key",
+        &key1_s,
+        "--out-pub",
+        &pub1_s,
+        "--out-cert",
+        &cert1_s,
+        "--cn",
+        "Rush Test Signer",
+    ]);
+    let key_pem = fs::read_to_string(&key1).unwrap();
+    let pub_pem = fs::read_to_string(&pub1).unwrap();
+    let cert_pem = fs::read_to_string(&cert1).unwrap();
+    assert!(key_pem.contains("BEGIN PRIVATE KEY"));
+    assert!(pub_pem.contains("BEGIN PUBLIC KEY"));
+    assert!(cert_pem.contains("BEGIN CERTIFICATE"));
+    assert!(rush_pkg::crypto::Ed25519SigningKey::from_pkcs8_pem(&key_pem).is_ok());
+    let vk1 = rush_pkg::crypto::Ed25519VerifyingKey::from_spki_pem(&pub_pem).unwrap();
+    let parsed_cert = rush_pkg::crypto::parse_x509_pem(&cert_pem).unwrap();
+    assert!(parsed_cert.verify_self_signed().is_ok());
+    assert_eq!(parsed_cert.public_key, vk1);
+
+    // Second keypair for negative tests
+    assert_cli_ok(&["keygen", "--out-key", &key2_s, "--out-pub", &pub2_s]);
+
+    // 2. Sign & verify-sig via both --key and --cert
+    assert_cli_ok(&[
+        "--manifest-dir",
+        &pkg_s,
+        "sign",
+        "--key",
+        &key1_s,
+        "--cert",
+        &cert1_s,
+        "--out",
+        &sig_s,
+    ]);
+    assert_cli_ok(&[
+        "--manifest-dir",
+        &pkg_s,
+        "verify-sig",
+        "--sig",
+        &sig_s,
+        "--key",
+        &pub1_s,
+    ]);
+    assert_cli_ok(&[
+        "--manifest-dir",
+        &pkg_s,
+        "verify-sig",
+        "--sig",
+        &sig_s,
+        "--cert",
+        &cert1_s,
+    ]);
+
+    // Wrong key must fail verification
+    let wrong_key = run_cli(&[
+        "--manifest-dir",
+        &pkg_s,
+        "verify-sig",
+        "--sig",
+        &sig_s,
+        "--key",
+        &pub2_s,
+    ]);
+    assert!(!wrong_key.status.success());
+
+    // Tampering with package file must fail verification
+    fs::write(
+        pkg_dir.join("src/lib.r"),
+        "pub fn greet() -> int { return 99i }\n",
+    )
+    .unwrap();
+    let tampered = run_cli(&[
+        "--manifest-dir",
+        &pkg_s,
+        "verify-sig",
+        "--sig",
+        &sig_s,
+        "--key",
+        &pub1_s,
+    ]);
+    assert!(!tampered.status.success());
+
+    // Restore file before publishing
+    fs::write(
+        pkg_dir.join("src/lib.r"),
+        "pub fn greet() -> int { return 42i }\n",
+    )
+    .unwrap();
+
+    // 3. Signed publish + registry verify (--trusted-key --require-signed)
+    assert_cli_ok(&[
+        "--manifest-dir",
+        &pkg_s,
+        "--now",
+        "1700000000",
+        "publish",
+        "--registry",
+        &reg_s,
+        "--sign-key",
+        &key1_s,
+    ]);
+    assert_cli_ok(&[
+        "registry",
+        "verify",
+        "--registry",
+        &reg_s,
+        "--trusted-key",
+        &pub1_s,
+        "--require-signed",
+    ]);
+    assert_cli_ok(&[
+        "registry",
+        "verify",
+        "--registry",
+        &reg_s,
+        "--trusted-key",
+        &cert1_s,
+        "--require-signed",
+    ]);
+
+    // Untrusted key must fail registry verify
+    let untrusted = run_cli(&[
+        "registry",
+        "verify",
+        "--registry",
+        &reg_s,
+        "--trusted-key",
+        &pub2_s,
+        "--require-signed",
+    ]);
+    assert!(!untrusted.status.success());
+
+    // Unsigned release must fail --require-signed
+    assert_cli_ok(&[
+        "--manifest-dir",
+        &pkg_s,
+        "--now",
+        "1700000000",
+        "publish",
+        "--registry",
+        &reg_u,
+    ]);
+    let missing_sig = run_cli(&[
+        "registry",
+        "verify",
+        "--registry",
+        &reg_u,
+        "--trusted-key",
+        &pub1_s,
+        "--require-signed",
+    ]);
+    assert!(!missing_sig.status.success());
+}

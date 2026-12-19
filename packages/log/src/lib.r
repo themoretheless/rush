@@ -20,34 +20,32 @@ pub fn log_level_name(level: int) -> str {
     return "TRACE"
 }
 
-fn log_ascii_eq_ci(buf: u8_buf, n: int, lower_lit: str) -> int {
-    let ll = len(lower_lit)
-    if n != ll { return 0 }
-    mut lb = u8_buf(ll + 2)
-    u8_write_str(lb, 0, lower_lit)
-    mut i = 0
-    while i < ll {
-        mut ch = buf[i]
-        if ch >= 65 && ch <= 90 { ch += 32 }
-        if ch != lb[i] { return 0 }
-        i += 1
-    }
-    return 1
-}
-
 pub fn log_level_parse(s: str) -> int {
     let n = len(s)
-    if n <= 0 { return 9 }
-    mut b = u8_buf(n + 2)
-    u8_write_str(b, 0, s)
-    if log_ascii_eq_ci(b, n, "trace") != 0 { return 1 }
-    if log_ascii_eq_ci(b, n, "debug") != 0 { return 5 }
-    if log_ascii_eq_ci(b, n, "info") != 0 { return 9 }
-    if log_ascii_eq_ci(b, n, "warn") != 0 { return 13 }
-    if log_ascii_eq_ci(b, n, "warning") != 0 { return 13 }
-    if log_ascii_eq_ci(b, n, "error") != 0 { return 17 }
-    if log_ascii_eq_ci(b, n, "fatal") != 0 { return 21 }
-    return 9
+    if n < 4 || n > 7 { return 9 }
+    mut lvl = 9
+    region {
+        mut b = u8_buf(n + 2)
+        u8_write_str(b, 0, s)
+        mut i = 0
+        while i < n {
+            let ch = b[i]
+            if ch >= 65 && ch <= 90 { b[i] = ch + 32 }
+            i += 1
+        }
+        if n == 4 {
+            if u8_eq(b, 0, 4, "info") != 0 { lvl = 9 }
+            else if u8_eq(b, 0, 4, "warn") != 0 { lvl = 13 }
+        } else if n == 5 {
+            if u8_eq(b, 0, 5, "trace") != 0 { lvl = 1 }
+            else if u8_eq(b, 0, 5, "debug") != 0 { lvl = 5 }
+            else if u8_eq(b, 0, 5, "error") != 0 { lvl = 17 }
+            else if u8_eq(b, 0, 5, "fatal") != 0 { lvl = 21 }
+        } else if n == 7 {
+            if u8_eq(b, 0, 7, "warning") != 0 { lvl = 13 }
+        }
+    }
+    return lvl
 }
 
 struct Logger {
@@ -107,11 +105,17 @@ pub fn logger_from_env(default_service: str) -> Logger {
     if len(lvl_str) > 0 { lvl = log_level_parse(lvl_str) }
     let fmt_str = io_env("RUSH_LOG_FORMAT")
     mut fmt = 0
-    if len(fmt_str) > 0 {
-        mut fb = u8_buf(len(fmt_str) + 2)
-        u8_write_str(fb, 0, fmt_str)
-        if log_ascii_eq_ci(fb, len(fmt_str), "json") != 0 {
-            fmt = 1
+    if len(fmt_str) == 4 {
+        region {
+            mut fb = u8_buf(6)
+            u8_write_str(fb, 0, fmt_str)
+            mut i = 0
+            while i < 4 {
+                let ch = fb[i]
+                if ch >= 65 && ch <= 90 { fb[i] = ch + 32 }
+                i += 1
+            }
+            if u8_eq(fb, 0, 4, "json") != 0 { fmt = 1 }
         }
     }
     return logger_new(svc, lvl, fmt)
@@ -169,13 +173,17 @@ fn log_put_text(mut e: LogEntry, s: str) -> int {
     return used
 }
 
-pub fn log_field_str(mut e: LogEntry, key: str, val: str) {
+pub fn log_field_str(mut e: LogEntry, key: str, val: str) -> int {
     let fc = e.meta[1]
     if fc >= e.meta[2] { return 0 }
+    let saved_used = e.meta[0]
     let ko = log_put_text(e, key)
     if ko < 0 { return 0 }
     let vo = log_put_text(e, val)
-    if vo < 0 { return 0 }
+    if vo < 0 {
+        e.meta[0] = saved_used
+        return 0
+    }
     let b = fc * 6
     e.fidx[b + 0] = ko
     e.fidx[b + 1] = len(key)
@@ -187,7 +195,7 @@ pub fn log_field_str(mut e: LogEntry, key: str, val: str) {
     return 1
 }
 
-pub fn log_field_int(mut e: LogEntry, key: str, val: int) {
+pub fn log_field_int(mut e: LogEntry, key: str, val: int) -> int {
     let fc = e.meta[1]
     if fc >= e.meta[2] { return 0 }
     let ko = log_put_text(e, key)
@@ -203,7 +211,7 @@ pub fn log_field_int(mut e: LogEntry, key: str, val: int) {
     return 1
 }
 
-pub fn log_field_f64(mut e: LogEntry, key: str, val: float) {
+pub fn log_field_f64(mut e: LogEntry, key: str, val: float) -> int {
     let fc = e.meta[1]
     if fc >= e.meta[2] { return 0 }
     let ko = log_put_text(e, key)
@@ -222,7 +230,7 @@ pub fn log_field_f64(mut e: LogEntry, key: str, val: float) {
     return 1
 }
 
-pub fn log_field_bool(mut e: LogEntry, key: str, val: int) {
+pub fn log_field_bool(mut e: LogEntry, key: str, val: int) -> int {
     let fc = e.meta[1]
     if fc >= e.meta[2] { return 0 }
     let ko = log_put_text(e, key)
@@ -259,11 +267,17 @@ fn log_sink_bytes(mut l: Logger, src: u8_buf, n: int) {
 fn log_append_f64_3(mut dst: u8_buf, pos0: int, cap: int, v: float) -> int {
     mut p = pos0
     if p + 32 >= cap { return p }
+    if v != v {
+        return log_buf_str(dst, p, cap, "NaN")
+    }
     mut x = v
     if x < 0.0 {
         dst[p] = 45
         p += 1
         x = -x
+    }
+    if x > 0.0 && x * 0.5 == x {
+        return log_buf_str(dst, p, cap, "Inf")
     }
     mut w = int(x)
     mut f = int((x - float(w)) * 1000.0 + 0.5)
@@ -292,13 +306,13 @@ fn log_buf_slice(mut dst: u8_buf, p: int, cap: int, src: u8_buf, off: int, n: in
     return p + n
 }
 
-fn log_format_text(l: Logger, e: LogEntry, mut dst: u8_buf, cap: int) -> int {
+fn log_format_text_hdr(l: Logger, level: int, time_ms: int, msg: str, mut dst: u8_buf, cap: int) -> int {
     mut p = 0
     if p + 4 >= cap { return 0 }
     dst[p] = 91; p += 1
-    if p + 24 < cap { p += u8_write_int(dst, p, e.time_ms) }
+    if p + 24 < cap { p += u8_write_int(dst, p, time_ms) }
     if p + 2 < cap { dst[p] = 93; dst[p + 1] = 32; p += 2 }
-    p = log_buf_str(dst, p, cap, log_level_name(e.level))
+    p = log_buf_str(dst, p, cap, log_level_name(level))
     if len(l.service) > 0 {
         if p + 1 < cap { dst[p] = 32; p += 1 }
         p = log_buf_str(dst, p, cap, l.service)
@@ -313,8 +327,12 @@ fn log_format_text(l: Logger, e: LogEntry, mut dst: u8_buf, cap: int) -> int {
         p = log_buf_str(dst, p, cap, "]")
     }
     if p + 1 < cap { dst[p] = 32; p += 1 }
-    p = log_buf_str(dst, p, cap, e.msg)
+    p = log_buf_str(dst, p, cap, msg)
+    return p
+}
 
+fn log_format_text(l: Logger, e: LogEntry, mut dst: u8_buf, cap: int) -> int {
+    mut p = log_format_text_hdr(l, e.level, e.time_ms, e.msg, dst, cap)
     let fc = e.meta[1]
     mut i = 0
     while i < fc {
@@ -339,12 +357,12 @@ fn log_format_text(l: Logger, e: LogEntry, mut dst: u8_buf, cap: int) -> int {
     return p
 }
 
-fn log_format_json(mut l: Logger, e: LogEntry) -> int {
+fn log_format_json_hdr(mut l: Logger, level: int, time_ms: int, msg: str) {
     jw_reset(l.jw)
     jw_begin_obj(l.jw)
-    jw_key_raw(l.jw, "time_ms"); jw_i64(l.jw, e.time_ms)
-    jw_key_raw(l.jw, "level"); jw_str(l.jw, log_level_name(e.level))
-    jw_key_raw(l.jw, "severity"); jw_i64(l.jw, e.level)
+    jw_key_raw(l.jw, "time_ms"); jw_i64(l.jw, time_ms)
+    jw_key_raw(l.jw, "level"); jw_str(l.jw, log_level_name(level))
+    jw_key_raw(l.jw, "severity"); jw_i64(l.jw, level)
     jw_key_raw(l.jw, "service"); jw_str(l.jw, l.service)
     if len(l.trace_id) > 0 {
         jw_key_raw(l.jw, "trace_id"); jw_str(l.jw, l.trace_id)
@@ -352,7 +370,11 @@ fn log_format_json(mut l: Logger, e: LogEntry) -> int {
     if len(l.span_id) > 0 {
         jw_key_raw(l.jw, "span_id"); jw_str(l.jw, l.span_id)
     }
-    jw_key_raw(l.jw, "message"); jw_str(l.jw, e.msg)
+    jw_key_raw(l.jw, "message"); jw_str(l.jw, msg)
+}
+
+fn log_format_json(mut l: Logger, e: LogEntry) -> int {
+    log_format_json_hdr(l, e.level, e.time_ms, e.msg)
     let fc = e.meta[1]
     if fc > 0 {
         jw_key_raw(l.jw, "fields")
@@ -387,9 +409,8 @@ pub fn log_write_entry(mut l: Logger, e: LogEntry) -> int {
         if jw_err(l.jw) != 0 { return 0 }
         log_sink_bytes(l, l.jw.buf, n)
     } else {
-        mut tmp = u8_buf(8192)
-        let n = log_format_text(l, e, tmp, 8192)
-        log_sink_bytes(l, tmp, n)
+        let n = log_format_text(l, e, l.jw.buf, l.jw.cap)
+        log_sink_bytes(l, l.jw.buf, n)
     }
     l.meta[2] = l.meta[2] + 1
     return 1
@@ -397,8 +418,20 @@ pub fn log_write_entry(mut l: Logger, e: LogEntry) -> int {
 
 pub fn log_emit(mut l: Logger, level: int, msg: str) -> int {
     if level < l.min_level { return 0 }
-    let e = log_entry_new(level, msg)
-    return log_write_entry(l, e)
+    let now = io_now_ms()
+    if l.fmt == 1 {
+        log_format_json_hdr(l, level, now, msg)
+        jw_end_obj(l.jw)
+        jw_newline(l.jw)
+        if jw_err(l.jw) != 0 { return 0 }
+        log_sink_bytes(l, l.jw.buf, jw_len(l.jw))
+    } else {
+        mut p = log_format_text_hdr(l, level, now, msg, l.jw.buf, l.jw.cap)
+        if p < l.jw.cap { l.jw.buf[p] = 10; p += 1 }
+        log_sink_bytes(l, l.jw.buf, p)
+    }
+    l.meta[2] = l.meta[2] + 1
+    return 1
 }
 
 pub fn log_trace(mut l: Logger, msg: str) -> int { return log_emit(l, 1, msg) }

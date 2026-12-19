@@ -176,12 +176,14 @@
 31:
     cmp w21, #TOK_SLASH_EQ
     b.ne 33f
+    bl .Lemit_div_zero_check
     movz w0, #0x9ac0, lsl #16
     movk w0, #0x0c20
     b 32f
 33:
     cmp w21, #TOK_PERCENT_EQ
     b.ne 34f
+    bl .Lemit_div_zero_check
     movz w0, #0x9ac0, lsl #16
     movk w0, #0x0c22            // sdiv x2, x1, x0
     bl .Lemit

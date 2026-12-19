@@ -24,9 +24,7 @@ fn buf_grow(mut b: Buf, need: int) {
     if nc < 64 { nc = 64 }
     while nc < want { nc = nc * 2 }
     mut nd = u8_buf(nc)
-    for i in irange(0, b.len) {
-        nd[i] = b.data[i]
-    }
+    if b.len > 0 { buf_copy(nd, 0, b.data, 0, b.len) }
     b.data = nd
     b.cap = nc
     return 0
@@ -51,9 +49,7 @@ fn buf_str(mut b: Buf, s: str) {
 fn buf_slice(mut b: Buf, src: u8_buf, off: int, n: int) {
     if n <= 0 { return 0 }
     buf_grow(b, n)
-    for i in irange(0, n) {
-        b.data[b.len + i] = src[off + i]
-    }
+    buf_copy(b.data, b.len, src, off, n)
     b.len = b.len + n
     return 0
 }
@@ -812,7 +808,7 @@ fn generate(root: str) -> Buf {
     emit_kv(out, "numbers", "int is signed i64, float is binary64, integer arguments widen to float")
     emit_kv(out, "buffers", "zero-based, f64_buf(n), i64_buf(n), u8_buf(n), len(data)")
     emit_kv(out, "ownership", "structs and buffers alias on assignment. matrix() borrows its data.")
-    emit_kv(out, "check", "build/rush-asm --check file.r")
+    emit_kv(out, "check", "build/rush --check file.r")
     buf_str(out, "  ")
     buf_json_str(out, "modules")
     buf_str(out, ": {")
@@ -824,15 +820,6 @@ fn generate(root: str) -> Buf {
     buf_byte(out, 125)
     buf_byte(out, 10)
     return out
-}
-
-fn str_eq(a: str, b: str) -> int {
-    let n = len(a)
-    if n != len(b) { return 0 }
-    if n == 0 { return 1 }
-    mut ba = u8_buf(n)
-    u8_write_str(ba, 0, a)
-    return u8_eq(ba, 0, n, b)
 }
 
 let root = resolve_root()

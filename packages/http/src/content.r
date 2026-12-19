@@ -284,7 +284,7 @@ struct HttpContent {
 }
 
 pub fn http_bytes(
-    src: u8_buf,
+    mut src: u8_buf,
     off: int,
     n: int,
     content_type: str
@@ -312,7 +312,7 @@ pub fn http_json(body: str) -> HttpContent {
     return HttpContent { buf: buf, off: 0, len: n, content_type: "application/json; charset=utf-8", content_encoding: "" }
 }
 
-pub fn http_json_bytes(src: u8_buf, off: int, n: int) -> HttpContent {
+pub fn http_json_bytes(mut src: u8_buf, off: int, n: int) -> HttpContent {
     return HttpContent { buf: src, off: off, len: n, content_type: "application/json; charset=utf-8", content_encoding: "" }
 }
 
@@ -871,6 +871,7 @@ fn http_h1_upload_stream(
                 else {
                     tls = io_tls_start(c.factory.tls_ctx, fd, c.cfg.host)
                     if tls <= 0 || io_tls_net(tls, 0, ex.req_buf, 0, 0, cmo) != 1 { err = -108 }
+                    else if http_verify_tls_pin(tls, c.factory.pin_sha256) == 0 { err = -108 }
                 }
             }
         }

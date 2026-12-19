@@ -40,22 +40,16 @@ pub fn otel_meter_clear(mut m: OtelMeter) {
     m.meta[2] = 0
 }
 
-fn otel_meter_put_str(mut m: OtelMeter, s: str) -> int {
-    let n = len(s)
-    if n <= 0 { return m.meta[0] }
-    let used = m.meta[0]
-    if used + n > m.meta[1] { return -1 }
-    u8_write_str(m.text, used, s)
-    m.meta[0] = used + n
-    return used
-}
-
 fn otel_meter_add(mut m: OtelMeter, kind: int, name: str, unit: str, val: float) -> int {
     let idx = m.meta[2]
     if idx >= m.meta[3] { return -1 }
-    let no = otel_meter_put_str(m, name)
-    let uo = otel_meter_put_str(m, unit)
-    if no < 0 || uo < 0 { return -1 }
+    let saved_used = m.meta[0]
+    let no = otel_arena_put_str(m.text, m.meta, name)
+    let uo = otel_arena_put_str(m.text, m.meta, unit)
+    if no < 0 || uo < 0 {
+        m.meta[0] = saved_used
+        return -1
+    }
     let b = idx * 8
     m.items[b + 0] = no; m.items[b + 1] = len(name)
     m.items[b + 2] = uo; m.items[b + 3] = len(unit)

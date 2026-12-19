@@ -1,5 +1,5 @@
 // CLI entrypoint for Rush Hub (.NET Aspire-style local orchestrator & telemetry dashboard)
-// Usage: rush-pkg run -- --io [port] [stack.json]
+// Usage: rush hub [port] [stack.json]
 
 fn cli_main() -> int {
     mut port = 8790
@@ -7,6 +7,14 @@ fn cli_main() -> int {
     mut stack_path = ""
     if io_argc() >= 1 {
         let arg0 = io_arg(0)
+        if hub_str_eq_lit(arg0, "-h") != 0 || hub_str_eq_lit(arg0, "--help") != 0 {
+            mut hb = u8_buf(64)
+            mut hp = u8_write_str(hb, 0, "Usage: rush hub [port] [stack.json]")
+            hb[hp] = 10
+            hp += 1
+            io_write(1, hb, 0, hp)
+            return 0
+        }
         let n0 = len(arg0)
         if n0 > 0 {
             mut b0 = u8_buf(n0 + 4)
@@ -24,6 +32,12 @@ fn cli_main() -> int {
 
     mut st = hub_store_new()
     mut stack = hub_stack_new(port)
+    let tests_env = io_env("RUSH_TEST_OUT")
+    mut tests_dir = ".tests"
+    if len(tests_env) > 0 { tests_dir = tests_env }
+    if len(tests_dir) > 0 && hub_str_eq_lit(tests_dir, "none") == 0 && hub_str_eq_lit(tests_dir, "off") == 0 {
+        hub_store_load_tests_dir(st, tests_dir, 0)
+    }
 
     if has_stack != 0 {
         let fd = io_open(stack_path, 0)
@@ -44,18 +58,56 @@ fn cli_main() -> int {
         }
     }
 
-    mut srv = hub_server_bind(port, st, stack)
+    let tls_mode = io_env("RUSH_HUB_TLS")
+    let tls_cert = io_env("RUSH_HUB_TLS_CERT")
+    let tls_key = io_env("RUSH_HUB_TLS_KEY")
+    let tls_client_ca = io_env("RUSH_HUB_TLS_CLIENT_CA")
+    mut srv = if len(tls_cert) > 0 && len(tls_key) > 0 {
+        hub_server_bind_tls(port, tls_cert, tls_key, st, stack)
+    } else if hub_str_eq_lit(tls_mode, "auto") != 0 {
+        hub_server_bind_tls_auto(port, st, stack)
+    } else {
+        hub_server_bind(port, st, stack)
+    }
     if hub_server_fd(srv) < 0 { return 10 }
+    if srv.is_tls != 0 && len(tls_client_ca) > 0 {
+        let cafd = io_open(tls_client_ca, 0)
+        if cafd >= 0 {
+            mut cab = u8_buf(32768)
+            mut catot = 0
+            while catot < 32768 {
+                let nr = io_read(cafd, cab, catot, 32768 - catot)
+                if nr <= 0 { break }
+                catot += nr
+            }
+            io_close(cafd)
+            if catot > 0 {
+                hub_server_set_client_ca_pem(srv, io_string(cab, 0, catot), 1)
+            }
+        }
+    }
     let bound = hub_server_port(srv)
 
     if hub_stack_count(stack) > 0 {
         hub_stack_start_all(stack, st, 3000)
     }
 
-    mut msg = u8_buf(128)
-    mut mp = u8_write_str(msg, 0, "Rush Hub listening on http://127.0.0.1:")
+    mut msg = u8_buf(256)
+    mut mp = 0
+    if srv.is_tls != 0 {
+        mp = u8_write_str(msg, 0, "Rush Hub listening on https://127.0.0.1:")
+    } else {
+        mp = u8_write_str(msg, 0, "Rush Hub listening on http://127.0.0.1:")
+    }
     mp += u8_write_int(msg, mp, bound)
-    msg[mp] = 47; msg[mp + 1] = 10; mp += 2
+    msg[mp] = 47; mp += 1
+    let fp = hub_server_cert_fingerprint(srv)
+    if srv.is_tls != 0 && len(fp) > 0 {
+        mp += u8_write_str(msg, mp, " (sha256:")
+        mp += u8_write_str(msg, mp, fp)
+        msg[mp] = 41; mp += 1
+    }
+    msg[mp] = 10; mp += 1
     io_write(1, msg, 0, mp)
 
     hub_server_serve_forever(srv)

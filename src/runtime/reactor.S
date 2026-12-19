@@ -106,8 +106,9 @@ _rush_fiber_current:
 // Fiber *_rush_fiber_alloc(void)
 .globl _rush_fiber_alloc
 _rush_fiber_alloc:
-    stp x29, x30, [sp, #-16]!
+    stp x29, x30, [sp, #-32]!
     mov x29, sp
+    str x19, [sp, #16]
     bl .Lstack_pool_lock
     adrp x9, _g_stack_pool_head@PAGE
     ldr x0, [x9, _g_stack_pool_head@PAGEOFF]
@@ -118,10 +119,11 @@ _rush_fiber_alloc:
     ldr w12, [x11, _g_stack_pool_count@PAGEOFF]
     sub w12, w12, #1
     str w12, [x11, _g_stack_pool_count@PAGEOFF]
-    str x0, [sp, #-16]!
+    mov x19, x0
     bl .Lstack_pool_unlock
-    ldr x0, [sp], #16
-    ldp x29, x30, [sp], #16
+    mov x0, x19
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 .Lfa_mmap:
     bl .Lstack_pool_unlock
@@ -134,10 +136,27 @@ _rush_fiber_alloc:
     mov x5, #0
     bl _mmap
     cmn x0, #1
-    b.ne 1f
+    b.eq .Lfa_fail
+    mov x19, x0
+    // Place a PROT_NONE guard page between fiber metadata (page 0) and downward stack.
+    add x0, x19, #FIBER_GUARD_OFF
+    mov x1, #FIBER_GUARD_SIZE
+    mov w2, #0
+    bl _mprotect
+    cbnz w0, .Lfa_unmap_fail
+    mov x0, x19
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+.Lfa_unmap_fail:
+    mov x0, x19
+    movz x1, #(FIBER_STACK_SIZE & 0xFFFF)
+    movk x1, #(FIBER_STACK_SIZE >> 16), lsl #16
+    bl _munmap
+.Lfa_fail:
     mov x0, #0
-1:
-    ldp x29, x30, [sp], #16
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // void _rush_fiber_free(Fiber *x0)

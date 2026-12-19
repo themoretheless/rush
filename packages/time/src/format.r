@@ -74,10 +74,13 @@ fn tm_fmt_hms_parts(
     p += 1
     mut digits = frac_digits
     if digits > 9 { digits = 9 }
+    mut rem = ns
     mut div = 100000000
     mut i = 0
     while i < digits {
-        dst[p + i] = 48 + ((ns / div) % 10)
+        let dig = rem / div
+        dst[p + i] = 48 + dig
+        rem -= dig * div
         div = div / 10
         i += 1
     }
@@ -85,9 +88,8 @@ fn tm_fmt_hms_parts(
 }
 
 pub fn date_fmt_iso(c: TimeCodec, d: DateOnly, mut dst: u8_buf, off: int) -> int {
-    mut ymd = i64_buf(4)
-    let _rc = date_ymd_into(d, ymd)
-    let end_p = tm_fmt_ymd_parts(c.d2_lut16, ymd[0], ymd[1], ymd[2], dst, off)
+    let packed = tm_civil_pack(d.days)
+    let end_p = tm_fmt_ymd_parts(c.d2_lut16, packed >> 16, (packed >> 8) & 255, packed & 255, dst, off)
     return end_p - off
 }
 
@@ -104,11 +106,10 @@ pub fn dt_fmt_rfc3339(c: TimeCodec, dt: DateTime, frac_digits: int, mut dst: u8_
     let local_s = dt.unix_secs + dt.offset_sec
     let days = tm_floor_div(local_s, 86400)
     let sod = tm_floor_mod(local_s, 86400)
-    mut ymd = i64_buf(4)
-    let _rc = date_ymd_into(DateOnly { days: days }, ymd)
+    let packed = tm_civil_pack(days)
 
     let lut = c.d2_lut16
-    mut p = tm_fmt_ymd_parts(lut, ymd[0], ymd[1], ymd[2], dst, off)
+    mut p = tm_fmt_ymd_parts(lut, packed >> 16, (packed >> 8) & 255, packed & 255, dst, off)
     dst[p] = 84 // 'T'
     p += 1
     p = tm_fmt_hms_parts(lut, sod / 3600, (sod / 60) % 60, sod % 60, dt.nsec, frac_digits, dst, p)
@@ -135,19 +136,18 @@ pub fn dt_fmt_rfc3339(c: TimeCodec, dt: DateTime, frac_digits: int, mut dst: u8_
 pub fn dt_fmt_http_date(c: TimeCodec, dt: DateTime, mut dst: u8_buf, off: int) -> int {
     let days = tm_floor_div(dt.unix_secs, 86400)
     let sod = tm_floor_mod(dt.unix_secs, 86400)
-    mut ymd = i64_buf(4)
-    let _rc = date_ymd_into(DateOnly { days: days }, ymd)
+    let packed = tm_civil_pack(days)
     let wd = tm_floor_mod(days + 3, 7)
 
     let lut = c.d2_lut16
     buf_copy(dst, off, c.dow3, wd * 3, 3)
     dst[off + 3] = 44 // ','
     dst[off + 4] = 32 // ' '
-    u8_put_le(dst, off + 5, 2, lut[ymd[2]])
+    u8_put_le(dst, off + 5, 2, lut[packed & 255])
     dst[off + 7] = 32
-    buf_copy(dst, off + 8, c.mon3, (ymd[1] - 1) * 3, 3)
+    buf_copy(dst, off + 8, c.mon3, (((packed >> 8) & 255) - 1) * 3, 3)
     dst[off + 11] = 32
-    mut p = tm_fmt_year(lut, ymd[0], dst, off + 12)
+    mut p = tm_fmt_year(lut, packed >> 16, dst, off + 12)
     dst[p] = 32
     p = tm_fmt_hms_parts(lut, sod / 3600, (sod / 60) % 60, sod % 60, 0, 0, dst, p + 1)
     let _g = u8_write_str(dst, p, " GMT")

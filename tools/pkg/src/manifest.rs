@@ -90,6 +90,10 @@ pub struct PolicyConfig {
     pub deny_yanked: bool,
     /// Whether versions with security advisories are rejected.
     pub deny_advisories: bool,
+    /// Whether locked packages must carry a valid Ed25519 signature.
+    pub require_signed: bool,
+    /// Trusted Ed25519 public key identifiers (`sha256:<64-hex>`) or inline SPKI PEMs.
+    pub trusted_keys: Vec<String>,
 }
 
 impl Default for PolicyConfig {
@@ -99,6 +103,8 @@ impl Default for PolicyConfig {
             allow_prerelease: false,
             deny_yanked: true,
             deny_advisories: true,
+            require_signed: false,
+            trusted_keys: Vec::new(),
         }
     }
 }
@@ -475,6 +481,14 @@ impl PackageManifest {
                 policy.deny_advisories = v
                     .as_bool()
                     .ok_or_else(|| ParseError::new(v.line, "deny_advisories must be bool"))?;
+            }
+            if let Some(v) = pol.get("require_signed") {
+                policy.require_signed = v
+                    .as_bool()
+                    .ok_or_else(|| ParseError::new(v.line, "require_signed must be bool"))?;
+            }
+            if let Some(v) = pol.get("trusted_keys") {
+                policy.trusted_keys = v.as_str_array()?;
             }
         }
 
@@ -927,6 +941,10 @@ pub struct LockedPackage {
     pub public_deps: Vec<LockedDep>,
     /// Resolved private dependencies.
     pub deps: Vec<LockedDep>,
+    /// Optional signer key identifier (`sha256:<64-hex>`).
+    pub signer_key_id: Option<String>,
+    /// Optional Ed25519 signature (`ed25519:<128-hex>`).
+    pub signature: Option<String>,
 }
 
 /// Deterministic, merge-friendly lockfile (`rush.lock`).
@@ -972,6 +990,12 @@ impl Lockfile {
 
             write_locked_deps("public_deps", &pkg.public_deps, &mut out);
             write_locked_deps("deps", &pkg.deps, &mut out);
+            if let Some(ref kid) = pkg.signer_key_id {
+                out.push_str(&format!("signer_key_id = \"{}\"\n", escape_toml(kid)));
+            }
+            if let Some(ref sig) = pkg.signature {
+                out.push_str(&format!("signature = \"{}\"\n", escape_toml(sig)));
+            }
         }
         out
     }
@@ -1036,6 +1060,24 @@ impl Lockfile {
                 }
                 let public_deps = parse_locked_deps(table.get("public_deps"))?;
                 let deps = parse_locked_deps(table.get("deps"))?;
+                let signer_key_id = match table.get("signer_key_id") {
+                    Some(v) => Some(
+                        v.as_str()
+                            .ok_or_else(|| {
+                                ParseError::new(v.line, "signer_key_id must be string")
+                            })?
+                            .to_string(),
+                    ),
+                    None => None,
+                };
+                let signature = match table.get("signature") {
+                    Some(v) => Some(
+                        v.as_str()
+                            .ok_or_else(|| ParseError::new(v.line, "signature must be string"))?
+                            .to_string(),
+                    ),
+                    None => None,
+                };
 
                 packages.push(LockedPackage {
                     id,
@@ -1049,6 +1091,8 @@ impl Lockfile {
                     capabilities,
                     public_deps,
                     deps,
+                    signer_key_id,
+                    signature,
                 });
             }
         }
@@ -1585,6 +1629,8 @@ version = "1.0.0"
                     id: "@std/core".parse().unwrap(),
                     version: "1.0.0".parse().unwrap(),
                 }],
+                signer_key_id: None,
+                signature: None,
             }],
         };
 

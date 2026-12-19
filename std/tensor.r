@@ -112,6 +112,17 @@ pub fn tensor_view(mut data: f64_buf, shape: i64_buf, offset: int) -> Tensor {
 ///
 /// ## Errors
 /// - `invalid_tensor()` — shape invalid or buffer length mismatch
+fn _tensor_contiguous_unchecked(t: Tensor) -> int {
+  mut n=1
+  mut i=len(t.shape)
+  while i {
+    i-=1
+    if t.shape[i]!=1 && t.stride[i]!=n {return 0}
+    n*=t.shape[i]
+  }
+  return 1
+}
+
 pub fn tensor(mut data: f64_buf, shape: i64_buf) -> Tensor {
   if len(data)!=shape_count(shape) {return invalid_tensor()}
   return tensor_view(data,shape,0)
@@ -127,9 +138,11 @@ pub fn tensor(mut data: f64_buf, shape: i64_buf) -> Tensor {
 /// ## Returns
 /// - `Tensor` — rank-2 tensor view (or `invalid_tensor()` on mismatch)
 pub fn tensor2(mut data: f64_buf, a: int, b: int) -> Tensor {
-  mut shape=i64_buf(2)
-  shape[0]=a;shape[1]=b
-  return tensor(data,shape)
+  if a<1 || b<1 || a>33554432/b || len(data)!=a*b {return invalid_tensor()}
+  mut dims=i64_buf(2);mut strides=i64_buf(2)
+  dims[0]=a;dims[1]=b
+  strides[0]=b;strides[1]=1
+  return Tensor{data:data,shape:dims,stride:strides,offset:0,count:a*b}
 }
 
 /// Convenience constructor for a 3D `a x b x c` tensor borrowing `data`.
@@ -143,9 +156,13 @@ pub fn tensor2(mut data: f64_buf, a: int, b: int) -> Tensor {
 /// ## Returns
 /// - `Tensor` — rank-3 tensor view (or `invalid_tensor()` on mismatch)
 pub fn tensor3(mut data: f64_buf, a: int, b: int, c: int) -> Tensor {
-  mut shape=i64_buf(3)
-  shape[0]=a;shape[1]=b;shape[2]=c
-  return tensor(data,shape)
+  if a<1 || b<1 || c<1 || b>33554432/c {return invalid_tensor()}
+  let bc=b*c
+  if a>33554432/bc || len(data)!=a*bc {return invalid_tensor()}
+  mut dims=i64_buf(3);mut strides=i64_buf(3)
+  dims[0]=a;dims[1]=b;dims[2]=c
+  strides[0]=bc;strides[1]=c;strides[2]=1
+  return Tensor{data:data,shape:dims,stride:strides,offset:0,count:a*bc}
 }
 
 /// Convenience constructor for a 4D `a x b x c x d` tensor borrowing `data`.
@@ -160,9 +177,15 @@ pub fn tensor3(mut data: f64_buf, a: int, b: int, c: int) -> Tensor {
 /// ## Returns
 /// - `Tensor` — rank-4 tensor view (or `invalid_tensor()` on mismatch)
 pub fn tensor4(mut data: f64_buf, a: int, b: int, c: int, d: int) -> Tensor {
-  mut shape=i64_buf(4)
-  shape[0]=a;shape[1]=b;shape[2]=c;shape[3]=d
-  return tensor(data,shape)
+  if a<1 || b<1 || c<1 || d<1 || c>33554432/d {return invalid_tensor()}
+  let cd=c*d
+  if b>33554432/cd {return invalid_tensor()}
+  let bcd=b*cd
+  if a>33554432/bcd || len(data)!=a*bcd {return invalid_tensor()}
+  mut dims=i64_buf(4);mut strides=i64_buf(4)
+  dims[0]=a;dims[1]=b;dims[2]=c;dims[3]=d
+  strides[0]=bcd;strides[1]=cd;strides[2]=d;strides[3]=1
+  return Tensor{data:data,shape:dims,stride:strides,offset:0,count:a*bcd}
 }
 
 /// Computes linear buffer offset into `t.data` for multi-dimensional `indices`.
@@ -196,14 +219,7 @@ pub fn tensor_offset(t: Tensor, indices: i64_buf) -> int {
 /// - `int` — `1` if valid and row-major contiguous, `0` otherwise
 pub fn is_contiguous(t: Tensor) -> int {
   if !tensor_valid(t) {return 0}
-  mut n=1
-  mut i=len(t.shape)
-  while i {
-    i-=1
-    if t.shape[i]!=1 && t.stride[i]!=n {return 0}
-    n*=t.shape[i]
-  }
-  return 1
+  return _tensor_contiguous_unchecked(t)
 }
 
 /// Returns a zero-copy view of contiguous tensor `t` with a new `shape`.
@@ -319,22 +335,46 @@ pub fn pack_tensor(t: Tensor) -> Tensor {
   if !tensor_valid(t) {return invalid_tensor()}
   mut dst=f64_buf(t.count)
   if len(dst)!=t.count {return invalid_tensor()}
-  if is_contiguous(t) {
+  if _tensor_contiguous_unchecked(t) {
     if buf_copy(dst,0,t.data,t.offset,t.count)!=t.count {return invalid_tensor()}
   } else {
-    for j in irange(0,t.count) {
-      mut idx=j
-      mut pos=t.offset
-      mut i=len(t.shape)
-      while i {
-        i-=1
-        pos+=idx%t.shape[i]*t.stride[i]
-        idx/=t.shape[i]
+    let rank=len(t.shape)
+    mut coord=i64_buf(rank)
+    mut pos=t.offset
+    let last=rank-1
+    let inner_n=t.shape[last]
+    let inner_s=t.stride[last]
+    if inner_s==1 {
+      mut j=0
+      while j<t.count {
+        if buf_copy(dst,j,t.data,pos,inner_n)!=inner_n {return invalid_tensor()}
+        j+=inner_n
+        mut ax=last-1
+        while ax>=0 {
+          coord[ax]+=1
+          pos+=t.stride[ax]
+          if coord[ax]<t.shape[ax] {break}
+          pos-=t.shape[ax]*t.stride[ax]
+          coord[ax]=0
+          ax-=1
+        }
       }
-      dst[j]=t.data[pos]
+    } else {
+      for j in irange(0,t.count) {
+        dst[j]=t.data[pos]
+        mut ax=last
+        while ax>=0 {
+          coord[ax]+=1
+          pos+=t.stride[ax]
+          if coord[ax]<t.shape[ax] {break}
+          pos-=t.shape[ax]*t.stride[ax]
+          coord[ax]=0
+          ax-=1
+        }
+      }
     }
   }
-  return tensor(dst,t.shape)
+  return tensor_view(dst,t.shape,0)
 }
 
 /// Converts a rank-2 tensor `t` into a `Matrix`, packing non-contiguous data if needed.
@@ -349,8 +389,8 @@ pub fn pack_tensor(t: Tensor) -> Tensor {
 /// - `Matrix { rows: 0, cols: 0, ... }` — tensor is invalid or rank != 2
 pub fn tensor_matrix(mut t: Tensor) -> Matrix {
   if len(t.shape)!=2 || !tensor_valid(t) {return matrix(0,0,f64_buf(0))}
-  if !t.offset && t.count==len(t.data) && is_contiguous(t) {
-    return matrix(t.shape[0],t.shape[1],t.data)
+  if !t.offset && t.count==len(t.data) && _tensor_contiguous_unchecked(t) {
+    return Matrix{rows:t.shape[0],cols:t.shape[1],data:t.data}
   }
-  return matrix(t.shape[0],t.shape[1],pack_tensor(t).data)
+  return Matrix{rows:t.shape[0],cols:t.shape[1],data:pack_tensor(t).data}
 }

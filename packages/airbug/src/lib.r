@@ -2,6 +2,8 @@
 
 // Emits the @@AIRBUG protocol consumed by airbug-test and airbug-bench.
 
+use collections
+
 struct _AbBuf { data: u8_buf, n: int }
 
 fn _ab_buf(cap: int) -> _AbBuf {
@@ -97,22 +99,22 @@ fn _ab_has(hay: str, needle: str) -> int {
   if nl == 0 { return 1 }
   let hl = len(hay)
   if hl < nl { return 0 }
-  mut buf = u8_buf(hl)
-  u8_write_str(buf, 0, hay)
-  return u8_find(buf, 0, hl, needle) >= 0
+  mut found = 0
+  region {
+    mut buf = u8_buf(hl)
+    u8_write_str(buf, 0, hay)
+    if u8_find(buf, 0, hl, needle) >= 0 { found = 1 }
+  }
+  return found
 }
 
-fn _ab_emit(b: _AbBuf) {
-  mut out = _ab_buf(b.n + 1)
-  if buf_copy(out.data, 0, b.data, 0, b.n) == b.n {
-    out.n = b.n
-    _ab_byte(out, 10)
-    mut pos = 0
-    while pos < out.n {
-      let wrote = io_write(1, out.data, pos, out.n - pos)
-      if wrote <= 0 { break }
-      pos += wrote
-    }
+fn _ab_emit(mut b: _AbBuf) {
+  _ab_byte(b, 10)
+  mut pos = 0
+  while pos < b.n {
+    let wrote = io_write(1, b.data, pos, b.n - pos)
+    if wrote <= 0 { break }
+    pos += wrote
   }
 }
 
@@ -1849,7 +1851,6 @@ struct AbBench {
 /// ## Returns
 /// - `int` — unmodified `x`
 pub fn ab_black_box(x: int) -> int {
-  if clock_ns() < 0 { return 0 }
   return x
 }
 
@@ -1861,7 +1862,6 @@ pub fn ab_black_box(x: int) -> int {
 /// ## Returns
 /// - `num` — unmodified `x`
 pub fn ab_black_box_f64(x: num) -> num {
-  if clock_ns() < 0 { return 0.0 }
   return x
 }
 
@@ -2472,7 +2472,8 @@ fn _ab_codegen_dir() -> str {
 fn _ab_codegen_rush_bin() -> str {
   let rb = io_env("AIRBUG_RUSH_BIN")
   if len(rb) > 0 { return rb }
-  return "/Users/themoretheless/Documents/Sources/rush/build/rush"
+  if io_stat("./build/rush", 0) >= 0 { return "./build/rush" }
+  return "rush"
 }
 
 fn _ab_arg(mut b: _AbBuf, s: str) {
@@ -3288,4 +3289,1535 @@ pub fn assert_i64_sum_equal(mut s: AbSuite, buf: i64_buf, n: int, want: int, lab
   if acc != want {
     _ab_fluent_fail(s.name, s.cur_name, s.silent, s.fhandle, "", _ab_fl_int_msg(label, "want sum ", acc, want))
   }
+}
+
+// =========================================================================
+// Go-Style Test Runner: Groups, Subtests, LIFO Cleanup & Parallelism Control
+// =========================================================================
+
+readonly struct AbSem {
+  avail: atomic_i64,
+  limit: int,
+}
+
+readonly struct _AbRunState {
+  suite_name: str,
+  silent: int,
+  out_lock: Mutex<int>,
+  passed: atomic_i64,
+  failed: atomic_i64,
+  skipped: atomic_i64,
+  res_json: Mutex<Vec<str>>,
+}
+
+readonly struct AbT {
+  name: str,
+  state: _AbRunState,
+  failed: atomic_i64,
+  skipped: atomic_i64,
+  limit: atomic_i64,
+  par_mode: atomic_i64,
+  started_ms: atomic_i64,
+  meta_vals: Mutex<Vec<str>>,
+  steps: Mutex<Vec<str>>,
+  attach_k: Mutex<Vec<str>>,
+  attach_v: Mutex<Vec<str>>,
+  param_k: Mutex<Vec<str>>,
+  param_v: Mutex<Vec<str>>,
+  link_k: Mutex<Vec<str>>,
+  link_v: Mutex<Vec<str>>,
+  out_lines: Mutex<Vec<str>>,
+  fail_msgs: Mutex<Vec<str>>,
+  cleanups: Mutex<Vec<fn() -> int>>,
+  before_all: Mutex<Vec<fn() -> int>>,
+  after_all: Mutex<Vec<fn() -> int>>,
+  before_each: Mutex<Vec<fn(AbT) -> int>>,
+  after_each: Mutex<Vec<fn(AbT) -> int>>,
+  sub_names: Mutex<Vec<str>>,
+  sub_par: Mutex<Vec<int>>,
+  sub_fns: Mutex<Vec<fn(AbT) -> int>>,
+  sub_grp_id: Mutex<Vec<int>>,
+}
+
+readonly struct _AbRunCfg {
+  filter: str,
+  jobs: int,
+  shuffle: int,
+  global_sem: AbSem,
+  groups: Mutex<Vec<AbT>>,
+}
+
+struct AbRunner {
+  name: str,
+  silent: int,
+  filter: str,
+  jobs: int,
+  shuffle: int,
+  out_dir: str,
+  report_path: str,
+  passed: int,
+  failed: int,
+  skipped: int,
+  state: _AbRunState,
+  root: AbT,
+  groups: Vec<AbT>,
+}
+
+fn _ab_str_hash(s: str) -> int {
+  let n = len(s)
+  if n == 0 { return 1469598103 }
+  mut b = _ab_buf(n)
+  _ab_add(b, s)
+  mut h = 2166136261
+  for i in irange(0, b.n) {
+    h = (h ^ b.data[i]) * 16777619
+  }
+  if h < 0 { h = 0 - h }
+  return h
+}
+
+fn _ab_parse_pos_int(s: str) -> int {
+  let n = len(s)
+  if n == 0 { return 0 }
+  mut b = _ab_buf(n)
+  _ab_add(b, s)
+  mut acc = 0
+  mut seen = 0
+  for i in irange(0, b.n) {
+    let ch = b.data[i]
+    if ch >= 48 && ch <= 57 {
+      acc = acc * 10 + (ch - 48)
+      seen = 1
+    } else if seen != 0 {
+      break
+    }
+  }
+  return acc
+}
+
+fn _ab_env_jobs() -> int {
+  let e1 = io_env("RUSH_TEST_JOBS")
+  let v1 = _ab_parse_pos_int(e1)
+  if v1 > 0 { return v1 }
+  let e2 = io_env("AIRBUG_JOBS")
+  let v2 = _ab_parse_pos_int(e2)
+  if v2 > 0 { return v2 }
+  let nt = num_threads()
+  if nt > 0 { return nt }
+  return 1
+}
+
+fn _ab_env_shuffle() -> int {
+  mut raw = io_env("RUSH_TEST_SHUFFLE")
+  if len(raw) == 0 { raw = io_env("AIRBUG_SHUFFLE") }
+  if len(raw) == 0 { return 0 }
+  if _ab_eq(raw, "on") || _ab_eq(raw, "true") {
+    let seed = int(clock_ns())
+    if seed == 0 { return 1 }
+    if seed < 0 { return 0 - seed }
+    return seed
+  }
+  return _ab_parse_pos_int(raw)
+}
+
+fn _ab_env_filter() -> str {
+  let e1 = io_env("AIRBUG_FILTER")
+  if len(e1) > 0 { return e1 }
+  return io_env("RUSH_TEST_FILTER")
+}
+
+fn _ab_split_slash(s: str) -> Vec<str> {
+  mut out = vec_new<str>("")
+  let n = len(s)
+  if n == 0 { return out }
+  mut b = _ab_buf(n)
+  _ab_add(b, s)
+  mut start = 0
+  for i in irange(0, b.n) {
+    if b.data[i] == 47 {
+      out.push(io_string(b.data, start, i - start))
+      start = i + 1
+    }
+  }
+  out.push(io_string(b.data, start, b.n - start))
+  return out
+}
+
+fn _ab_filter_match(full_name: str, flt: str) -> int {
+  if len(flt) == 0 { return 1 }
+  let nsegs = _ab_split_slash(full_name)
+  let fsegs = _ab_split_slash(flt)
+  mut lim = nsegs.len()
+  if fsegs.len() < lim { lim = fsegs.len() }
+  for k in irange(0, lim) {
+    let fseg = fsegs.get(k)
+    if len(fseg) > 0 && !_ab_has(nsegs.get(k), fseg) {
+      return 0
+    }
+  }
+  return 1
+}
+
+fn _ab_join_sub(parent: str, child: str) -> str {
+  if len(parent) == 0 { return child }
+  mut b = _ab_buf(len(parent) + len(child) + 2)
+  _ab_add(b, parent)
+  _ab_byte(b, 47)
+  _ab_add(b, child)
+  return _ab_str(b)
+}
+
+fn _ab_join_msgs(msgs: Vec<str>) -> str {
+  let n = msgs.len()
+  if n == 0 { return "" }
+  mut b = _ab_buf(64)
+  for i in irange(0, n) {
+    if i > 0 { _ab_add(b, "; ") }
+    _ab_add(b, msgs.get(i))
+  }
+  return _ab_str(b)
+}
+
+/// Creates a counting semaphore limiting concurrent holders to `limit` (clamped `>= 1`).
+pub fn ab_sem(limit: int) -> AbSem {
+  mut n = limit
+  if n < 1 { n = 1 }
+  return AbSem { avail: atomic_i64(n), limit: n }
+}
+
+/// Blocks until a slot is available on `sem` and acquires it.
+pub fn ab_sem_acquire(sem: AbSem) -> int {
+  while 1 {
+    let cur = sem.avail.load()
+    if cur > 0 {
+      if sem.avail.cas(cur, cur - 1) == 1 { return 0 }
+    } else {
+      io_sleep(1)
+    }
+  }
+  return 0
+}
+
+/// Releases one slot back to `sem`.
+pub fn ab_sem_release(sem: AbSem) -> int {
+  sem.avail.add(1)
+  return 0
+}
+
+fn _ab_mk_t(name: str, st: _AbRunState) -> AbT {
+  mut mv = vec_new<str>("")
+  // [0]=epic, [1]=feature, [2]=story, [3]=severity, [4]=tags, [5]=owner, [6]=layer
+  mv.push("")
+  mv.push("")
+  mv.push("")
+  mv.push("normal")
+  mv.push("")
+  mv.push("")
+  mv.push("")
+  mut steps_v = vec_new<str>("")
+  mut ak_v = vec_new<str>("")
+  mut av_v = vec_new<str>("")
+  mut pk_v = vec_new<str>("")
+  mut pv_v = vec_new<str>("")
+  mut lk_v = vec_new<str>("")
+  mut lv_v = vec_new<str>("")
+  mut out_v = vec_new<str>("")
+  mut fm_v = vec_new<str>("")
+  mut cl_v = vec_new<fn() -> int>(() => 0)
+  mut ba_v = vec_new<fn() -> int>(() => 0)
+  mut aa_v = vec_new<fn() -> int>(() => 0)
+  mut be_v = vec_new<fn(AbT) -> int>((x: AbT) => 0)
+  mut ae_v = vec_new<fn(AbT) -> int>((x: AbT) => 0)
+  mut sn_v = vec_new<str>("")
+  mut sp_v = vec_new<int>(0)
+  mut sf_v = vec_new<fn(AbT) -> int>((x: AbT) => 0)
+  mut sg_v = vec_new<int>(-1)
+  return AbT {
+    name: name,
+    state: st,
+    failed: atomic_i64(0),
+    skipped: atomic_i64(0),
+    limit: atomic_i64(0),
+    par_mode: atomic_i64(0),
+    started_ms: atomic_i64(0),
+    meta_vals: mutex(mv),
+    steps: mutex(steps_v),
+    attach_k: mutex(ak_v),
+    attach_v: mutex(av_v),
+    param_k: mutex(pk_v),
+    param_v: mutex(pv_v),
+    link_k: mutex(lk_v),
+    link_v: mutex(lv_v),
+    out_lines: mutex(out_v),
+    fail_msgs: mutex(fm_v),
+    cleanups: mutex(cl_v),
+    before_all: mutex(ba_v),
+    after_all: mutex(aa_v),
+    before_each: mutex(be_v),
+    after_each: mutex(ae_v),
+    sub_names: mutex(sn_v),
+    sub_par: mutex(sp_v),
+    sub_fns: mutex(sf_v),
+    sub_grp_id: mutex(sg_v),
+  }
+}
+
+fn _ab_append_tag_str(existing: str, tag: str) -> str {
+  let tl = len(tag)
+  let el = len(existing)
+  if tl == 0 { return existing }
+  if el == 0 { return tag }
+  mut found = 0
+  region {
+    mut eb = u8_buf(el)
+    u8_write_str(eb, 0, existing)
+    mut p = 0
+    while p < el {
+      mut comma = u8_find_byte(eb, p, el, 44)
+      if comma < 0 { comma = el }
+      let tlen = comma - p
+      if tlen == tl && u8_eq(eb, p, tlen, tag) != 0 {
+        found = 1
+        break
+      }
+      p = comma + 1
+    }
+  }
+  if found != 0 { return existing }
+  mut b = _ab_buf(el + tl + 2)
+  _ab_add(b, existing)
+  _ab_byte(b, 44)
+  _ab_add(b, tag)
+  return _ab_str(b)
+}
+
+fn _ab_inherit_meta(parent: AbT, child: AbT) {
+  let p_meta = parent.meta_vals
+  mut pv0 = ""; mut pv1 = ""; mut pv2 = ""; mut pv3 = ""; mut pv4 = ""; mut pv5 = ""; mut pv6 = ""
+  p_meta.lock(v => {
+    pv0 = v.get(0); pv1 = v.get(1); pv2 = v.get(2)
+    pv3 = v.get(3); pv4 = v.get(4); pv5 = v.get(5); pv6 = v.get(6)
+    0
+  })
+  child.meta_vals.lock(cv => {
+    if len(cv.get(0)) == 0 && len(pv0) > 0 { cv.set(0, pv0) }
+    if len(cv.get(1)) == 0 && len(pv1) > 0 { cv.set(1, pv1) }
+    if len(cv.get(2)) == 0 && len(pv2) > 0 { cv.set(2, pv2) }
+    if _ab_eq(cv.get(3), "normal") && len(pv3) > 0 && !_ab_eq(pv3, "normal") { cv.set(3, pv3) }
+    if len(pv4) > 0 { cv.set(4, _ab_append_tag_str(pv4, cv.get(4))) }
+    if len(cv.get(5)) == 0 && len(pv5) > 0 { cv.set(5, pv5) }
+    if len(cv.get(6)) == 0 && len(pv6) > 0 { cv.set(6, pv6) }
+    0
+  })
+  return 0
+}
+
+/// Sets Allure/TestOps hierarchy metadata on test or group `t` (inherited by child tests).
+pub fn ab_t_meta(t: AbT, epic: str, feature: str, story: str, severity: str) -> int {
+  t.meta_vals.lock(v => {
+    if len(epic) > 0 { v.set(0, epic) }
+    if len(feature) > 0 { v.set(1, feature) }
+    if len(story) > 0 { v.set(2, story) }
+    if len(severity) > 0 { v.set(3, severity) }
+    0
+  })
+  return 0
+}
+
+/// Appends a tag label to test or group `t` (inherited by child tests).
+pub fn ab_t_tag(t: AbT, tag: str) -> int {
+  if len(tag) == 0 { return 0 }
+  t.meta_vals.lock(v => {
+    v.set(4, _ab_append_tag_str(v.get(4), tag))
+    0
+  })
+  return 0
+}
+
+/// Sets TestOps owner on test or group `t` (inherited by child tests).
+pub fn ab_t_owner(t: AbT, owner: str) -> int {
+  t.meta_vals.lock(v => { v.set(5, owner); 0 })
+  return 0
+}
+
+/// Sets TestOps layer (e.g. `unit`, `api`, `e2e`) on test or group `t` (inherited by child tests).
+pub fn ab_t_layer(t: AbT, layer: str) -> int {
+  t.meta_vals.lock(v => { v.set(6, layer); 0 })
+  return 0
+}
+
+/// Records an attachment `key -> val` on test `t` (stored in `.tests/*.json` and emitted on stdout).
+pub fn ab_t_attach(t: AbT, key: str, val: str) -> int {
+  if len(key) == 0 { return 0 }
+  t.attach_k.lock(v => { v.push(key); 0 })
+  t.attach_v.lock(v => { v.push(val); 0 })
+  if !t.state.silent {
+    mut b = _ab_buf(128)
+    _ab_add(b, "@@AIRBUG|ATTACH|")
+    _ab_add_safe(b, t.state.suite_name)
+    _ab_byte(b, 124)
+    _ab_add_safe(b, t.name)
+    _ab_byte(b, 124)
+    _ab_add_safe(b, key)
+    _ab_byte(b, 124)
+    _ab_add_safe(b, val)
+    _ab_push_line(t, _ab_str(b))
+  }
+  return 1
+}
+
+/// Records a TestOps parameter `key=val` on test `t` (stored in `.tests/*.json` and emitted on stdout).
+pub fn ab_t_param(t: AbT, key: str, val: str) -> int {
+  if len(key) == 0 { return 0 }
+  t.param_k.lock(v => { v.push(key); 0 })
+  t.param_v.lock(v => { v.push(val); 0 })
+  if !t.state.silent {
+    mut b = _ab_buf(128)
+    _ab_add(b, "@@AIRBUG|TESTOPS|")
+    _ab_add_safe(b, t.state.suite_name)
+    _ab_byte(b, 124)
+    _ab_add_safe(b, t.name)
+    _ab_add(b, "|param|")
+    _ab_add_safe(b, key)
+    _ab_byte(b, 61)
+    _ab_add_safe(b, val)
+    _ab_push_line(t, _ab_str(b))
+  }
+  return 1
+}
+
+/// Records an external TestOps link `kind:target` on test `t` (stored in `.tests/*.json` and emitted on stdout).
+pub fn ab_t_link(t: AbT, kind: str, target: str) -> int {
+  if len(kind) == 0 || len(target) == 0 { return 0 }
+  t.link_k.lock(v => { v.push(kind); 0 })
+  t.link_v.lock(v => { v.push(target); 0 })
+  if !t.state.silent {
+    mut b = _ab_buf(128)
+    _ab_add(b, "@@AIRBUG|TESTOPS|")
+    _ab_add_safe(b, t.state.suite_name)
+    _ab_byte(b, 124)
+    _ab_add_safe(b, t.name)
+    _ab_add(b, "|link|")
+    _ab_add_safe(b, kind)
+    _ab_byte(b, 58)
+    _ab_add_safe(b, target)
+    _ab_push_line(t, _ab_str(b))
+  }
+  return 1
+}
+
+/// Records an issue tracker link on test `t`.
+pub fn ab_t_issue(t: AbT, id: str) -> int {
+  return ab_t_link(t, "issue", id)
+}
+
+/// Records a TMS test case ID link on test `t`.
+pub fn ab_t_tms(t: AbT, id: str) -> int {
+  return ab_t_link(t, "tms", id)
+}
+
+fn _ab_push_line(t: AbT, line: str) {
+  t.out_lines.lock(v => { v.push(line); 0 })
+}
+
+/// Registers a LIFO cleanup callback bound to test or group `t`.
+/// Always runs after all child subtests finish, even on assertion failure.
+pub fn ab_cleanup(t: AbT, cb: fn() -> int) -> int {
+  t.cleanups.lock(v => { v.push(cb); 0 })
+  return 0
+}
+
+/// Registers a `before_all` hook on group `t`, executed in registration order once before its children.
+pub fn ab_before_all(t: AbT, cb: fn() -> int) -> int {
+  t.before_all.lock(v => { v.push(cb); 0 })
+  return 0
+}
+
+/// Registers an `after_all` hook on group `t`, executed in reverse LIFO order once after all children finish.
+pub fn ab_after_all(t: AbT, cb: fn() -> int) -> int {
+  t.after_all.lock(v => { v.push(cb); 0 })
+  return 0
+}
+
+/// Registers a `before_each` hook on group `t`, executed in outer-to-inner registration order before every child test.
+pub fn ab_before_each(t: AbT, cb: fn(AbT) -> int) -> int {
+  t.before_each.lock(v => { v.push(cb); 0 })
+  return 0
+}
+
+/// Registers an `after_each` hook on group `t`, executed in inner-to-outer LIFO order after every child test.
+pub fn ab_after_each(t: AbT, cb: fn(AbT) -> int) -> int {
+  t.after_each.lock(v => { v.push(cb); 0 })
+  return 0
+}
+
+/// Acquires a slot on resource semaphore `sem` and schedules LIFO release via `ab_cleanup`.
+pub fn ab_acquire(t: AbT, sem: AbSem) -> int {
+  ab_sem_acquire(sem)
+  ab_cleanup(t, () => {
+    ab_sem_release(sem)
+    return 0
+  })
+  return 0
+}
+
+/// Registers a sequential child test or group under `t`.
+pub fn ab_sub(t: AbT, name: str, body: fn(AbT) -> int) -> int {
+  t.sub_names.lock(v => { v.push(name); 0 })
+  t.sub_par.lock(v => { v.push(0); 0 })
+  t.sub_fns.lock(v => { v.push(body); 0 })
+  t.sub_grp_id.lock(v => { v.push(-1); 0 })
+  return 0
+}
+
+/// Registers a parallel child test or group under `t` (bounded by runner `jobs` and `ab_limit`).
+pub fn ab_sub_par(t: AbT, name: str, body: fn(AbT) -> int) -> int {
+  t.sub_names.lock(v => { v.push(name); 0 })
+  t.sub_par.lock(v => { v.push(1); 0 })
+  t.sub_fns.lock(v => { v.push(body); 0 })
+  t.sub_grp_id.lock(v => { v.push(-1); 0 })
+  return 0
+}
+
+/// Caps concurrency of parallel subtests directly under group `t` to `max_conc`.
+pub fn ab_limit(t: AbT, max_conc: int) -> int {
+  if max_conc > 0 {
+    t.limit.store(max_conc)
+  }
+  return 0
+}
+
+/// Marks group `t` as parallel (`par_mode = 1`): all child tests/groups inherit parallel execution by default.
+pub fn ab_parallel(t: AbT) -> int {
+  t.par_mode.store(1)
+  return 0
+}
+
+/// Marks group `t` as parallel and caps concurrency of its direct parallel children to `max_conc`.
+pub fn ab_parallel_limit(t: AbT, max_conc: int) -> int {
+  ab_parallel(t)
+  ab_limit(t, max_conc)
+  return 0
+}
+
+/// Marks group `t` as serial (`par_mode = 2`): forces all child tests/groups to run sequentially.
+pub fn ab_serial(t: AbT) -> int {
+  t.par_mode.store(2)
+  return 0
+}
+
+/// Returns `1` if group `t` has the parallel attribute set, `0` otherwise.
+pub fn ab_is_parallel(t: AbT) -> int {
+  if t.par_mode.load() == 1 { return 1 }
+  return 0
+}
+
+/// Returns `1` if group `t` has the serial attribute set, `0` otherwise.
+pub fn ab_is_serial(t: AbT) -> int {
+  if t.par_mode.load() == 2 { return 1 }
+  return 0
+}
+
+/// Records a failure message on `t` (thread-safe, buffered).
+pub fn ab_t_fail(t: AbT, msg: str) -> int {
+  t.failed.store(1)
+  t.fail_msgs.lock(v => { v.push(msg); 0 })
+  if !t.state.silent {
+    mut b = _ab_buf(128)
+    _ab_add(b, "@@AIRBUG|FAIL|")
+    _ab_add_safe(b, t.state.suite_name)
+    _ab_byte(b, 124)
+    _ab_add_safe(b, t.name)
+    _ab_byte(b, 124)
+    _ab_add_safe(b, msg)
+    _ab_push_line(t, _ab_str(b))
+  }
+  return 0
+}
+
+/// Marks test `t` as skipped with `reason`.
+pub fn ab_t_skip(t: AbT, reason: str) -> int {
+  t.skipped.store(1)
+  if len(reason) > 0 {
+    t.fail_msgs.lock(v => { v.push(reason); 0 })
+  }
+  return 0
+}
+
+/// Buffers a named step event for test `t` and records it in `.tests/*.json`.
+pub fn ab_t_step(t: AbT, name: str) -> int {
+  if len(name) > 0 {
+    t.steps.lock(v => { v.push(name); 0 })
+  }
+  if !t.state.silent {
+    mut b = _ab_buf(128)
+    _ab_add(b, "@@AIRBUG|STEP|")
+    _ab_add_safe(b, t.state.suite_name)
+    _ab_byte(b, 124)
+    _ab_add_safe(b, t.name)
+    _ab_byte(b, 124)
+    _ab_add_safe(b, name)
+    _ab_push_line(t, _ab_str(b))
+  }
+  return 1
+}
+
+/// Buffers a structured log line for test `t`.
+pub fn ab_t_log(t: AbT, level: str, msg: str) -> int {
+  if !t.state.silent {
+    mut b = _ab_buf(160)
+    _ab_add(b, "@@AIRBUG|LOG|")
+    _ab_add_safe(b, t.state.suite_name)
+    _ab_byte(b, 124)
+    _ab_add_safe(b, t.name)
+    _ab_byte(b, 124)
+    _ab_add_safe(b, level)
+    _ab_byte(b, 124)
+    _ab_int(b, io_now_ms())
+    _ab_byte(b, 124)
+    _ab_add_safe(b, msg)
+    _ab_push_line(t, _ab_str(b))
+  }
+  return 1
+}
+
+/// Asserts `cond != 0` on `t`; returns `1` on pass, `0` on failure.
+pub fn ab_t_ok(t: AbT, label: str, cond: int) -> int {
+  if cond != 0 { return 1 }
+  ab_t_fail(t, label)
+  return 0
+}
+
+/// Asserts integer equality `got == want` on `t`; returns `1` on pass, `0` on failure.
+pub fn ab_t_eq(t: AbT, label: str, got: int, want: int) -> int {
+  if got == want { return 1 }
+  mut b = _ab_buf(128)
+  _ab_add(b, label)
+  _ab_add(b, ": got ")
+  _ab_int(b, got)
+  _ab_add(b, ", want ")
+  _ab_int(b, want)
+  ab_t_fail(t, _ab_str(b))
+  return 0
+}
+
+/// Asserts integer inequality `got != bad` on `t`; returns `1` on pass, `0` on failure.
+pub fn ab_t_ne(t: AbT, label: str, got: int, bad: int) -> int {
+  if got != bad { return 1 }
+  mut b = _ab_buf(128)
+  _ab_add(b, label)
+  _ab_add(b, ": unexpected ")
+  _ab_int(b, got)
+  ab_t_fail(t, _ab_str(b))
+  return 0
+}
+
+/// Asserts string equality `got == want` on `t`; returns `1` on pass, `0` on failure.
+pub fn ab_t_str_eq(t: AbT, label: str, got: str, want: str) -> int {
+  if _ab_eq(got, want) { return 1 }
+  mut b = _ab_buf(len(label) + len(got) + len(want) + 32)
+  _ab_add(b, label)
+  _ab_add(b, ": got '")
+  _ab_add(b, got)
+  _ab_add(b, "', want '")
+  _ab_add(b, want)
+  _ab_byte(b, 39)
+  ab_t_fail(t, _ab_str(b))
+  return 0
+}
+
+/// Creates a silent `AbSuite` probe scoped to `t` for use with fluent/mock/property helpers.
+pub fn ab_t_probe(t: AbT) -> AbSuite {
+  return ab_probe(t.name)
+}
+
+/// Propagates any failure recorded in `s` onto `t`; returns `1` if clean, `0` if failed.
+pub fn ab_t_merge(t: AbT, s: AbSuite) -> int {
+  if s.cur_fail != 0 || atomic_load(s.fhandle) != 0 || s.failed > 0 {
+    mut msg = s.cur_fail_msg
+    if len(msg) == 0 { msg = "probe assertion failed" }
+    ab_t_fail(t, msg)
+    return 0
+  }
+  return 1
+}
+
+fn _ab_par_dispatch(n: int, workers: int, next_idx: atomic_i64, work: fn(int) -> int) -> int {
+  if workers <= 1 {
+    while 1 {
+      let idx = next_idx.add(1)
+      if idx >= n { break }
+      work(idx)
+    }
+    return 0
+  }
+  let left = workers / 2
+  let right = workers - left
+  let h = spawn _ab_par_dispatch(n, left, next_idx, work)
+  _ab_par_dispatch(n, right, next_idx, work)
+  return h
+}
+
+fn _ab_shuffle_indices(n: int, seed: int, salt: str) -> Vec<int> {
+  mut order = vec_new<int>(0)
+  for i in irange(0, n) { order.push(i) }
+  if seed == 0 || n <= 1 { return order }
+  mut rng = ab_rng(seed ^ _ab_str_hash(salt))
+  mut i = n - 1
+  while i > 0 {
+    let j = ab_rng_range(rng, 0, i)
+    let tmp = order.get(i)
+    order.set(i, order.get(j))
+    order.set(j, tmp)
+    i -= 1
+  }
+  return order
+}
+
+fn _ab_env_out_dir() -> str {
+  mut raw = io_env("RUSH_TEST_OUT")
+  if len(raw) == 0 { raw = io_env("AIRBUG_OUT_DIR") }
+  if _ab_eq(raw, "none") || _ab_eq(raw, "off") { return "" }
+  if len(raw) > 0 { return raw }
+  return ".tests"
+}
+
+fn _ab_safe_filename(name: str) -> str {
+  let n = len(name)
+  if n == 0 { return "suite" }
+  mut src = _ab_buf(n)
+  _ab_add(src, name)
+  mut out = _ab_buf(n + 1)
+  for i in irange(0, src.n) {
+    let ch = src.data[i]
+    let ok = (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 45 || ch == 95
+    if ok {
+      _ab_byte(out, ch)
+    } else {
+      _ab_byte(out, 95)
+    }
+  }
+  if out.n == 0 { return "suite" }
+  return _ab_str(out)
+}
+
+fn _ab_ensure_dir_path(dir: str) {
+  let n = len(dir)
+  if n == 0 { return 0 }
+  mut b = _ab_buf(n + 1)
+  _ab_add(b, dir)
+  for i in irange(1, b.n) {
+    if b.data[i] == 47 {
+      _ab_ensure_dir(io_string(b.data, 0, i))
+    }
+  }
+  _ab_ensure_dir(dir)
+  return 0
+}
+
+fn _ab_hex_nib(v: int) -> int {
+  let d = v & 15
+  if d < 10 { return 48 + d }
+  return 87 + d
+}
+
+fn _ab_json_str(mut b: _AbBuf, s: str) {
+  _ab_byte(b, 34)
+  let n = len(s)
+  if n > 0 {
+    region {
+      mut src = _ab_buf(n)
+      _ab_add(src, s)
+      mut clean = 0
+      mut i = 0
+      while i < src.n {
+        let ch = src.data[i]
+        if ch == 34 || ch == 92 || ch < 32 {
+          if i > clean {
+            let run = i - clean
+            _ab_grow(b, run)
+            buf_copy(b.data, b.n, src.data, clean, run)
+            b.n += run
+          }
+          if ch == 34 || ch == 92 { _ab_byte(b, 92); _ab_byte(b, ch) }
+          else if ch == 10 { _ab_byte(b, 92); _ab_byte(b, 110) }
+          else if ch == 13 { _ab_byte(b, 92); _ab_byte(b, 114) }
+          else if ch == 9 { _ab_byte(b, 92); _ab_byte(b, 116) }
+          else if ch == 8 { _ab_byte(b, 92); _ab_byte(b, 98) }
+          else if ch == 12 { _ab_byte(b, 92); _ab_byte(b, 102) }
+          else {
+            _ab_byte(b, 92); _ab_byte(b, 117); _ab_byte(b, 48); _ab_byte(b, 48)
+            _ab_byte(b, _ab_hex_nib(ch >> 4)); _ab_byte(b, _ab_hex_nib(ch))
+          }
+          clean = i + 1
+        }
+        i += 1
+      }
+      if src.n > clean {
+        let tail = src.n - clean
+        _ab_grow(b, tail)
+        buf_copy(b.data, b.n, src.data, clean, tail)
+        b.n += tail
+      }
+    }
+  }
+  _ab_byte(b, 34)
+  return 0
+}
+
+fn _ab_write_file_atomic(path: str, data: _AbBuf) -> int {
+  mut tmp_b = _ab_buf(len(path) + 32)
+  _ab_add(tmp_b, path)
+  _ab_add(tmp_b, ".tmp.")
+  _ab_int(tmp_b, io_serial())
+  let tmp = _ab_str(tmp_b)
+  let fd = io_open(tmp, 5)
+  if fd < 0 { return -1 }
+  io_truncate(fd, 0)
+  mut pos = 0
+  while pos < data.n {
+    let w = io_write(fd, data.data, pos, data.n - pos)
+    if w <= 0 {
+      io_close(fd)
+      io_unlink(tmp)
+      return -1
+    }
+    pos += w
+  }
+  if io_close(fd) != 0 {
+    io_unlink(tmp)
+    return -1
+  }
+  if io_rename(tmp, path) != 0 {
+    io_unlink(tmp)
+    return -1
+  }
+  return 0
+}
+
+fn _ab_kv_arr_json(mut j: _AbBuf, keys: Mutex<Vec<str>>, vals: Mutex<Vec<str>>, k1: str, k2: str) {
+  _ab_byte(j, 91)
+  mut body = ""
+  keys.lock(kv => {
+    vals.lock(vv => {
+      mut n = kv.len()
+      if vv.len() < n { n = vv.len() }
+      if n > 0 {
+        mut sb = _ab_buf(n * 48)
+        for i in irange(0, n) {
+          if i > 0 { _ab_byte(sb, 44) }
+          _ab_byte(sb, 123)
+          _ab_json_key(sb, k1, 0); _ab_json_str(sb, kv.get(i))
+          _ab_json_key(sb, k2, 1); _ab_json_str(sb, vv.get(i))
+          _ab_byte(sb, 125)
+        }
+        body = _ab_str(sb)
+      }
+      0
+    })
+    0
+  })
+  _ab_add(j, body)
+  _ab_byte(j, 93)
+  return 0
+}
+
+fn _ab_build_test_json(ct: AbT, status: str, dur_us: int, msg: str) -> str {
+  mut mv0 = ""; mut mv1 = ""; mut mv2 = ""; mut mv3 = "normal"; mut mv4 = ""; mut mv5 = ""; mut mv6 = ""
+  ct.meta_vals.lock(v => {
+    mv0 = v.get(0); mv1 = v.get(1); mv2 = v.get(2)
+    mv3 = v.get(3); mv4 = v.get(4); mv5 = v.get(5); mv6 = v.get(6)
+    0
+  })
+  mut j = _ab_buf(256)
+  _ab_byte(j, 123)
+  _ab_json_key(j, "name", 0); _ab_json_str(j, ct.name)
+  _ab_json_key(j, "status", 1); _ab_json_str(j, status)
+  _ab_json_key(j, "duration_us", 1); _ab_int(j, dur_us)
+  _ab_json_key(j, "message", 1); _ab_json_str(j, msg)
+  _ab_json_key(j, "started_ms", 1); _ab_int(j, ct.started_ms.load())
+  _ab_json_key(j, "epic", 1); _ab_json_str(j, mv0)
+  _ab_json_key(j, "feature", 1); _ab_json_str(j, mv1)
+  _ab_json_key(j, "story", 1); _ab_json_str(j, mv2)
+  _ab_json_key(j, "severity", 1); _ab_json_str(j, mv3)
+  _ab_json_key(j, "tags", 1); _ab_json_str(j, mv4)
+  _ab_json_key(j, "owner", 1); _ab_json_str(j, mv5)
+  _ab_json_key(j, "layer", 1); _ab_json_str(j, mv6)
+  _ab_json_key(j, "steps", 1); _ab_byte(j, 91)
+  mut steps_json = ""
+  ct.steps.lock(v => {
+    let n = v.len()
+    if n > 0 {
+      mut sb = _ab_buf(n * 32)
+      for i in irange(0, n) {
+        if i > 0 { _ab_byte(sb, 44) }
+        _ab_json_str(sb, v.get(i))
+      }
+      steps_json = _ab_str(sb)
+    }
+    0
+  })
+  _ab_add(j, steps_json)
+  _ab_byte(j, 93)
+  _ab_json_key(j, "attachments", 1); _ab_kv_arr_json(j, ct.attach_k, ct.attach_v, "key", "value")
+  _ab_json_key(j, "params", 1); _ab_kv_arr_json(j, ct.param_k, ct.param_v, "key", "value")
+  _ab_json_key(j, "links", 1); _ab_kv_arr_json(j, ct.link_k, ct.link_v, "kind", "target")
+  _ab_byte(j, 125)
+  return _ab_str(j)
+}
+
+fn _ab_record_result(st: _AbRunState, ct: AbT, status: str, dur_us: int, msg: str) {
+  let obj = _ab_build_test_json(ct, status, dur_us, msg)
+  st.res_json.lock(v => { v.push(obj); 0 })
+  return 0
+}
+
+fn _ab_join_path(dir: str, file: str) -> str {
+  mut b = _ab_buf(len(dir) + len(file) + 2)
+  _ab_add(b, dir)
+  if b.n > 0 && b.data[b.n - 1] != 47 {
+    _ab_byte(b, 47)
+  }
+  _ab_add(b, file)
+  return _ab_str(b)
+}
+
+fn _ab_json_key(mut b: _AbBuf, key: str, comma: int) {
+  if comma != 0 { _ab_byte(b, 44) }
+  _ab_byte(b, 34)
+  _ab_add(b, key)
+  _ab_byte(b, 34)
+  _ab_byte(b, 58)
+  return 0
+}
+
+fn _ab_write_reports(mut r: AbRunner, total_dur_us: int) {
+  if len(r.out_dir) == 0 { return 0 }
+  _ab_ensure_dir_path(r.out_dir)
+  mut j = _ab_buf(512)
+  _ab_byte(j, 123)
+  _ab_json_key(j, "suite", 0); _ab_json_str(j, r.name)
+  _ab_json_key(j, "status", 1)
+  if r.failed > 0 {
+    _ab_json_str(j, "fail")
+  } else {
+    _ab_json_str(j, "pass")
+  }
+  _ab_json_key(j, "passed", 1); _ab_int(j, r.passed)
+  _ab_json_key(j, "failed", 1); _ab_int(j, r.failed)
+  _ab_json_key(j, "skipped", 1); _ab_int(j, r.skipped)
+  _ab_json_key(j, "duration_us", 1); _ab_int(j, total_dur_us)
+  _ab_json_key(j, "finished_ms", 1); _ab_int(j, io_now_ms())
+  _ab_json_key(j, "jobs", 1); _ab_int(j, r.jobs)
+  _ab_json_key(j, "shuffle", 1); _ab_int(j, r.shuffle)
+  _ab_json_key(j, "filter", 1); _ab_json_str(j, r.filter)
+  _ab_json_key(j, "tests", 1); _ab_byte(j, 91)
+  let n = r.state.res_json.lock(v => v.len())
+  for i in irange(0, n) {
+    if i > 0 { _ab_byte(j, 44) }
+    mut obj = ""
+    r.state.res_json.lock(v => { obj = v.get(i); 0 })
+    _ab_add(j, obj)
+  }
+  _ab_byte(j, 93)
+  _ab_byte(j, 125)
+  _ab_byte(j, 10)
+
+  mut fname_b = _ab_buf(len(r.name) + 16)
+  _ab_add(fname_b, _ab_safe_filename(r.name))
+  _ab_add(fname_b, ".json")
+  let suite_path = _ab_join_path(r.out_dir, _ab_str(fname_b))
+  let latest_path = _ab_join_path(r.out_dir, "latest.json")
+  if _ab_write_file_atomic(suite_path, j) == 0 {
+    r.report_path = suite_path
+  }
+  _ab_write_file_atomic(latest_path, j)
+  return 0
+}
+
+fn _ab_emit_test_start(ct: AbT) {
+  let st = ct.state
+  mut mv0 = ""; mut mv1 = ""; mut mv2 = ""; mut mv3 = "normal"; mut mv4 = ""; mut mv5 = ""; mut mv6 = ""
+  ct.meta_vals.lock(v => {
+    mv0 = v.get(0); mv1 = v.get(1); mv2 = v.get(2)
+    mv3 = v.get(3); mv4 = v.get(4); mv5 = v.get(5); mv6 = v.get(6)
+    0
+  })
+  mut b0 = _ab_buf(256)
+  _ab_add(b0, "@@AIRBUG|TEST_START|")
+  _ab_add_safe(b0, st.suite_name); _ab_byte(b0, 124)
+  _ab_add_safe(b0, ct.name); _ab_byte(b0, 124)
+  _ab_add_safe(b0, mv0); _ab_byte(b0, 124)
+  _ab_add_safe(b0, mv1); _ab_byte(b0, 124)
+  _ab_add_safe(b0, mv2); _ab_byte(b0, 124)
+  _ab_add_safe(b0, mv3); _ab_byte(b0, 124)
+  _ab_add_safe(b0, mv4)
+  _ab_emit(b0)
+  if len(mv5) > 0 {
+    mut bo = _ab_buf(128)
+    _ab_add(bo, "@@AIRBUG|TESTOPS|")
+    _ab_add_safe(bo, st.suite_name); _ab_byte(bo, 124)
+    _ab_add_safe(bo, ct.name); _ab_add(bo, "|owner|")
+    _ab_add_safe(bo, mv5)
+    _ab_emit(bo)
+  }
+  if len(mv6) > 0 {
+    mut bl = _ab_buf(128)
+    _ab_add(bl, "@@AIRBUG|TESTOPS|")
+    _ab_add_safe(bl, st.suite_name); _ab_byte(bl, 124)
+    _ab_add_safe(bl, ct.name); _ab_add(bl, "|layer|")
+    _ab_add_safe(bl, mv6)
+    _ab_emit(bl)
+  }
+  return 0
+}
+
+fn _ab_flush_node(ct: AbT, is_group: int, dur_us: int) {
+  let st = ct.state
+  let is_fail = ct.failed.load()
+  let is_skip = ct.skipped.load()
+  if is_group != 0 {
+    if is_fail != 0 {
+      st.failed.add(1)
+      mut msg = ""
+      ct.fail_msgs.lock(v => { msg = _ab_join_msgs(v); 0 })
+      st.out_lock.lock(lk => {
+        _ab_record_result(st, ct, "fail", dur_us, msg)
+        if !st.silent {
+          _ab_emit_test_start(ct)
+          ct.out_lines.lock(lv => {
+            for i in irange(0, lv.len()) { _ab_line(lv.get(i)) }
+            0
+          })
+          mut b1 = _ab_buf(192)
+          _ab_add(b1, "@@AIRBUG|TEST_END|")
+          _ab_add_safe(b1, st.suite_name)
+          _ab_byte(b1, 124)
+          _ab_add_safe(b1, ct.name)
+          _ab_add(b1, "|fail|")
+          _ab_int(b1, dur_us)
+          _ab_byte(b1, 124)
+          _ab_add_safe(b1, msg)
+          _ab_emit(b1)
+        }
+        0
+      })
+    } else if !st.silent {
+      let nl = ct.out_lines.lock(lv => lv.len())
+      if nl > 0 {
+        st.out_lock.lock(lk => {
+          ct.out_lines.lock(lv => {
+            for i in irange(0, lv.len()) { _ab_line(lv.get(i)) }
+            0
+          })
+          0
+        })
+      }
+    }
+    return 0
+  }
+
+  mut status = "pass"
+  if is_fail != 0 {
+    st.failed.add(1)
+    status = "fail"
+  } else if is_skip != 0 {
+    st.skipped.add(1)
+    status = "skip"
+  } else {
+    st.passed.add(1)
+  }
+
+  mut msg = ""
+  ct.fail_msgs.lock(v => { msg = _ab_join_msgs(v); 0 })
+  st.out_lock.lock(lk => {
+    _ab_record_result(st, ct, status, dur_us, msg)
+    if !st.silent {
+      _ab_emit_test_start(ct)
+      ct.out_lines.lock(lv => {
+        for i in irange(0, lv.len()) { _ab_line(lv.get(i)) }
+        0
+      })
+      mut b1 = _ab_buf(192)
+      _ab_add(b1, "@@AIRBUG|TEST_END|")
+      _ab_add_safe(b1, st.suite_name)
+      _ab_byte(b1, 124)
+      _ab_add_safe(b1, ct.name)
+      _ab_byte(b1, 124)
+      _ab_add(b1, status)
+      _ab_byte(b1, 124)
+      _ab_int(b1, dur_us)
+      _ab_byte(b1, 124)
+      _ab_add_safe(b1, msg)
+      _ab_emit(b1)
+    }
+    0
+  })
+  return 0
+}
+
+fn _ab_concat_hooks(base: Vec<fn(AbT) -> int>, extra: Mutex<Vec<fn(AbT) -> int>>) -> Vec<fn(AbT) -> int> {
+  mut out = vec_new<fn(AbT) -> int>((x: AbT) => 0)
+  for i in irange(0, base.len()) {
+    out.push(base.get(i))
+  }
+  extra.lock(v => {
+    for i in irange(0, v.len()) {
+      out.push(v.get(i))
+    }
+    0
+  })
+  return out
+}
+
+fn _ab_run_hooks0(m: Mutex<Vec<fn() -> int>>, reverse: int) {
+  let n = m.lock(v => v.len())
+  if n == 0 { return 0 }
+  if reverse != 0 {
+    mut k = n - 1
+    while k >= 0 {
+      mut cb: fn() -> int = () => 0
+      m.lock(v => { cb = v.get(k); 0 })
+      cb()
+      k -= 1
+    }
+  } else {
+    for k in irange(0, n) {
+      mut cb: fn() -> int = () => 0
+      m.lock(v => { cb = v.get(k); 0 })
+      cb()
+    }
+  }
+  return 0
+}
+
+fn _ab_run_hooks_t(hooks: Vec<fn(AbT) -> int>, ct: AbT, reverse: int) {
+  let n = hooks.len()
+  if n == 0 { return 0 }
+  if reverse != 0 {
+    mut k = n - 1
+    while k >= 0 {
+      (hooks.get(k))(ct)
+      k -= 1
+    }
+  } else {
+    for k in irange(0, n) {
+      (hooks.get(k))(ct)
+    }
+  }
+  return 0
+}
+
+fn _ab_group_has_match(g: AbT, cfg: _AbRunCfg) -> int {
+  if len(cfg.filter) == 0 { return 1 }
+  let n = g.sub_par.lock(v => v.len())
+  for i in irange(0, n) {
+    let gid = g.sub_grp_id.lock(v => v.get(i))
+    if gid >= 0 {
+      mut child = g
+      cfg.groups.lock(gv => { child = gv.get(gid); 0 })
+      if _ab_group_has_match(child, cfg) != 0 {
+        return 1
+      }
+    } else {
+      mut cname = ""
+      g.sub_names.lock(v => { cname = v.get(i); 0 })
+      if _ab_filter_match(_ab_join_sub(g.name, cname), cfg.filter) != 0 {
+        return 1
+      }
+    }
+  }
+  return 0
+}
+
+fn _ab_run_group_node(g: AbT, cfg: _AbRunCfg, inh_be: Vec<fn(AbT) -> int>, inh_ae: Vec<fn(AbT) -> int>, inh_par: int, holds_global: int) -> int {
+  if _ab_group_has_match(g, cfg) == 0 { return 0 }
+  if holds_global != 0 {
+    ab_sem_acquire(cfg.global_sem)
+  }
+  g.started_ms.store(io_now_ms())
+  let t0 = clock_ns()
+  _ab_run_hooks0(g.before_all, 0)
+  let child_be = _ab_concat_hooks(inh_be, g.before_each)
+  let child_ae = _ab_concat_hooks(inh_ae, g.after_each)
+  if holds_global != 0 {
+    ab_sem_release(cfg.global_sem)
+  }
+  _ab_run_children(g, cfg, child_be, child_ae, inh_par)
+  if holds_global != 0 {
+    ab_sem_acquire(cfg.global_sem)
+  }
+  _ab_run_hooks0(g.cleanups, 1)
+  _ab_run_hooks0(g.after_all, 1)
+  let dur_us = int((clock_ns() - t0) / 1000)
+  _ab_flush_node(g, 1, dur_us)
+  if holds_global != 0 {
+    ab_sem_release(cfg.global_sem)
+  }
+  return 0
+}
+
+fn _ab_run_test_node(parent: AbT, full_name: str, body: fn(AbT) -> int, cfg: _AbRunCfg, inh_be: Vec<fn(AbT) -> int>, inh_ae: Vec<fn(AbT) -> int>, inh_par: int, holds_global: int) -> int {
+  if !_ab_filter_match(full_name, cfg.filter) { return 0 }
+  let ct = _ab_mk_t(full_name, parent.state)
+  _ab_inherit_meta(parent, ct)
+  if holds_global != 0 {
+    ab_sem_acquire(cfg.global_sem)
+  }
+  ct.started_ms.store(io_now_ms())
+  let t0 = clock_ns()
+  _ab_run_hooks_t(inh_be, ct, 0)
+  body(ct)
+  let n_sub = ct.sub_par.lock(v => v.len())
+  if n_sub > 0 {
+    _ab_run_hooks0(ct.before_all, 0)
+    let child_be = _ab_concat_hooks(inh_be, ct.before_each)
+    let child_ae = _ab_concat_hooks(inh_ae, ct.after_each)
+    if holds_global != 0 {
+      ab_sem_release(cfg.global_sem)
+    }
+    _ab_run_children(ct, cfg, child_be, child_ae, inh_par)
+    if holds_global != 0 {
+      ab_sem_acquire(cfg.global_sem)
+    }
+    _ab_run_hooks0(ct.cleanups, 1)
+    _ab_run_hooks0(ct.after_all, 1)
+    _ab_run_hooks_t(inh_ae, ct, 1)
+  } else {
+    _ab_run_hooks0(ct.cleanups, 1)
+    _ab_run_hooks_t(inh_ae, ct, 1)
+  }
+  let dur_us = int((clock_ns() - t0) / 1000)
+  let is_grp = if n_sub > 0 { 1 } else { 0 }
+  _ab_flush_node(ct, is_grp, dur_us)
+  if holds_global != 0 {
+    ab_sem_release(cfg.global_sem)
+  }
+  return 0
+}
+
+fn _ab_run_entry(t: AbT, idx: int, cfg: _AbRunCfg, inh_be: Vec<fn(AbT) -> int>, inh_ae: Vec<fn(AbT) -> int>, inh_par: int, holds_global: int) -> int {
+  let gid = t.sub_grp_id.lock(v => v.get(idx))
+  if gid >= 0 {
+    mut grp = t
+    cfg.groups.lock(gv => { grp = gv.get(gid); 0 })
+    _ab_inherit_meta(t, grp)
+    _ab_run_group_node(grp, cfg, inh_be, inh_ae, inh_par, holds_global)
+    return 0
+  }
+  mut cname = ""
+  t.sub_names.lock(v => { cname = v.get(idx); 0 })
+  mut cfn: fn(AbT) -> int = (x: AbT) => 0
+  t.sub_fns.lock(v => { cfn = v.get(idx); 0 })
+  _ab_run_test_node(t, _ab_join_sub(t.name, cname), cfn, cfg, inh_be, inh_ae, inh_par, holds_global)
+  return 0
+}
+
+fn _ab_run_children(t: AbT, cfg: _AbRunCfg, inh_be: Vec<fn(AbT) -> int>, inh_ae: Vec<fn(AbT) -> int>, inh_par: int) -> int {
+  let n = t.sub_par.lock(v => v.len())
+  if n == 0 { return 0 }
+  let own_mode = t.par_mode.load()
+  mut eff_tmp = inh_par
+  if own_mode != 0 { eff_tmp = own_mode }
+  let eff_mode = eff_tmp
+  let order = _ab_shuffle_indices(n, cfg.shuffle, t.name)
+
+  // 1. Sequential children run first (opt-in parallelism unless group sets ab_parallel).
+  mut pidx = vec_new<int>(0)
+  for pos in irange(0, n) {
+    let idx = order.get(pos)
+    let explicit_par = t.sub_par.lock(v => v.get(idx))
+    mut run_par = explicit_par
+    if eff_mode == 2 {
+      run_par = 0
+    } else if eff_mode == 1 {
+      let gid = t.sub_grp_id.lock(v => v.get(idx))
+      if gid >= 0 && explicit_par == 0 {
+        mut child_mode = 0
+        cfg.groups.lock(gv => { child_mode = gv.get(gid).par_mode.load(); 0 })
+        if child_mode == 2 {
+          run_par = 0
+        } else {
+          run_par = 1
+        }
+      } else {
+        run_par = 1
+      }
+    }
+    if run_par == 0 {
+      _ab_run_entry(t, idx, cfg, inh_be, inh_ae, eff_mode, 0)
+    } else {
+      pidx.push(idx)
+    }
+  }
+
+  // 2. Parallel children run through binary-fork spawn workers bounded by global jobs & group limit.
+  let np = pidx.len()
+  if np == 0 { return 0 }
+  let lim = t.limit.load()
+  mut workers = cfg.jobs
+  if lim > 0 && lim < workers { workers = lim }
+  if np < workers { workers = np }
+  if workers <= 1 {
+    for p in irange(0, np) {
+      _ab_run_entry(t, pidx.get(p), cfg, inh_be, inh_ae, eff_mode, 0)
+    }
+    return 0
+  }
+
+  let next_pos = atomic_i64(0)
+  let local_sem = ab_sem(if lim > 0 { lim } else { 1 })
+  _ab_par_dispatch(np, workers, next_pos, (p: int) => {
+    let idx = pidx.get(p)
+    if t.limit.load() > 0 { ab_sem_acquire(local_sem) }
+    _ab_run_entry(t, idx, cfg, inh_be, inh_ae, eff_mode, 1)
+    if t.limit.load() > 0 { ab_sem_release(local_sem) }
+    return 0
+  })
+  return 0
+}
+
+fn _ab_find_child_group_idx(parent: AbT, seg: str) -> int {
+  let n = parent.sub_grp_id.lock(v => v.len())
+  for i in irange(0, n) {
+    let gid = parent.sub_grp_id.lock(v => v.get(i))
+    if gid >= 0 {
+      mut cname = ""
+      parent.sub_names.lock(v => { cname = v.get(i); 0 })
+      if _ab_eq(cname, seg) { return i }
+    }
+  }
+  return -1
+}
+
+fn _ab_group_ensure(mut r: AbRunner, path: str, par_last: int) -> AbT {
+  let segs = _ab_split_slash(path)
+  if segs.len() == 0 { return r.root }
+  mut cur_id = 0
+  mut cur = r.groups.get(0)
+  for s in irange(0, segs.len()) {
+    let seg = segs.get(s)
+    if len(seg) == 0 { continue }
+    let existing_idx = _ab_find_child_group_idx(cur, seg)
+    mut child_idx = existing_idx
+    mut child_gid = -1
+    if existing_idx >= 0 {
+      child_gid = cur.sub_grp_id.lock(v => v.get(existing_idx))
+      cur = r.groups.get(child_gid)
+    } else {
+      let full = _ab_join_sub(cur.name, seg)
+      let child = _ab_mk_t(full, r.state)
+      child_gid = r.groups.len()
+      r.groups.push(child)
+      cur.sub_names.lock(v => { v.push(seg); 0 })
+      cur.sub_par.lock(v => { v.push(0); 0 })
+      cur.sub_fns.lock(v => { v.push((x: AbT) => 0); 0 })
+      cur.sub_grp_id.lock(v => { v.push(child_gid); 0 })
+      child_idx = cur.sub_par.lock(v => v.len()) - 1
+      cur = child
+    }
+    if par_last != 0 && s == segs.len() - 1 {
+      let parent = r.groups.get(cur_id)
+      parent.sub_par.lock(v => { v.set(child_idx, 1); 0 })
+    }
+    cur_id = child_gid
+  }
+  return cur
+}
+
+/// Looks up a named slash-separated group on `r` (creating it if absent) so hooks and tests can be attached anywhere.
+pub fn ab_group(mut r: AbRunner, path: str) -> AbT {
+  return _ab_group_ensure(r, path, 0)
+}
+
+/// Same as `ab_group`, marking the final group segment to run in parallel with sibling parallel tests/groups.
+pub fn ab_group_par(mut r: AbRunner, path: str) -> AbT {
+  return _ab_group_ensure(r, path, 1)
+}
+
+/// Read-only lookup for an existing named group path on `r`; returns group id (`>= 0`) or `-1` if absent.
+pub fn ab_find_group(r: AbRunner, path: str) -> int {
+  let segs = _ab_split_slash(path)
+  if segs.len() == 0 { return 0 }
+  mut cur_id = 0
+  mut cur = r.groups.get(0)
+  for s in irange(0, segs.len()) {
+    let seg = segs.get(s)
+    if len(seg) == 0 { continue }
+    let idx = _ab_find_child_group_idx(cur, seg)
+    if idx < 0 { return -1 }
+    cur_id = cur.sub_grp_id.lock(v => v.get(idx))
+    cur = r.groups.get(cur_id)
+  }
+  return cur_id
+}
+
+/// Registers a runner-wide `before_all` hook (runs once in registration order before any test).
+pub fn ab_runner_before_all(mut r: AbRunner, cb: fn() -> int) -> int {
+  return ab_before_all(r.root, cb)
+}
+
+/// Registers a runner-wide `after_all` hook (runs once in reverse LIFO order after all tests finish).
+pub fn ab_runner_after_all(mut r: AbRunner, cb: fn() -> int) -> int {
+  return ab_after_all(r.root, cb)
+}
+
+/// Registers a runner-wide `before_each` hook (runs in order before every test).
+pub fn ab_runner_before_each(mut r: AbRunner, cb: fn(AbT) -> int) -> int {
+  return ab_before_each(r.root, cb)
+}
+
+/// Registers a runner-wide `after_each` hook (runs in LIFO order after every test).
+pub fn ab_runner_after_each(mut r: AbRunner, cb: fn(AbT) -> int) -> int {
+  return ab_after_each(r.root, cb)
+}
+
+fn _ab_runner_init(name: str, silent: int) -> AbRunner {
+  mut rj = vec_new<str>("")
+  let st = _AbRunState {
+    suite_name: name,
+    silent: silent,
+    out_lock: mutex(0),
+    passed: atomic_i64(0),
+    failed: atomic_i64(0),
+    skipped: atomic_i64(0),
+    res_json: mutex(rj),
+  }
+  let root = _ab_mk_t("", st)
+  mut groups = vec_new<AbT>(root)
+  groups.push(root)
+  let out_d = if silent != 0 { "" } else { _ab_env_out_dir() }
+  return AbRunner {
+    name: name,
+    silent: silent,
+    filter: _ab_env_filter(),
+    jobs: _ab_env_jobs(),
+    shuffle: _ab_env_shuffle(),
+    out_dir: out_d,
+    report_path: "",
+    passed: 0,
+    failed: 0,
+    skipped: 0,
+    state: st,
+    root: root,
+    groups: groups,
+  }
+}
+
+/// Creates a live Go-style test runner emitting buffered `@@AIRBUG` events.
+pub fn ab_runner(name: str) -> AbRunner {
+  return _ab_runner_init(name, 0)
+}
+
+/// Creates a silent Go-style test runner that tracks totals without writing stdout.
+pub fn ab_runner_silent(name: str) -> AbRunner {
+  return _ab_runner_init(name, 1)
+}
+
+/// Overrides the maximum concurrent parallel tests (`1` forces strictly sequential execution).
+pub fn ab_runner_jobs(mut r: AbRunner, jobs: int) -> int {
+  if jobs < 1 {
+    r.jobs = 1
+  } else {
+    r.jobs = jobs
+  }
+  return r.jobs
+}
+
+/// Sets the parallel attribute on the runner's root group (all tests/subgroups inherit parallel execution).
+pub fn ab_runner_parallel(mut r: AbRunner) -> int {
+  return ab_parallel(r.root)
+}
+
+/// Sets the serial attribute on the runner's root group (forces sequential execution across the runner).
+pub fn ab_runner_serial(mut r: AbRunner) -> int {
+  return ab_serial(r.root)
+}
+
+/// Sets deterministic shuffle seed (`0` disables shuffling).
+pub fn ab_runner_shuffle(mut r: AbRunner, seed: int) -> int {
+  r.shuffle = seed
+  return r.shuffle
+}
+
+/// Sets hierarchical slash-separated substring filter (e.g. `"with_db/insert"`).
+pub fn ab_runner_filter(mut r: AbRunner, flt: str) -> int {
+  r.filter = flt
+  return 0
+}
+
+/// Registers a sequential top-level test or group on `r`.
+pub fn ab_run(mut r: AbRunner, name: str, body: fn(AbT) -> int) -> int {
+  return ab_sub(r.root, name, body)
+}
+
+/// Registers a parallel top-level test or group on `r`.
+pub fn ab_run_par(mut r: AbRunner, name: str, body: fn(AbT) -> int) -> int {
+  return ab_sub_par(r.root, name, body)
+}
+
+/// Returns total passed leaf tests from the completed runner.
+pub fn ab_runner_passed(r: AbRunner) -> int { return r.passed }
+
+/// Returns total failed tests/groups from the completed runner.
+pub fn ab_runner_failed(r: AbRunner) -> int { return r.failed }
+
+/// Returns total skipped leaf tests from the completed runner.
+pub fn ab_runner_skipped(r: AbRunner) -> int { return r.skipped }
+
+/// Sets output directory for JSON test reports (`""` disables writing reports).
+pub fn ab_runner_out_dir(mut r: AbRunner, dir: str) -> int {
+  r.out_dir = dir
+  return 0
+}
+
+/// Returns the path of the suite JSON report written by `ab_runner_finish` (or `""`).
+pub fn ab_runner_report_path(r: AbRunner) -> str {
+  return r.report_path
+}
+
+/// Executes all registered tests/groups in `r`, updates totals, writes `.tests/*.json`, and emits `SUITE_END`.
+/// Returns `1` if any test or group failed, `0` otherwise.
+pub fn ab_runner_finish(mut r: AbRunner) -> int {
+  let t0_all = clock_ns()
+  mut grp_copy = vec_new<AbT>(r.root)
+  for i in irange(0, r.groups.len()) {
+    grp_copy.push(r.groups.get(i))
+  }
+  let cfg = _AbRunCfg {
+    filter: r.filter,
+    jobs: r.jobs,
+    shuffle: r.shuffle,
+    global_sem: ab_sem(r.jobs),
+    groups: mutex(grp_copy),
+  }
+  let empty_be = vec_new<fn(AbT) -> int>((x: AbT) => 0)
+  let empty_ae = vec_new<fn(AbT) -> int>((x: AbT) => 0)
+  if _ab_group_has_match(r.root, cfg) != 0 {
+    _ab_run_hooks0(r.root.before_all, 0)
+    let root_be = _ab_concat_hooks(empty_be, r.root.before_each)
+    let root_ae = _ab_concat_hooks(empty_ae, r.root.after_each)
+    _ab_run_children(r.root, cfg, root_be, root_ae, 0)
+    _ab_run_hooks0(r.root.cleanups, 1)
+    _ab_run_hooks0(r.root.after_all, 1)
+  }
+  let total_dur_us = int((clock_ns() - t0_all) / 1000)
+  r.passed = r.state.passed.load()
+  r.failed = r.state.failed.load()
+  r.skipped = r.state.skipped.load()
+  _ab_write_reports(r, total_dur_us)
+  if !r.silent {
+    mut b = _ab_buf(128)
+    _ab_add(b, "@@AIRBUG|SUITE_END|")
+    _ab_add_safe(b, r.name)
+    _ab_byte(b, 124)
+    _ab_int(b, r.passed)
+    _ab_byte(b, 124)
+    _ab_int(b, r.failed)
+    _ab_byte(b, 124)
+    _ab_int(b, r.skipped)
+    _ab_emit(b)
+  }
+  if r.failed > 0 { return 1 }
+  return 0
 }

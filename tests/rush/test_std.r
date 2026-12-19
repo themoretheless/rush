@@ -1,7 +1,7 @@
 // Pure Rush replacement for tests/py/test_std.py (CLI/oracle/PNG/Airbug suites).
 // Companion suites:
 //   - tests/cases/std_diag.cases (diagnostics & visibility CLI checks)
-//   - build/cabi (4 C ABI dylib checks via `rush cabi`)
+//   - build/libexec/cabi (4 C ABI dylib checks via `rush cabi`)
 //
 // Usage:
 //   build/rush --io --threads 4 tests/rush/test_std.r -- <build_dir>

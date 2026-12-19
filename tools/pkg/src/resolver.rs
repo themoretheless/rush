@@ -448,6 +448,8 @@ impl ResolvedGraph {
                 capabilities: pkg.capabilities.clone(),
                 public_deps,
                 deps,
+                signer_key_id: None,
+                signature: None,
             });
         }
         Lockfile {

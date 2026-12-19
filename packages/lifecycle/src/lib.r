@@ -401,6 +401,59 @@ impl SyncOnceFloat {
 }
 
 // ---------------------------------------------------------------------------
+// 4b. Lock-Free SyncGate (thread-safe initialization gate for arbitrary types)
+// ---------------------------------------------------------------------------
+
+/// Lock-free initialization gate for arbitrary generated singleton structs (`state`: 0=uninit, 1=init, 2=ready).
+struct SyncGate {
+    state: atomic_i64,
+    inits: atomic_i64
+}
+
+/// Creates a new uninitialized `SyncGate`.
+pub fn sync_gate_new() -> SyncGate {
+    return SyncGate { state: atomic_i64(0), inits: atomic_i64(0) }
+}
+
+impl SyncGate {
+    /// Returns `1` if the guarded value is fully initialized, `0` otherwise.
+    fn is_ready(self) -> int {
+        if self.state.load() == 2 { return 1 }
+        return 0
+    }
+
+    /// Attempts to claim initialization ownership; returns `1` for the single winner, `0` otherwise.
+    fn try_begin(self) -> int {
+        return self.state.cas(0, 1)
+    }
+
+    /// Marks the guarded value ready after storing it and increments `init_count`.
+    fn finish(self) -> int {
+        self.inits.add(1)
+        self.state.swap(2)
+        return 1
+    }
+
+    /// Waits until the winning thread calls `finish()`.
+    fn wait_ready(self) -> int {
+        while self.state.load() != 2 {}
+        return 1
+    }
+
+    /// Returns how many times initialization completed.
+    fn init_count(self) -> int {
+        return self.inits.load()
+    }
+
+    /// Resets the gate back to uninitialized and returns `1` if it was previously ready, `0` otherwise.
+    fn reset(self) -> int {
+        let prev = self.state.swap(0)
+        if prev == 2 { return 1 }
+        return 0
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 5. Request / Transaction Scope with LIFO Disposable Cleanup
 // ---------------------------------------------------------------------------
 
@@ -419,20 +472,21 @@ impl Disposable for NoopDisposable {
     }
 }
 
-/// Fixed-capacity request/transaction scope (`meta[0]=count`, `meta[1]=closed`, `meta[2]=last_errors`).
+/// Request/transaction scope (`meta[0]=count`, `meta[1]=closed`, `meta[2]=last_errors`, `meta[3]=fixed`).
 struct Scope {
     items: dyn Disposable[],
     meta: i64_buf,
     cap: int
 }
 
-/// Creates a new `Scope` with capacity clamped to at least `1`.
+/// Creates a new growable `Scope` with initial capacity clamped to at least `1`.
 pub fn scope_new(cap: int) -> Scope {
     let effective_cap = if cap < 1 { 1 } else { cap }
     mut meta = i64_buf(4)
     meta[0] = 0
     meta[1] = 0
     meta[2] = 0
+    meta[3] = 0
     return Scope {
         items: array(effective_cap, dyn Disposable(NoopDisposable { dummy: 0 })),
         meta: meta,
@@ -440,11 +494,34 @@ pub fn scope_new(cap: int) -> Scope {
     }
 }
 
-/// Registers `item` in `sc`; returns new count (`>= 1`), `-1` if closed, or `-2` if at capacity.
+/// Creates a new fixed-capacity `Scope` that returns `-2` on overflow.
+pub fn scope_new_fixed(cap: int) -> Scope {
+    let effective_cap = if cap < 1 { 1 } else { cap }
+    mut meta = i64_buf(4)
+    meta[0] = 0
+    meta[1] = 0
+    meta[2] = 0
+    meta[3] = 1
+    return Scope {
+        items: array(effective_cap, dyn Disposable(NoopDisposable { dummy: 0 })),
+        meta: meta,
+        cap: effective_cap
+    }
+}
+
+/// Registers `item` in `sc`; grows automatically unless fixed. Returns new count (`>= 1`), `-1` if closed, or `-2` if fixed and full.
 pub fn scope_register<T: Disposable>(mut sc: Scope, item: T) -> int {
     if sc.meta[1] != 0 { return -1 }
     let idx = sc.meta[0]
-    if idx >= sc.cap { return -2 }
+    if idx >= sc.cap {
+        if sc.meta[3] != 0 { return -2 }
+        mut nc = sc.cap * 2
+        if nc < 2 { nc = 2 }
+        mut nd = array(nc, dyn Disposable(NoopDisposable { dummy: 0 }))
+        if idx > 0 { array_copy(nd, 0, sc.items, 0, idx) }
+        sc.items = nd
+        sc.cap = nc
+    }
     sc.items[idx] = item
     sc.meta[0] = idx + 1
     return idx + 1
@@ -463,6 +540,22 @@ pub fn scope_close(mut sc: Scope) -> int {
     }
     sc.meta[2] = errs
     return errs
+}
+
+impl Disposable for Scope {
+    fn dispose(mut self) -> int {
+        return scope_close(self)
+    }
+}
+
+/// Creates a growable child `Scope` registered inside `parent` so closing `parent` disposes `child` in LIFO order.
+/// If `parent` is already closed, the child is immediately closed and returned in the closed state.
+pub fn scope_child(mut parent: Scope, cap: int) -> Scope {
+    mut child = scope_new(cap)
+    if scope_register(parent, child) < 0 {
+        scope_close(child)
+    }
+    return child
 }
 
 /// Returns `1` if `sc` has been closed, `0` otherwise.

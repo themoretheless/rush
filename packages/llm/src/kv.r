@@ -303,12 +303,10 @@ pub fn kv_evict_prefix(mut c: KVCache, drop_tokens: int, sink_tokens: int) -> in
   if move_tokens>0 {
     let k_row=c.heads*c.key_dim
     let v_row=c.heads*c.value_dim
-    for t in irange(0,move_tokens) {
-      let dst_t=sink_tokens+t
-      let src_t=dst_t+drop_tokens
-      if buf_copy(c.keys.data,dst_t*k_row,c.keys.data,src_t*k_row,k_row)!=k_row ||
-         buf_copy(c.values.data,dst_t*v_row,c.values.data,src_t*v_row,v_row)!=v_row {return 0}
-    }
+    let k_cnt=move_tokens*k_row
+    let v_cnt=move_tokens*v_row
+    if buf_copy(c.keys.data,sink_tokens*k_row,c.keys.data,(sink_tokens+drop_tokens)*k_row,k_cnt)!=k_cnt ||
+       buf_copy(c.values.data,sink_tokens*v_row,c.values.data,(sink_tokens+drop_tokens)*v_row,v_cnt)!=v_cnt {return 0}
   }
   return kv_truncate(c,c.length-drop_tokens)
 }
@@ -544,35 +542,51 @@ pub fn kv_f32_attention_into(c: KVCacheF32, query: readonly f32_buf, n_heads: in
   let gqa=n_heads/kv_heads
   let kv_stride=kv_heads*d
   let scale=1.0/sqrt(float(d))
-  for h in 0..n_heads {
-    let kv_h=h/gqa
-    let q_h=query[h*d..(h+1)*d]
-    mut out_h=out[h*d..(h+1)*d]
-    buf_fill(out_h,0.0)
+  mut ms=f32_buf(gqa)
+  mut ls=f32_buf(gqa)
+  for kv_h in 0..kv_heads {
+    let q_base=kv_h*gqa
+    for g in 0..gqa {
+      let h=q_base+g
+      mut out_h=out[h*d..(h+1)*d]
+      buf_copy(out_h,0,c.values,kv_h*d,d)
+    }
     let k0=c.keys[kv_h*d..kv_h*d+d]
-    let v0=c.values[kv_h*d..kv_h*d+d]
-    mut m=f32_dot(q_h,k0)*scale
-    mut l=1.0
-    f32_axpy(out_h,v0,1.0)
+    for g in 0..gqa {
+      let h=q_base+g
+      let q_h=query[h*d..(h+1)*d]
+      ms[g]=f32_dot(q_h,k0)*scale
+      ls[g]=1.0
+    }
     for t in 1..c.used {
       let off=t*kv_stride+kv_h*d
       let kt=c.keys[off..off+d]
       let vt=c.values[off..off+d]
-      let sc=f32_dot(q_h,kt)*scale
-      if sc>m {
-        let rescale=exp(m-sc)
-        for i in 0..d {out_h[i]=out_h[i]*rescale}
-        l=l*rescale+1.0
-        m=sc
-        f32_axpy(out_h,vt,1.0)
-      } else {
-        let w=exp(sc-m)
-        l+=w
-        f32_axpy(out_h,vt,w)
+      for g in 0..gqa {
+        let h=q_base+g
+        let q_h=query[h*d..(h+1)*d]
+        mut out_h=out[h*d..(h+1)*d]
+        let sc=f32_dot(q_h,kt)*scale
+        let m=ms[g]
+        if sc>m {
+          let rescale=exp(m-sc)
+          for i in 0..d {out_h[i]=out_h[i]*rescale}
+          ls[g]=ls[g]*rescale+1.0
+          ms[g]=sc
+          f32_axpy(out_h,vt,1.0)
+        } else {
+          let w=exp(sc-m)
+          ls[g]=ls[g]+w
+          f32_axpy(out_h,vt,w)
+        }
       }
     }
-    let inv_l=1.0/l
-    for i in 0..d {out_h[i]=out_h[i]*inv_l}
+    for g in 0..gqa {
+      let h=q_base+g
+      mut out_h=out[h*d..(h+1)*d]
+      let inv_l=1.0/ls[g]
+      for i in 0..d {out_h[i]=out_h[i]*inv_l}
+    }
   }
   return 1
 }
@@ -624,7 +638,7 @@ pub fn transformer_layer_f32_into(mut x: f32_buf, w: TransformerWeightsF32, mut 
   let q_dim=n_heads*hd
   let kv_dim=n_kv*hd
   if dim<1 || len(x)!=dim || pos<0 || rope_base<=0.0 || eps<=0.0 || kv.heads!=n_kv || kv.head_dim!=hd {return 0}
-  if len(sc.xb)!=dim || len(sc.q)!=q_dim || len(sc.k)!=kv_dim || len(sc.v)!=kv_dim || len(sc.attn_out)!=q_dim || len(sc.proj)!=dim {return 0}
+  if len(sc.xb)!=dim || len(sc.q)!=q_dim || len(sc.k)!=kv_dim || len(sc.v)!=kv_dim || len(sc.attn_out)!=q_dim || len(sc.proj)!=dim || len(sc.gate)!=w.hidden_dim || len(sc.up)!=w.hidden_dim {return 0}
   if !f32_rms_norm(x,w.norm_attn,eps,sc.xb) {return 0}
   if !_tqw_proj(w.wq,sc.xb,sc.q) || !_tqw_proj(w.wk,sc.xb,sc.k) || !_tqw_proj(w.wv,sc.xb,sc.v) {return 0}
   if !f32_rope(sc.q,n_heads,hd,pos,rope_base,1) || !f32_rope(sc.k,n_kv,hd,pos,rope_base,1) {return 0}

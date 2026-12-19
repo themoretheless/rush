@@ -9,7 +9,8 @@
    ```
 3. **`DynLazyInt` / `DynLazyFloat` / `DynLazyStr`** — ленивые провайдеры с подменой фабрики в рантайме через `dyn Trait` (`dyn_lazy_int`, `dyn_lazy_float`, `dyn_lazy_str`).
 4. **`SyncOnceInt` / `SyncOnceFloat`** — многопоточные (`Mutex<i64_buf>` / `Mutex<f64_buf>`) однократные ячейки для singleton-сервисов на нескольких потоках (`sync_once_int_new`, `sync_once_int_init`, `sync_once_float_new`, `get_or_set`, `get_or`, `is_init`, `init_count`, `reset`).
-5. **`Scope` + `Disposable`** — скоуп запроса/транзакции с фиксированной ёмкостью и идемпотентным освобождением ресурсов в строгом обратном порядке (**LIFO**): `scope_new`, `scope_register`, `scope_close`, `scope_is_closed`, `scope_count`, `scope_cap`, `scope_error_count`.
+5. **`SyncGate`** — lock-free атомарный (`atomic_i64`) вентиль инициализации для произвольных сгенерированных singleton-структур (используется `packages/di` для `threadsafe`): `sync_gate_new`, `is_ready`, `try_begin`, `finish`, `wait_ready`, `init_count`, `reset`.
+6. **`Scope` + `Disposable`** — расширяемый (или фиксированный через `scope_new_fixed`) скоуп запроса/транзакции с иерархическими дочерними скоупами (`scope_child`, `impl Disposable for Scope`) и идемпотентным освобождением ресурсов в строгом обратном порядке (**LIFO**): `scope_new`, `scope_new_fixed`, `scope_child`, `scope_register`, `scope_close`, `scope_is_closed`, `scope_count`, `scope_cap`, `scope_error_count`.
 
 ## Пример: Singleton + Scoped + Lazy без DI-контейнера
 

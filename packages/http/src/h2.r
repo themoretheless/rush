@@ -1516,14 +1516,14 @@ pub fn http2_await(conn: Http2Conn, slot: int, timeout_ms: int) -> int {
             mut h = 0
             if http_ring_pop_target(st.done_q, slot) != 0 {
                 st.stream_meta[slot * 8] = 4
-                h = 1
+                h = 2
             } else if st.stream_meta[slot * 8] == 4 {
                 h = 1
             }
             h
         })
         if hit != 0 {
-            let _dec = atomic_add(conn.done_cnt, -1)
+            if hit == 2 { let _dec = atomic_add(conn.done_cnt, -1) }
             return conn.state.lock(st => st.stream_meta[slot * 8 + 3])
         }
         if timeout_ms > 0 && clock_ns() >= dl { return -104 }
@@ -1977,14 +1977,14 @@ pub fn http2_await_tok(conn: Http2Conn, slot: int, timeout_ms: int, tok: HttpTok
             mut h = 0
             if http_ring_pop_target(st.done_q, slot) != 0 {
                 st.stream_meta[slot * 8] = 4
-                h = 1
+                h = 2
             } else if st.stream_meta[slot * 8] == 4 {
                 h = 1
             }
             h
         })
         if hit != 0 {
-            let _dec = atomic_add(conn.done_cnt, -1)
+            if hit == 2 { let _dec = atomic_add(conn.done_cnt, -1) }
             return conn.state.lock(st => st.stream_meta[slot * 8 + 3])
         }
         if http_tok_reason(tok) != 0 {
@@ -2009,7 +2009,12 @@ fn http2_await_into_locked(
     mh: int,
     mut out_ex: HttpExchange
 ) -> int {
-    if http_ring_pop_target(st.done_q, slot) != 0 || st.stream_meta[slot * 8] == 4 {
+    if http_ring_pop_target(st.done_q, slot) != 0 {
+        let _rc = http2_copy_slot_to_ex_locked(st, slot, rcap, mh, out_ex)
+        st.stream_meta[slot * 8] = 0
+        return 2
+    }
+    if st.stream_meta[slot * 8] == 4 {
         let _rc = http2_copy_slot_to_ex_locked(st, slot, rcap, mh, out_ex)
         st.stream_meta[slot * 8] = 0
         return 1
@@ -2026,7 +2031,7 @@ pub fn http2_await_into(conn: Http2Conn, slot: int, timeout_ms: int, mut out_ex:
     while 1 {
         let hit = conn.state.lock(st => http2_await_into_locked(st, slot, rcap, mh, out_ex))
         if hit != 0 {
-            let _dec = atomic_add(conn.done_cnt, -1)
+            if hit == 2 { let _dec = atomic_add(conn.done_cnt, -1) }
             return out_ex.meta[1]
         }
         if timeout_ms > 0 && clock_ns() >= dl { return -104 }

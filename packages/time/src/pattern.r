@@ -34,8 +34,18 @@ fn tm_ascii_lower(ch: int) -> int {
 fn tm_buf_eq_ci(src: u8_buf, off: int, n: int, lit: str) -> int {
     let ln = len(lit)
     if n != ln { return 0 }
-    mut lb = u8_buf(20)
-    let _w = u8_write_str(lb, 0, lit)
+    if ln <= 8 {
+        mut lb = u8_buf(8)
+        u8_write_str(lb, 0, lit)
+        mut i = 0
+        while i < ln {
+            if tm_ascii_lower(src[off + i]) != tm_ascii_lower(lb[i]) { return 0 }
+            i += 1
+        }
+        return 1
+    }
+    mut lb = u8_buf(ln)
+    u8_write_str(lb, 0, lit)
     mut i = 0
     while i < ln {
         if tm_ascii_lower(src[off + i]) != tm_ascii_lower(lb[i]) { return 0 }
@@ -491,14 +501,6 @@ fn tm_fmt_frac_digits(ns: int, w: int, trim: int, mut dst: u8_buf, p: int) -> in
             k += 1
         }
         mut val = ns / rem_scale
-        mut actual = 0
-        mut pow = 1
-        mut d = 0
-        while d < end_w {
-            pow *= 10
-            d += 1
-        }
-        // Compute non-trailing-zero length
         mut check = val
         mut len_nz = end_w
         while len_nz > 0 && (check % 10) == 0 {
@@ -507,10 +509,13 @@ fn tm_fmt_frac_digits(ns: int, w: int, trim: int, mut dst: u8_buf, p: int) -> in
         }
         end_w = len_nz
     }
+    mut rem = ns
     mut i = 0
     mut pos = p
     while i < end_w {
-        dst[pos] = 48 + ((ns / div) % 10)
+        let dig = rem / div
+        dst[pos] = 48 + dig
+        rem -= dig * div
         pos += 1
         div = div / 10
         i += 1
@@ -544,29 +549,21 @@ fn tm_fmt_tz_off_into(lut: i64_buf, osec_in: int, mode: int, mut dst: u8_buf, p:
     return pos + 2
 }
 
-fn tm_fmt_compiled_core(
-    c: TimeCodec,
-    dt: DateTime,
-    pat: TimePattern,
-    has_tz: int,
-    tz: TimeZone,
-    mut dst: u8_buf,
-    off: int
-) -> int {
+fn tm_fmt_compiled_no_tz(c: TimeCodec, dt: DateTime, pat: TimePattern, mut dst: u8_buf, off: int) -> int {
     if pat.meta[0] != 1 { return -1 }
-    mut use_dt = dt
-    if has_tz == 1 { use_dt = dt_in_tz(dt, tz) }
-    mut parts = i64_buf(10)
-    let _rc = dt_parts_into(use_dt, parts)
-    let y = parts[0]
-    let m = parts[1]
-    let d = parts[2]
-    let hh = parts[3]
-    let mm = parts[4]
-    let ss = parts[5]
-    let ns = parts[6]
-    let osec = parts[7]
-    let wd = parts[8]
+    let local_s = dt.unix_secs + dt.offset_sec
+    let days = tm_floor_div(local_s, 86400)
+    let sod = tm_floor_mod(local_s, 86400)
+    let packed = tm_civil_pack(days)
+    let y = packed >> 16
+    let m = (packed >> 8) & 255
+    let d = packed & 255
+    let hh = sod / 3600
+    let mm = (sod / 60) % 60
+    let ss = sod % 60
+    let ns = dt.nsec
+    let osec = dt.offset_sec
+    let wd = tm_floor_mod(days + 3, 7) + 1
     mut h12 = hh % 12
     if h12 == 0 { h12 = 12 }
 
@@ -598,12 +595,103 @@ fn tm_fmt_compiled_core(
             p = tm_fmt_u2_or_u1(lut, d, op == 8, dst, p)
         } else if op == 10 {
             if d < 10 {
-                dst[p] = 32
-                dst[p + 1] = 48 + d
-                p += 2
+                dst[p] = 32; dst[p + 1] = 48 + d; p += 2
             } else {
-                u8_put_le(dst, p, 2, lut[d])
-                p += 2
+                u8_put_le(dst, p, 2, lut[d]); p += 2
+            }
+        } else if op == 11 {
+            buf_copy(dst, p, c.dow3, (wd - 1) * 3, 3)
+            p += 3
+        } else if op == 12 {
+            p += u8_write_str(dst, p, tm_dow_full_name(wd))
+        } else if op == 13 || op == 14 {
+            p = tm_fmt_u2_or_u1(lut, hh, op == 13, dst, p)
+        } else if op == 15 || op == 16 {
+            p = tm_fmt_u2_or_u1(lut, h12, op == 15, dst, p)
+        } else if op == 17 || op == 18 {
+            p = tm_fmt_u2_or_u1(lut, mm, op == 17, dst, p)
+        } else if op == 19 || op == 20 {
+            p = tm_fmt_u2_or_u1(lut, ss, op == 19, dst, p)
+        } else if op == 21 {
+            p = tm_fmt_frac_digits(ns, arg, 0, dst, p)
+        } else if op == 22 {
+            p = tm_fmt_frac_digits(ns, arg, 1, dst, p)
+        } else if op == 23 {
+            if hh < 12 { p += u8_write_str(dst, p, "AM") }
+            else { p += u8_write_str(dst, p, "PM") }
+        } else if op == 24 || op == 25 || op == 26 || op == 27 {
+            p = tm_fmt_tz_off_into(lut, osec, op, dst, p)
+        } else if op == 28 || op == 29 {
+            if osec == 0 {
+                p += u8_write_str(dst, p, "UTC")
+            } else {
+                p = tm_fmt_tz_off_into(lut, osec, 25, dst, p)
+            }
+        }
+        i += 1
+    }
+    return p - off
+}
+
+fn tm_fmt_compiled_core(
+    c: TimeCodec,
+    dt: DateTime,
+    pat: TimePattern,
+    has_tz: int,
+    tz: TimeZone,
+    mut dst: u8_buf,
+    off: int
+) -> int {
+    if has_tz != 1 { return tm_fmt_compiled_no_tz(c, dt, pat, dst, off) }
+    if pat.meta[0] != 1 { return -1 }
+    let use_dt = dt_in_tz(dt, tz)
+    let local_s = use_dt.unix_secs + use_dt.offset_sec
+    let days = tm_floor_div(local_s, 86400)
+    let sod = tm_floor_mod(local_s, 86400)
+    let packed = tm_civil_pack(days)
+    let y = packed >> 16
+    let m = (packed >> 8) & 255
+    let d = packed & 255
+    let hh = sod / 3600
+    let mm = (sod / 60) % 60
+    let ss = sod % 60
+    let ns = use_dt.nsec
+    let osec = use_dt.offset_sec
+    let wd = tm_floor_mod(days + 3, 7) + 1
+    mut h12 = hh % 12
+    if h12 == 0 { h12 = 12 }
+
+    let lut = c.d2_lut16
+    let cnt = pat.meta[1]
+    mut p = off
+    mut i = 0
+    while i < cnt {
+        let op = pat.ops[i * 2]
+        let arg = pat.ops[i * 2 + 1]
+        if op == 1 {
+            let lo = (arg >> 16) & 65535
+            let ll = arg & 65535
+            buf_copy(dst, p, pat.lits, lo, ll)
+            p += ll
+        } else if op == 2 {
+            p = tm_fmt_year(lut, y, dst, p)
+        } else if op == 3 {
+            u8_put_le(dst, p, 2, lut[tm_floor_mod(y, 100)])
+            p += 2
+        } else if op == 4 || op == 5 {
+            p = tm_fmt_u2_or_u1(lut, m, op == 4, dst, p)
+        } else if op == 6 {
+            buf_copy(dst, p, c.mon3, (m - 1) * 3, 3)
+            p += 3
+        } else if op == 7 {
+            p += u8_write_str(dst, p, tm_month_full_name(m))
+        } else if op == 8 || op == 9 {
+            p = tm_fmt_u2_or_u1(lut, d, op == 8, dst, p)
+        } else if op == 10 {
+            if d < 10 {
+                dst[p] = 32; dst[p + 1] = 48 + d; p += 2
+            } else {
+                u8_put_le(dst, p, 2, lut[d]); p += 2
             }
         } else if op == 11 {
             buf_copy(dst, p, c.dow3, (wd - 1) * 3, 3)
@@ -628,21 +716,9 @@ fn tm_fmt_compiled_core(
         } else if op == 24 || op == 25 || op == 26 || op == 27 {
             p = tm_fmt_tz_off_into(lut, osec, op, dst, p)
         } else if op == 28 {
-            if has_tz == 1 {
-                p += tz_abbr_copy_at(tz, dt.unix_secs, dst, p)
-            } else if osec == 0 {
-                p += u8_write_str(dst, p, "UTC")
-            } else {
-                p = tm_fmt_tz_off_into(lut, osec, 25, dst, p)
-            }
+            p += tz_abbr_copy_at(tz, dt.unix_secs, dst, p)
         } else if op == 29 {
-            if has_tz == 1 {
-                p += u8_write_str(dst, p, tz.name)
-            } else if osec == 0 {
-                p += u8_write_str(dst, p, "UTC")
-            } else {
-                p = tm_fmt_tz_off_into(lut, osec, 25, dst, p)
-            }
+            p += u8_write_str(dst, p, tz.name)
         }
         i += 1
     }
@@ -650,7 +726,7 @@ fn tm_fmt_compiled_core(
 }
 
 pub fn dt_fmt_compiled(c: TimeCodec, dt: DateTime, pat: TimePattern, mut dst: u8_buf, off: int) -> int {
-    return tm_fmt_compiled_core(c, dt, pat, 0, tz_utc(), dst, off)
+    return tm_fmt_compiled_no_tz(c, dt, pat, dst, off)
 }
 
 pub fn dt_fmt_compiled_tz(
@@ -666,13 +742,13 @@ pub fn dt_fmt_compiled_tz(
 
 pub fn dt_fmt_pattern(c: TimeCodec, dt: DateTime, pat: str, mut dst: u8_buf, off: int) -> int {
     let cp = time_pattern_compile(pat)
-    return tm_fmt_compiled_core(c, dt, cp, 0, tz_utc(), dst, off)
+    return tm_fmt_compiled_no_tz(c, dt, cp, dst, off)
 }
 
 pub fn dt_to_pattern_str(c: TimeCodec, dt: DateTime, pat: str) -> str {
     let cp = time_pattern_compile(pat)
     mut b = u8_buf(192)
-    let n = tm_fmt_compiled_core(c, dt, cp, 0, tz_utc(), b, 0)
+    let n = tm_fmt_compiled_no_tz(c, dt, cp, b, 0)
     if n < 0 { return "" }
     return str_from_u8(b, 0, n)
 }
@@ -687,13 +763,13 @@ pub fn dt_to_pattern_tz_str(c: TimeCodec, dt: DateTime, tz: TimeZone, pat: str) 
 
 pub fn dt_fmt_strftime(c: TimeCodec, dt: DateTime, pat: str, mut dst: u8_buf, off: int) -> int {
     let cp = time_pattern_compile_strftime(pat)
-    return tm_fmt_compiled_core(c, dt, cp, 0, tz_utc(), dst, off)
+    return tm_fmt_compiled_no_tz(c, dt, cp, dst, off)
 }
 
 pub fn dt_to_strftime_str(c: TimeCodec, dt: DateTime, pat: str) -> str {
     let cp = time_pattern_compile_strftime(pat)
     mut b = u8_buf(192)
-    let n = tm_fmt_compiled_core(c, dt, cp, 0, tz_utc(), b, 0)
+    let n = tm_fmt_compiled_no_tz(c, dt, cp, b, 0)
     if n < 0 { return "" }
     return str_from_u8(b, 0, n)
 }

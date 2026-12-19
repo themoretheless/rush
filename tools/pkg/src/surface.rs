@@ -187,56 +187,54 @@ pub fn parse_submodule_decls(source: &str) -> Vec<SubmoduleDecl> {
                     at_stmt_start = true;
                 }
             }
-            TokKind::Ident(kw) if at_stmt_start && kw == "pub" => {
+            TokKind::Ident if at_stmt_start && tok_text(source, &tokens[i]) == "pub" => {
                 at_stmt_start = false;
-                if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::Ident(m)) if m == "mod")
-                    && let Some(TokKind::Ident(name)) = tokens.get(i + 2).map(|t| &t.kind)
+                if tokens.get(i + 1).is_some_and(|t| tok_ident(source, t) == Some("mod"))
+                    && let Some(name) = tokens.get(i + 2).and_then(|t| tok_ident(source, t))
                 {
-                    upsert_submodule_decl(&mut decls, name.clone(), true);
+                    upsert_submodule_decl(&mut decls, name.to_string(), true);
                     i += 3;
                     continue;
                 }
                 i += 1;
             }
-            TokKind::Ident(kw) if at_stmt_start && kw == "mod" => {
+            TokKind::Ident if at_stmt_start && tok_text(source, &tokens[i]) == "mod" => {
                 at_stmt_start = false;
-                if let Some(TokKind::Ident(name)) = tokens.get(i + 1).map(|t| &t.kind) {
-                    upsert_submodule_decl(&mut decls, name.clone(), false);
+                if let Some(name) = tokens.get(i + 1).and_then(|t| tok_ident(source, t)) {
+                    upsert_submodule_decl(&mut decls, name.to_string(), false);
                     i += 2;
                     continue;
                 }
                 i += 1;
             }
-            TokKind::Ident(kw) if at_stmt_start && kw == "export" => {
+            TokKind::Ident if at_stmt_start && tok_text(source, &tokens[i]) == "export" => {
                 at_stmt_start = false;
                 i += 1;
-                if matches!(tokens.get(i).map(|t| &t.kind), Some(TokKind::Ident(m)) if m == "mod") {
-                    if let Some(TokKind::Ident(name)) = tokens.get(i + 1).map(|t| &t.kind) {
-                        upsert_submodule_decl(&mut decls, name.clone(), true);
+                if tokens.get(i).is_some_and(|t| tok_ident(source, t) == Some("mod")) {
+                    if let Some(name) = tokens.get(i + 1).and_then(|t| tok_ident(source, t)) {
+                        upsert_submodule_decl(&mut decls, name.to_string(), true);
                         i += 2;
                     }
                     continue;
                 }
-                if matches!(
-                    tokens.get(i).map(|t| &t.kind),
-                    Some(TokKind::Ident(next))
-                        if matches!(
-                            next.as_str(),
-                            "fn" | "async" | "struct" | "enum" | "let" | "param" | "const"
-                        )
-                ) {
+                if tokens.get(i).and_then(|t| tok_ident(source, t)).is_some_and(|next| {
+                    matches!(
+                        next,
+                        "fn" | "async" | "struct" | "enum" | "let" | "param" | "const"
+                    )
+                }) {
                     continue;
                 }
                 while let Some(tok) = tokens.get(i) {
-                    match &tok.kind {
+                    match tok.kind {
                         TokKind::Newline | TokKind::Semi => {
                             at_stmt_start = true;
                             i += 1;
                             break;
                         }
                         TokKind::Comma => i += 1,
-                        TokKind::Ident(name) => {
-                            exported_idents.insert(name.clone());
+                        TokKind::Ident => {
+                            exported_idents.insert(tok_text(source, tok).to_string());
                             i += 1;
                         }
                         _ => break,
@@ -486,9 +484,9 @@ pub fn extract_api_snapshot_from_source(
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum TokKind {
-    Ident(String),
+    Ident,
     Arrow,
     Colon,
     Comma,
@@ -505,11 +503,21 @@ enum TokKind {
     Other,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Copy, Clone, Debug)]
 struct Token {
     kind: TokKind,
     start: usize,
     end: usize,
+}
+
+#[inline]
+fn tok_text<'a>(src: &'a str, tok: &Token) -> &'a str {
+    &src[tok.start..tok.end]
+}
+
+#[inline]
+fn tok_ident<'a>(src: &'a str, tok: &Token) -> Option<&'a str> {
+    (tok.kind == TokKind::Ident).then_some(&src[tok.start..tok.end])
 }
 
 fn tokenize(src: &str) -> Vec<Token> {
@@ -674,7 +682,7 @@ fn tokenize(src: &str) -> Vec<Token> {
                     i += 1;
                 }
                 tokens.push(Token {
-                    kind: TokKind::Ident(src[start..i].to_string()),
+                    kind: TokKind::Ident,
                     start,
                     end: i,
                 });
@@ -736,18 +744,13 @@ impl<'a> SurfaceParser<'a> {
     }
 
     fn matches_ident(&self, kw: &str) -> bool {
-        matches!(self.peek().map(|t| &t.kind), Some(TokKind::Ident(s)) if s == kw)
+        self.peek().and_then(|t| tok_ident(self.src, t)) == Some(kw)
     }
 
     fn consume_ident_str(&mut self) -> Option<String> {
-        match self.peek().map(|t| &t.kind) {
-            Some(TokKind::Ident(s)) => {
-                let name = s.clone();
-                self.pos += 1;
-                Some(name)
-            }
-            _ => None,
-        }
+        let name = self.peek().and_then(|t| tok_ident(self.src, t))?.to_string();
+        self.pos += 1;
+        Some(name)
     }
 
     fn parse_module(&mut self) {
@@ -756,42 +759,47 @@ impl<'a> SurfaceParser<'a> {
             let Some(tok) = self.peek() else {
                 break;
             };
-            match &tok.kind {
-                TokKind::Ident(kw) if kw == "pub" => {
-                    self.pos += 1;
-                    self.parse_pub();
-                }
-                TokKind::Ident(kw) if kw == "mod" => {
-                    self.pos += 1;
-                    let _ = self.consume_ident_str();
-                    if matches!(self.peek().map(|t| &t.kind), Some(TokKind::Semi)) {
+            match tok.kind {
+                TokKind::Ident => match tok_text(self.src, tok) {
+                    "pub" => {
+                        self.pos += 1;
+                        self.parse_pub();
+                    }
+                    "mod" => {
+                        self.pos += 1;
+                        let _ = self.consume_ident_str();
+                        if matches!(self.peek().map(|t| t.kind), Some(TokKind::Semi)) {
+                            self.pos += 1;
+                        }
+                    }
+                    "export" => {
+                        self.pos += 1;
+                        self.parse_export();
+                    }
+                    "async" | "fn" => {
+                        if let Some((name, item)) = self.parse_fn() {
+                            self.declarations.insert(name, item);
+                        }
+                    }
+                    "struct" => {
+                        if let Some((name, item)) = self.parse_struct() {
+                            self.declarations.insert(name, item);
+                        }
+                    }
+                    "enum" => {
+                        if let Some((name, item)) = self.parse_enum() {
+                            self.declarations.insert(name, item);
+                        }
+                    }
+                    "let" | "param" | "const" => {
+                        if let Some((name, item)) = self.parse_binding_decl() {
+                            self.declarations.insert(name, item);
+                        }
+                    }
+                    _ => {
                         self.pos += 1;
                     }
-                }
-                TokKind::Ident(kw) if kw == "export" => {
-                    self.pos += 1;
-                    self.parse_export();
-                }
-                TokKind::Ident(kw) if kw == "async" || kw == "fn" => {
-                    if let Some((name, item)) = self.parse_fn() {
-                        self.declarations.insert(name, item);
-                    }
-                }
-                TokKind::Ident(kw) if kw == "struct" => {
-                    if let Some((name, item)) = self.parse_struct() {
-                        self.declarations.insert(name, item);
-                    }
-                }
-                TokKind::Ident(kw) if kw == "enum" => {
-                    if let Some((name, item)) = self.parse_enum() {
-                        self.declarations.insert(name, item);
-                    }
-                }
-                TokKind::Ident(kw) if kw == "let" || kw == "param" || kw == "const" => {
-                    if let Some((name, item)) = self.parse_binding_decl() {
-                        self.declarations.insert(name, item);
-                    }
-                }
+                },
                 TokKind::LBrace => {
                     self.skip_balanced_braces();
                 }
@@ -869,8 +877,8 @@ impl<'a> SurfaceParser<'a> {
                 TokKind::Comma => {
                     self.pos += 1;
                 }
-                TokKind::Ident(name) => {
-                    self.explicit_exports.insert(name.clone());
+                TokKind::Ident => {
+                    self.explicit_exports.insert(tok_text(self.src, tok).to_string());
                     self.pos += 1;
                 }
                 TokKind::LBrace => {
@@ -932,7 +940,7 @@ impl<'a> SurfaceParser<'a> {
                     self.pos += 1;
                     break;
                 }
-                TokKind::Ident(_) => {
+                TokKind::Ident => {
                     if self.matches_ident("mut") {
                         self.pos += 1;
                     }
@@ -986,7 +994,7 @@ impl<'a> SurfaceParser<'a> {
                     self.pos += 1;
                     break;
                 }
-                TokKind::Ident(_) => {
+                TokKind::Ident => {
                     let Some(field_name) = self.consume_ident_str() else {
                         break;
                     };
@@ -1058,7 +1066,7 @@ impl<'a> SurfaceParser<'a> {
                     self.pos += 1;
                     break;
                 }
-                TokKind::Ident(_) => {
+                TokKind::Ident => {
                     let Some(var_name) = self.consume_ident_str() else {
                         break;
                     };
@@ -1317,7 +1325,7 @@ impl<'a> SurfaceParser<'a> {
         let mut last_end = self.peek().map_or(self.src.len(), |t| t.start);
         while let Some(tok) = self.peek() {
             if depth == 0 {
-                if stop_at_where && matches!(&tok.kind, TokKind::Ident(kw) if kw == "where") {
+                if stop_at_where && tok_ident(self.src, tok) == Some("where") {
                     break;
                 }
                 if stop_at.contains(&tok.kind) {

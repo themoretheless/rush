@@ -149,15 +149,18 @@ pub fn rope_into(mut x: f64_buf, pos: int, base: float) -> int {
   let n=len(x)
   if !n || n%2 || pos<0 || !finite(base) || base<=0.0 {return 0}
   let half=n/2
+  let step=pow(base,-2.0/float(n))
+  mut inv_freq=1.0
   for i in irange(0,half) {
     let a=x[2*i]
     let b=x[2*i+1]
     if !finite(a) || !finite(b) {return 0}
-    let angle=float(pos)/pow(base,float(2*i)/float(n))
+    let angle=float(pos)*inv_freq
     let c=cos(angle)
     let s=sin(angle)
     x[2*i]=a*c-b*s
     x[2*i+1]=a*s+b*c
+    inv_freq*=step
   }
   return 1
 }
@@ -503,17 +506,19 @@ pub fn apply_repetition_penalty_into(mut logits: f64_buf, recent_tokens: i64_buf
   if !n || !finite(penalty) || penalty<=0.0 {return 0}
   if penalty==1.0 {return 1}
   let m=len(recent_tokens)
+  if m==0 {return 1}
+  mut seen=u8_buf((n+7)/8)
+  let inv_pen=1.0/penalty
   for i in irange(0,m) {
     let tok=recent_tokens[i]
     if tok<0 || tok>=n {return 0}
-    mut seen=0
-    for j in irange(0,i) {
-      if recent_tokens[j]==tok {seen=1;break}
-    }
-    if !seen {
+    let byte_i=tok>>3
+    let bit=1<<(tok&7)
+    if (seen[byte_i]&bit)==0 {
+      seen[byte_i]=seen[byte_i]+bit
       let v=logits[tok]
       if !finite(v) {return 0}
-      logits[tok]=if v>0.0 {v/penalty} else {v*penalty}
+      logits[tok]=if v>0.0 {v*inv_pen} else {v*penalty}
     }
   }
   return 1

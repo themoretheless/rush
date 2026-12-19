@@ -245,3 +245,63 @@ trait Error {
         return 0
     }
 }
+
+// ===========================================================================
+// Free Generic Option / Result Combinators (#260)
+// ===========================================================================
+
+/// Converts `Option<T>` into `Result<T, E>`, mapping `None` to `Err(err)`.
+pub fn opt_ok_or<T, E>(o: Option<T>, err: E) -> Result<T, E> {
+    return match o {
+        Option.Some(v) => Result.Ok(v),
+        Option.None => Result.Err(err)
+    }
+}
+
+/// Converts `Result<T, E>` into `Option<T>`, discarding the error value.
+pub fn res_ok<T, E>(r: Result<T, E>) -> Option<T> {
+    return match r {
+        Result.Ok(v) => Option.Some(v),
+        Result.Err(_) => Option.None
+    }
+}
+
+/// Converts `Result<T, E>` into `Option<E>`, discarding the success value.
+pub fn res_err<T, E>(r: Result<T, E>) -> Option<E> {
+    return match r {
+        Result.Ok(_) => Option.None,
+        Result.Err(e) => Option.Some(e)
+    }
+}
+
+/// Returns `a` if it is `Some`, otherwise returns `b`.
+pub fn opt_or<T>(a: Option<T>, b: Option<T>) -> Option<T> {
+    return match a {
+        Option.Some(_) => a,
+        Option.None => b
+    }
+}
+
+/// Returns `a` if it is `Ok`, otherwise returns `b`.
+pub fn res_or<T, E>(a: Result<T, E>, b: Result<T, E>) -> Result<T, E> {
+    return match a {
+        Result.Ok(_) => a,
+        Result.Err(_) => b
+    }
+}
+
+/// Returns `b` if `a` is `Some`, otherwise `None`.
+pub fn opt_and<T, U>(a: Option<T>, b: Option<U>) -> Option<U> {
+    return match a {
+        Option.Some(_) => b,
+        Option.None => Option.None
+    }
+}
+
+/// Returns `b` if `a` is `Ok`, otherwise propagates `Err(e)`.
+pub fn res_and<T, U, E>(a: Result<T, E>, b: Result<U, E>) -> Result<U, E> {
+    return match a {
+        Result.Ok(_) => b,
+        Result.Err(e) => Result.Err(e)
+    }
+}

@@ -12,7 +12,7 @@
 | [json](../std/json.r) | Компактный JSON для скриптов и `--code-mode` | — |
 | [result](../std/result.r) | `Option<T>`, `Result<T, E>`, `trait Error` и оператор `?` | — |
 
-Прикладные библиотеки вынесены в пакеты workspace (`rush-pkg`): `packages/gfx` (2D/3D графика, кватернионы, меши, PNG), `packages/llm` (операции инференса, KV-кэш, GGUF), `packages/airbug` (тестирование, моки, бенчи), `packages/log`, `packages/otlp`, `packages/hub`, `packages/http`, `packages/json`, `packages/yaml`, `packages/serde`, `packages/crypto`, `packages/compress`, `packages/encoding`, `packages/time`, `packages/uuid`, `packages/lifecycle`, `packages/codegen`.
+Прикладные библиотеки вынесены в пакеты workspace (`rush-pkg`): `packages/gfx` (2D/3D графика, кватернионы, меши, PNG), `packages/llm` (операции инференса, KV-кэш, GGUF), `packages/airbug` (тестирование, моки, бенчи), `packages/log`, `packages/otlp`, `packages/hub`, `packages/http`, `packages/mail`, `packages/json`, `packages/yaml`, `packages/serde`, `packages/di`, `packages/crypto`, `packages/compress`, `packages/encoding`, `packages/time`, `packages/uuid`, `packages/lifecycle`, `packages/codegen`.
 
 ```sh
 make all

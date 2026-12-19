@@ -75,75 +75,130 @@ fn otel_join_path(base_path: str, suffix: str) -> str {
     return io_string(b, 0, bl + sl)
 }
 
+fn otel_has_ctl(s: str) -> int {
+    let n = len(s)
+    if n <= 0 { return 0 }
+    mut found = 0
+    region {
+        mut b = u8_buf(n + 2)
+        u8_write_str(b, 0, s)
+        mut i = 0
+        while i < n {
+            let c = b[i]
+            if c == 13 || c == 10 || c == 0 { found = 1; break }
+            i += 1
+        }
+    }
+    return found
+}
+
 pub fn otel_http_post_json(host: str, port: int, path: str, body: u8_buf, body_len: int, timeout_ms: int) -> int {
+    if body_len < 0 || body_len > len(body) { return -7 }
+    if len(path) == 0 || len(host) == 0 { return -7 }
+    if len(path) + len(host) + 128 > 512 { return -7 }
+    if otel_has_ctl(host) != 0 || otel_has_ctl(path) != 0 { return -7 }
     let fd = io_net_dial(host, port, timeout_ms)
     if fd < 0 { return -1 }
 
-    mut hdr = u8_buf(512)
-    mut p = u8_write_str(hdr, 0, "POST ")
-    p += u8_write_str(hdr, p, path)
-    p += u8_write_str(hdr, p, " HTTP/1.1")
-    hdr[p] = 13; hdr[p + 1] = 10; p += 2
-    p += u8_write_str(hdr, p, "Host: ")
-    p += u8_write_str(hdr, p, host)
-    hdr[p] = 13; hdr[p + 1] = 10; p += 2
-    p += u8_write_str(hdr, p, "Content-Type: application/json")
-    hdr[p] = 13; hdr[p + 1] = 10; p += 2
-    p += u8_write_str(hdr, p, "Content-Length: ")
-    p += u8_write_int(hdr, p, body_len)
-    hdr[p] = 13; hdr[p + 1] = 10; p += 2
-    p += u8_write_str(hdr, p, "Connection: close")
-    hdr[p] = 13; hdr[p + 1] = 10; p += 2
-    hdr[p] = 13; hdr[p + 1] = 10; p += 2
+    mut status = -4
+    region {
+        mut hdr = u8_buf(512)
+        mut p = u8_write_str(hdr, 0, "POST ")
+        p += u8_write_str(hdr, p, path)
+        p += u8_write_str(hdr, p, " HTTP/1.1")
+        hdr[p] = 13; hdr[p + 1] = 10; p += 2
+        p += u8_write_str(hdr, p, "Host: ")
+        p += u8_write_str(hdr, p, host)
+        hdr[p] = 13; hdr[p + 1] = 10; p += 2
+        p += u8_write_str(hdr, p, "Content-Type: application/json")
+        hdr[p] = 13; hdr[p + 1] = 10; p += 2
+        p += u8_write_str(hdr, p, "Content-Length: ")
+        p += u8_write_int(hdr, p, body_len)
+        hdr[p] = 13; hdr[p + 1] = 10; p += 2
+        p += u8_write_str(hdr, p, "Connection: close")
+        hdr[p] = 13; hdr[p + 1] = 10; p += 2
+        hdr[p] = 13; hdr[p + 1] = 10; p += 2
 
-    mut sent = 0
-    while sent < p {
-        let wn = io_net_write(fd, hdr, sent, p - sent, timeout_ms)
-        if wn <= 0 { io_close(fd); return -2 }
-        sent += wn
+        mut sent = 0
+        mut werr = 0
+        while sent < p {
+            let wn = io_net_write(fd, hdr, sent, p - sent, timeout_ms)
+            if wn <= 0 { werr = -2; break }
+            sent += wn
+        }
+        if werr == 0 {
+            sent = 0
+            while sent < body_len {
+                let wn = io_net_write(fd, body, sent, body_len - sent, timeout_ms)
+                if wn <= 0 { werr = -3; break }
+                sent += wn
+            }
+        }
+        if werr != 0 {
+            status = werr
+        } else {
+            mut resp = u8_buf(256)
+            mut rn = 0
+            while rn < 12 {
+                let nr = io_net_read(fd, resp, rn, 255 - rn, timeout_ms)
+                if nr <= 0 { break }
+                rn += nr
+            }
+            if rn < 12 {
+                status = -4
+            } else if u8_eq(resp, 0, 9, "HTTP/1.1 ") == 0 && u8_eq(resp, 0, 9, "HTTP/1.0 ") == 0 {
+                status = -5
+            } else {
+                let d0 = resp[9] - 48
+                let d1 = resp[10] - 48
+                let d2 = resp[11] - 48
+                if d0 < 0 || d0 > 9 || d1 < 0 || d1 > 9 || d2 < 0 || d2 > 9 {
+                    status = -6
+                } else {
+                    status = d0 * 100 + d1 * 10 + d2
+                }
+            }
+        }
     }
-
-    sent = 0
-    while sent < body_len {
-        let wn = io_net_write(fd, body, sent, body_len - sent, timeout_ms)
-        if wn <= 0 { io_close(fd); return -3 }
-        sent += wn
-    }
-
-    mut resp = u8_buf(256)
-    let rn = io_net_read(fd, resp, 0, 255, timeout_ms)
     io_close(fd)
-    if rn < 12 { return -4 }
-    if u8_eq(resp, 0, 9, "HTTP/1.1 ") == 0 && u8_eq(resp, 0, 9, "HTTP/1.0 ") == 0 {
-        return -5
-    }
-    let d0 = resp[9] - 48
-    let d1 = resp[10] - 48
-    let d2 = resp[11] - 48
-    if d0 < 0 || d0 > 9 || d1 < 0 || d1 > 9 || d2 < 0 || d2 > 9 { return -6 }
-    return d0 * 100 + d1 * 10 + d2
+    return status
 }
 
 pub fn otel_export_traces(ep: OtelEndpoint, tr: OtelTracer, timeout_ms: int) -> int {
     if ep.valid == 0 { return -1 }
-    mut w = jw_new(262144, 32)
-    if otel_encode_traces_json(tr, w) != 0 { return -2 }
-    let path = otel_join_path(ep.base_path, "/v1/traces")
-    return otel_http_post_json(ep.host, ep.port, path, w.buf, jw_len(w), timeout_ms)
+    mut rc = -2
+    region {
+        mut w = jw_new(262144, 32)
+        if otel_encode_traces_json(tr, w) == 0 {
+            let path = otel_join_path(ep.base_path, "/v1/traces")
+            rc = otel_http_post_json(ep.host, ep.port, path, w.buf, jw_len(w), timeout_ms)
+        }
+    }
+    return rc
 }
 
 pub fn otel_export_logs(ep: OtelEndpoint, b: OtelLogBatch, timeout_ms: int) -> int {
     if ep.valid == 0 { return -1 }
-    mut w = jw_new(262144, 32)
-    if otel_encode_logs_json(b, w) != 0 { return -2 }
-    let path = otel_join_path(ep.base_path, "/v1/logs")
-    return otel_http_post_json(ep.host, ep.port, path, w.buf, jw_len(w), timeout_ms)
+    mut rc = -2
+    region {
+        mut w = jw_new(262144, 32)
+        if otel_encode_logs_json(b, w) == 0 {
+            let path = otel_join_path(ep.base_path, "/v1/logs")
+            rc = otel_http_post_json(ep.host, ep.port, path, w.buf, jw_len(w), timeout_ms)
+        }
+    }
+    return rc
 }
 
 pub fn otel_export_metrics(ep: OtelEndpoint, m: OtelMeter, timeout_ms: int) -> int {
     if ep.valid == 0 { return -1 }
-    mut w = jw_new(262144, 32)
-    if otel_encode_metrics_json(m, w) != 0 { return -2 }
-    let path = otel_join_path(ep.base_path, "/v1/metrics")
-    return otel_http_post_json(ep.host, ep.port, path, w.buf, jw_len(w), timeout_ms)
+    mut rc = -2
+    region {
+        mut w = jw_new(262144, 32)
+        if otel_encode_metrics_json(m, w) == 0 {
+            let path = otel_join_path(ep.base_path, "/v1/metrics")
+            rc = otel_http_post_json(ep.host, ep.port, path, w.buf, jw_len(w), timeout_ms)
+        }
+    }
+    return rc
 }

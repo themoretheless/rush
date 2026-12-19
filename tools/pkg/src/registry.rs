@@ -211,6 +211,10 @@ pub struct TransparencyLogEntry {
     pub published_at_secs: u64,
     /// Hash-chained digest committing to all fields above.
     pub entry_hash: ContentHash,
+    /// Optional signer key id (`sha256:<64-hex>`).
+    pub signer_key_id: Option<String>,
+    /// Optional Ed25519 release signature (`ed25519:<128-hex>`).
+    pub signature: Option<String>,
 }
 
 /// Verification summary returned by [`SparseRegistry::verify_transparency_log`].
@@ -268,9 +272,27 @@ impl SparseRegistry {
         version_override: Option<Version>,
         published_at_secs: u64,
     ) -> Result<PublishReport, RegistryError> {
+        self.publish_dir_signed(pkg_dir, version_override, published_at_secs, None)
+    }
+
+    /// Validates, SemVer-checks, archives, indexes, and optionally signs a package release.
+    #[allow(clippy::result_large_err)]
+    pub fn publish_dir_signed(
+        &self,
+        pkg_dir: &Path,
+        version_override: Option<Version>,
+        published_at_secs: u64,
+        signing_key: Option<&crate::crypto::Ed25519SigningKey>,
+    ) -> Result<PublishReport, RegistryError> {
         let files = read_dir_tree(pkg_dir)?;
         let source_hint = format!("sparse+{}#", self.root.display());
-        self.publish_files_with_source(files, version_override, published_at_secs, &source_hint)
+        self.publish_files_with_source(
+            files,
+            version_override,
+            published_at_secs,
+            &source_hint,
+            signing_key,
+        )
     }
 
     /// Validates and commits an uploaded `RPKG1` archive into the sparse index, blob store,
@@ -288,7 +310,7 @@ impl SparseRegistry {
             None => decode_rpkg_entries(rpkg_bytes, "http-publish")?,
         };
         let source_hint = format!("sparse+{}#", self.root.display());
-        self.publish_files_with_source(files, version_override, published_at_secs, &source_hint)
+        self.publish_files_with_source(files, version_override, published_at_secs, &source_hint, None)
     }
 
     /// Validates, SemVer-checks, archives, indexes, and transparency-logs an in-memory file tree.
@@ -300,7 +322,7 @@ impl SparseRegistry {
         published_at_secs: u64,
     ) -> Result<PublishReport, RegistryError> {
         let source_hint = format!("sparse+{}#", self.root.display());
-        self.publish_files_with_source(files, version_override, published_at_secs, &source_hint)
+        self.publish_files_with_source(files, version_override, published_at_secs, &source_hint, None)
     }
 
     #[allow(clippy::result_large_err)]
@@ -310,6 +332,7 @@ impl SparseRegistry {
         version_override: Option<Version>,
         published_at_secs: u64,
         source_prefix: &str,
+        signing_key: Option<&crate::crypto::Ed25519SigningKey>,
     ) -> Result<PublishReport, RegistryError> {
         let mut manifest = parse_manifest_from_pkg_files(&files, "package directory")?;
         if let Some(ver) = version_override {
@@ -408,6 +431,23 @@ impl SparseRegistry {
             &api_hash,
             published_at_secs,
         );
+        let (signer_key_id, signature) = match signing_key {
+            Some(sk) => {
+                let msg = crate::crypto::release_sig_message(
+                    &entry.package,
+                    &entry.version,
+                    &content_hash,
+                    &api_hash,
+                    published_at_secs,
+                );
+                let sig = sk.sign(&msg);
+                (
+                    Some(sk.verifying_key().key_id()),
+                    Some(sig.to_prefixed_hex()),
+                )
+            }
+            None => (None, None),
+        };
         let log_entry = TransparencyLogEntry {
             seq: log_seq,
             prev_hash,
@@ -417,6 +457,8 @@ impl SparseRegistry {
             api_hash,
             published_at_secs,
             entry_hash,
+            signer_key_id,
+            signature,
         };
         append_ndjson_line(
             &self.transparency_log_path(),
@@ -486,8 +528,20 @@ impl SparseRegistry {
     /// Verifies the full Transparency Log hash chain and the Merkle integrity of all referenced `.rpkg` blobs.
     #[allow(clippy::result_large_err)]
     pub fn verify_transparency_log(&self) -> Result<TransparencyLogReport, RegistryError> {
+        self.verify_transparency_log_with_keys(&[], false)
+    }
+
+    /// Verifies the Transparency Log hash chain, blob integrity, and optional Ed25519 signatures.
+    #[allow(clippy::result_large_err)]
+    pub fn verify_transparency_log_with_keys(
+        &self,
+        trusted_keys: &[crate::crypto::Ed25519VerifyingKey],
+        require_signatures: bool,
+    ) -> Result<TransparencyLogReport, RegistryError> {
         let entries = self.read_transparency_log()?;
-        verify_tlog_entries(&entries, |hash| self.read_verified_archive(hash))
+        verify_tlog_entries(&entries, trusted_keys, require_signatures, |hash| {
+            self.read_verified_archive(hash)
+        })
     }
 
     #[allow(clippy::result_large_err)]
@@ -729,6 +783,16 @@ impl HttpSparseRegistry {
     /// Fetches `log/transparency.ndjson` and verifies the full hash chain and all referenced `.rpkg` blobs.
     #[allow(clippy::result_large_err)]
     pub fn verify_transparency_log(&self) -> Result<TransparencyLogReport, RegistryError> {
+        self.verify_transparency_log_with_keys(&[], false)
+    }
+
+    /// Fetches and verifies the Transparency Log with optional Ed25519 signature enforcement.
+    #[allow(clippy::result_large_err)]
+    pub fn verify_transparency_log_with_keys(
+        &self,
+        trusted_keys: &[crate::crypto::Ed25519VerifyingKey],
+        require_signatures: bool,
+    ) -> Result<TransparencyLogReport, RegistryError> {
         let (data_path, etag_path) = self.cached_tlog_paths();
         let (raw_opt, _status) =
             self.fetch_ndjson_with_etag("log/transparency.ndjson", &data_path, &etag_path)?;
@@ -736,7 +800,9 @@ impl HttpSparseRegistry {
             Some(raw) => decode_tlog_ndjson(&raw)?,
             None => Vec::new(),
         };
-        verify_tlog_entries(&entries, |hash| self.fetch_verified_archive(hash))
+        verify_tlog_entries(&entries, trusted_keys, require_signatures, |hash| {
+            self.fetch_verified_archive(hash)
+        })
     }
 
     /// Validates, SemVer-checks, archives as `RPKG1`, and publishes a package directory
@@ -967,6 +1033,23 @@ impl RegistryEndpoint {
         }
     }
 
+    /// Verifies the endpoint's Transparency Log with optional trusted Ed25519 key enforcement.
+    #[allow(clippy::result_large_err)]
+    pub fn verify_transparency_log_with_keys(
+        &self,
+        trusted_keys: &[crate::crypto::Ed25519VerifyingKey],
+        require_signatures: bool,
+    ) -> Result<TransparencyLogReport, RegistryError> {
+        match self {
+            Self::Local(reg) => {
+                reg.verify_transparency_log_with_keys(trusted_keys, require_signatures)
+            }
+            Self::Http(reg) => {
+                reg.verify_transparency_log_with_keys(trusted_keys, require_signatures)
+            }
+        }
+    }
+
     /// Publishes a package directory to this registry endpoint (locally or via HTTP(S) `POST`).
     #[allow(clippy::result_large_err)]
     pub fn publish_dir(
@@ -976,8 +1059,23 @@ impl RegistryEndpoint {
         published_at_secs: u64,
         auth_token: Option<&str>,
     ) -> Result<PublishReport, RegistryError> {
+        self.publish_dir_signed(pkg_dir, version_override, published_at_secs, auth_token, None)
+    }
+
+    /// Publishes a package directory with an optional Ed25519 release signature (local registry).
+    #[allow(clippy::result_large_err)]
+    pub fn publish_dir_signed(
+        &self,
+        pkg_dir: &Path,
+        version_override: Option<Version>,
+        published_at_secs: u64,
+        auth_token: Option<&str>,
+        signing_key: Option<&crate::crypto::Ed25519SigningKey>,
+    ) -> Result<PublishReport, RegistryError> {
         match self {
-            Self::Local(reg) => reg.publish_dir(pkg_dir, version_override, published_at_secs),
+            Self::Local(reg) => {
+                reg.publish_dir_signed(pkg_dir, version_override, published_at_secs, signing_key)
+            }
             Self::Http(reg) => {
                 reg.publish_dir(pkg_dir, version_override, published_at_secs, auth_token)
             }
@@ -1172,6 +1270,8 @@ fn decode_tlog_ndjson(raw: &str) -> Result<Vec<TransparencyLogEntry>, RegistryEr
 #[allow(clippy::result_large_err)]
 fn verify_tlog_entries<F>(
     entries: &[TransparencyLogEntry],
+    trusted_keys: &[crate::crypto::Ed25519VerifyingKey],
+    require_signatures: bool,
     mut load_blob: F,
 ) -> Result<TransparencyLogReport, RegistryError>
 where
@@ -1207,6 +1307,46 @@ where
             return Err(RegistryError::TransparencyLogTampered(format!(
                 "entry_hash mismatch at seq {} (expected {}, got {})",
                 entry.seq, recomputed, entry.entry_hash
+            )));
+        }
+
+        if let (Some(kid), Some(sig_s)) = (&entry.signer_key_id, &entry.signature) {
+            if !trusted_keys.is_empty() {
+                let vk = trusted_keys
+                    .iter()
+                    .find(|k| k.key_id() == *kid)
+                    .ok_or_else(|| {
+                        RegistryError::TransparencyLogTampered(format!(
+                            "untrusted signer_key_id '{kid}' at seq {}",
+                            entry.seq
+                        ))
+                    })?;
+                let sig = crate::crypto::Ed25519Signature::from_prefixed_hex(sig_s).map_err(
+                    |e| {
+                        RegistryError::TransparencyLogTampered(format!(
+                            "invalid signature at seq {}: {e}",
+                            entry.seq
+                        ))
+                    },
+                )?;
+                let msg = crate::crypto::release_sig_message(
+                    &entry.package,
+                    &entry.version,
+                    &entry.content_hash,
+                    &entry.api_hash,
+                    entry.published_at_secs,
+                );
+                vk.verify(&msg, &sig).map_err(|e| {
+                    RegistryError::TransparencyLogTampered(format!(
+                        "signature verification failed at seq {}: {e}",
+                        entry.seq
+                    ))
+                })?;
+            }
+        } else if require_signatures {
+            return Err(RegistryError::TransparencyLogTampered(format!(
+                "missing required release signature at seq {}",
+                entry.seq
             )));
         }
 
@@ -1524,7 +1664,18 @@ fn http_post_curl(
     let tmp_path =
         std::env::temp_dir().join(format!("rush_pkg_upload_{}_{seq}.rpkg", std::process::id()));
     let _guard = TempFileGuard(tmp_path.clone());
-    fs::write(&tmp_path, body).map_err(|e| RegistryError::io(&tmp_path, &e))?;
+    let write_tmp = (|| -> std::io::Result<()> {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp_path)?;
+        f.write_all(body)
+    })();
+    write_tmp.map_err(|e| RegistryError::io(&tmp_path, &e))?;
 
     let mut cfg = String::from("header = \"Content-Type: application/octet-stream\"\n");
     if let Some(tok) = token {
@@ -1532,7 +1683,11 @@ fn http_post_curl(
         cfg.push_str(&format!("header = \"Authorization: Bearer {escaped}\"\n"));
     }
     for (k, v) in extra_headers {
-        if let Some(clean_v) = sanitize_header_value(v, MAX_AUTH_TOKEN_BYTES) {
+        let valid_name = !k.is_empty()
+            && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if valid_name
+            && let Some(clean_v) = sanitize_header_value(v, MAX_AUTH_TOKEN_BYTES)
+        {
             let escaped = clean_v.replace('\\', "\\\\").replace('"', "\\\"");
             cfg.push_str(&format!("header = \"{k}: {escaped}\"\n"));
         }
@@ -2035,6 +2190,14 @@ fn encode_tlog_entry(e: &TransparencyLogEntry) -> String {
         e.published_at_secs
     ));
     push_json_str(&mut out, &e.entry_hash.to_string());
+    if let Some(ref kid) = e.signer_key_id {
+        out.push_str(",\"signer_key_id\":");
+        push_json_str(&mut out, kid);
+    }
+    if let Some(ref sig) = e.signature {
+        out.push_str(",\"signature\":");
+        push_json_str(&mut out, sig);
+    }
     out.push('}');
     out
 }
@@ -2063,6 +2226,14 @@ fn decode_tlog_entry(line: &str, line_no: usize) -> Result<TransparencyLogEntry,
         entry_hash: json_req_str(&obj, "entry_hash")?
             .parse()
             .map_err(|e| RegistryError::Parse(format!("invalid entry_hash: {e}")))?,
+        signer_key_id: match obj.get("signer_key_id") {
+            Some(JsonVal::Str(s)) => Some(s.clone()),
+            _ => None,
+        },
+        signature: match obj.get("signature") {
+            Some(JsonVal::Str(s)) => Some(s.clone()),
+            _ => None,
+        },
     })
 }
 
@@ -2370,11 +2541,17 @@ impl<'a> JsonParser<'a> {
                     other => return Err(format!("unsupported JSON escape '\\{}'", other as char)),
                 }
             } else {
-                let s = std::str::from_utf8(&self.bytes[self.pos..])
+                let start = self.pos;
+                while self.pos < self.bytes.len() {
+                    let c = self.bytes[self.pos];
+                    if c == b'"' || c == b'\\' {
+                        break;
+                    }
+                    self.pos += 1;
+                }
+                let chunk = std::str::from_utf8(&self.bytes[start..self.pos])
                     .map_err(|_| "invalid UTF-8 in JSON string".to_string())?;
-                let ch = s.chars().next().ok_or("unexpected EOF")?;
-                out.push(ch);
-                self.pos += ch.len_utf8();
+                out.push_str(chunk);
             }
         }
         Err("unterminated JSON string".to_string())

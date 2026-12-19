@@ -618,6 +618,35 @@ fn run_all_tests() -> int {
     if rc != 0 { return rc }
     rc = test_iso_week_calendar_and_dst_math()
     if rc != 0 { return rc }
+    rc = test_mock_clock()
+    if rc != 0 { return rc }
+    return 0
+}
+
+fn test_mock_clock() -> int {
+    mut clk = mock_clock_new(1700000000, 1500000000) // normalizes to +1s, 500ms
+    let t0 = mock_clock_instant(clk)
+    let d0 = mock_clock_now_utc(clk)
+    if d0.unix_secs != 1700000001 || d0.nsec != 500000000 { return 901 }
+    if t0.mono_ns != 0 { return 902 }
+
+    let _a1 = mock_clock_advance_ms(clk, 750) // carry to +2s, 250ms
+    let d1 = mock_clock_now_utc(clk)
+    if d1.unix_secs != 1700000002 || d1.nsec != 250000000 { return 903 }
+
+    let _a2 = mock_clock_advance_secs(clk, 5)
+    let t1 = mock_clock_instant(clk)
+    if dur_ns(instant_diff(t1, t0)) != 5750000000 { return 904 }
+
+    // Wall-clock jump must NOT alter monotonic Instant
+    let _j = mock_clock_set_utc(clk, 1600000000, 123)
+    if mock_clock_instant(clk).mono_ns != 5750000000 { return 905 }
+    if mock_clock_now_utc(clk).unix_secs != 1600000000 { return 906 }
+
+    // Convert mock clock time into a fixed timezone offset
+    let z = tz_fixed("MSK", 10800)
+    let dz = mock_clock_now_in_tz(clk, z)
+    if dz.offset_sec != 10800 || dz.unix_secs != 1600000000 { return 907 }
     return 0
 }
 

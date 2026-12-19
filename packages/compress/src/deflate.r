@@ -114,10 +114,8 @@ pub fn deflate_raw_encode(
     if n > 0 {
         mut head = i64_buf(4096)
         mut prev = i64_buf(32768)
-        mut i = 0
-        while i < 4096 { head[i] = -1; i += 1 }
-        i = 0
-        while i < 32768 { prev[i] = -1; i += 1 }
+        buf_fill(head, -1)
+        buf_fill(prev, -1)
 
         mut w = compress_inflate_work_new(0, 0)
         mut pos = 0

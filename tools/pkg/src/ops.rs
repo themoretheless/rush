@@ -76,6 +76,8 @@ pub enum OpsError {
     },
     /// Invalid CLI or API argument.
     InvalidArgument(String),
+    /// Ed25519 signature or certificate verification error.
+    Signature(String),
     /// Native Rush compiler/runtime returned a non-zero exit code.
     CompilerFailed {
         /// Combined compiler stderr/stdout diagnostic output.
@@ -127,6 +129,7 @@ impl fmt::Display for OpsError {
                 "offline cache miss for {package}@{version} ({hash}): run `rush pkg sync` online or pass `--vendor-dir`"
             ),
             Self::InvalidArgument(msg) => write!(f, "invalid argument: {msg}"),
+            Self::Signature(msg) => write!(f, "signature error: {msg}"),
             Self::CompilerFailed { message } => write!(f, "{message}"),
         }
     }
@@ -361,6 +364,10 @@ pub struct VerifyOptions {
     pub check_remote_tags: bool,
     /// Verify cryptographic tag signatures via `git verify-tag` (implies `check_remote_tags`).
     pub verify_signatures: bool,
+    /// Trusted Ed25519 verifying keys for locked package signatures.
+    pub trusted_keys: Vec<crate::crypto::Ed25519VerifyingKey>,
+    /// Require every locked package to carry a valid Ed25519 signature.
+    pub require_signed_packages: bool,
 }
 
 /// Summary returned by [`verify_project`] and [`verify_project_with_options`].
@@ -499,7 +506,8 @@ pub fn init_project_with_kind(
     let manifest = format!(
         "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nlang = \">= 1.2.0\"\n{tail_sections}"
     );
-    fs::write(&manifest_path, manifest).map_err(|e| OpsError::io(&manifest_path, &e))?;
+    crate::store::write_atomic_file(&manifest_path, manifest.as_bytes())
+        .map_err(|e| OpsError::io(&manifest_path, &e))?;
 
     let entry_path = dir.join(entry_rel);
     if !entry_path.exists() {
@@ -608,7 +616,8 @@ pub fn add_dependency(dir: &Path, spec: &AddDepSpec) -> Result<PackageManifest, 
     let parsed = PackageManifest::parse_manifest_file(file_name, &updated)?;
     parsed.validate(true)?;
 
-    fs::write(&manifest_path, updated).map_err(|e| OpsError::io(&manifest_path, &e))?;
+    crate::store::write_atomic_file(&manifest_path, updated.as_bytes())
+        .map_err(|e| OpsError::io(&manifest_path, &e))?;
     Ok(parsed)
 }
 
@@ -1236,7 +1245,7 @@ pub fn sync_project(paths: &ProjectPaths, opts: &SyncOptions) -> Result<SyncRepo
         let new_toml = new_lock.to_toml_string();
         let old_toml = existing_lock.as_ref().map(Lockfile::to_toml_string);
         if old_toml.as_deref() != Some(new_toml.as_str()) {
-            fs::write(paths.lockfile_path(), new_toml)
+            crate::store::write_atomic_file(&paths.lockfile_path(), new_toml.as_bytes())
                 .map_err(|e| OpsError::io(paths.lockfile_path(), &e))?;
             true
         } else {
@@ -1291,7 +1300,7 @@ pub fn update_project(
     let wrote_lockfile = if opts.dry_run {
         false
     } else {
-        fs::write(paths.lockfile_path(), new_lock.to_toml_string())
+        crate::store::write_atomic_file(&paths.lockfile_path(), new_lock.to_toml_string().as_bytes())
             .map_err(|e| OpsError::io(paths.lockfile_path(), &e))?;
         true
     };
@@ -1382,6 +1391,8 @@ pub fn verify_project(
         &VerifyOptions {
             check_remote_tags,
             verify_signatures: false,
+            trusted_keys: Vec::new(),
+            require_signed_packages: false,
         },
     )
 }
@@ -1435,6 +1446,39 @@ pub fn verify_project_with_options(
 
         cas.get_tree(&pkg.content_hash)?;
         verified_packages += 1;
+
+        if let (Some(kid), Some(sig_s)) = (&pkg.signer_key_id, &pkg.signature) {
+            if !opts.trusted_keys.is_empty() {
+                let vk = opts
+                    .trusted_keys
+                    .iter()
+                    .find(|k| k.key_id() == *kid)
+                    .ok_or_else(|| {
+                        OpsError::Signature(format!(
+                            "untrusted signer_key_id '{kid}' for package {}@{}",
+                            pkg.id, pkg.version
+                        ))
+                    })?;
+                let sig = crate::crypto::Ed25519Signature::from_prefixed_hex(sig_s)
+                    .map_err(|e| OpsError::Signature(format!("invalid signature for {}@{}: {e}", pkg.id, pkg.version)))?;
+                let msg = format!(
+                    "rush-pkg-sig-v1\0{}\0{}\0{}\0{}",
+                    pkg.id, pkg.version, pkg.content_hash, pkg.api_hash
+                );
+                vk.verify(msg.as_bytes(), &sig).map_err(|e| {
+                    OpsError::Signature(format!(
+                        "signature verification failed for {}@{}: {e}",
+                        pkg.id, pkg.version
+                    ))
+                })?;
+                verified_signatures += 1;
+            }
+        } else if opts.require_signed_packages {
+            return Err(OpsError::Signature(format!(
+                "missing required Ed25519 signature for package {}@{}",
+                pkg.id, pkg.version
+            )));
+        }
 
         if check_tags
             && let Some(parsed) = parse_locked_git_source(&pkg.source)
@@ -2244,7 +2288,8 @@ pub struct RunReport {
 }
 
 /// Discovers the native Rush compiler (`rush` / `rush-asm`) from explicit path,
-/// `$RUSH_BIN`, sibling workspace `../rush/build/`, or `$PATH`.
+/// `$RUSH_BIN`, relative to the running `pkg` binary (`exe_dir`, `../`, `../bin`,
+/// `../../bin`), sibling workspace `../rush/build/`, or `$PATH`.
 #[allow(clippy::result_large_err)]
 pub fn discover_rush_compiler(explicit: Option<&Path>) -> Result<PathBuf, OpsError> {
     if let Some(p) = explicit {
@@ -2262,13 +2307,25 @@ pub fn discover_rush_compiler(explicit: Option<&Path>) -> Result<PathBuf, OpsErr
             return Ok(p);
         }
     }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(exe_dir) = exe.parent()
-    {
-        for name in ["rush", "rush-asm"] {
-            let candidate = exe_dir.join(name);
-            if candidate.is_file() {
-                return Ok(candidate);
+    if let Ok(raw_exe) = std::env::current_exe() {
+        let exe = std::fs::canonicalize(&raw_exe).unwrap_or(raw_exe);
+        if let Some(exe_dir) = exe.parent() {
+            let candidates = [
+                Some(exe_dir.to_path_buf()),
+                exe_dir.parent().map(Path::to_path_buf),
+                exe_dir.parent().map(|p| p.join("bin")),
+                exe_dir
+                    .parent()
+                    .and_then(Path::parent)
+                    .map(|p| p.join("bin")),
+            ];
+            for dir in candidates.into_iter().flatten() {
+                for name in ["rush", "rush-asm"] {
+                    let candidate = dir.join(name);
+                    if candidate.is_file() {
+                        return Ok(candidate);
+                    }
+                }
             }
         }
     }

@@ -119,7 +119,9 @@ pub fn serde_emit_json_for(mut o: CgOut, src: u8_buf, sc: CodegenSchema, si: int
             cg_emit_str(o, "(src, r)"); cg_emit_nl(o)
         }
         if k < 62 {
-            cg_emit_str(o, "            mask = mask + (1 << "); cg_emit_int(o, k); cg_emit_str(o, ")"); cg_emit_nl(o)
+            cg_emit_str(o, "            if (mask & (1 << "); cg_emit_int(o, k)
+            cg_emit_str(o, ")) == 0 { mask = mask + (1 << "); cg_emit_int(o, k)
+            cg_emit_str(o, ") }"); cg_emit_nl(o)
         }
         cg_emit_str(o, "        }"); cg_emit_nl(o)
         k += 1
@@ -141,35 +143,45 @@ pub fn serde_emit_json_for(mut o: CgOut, src: u8_buf, sc: CodegenSchema, si: int
     cg_emit_str(o, "    return 0"); cg_emit_nl(o)
     cg_emit_str(o, "}"); cg_emit_nl(o); cg_emit_nl(o)
 
-    // 5. ${T}_from_json_tape
+    // 5. ${T}_from_json_tape (single-pass O(K) scan)
     cg_emit_str(o, "pub fn "); cg_emit_struct_name(o, src, sc, si)
     cg_emit_str(o, "_from_json_tape(src: u8_buf, t: JsonTape, obj_idx: int, mut out: ")
     cg_emit_struct_name(o, src, sc, si); cg_emit_str(o, ") -> int {"); cg_emit_nl(o)
     cg_emit_str(o, "    if obj_idx < 0 || json_tape_kind(t, obj_idx) != 8 { return 9 }"); cg_emit_nl(o)
-    k = 0
-    while k < fc {
-        let fi = fs + k
-        let fk = sc.f_kind[fi]
-        cg_emit_str(o, "    let jfi_"); cg_emit_int(o, k)
-        cg_emit_str(o, " = json_tape_obj_get(src, t, obj_idx, ")
-        cg_emit_qstr_slice(o, src, sc.f_name_off[fi], sc.f_name_len[fi])
-        cg_emit_str(o, ")"); cg_emit_nl(o)
-        cg_emit_str(o, "    if jfi_"); cg_emit_int(o, k); cg_emit_str(o, " >= 0 {"); cg_emit_nl(o)
-        if fk == 8 {
-            cg_emit_str(o, "        mut jsub_"); cg_emit_int(o, k); cg_emit_str(o, " = ")
-            cg_emit_field_type(o, src, sc, fi); cg_emit_str(o, "_default()"); cg_emit_nl(o)
-            cg_emit_str(o, "        "); cg_emit_field_type(o, src, sc, fi)
-            cg_emit_str(o, "_from_json_tape(src, t, jfi_"); cg_emit_int(o, k)
-            cg_emit_str(o, ", jsub_"); cg_emit_int(o, k); cg_emit_str(o, ")"); cg_emit_nl(o)
-            cg_emit_str(o, "        out."); cg_emit_field_name(o, src, sc, fi)
-            cg_emit_str(o, " = jsub_"); cg_emit_int(o, k); cg_emit_nl(o)
-        } else {
-            cg_emit_str(o, "        out."); cg_emit_field_name(o, src, sc, fi)
-            cg_emit_str(o, " = json_tape_field_"); cg_emit_field_type(o, src, sc, fi)
-            cg_emit_str(o, "(src, t, jfi_"); cg_emit_int(o, k); cg_emit_str(o, ")"); cg_emit_nl(o)
+    if fc > 0 {
+        cg_emit_str(o, "    let jend = t.a[obj_idx]"); cg_emit_nl(o)
+        cg_emit_str(o, "    mut jcur = obj_idx + 1"); cg_emit_nl(o)
+        cg_emit_str(o, "    while jcur < jend {"); cg_emit_nl(o)
+        cg_emit_str(o, "        let jvi = jcur + 1"); cg_emit_nl(o)
+        cg_emit_str(o, "        let jklen = t.b[jcur]"); cg_emit_nl(o)
+        k = 0
+        while k < fc {
+            let fi = fs + k
+            let fk = sc.f_kind[fi]
+            let flen = sc.f_name_len[fi]
+            if k == 0 { cg_emit_str(o, "        if ") } else { cg_emit_str(o, "        else if ") }
+            cg_emit_str(o, "jklen == "); cg_emit_int(o, flen)
+            cg_emit_str(o, " && json_tape_str_eq(src, t, jcur, ")
+            cg_emit_qstr_slice(o, src, sc.f_name_off[fi], flen)
+            cg_emit_str(o, ") != 0 {"); cg_emit_nl(o)
+            if fk == 8 {
+                cg_emit_str(o, "            mut jsub = ")
+                cg_emit_field_type(o, src, sc, fi); cg_emit_str(o, "_default()"); cg_emit_nl(o)
+                cg_emit_str(o, "            let jerr = "); cg_emit_field_type(o, src, sc, fi)
+                cg_emit_str(o, "_from_json_tape(src, t, jvi, jsub)"); cg_emit_nl(o)
+                cg_emit_str(o, "            if jerr != 0 { return jerr }"); cg_emit_nl(o)
+                cg_emit_str(o, "            out."); cg_emit_field_name(o, src, sc, fi)
+                cg_emit_str(o, " = jsub"); cg_emit_nl(o)
+            } else {
+                cg_emit_str(o, "            out."); cg_emit_field_name(o, src, sc, fi)
+                cg_emit_str(o, " = json_tape_field_"); cg_emit_field_type(o, src, sc, fi)
+                cg_emit_str(o, "(src, t, jvi)"); cg_emit_nl(o)
+            }
+            cg_emit_str(o, "        }"); cg_emit_nl(o)
+            k += 1
         }
+        cg_emit_str(o, "        jcur = json_tape_next(t, jvi)"); cg_emit_nl(o)
         cg_emit_str(o, "    }"); cg_emit_nl(o)
-        k += 1
     }
     cg_emit_str(o, "    return 0"); cg_emit_nl(o)
     cg_emit_str(o, "}"); cg_emit_nl(o); cg_emit_nl(o)
@@ -255,7 +267,9 @@ pub fn serde_emit_yaml_for(mut o: CgOut, src: u8_buf, sc: CodegenSchema, si: int
             cg_emit_str(o, "(src, r, base_indent)"); cg_emit_nl(o)
         }
         if k < 62 {
-            cg_emit_str(o, "            mask = mask + (1 << "); cg_emit_int(o, k); cg_emit_str(o, ")"); cg_emit_nl(o)
+            cg_emit_str(o, "            if (mask & (1 << "); cg_emit_int(o, k)
+            cg_emit_str(o, ")) == 0 { mask = mask + (1 << "); cg_emit_int(o, k)
+            cg_emit_str(o, ") }"); cg_emit_nl(o)
         }
         cg_emit_str(o, "        }"); cg_emit_nl(o)
         k += 1
@@ -277,36 +291,47 @@ pub fn serde_emit_yaml_for(mut o: CgOut, src: u8_buf, sc: CodegenSchema, si: int
     cg_emit_str(o, "    return 0"); cg_emit_nl(o)
     cg_emit_str(o, "}"); cg_emit_nl(o); cg_emit_nl(o)
 
-    // 5. ${T}_from_yaml_tape
+    // 5. ${T}_from_yaml_tape (single-pass O(K) scan)
     cg_emit_str(o, "pub fn "); cg_emit_struct_name(o, src, sc, si)
     cg_emit_str(o, "_from_yaml_tape(src: u8_buf, t: YamlTape, map_idx0: int, mut out: ")
     cg_emit_struct_name(o, src, sc, si); cg_emit_str(o, ") -> int {"); cg_emit_nl(o)
     cg_emit_str(o, "    let map_idx = yaml_tape_resolve(t, map_idx0)"); cg_emit_nl(o)
     cg_emit_str(o, "    if map_idx < 0 || yaml_tape_kind(t, map_idx) != 8 { return 9 }"); cg_emit_nl(o)
-    k = 0
-    while k < fc {
-        let fi = fs + k
-        let fk = sc.f_kind[fi]
-        cg_emit_str(o, "    let yfi_"); cg_emit_int(o, k)
-        cg_emit_str(o, " = yaml_tape_map_get(src, t, map_idx, ")
-        cg_emit_qstr_slice(o, src, sc.f_name_off[fi], sc.f_name_len[fi])
-        cg_emit_str(o, ")"); cg_emit_nl(o)
-        cg_emit_str(o, "    if yfi_"); cg_emit_int(o, k); cg_emit_str(o, " >= 0 {"); cg_emit_nl(o)
-        if fk == 8 {
-            cg_emit_str(o, "        mut ytsub_"); cg_emit_int(o, k); cg_emit_str(o, " = ")
-            cg_emit_field_type(o, src, sc, fi); cg_emit_str(o, "_default()"); cg_emit_nl(o)
-            cg_emit_str(o, "        "); cg_emit_field_type(o, src, sc, fi)
-            cg_emit_str(o, "_from_yaml_tape(src, t, yfi_"); cg_emit_int(o, k)
-            cg_emit_str(o, ", ytsub_"); cg_emit_int(o, k); cg_emit_str(o, ")"); cg_emit_nl(o)
-            cg_emit_str(o, "        out."); cg_emit_field_name(o, src, sc, fi)
-            cg_emit_str(o, " = ytsub_"); cg_emit_int(o, k); cg_emit_nl(o)
-        } else {
-            cg_emit_str(o, "        out."); cg_emit_field_name(o, src, sc, fi)
-            cg_emit_str(o, " = yaml_tape_field_"); cg_emit_field_type(o, src, sc, fi)
-            cg_emit_str(o, "(src, t, yfi_"); cg_emit_int(o, k); cg_emit_str(o, ")"); cg_emit_nl(o)
+    if fc > 0 {
+        cg_emit_str(o, "    let yend = t.a[map_idx]"); cg_emit_nl(o)
+        cg_emit_str(o, "    mut ycur = map_idx + 1"); cg_emit_nl(o)
+        cg_emit_str(o, "    while ycur < yend {"); cg_emit_nl(o)
+        cg_emit_str(o, "        let yvi = yaml_tape_resolve(t, ycur + 1)"); cg_emit_nl(o)
+        cg_emit_str(o, "        let ykr = yaml_tape_resolve(t, ycur)"); cg_emit_nl(o)
+        cg_emit_str(o, "        let yklen = t.b[ykr]"); cg_emit_nl(o)
+        k = 0
+        while k < fc {
+            let fi = fs + k
+            let fk = sc.f_kind[fi]
+            let flen = sc.f_name_len[fi]
+            if k == 0 { cg_emit_str(o, "        if ") } else { cg_emit_str(o, "        else if ") }
+            cg_emit_str(o, "yklen == "); cg_emit_int(o, flen)
+            cg_emit_str(o, " && yaml_tape_str_eq(src, t, ykr, ")
+            cg_emit_qstr_slice(o, src, sc.f_name_off[fi], flen)
+            cg_emit_str(o, ") != 0 {"); cg_emit_nl(o)
+            if fk == 8 {
+                cg_emit_str(o, "            mut ytsub = ")
+                cg_emit_field_type(o, src, sc, fi); cg_emit_str(o, "_default()"); cg_emit_nl(o)
+                cg_emit_str(o, "            let yterr = "); cg_emit_field_type(o, src, sc, fi)
+                cg_emit_str(o, "_from_yaml_tape(src, t, yvi, ytsub)"); cg_emit_nl(o)
+                cg_emit_str(o, "            if yterr != 0 { return yterr }"); cg_emit_nl(o)
+                cg_emit_str(o, "            out."); cg_emit_field_name(o, src, sc, fi)
+                cg_emit_str(o, " = ytsub"); cg_emit_nl(o)
+            } else {
+                cg_emit_str(o, "            out."); cg_emit_field_name(o, src, sc, fi)
+                cg_emit_str(o, " = yaml_tape_field_"); cg_emit_field_type(o, src, sc, fi)
+                cg_emit_str(o, "(src, t, yvi)"); cg_emit_nl(o)
+            }
+            cg_emit_str(o, "        }"); cg_emit_nl(o)
+            k += 1
         }
+        cg_emit_str(o, "        ycur = yaml_tape_next(t, ycur + 1)"); cg_emit_nl(o)
         cg_emit_str(o, "    }"); cg_emit_nl(o)
-        k += 1
     }
     cg_emit_str(o, "    return 0"); cg_emit_nl(o)
     cg_emit_str(o, "}"); cg_emit_nl(o); cg_emit_nl(o)

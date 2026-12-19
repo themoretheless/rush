@@ -28,6 +28,7 @@ fn ir_new(cap: int) -> IR {
 
 fn ir_emit(mut ir: IR, op: int, a: int, b: int, c: int) -> int {
   let i = ir.n
+  if i >= len(ir.op) { return -1 }
   mut v = -1
   if op != 7 {
     v = ir.nvals
@@ -58,6 +59,13 @@ fn opt_fold(mut ir: IR) -> int {
     if op == 3 && is_c[ir.a[i]] && is_c[ir.b[i]] {
       ir.op[i] = 2
       ir.a[i] = cval[ir.a[i]] + cval[ir.b[i]]
+      is_c[d] = 1
+      cval[d] = ir.a[i]
+      changed = 1
+    }
+    if op == 4 && is_c[ir.a[i]] && is_c[ir.b[i]] {
+      ir.op[i] = 2
+      ir.a[i] = cval[ir.a[i]] - cval[ir.b[i]]
       is_c[d] = 1
       cval[d] = ir.a[i]
       changed = 1
@@ -113,12 +121,20 @@ fn opt_fuse_madd(mut ir: IR) -> int {
       let lhs = ir.a[i]
       let rhs = ir.b[i]
       let li = def_idx[lhs]
+      let ri = def_idx[rhs]
       if uses[lhs] == 1 && ir.op[li] == 5 {
         ir.op[i] = 6
         ir.a[i] = ir.a[li]
         ir.b[i] = ir.b[li]
         ir.c[i] = rhs
         ir.op[li] = 0
+        changed = 1
+      } else if uses[rhs] == 1 && ir.op[ri] == 5 {
+        ir.op[i] = 6
+        ir.a[i] = ir.a[ri]
+        ir.b[i] = ir.b[ri]
+        ir.c[i] = lhs
+        ir.op[ri] = 0
         changed = 1
       }
     }
@@ -181,17 +197,23 @@ fn emit_arm64(ir: IR, reg: i64_buf, mut out_code: i64_buf) -> int {
   mut pc = 0
   mut i = 0
   while i < ir.n {
+    if pc >= len(out_code) { return pc }
     let op = ir.op[i]
     let d = ir.dst[i]
     if op == 2 {
       // movz xD, #imm16 -> 0xd2800000 (3531603968) + (imm16 * 32) + rd
       let rd = reg[d]
-      out_code[pc] = 3531603968 + (ir.a[i] % 65536) * 32 + rd
+      out_code[pc] = 3531603968 + (ir.a[i] & 65535) * 32 + rd
       pc += 1
     }
     if op == 3 {
       // add xD, xN, xM -> 0x8b000000 (2332033024) + rm*65536 + rn*32 + rd
       out_code[pc] = 2332033024 + reg[ir.b[i]] * 65536 + reg[ir.a[i]] * 32 + reg[d]
+      pc += 1
+    }
+    if op == 4 {
+      // sub xD, xN, xM -> 0xcb000000 (3405774848) + rm*65536 + rn*32 + rd
+      out_code[pc] = 3405774848 + reg[ir.b[i]] * 65536 + reg[ir.a[i]] * 32 + reg[d]
       pc += 1
     }
     if op == 5 {

@@ -14,6 +14,7 @@ pub fn http_basic_auth_handler(user: str, pass: str) -> HttpBasicAuthHandler {
     mut dst = u8_buf(((wp + 2) / 3) * 4 + 12)
     let p0 = u8_write_str(dst, 0, "Basic ")
     let bl = http_base64_encode_into(raw, 0, wp, dst, p0)
+    buf_fill(raw, 0)
     return HttpBasicAuthHandler { auth_header: str_from_u8(dst, 0, p0 + bl) }
 }
 
@@ -194,14 +195,27 @@ fn http_digest_parse_challenge_locked(mut st: HttpDigestState, resp_buf: u8_buf,
     }
 
     if st.meta[2] <= 0 { return 0 }
-    let hex = st.hex_buf
-    let seed = (clock_ns() ^ (io_now_ms() << 13)) & 4294967295
-    mut hi = 0
-    while hi < 8 {
-        st.cnonce[hi] = hex[(seed >> ((7 - hi) * 4)) & 15]
-        hi += 1
+    if http_has_ctl_buf(st.realm, 0, st.meta[1]) != 0 || http_has_ctl_buf(st.nonce, 0, st.meta[2]) != 0 || http_has_ctl_buf(st.opaque, 0, st.meta[3]) != 0 {
+        return 0
     }
-    st.meta[7] = 8
+    let hex = st.hex_buf
+    mut rng_ok = 0
+    region {
+        mut rb = u8_buf(16)
+        if io_random(rb, 0, 16) == 0 {
+            mut ri = 0
+            while ri < 16 {
+                let bv = rb[ri] & 255
+                st.cnonce[ri * 2] = hex[(bv >> 4) & 15]
+                st.cnonce[ri * 2 + 1] = hex[bv & 15]
+                ri += 1
+            }
+            rng_ok = 1
+        }
+        buf_fill(rb, 0)
+    }
+    if rng_ok == 0 { return 0 }
+    st.meta[7] = 32
     st.meta[0] = 1
     return 1
 }
@@ -380,7 +394,7 @@ fn http_digest_verify_auth_info_locked(
         }
         let exp_rsp = http_digest_hash(alg, ha1 + ":" + nonce + ":" + nc_str + ":" + cnonce + ":" + qstr + ":" + ha2)
         let got_rsp = str_from_u8(rspauth_b, 0, rspauth_l)
-        if exp_rsp != got_rsp {
+        if ct_eq_str(exp_rsp, got_rsp) == 0 {
             return -1
         }
     }

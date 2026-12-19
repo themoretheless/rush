@@ -112,6 +112,25 @@ fn ray_checks() -> int {
   return 0
 }
 
+fn compressed_png_checks() -> int {
+  mut c = canvas(64, 64)
+  clear(c, rgb(18, 24, 38))
+  fill_rect(c, vec2(8, 8), vec2(48, 48), rgb(240, 120, 40))
+  fill_circle(c, vec2(32, 32), 14, rgb(40, 200, 180))
+  let raw_png = png_bytes(c)
+  let cmp_png = png_bytes_compressed(c)
+  if len(cmp_png) <= 57 { return 80 }
+  if cmp_png[0] != 137 || cmp_png[1] != 80 || cmp_png[2] != 78 || cmp_png[3] != 71 { return 81 }
+  // Must use zlib CMF=0x78, FLG=0x9C and be at least 4x smaller than stored PNG
+  if cmp_png[41] != 120 || cmp_png[42] != 156 { return 82 }
+  if len(cmp_png) * 4 >= len(raw_png) { return 83 }
+  // Check IHDR, IDAT, IEND chunk CRCs
+  if u8_crc32(cmp_png, 12, 17, 0) != ((cmp_png[29] << 24) + (cmp_png[30] << 16) + (cmp_png[31] << 8) + cmp_png[32]) { return 84 }
+  let idat_n = (cmp_png[33] << 24) + (cmp_png[34] << 16) + (cmp_png[35] << 8) + cmp_png[36]
+  if u8_crc32(cmp_png, 37, idat_n + 4, 0) != ((cmp_png[41 + idat_n] << 24) + (cmp_png[42 + idat_n] << 16) + (cmp_png[43 + idat_n] << 8) + cmp_png[44 + idat_n]) { return 85 }
+  return 0
+}
+
 fn run_all() -> int {
   mut rc = check_image()
   if rc != 0 { return rc }
@@ -120,6 +139,8 @@ fn run_all() -> int {
   rc = mesh_checks()
   if rc != 0 { return rc }
   rc = ray_checks()
+  if rc != 0 { return rc }
+  rc = compressed_png_checks()
   if rc != 0 { return rc }
   return 0
 }

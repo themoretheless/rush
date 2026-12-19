@@ -72,14 +72,12 @@ pub fn json_read_field_str(src: u8_buf, mut r: JsonReader) -> str {
 
 pub fn json_read_field_i64_buf(src: u8_buf, mut r: JsonReader) -> i64_buf {
     if jr_begin_arr(src, r) == 0 { return i64_buf(0) }
+    mut est = jr_next_elem(src, r, 1)
+    if est <= 0 { return i64_buf(0) }
     mut cap = 32
     mut tmp = i64_buf(cap)
     mut count = 0
-    mut first = 1
-    while 1 {
-        let est = jr_next_elem(src, r, first)
-        if est <= 0 { break }
-        first = 0
+    while est > 0 {
         let val = jr_i64(src, r)
         if jr_err(r) != 0 { return i64_buf(0) }
         if count >= cap {
@@ -91,22 +89,22 @@ pub fn json_read_field_i64_buf(src: u8_buf, mut r: JsonReader) -> i64_buf {
         }
         tmp[count] = val
         count += 1
+        est = jr_next_elem(src, r, 0)
     }
+    if count == cap { return tmp }
     mut exact = i64_buf(count)
-    if count > 0 { buf_copy(exact, 0, tmp, 0, count) }
+    buf_copy(exact, 0, tmp, 0, count)
     return exact
 }
 
 pub fn json_read_field_f64_buf(src: u8_buf, mut r: JsonReader) -> f64_buf {
     if jr_begin_arr(src, r) == 0 { return f64_buf(0) }
+    mut est = jr_next_elem(src, r, 1)
+    if est <= 0 { return f64_buf(0) }
     mut cap = 32
     mut tmp = f64_buf(cap)
     mut count = 0
-    mut first = 1
-    while 1 {
-        let est = jr_next_elem(src, r, first)
-        if est <= 0 { break }
-        first = 0
+    while est > 0 {
         let val = jr_f64(src, r)
         if jr_err(r) != 0 { return f64_buf(0) }
         if count >= cap {
@@ -118,9 +116,11 @@ pub fn json_read_field_f64_buf(src: u8_buf, mut r: JsonReader) -> f64_buf {
         }
         tmp[count] = val
         count += 1
+        est = jr_next_elem(src, r, 0)
     }
+    if count == cap { return tmp }
     mut exact = f64_buf(count)
-    if count > 0 { buf_copy(exact, 0, tmp, 0, count) }
+    buf_copy(exact, 0, tmp, 0, count)
     return exact
 }
 
@@ -233,11 +233,19 @@ comptime fn derive_json(T) {
 
     pub fn ${T}_from_json_tape(src: u8_buf, t: JsonTape, obj_idx: int, mut out: $T) -> int {
         if obj_idx < 0 || json_tape_kind(t, obj_idx) != 8 { return 9 }
-        comptime for f in @fields(T) {
-            let fi = json_tape_obj_get(src, t, obj_idx, "${f.name}")
-            if fi >= 0 {
-                out.${f.name} = json_tape_field_${f.type}(src, t, fi)
+        let end_idx = t.a[obj_idx]
+        mut cur = obj_idx + 1
+        while cur < end_idx {
+            let vi = cur + 1
+            let klen = t.b[cur]
+            mut matched = 0
+            comptime for f in @fields(T) {
+                if matched == 0 && klen == len("${f.name}") && json_tape_str_eq(src, t, cur, "${f.name}") != 0 {
+                    out.${f.name} = json_tape_field_${f.type}(src, t, vi)
+                    matched = 1
+                }
             }
+            cur = json_tape_next(t, vi)
         }
         return 0
     }

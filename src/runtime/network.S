@@ -8,7 +8,6 @@
 #define IPPROTO_TCP 6
 #define AI_NUMERICHOST 4
 #define SOCK_STREAM 1
-#define EINPROGRESS 36
 
 .text
 .p2align 2

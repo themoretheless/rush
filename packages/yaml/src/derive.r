@@ -94,8 +94,8 @@ pub fn yaml_read_field_str(src: u8_buf, mut r: YamlReader, _base_ind: int) -> st
 pub fn yaml_read_field_i64_buf(src: u8_buf, mut r: YamlReader, base_ind: int) -> i64_buf {
     let end = r.pos[1]
     let p0 = yaml_skip_spaces(src, r.pos[0], end)
-    mut cap = 32
-    mut tmp = i64_buf(cap)
+    mut cap = 0
+    mut tmp = i64_buf(0)
     mut count = 0
 
     if p0 < end && src[p0] == 91 {
@@ -106,9 +106,9 @@ pub fn yaml_read_field_i64_buf(src: u8_buf, mut r: YamlReader, base_ind: int) ->
             let k = yaml_classify_plain(src, p, pe, r.tmp, r.fval)
             if k != 4 { r.pos[2] = 9; return i64_buf(0) }
             if count >= cap {
-                let nc = cap * 2
+                let nc = if cap == 0 { 32 } else { cap * 2 }
                 mut grown = i64_buf(nc)
-                buf_copy(grown, 0, tmp, 0, count)
+                if count > 0 { buf_copy(grown, 0, tmp, 0, count) }
                 tmp = grown; cap = nc
             }
             tmp[count] = r.tmp[1]
@@ -128,9 +128,9 @@ pub fn yaml_read_field_i64_buf(src: u8_buf, mut r: YamlReader, base_ind: int) ->
                 let val = yr_i64(src, r)
                 if yr_err(r) != 0 { return i64_buf(0) }
                 if count >= cap {
-                    let nc = cap * 2
+                    let nc = if cap == 0 { 32 } else { cap * 2 }
                     mut grown = i64_buf(nc)
-                    buf_copy(grown, 0, tmp, 0, count)
+                    if count > 0 { buf_copy(grown, 0, tmp, 0, count) }
                     tmp = grown; cap = nc
                 }
                 tmp[count] = val
@@ -138,16 +138,18 @@ pub fn yaml_read_field_i64_buf(src: u8_buf, mut r: YamlReader, base_ind: int) ->
             }
         }
     }
+    if count == 0 { return i64_buf(0) }
+    if count == cap { return tmp }
     mut exact = i64_buf(count)
-    if count > 0 { buf_copy(exact, 0, tmp, 0, count) }
+    buf_copy(exact, 0, tmp, 0, count)
     return exact
 }
 
 pub fn yaml_read_field_f64_buf(src: u8_buf, mut r: YamlReader, base_ind: int) -> f64_buf {
     let end = r.pos[1]
     let p0 = yaml_skip_spaces(src, r.pos[0], end)
-    mut cap = 32
-    mut tmp = f64_buf(cap)
+    mut cap = 0
+    mut tmp = f64_buf(0)
     mut count = 0
 
     if p0 < end && src[p0] == 91 {
@@ -157,9 +159,9 @@ pub fn yaml_read_field_f64_buf(src: u8_buf, mut r: YamlReader, base_ind: int) ->
             let k = yaml_classify_plain(src, p, pe, r.tmp, r.fval)
             if k != 4 && k != 5 { r.pos[2] = 9; return f64_buf(0) }
             if count >= cap {
-                let nc = cap * 2
+                let nc = if cap == 0 { 32 } else { cap * 2 }
                 mut grown = f64_buf(nc)
-                buf_copy(grown, 0, tmp, 0, count)
+                if count > 0 { buf_copy(grown, 0, tmp, 0, count) }
                 tmp = grown; cap = nc
             }
             tmp[count] = r.fval[0]
@@ -179,9 +181,9 @@ pub fn yaml_read_field_f64_buf(src: u8_buf, mut r: YamlReader, base_ind: int) ->
                 let val = yr_f64(src, r)
                 if yr_err(r) != 0 { return f64_buf(0) }
                 if count >= cap {
-                    let nc = cap * 2
+                    let nc = if cap == 0 { 32 } else { cap * 2 }
                     mut grown = f64_buf(nc)
-                    buf_copy(grown, 0, tmp, 0, count)
+                    if count > 0 { buf_copy(grown, 0, tmp, 0, count) }
                     tmp = grown; cap = nc
                 }
                 tmp[count] = val
@@ -189,8 +191,10 @@ pub fn yaml_read_field_f64_buf(src: u8_buf, mut r: YamlReader, base_ind: int) ->
             }
         }
     }
+    if count == 0 { return f64_buf(0) }
+    if count == cap { return tmp }
     mut exact = f64_buf(count)
-    if count > 0 { buf_copy(exact, 0, tmp, 0, count) }
+    buf_copy(exact, 0, tmp, 0, count)
     return exact
 }
 
@@ -305,11 +309,20 @@ comptime fn derive_yaml(T) {
     pub fn ${T}_from_yaml_tape(src: u8_buf, t: YamlTape, map_idx0: int, mut out: $T) -> int {
         let map_idx = yaml_tape_resolve(t, map_idx0)
         if map_idx < 0 || yaml_tape_kind(t, map_idx) != 8 { return 9 }
-        comptime for f in @fields(T) {
-            let fi = yaml_tape_map_get(src, t, map_idx, "${f.name}")
-            if fi >= 0 {
-                out.${f.name} = yaml_tape_field_${f.type}(src, t, fi)
+        let end_idx = t.a[map_idx]
+        mut cur = map_idx + 1
+        while cur < end_idx {
+            let ykr = yaml_tape_resolve(t, cur)
+            let yvi = yaml_tape_resolve(t, cur + 1)
+            let klen = t.b[ykr]
+            mut matched = 0
+            comptime for f in @fields(T) {
+                if matched == 0 && klen == len("${f.name}") && yaml_tape_str_eq(src, t, ykr, "${f.name}") != 0 {
+                    out.${f.name} = yaml_tape_field_${f.type}(src, t, yvi)
+                    matched = 1
+                }
             }
+            cur = yaml_tape_next(t, cur + 1)
         }
         return 0
     }

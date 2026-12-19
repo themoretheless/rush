@@ -11,7 +11,7 @@
 #define SYS_MAP_JIT_FLAGS       0x1802
 
 // Pool & Concurrency Sizes
-#define RUSH_MAX_WORKERS        32
+#define RUSH_MAX_WORKERS        128
 #define RUSH_DEQUE_CAP          4096
 #define RUSH_DEQUE_MASK         4095
 #define RUSH_GLOBAL_CAP         16384
@@ -46,8 +46,10 @@
 #define TASK_WAITERS_OFF        80      // atomic head: 0=none, 1=WAITERS_DONE, else Fiber*
 #define TASK_SIZE               128
 
-// Stackful Fiber layout (128 KiB total = 2 * 176B contexts + metadata + downward stack)
-#define FIBER_STACK_SIZE        131072
+// Stackful Fiber layout (160 KiB total = 16 KiB metadata page + 16 KiB PROT_NONE guard + 128 KiB stack)
+#define FIBER_GUARD_OFF         16384
+#define FIBER_GUARD_SIZE        16384
+#define FIBER_STACK_SIZE        163840
 #define FIBER_POOL_MAX          64
 #define FIBER_CTX_OFF           0       // 176B: x19..x28, x29, x30, sp, d8..d15
 #define FIBER_SCHED_CTX_OFF     176     // 176B
@@ -82,7 +84,31 @@
 #define MAP_PRIV_ANON           0x1002
 #define EAGAIN                  35
 #define EINTR                   4
+#define EINPROGRESS             36
 #define ETIMEDOUT               60
+#define RUSH_SSL_DYLIB          "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib"
+
+// Shared LocalEntry offsets (used by jit_compiler.S and debugger.S)
+#define LOC_HASH_OFF            0
+#define LOC_PTR_OFF             8
+#define LOC_LEN_OFF             16
+#define LOC_TY_OFF              20
+#define LOC_SLOT_OFF            24
+#define LOC_MUT_OFF             28
+#define LOC_MUT_BIT             1       // bit 0: mut (reassignable)
+#define LOC_MOVED_BIT           2       // bit 1: moved/frozen (dead until reassigned)
+#define LOC_SIZE                32
+
+// Shared RushAsmProg offsets (used by jit_compiler.S and debugger.S)
+#define PROG_CODE_OFF           0
+#define PROG_RET_TY_OFF         8
+#define PROG_BYTES_OFF          16
+#define PROG_STR_HEAD_OFF       24
+#define PROG_MODE_OFF           32
+#define PROG_BITS_OFF           40
+#define PROG_SYMTAB_OFF         48
+#define PROG_NSYMS_OFF          56
+#define PROG_SIZE               64
 #define POLLIN                  0x1
 #define POLLOUT                 0x4
 #define POLLERR                 0x8
@@ -275,6 +301,7 @@
 #define ERR_USE_AFTER_MOVE      11
 #define ERR_IMMUTABLE           12
 #define ERR_PRIVATE             13
+#define ERR_DUPLICATE           14
 #define ERR_TYPE_MISMATCH       20
 #define ERR_ARITY               21
 #define ERR_FIELD               22

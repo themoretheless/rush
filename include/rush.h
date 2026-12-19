@@ -1,0 +1,102 @@
+#ifndef RUSH_H
+#define RUSH_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define RUSH_ABI_VERSION 1
+
+/* Expression / variable type tags returned in RushAsmResult.type. */
+#define RUSH_TY_INT        0
+#define RUSH_TY_FLOAT      1
+#define RUSH_TY_ATOMIC_I64 3
+#define RUSH_TY_CHAN       4
+#define RUSH_TY_I64_BUF    5
+#define RUSH_TY_F64_BUF    6
+#define RUSH_TY_U8_BUF     7
+#define RUSH_TY_STR        8
+#define RUSH_TY_CLI_PRINT  9
+#define RUSH_TY_F32_BUF    10
+#define RUSH_TY_RANGE      11
+
+/* Compiler / execution flags passed to rush_asm_compile and rush_asm_eval. */
+#define RUSH_FLAG_DISASM    (1u << 0)
+#define RUSH_FLAG_IO        (1u << 1)
+#define RUSH_FLAG_STATUS    (1u << 2)
+#define RUSH_FLAG_EMIT      (1u << 3)
+#define RUSH_FLAG_CHECK     (1u << 4)
+#define RUSH_FLAG_CLI       (1u << 5)
+#define RUSH_FLAG_AI        (1u << 6)
+#define RUSH_FLAG_INSPECT   (1u << 7)
+#define RUSH_FLAG_DEBUG     (1u << 8)
+#define RUSH_FLAG_CODE_MODE (1u << 12)
+#define RUSH_FLAG_TEST      (1u << 13)
+
+/* Opaque handles. */
+typedef struct RushAsmProg RushAsmProg;
+typedef struct RushSession RushSession;
+
+/* Result layout returned by rush_asm_exec / rush_asm_eval (32 bytes). */
+typedef struct RushAsmResult {
+    int64_t  ok;
+    int64_t  type;
+    uint64_t val_bits;
+    uint64_t jit_bytes;
+} RushAsmResult;
+
+/* Length-prefixed byte string passed to rush_asm_session_run_str. */
+typedef struct RushAsmStr {
+    uint64_t      len;
+    unsigned char bytes[];
+} RushAsmStr;
+
+/* Four-lane f64 dot-product result returned by rush_simd_vec4_dot4. */
+typedef struct RushVec4Dot4 {
+    double d0;
+    double d1;
+    double d2;
+    double d3;
+} RushVec4Dot4;
+
+/* Host callback signature for --code-mode tool dispatch. */
+typedef RushAsmStr *(*RushCodeModeHandler)(const char *tool,
+                                           size_t      tool_len,
+                                           const char *args_json,
+                                           size_t      args_len);
+
+/* --- Shared & static library core C-ABI (librush_asm.dylib / .a) --- */
+
+RushAsmProg *rush_asm_compile(const char *src, size_t len, uint32_t flags);
+int          rush_asm_exec(RushAsmProg *prog, RushAsmResult *out);
+void         rush_asm_free(RushAsmProg *prog);
+void         rush_code_mode_set_handler(RushCodeModeHandler handler);
+
+/* --- Static library extensions (librush_asm.a) --- */
+
+int          rush_asm_eval(const char *src, size_t len, uint32_t flags, RushAsmResult *out);
+int          rush_asm_try_constant(const RushAsmProg *prog, int64_t *out);
+int          rush_asm_exec_i64_many(RushAsmProg *prog, int64_t *out, size_t n);
+
+/* Synchronous stateful session API (init() + query(state, arg) -> int). */
+RushSession *rush_asm_session_new(const char *source, size_t len);
+int          rush_asm_session_run(RushSession *session, int64_t arg, int64_t *out);
+int          rush_asm_session_run_str(RushSession *session, const RushAsmStr *key, int64_t *out);
+void         rush_asm_session_free(RushSession *session);
+
+/* NEON / FMA f64x4 dot-product kernels. */
+double       rush_simd_vec4_dot(const double a[4], const double b[4]);
+RushVec4Dot4 rush_simd_vec4_dot4(const double a0[4], const double b0[4],
+                                 const double a1[4], const double b1[4],
+                                 const double a2[4], const double b2[4],
+                                 const double a3[4], const double b3[4]);
+void         rush_simd_vec4_dot_many(double *out, const double *a, const double *b, size_t n);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* RUSH_H */

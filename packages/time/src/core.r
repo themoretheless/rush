@@ -46,7 +46,7 @@ pub fn dur_secs(d: Duration) -> int { return d.ns / 1000000000 }
 
 pub fn dur_abs(d: Duration) -> Duration {
     if d.ns < 0 { return Duration { ns: 0 - d.ns } }
-    return d
+    return Duration { ns: d.ns }
 }
 
 pub fn dur_neg(d: Duration) -> Duration { return Duration { ns: 0 - d.ns } }

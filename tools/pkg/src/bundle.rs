@@ -645,12 +645,14 @@ impl ModuleBundle {
         let mut std_uses = BTreeSet::new();
         let mut bodies = Vec::with_capacity(ordered.len());
 
+        let mut total_bytes = 0usize;
         for key in ordered {
             let Some(m) = self.modules.get(&key) else {
                 continue;
             };
-            let mut mod_out = String::new();
-            mod_out.push_str(&format!("// --- module: {key} ---\n"));
+            let mut mod_out = String::with_capacity(m.source.len() + 64);
+            use std::fmt::Write;
+            let _ = writeln!(mod_out, "// --- module: {key} ---");
             for line in m.source.lines() {
                 if let Some(rewritten) = rewrite_module_source_line(line, &m.imports, &mut std_uses)
                 {
@@ -658,10 +660,11 @@ impl ModuleBundle {
                     mod_out.push('\n');
                 }
             }
+            total_bytes += mod_out.len();
             bodies.push(mod_out);
         }
 
-        let mut program = String::new();
+        let mut program = String::with_capacity(total_bytes + std_uses.len() * 24 + 8);
         for std_line in std_uses {
             program.push_str(&std_line);
             program.push('\n');
@@ -711,14 +714,15 @@ fn is_rush_std_module(name: &str) -> bool {
     )
 }
 
-fn rewrite_module_source_line(
-    line: &str,
+fn rewrite_module_source_line<'a>(
+    line: &'a str,
     imports: &BTreeMap<String, ModuleKey>,
     std_uses: &mut BTreeSet<String>,
-) -> Option<String> {
+) -> Option<std::borrow::Cow<'a, str>> {
+    use std::borrow::Cow;
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.starts_with("//") {
-        return Some(line.to_string());
+        return Some(Cow::Borrowed(line));
     }
 
     // Hoist built-in Rush stdlib `use <mod>` / `testable use <mod>` and strip bundled `use` directives.
@@ -766,12 +770,12 @@ fn rewrite_module_source_line(
         ) {
             let leading_ws_len = line.len() - line.trim_start().len();
             let prefix = &line[..leading_ws_len];
-            return Some(format!("{prefix}pub {after_export}"));
+            return Some(Cow::Owned(format!("{prefix}pub {after_export}")));
         }
         return None;
     }
 
-    Some(line.to_string())
+    Some(Cow::Borrowed(line))
 }
 
 #[allow(clippy::result_large_err)]

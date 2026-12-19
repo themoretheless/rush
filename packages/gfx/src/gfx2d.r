@@ -145,9 +145,13 @@ pub fn put_pixel(mut c: Canvas, x: int, y: int, color: int) -> int {
   let src=alpha*255
   let dst=data[offset+3]*(255-alpha)
   let total=src+dst
-  for i in irange(0,3) {
-    data[offset+i]=(((color>>(8*i))&255)*src+data[offset+i]*dst+total/2)/total
-  }
+  let total=src+dst
+  let r=(((color&255)*src)+data[offset]*dst+total/2)/total
+  let g=((((color>>8)&255)*src)+data[offset+1]*dst+total/2)/total
+  let b=((((color>>16)&255)*src)+data[offset+2]*dst+total/2)/total
+  data[offset]=r
+  data[offset+1]=g
+  data[offset+2]=b
   data[offset+3]=(total+127)/255
   return 1
 }
@@ -225,10 +229,24 @@ pub fn fill_rect(mut c: Canvas, origin: Vec2, size: Vec2, color: int) -> int {
   let y0=int(clamp(ceil(origin.y),0,c.height))
   let x1=int(clamp(ceil(origin.x+size.x),0,c.width))
   let y1=int(clamp(ceil(origin.y+size.y),0,c.height))
+  if x1<=x0 || y1<=y0 {return 0}
+  let alpha=(color>>24)&255
+  if alpha==255 {
+    mut data=c.pixels
+    let row_bytes=(x1-x0)*4
+    let stride=c.width*4
+    let first_off=(y0*c.width+x0)*4
+    for x in irange(x0,x1) {u8_put_le(data,first_off+(x-x0)*4,4,color)}
+    for y in irange(y0+1,y1) {
+      buf_copy(data,y*stride+x0*4,data,first_off,row_bytes)
+    }
+    return 1
+  }
+  if !alpha {return 1}
   for y in irange(y0,y1) {
     for x in irange(x0,x1) {put_pixel(c,x,y,color)}
   }
-  return x1>x0 && y1>y0
+  return 1
 }
 
 /// Fills a rasterized circle centered at `center` with `radius` onto canvas `c`.
@@ -374,4 +392,211 @@ pub fn save_png(c: Canvas, path: str) -> int {
   }
   let closed=io_close(fd)
   return written==len(data) && !closed
+}
+
+// --- Pure-Rush RFC 1950/1951 Fixed-Huffman LZ77 Deflate for compressed PNG ---
+
+fn png_bit_rev(code: int, nbits: int) -> int {
+  mut c = code
+  mut r = 0
+  mut i = 0
+  while i < nbits {
+    r = (r << 1) + (c & 1)
+    c = c >> 1
+    i += 1
+  }
+  return r
+}
+
+fn png_bw_put(mut dst: u8_buf, mut bw: i64_buf, val: int, nbits: int) -> int {
+  if nbits <= 0 { return 1 }
+  mut bits = bw[1] + (val << bw[2])
+  mut nb = bw[2] + nbits
+  mut p = bw[0]
+  let cap = len(dst)
+  while nb >= 8 {
+    if p >= cap { return 0 }
+    dst[p] = bits & 255
+    p += 1
+    bits = bits >> 8
+    nb -= 8
+  }
+  bw[0] = p
+  bw[1] = bits
+  bw[2] = nb
+  return 1
+}
+
+fn png_emit_lit(mut dst: u8_buf, mut bw: i64_buf, sym: int) -> int {
+  if sym <= 143 {
+    return png_bw_put(dst, bw, png_bit_rev(48 + sym, 8), 8)
+  } else if sym <= 255 {
+    return png_bw_put(dst, bw, png_bit_rev(400 + (sym - 144), 9), 9)
+  } else if sym <= 279 {
+    return png_bw_put(dst, bw, png_bit_rev(sym - 256, 7), 7)
+  }
+  return png_bw_put(dst, bw, png_bit_rev(192 + (sym - 280), 8), 8)
+}
+
+fn png_emit_match(mut dst: u8_buf, mut bw: i64_buf, mlen: int, mdist: int, lb: i64_buf, le: i64_buf, db: i64_buf, de: i64_buf) -> int {
+  mut li = 0
+  if mlen == 258 {
+    li = 28
+  } else {
+    while li < 27 && mlen >= lb[li + 1] { li += 1 }
+  }
+  if !png_emit_lit(dst, bw, 257 + li) { return 0 }
+  if le[li] > 0 {
+    if !png_bw_put(dst, bw, mlen - lb[li], le[li]) { return 0 }
+  }
+  mut di = 0
+  while di < 29 && mdist >= db[di + 1] { di += 1 }
+  if !png_bw_put(dst, bw, png_bit_rev(di, 5), 5) { return 0 }
+  if de[di] > 0 {
+    if !png_bw_put(dst, bw, mdist - db[di], de[di]) { return 0 }
+  }
+  return 1
+}
+
+// Encodes canvas `c` using PNG Sub row filter + RFC 1951 Fixed-Huffman LZ77 deflate.
+// Falls back to uncompressed stored PNG (`png_bytes`) if compressed output is not smaller.
+pub fn png_bytes_compressed(c: Canvas) -> u8_buf {
+  if !canvas_valid(c) { return u8_buf(0) }
+  let row_bytes = c.width * 4
+  let stride = row_bytes + 1
+  let raw_len = stride * c.height
+  mut raw = u8_buf(raw_len)
+  if len(raw) != raw_len { return png_bytes(c) }
+
+  // PNG Sub filter (type 1): decorrelates flat/gradient RGBA runs
+  mut a = 1
+  mut b = 0
+  for y in irange(0, c.height) {
+    let ro = y * stride
+    let so = y * row_bytes
+    raw[ro] = 1
+    for x in irange(0, row_bytes) {
+      let cur = c.pixels[so + x] & 255
+      let left = if x >= 4 { c.pixels[so + x - 4] & 255 } else { 0 }
+      raw[ro + 1 + x] = (cur - left) & 255
+    }
+    for i in irange(ro, ro + stride) { a += raw[i]; b += a }
+    a %= 65521; b %= 65521
+  }
+
+  // RFC 1951 base & extra-bit tables
+  mut lb = i64_buf(29)
+  lb[0]=3; lb[1]=4; lb[2]=5; lb[3]=6; lb[4]=7; lb[5]=8; lb[6]=9; lb[7]=10
+  lb[8]=11; lb[9]=13; lb[10]=15; lb[11]=17; lb[12]=19; lb[13]=23; lb[14]=27; lb[15]=31
+  lb[16]=35; lb[17]=43; lb[18]=51; lb[19]=59; lb[20]=67; lb[21]=83; lb[22]=99; lb[23]=115
+  lb[24]=131; lb[25]=163; lb[26]=195; lb[27]=227; lb[28]=258
+  mut le = i64_buf(29)
+  le[8]=1; le[9]=1; le[10]=1; le[11]=1; le[12]=2; le[13]=2; le[14]=2; le[15]=2
+  le[16]=3; le[17]=3; le[18]=3; le[19]=3; le[20]=4; le[21]=4; le[22]=4; le[23]=4
+  le[24]=5; le[25]=5; le[26]=5; le[27]=5
+
+  mut db = i64_buf(30)
+  db[0]=1; db[1]=2; db[2]=3; db[3]=4; db[4]=5; db[5]=7; db[6]=9; db[7]=13
+  db[8]=17; db[9]=25; db[10]=33; db[11]=49; db[12]=65; db[13]=97; db[14]=129; db[15]=193
+  db[16]=257; db[17]=385; db[18]=513; db[19]=769; db[20]=1025; db[21]=1537; db[22]=2049; db[23]=3073
+  db[24]=4097; db[25]=6145; db[26]=8193; db[27]=12289; db[28]=16385; db[29]=24577
+  mut de = i64_buf(30)
+  de[4]=1; de[5]=1; de[6]=2; de[7]=2; de[8]=3; de[9]=3; de[10]=4; de[11]=4
+  de[12]=5; de[13]=5; de[14]=6; de[15]=6; de[16]=7; de[17]=7; de[18]=8; de[19]=8
+  de[20]=9; de[21]=9; de[22]=10; de[23]=10; de[24]=11; de[25]=11; de[26]=12; de[27]=12
+  de[28]=13; de[29]=13
+
+  let max_z = raw_len + 64
+  mut zbuf = u8_buf(max_z)
+  if len(zbuf) != max_z { return png_bytes(c) }
+  zbuf[0] = 120 // 0x78
+  zbuf[1] = 156 // 0x9C
+
+  mut bw = i64_buf(3) // [0]=byte_pos, [1]=bit_acc, [2]=bit_count
+  bw[0] = 2
+  // BFINAL=1, BTYPE=01 (Fixed Huffman) => LSB-first value 3 (0b011)
+  if !png_bw_put(zbuf, bw, 3, 3) { return png_bytes(c) }
+
+  mut ht = i64_buf(4096)
+  buf_fill(ht, -1)
+
+  mut pos = 0
+  while pos < raw_len {
+    mut best_len = 0
+    mut best_dist = 0
+    if pos + 3 <= raw_len {
+      let h = (((raw[pos] & 255) << 10) ^ ((raw[pos + 1] & 255) << 5) ^ (raw[pos + 2] & 255)) & 4095
+      let cand = ht[h]
+      ht[h] = pos
+      if cand >= 0 && pos - cand <= 32768 {
+        mut max_m = raw_len - pos
+        if max_m > 258 { max_m = 258 }
+        mut m = 0
+        while m < max_m && raw[cand + m] == raw[pos + m] { m += 1 }
+        if m >= 3 {
+          best_len = m
+          best_dist = pos - cand
+        }
+      }
+    }
+    if best_len >= 3 {
+      if !png_emit_match(zbuf, bw, best_len, best_dist, lb, le, db, de) { return png_bytes(c) }
+      mut step = 1
+      mut upd_lim = best_len
+      if upd_lim > 4 { upd_lim = 4 }
+      while step < upd_lim && pos + step + 3 <= raw_len {
+        let p2 = pos + step
+        let h2 = (((raw[p2] & 255) << 10) ^ ((raw[p2 + 1] & 255) << 5) ^ (raw[p2 + 2] & 255)) & 4095
+        ht[h2] = p2
+        step += 1
+      }
+      pos += best_len
+    } else {
+      if !png_emit_lit(zbuf, bw, raw[pos] & 255) { return png_bytes(c) }
+      pos += 1
+    }
+  }
+  // End-of-block symbol 256
+  if !png_emit_lit(zbuf, bw, 256) { return png_bytes(c) }
+  if bw[2] > 0 {
+    if bw[0] >= max_z { return png_bytes(c) }
+    zbuf[bw[0]] = bw[1] & 255
+    bw[0] += 1
+  }
+  let idat_len = bw[0] + 4
+  if idat_len >= raw_len + 2 + 4 { return png_bytes(c) }
+  if bw[0] + 4 > max_z { return png_bytes(c) }
+  png_be32(zbuf, bw[0], (b << 16) + a)
+
+  mut out = u8_buf(57 + idat_len)
+  if len(out) != 57 + idat_len { return png_bytes(c) }
+  out[0] = 137
+  u8_write_str(out, 1, "PNG")
+  out[4] = 13; out[5] = 10; out[6] = 26; out[7] = 10
+  u8_write_str(out, 12, "IHDR")
+  png_be32(out, 16, c.width); png_be32(out, 20, c.height)
+  out[24] = 8; out[25] = 6; out[26] = 0; out[27] = 0; out[28] = 0
+  png_chunk(out, 8, 13)
+  u8_write_str(out, 37, "IDAT")
+  buf_copy(out, 41, zbuf, 0, idat_len)
+  let last = png_chunk(out, 33, idat_len)
+  u8_write_str(out, last + 4, "IEND")
+  png_chunk(out, last, 0)
+  return out
+}
+
+/// Encodes canvas `c` with zlib deflate + PNG Sub filter and writes a new PNG file at `path`.
+pub fn save_png_compressed(c: Canvas, path: str) -> int {
+  let data = png_bytes_compressed(c)
+  if !len(data) { return 0 }
+  let fd = io_open(path, 2)
+  if fd < 0 { return 0 }
+  mut written = 0
+  while written < len(data) {
+    let n = io_write(fd, data, written, len(data) - written)
+    if n <= 0 { break }
+    written += n
+  }
+  let closed = io_close(fd)
+  return written == len(data) && !closed
 }

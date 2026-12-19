@@ -35,23 +35,17 @@ pub fn otel_log_batch_clear(mut b: OtelLogBatch) {
     b.meta[2] = 0
 }
 
-fn otel_lb_put_str(mut b: OtelLogBatch, s: str) -> int {
-    let n = len(s)
-    if n <= 0 { return b.meta[0] }
-    let used = b.meta[0]
-    if used + n > b.meta[1] { return -1 }
-    u8_write_str(b.text, used, s)
-    b.meta[0] = used + n
-    return used
-}
-
 pub fn otel_log_record_traced(mut b: OtelLogBatch, severity: int, body: str, trace_id: str, span_id: str) -> int {
     let idx = b.meta[2]
     if idx >= b.meta[3] { return -1 }
-    let bo = otel_lb_put_str(b, body)
-    let to = otel_lb_put_str(b, trace_id)
-    let so = otel_lb_put_str(b, span_id)
-    if bo < 0 || to < 0 || so < 0 { return -1 }
+    let saved_used = b.meta[0]
+    let bo = otel_arena_put_str(b.text, b.meta, body)
+    let to = otel_arena_put_str(b.text, b.meta, trace_id)
+    let so = otel_arena_put_str(b.text, b.meta, span_id)
+    if bo < 0 || to < 0 || so < 0 {
+        b.meta[0] = saved_used
+        return -1
+    }
     let p = idx * 10
     b.items[p + 0] = bo; b.items[p + 1] = len(body)
     b.items[p + 2] = to; b.items[p + 3] = len(trace_id)

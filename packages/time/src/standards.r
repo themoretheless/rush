@@ -30,10 +30,9 @@ pub fn dt_fmt_sql(c: TimeCodec, dt: DateTime, frac_digits: int, mut dst: u8_buf,
     let local_s = dt.unix_secs + dt.offset_sec
     let days = tm_floor_div(local_s, 86400)
     let sod = tm_floor_mod(local_s, 86400)
-    mut ymd = i64_buf(4)
-    let _rc = date_ymd_into(DateOnly { days: days }, ymd)
+    let packed = tm_civil_pack(days)
     let lut = c.d2_lut16
-    mut p = tm_fmt_ymd_parts(lut, ymd[0], ymd[1], ymd[2], dst, off)
+    mut p = tm_fmt_ymd_parts(lut, packed >> 16, (packed >> 8) & 255, packed & 255, dst, off)
     dst[p] = 32
     p = tm_fmt_hms_parts(lut, sod / 3600, (sod / 60) % 60, sod % 60, dt.nsec, frac_digits, dst, p + 1)
     return p - off
@@ -76,14 +75,13 @@ pub fn dt_parse_sql(src: u8_buf, off: int, n: int, mut out_triple: i64_buf) -> i
 
 // `dd.MM.yyyy` (EU)
 pub fn date_fmt_dmy_dot(c: TimeCodec, d: DateOnly, mut dst: u8_buf, off: int) -> int {
-    mut ymd = i64_buf(4)
-    let _rc = date_ymd_into(d, ymd)
+    let packed = tm_civil_pack(d.days)
     let lut = c.d2_lut16
-    u8_put_le(dst, off, 2, lut[ymd[2]])
+    u8_put_le(dst, off, 2, lut[packed & 255])
     dst[off + 2] = 46
-    u8_put_le(dst, off + 3, 2, lut[ymd[1]])
+    u8_put_le(dst, off + 3, 2, lut[(packed >> 8) & 255])
     dst[off + 5] = 46
-    return tm_fmt_year(lut, ymd[0], dst, off + 6) - off
+    return tm_fmt_year(lut, packed >> 16, dst, off + 6) - off
 }
 
 pub fn date_parse_dmy_dot(src: u8_buf, off: int, n: int, mut out_days: i64_buf) -> int {
@@ -96,14 +94,13 @@ pub fn date_parse_dmy_dot(src: u8_buf, off: int, n: int, mut out_days: i64_buf) 
 
 // `MM/dd/yyyy` (US)
 pub fn date_fmt_mdy_slash(c: TimeCodec, d: DateOnly, mut dst: u8_buf, off: int) -> int {
-    mut ymd = i64_buf(4)
-    let _rc = date_ymd_into(d, ymd)
+    let packed = tm_civil_pack(d.days)
     let lut = c.d2_lut16
-    u8_put_le(dst, off, 2, lut[ymd[1]])
+    u8_put_le(dst, off, 2, lut[(packed >> 8) & 255])
     dst[off + 2] = 47
-    u8_put_le(dst, off + 3, 2, lut[ymd[2]])
+    u8_put_le(dst, off + 3, 2, lut[packed & 255])
     dst[off + 5] = 47
-    return tm_fmt_year(lut, ymd[0], dst, off + 6) - off
+    return tm_fmt_year(lut, packed >> 16, dst, off + 6) - off
 }
 
 pub fn date_parse_mdy_slash(src: u8_buf, off: int, n: int, mut out_days: i64_buf) -> int {
@@ -116,12 +113,11 @@ pub fn date_parse_mdy_slash(src: u8_buf, off: int, n: int, mut out_days: i64_buf
 
 // Compact ISO `yyyyMMdd` & `yyyyMMddTHHmmssZ`
 pub fn date_fmt_compact(c: TimeCodec, d: DateOnly, mut dst: u8_buf, off: int) -> int {
-    mut ymd = i64_buf(4)
-    let _rc = date_ymd_into(d, ymd)
+    let packed = tm_civil_pack(d.days)
     let lut = c.d2_lut16
-    let p = tm_fmt_year(lut, ymd[0], dst, off)
-    u8_put_le(dst, p, 2, lut[ymd[1]])
-    u8_put_le(dst, p + 2, 2, lut[ymd[2]])
+    let p = tm_fmt_year(lut, packed >> 16, dst, off)
+    u8_put_le(dst, p, 2, lut[(packed >> 8) & 255])
+    u8_put_le(dst, p + 2, 2, lut[packed & 255])
     return p + 4 - off
 }
 
@@ -133,12 +129,11 @@ pub fn date_parse_compact(src: u8_buf, off: int, n: int, mut out_days: i64_buf) 
 pub fn dt_fmt_compact_utc(c: TimeCodec, dt: DateTime, mut dst: u8_buf, off: int) -> int {
     let days = tm_floor_div(dt.unix_secs, 86400)
     let sod = tm_floor_mod(dt.unix_secs, 86400)
-    mut ymd = i64_buf(4)
-    let _rc = date_ymd_into(DateOnly { days: days }, ymd)
+    let packed = tm_civil_pack(days)
     let lut = c.d2_lut16
-    mut p = tm_fmt_year(lut, ymd[0], dst, off)
-    u8_put_le(dst, p, 2, lut[ymd[1]])
-    u8_put_le(dst, p + 2, 2, lut[ymd[2]])
+    mut p = tm_fmt_year(lut, packed >> 16, dst, off)
+    u8_put_le(dst, p, 2, lut[(packed >> 8) & 255])
+    u8_put_le(dst, p + 2, 2, lut[packed & 255])
     dst[p + 4] = 84
     u8_put_le(dst, p + 5, 2, lut[sod / 3600])
     u8_put_le(dst, p + 7, 2, lut[(sod / 60) % 60])
@@ -166,18 +161,17 @@ pub fn dt_fmt_rfc2822(c: TimeCodec, dt: DateTime, mut dst: u8_buf, off: int) -> 
     let local_s = dt.unix_secs + dt.offset_sec
     let days = tm_floor_div(local_s, 86400)
     let sod = tm_floor_mod(local_s, 86400)
-    mut ymd = i64_buf(4)
-    let _rc = date_ymd_into(DateOnly { days: days }, ymd)
+    let packed = tm_civil_pack(days)
     let wd = tm_floor_mod(days + 3, 7)
     let lut = c.d2_lut16
     buf_copy(dst, off, c.dow3, wd * 3, 3)
     dst[off + 3] = 44
     dst[off + 4] = 32
-    u8_put_le(dst, off + 5, 2, lut[ymd[2]])
+    u8_put_le(dst, off + 5, 2, lut[packed & 255])
     dst[off + 7] = 32
-    buf_copy(dst, off + 8, c.mon3, (ymd[1] - 1) * 3, 3)
+    buf_copy(dst, off + 8, c.mon3, (((packed >> 8) & 255) - 1) * 3, 3)
     dst[off + 11] = 32
-    mut p = tm_fmt_year(lut, ymd[0], dst, off + 12)
+    mut p = tm_fmt_year(lut, packed >> 16, dst, off + 12)
     dst[p] = 32
     p = tm_fmt_hms_parts(lut, sod / 3600, (sod / 60) % 60, sod % 60, 0, 0, dst, p + 1)
     dst[p] = 32
@@ -385,12 +379,10 @@ pub fn dur_parse_iso_str(s: str, mut out_ns: i64_buf) -> int {
 // ISO 8601 Week Date (`YYYY-Www-D`) & Calendar Helpers
 pub fn date_iso_week_into(d: DateOnly, mut out: i64_buf) -> int {
     let wd = date_weekday(d)
-    let thu = DateOnly { days: d.days + (4 - wd) }
-    mut tymd = i64_buf(4)
-    let _rc = date_ymd_into(thu, tymd)
-    let iso_year = tymd[0]
+    let thu_days = d.days + (4 - wd)
+    let iso_year = tm_civil_pack(thu_days) >> 16
     let jan1 = tm_days_from_civil(iso_year, 1, 1)
-    let iso_week = ((thu.days - jan1) / 7) + 1
+    let iso_week = ((thu_days - jan1) / 7) + 1
     out[0] = iso_year
     out[1] = iso_week
     out[2] = wd
@@ -434,15 +426,15 @@ pub fn date_quarter(d: DateOnly) -> int {
 }
 
 pub fn date_start_of_month(d: DateOnly) -> DateOnly {
-    mut ymd = i64_buf(4)
-    let _rc = date_ymd_into(d, ymd)
-    return date_from_ymd(ymd[0], ymd[1], 1)
+    let packed = tm_civil_pack(d.days)
+    return date_from_ymd(packed >> 16, (packed >> 8) & 255, 1)
 }
 
 pub fn date_end_of_month(d: DateOnly) -> DateOnly {
-    mut ymd = i64_buf(4)
-    let _rc = date_ymd_into(d, ymd)
-    return date_from_ymd(ymd[0], ymd[1], date_days_in_month(ymd[0], ymd[1]))
+    let packed = tm_civil_pack(d.days)
+    let y = packed >> 16
+    let m = (packed >> 8) & 255
+    return date_from_ymd(y, m, date_days_in_month(y, m))
 }
 
 pub fn date_start_of_year(d: DateOnly) -> DateOnly {

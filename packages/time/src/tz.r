@@ -681,9 +681,8 @@ pub fn tz_load(iana_name: str) -> TimeZone {
         i += 1
     }
     let p1 = tm_path_join("/usr/share/zoneinfo/", iana_name)
-    if tm_tz_file_ok(p1) == 1 {
-        return tz_load_file(iana_name, p1)
-    }
+    mut tz1 = tz_load_file(iana_name, p1)
+    if tz_is_valid(tz1) == 1 { return tz1 }
     let p2 = tm_path_join("/var/db/timezone/zoneinfo/", iana_name)
     return tz_load_file(iana_name, p2)
 }
@@ -702,14 +701,12 @@ pub fn tz_local() -> TimeZone {
         }
         if len(spec) > 0 {
             if eb[start] == 47 {
-                if tm_tz_file_ok(spec) == 1 {
-                    return tz_load_file(tm_zoneinfo_tail(spec), spec)
-                }
+                mut tz_abs = tz_load_file(tm_zoneinfo_tail(spec), spec)
+                if tz_is_valid(tz_abs) == 1 { return tz_abs }
             } else {
                 let zp = tm_path_join("/usr/share/zoneinfo/", spec)
-                if tm_tz_file_ok(zp) == 1 {
-                    return tz_load_file(spec, zp)
-                }
+                mut tz_rel = tz_load_file(spec, zp)
+                if tz_is_valid(tz_rel) == 1 { return tz_rel }
                 if spec == "UTC" || spec == "Etc/UTC" || spec == "GMT" || spec == "Z" {
                     return tz_utc()
                 }

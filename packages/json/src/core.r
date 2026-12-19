@@ -56,18 +56,6 @@ fn json_skip_ws(src: u8_buf, p0: int, end: int) -> int {
     return p
 }
 
-fn json_is_ws(c: int) -> int {
-    if c == 32 || c == 10 || c == 13 || c == 9 { return 1 }
-    return 0
-}
-
-fn json_is_delim(c: int) -> int {
-    if c == 44 || c == 125 || c == 93 || c == 32 || c == 10 || c == 13 || c == 9 || c == 58 {
-        return 1
-    }
-    return 0
-}
-
 // Scans string contents starting at p (right after opening '"') up to closing '"'.
 // Uses NEON u8_find_byte(src, p, end, 34) + 8-byte SWAR validation for '< 0x20' and '\\'.
 // Note: u8_find_byte stops at first '"'; if a backslash precedes '"' inside the chunk
@@ -156,6 +144,52 @@ fn json_encode_utf8(cp: int, mut dst: u8_buf, off: int, cap: int) -> int {
     return 4
 }
 
+// Scan-only RFC 8259 escaped string validator (no scratch writes, no err_cap).
+// Starts at start (right after opening '"'). Sets out_next[0] to index right after closing '"'.
+fn json_validate_escaped_str(src: u8_buf, start: int, end: int, mut out_next: i64_buf) -> int {
+    mut p = start
+    while p < end {
+        let c = src[p]
+        if c == 34 {
+            out_next[0] = p + 1
+            return 0
+        }
+        if c < 32 {
+            out_next[0] = p
+            return 4
+        }
+        if c != 92 {
+            p += 1
+        } else {
+            p += 1
+            if p >= end { out_next[0] = p; return 4 }
+            let esc = src[p]
+            p += 1
+            if esc == 34 || esc == 92 || esc == 47 || esc == 98 || esc == 102 || esc == 110 || esc == 114 || esc == 116 {
+                // valid single-char escape
+            } else if esc == 117 {
+                let u1 = json_parse_hex4(src, p, end)
+                if u1 < 0 { out_next[0] = p; return 5 }
+                p += 4
+                if u1 >= 55296 && u1 <= 56319 {
+                    if p + 6 > end || src[p] != 92 || src[p + 1] != 117 { out_next[0] = p; return 5 }
+                    let u2 = json_parse_hex4(src, p + 2, end)
+                    if u2 < 56320 || u2 > 57343 { out_next[0] = p; return 5 }
+                    p += 6
+                } else if u1 >= 56320 && u1 <= 57343 {
+                    out_next[0] = p
+                    return 5
+                }
+            } else {
+                out_next[0] = p - 1
+                return 5
+            }
+        }
+    }
+    out_next[0] = p
+    return 4
+}
+
 // Decodes escaped JSON string starting at start (right after opening '"').
 // Writes: out_next[0] = index right after closing '"'
 //         out_next[1] = new dst_off after unescaped bytes
@@ -172,6 +206,19 @@ fn json_unescape_into(
     mut p = start
     mut d = dst_off
     while p < end {
+        let run0 = p
+        while p < end {
+            let rc = src[p]
+            if rc == 34 || rc == 92 || rc < 32 { break }
+            p += 1
+        }
+        let rlen = p - run0
+        if rlen > 0 {
+            if d + rlen > dst_cap { out_next[0] = run0; return 8 }
+            buf_copy(dst, d, src, run0, rlen)
+            d += rlen
+        }
+        if p >= end { break }
         let c = src[p]
         if c == 34 {
             out_next[0] = p + 1
@@ -182,80 +229,71 @@ fn json_unescape_into(
             out_next[0] = p
             return 4
         }
-        if c != 92 {
-            if d >= dst_cap {
+        // c == 92 ('\\')
+        p += 1
+        if p >= end {
+            out_next[0] = p
+            return 4
+        }
+        let esc = src[p]
+        p += 1
+        if esc == 34 || esc == 92 || esc == 47 {
+            if d >= dst_cap { out_next[0] = p; return 8 }
+            dst[d] = esc
+            d += 1
+        } else if esc == 98 {
+            if d >= dst_cap { out_next[0] = p; return 8 }
+            dst[d] = 8
+            d += 1
+        } else if esc == 102 {
+            if d >= dst_cap { out_next[0] = p; return 8 }
+            dst[d] = 12
+            d += 1
+        } else if esc == 110 {
+            if d >= dst_cap { out_next[0] = p; return 8 }
+            dst[d] = 10
+            d += 1
+        } else if esc == 114 {
+            if d >= dst_cap { out_next[0] = p; return 8 }
+            dst[d] = 13
+            d += 1
+        } else if esc == 116 {
+            if d >= dst_cap { out_next[0] = p; return 8 }
+            dst[d] = 9
+            d += 1
+        } else if esc == 117 {
+            let u1 = json_parse_hex4(src, p, end)
+            if u1 < 0 {
+                out_next[0] = p
+                return 5
+            }
+            p += 4
+            mut cp = u1
+            if u1 >= 55296 && u1 <= 56319 {
+                if p + 6 > end || src[p] != 92 || src[p + 1] != 117 {
+                    out_next[0] = p
+                    return 5
+                }
+                let u2 = json_parse_hex4(src, p + 2, end)
+                if u2 < 56320 || u2 > 57343 {
+                    out_next[0] = p
+                    return 5
+                }
+                p += 6
+                cp = 65536 + ((u1 - 55296) << 10) + (u2 - 56320)
+            } else if u1 >= 56320 && u1 <= 57343 {
+                out_next[0] = p
+                return 5
+            }
+            let nw = json_encode_utf8(cp, dst, d, dst_cap)
+            if nw < 0 {
                 out_next[0] = p
                 return 8
             }
-            dst[d] = c
-            d += 1
-            p += 1
+            d += nw
         } else {
-            p += 1
-            if p >= end {
-                out_next[0] = p
-                return 4
-            }
-            let esc = src[p]
-            p += 1
-            if esc == 34 || esc == 92 || esc == 47 {
-                if d >= dst_cap { out_next[0] = p; return 8 }
-                dst[d] = esc
-                d += 1
-            } else if esc == 98 {
-                if d >= dst_cap { out_next[0] = p; return 8 }
-                dst[d] = 8
-                d += 1
-            } else if esc == 102 {
-                if d >= dst_cap { out_next[0] = p; return 8 }
-                dst[d] = 12
-                d += 1
-            } else if esc == 110 {
-                if d >= dst_cap { out_next[0] = p; return 8 }
-                dst[d] = 10
-                d += 1
-            } else if esc == 114 {
-                if d >= dst_cap { out_next[0] = p; return 8 }
-                dst[d] = 13
-                d += 1
-            } else if esc == 116 {
-                if d >= dst_cap { out_next[0] = p; return 8 }
-                dst[d] = 9
-                d += 1
-            } else if esc == 117 {
-                let u1 = json_parse_hex4(src, p, end)
-                if u1 < 0 {
-                    out_next[0] = p
-                    return 5
-                }
-                p += 4
-                mut cp = u1
-                if u1 >= 55296 && u1 <= 56319 {
-                    if p + 6 > end || src[p] != 92 || src[p + 1] != 117 {
-                        out_next[0] = p
-                        return 5
-                    }
-                    let u2 = json_parse_hex4(src, p + 2, end)
-                    if u2 < 56320 || u2 > 57343 {
-                        out_next[0] = p
-                        return 5
-                    }
-                    p += 6
-                    cp = 65536 + ((u1 - 55296) << 10) + (u2 - 56320)
-                } else if u1 >= 56320 && u1 <= 57343 {
-                    out_next[0] = p
-                    return 5
-                }
-                let nw = json_encode_utf8(cp, dst, d, dst_cap)
-                if nw < 0 {
-                    out_next[0] = p
-                    return 8
-                }
-                d += nw
-            } else {
-                out_next[0] = p - 1
-                return 5
-            }
+            out_next[0] = p - 1
+            return 5
         }
     }
     out_next[0] = p
@@ -263,6 +301,35 @@ fn json_unescape_into(
 }
 
 fn json_pow10(exp_abs: int) -> float {
+    if exp_abs <= 11 {
+        if exp_abs <= 5 {
+            if exp_abs == 0 { return 1.0 }
+            if exp_abs == 1 { return 10.0 }
+            if exp_abs == 2 { return 100.0 }
+            if exp_abs == 3 { return 1000.0 }
+            if exp_abs == 4 { return 10000.0 }
+            return 100000.0
+        }
+        if exp_abs == 6 { return 1000000.0 }
+        if exp_abs == 7 { return 10000000.0 }
+        if exp_abs == 8 { return 100000000.0 }
+        if exp_abs == 9 { return 1000000000.0 }
+        if exp_abs == 10 { return 10000000000.0 }
+        return 100000000000.0
+    }
+    if exp_abs <= 22 {
+        if exp_abs == 12 { return 1000000000000.0 }
+        if exp_abs == 13 { return 10000000000000.0 }
+        if exp_abs == 14 { return 100000000000000.0 }
+        if exp_abs == 15 { return 1000000000000000.0 }
+        if exp_abs == 16 { return 10000000000000000.0 }
+        if exp_abs == 17 { return 100000000000000000.0 }
+        if exp_abs == 18 { return 1000000000000000000.0 }
+        if exp_abs == 19 { return 10000000000000000000.0 }
+        if exp_abs == 20 { return 100000000000000000000.0 }
+        if exp_abs == 21 { return 1000000000000000000000.0 }
+        return 10000000000000000000000.0
+    }
     mut res = 1.0
     mut base = 10.0
     mut e = exp_abs
@@ -274,7 +341,7 @@ fn json_pow10(exp_abs: int) -> float {
     return res
 }
 
-// Parses an RFC 8259 number starting at p0.
+// Parses an RFC 8259 number starting at p0 (single-pass mantissa + exponent).
 // Outputs into out_num:
 //   out_num[0] = end index after number
 //   out_num[1] = kind (4 = int, 5 = float)
@@ -300,6 +367,10 @@ fn json_parse_num(src: u8_buf, p0: int, end: int, mut out_num: i64_buf, mut out_
 
     mut ival = 0
     mut overflow = 0
+    mut mant = 0
+    mut digits = 0
+    mut exp10 = 0
+    mut leading = 1
     if c0 == 48 {
         p += 1
         if p < end {
@@ -310,6 +381,7 @@ fn json_parse_num(src: u8_buf, p0: int, end: int, mut out_num: i64_buf, mut out_
             }
         }
     } else {
+        leading = 0
         while p < end {
             let d = src[p] - 48
             if d < 0 || d > 9 { break }
@@ -329,13 +401,17 @@ fn json_parse_num(src: u8_buf, p0: int, end: int, mut out_num: i64_buf, mut out_
                     }
                 }
             }
+            if digits < 18 {
+                mant = mant * 10 + d
+                digits += 1
+            } else {
+                exp10 += 1
+            }
             p += 1
         }
     }
 
     mut is_float = 0
-    mut frac_start = p
-    mut frac_end = p
     if p < end && src[p] == 46 {
         is_float = 1
         p += 1
@@ -343,11 +419,21 @@ fn json_parse_num(src: u8_buf, p0: int, end: int, mut out_num: i64_buf, mut out_
             out_num[0] = p
             return 3
         }
-        frac_start = p
-        while p < end && src[p] >= 48 && src[p] <= 57 {
+        while p < end {
+            let d = src[p] - 48
+            if d < 0 || d > 9 { break }
+            if leading != 0 && d == 0 {
+                exp10 -= 1
+            } else {
+                leading = 0
+                if digits < 18 {
+                    mant = mant * 10 + d
+                    digits += 1
+                    exp10 -= 1
+                }
+            }
             p += 1
         }
-        frac_end = p
     }
 
     mut exp_neg = 0
@@ -383,50 +469,6 @@ fn json_parse_num(src: u8_buf, p0: int, end: int, mut out_num: i64_buf, mut out_
         return 0
     }
 
-    // Float or int64-overflow number: accumulate up to 17 significant digits + power of 10
-    mut mant = 0
-    mut digits = 0
-    mut exp10 = 0
-    mut q = p0
-    if neg != 0 { q += 1 }
-    mut leading = 1
-    while q < end {
-        let ch = src[q]
-        if ch >= 48 && ch <= 57 {
-            let dig = ch - 48
-            if leading != 0 && dig == 0 {
-                q += 1
-            } else {
-                leading = 0
-                if digits < 18 {
-                    mant = mant * 10 + dig
-                    digits += 1
-                } else {
-                    exp10 += 1
-                }
-                q += 1
-            }
-        } else {
-            break
-        }
-    }
-    if frac_end > frac_start {
-        mut f = frac_start
-        while f < frac_end {
-            let dig = src[f] - 48
-            if leading != 0 && dig == 0 {
-                exp10 -= 1
-            } else {
-                leading = 0
-                if digits < 18 {
-                    mant = mant * 10 + dig
-                    digits += 1
-                    exp10 -= 1
-                }
-            }
-            f += 1
-        }
-    }
     if exp_neg != 0 {
         exp10 -= exp_val
     } else {

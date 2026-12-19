@@ -321,7 +321,8 @@ fn http_fac_mut_ref(f: HttpClientFactory) -> HttpClientFactory {
         pool: f.pool,
         tls_ctx: f.tls_ctx,
         next_id: f.next_id,
-        max_clients: f.max_clients
+        max_clients: f.max_clients,
+        pin_sha256: f.pin_sha256
     }
 }
 

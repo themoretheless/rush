@@ -604,14 +604,14 @@ pub fn http_async_await(pool: HttpAsyncPool, slot_id: int) -> int {
             mut hit = 0
             if http_ring_pop_target(st.done_q, slot_id) != 0 {
                 st.slot_meta[slot_id * 24] = 4
-                hit = 1
+                hit = 2
             } else if st.slot_meta[slot_id * 24] == 4 {
                 hit = 1
             }
             hit
         })
         if rc_hit != 0 {
-            let _dec = atomic_add(pool.done_cnt, -1)
+            if rc_hit == 2 { let _dec = atomic_add(pool.done_cnt, -1) }
             return pool.state.lock(st => st.slot_meta[slot_id * 24 + 4])
         }
         if atomic_load(pool.stop_flag) != 0 { return -110 }
@@ -631,7 +631,11 @@ pub fn http_async_await_into(pool: HttpAsyncPool, slot_id: int, mut out_ex: Http
     while 1 {
         let hit = pool.state.lock(st => {
             mut ok = 0
-            if http_ring_pop_target(st.done_q, slot_id) != 0 || st.slot_meta[slot_id * 24] == 4 {
+            if http_ring_pop_target(st.done_q, slot_id) != 0 {
+                let _rc = http_async_copy_slot_to_ex_locked(st, slot_id, out_ex)
+                st.slot_meta[slot_id * 24] = 0
+                ok = 2
+            } else if st.slot_meta[slot_id * 24] == 4 {
                 let _rc = http_async_copy_slot_to_ex_locked(st, slot_id, out_ex)
                 st.slot_meta[slot_id * 24] = 0
                 ok = 1
@@ -639,7 +643,7 @@ pub fn http_async_await_into(pool: HttpAsyncPool, slot_id: int, mut out_ex: Http
             ok
         })
         if hit != 0 {
-            let _dec = atomic_add(pool.done_cnt, -1)
+            if hit == 2 { let _dec = atomic_add(pool.done_cnt, -1) }
             return out_ex.meta[1]
         }
         if atomic_load(pool.stop_flag) != 0 { return -110 }

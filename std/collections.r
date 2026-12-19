@@ -105,7 +105,7 @@ impl<T> Vec<T> {
     /// ## Returns
     /// - `int` — new length of `self`
     fn push(mut self, mut val: T) -> int {
-        self.reserve(self.len + 1)
+        if self.len >= self.cap { self.reserve(self.len + 1) }
         self.data[self.len] = val
         self.len += 1
         return self.len
@@ -265,6 +265,29 @@ pub fn map_new<K, V>(mut zero_k: K, mut zero_v: V) -> Map<K, V> {
         len: 0,
         used: 0,
         cap: 8,
+        zero_k: zk,
+        zero_v: zv
+    }
+}
+
+/// Creates an empty `Map<K, V>` with power-of-two capacity at least `cap0` (minimum 8).
+pub fn map_with_cap<K, V>(cap0: int, mut zero_k: K, mut zero_v: V) -> Map<K, V> {
+    mut cap = 8
+    while cap < cap0 {
+        if cap > 536870912 { break }
+        cap = cap * 2
+    }
+    mut ks = array(cap, zero_k)
+    mut zk = ks[0]
+    mut vs = array(cap, zero_v)
+    mut zv = vs[0]
+    return Map<K, V> {
+        states: u8_buf(cap),
+        keys: ks,
+        vals: vs,
+        len: 0,
+        used: 0,
+        cap: cap,
         zero_k: zk,
         zero_v: zv
     }
@@ -472,7 +495,7 @@ impl<K, V> Map<K, V> {
     /// ## Returns
     /// - `int` — `0`
     fn clear(mut self) -> int {
-        self.states = u8_buf(self.cap)
+        buf_fill(self.states, 0)
         self.len = 0
         self.used = 0
         return 0
@@ -613,6 +636,25 @@ pub fn set_new<T>(mut zero: T) -> Set<T> {
         len: 0,
         used: 0,
         cap: 8,
+        zero: z
+    }
+}
+
+/// Creates an empty `Set<T>` with power-of-two capacity at least `cap0` (minimum 8).
+pub fn set_with_cap<T>(cap0: int, mut zero: T) -> Set<T> {
+    mut cap = 8
+    while cap < cap0 {
+        if cap > 536870912 { break }
+        cap = cap * 2
+    }
+    mut ks = array(cap, zero)
+    mut z = ks[0]
+    return Set<T> {
+        states: u8_buf(cap),
+        keys: ks,
+        len: 0,
+        used: 0,
+        cap: cap,
         zero: z
     }
 }
@@ -771,7 +813,7 @@ impl<T> Set<T> {
     /// ## Returns
     /// - `int` — `0`
     fn clear(mut self) -> int {
-        self.states = u8_buf(self.cap)
+        buf_fill(self.states, 0)
         self.len = 0
         self.used = 0
         return 0
@@ -1081,11 +1123,14 @@ impl<T> Deque<T> {
         mut nc = self.cap * 2
         if nc < 8 { nc = 8 }
         mut nd = array(nc, self.zero)
-        mut i = 0
-        while i < self.len {
-            let idx = (self.head + i) % self.cap
-            nd[i] = self.data[idx]
-            i += 1
+        if self.len > 0 {
+            let first = self.cap - self.head
+            if first >= self.len {
+                array_copy(nd, 0, self.data, self.head, self.len)
+            } else {
+                array_copy(nd, 0, self.data, self.head, first)
+                array_copy(nd, first, self.data, 0, self.len - first)
+            }
         }
         self.data = nd
         self.head = 0
@@ -1103,7 +1148,7 @@ impl<T> Deque<T> {
     /// - `int` — updated length of `self`
     fn push_back(mut self, mut val: T) -> int {
         if self.len >= self.cap { self.grow() }
-        let tail = (self.head + self.len) % self.cap
+        let tail = (self.head + self.len) & (self.cap - 1)
         self.data[tail] = val
         self.len += 1
         return self.len
@@ -1119,7 +1164,7 @@ impl<T> Deque<T> {
     /// - `int` — updated length of `self`
     fn push_front(mut self, mut val: T) -> int {
         if self.len >= self.cap { self.grow() }
-        self.head = (self.head - 1 + self.cap) % self.cap
+        self.head = (self.head - 1) & (self.cap - 1)
         self.data[self.head] = val
         self.len += 1
         return self.len
@@ -1138,7 +1183,7 @@ impl<T> Deque<T> {
     fn pop_back(mut self) -> T {
         if self.len == 0 { return self.zero }
         self.len -= 1
-        let idx = (self.head + self.len) % self.cap
+        let idx = (self.head + self.len) & (self.cap - 1)
         mut out = self.data[idx]
         self.data[idx] = self.zero
         return out
@@ -1158,7 +1203,7 @@ impl<T> Deque<T> {
         if self.len == 0 { return self.zero }
         mut out = self.data[self.head]
         self.data[self.head] = self.zero
-        self.head = (self.head + 1) % self.cap
+        self.head = (self.head + 1) & (self.cap - 1)
         self.len -= 1
         return out
     }
@@ -1184,7 +1229,7 @@ impl<T> Deque<T> {
     /// - `T` — back element (or `self.zero` if empty)
     fn back(self) -> T {
         if self.len == 0 { return self.zero }
-        let idx = (self.head + self.len - 1) % self.cap
+        let idx = (self.head + self.len - 1) & (self.cap - 1)
         return self.data[idx]
     }
 
@@ -1258,7 +1303,7 @@ impl<T> DequeIter<T> {
     /// - `T` — next element (or `self.zero` when exhausted)
     fn next(mut self) -> T {
         if self.pos >= self.len { return self.zero }
-        let idx = (self.head + self.pos) % self.cap
+        let idx = (self.head + self.pos) & (self.cap - 1)
         mut out = self.data[idx]
         self.pos += 1
         return out
@@ -1642,5 +1687,916 @@ pub fn set_add<T>(mut s: Set<T>, mut item: T) -> Set<T> {
         cap: s.cap,
         zero: s.zero
     }
+}
+
+// ===========================================================================
+// BytesBuf — Dynamic Byte & String Builder (#256)
+// ===========================================================================
+
+struct BytesBuf {
+    data: u8_buf,
+    len: int,
+    cap: int
+}
+
+/// Allocates a `BytesBuf` with at least `cap0` bytes of capacity (minimum 16).
+pub fn bytes_buf_with_cap(cap0: int) -> BytesBuf {
+    mut cap = cap0
+    if cap < 16 { cap = 16 }
+    return BytesBuf {
+        data: u8_buf(cap),
+        len: 0,
+        cap: cap
+    }
+}
+
+/// Allocates a `BytesBuf` with default capacity (64 bytes).
+pub fn bytes_buf_new() -> BytesBuf {
+    return bytes_buf_with_cap(64)
+}
+
+/// Current number of written bytes in `b`.
+pub fn bytes_buf_len(b: BytesBuf) -> int {
+    return b.len
+}
+
+/// Current allocated capacity in bytes of `b`.
+pub fn bytes_buf_cap(b: BytesBuf) -> int {
+    return b.cap
+}
+
+/// Returns `1` if `b` has zero bytes, else `0`.
+pub fn bytes_buf_is_empty(b: BytesBuf) -> int {
+    if b.len == 0 { return 1 }
+    return 0
+}
+
+/// Resets `b.len` to 0 while keeping its backing buffer for zero-alloc reuse.
+pub fn bytes_buf_clear(mut b: BytesBuf) -> int {
+    b.len = 0
+    return 0
+}
+
+/// Ensures space for at least `extra` additional bytes. Returns `0` on success, `-1` on invalid size.
+pub fn bytes_buf_reserve(mut b: BytesBuf, extra: int) -> int {
+    if extra < 0 { return -1 }
+    let need = b.len + extra
+    if need < b.len { return -1 }
+    if need <= b.cap { return 0 }
+    mut ncap = b.cap
+    if ncap < 16 { ncap = 16 }
+    while ncap < need {
+        if ncap > 536870912 { return -1 }
+        ncap = ncap * 2
+    }
+    mut nb = u8_buf(ncap)
+    if len(nb) < need { return -1 }
+    if b.len > 0 {
+        if buf_copy(nb, 0, b.data, 0, b.len) != b.len { return -1 }
+    }
+    b.data = nb
+    b.cap = ncap
+    return 0
+}
+
+/// Appends a single byte (`byte & 255`).
+pub fn bytes_buf_push_u8(mut b: BytesBuf, byte: int) -> int {
+    if bytes_buf_reserve(b, 1) != 0 { return -1 }
+    b.data[b.len] = byte & 255
+    b.len += 1
+    return 0
+}
+
+/// Appends all UTF-8 bytes of `s`.
+pub fn bytes_buf_push_str(mut b: BytesBuf, s: str) -> int {
+    let n = len(s)
+    if n == 0 { return 0 }
+    if bytes_buf_reserve(b, n) != 0 { return -1 }
+    u8_write_str(b.data, b.len, s)
+    b.len += n
+    return 0
+}
+
+/// Appends `n` bytes from `src[off..off+n]`.
+pub fn bytes_buf_push_bytes(mut b: BytesBuf, src: u8_buf, off: int, n: int) -> int {
+    if off < 0 || n < 0 || off > len(src) || n > len(src) - off { return -1 }
+    if n == 0 { return 0 }
+    if bytes_buf_reserve(b, n) != 0 { return -1 }
+    if buf_copy(b.data, b.len, src, off, n) != n { return -1 }
+    b.len += n
+    return 0
+}
+
+/// Appends the base-10 decimal representation of `v` (including `INT64_MIN`).
+pub fn bytes_buf_push_int(mut b: BytesBuf, v: int) -> int {
+    if bytes_buf_reserve(b, 24) != 0 { return -1 }
+    b.len += u8_write_int(b.data, b.len, v)
+    return 0
+}
+
+/// Appends a 16-bit little-endian integer.
+pub fn bytes_buf_push_u16_le(mut b: BytesBuf, v: int) -> int {
+    if bytes_buf_reserve(b, 2) != 0 { return -1 }
+    u8_put_le(b.data, b.len, 2, v)
+    b.len += 2
+    return 0
+}
+
+/// Appends a 32-bit little-endian integer.
+pub fn bytes_buf_push_u32_le(mut b: BytesBuf, v: int) -> int {
+    if bytes_buf_reserve(b, 4) != 0 { return -1 }
+    u8_put_le(b.data, b.len, 4, v)
+    b.len += 4
+    return 0
+}
+
+/// Appends a 64-bit little-endian integer.
+pub fn bytes_buf_push_u64_le(mut b: BytesBuf, v: int) -> int {
+    if bytes_buf_reserve(b, 8) != 0 { return -1 }
+    u8_put_le(b.data, b.len, 8, v)
+    b.len += 8
+    return 0
+}
+
+/// Appends a 32-bit big-endian integer.
+pub fn bytes_buf_push_u32_be(mut b: BytesBuf, v: int) -> int {
+    if bytes_buf_reserve(b, 4) != 0 { return -1 }
+    b.data[b.len] = (v >> 24) & 255
+    b.data[b.len + 1] = (v >> 16) & 255
+    b.data[b.len + 2] = (v >> 8) & 255
+    b.data[b.len + 3] = v & 255
+    b.len += 4
+    return 0
+}
+
+/// Zero-copy view of the backing byte buffer of `b`.
+pub fn bytes_buf_data(b: BytesBuf) -> u8_buf {
+    return b.data
+}
+
+/// Adjusts written length `b.len` within `[0, b.cap]`. Returns `0` on success, `-1` if out of range.
+pub fn bytes_buf_set_len(mut b: BytesBuf, n: int) -> int {
+    if n < 0 || n > b.cap { return -1 }
+    b.len = n
+    return 0
+}
+
+/// Appends `n` zero bytes to `b`.
+pub fn bytes_buf_push_zeros(mut b: BytesBuf, n: int) -> int {
+    if n < 0 { return -1 }
+    if n == 0 { return 0 }
+    if bytes_buf_reserve(b, n) != 0 { return -1 }
+    let start = b.len
+    mut i = 0
+    while i + 8 <= n {
+        u8_put_le(b.data, start + i, 8, 0)
+        i += 8
+    }
+    while i < n {
+        b.data[start + i] = 0
+        i += 1
+    }
+    b.len += n
+    return 0
+}
+
+/// Removes the first `n` bytes from `b`, shifting remaining bytes to index `0`.
+pub fn bytes_buf_shift_left(mut b: BytesBuf, n: int) -> int {
+    if n <= 0 { return 0 }
+    if n >= b.len {
+        b.len = 0
+        return 0
+    }
+    let rem = b.len - n
+    buf_copy(b.data, 0, b.data, n, rem)
+    b.len = rem
+    return 0
+}
+
+/// Converts the written portion of `b` into a Rush `str`.
+pub fn bytes_buf_to_str(b: BytesBuf) -> str {
+    return str_from_u8(b.data, 0, b.len)
+}
+
+/// Copies the written portion of `b` into an exact-sized `u8_buf`.
+pub fn bytes_buf_to_u8(b: BytesBuf) -> u8_buf {
+    mut out = u8_buf(b.len)
+    if b.len > 0 {
+        buf_copy(out, 0, b.data, 0, b.len)
+    }
+    return out
+}
+
+// ===========================================================================
+// RFC 3629 Strict UTF-8 Validation, Decoding, Encoding & Slicing (#258)
+// ===========================================================================
+
+/// Decodes one UTF-8 scalar value at `src[off..end]`.
+/// Writes consumed byte width (1..4) into `out_step[0]` and returns codepoint,
+/// or sets `out_step[0] = 0` and returns `-1` on invalid UTF-8.
+pub fn utf8_decode_at(src: u8_buf, off: int, end: int, mut out_step: i64_buf) -> int {
+    if off < 0 || end > len(src) || off >= end {
+        out_step[0] = 0
+        return -1
+    }
+    let b0 = src[off] & 255
+    if b0 < 128 {
+        out_step[0] = 1
+        return b0
+    }
+    if b0 >= 194 && b0 <= 223 {
+        if off + 2 > end { out_step[0] = 0; return -1 }
+        let b1 = src[off + 1] & 255
+        if (b1 & 192) != 128 { out_step[0] = 0; return -1 }
+        out_step[0] = 2
+        return ((b0 & 31) << 6) + (b1 & 63)
+    }
+    if b0 >= 224 && b0 <= 239 {
+        if off + 3 > end { out_step[0] = 0; return -1 }
+        let b1 = src[off + 1] & 255
+        let b2 = src[off + 2] & 255
+        if (b1 & 192) != 128 || (b2 & 192) != 128 { out_step[0] = 0; return -1 }
+        if b0 == 224 && b1 < 160 { out_step[0] = 0; return -1 }
+        if b0 == 237 && b1 >= 160 { out_step[0] = 0; return -1 }
+        out_step[0] = 3
+        return ((b0 & 15) << 12) + ((b1 & 63) << 6) + (b2 & 63)
+    }
+    if b0 >= 240 && b0 <= 244 {
+        if off + 4 > end { out_step[0] = 0; return -1 }
+        let b1 = src[off + 1] & 255
+        let b2 = src[off + 2] & 255
+        let b3 = src[off + 3] & 255
+        if (b1 & 192) != 128 || (b2 & 192) != 128 || (b3 & 192) != 128 { out_step[0] = 0; return -1 }
+        if b0 == 240 && b1 < 144 { out_step[0] = 0; return -1 }
+        if b0 == 244 && b1 > 143 { out_step[0] = 0; return -1 }
+        out_step[0] = 4
+        return ((b0 & 7) << 18) + ((b1 & 63) << 12) + ((b2 & 63) << 6) + (b3 & 63)
+    }
+    out_step[0] = 0
+    return -1
+}
+
+fn _utf8_step(src: u8_buf, off: int, end: int) -> int {
+    let b0 = src[off] & 255
+    if b0 < 128 { return 1 }
+    if b0 >= 194 && b0 <= 223 {
+        if off + 2 > end { return -1 }
+        if (src[off + 1] & 192) != 128 { return -1 }
+        return 2
+    }
+    if b0 >= 224 && b0 <= 239 {
+        if off + 3 > end { return -1 }
+        let b1 = src[off + 1] & 255
+        let b2 = src[off + 2] & 255
+        if (b1 & 192) != 128 || (b2 & 192) != 128 { return -1 }
+        if b0 == 224 && b1 < 160 { return -1 }
+        if b0 == 237 && b1 >= 160 { return -1 }
+        return 3
+    }
+    if b0 >= 240 && b0 <= 244 {
+        if off + 4 > end { return -1 }
+        let b1 = src[off + 1] & 255
+        let b2 = src[off + 2] & 255
+        let b3 = src[off + 3] & 255
+        if (b1 & 192) != 128 || (b2 & 192) != 128 || (b3 & 192) != 128 { return -1 }
+        if b0 == 240 && b1 < 144 { return -1 }
+        if b0 == 244 && b1 > 143 { return -1 }
+        return 4
+    }
+    return -1
+}
+
+/// Returns `1` iff `src[off..off+n]` is strictly valid RFC 3629 UTF-8.
+pub fn utf8_valid_bytes(src: u8_buf, off: int, n: int) -> int {
+    if off < 0 || n < 0 || off > len(src) || n > len(src) - off { return 0 }
+    let end = off + n
+    mut p = off
+    while p < end {
+        if (src[p] & 255) < 128 {
+            p += 1
+        } else {
+            let step = _utf8_step(src, p, end)
+            if step < 0 { return 0 }
+            p += step
+        }
+    }
+    return 1
+}
+
+/// Returns `1` iff `s` is strictly valid RFC 3629 UTF-8.
+pub fn utf8_valid_str(s: str) -> int {
+    let n = len(s)
+    if n == 0 { return 1 }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, s)
+    return utf8_valid_bytes(b, 0, n)
+}
+
+/// Returns exact Unicode scalar count in `src[off..off+n]`, or `-1` if invalid UTF-8.
+pub fn utf8_char_count_bytes(src: u8_buf, off: int, n: int) -> int {
+    if off < 0 || n < 0 || off > len(src) || n > len(src) - off { return -1 }
+    let end = off + n
+    mut p = off
+    mut count = 0
+    while p < end {
+        if (src[p] & 255) < 128 {
+            p += 1
+        } else {
+            let step = _utf8_step(src, p, end)
+            if step < 0 { return -1 }
+            p += step
+        }
+        count += 1
+    }
+    return count
+}
+
+/// Returns exact Unicode scalar count in `s`, or `-1` if invalid UTF-8.
+pub fn utf8_char_count(s: str) -> int {
+    let n = len(s)
+    if n == 0 { return 0 }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, s)
+    return utf8_char_count_bytes(b, 0, n)
+}
+
+/// Encodes Unicode scalar value `cp` into `dst[off..]`.
+/// Returns byte width (1..4), or `-1` on surrogate/out-of-range/short buffer.
+pub fn utf8_encode_cp(cp: int, mut dst: u8_buf, off: int) -> int {
+    if off < 0 || cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) { return -1 }
+    let cap = len(dst)
+    if cp <= 127 {
+        if off + 1 > cap { return -1 }
+        dst[off] = cp
+        return 1
+    }
+    if cp <= 2047 {
+        if off + 2 > cap { return -1 }
+        dst[off] = 192 + (cp >> 6)
+        dst[off + 1] = 128 + (cp & 63)
+        return 2
+    }
+    if cp <= 65535 {
+        if off + 3 > cap { return -1 }
+        dst[off] = 224 + (cp >> 12)
+        dst[off + 1] = 128 + ((cp >> 6) & 63)
+        dst[off + 2] = 128 + (cp & 63)
+        return 3
+    }
+    if off + 4 > cap { return -1 }
+    dst[off] = 240 + (cp >> 18)
+    dst[off + 1] = 128 + ((cp >> 12) & 63)
+    dst[off + 2] = 128 + ((cp >> 6) & 63)
+    dst[off + 3] = 128 + (cp & 63)
+    return 4
+}
+
+/// Returns `1` if `idx` lies on a UTF-8 character boundary within `src[off..off+n]`.
+pub fn utf8_is_char_boundary(src: u8_buf, off: int, n: int, idx: int) -> int {
+    if off < 0 || n < 0 || off > len(src) || n > len(src) - off { return 0 }
+    if idx < 0 || idx > n { return 0 }
+    if idx == 0 || idx == n { return 1 }
+    if (src[off + idx] & 192) != 128 { return 1 }
+    return 0
+}
+
+/// Returns substring of `s` covering Unicode scalar indices `[start_char, end_char)`.
+/// Returns `""` for empty, inverted, or invalid UTF-8 inputs.
+pub fn utf8_slice_chars(s: str, start_char: int, end_char: int) -> str {
+    if start_char < 0 || end_char <= start_char { return "" }
+    let n = len(s)
+    if n == 0 { return "" }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, s)
+    mut p = 0
+    mut ci = 0
+    mut byte_start = -1
+    mut byte_end = -1
+    while p < n {
+        if ci == start_char { byte_start = p }
+        if ci == end_char { byte_end = p; break }
+        if (b[p] & 255) < 128 {
+            p += 1
+        } else {
+            let step = _utf8_step(b, p, n)
+            if step < 0 { return "" }
+            p += step
+        }
+        ci += 1
+    }
+    if byte_start < 0 { return "" }
+    if byte_end < 0 { byte_end = n }
+    if byte_end <= byte_start { return "" }
+    return str_from_u8(b, byte_start, byte_end - byte_start)
+}
+
+// ===========================================================================
+// String Utilities (#261)
+// ===========================================================================
+
+/// Byte-exact string equality (`1` if equal, `0` otherwise).
+pub fn str_equals(a: str, b: str) -> int {
+    return str_eq(a, b)
+}
+
+/// Returns `1` if `s` starts with `prefix`.
+pub fn str_starts_with(s: str, prefix: str) -> int {
+    let ns = len(s)
+    let np = len(prefix)
+    if np == 0 { return 1 }
+    if np > ns { return 0 }
+    mut bs = u8_buf(ns)
+    u8_write_str(bs, 0, s)
+    return u8_eq(bs, 0, np, prefix)
+}
+
+/// Returns `1` if `s` ends with `suffix`.
+pub fn str_ends_with(s: str, suffix: str) -> int {
+    let ns = len(s)
+    let nf = len(suffix)
+    if nf == 0 { return 1 }
+    if nf > ns { return 0 }
+    mut bs = u8_buf(ns)
+    u8_write_str(bs, 0, s)
+    return u8_eq(bs, ns - nf, nf, suffix)
+}
+
+/// Returns first byte offset of `needle` inside `s`, or `-1` if absent.
+pub fn str_index_of(s: str, needle: str) -> int {
+    let ns = len(s)
+    let nn = len(needle)
+    if nn == 0 { return 0 }
+    if nn > ns { return -1 }
+    mut bs = u8_buf(ns)
+    u8_write_str(bs, 0, s)
+    return u8_find(bs, 0, ns, needle)
+}
+
+/// Returns last byte offset of `needle` inside `s`, or `-1` if absent.
+pub fn str_last_index_of(s: str, needle: str) -> int {
+    let ns = len(s)
+    let nn = len(needle)
+    if nn == 0 { return ns }
+    if nn > ns { return -1 }
+    mut bs = u8_buf(ns)
+    u8_write_str(bs, 0, s)
+    mut nb = u8_buf(nn)
+    u8_write_str(nb, 0, needle)
+    let b0 = nb[0] & 255
+    mut i = ns - nn
+    while i >= 0 {
+        if (bs[i] & 255) == b0 && u8_eq(bs, i, nn, needle) != 0 { return i }
+        i -= 1
+    }
+    return -1
+}
+
+/// Returns `1` if `s` contains `needle`.
+pub fn str_contains(s: str, needle: str) -> int {
+    if str_index_of(s, needle) >= 0 { return 1 }
+    return 0
+}
+
+fn _is_ascii_ws(c: int) -> int {
+    if c == 32 || c == 9 || c == 10 || c == 13 { return 1 }
+    return 0
+}
+
+/// Trims leading ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`).
+pub fn str_trim_start(s: str) -> str {
+    let n = len(s)
+    if n == 0 { return "" }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, s)
+    mut i = 0
+    while i < n && _is_ascii_ws(b[i] & 255) != 0 { i += 1 }
+    if i == 0 { return s }
+    if i >= n { return "" }
+    return str_from_u8(b, i, n - i)
+}
+
+/// Trims trailing ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`).
+pub fn str_trim_end(s: str) -> str {
+    let n = len(s)
+    if n == 0 { return "" }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, s)
+    mut e = n
+    while e > 0 && _is_ascii_ws(b[e - 1] & 255) != 0 { e -= 1 }
+    if e == n { return s }
+    if e <= 0 { return "" }
+    return str_from_u8(b, 0, e)
+}
+
+/// Trims leading and trailing ASCII whitespace.
+pub fn str_trim(s: str) -> str {
+    let n = len(s)
+    if n == 0 { return "" }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, s)
+    mut i = 0
+    while i < n && _is_ascii_ws(b[i] & 255) != 0 { i += 1 }
+    mut e = n
+    while e > i && _is_ascii_ws(b[e - 1] & 255) != 0 { e -= 1 }
+    if i == 0 && e == n { return s }
+    if e <= i { return "" }
+    return str_from_u8(b, i, e - i)
+}
+
+/// Converts ASCII uppercase letters `A..Z` to lowercase `a..z`.
+pub fn str_to_lower_ascii(s: str) -> str {
+    let n = len(s)
+    if n == 0 { return "" }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, s)
+    mut i = 0
+    while i < n {
+        let c = b[i] & 255
+        if c >= 65 && c <= 90 { b[i] = c + 32 }
+        i += 1
+    }
+    return str_from_u8(b, 0, n)
+}
+
+/// Converts ASCII lowercase letters `a..z` to uppercase `A..Z`.
+pub fn str_to_upper_ascii(s: str) -> str {
+    let n = len(s)
+    if n == 0 { return "" }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, s)
+    mut i = 0
+    while i < n {
+        let c = b[i] & 255
+        if c >= 97 && c <= 122 { b[i] = c - 32 }
+        i += 1
+    }
+    return str_from_u8(b, 0, n)
+}
+
+/// Repeats `s` `count` times (returns `""` if `count <= 0` or `s` is empty).
+pub fn str_repeat(s: str, count: int) -> str {
+    let n = len(s)
+    if n == 0 || count <= 0 { return "" }
+    if count == 1 { return s }
+    if count > 536870912 / n { return "" }
+    let total = n * count
+    mut out = u8_buf(total)
+    u8_write_str(out, 0, s)
+    mut written = n
+    while written < total {
+        mut chunk = written
+        if chunk > total - written { chunk = total - written }
+        buf_copy(out, written, out, 0, chunk)
+        written += chunk
+    }
+    return str_from_u8(out, 0, total)
+}
+
+/// Parses a signed base-10 64-bit integer (including `INT64_MIN`).
+/// Sets `out_ok[0] = 1` on success, `0` on empty/non-digit/overflow.
+pub fn str_parse_int(s: str, mut out_ok: i64_buf) -> int {
+    out_ok[0] = 0
+    let n = len(s)
+    if n == 0 { return 0 }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, s)
+    mut i = 0
+    mut neg = 0
+    let first = b[0] & 255
+    if first == 45 {
+        neg = 1
+        i = 1
+    } else if first == 43 {
+        i = 1
+    }
+    if i >= n { return 0 }
+    // Accumulate as negative to handle INT64_MIN (-9223372036854775808) cleanly.
+    let min_div10 = -922337203685477580
+    let min_rem10 = -8
+    mut acc = 0
+    while i < n {
+        let c = b[i] & 255
+        if c < 48 || c > 57 { return 0 }
+        let d = c - 48
+        if acc < min_div10 { return 0 }
+        if acc == min_div10 && (0 - d) < min_rem10 { return 0 }
+        acc = acc * 10 - d
+        i += 1
+    }
+    if neg == 0 {
+        let min_i64 = -9223372036854775807 - 1
+        if acc == min_i64 { return 0 }
+        out_ok[0] = 1
+        return 0 - acc
+    }
+    out_ok[0] = 1
+    return acc
+}
+
+// ===========================================================================
+// BitSet & RingBuf (#262)
+// ===========================================================================
+
+struct BitSet {
+    words: i64_buf,
+    nbits: int,
+    nwords: int
+}
+
+/// Allocates a zero-initialized bitset of `nbits0` bits.
+pub fn bitset_new(nbits0: int) -> BitSet {
+    mut nbits = nbits0
+    if nbits < 0 { nbits = 0 }
+    mut nwords = (nbits + 63) / 64
+    if nwords < 1 { nwords = 1 }
+    return BitSet {
+        words: i64_buf(nwords),
+        nbits: nbits,
+        nwords: nwords
+    }
+}
+
+/// Sets bit `idx` to 1. Returns `1` on valid index, `0` if out of bounds.
+pub fn bitset_set(mut bs: BitSet, idx: int) -> int {
+    if idx < 0 || idx >= bs.nbits { return 0 }
+    let w = idx >> 6
+    let mask = 1 << (idx & 63)
+    if (bs.words[w] & mask) == 0 {
+        bs.words[w] = bs.words[w] + mask
+    }
+    return 1
+}
+
+/// Clears bit `idx` to 0. Returns `1` on valid index, `0` if out of bounds.
+pub fn bitset_clear(mut bs: BitSet, idx: int) -> int {
+    if idx < 0 || idx >= bs.nbits { return 0 }
+    let w = idx >> 6
+    let mask = 1 << (idx & 63)
+    if (bs.words[w] & mask) != 0 {
+        bs.words[w] = bs.words[w] - mask
+    }
+    return 1
+}
+
+/// Returns `1` if bit `idx` is set, else `0`.
+pub fn bitset_test(bs: BitSet, idx: int) -> int {
+    if idx < 0 || idx >= bs.nbits { return 0 }
+    let w = idx >> 6
+    let mask = 1 << (idx & 63)
+    if (bs.words[w] & mask) != 0 { return 1 }
+    return 0
+}
+
+/// Returns total number of set bits across `bs`.
+pub fn bitset_count(bs: BitSet) -> int {
+    mut total = 0
+    mut i = 0
+    while i < bs.nwords {
+        mut x = bs.words[i]
+        while x != 0 {
+            x = x & (x - 1)
+            total += 1
+        }
+        i += 1
+    }
+    return total
+}
+
+/// Clears all bits in `bs`.
+pub fn bitset_clear_all(mut bs: BitSet) -> int {
+    buf_fill(bs.words, 0)
+    return 0
+}
+
+struct RingBuf {
+    data: i64_buf,
+    head: int,
+    len: int,
+    cap: int
+}
+
+/// Allocates a fixed-capacity FIFO ring buffer (minimum capacity 1).
+pub fn ring_buf_new(cap0: int) -> RingBuf {
+    mut cap = cap0
+    if cap < 1 { cap = 1 }
+    return RingBuf {
+        data: i64_buf(cap),
+        head: 0,
+        len: 0,
+        cap: cap
+    }
+}
+
+pub fn ring_buf_len(r: RingBuf) -> int { return r.len }
+pub fn ring_buf_cap(r: RingBuf) -> int { return r.cap }
+pub fn ring_buf_is_empty(r: RingBuf) -> int { if r.len == 0 { return 1 }; return 0 }
+pub fn ring_buf_is_full(r: RingBuf) -> int { if r.len >= r.cap { return 1 }; return 0 }
+
+/// Pushes `val` to the back of `r`. Returns `1` on success, `0` if full.
+pub fn ring_buf_push(mut r: RingBuf, val: int) -> int {
+    if r.len >= r.cap { return 0 }
+    mut tail = r.head + r.len
+    if tail >= r.cap { tail = tail - r.cap }
+    r.data[tail] = val
+    r.len += 1
+    return 1
+}
+
+/// Pops the front value from `r`, or returns `fallback` if empty.
+pub fn ring_buf_pop(mut r: RingBuf, fallback: int) -> int {
+    if r.len <= 0 { return fallback }
+    let v = r.data[r.head]
+    mut nh = r.head + 1
+    if nh >= r.cap { nh = 0 }
+    r.head = nh
+    r.len -= 1
+    return v
+}
+
+/// Returns the front value without removing it, or `fallback` if empty.
+pub fn ring_buf_peek(r: RingBuf, fallback: int) -> int {
+    if r.len <= 0 { return fallback }
+    return r.data[r.head]
+}
+
+/// Removes all elements from `r` in O(1).
+pub fn ring_buf_clear(mut r: RingBuf) -> int {
+    r.head = 0
+    r.len = 0
+    return 0
+}
+
+// ===========================================================================
+// Iterative Heapsort & Binary Search for i64_buf / f64_buf (#263)
+// ===========================================================================
+
+fn _i64_sift_down(mut a: i64_buf, start: int, end: int) -> int {
+    mut root = start
+    while root * 2 + 1 <= end {
+        let child = root * 2 + 1
+        mut swap_i = root
+        if a[swap_i] < a[child] { swap_i = child }
+        if child + 1 <= end && a[swap_i] < a[child + 1] { swap_i = child + 1 }
+        if swap_i == root { return 0 }
+        let tmp = a[root]
+        a[root] = a[swap_i]
+        a[swap_i] = tmp
+        root = swap_i
+    }
+    return 0
+}
+
+/// Sorts `a[0..n]` ascending using iterative O(N log N) O(1)-space heapsort.
+pub fn i64_sort(mut a: i64_buf, n0: int) -> int {
+    mut n = n0
+    if n > len(a) { n = len(a) }
+    if n <= 1 { return 0 }
+    mut start = (n - 2) / 2
+    while start >= 0 {
+        _i64_sift_down(a, start, n - 1)
+        start -= 1
+    }
+    mut end = n - 1
+    while end > 0 {
+        let tmp = a[end]
+        a[end] = a[0]
+        a[0] = tmp
+        end -= 1
+        _i64_sift_down(a, 0, end)
+    }
+    return 0
+}
+
+/// Returns `1` if `a[0..n]` is sorted in non-decreasing order.
+pub fn i64_is_sorted(a: i64_buf, n0: int) -> int {
+    mut n = n0
+    if n > len(a) { n = len(a) }
+    mut i = 1
+    while i < n {
+        if a[i] < a[i - 1] { return 0 }
+        i += 1
+    }
+    return 1
+}
+
+/// Returns first index `i` in `[0, n]` such that `a[i] >= target`.
+pub fn i64_lower_bound(a: i64_buf, n0: int, target: int) -> int {
+    mut n = n0
+    if n > len(a) { n = len(a) }
+    if n <= 0 { return 0 }
+    mut lo = 0
+    mut hi = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if a[mid] < target { lo = mid + 1 }
+        else { hi = mid }
+    }
+    return lo
+}
+
+/// Returns first index `i` in `[0, n]` such that `a[i] > target`.
+pub fn i64_upper_bound(a: i64_buf, n0: int, target: int) -> int {
+    mut n = n0
+    if n > len(a) { n = len(a) }
+    if n <= 0 { return 0 }
+    mut lo = 0
+    mut hi = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if a[mid] <= target { lo = mid + 1 }
+        else { hi = mid }
+    }
+    return lo
+}
+
+/// Returns an index where `a[i] == target`, or `-1` if absent (requires sorted `a`).
+pub fn i64_binary_search(a: i64_buf, n0: int, target: int) -> int {
+    mut n = n0
+    if n > len(a) { n = len(a) }
+    let i = i64_lower_bound(a, n, target)
+    if i < n && a[i] == target { return i }
+    return -1
+}
+
+/// Deduplicates a sorted `i64_buf` slice in place, returning the new length.
+pub fn i64_dedup_sorted(mut a: i64_buf, n0: int) -> int {
+    mut n = n0
+    if n > len(a) { n = len(a) }
+    if n <= 1 { if n < 0 { return 0 }; return n }
+    mut w = 1
+    mut r = 1
+    while r < n {
+        if a[r] != a[w - 1] {
+            a[w] = a[r]
+            w += 1
+        }
+        r += 1
+    }
+    return w
+}
+
+fn _f64_sift_down(mut a: f64_buf, start: int, end: int) -> int {
+    mut root = start
+    while root * 2 + 1 <= end {
+        let child = root * 2 + 1
+        mut swap_i = root
+        if a[swap_i] < a[child] { swap_i = child }
+        if child + 1 <= end && a[swap_i] < a[child + 1] { swap_i = child + 1 }
+        if swap_i == root { return 0 }
+        let tmp = a[root]
+        a[root] = a[swap_i]
+        a[swap_i] = tmp
+        root = swap_i
+    }
+    return 0
+}
+
+/// Sorts `a[0..n]` ascending using iterative O(N log N) O(1)-space heapsort.
+pub fn f64_sort(mut a: f64_buf, n0: int) -> int {
+    mut n = n0
+    if n > len(a) { n = len(a) }
+    if n <= 1 { return 0 }
+    mut start = (n - 2) / 2
+    while start >= 0 {
+        _f64_sift_down(a, start, n - 1)
+        start -= 1
+    }
+    mut end = n - 1
+    while end > 0 {
+        let tmp = a[end]
+        a[end] = a[0]
+        a[0] = tmp
+        end -= 1
+        _f64_sift_down(a, 0, end)
+    }
+    return 0
+}
+
+/// Returns `1` if `a[0..n]` is sorted in non-decreasing order.
+pub fn f64_is_sorted(a: f64_buf, n0: int) -> int {
+    mut n = n0
+    if n > len(a) { n = len(a) }
+    mut i = 1
+    while i < n {
+        if a[i] < a[i - 1] { return 0 }
+        i += 1
+    }
+    return 1
+}
+
+/// Returns an index where `a[i] == target`, or `-1` if absent (requires sorted `a`).
+pub fn f64_binary_search(a: f64_buf, n0: int, target: float) -> int {
+    mut n = n0
+    if n > len(a) { n = len(a) }
+    if n <= 0 { return -1 }
+    mut lo = 0
+    mut hi = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if a[mid] < target { lo = mid + 1 }
+        else { hi = mid }
+    }
+    if lo < n && a[lo] == target { return lo }
+    return -1
 }
 

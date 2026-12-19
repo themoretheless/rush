@@ -93,15 +93,7 @@
 #define COMP_NRELOCS            240
 
 #define COMP_MAIN_LOCALS_OFF    256
-#define LOC_HASH_OFF            0
-#define LOC_PTR_OFF             8
-#define LOC_LEN_OFF             16
-#define LOC_TY_OFF              20
-#define LOC_SLOT_OFF            24
-#define LOC_MUT_OFF             28
-#define LOC_MUT_BIT             1       // bit 0: mut (reassignable)
-#define LOC_MOVED_BIT           2       // bit 1: moved/frozen (dead until reassigned)
-#define LOC_SIZE                32
+// LocalEntry offsets (LOC_*) are defined in defs.inc.
 #define MAX_LOCALS              64
 
 // Compiler workspace: 1 MiB declarations, masks and directories,
@@ -171,6 +163,8 @@
 #define COMP_BR_TARGET_FN       3632  // latest branch target patched in fn code region
 #define COMP_BLOCK_DISCARD      3640  // 1 inside while/loop block bodies whose stmt values are ignored
 #define COMP_STMT_DISCARD       3648  // 1 when evaluating a bare expr-statement in a discard block
+#define COMP_ERR_EXP_TY         3656  // expected TY_* + 1 for E020, or 0
+#define COMP_ERR_ACT_TY         3664  // actual TY_* + 1 for E020, or 0
 #define ISLAND_PERIOD_WORDS     131072
 #define ISLAND_SLOTS            128
 #define COMP_AOT_EXTERNALS      4194304
@@ -235,17 +229,7 @@
 #define TENV_TY_OFF             20
 #define TENV_SIZE               32
 
-// Compiled reusable RushAsmProg layout (48 bytes):
-// [0]=code_ptr, [8]=ret_ty, [16]=jit_bytes, [24]=str_head
-#define PROG_CODE_OFF           0
-#define PROG_RET_TY_OFF         8
-#define PROG_BYTES_OFF          16
-#define PROG_STR_HEAD_OFF       24
-#define PROG_MODE_OFF           32
-#define PROG_BITS_OFF           40
-#define PROG_SYMTAB_OFF         48
-#define PROG_NSYMS_OFF          56
-#define PROG_SIZE               64
+// Compiled reusable RushAsmProg layout (PROG_*) is defined in defs.inc.
 #define EXEC_CONSTANT           2
 #define EXEC_SERIAL             3
 
@@ -3014,13 +2998,16 @@
     mov x21, x0                 // struct name tok
     bl .Lfind_gstruct
     cmp x0, #-1
-    b.ne .Lps_limit
-    ldr x9, [x19, #COMP_MODULES]
-    cbz x9, 11f
+    b.eq 10f
+    RUSH_ERR ERR_DUPLICATE
+    b .Lps_limit
+10:
     mov x0, x21
     bl .Lfind_struct
     cmp x0, #-1
-    b.ne .Lps_limit
+    b.eq 11f
+    RUSH_ERR ERR_DUPLICATE
+    b .Lps_limit
 11:
     bl .Ladvance
     bl .Lpeek_kind
@@ -3175,15 +3162,20 @@
     cmp x0, #-1
     b.ne .Lps_skip_dup_fn
 10:
-    ldr x9, [x19, #COMP_MODULES]
-    cbz x9, 11f
     mov x0, x21
     bl .Lfind_fn
     cmp x0, #-1
-    b.ne .Lps_limit
+    b.eq 101f
+    RUSH_ERR ERR_DUPLICATE
+    b .Lps_limit
+101:
+    ldr x9, [x19, #COMP_MODULES]
+    cbz x9, 11f
     mov x0, x21
     bl .Lscalar_lookup
-    cbnz x0, .Lps_limit
+    cbz x0, 11f
+    RUSH_ERR ERR_DUPLICATE
+    b .Lps_limit
 11:
     ldr x2, [x19, #COMP_NFNS]
     cmp x2, #MAX_FNS
@@ -3289,9 +3281,10 @@
 122:
     cmp w0, #TOK_IDENT
     b.eq .Lps2_name
-    ldr w9, [sp, #56]
-    cbnz w9, .Lps_limit
-    b .Lps2_adv
+    cmp w0, #TOK_SEMI
+    b.eq .Lps2_adv
+    RUSH_ERR ERR_SYNTAX
+    b .Lps_limit
 .Lps2_name:
     bl .Lcur_tok
     mov x22, x0                 // field / variant name tok
@@ -3899,6 +3892,10 @@
     str x9, [x19, #COMP_PARAM_ERR]
     mov x9, #ERR_TYPE_MISMATCH
     str x9, [x19, #COMP_ERR_CODE]
+    add w9, w0, #1
+    str x9, [x19, #COMP_ERR_EXP_TY]
+    add w9, w4, #1
+    str x9, [x19, #COMP_ERR_ACT_TY]
     b 4f
 42:
     RUSH_REJECT
@@ -4205,14 +4202,15 @@
     add sp, sp, #16
     ldp x29, x30, [sp], #16
 .Lvr_after_dyn:
+    ldr x9, [x19, #COMP_DECL_RET]
+    cbz x9, 01f
+    sub w9, w9, #1
+    b 2f
+01:
     ldr x9, [x19, #COMP_MODULES]
     ldr x10, [x19, #COMP_IS_GENERIC_FN]
     orr x9, x9, x10
     cbz x9, 3f
-    ldr x9, [x19, #COMP_DECL_RET]
-    cbz x9, 1f
-    sub w9, w9, #1
-    b 2f
 1:
     ldr x9, [x19, #COMP_FN_RET_NPATCH]
     cbz x9, 3f
@@ -4238,14 +4236,27 @@
 21:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
+    stp x9, x0, [sp, #-16]!
     mov w1, w9
     bl .Ltry_coerce_to_dyn
+    cbnz w1, 210f
+    ldp x9, x0, [sp], #16
     ldp x29, x30, [sp], #16
-    cbz w1, 4f
+    b 4f
+210:
+    add sp, sp, #16
+    ldp x29, x30, [sp], #16
 3:
     ret
 4:
-    RUSH_REJECT
+    ldr x10, [x19, #COMP_ERR]
+    cbnz x10, 49f
+    add w10, w9, #1
+    str x10, [x19, #COMP_ERR_EXP_TY]
+    add w10, w0, #1
+    str x10, [x19, #COMP_ERR_ACT_TY]
+    RUSH_ERR ERR_TYPE_MISMATCH
+49:
     ret
 
 // If w0 has TY_TASK (bit 14), emit _rush_jit_await, clear bit 14, and fmov d0, x0 if TY_FLOAT.
@@ -4907,6 +4918,23 @@
     orr w0, w0, w21, lsl #10
     bl .Lemit
     mov w0, w22
+    mov w1, #0
+    b .Lp_done
+
+.Lp_undef_x20:
+    ldr x0, [x19, #COMP_ERR]
+    cbnz x0, 1f
+    ldr x9, [x19, #COMP_TOKS]
+    cmp x20, x9
+    b.lo .Lp_undef
+    sub x0, x20, x9
+    lsr x0, x0, #5
+    add x0, x0, #1
+    str x0, [x19, #COMP_ERR]
+    mov x0, #ERR_UNDEFINED
+    str x0, [x19, #COMP_ERR_CODE]
+1:
+    mov w0, #TY_INT
     mov w1, #0
     b .Lp_done
 
@@ -8058,7 +8086,7 @@
     mov x0, x20
     bl .Lfind_fn
     cmp x0, #-1
-    b.eq .Lp_undef
+    b.eq .Lp_undef_x20
     mov w21, w0                 // fn_idx
 .Lufcs_resolved:
     str xzr, [sp, #120]         // mut_arg_mask = 0
@@ -11910,7 +11938,7 @@
     mov x1, x22
     bl .Lfind_struct_field      // x0 = field_idx, w1 = field_ty
     cmp x0, #0
-    b.lt .Lpf_err
+    b.lt .Lpf_field_err
     mov w22, w0                 // field_idx
     mov w0, w1
     mov w1, w20
@@ -12286,9 +12314,24 @@
     bl .Lemit
     mov w20, #TY_INT
     b .Lpf_loop
+.Lpf_field_err:
+    ldr x0, [x19, #COMP_ERR]
+    cbnz x0, 1f
+    ldr x9, [x19, #COMP_TOKS]
+    cmp x22, x9
+    b.lo .Lpf_err
+    sub x0, x22, x9
+    lsr x0, x0, #5
+    add x0, x0, #1
+    str x0, [x19, #COMP_ERR]
+    mov x0, #ERR_FIELD
+    str x0, [x19, #COMP_ERR_CODE]
+1:
+    mov x0, #-1
+    b .Lpf_done
 .Lpf_err:
     mov x0, #-1
-    RUSH_REJECT
+    RUSH_ERR ERR_FIELD
     // Stop at the first invalid postfix, even if '[' is still current.
     b .Lpf_done
 .Lpf_idx_type_err:
@@ -12577,17 +12620,34 @@
 .Lm_pct:
     mov w2, #2
 .Lm_bin:
-    stp x2, xzr, [sp, #-16]!
+    stp x2, xzr, [sp, #-32]!
     mov w0, w20
     bl .Lemit_auto_await
     mov w20, w0
     str x20, [sp, #8]
     bl .Lemit_push
     bl .Ladvance
+    ldr x9, [x19, #COMP_POS]
+    str x9, [sp, #16]
     bl .Lparse_unary
     bl .Lemit_auto_await
     mov w21, w0                 // rhs_ty
-    ldp x2, x20, [sp], #16      // w2=op, w20=lhs_ty
+    ldr x10, [sp, #16]
+    mov x11, #0                 // 1 if RHS is a single non-zero TOK_INT literal
+    ldr x9, [x19, #COMP_POS]
+    add x12, x10, #1
+    cmp x9, x12
+    b.ne 0f
+    ldr x9, [x19, #COMP_TOKS]
+    add x9, x9, x10, lsl #5
+    ldr w12, [x9, #TOK_KIND_OFF]
+    cmp w12, #TOK_INT
+    b.ne 0f
+    ldr x12, [x9, #TOK_VAL_OFF]
+    cmp x12, #0
+    cset x11, ne
+0:
+    ldp x2, x20, [sp], #32      // w2=op, w20=lhs_ty
 
     orr w9, w20, w21
     cmp w9, #TY_FLOAT
@@ -12628,7 +12688,14 @@
     mov w21, #0
     b .Lm_loop
 92:
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, 920f
+    add w9, w20, #1
+    str x9, [x19, #COMP_ERR_EXP_TY]
+    add w9, w21, #1
+    str x9, [x19, #COMP_ERR_ACT_TY]
     RUSH_ERR ERR_TYPE_MISMATCH
+920:
     mov w20, #TY_INT
     mov w21, #0
     b .Lm_loop
@@ -12642,11 +12709,11 @@
     b.eq .Lm_flt
 .Lm_int_only:
     // ldr x1, [sp], #16 = 0xF84107E1
-    stp x2, xzr, [sp, #-16]!
+    stp x2, x11, [sp, #-16]!
     movz w0, #0xF841, lsl #16
     movk w0, #0x07E1
     bl .Lemit
-    ldp x2, xzr, [sp], #16
+    ldp x2, x11, [sp], #16
     cbnz w2, 1f
     movz w0, #0x9B00, lsl #16
     movk w0, #0x7C20            // mul x0, x1, x0
@@ -12654,9 +12721,34 @@
     mov w20, #TY_INT
     mov w21, #0
     b .Lm_loop
+// Emit runtime trap if integer divisor in x0 is 0 (preserves all registers on non-zero fast path).
+.Lemit_div_zero_check:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x20, [sp, #16]
+    bl .Lcur_word
+    mov x20, x0                 // patch word index
+    movz w0, #0xB500, lsl #16   // cbnz x0, #0 placeholder
+    bl .Lemit
+    adrp x0, _rush_asm_div_zero@GOTPAGE
+    ldr x0, [x0, _rush_asm_div_zero@GOTPAGEOFF]
+    bl .Lemit_local_call
+    bl .Lcur_word
+    sub x1, x0, x20             // delta in words
+    movz w0, #0xB500, lsl #16
+    orr w0, w0, w1, lsl #5
+    ldr x2, [x19, #COMP_CODE]
+    str w0, [x2, x20, lsl #2]
+    ldr x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 1:
     cmp w2, #1
     b.ne 2f
+    cbnz x11, 10f
+    bl .Lemit_div_zero_check
+10:
     movz w0, #0x9AC0, lsl #16
     movk w0, #0x0C20            // sdiv x0, x1, x0
     bl .Lemit
@@ -12665,6 +12757,9 @@
     b .Lm_loop
 2:
     // mod: sdiv x9, x1, x0; msub x0, x9, x0, x1
+    cbnz x11, 20f
+    bl .Lemit_div_zero_check
+20:
     movz w0, #0x9AC0, lsl #16
     movk w0, #0x0C29
     bl .Lemit
@@ -12845,7 +12940,14 @@
     mov w21, #0
     b .La_loop
 92:
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, 920f
+    add w9, w20, #1
+    str x9, [x19, #COMP_ERR_EXP_TY]
+    add w9, w21, #1
+    str x9, [x19, #COMP_ERR_ACT_TY]
     RUSH_ERR ERR_TYPE_MISMATCH
+920:
     mov w20, #TY_INT
     mov w21, #0
     b .La_loop
@@ -13390,6 +13492,12 @@
     cbz w1, 9f
     cmp w1, #0
     b.gt 91f
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, 91f
+    add w9, w20, #1
+    str x9, [x19, #COMP_ERR_EXP_TY]
+    add w9, w21, #1
+    str x9, [x19, #COMP_ERR_ACT_TY]
     RUSH_ERR ERR_TYPE_MISMATCH
 91:
     mov w20, #TY_INT
@@ -14353,6 +14461,7 @@
 17:
     cmp w21, #TOK_SLASH_EQ
     b.ne 171f
+    bl .Lemit_div_zero_check
     movz w0, #0x9AC0, lsl #16
     movk w0, #0x0C80            // sdiv x0, x4, x0
     b 18f
@@ -14360,6 +14469,7 @@
     cmp w21, #TOK_PERCENT_EQ
     b.ne 172f
     // %= : sdiv x5, x4, x0; msub x0, x5, x0, x4
+    bl .Lemit_div_zero_check
     movz w0, #0x9AC0, lsl #16
     movk w0, #0x0C85
     bl .Lemit
@@ -14673,6 +14783,7 @@
 3:
     cmp w21, #TOK_SLASH_EQ
     b.ne 31f
+    bl .Lemit_div_zero_check
     movz w0, #0x9AC0, lsl #16
     movk w0, #0x0C20
     b 4f
@@ -14680,6 +14791,7 @@
     cmp w21, #TOK_PERCENT_EQ
     b.ne 32f
     // %= : sdiv x2, x1, x0; msub x0, x2, x0, x1
+    bl .Lemit_div_zero_check
     movz w0, #0x9AC0, lsl #16
     movk w0, #0x0C22
     bl .Lemit
@@ -17518,11 +17630,18 @@ _rush_asm_compile:
     bl .Lemit_local_call
     mov w25, #TY_CLI_PRINTED
 8:
-    tbz w22, #12, 81f
     tbz w22, #5, 81f
     tbnz w22, #2, 81f
-    cmp w25, #TY_STR
+    bic w9, w25, #TY_CONST
+    cmp w9, #TY_STR
     b.ne 81f
+    tbnz w22, #12, 80f
+    adrp x0, _rush_print_str@GOTPAGE
+    ldr x0, [x0, _rush_print_str@GOTPAGEOFF]
+    bl .Lemit_local_call
+    mov w25, #TY_CLI_PRINTED
+    b 81f
+80:
     adrp x0, _rush_code_mode_print_str_result@GOTPAGE
     ldr x0, [x0, _rush_code_mode_print_str_result@GOTPAGEOFF]
     bl .Lemit_local_call
@@ -17557,6 +17676,16 @@ _rush_asm_compile:
     bl .Lcompile_entries
     cbnz w0, .Lcmp_jit_err
 1:
+    ldr x0, [x19, #COMP_SESSION]
+    cbnz x0, 11f
+    ldr x0, [x19, #COMP_DEBUG]
+    tbnz x0, #8, 11f
+    ldr x0, [x19, #COMP_ERR]
+    cbnz x0, .Lcmp_jit_err
+    bl .Lcheck_uncalled_fns
+    ldr x0, [x19, #COMP_ERR]
+    cbnz x0, .Lcmp_jit_err
+11:
     // 4. Patch all FnReloc entries
     ldr x2, [x19, #COMP_NRELOCS]
     mov x3, #0
@@ -17817,6 +17946,141 @@ _rush_asm_compile:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
+    ret
+
+// Typecheck uncalled concrete user-defined free functions (all params explicitly typed, non-generic, non-method, non-lambda).
+// Preserves main's runtime/group/io classification and compiler cursor.
+.Lcheck_uncalled_fns:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    stp x24, x25, [sp, #48]
+    stp x26, x27, [sp, #64]
+    str x28, [sp, #80]
+
+    // Save compiler flags/state so uncalled fn checks cannot alter main's EXEC mode or io gate.
+    ldr x9, [x19, #COMP_USES_RUNTIME]
+    ldr x10, [x19, #COMP_NEEDS_GROUP]
+    stp x9, x10, [sp, #96]
+    ldr x9, [x19, #COMP_ALLOW_IO]
+    ldr x10, [x19, #COMP_POS]
+    stp x9, x10, [sp, #112]
+    ldr x9, [x19, #COMP_TENV_PTR]
+    ldr x10, [x19, #COMP_TENV_N]
+    stp x9, x10, [sp, #128]
+
+    mov x9, #1
+    str x9, [x19, #COMP_ALLOW_IO]
+    str xzr, [x19, #COMP_TENV_PTR]
+    str xzr, [x19, #COMP_TENV_N]
+
+    ldr x20, [x19, #COMP_NFNS]
+    mov x21, #0                 // fn_idx
+    ldr x28, [x19, #COMP_USER_TOK]
+.Lcuf_loop:
+    cmp x21, x20
+    b.hs .Lcuf_done
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, .Lcuf_done
+
+    add x22, x19, #COMP_FNS_OFF
+    add x22, x22, x21, lsl #6   // FnDef*
+
+    // Skip embedded stdlib functions.
+    ldr x9, [x22, #FNDEF_TOK_OFF]
+    cmp x9, x28
+    b.lo .Lcuf_next
+    // Skip already-specialized functions.
+    ldr w10, [x22, #FNDEF_HEAD_OFF]
+    cbnz w10, .Lcuf_next
+    // Skip generic functions.
+    ldr w10, [x22, #FNDEF_NTPARAMS_OFF]
+    cbnz w10, .Lcuf_next
+    // Skip impl methods.
+    ldr w10, [x22, #FNDEF_RECV_SID_OFF]
+    cbnz w10, .Lcuf_next
+    // Skip anonymous/lambda FnDefs (zero name hash; FNDEF_ASYNC_OFF bit 1 is also FNDEF_PUB_BIT).
+    ldr x10, [x22, #FNDEF_HASH_OFF]
+    cbz x10, .Lcuf_next
+
+    // Position at '(' right after function name.
+    add x9, x9, #1
+    str x9, [x19, #COMP_POS]
+    mov w0, #TOK_LPAREN
+    bl .Lmatch
+    cbz w0, .Lcuf_next
+
+    mov x23, #0                 // arg_lo (params 0..3)
+    mov x24, #0                 // arg_hi (params 4..7)
+    mov w25, #0                 // param_idx
+.Lcuf_param:
+    bl .Lpeek_kind
+    cmp w0, #TOK_RPAREN
+    b.eq .Lcuf_check
+    cbz w0, .Lcuf_next
+    mov w0, #TOK_KW_MUT
+    bl .Lmatch
+    bl .Lpeek_kind
+    cmp w0, #TOK_IDENT
+    b.ne .Lcuf_next
+    bl .Ladvance
+    mov w0, #TOK_COLON
+    bl .Lmatch
+    cbz w0, .Lcuf_next          // untyped param -> skip polymorphic fn
+    cmp w25, #8
+    b.hs .Lcuf_next
+    bl .Lparse_type
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, .Lcuf_done
+    and w26, w0, #0xFFFF
+    and w27, w25, #3
+    lsl w27, w27, #4
+    lsl x9, x26, x27
+    tbnz w25, #2, 1f
+    orr x23, x23, x9
+    b 2f
+1:
+    orr x24, x24, x9
+2:
+    mov w0, #TOK_EQ
+    bl .Lmatch
+    cbz w0, 3f
+    bl .Lskip_default_expr
+3:
+    add w25, w25, #1
+    mov w0, #TOK_COMMA
+    bl .Lmatch
+    b .Lcuf_param
+
+.Lcuf_check:
+    mov x0, x21
+    mov x1, x23
+    mov x2, x24
+    bl .Lget_or_compile_spec
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, .Lcuf_done
+.Lcuf_next:
+    add x21, x21, #1
+    b .Lcuf_loop
+
+.Lcuf_done:
+    ldp x9, x10, [sp, #128]
+    str x9, [x19, #COMP_TENV_PTR]
+    str x10, [x19, #COMP_TENV_N]
+    ldp x9, x10, [sp, #112]
+    str x9, [x19, #COMP_ALLOW_IO]
+    str x10, [x19, #COMP_POS]
+    ldp x9, x10, [sp, #96]
+    str x9, [x19, #COMP_USES_RUNTIME]
+    str x10, [x19, #COMP_NEEDS_GROUP]
+
+    ldr x28, [sp, #80]
+    ldp x26, x27, [sp, #64]
+    ldp x24, x25, [sp, #48]
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #144
     ret
 
 // Build RushSymEntry[] + contiguous NUL-terminated name strings in one malloc block on RushAsmProg.

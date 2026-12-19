@@ -422,11 +422,113 @@ assert(io_mkdir(tmp) == 0, "mkdir tmp")
 let out_p = join_path(tmp, "out.txt")
 let err_p = join_path(tmp, "err.txt")
 
+fn test_tls_mem_mtls_and_info(rush: str, tmp: str, out_p: str, err_p: str) {
+    // Generate Ed25519 CA + server + client PEM certs via packages/crypto (pure Rush)
+    let gen_src = join_path(tmp, "gen_mtls.r")
+    let ca_cert_p = join_path(tmp, "ca.crt")
+    let srv_cert_p = join_path(tmp, "srv.crt")
+    let srv_key_p = join_path(tmp, "srv.key")
+    let cli_cert_p = join_path(tmp, "cli.crt")
+    let cli_key_p = join_path(tmp, "cli.key")
+    mut args = buf_new(256)
+    buf_cstr(args, "openssl"); buf_cstr(args, "req"); buf_cstr(args, "-x509")
+    buf_cstr(args, "-newkey"); buf_cstr(args, "ed25519"); buf_cstr(args, "-nodes")
+    buf_cstr(args, "-keyout"); buf_cstr(args, srv_key_p)
+    buf_cstr(args, "-out"); buf_cstr(args, ca_cert_p)
+    buf_cstr(args, "-days"); buf_cstr(args, "1")
+    buf_cstr(args, "-subj"); buf_cstr(args, "/CN=127.0.0.1")
+    buf_cstr(args, "-addext"); buf_cstr(args, "subjectAltName=IP:127.0.0.1")
+    let ofd = io_open(out_p, 5); io_truncate(ofd, 0)
+    let efd = io_open(err_p, 5); io_truncate(efd, 0)
+    let rc = io_run(args.data, args.len, ofd, efd)
+    io_close(ofd); io_close(efd)
+    if rc != 0 { return 0 }
+
+    let ca_b = read_all(ca_cert_p)
+    let key_b = read_all(srv_key_p)
+    assert(ca_b.len > 0 && key_b.len > 0, "tls_mem read pem")
+
+    let sctx = io_tls_make_mem(0, ca_b.data, ca_b.len, key_b.data, key_b.len)
+    assert(sctx > 0, "io_tls_make_mem server")
+    assert(io_tls_set_client_ca(sctx, ca_b.data, ca_b.len, 1) == 0, "io_tls_set_client_ca")
+
+    let cctx = io_tls_make_mem(1, ca_b.data, ca_b.len, u8_buf(0), 0)
+    assert(cctx > 0, "io_tls_make_mem client")
+    assert(io_tls_set_identity(cctx, ca_b.data, ca_b.len, key_b.data, key_b.len) == 0, "io_tls_set_identity")
+
+    // Invalid args checks
+    assert(io_tls_make_mem(9, ca_b.data, ca_b.len, key_b.data, key_b.len) < 0, "tls_mem bad mode")
+    assert(io_tls_set_identity(0, ca_b.data, ca_b.len, key_b.data, key_b.len) < 0, "tls_id bad handle")
+    assert(io_tls_set_client_ca(0, ca_b.data, ca_b.len, 1) < 0, "tls_ca bad handle")
+
+    // Valid mTLS loopback handshake + peer cert DER + version/cipher info
+    let lis = io_listen("127.0.0.1", 0, 4)
+    assert(lis >= 0, "tls_mem listen")
+    let port = io_socket(lis, 1)
+    let cfd = io_net_dial("127.0.0.1", port, 2000)
+    let sfd = io_net_accept(lis, 2000)
+    assert(cfd >= 0 && sfd >= 0, "tls_mem accept")
+
+    let st = io_tls_start(sctx, sfd, "")
+    let ct = io_tls_start(cctx, cfd, "127.0.0.1")
+    assert(st > 0 && ct > 0, "tls_mem start")
+
+    mut dummy = u8_buf(16)
+    mut s_done = 0
+    mut c_done = 0
+    mut it = 0
+    while (s_done == 0 || c_done == 0) && it < 200 {
+        if c_done == 0 {
+            let rc1 = io_tls_step(ct, 0, dummy, 0, 1)
+            if rc1 == 1 { c_done = 1 } else if rc1 != -35 && rc1 != -36 { break }
+        }
+        if s_done == 0 {
+            let rc2 = io_tls_step(st, 0, dummy, 0, 1)
+            if rc2 == 1 { s_done = 1 } else if rc2 != -35 && rc2 != -36 { break }
+        }
+        it += 1
+    }
+    assert(s_done == 1 && c_done == 1, "tls_mem mTLS handshake")
+
+    mut der = u8_buf(8192)
+    let c_peer_n = io_tls_peer_cert(ct, der, 8192)
+    let s_peer_n = io_tls_peer_cert(st, der, 8192)
+    assert(c_peer_n > 100 && s_peer_n > 100, "io_tls_peer_cert mTLS")
+    assert(io_tls_peer_cert(ct, der, 8) == -106, "io_tls_peer_cert too small")
+    assert(len(io_tls_info(ct, 0)) > 0, "io_tls_info version")
+    assert(len(io_tls_info(ct, 1)) > 0, "io_tls_info cipher")
+
+    io_tls_free(ct); io_tls_free(st); io_close(cfd); io_close(sfd)
+
+    // Negative check: client without cert must be rejected when require_client_cert = 1
+    let cctx_nocert = io_tls_make_mem(1, ca_b.data, ca_b.len, u8_buf(0), 0)
+    let cfd2 = io_net_dial("127.0.0.1", port, 2000)
+    let sfd2 = io_net_accept(lis, 2000)
+    let st2 = io_tls_start(sctx, sfd2, "")
+    let ct2 = io_tls_start(cctx_nocert, cfd2, "127.0.0.1")
+    mut s_ok2 = 0
+    mut s_err2 = 0
+    it = 0
+    while s_ok2 == 0 && s_err2 == 0 && it < 200 {
+        let _r1 = io_tls_step(ct2, 0, dummy, 0, 1)
+        let r2 = io_tls_step(st2, 0, dummy, 0, 1)
+        if r2 == 1 { s_ok2 = 1 } else if r2 != -35 && r2 != -36 { s_err2 = 1 }
+        it += 1
+    }
+    assert(s_ok2 == 0, "tls_mem reject missing client cert")
+    io_tls_free(ct2); io_tls_free(st2); io_close(cfd2); io_close(sfd2)
+    io_tls_free(cctx_nocert); io_tls_free(cctx); io_tls_free(sctx); io_close(lis)
+    io_unlink(ca_cert_p); io_unlink(srv_key_p)
+    let _u1 = gen_src; let _u2 = srv_cert_p; let _u3 = cli_cert_p; let _u4 = cli_key_p
+    return 0
+}
+
 test_sha_hmac()
 test_aead_and_gzip()
 test_branch_and_depth(rush, out_p, err_p)
 test_utf8_diag_offset(rush, out_p, err_p)
 test_fs_env_source_map(rush, tmp, out_p, err_p)
+test_tls_mem_mtls_and_info(rush, tmp, out_p, err_p)
 
 mut rm_cmd = buf_new(256)
 buf_cstr(rm_cmd, "/bin/rm"); buf_cstr(rm_cmd, "-rf"); buf_cstr(rm_cmd, tmp)

@@ -115,31 +115,34 @@ pub fn uuid_from_bytes(src: u8_buf, off: int) -> Uuid {
 // 2. CRC-8/SMBUS & RFC 9562 UUIDv8 ("Prefixed + Timestamp + Random + CRC-8")
 // ---------------------------------------------------------------------------
 
-fn uuid_crc8_byte(crc_in: int, b: int) -> int {
-    mut c = (crc_in ^ (b & 255)) & 255
-    mut i = 0
-    while i < 8 {
-        if (c & 128) != 0 {
-            c = ((c << 1) ^ 7) & 255
-        } else {
-            c = (c << 1) & 255
-        }
-        i += 1
+// Zero-alloc CRC-8/SMBUS (poly 0x07) 4-bit nibble lookup packed in two i64 words.
+fn uuid_crc8_nib(c: int, nib: int) -> int {
+    let idx = ((c >> 4) ^ nib) & 15
+    mut lut = 0
+    if idx < 8 {
+        lut = (1518305831602226944 >> (idx * 8)) & 255
+    } else {
+        lut = (3254452319080038200 >> ((idx - 8) * 8)) & 255
     }
-    return c
+    return ((c << 4) ^ lut) & 255
+}
+
+fn uuid_crc8_byte(crc_in: int, b: int) -> int {
+    let c1 = uuid_crc8_nib(crc_in & 255, (b >> 4) & 15)
+    return uuid_crc8_nib(c1, b & 15)
 }
 
 fn uuid_crc8_15(hi: int, lo: int) -> int {
     mut c = 0
-    mut sh = 56
+    mut sh = 60
     while sh >= 0 {
-        c = uuid_crc8_byte(c, (hi >> sh) & 255)
-        sh -= 8
+        c = uuid_crc8_nib(c, (hi >> sh) & 15)
+        sh -= 4
     }
-    sh = 56
+    sh = 60
     while sh >= 8 {
-        c = uuid_crc8_byte(c, (lo >> sh) & 255)
-        sh -= 8
+        c = uuid_crc8_nib(c, (lo >> sh) & 15)
+        sh -= 4
     }
     return c
 }
@@ -296,25 +299,33 @@ pub fn uuid_shared_v7(s: UuidSharedGen) -> Uuid {
     return Uuid { hi: pair[0], lo: pair[1] }
 }
 
-pub fn uuid_shared_v4(s: UuidSharedGen) -> Uuid {
-    mut pair = i64_buf(2)
-    let _rc = s.mu.lock(g => {
+pub fn uuid_shared_v4_into(s: UuidSharedGen, mut out_pair: i64_buf) -> int {
+    return s.mu.lock(g => {
         let u = uuid_v4(g)
-        pair[0] = u.hi
-        pair[1] = u.lo
+        out_pair[0] = u.hi
+        out_pair[1] = u.lo
         0
     })
+}
+
+pub fn uuid_shared_v4(s: UuidSharedGen) -> Uuid {
+    mut pair = i64_buf(2)
+    let _rc = uuid_shared_v4_into(s, pair)
     return Uuid { hi: pair[0], lo: pair[1] }
+}
+
+pub fn uuid_shared_v8_prefixed_into(s: UuidSharedGen, prefix16: int, mut out_pair: i64_buf) -> int {
+    return s.mu.lock(g => {
+        let u = uuid_v8_prefixed(g, prefix16)
+        out_pair[0] = u.hi
+        out_pair[1] = u.lo
+        0
+    })
 }
 
 pub fn uuid_shared_v8_prefixed(s: UuidSharedGen, prefix16: int) -> Uuid {
     mut pair = i64_buf(2)
-    let _rc = s.mu.lock(g => {
-        let u = uuid_v8_prefixed(g, prefix16)
-        pair[0] = u.hi
-        pair[1] = u.lo
-        0
-    })
+    let _rc = uuid_shared_v8_prefixed_into(s, prefix16, pair)
     return Uuid { hi: pair[0], lo: pair[1] }
 }
 
@@ -353,9 +364,8 @@ pub fn uuid_codec_new() -> UuidCodec {
     }
 
     mut hdec = i64_buf(256)
+    buf_fill(hdec, -1)
     mut i = 0
-    while i < 256 { hdec[i] = -1; i += 1 }
-    i = 0
     while i < 10 { hdec[48 + i] = i; i += 1 }
     i = 0
     while i < 6 { hdec[65 + i] = 10 + i; hdec[97 + i] = 10 + i; i += 1 }
@@ -363,8 +373,7 @@ pub fn uuid_codec_new() -> UuidCodec {
     mut b32e = u8_buf(32)
     let _nw = u8_write_str(b32e, 0, "0123456789ABCDEFGHJKMNPQRSTVWXYZ")
     mut b32d = i64_buf(256)
-    i = 0
-    while i < 256 { b32d[i] = -1; i += 1 }
+    buf_fill(b32d, -1)
     i = 0
     while i < 32 {
         let ch = b32e[i]
@@ -486,18 +495,6 @@ pub fn uuid_to_base32_str(c: UuidCodec, u: Uuid) -> str {
     return str_from_u8(b, 0, 26)
 }
 
-fn uuid_parse_hex8(hdec: i64_buf, src: u8_buf, off: int) -> int {
-    mut acc = 0
-    mut i = 0
-    while i < 8 {
-        let d = hdec[src[off + i]]
-        if d < 0 { return -1 }
-        acc = (acc << 4) + d
-        i += 1
-    }
-    return acc
-}
-
 fn uuid_parse_hex4(hdec: i64_buf, src: u8_buf, off: int) -> int {
     let d0 = hdec[src[off]]
     let d1 = hdec[src[off + 1]]
@@ -507,16 +504,19 @@ fn uuid_parse_hex4(hdec: i64_buf, src: u8_buf, off: int) -> int {
     return (d0 << 12) + (d1 << 8) + (d2 << 4) + d3
 }
 
+fn uuid_parse_hex8(hdec: i64_buf, src: u8_buf, off: int) -> int {
+    let a = uuid_parse_hex4(hdec, src, off)
+    let b = uuid_parse_hex4(hdec, src, off + 4)
+    if a < 0 || b < 0 { return -1 }
+    return (a << 16) + b
+}
+
 fn uuid_parse_hex12(hdec: i64_buf, src: u8_buf, off: int) -> int {
-    mut acc = 0
-    mut i = 0
-    while i < 12 {
-        let d = hdec[src[off + i]]
-        if d < 0 { return -1 }
-        acc = (acc << 4) + d
-        i += 1
-    }
-    return acc
+    let a = uuid_parse_hex4(hdec, src, off)
+    let b = uuid_parse_hex4(hdec, src, off + 4)
+    let c = uuid_parse_hex4(hdec, src, off + 8)
+    if a < 0 || b < 0 || c < 0 { return -1 }
+    return (a << 32) + (b << 16) + c
 }
 
 // Parses 36-char hyphen hex, 38-char braced `{...}`, 32-char compact hex, or 26-char Base32/ULID.
@@ -563,11 +563,13 @@ pub fn uuid_parse_buf(c: UuidCodec, src: u8_buf, off: int, n: int, mut out_pair:
         if v0 < 0 || v0 > 7 { return -4 }
 
         mut hi = v0 << 61
+        mut sh = 56
         mut i = 1
         while i <= 12 {
             let vi = d[src[p + i]]
             if vi < 0 { return -4 }
-            hi += vi << (61 - i * 5)
+            hi += vi << sh
+            sh -= 5
             i += 1
         }
         let v13 = d[src[p + 13]]
@@ -575,11 +577,13 @@ pub fn uuid_parse_buf(c: UuidCodec, src: u8_buf, off: int, n: int, mut out_pair:
         hi += (v13 >> 4) & 1
 
         mut lo = (v13 & 15) << 60
-        mut j = 0
-        while j < 12 {
-            let vj = d[src[p + 14 + j]]
+        sh = 55
+        mut j = 14
+        while j < 26 {
+            let vj = d[src[p + j]]
             if vj < 0 { return -4 }
-            lo += vj << (55 - j * 5)
+            lo += vj << sh
+            sh -= 5
             j += 1
         }
         out_pair[0] = hi

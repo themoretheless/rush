@@ -35,8 +35,9 @@ fn tm_days_from_civil(y: int, m: int, d: int) -> int {
     return era * 146097 + doe - 719468
 }
 
-pub fn date_ymd_into(d: DateOnly, mut out: i64_buf) -> int {
-    let z = d.days + 719468
+// Packs (year, month, day) into a single i64 (0 heap allocations, supports negative years via arithmetic shift).
+fn tm_civil_pack(days: int) -> int {
+    let z = days + 719468
     let era = tm_floor_div(z, 146097)
     let doe = z - era * 146097
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
@@ -47,9 +48,14 @@ pub fn date_ymd_into(d: DateOnly, mut out: i64_buf) -> int {
     mut month = mp + 3
     if mp >= 10 { month = mp - 9 }
     if month <= 2 { y += 1 }
-    out[0] = y
-    out[1] = month
-    out[2] = day
+    return (y << 16) + (month << 8) + day
+}
+
+pub fn date_ymd_into(d: DateOnly, mut out: i64_buf) -> int {
+    let packed = tm_civil_pack(d.days)
+    out[0] = packed >> 16
+    out[1] = (packed >> 8) & 255
+    out[2] = packed & 255
     return 0
 }
 
@@ -67,21 +73,15 @@ pub fn date_try_from_ymd(y: int, m: int, d: int, mut out_days: i64_buf) -> int {
 }
 
 pub fn date_year(d: DateOnly) -> int {
-    mut tmp = i64_buf(4)
-    let _rc = date_ymd_into(d, tmp)
-    return tmp[0]
+    return tm_civil_pack(d.days) >> 16
 }
 
 pub fn date_month(d: DateOnly) -> int {
-    mut tmp = i64_buf(4)
-    let _rc = date_ymd_into(d, tmp)
-    return tmp[1]
+    return (tm_civil_pack(d.days) >> 8) & 255
 }
 
 pub fn date_day(d: DateOnly) -> int {
-    mut tmp = i64_buf(4)
-    let _rc = date_ymd_into(d, tmp)
-    return tmp[2]
+    return tm_civil_pack(d.days) & 255
 }
 
 // ISO 8601 weekday: 1=Monday .. 7=Sunday. (1970-01-01 days=0 is Thursday=4).
@@ -90,9 +90,8 @@ pub fn date_weekday(d: DateOnly) -> int {
 }
 
 pub fn date_day_of_year(d: DateOnly) -> int {
-    mut tmp = i64_buf(4)
-    let _rc = date_ymd_into(d, tmp)
-    let jan1 = tm_days_from_civil(tmp[0], 1, 1)
+    let y = tm_civil_pack(d.days) >> 16
+    let jan1 = tm_days_from_civil(y, 1, 1)
     return d.days - jan1 + 1
 }
 
@@ -100,13 +99,12 @@ pub fn date_add_days(d: DateOnly, n: int) -> DateOnly { return DateOnly { days: 
 pub fn date_diff_days(a: DateOnly, b: DateOnly) -> int { return a.days - b.days }
 
 pub fn date_add_months(d: DateOnly, months: int) -> DateOnly {
-    mut tmp = i64_buf(4)
-    let _rc = date_ymd_into(d, tmp)
-    let total_m = tmp[0] * 12 + (tmp[1] - 1) + months
+    let packed = tm_civil_pack(d.days)
+    let total_m = (packed >> 16) * 12 + (((packed >> 8) & 255) - 1) + months
     let ny = tm_floor_div(total_m, 12)
     let nm = tm_floor_mod(total_m, 12) + 1
     let max_d = date_days_in_month(ny, nm)
-    mut nd = tmp[2]
+    mut nd = packed & 255
     if nd > max_d { nd = max_d }
     return DateOnly { days: tm_days_from_civil(ny, nm, nd) }
 }

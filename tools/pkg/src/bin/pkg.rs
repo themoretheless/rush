@@ -9,14 +9,17 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rush_pkg::{
-    AddDepSpec, BuildKeyConfig, BumpKind, CompilerOptions, GitOid, GitRef, GitUrl,
-    PackageBuildAction, PackageId, ProjectPaths, RegistryEndpoint, ScopedRegistryRouter,
-    SemverCheckReport, SyncOptions, UpdateOptions, VerifyOptions, Version, VersionReq,
-    add_dependency, build_plan_project, build_project, bundle_project, check_project,
-    check_semver_against_git_tag, check_semver_dirs, check_workspace, format_bundle_manifest,
-    gc_project, init_project_with_kind, list_workspace_packages, load_manifest_from_dir,
-    new_project, plan_or_apply_release, resolve_project_graph, run_project, sync_project,
-    update_project, vendor_project, verify_project_with_options,
+    AddDepSpec, BuildKeyConfig, BumpKind, CompilerOptions, Ed25519SigningKey, Ed25519VerifyingKey,
+    GitOid, GitRef, GitUrl, PackageBuildAction, PackageId, PackageSignature, ProjectPaths,
+    RegistryEndpoint, ScopedRegistryRouter, SemverCheckReport, SyncOptions, UpdateOptions,
+    VerifyOptions, Version, VersionReq, add_dependency, build_plan_project, build_project,
+    bundle_project, check_project, check_semver_against_git_tag, check_semver_dirs,
+    check_workspace, format_bundle_manifest, gc_project, generate_self_signed_cert,
+    init_project_with_kind, list_workspace_packages, load_manifest_from_dir, new_project,
+    parse_verifying_key_or_cert_pem, parse_x509_pem, plan_or_apply_release, resolve_project_graph,
+    run_project, sign_package_dir, sync_project, update_project, vendor_project,
+    verify_package_dir_signature, verify_project_with_options, write_pem_file,
+    write_secret_pem_file,
 };
 
 fn main() -> ExitCode {
@@ -145,6 +148,9 @@ fn run() -> Result<(), String> {
         "build-plan" => cmd_build_plan(&paths, &globals.lang, globals.now_secs, args),
         "publish" => cmd_publish(&paths, globals.now_secs, args),
         "registry" => cmd_registry(&paths, args),
+        "keygen" => cmd_keygen(globals.now_secs, args),
+        "sign" => cmd_sign(&paths, args),
+        "verify-sig" => cmd_verify_sig(&paths, args),
         "vendor" => cmd_vendor(&paths, args),
         "gc" => cmd_gc(&paths, args),
         "bundle" => cmd_bundle(&paths, &globals.lang, globals.now_secs, args),
@@ -182,13 +188,16 @@ COMMANDS:
   update [--dry-run]
   why <@scope/name> [--offline]
   caps [--offline]
-  verify [--check-tags] [--verify-signatures]
+  verify [--check-tags] [--verify-signatures] [--trusted-key <pem>] [--require-signed]
   check-semver (--old <dir> | --base-tag <tag>) [--subdir <path>] [--next <ver>]
   workspace [list | check]
   release [--subdir <path>] [--apply] [--sign]
   build-plan [--offline]
-  publish [--registry <dir|url>] [--version <ver>] [--token <tok> | --token-env <VAR>]
-  registry verify --registry <dir|url>
+  publish [--registry <dir|url>] [--version <ver>] [--sign-key <key.pem>] [--token <tok> | --token-env <VAR>]
+  registry verify --registry <dir|url> [--trusted-key <pem>] [--require-signed]
+  keygen --out-key <key.pem> --out-pub <pub.pem> [--out-cert <cert.pem>] [--cn <name>]
+  sign --key <key.pem> [--cert <cert.pem>] [--out <sig.json>]
+  verify-sig --sig <sig.json> (--key <pub.pem> | --cert <cert.pem>)
   vendor [--out <dir>]   Default output: <manifest-dir>/vendor
   gc
   bundle [--offline] [-o <path>] [--emit-program <path>]
@@ -535,25 +544,46 @@ fn cmd_caps(
     Ok(())
 }
 
+fn load_verifying_key_file(path: &PathBuf) -> Result<Ed25519VerifyingKey, String> {
+    let pem = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read key/cert '{}': {e}", path.display()))?;
+    parse_verifying_key_or_cert_pem(&pem)
+        .map_err(|e| format!("invalid key/cert '{}': {e}", path.display()))
+}
+
 fn cmd_verify(paths: &ProjectPaths, args: &[String]) -> Result<(), String> {
     let mut check_remote_tags = false;
     let mut verify_signatures = false;
-    for arg in args {
-        match arg.as_str() {
+    let mut trusted_keys = Vec::new();
+    let mut require_signed_packages = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
             "--check-tags" => check_remote_tags = true,
             "--verify-signatures" => verify_signatures = true,
+            "--require-signed" => require_signed_packages = true,
+            "--trusted-key" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or("--trusted-key requires a public key or certificate PEM path")?;
+                trusted_keys.push(load_verifying_key_file(&PathBuf::from(v))?);
+            }
             other => return Err(format!("unknown option '{other}' for `verify`")),
         }
+        i += 1;
     }
     let rep = verify_project_with_options(
         paths,
         &VerifyOptions {
             check_remote_tags,
             verify_signatures,
+            trusted_keys,
+            require_signed_packages,
         },
     )
     .map_err(|e| e.to_string())?;
-    let sig_note = if verify_signatures {
+    let sig_note = if verify_signatures || require_signed_packages {
         format!(", verified_signatures={}", rep.verified_signatures)
     } else {
         String::new()
@@ -1008,6 +1038,7 @@ fn cmd_publish(paths: &ProjectPaths, now_secs: u64, args: &[String]) -> Result<(
     let mut version_override: Option<Version> = None;
     let mut explicit_token: Option<String> = None;
     let mut token_env = "RUSH_REGISTRY_TOKEN".to_string();
+    let mut sign_key_path: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1026,6 +1057,13 @@ fn cmd_publish(paths: &ProjectPaths, now_secs: u64, args: &[String]) -> Result<(
                         .map_err(|e| format!("invalid --version '{v}': {e}"))?,
                 );
             }
+            "--sign-key" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or("--sign-key requires an Ed25519 PKCS#8 PEM path")?;
+                sign_key_path = Some(PathBuf::from(v));
+            }
             "--token" => {
                 i += 1;
                 let v = args.get(i).ok_or("--token requires a bearer token")?;
@@ -1043,6 +1081,18 @@ fn cmd_publish(paths: &ProjectPaths, now_secs: u64, args: &[String]) -> Result<(
         i += 1;
     }
 
+    let signing_key = match sign_key_path {
+        Some(p) => {
+            let pem = fs::read_to_string(&p)
+                .map_err(|e| format!("failed to read --sign-key '{}': {e}", p.display()))?;
+            Some(
+                Ed25519SigningKey::from_pkcs8_pem(&pem)
+                    .map_err(|e| format!("invalid Ed25519 PKCS#8 key '{}': {e}", p.display()))?,
+            )
+        }
+        None => None,
+    };
+
     let reg_cache = paths.cache_dir.join("registry-cache");
     let endpoint = match reg_spec {
         Some(spec) => RegistryEndpoint::parse(&spec, reg_cache).map_err(|e| e.to_string())?,
@@ -1055,7 +1105,7 @@ fn cmd_publish(paths: &ProjectPaths, now_secs: u64, args: &[String]) -> Result<(
                 .route_for(&manifest.name)
                 .cloned()
                 .ok_or_else(|| {
-                    "usage: rush pkg publish --registry <dir|url> [--version <ver>] [--token <tok> | --token-env <VAR>]"
+                    "usage: rush pkg publish --registry <dir|url> [--version <ver>] [--sign-key <key.pem>] [--token <tok> | --token-env <VAR>]"
                         .to_string()
                 })?
         }
@@ -1069,15 +1119,21 @@ fn cmd_publish(paths: &ProjectPaths, now_secs: u64, args: &[String]) -> Result<(
     let auth_token = explicit_token.or(env_token);
 
     let rep = endpoint
-        .publish_dir(
+        .publish_dir_signed(
             &paths.project_dir,
             version_override,
             now_secs,
             auth_token.as_deref(),
+            signing_key.as_ref(),
         )
         .map_err(|e| e.to_string())?;
+    let sig_note = if let Some(ref sk) = signing_key {
+        format!(", signer={}", sk.verifying_key().key_id())
+    } else {
+        String::new()
+    };
     println!(
-        "published {}@{} (content_hash={}, api_hash={}, log_seq={}, entry_hash={})",
+        "published {}@{} (content_hash={}, api_hash={}, log_seq={}, entry_hash={}{sig_note})",
         rep.package, rep.version, rep.content_hash, rep.api_hash, rep.log_seq, rep.entry_hash
     );
     Ok(())
@@ -1085,7 +1141,7 @@ fn cmd_publish(paths: &ProjectPaths, now_secs: u64, args: &[String]) -> Result<(
 
 fn cmd_registry(paths: &ProjectPaths, args: &[String]) -> Result<(), String> {
     let Some(sub) = args.first().map(String::as_str) else {
-        return Err("usage: rush pkg registry verify --registry <dir|url>".to_string());
+        return Err("usage: rush pkg registry verify --registry <dir|url> [--trusted-key <pem>] [--require-signed]".to_string());
     };
     if sub != "verify" {
         return Err(format!(
@@ -1093,6 +1149,8 @@ fn cmd_registry(paths: &ProjectPaths, args: &[String]) -> Result<(), String> {
         ));
     }
     let mut reg_spec: Option<String> = None;
+    let mut trusted_keys = Vec::new();
+    let mut require_signed = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -1103,6 +1161,14 @@ fn cmd_registry(paths: &ProjectPaths, args: &[String]) -> Result<(), String> {
                     .ok_or("--registry requires a directory path or registry URL")?;
                 reg_spec = Some(v.clone());
             }
+            "--trusted-key" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or("--trusted-key requires a public key or certificate PEM path")?;
+                trusted_keys.push(load_verifying_key_file(&PathBuf::from(v))?);
+            }
+            "--require-signed" => require_signed = true,
             other => return Err(format!("unknown option '{other}' for `registry verify`")),
         }
         i += 1;
@@ -1112,7 +1178,7 @@ fn cmd_registry(paths: &ProjectPaths, args: &[String]) -> Result<(), String> {
     let endpoint = RegistryEndpoint::parse(&reg_spec, paths.cache_dir.join("registry-cache"))
         .map_err(|e| e.to_string())?;
     let rep = endpoint
-        .verify_transparency_log()
+        .verify_transparency_log_with_keys(&trusted_keys, require_signed)
         .map_err(|e| e.to_string())?;
     let head = rep
         .head_hash
@@ -1120,6 +1186,150 @@ fn cmd_registry(paths: &ProjectPaths, args: &[String]) -> Result<(), String> {
     println!(
         "transparency log OK: entries_verified={}, blobs_verified={}, head={head}",
         rep.entries_verified, rep.blobs_verified
+    );
+    Ok(())
+}
+
+fn cmd_keygen(now_secs: u64, args: &[String]) -> Result<(), String> {
+    let mut out_key: Option<PathBuf> = None;
+    let mut out_pub: Option<PathBuf> = None;
+    let mut out_cert: Option<PathBuf> = None;
+    let mut cn = "rush-signer".to_string();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out-key" => {
+                i += 1;
+                out_key = Some(PathBuf::from(
+                    args.get(i).ok_or("--out-key requires a file path")?,
+                ));
+            }
+            "--out-pub" => {
+                i += 1;
+                out_pub = Some(PathBuf::from(
+                    args.get(i).ok_or("--out-pub requires a file path")?,
+                ));
+            }
+            "--out-cert" => {
+                i += 1;
+                out_cert = Some(PathBuf::from(
+                    args.get(i).ok_or("--out-cert requires a file path")?,
+                ));
+            }
+            "--cn" => {
+                i += 1;
+                cn = args.get(i).ok_or("--cn requires a name")?.clone();
+            }
+            other => return Err(format!("unknown option '{other}' for `keygen`")),
+        }
+        i += 1;
+    }
+    let out_key = out_key.ok_or("usage: rush pkg keygen --out-key <key.pem> --out-pub <pub.pem> [--out-cert <cert.pem>] [--cn <name>]")?;
+    let out_pub = out_pub.ok_or("usage: rush pkg keygen --out-key <key.pem> --out-pub <pub.pem> [--out-cert <cert.pem>] [--cn <name>]")?;
+
+    let sk = Ed25519SigningKey::generate().map_err(|e| e.to_string())?;
+    let vk = sk.verifying_key();
+    write_secret_pem_file(&out_key, &sk.to_pkcs8_pem()).map_err(|e| e.to_string())?;
+    write_pem_file(&out_pub, &vk.to_spki_pem()).map_err(|e| e.to_string())?;
+    let mut cert_note = String::new();
+    if let Some(cp) = out_cert {
+        let nb = if now_secs > 60 { now_secs - 60 } else { 1_735_689_600 };
+        let na = nb + 10 * 365 * 86_400;
+        let cert_pem = generate_self_signed_cert(&sk, &cn, "Rush", nb, na);
+        let parsed = parse_x509_pem(&cert_pem).map_err(|e| e.to_string())?;
+        write_pem_file(&cp, &cert_pem).map_err(|e| e.to_string())?;
+        cert_note = format!(", cert_fp={}", parsed.fingerprint_sha256);
+    }
+    println!("generated Ed25519 keypair (key_id={}{cert_note})", vk.key_id());
+    Ok(())
+}
+
+fn cmd_sign(paths: &ProjectPaths, args: &[String]) -> Result<(), String> {
+    let mut key_path: Option<PathBuf> = None;
+    let mut cert_path: Option<PathBuf> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--key" => {
+                i += 1;
+                key_path = Some(PathBuf::from(
+                    args.get(i).ok_or("--key requires a PKCS#8 PEM path")?,
+                ));
+            }
+            "--cert" => {
+                i += 1;
+                cert_path = Some(PathBuf::from(
+                    args.get(i).ok_or("--cert requires a certificate PEM path")?,
+                ));
+            }
+            "--out" => {
+                i += 1;
+                out_path = Some(PathBuf::from(
+                    args.get(i).ok_or("--out requires an output JSON path")?,
+                ));
+            }
+            other => return Err(format!("unknown option '{other}' for `sign`")),
+        }
+        i += 1;
+    }
+    let key_path = key_path.ok_or("usage: rush pkg sign --key <key.pem> [--cert <cert.pem>] [--out <sig.json>]")?;
+    let key_pem = fs::read_to_string(&key_path)
+        .map_err(|e| format!("failed to read '{}': {e}", key_path.display()))?;
+    let sk = Ed25519SigningKey::from_pkcs8_pem(&key_pem).map_err(|e| e.to_string())?;
+    let cert_pem = match cert_path {
+        Some(cp) => Some(
+            fs::read_to_string(&cp)
+                .map_err(|e| format!("failed to read '{}': {e}", cp.display()))?,
+        ),
+        None => None,
+    };
+    let sig_doc = sign_package_dir(&paths.project_dir, &sk, cert_pem).map_err(|e| e.to_string())?;
+    let json = sig_doc.to_json_string();
+    let out_p = out_path.unwrap_or_else(|| paths.project_dir.join("rush.sig.json"));
+    write_pem_file(&out_p, &json).map_err(|e| e.to_string())?;
+    println!(
+        "signed {} (signer={}, out={})",
+        sig_doc.package,
+        sig_doc.signer_key_id,
+        out_p.display()
+    );
+    Ok(())
+}
+
+fn cmd_verify_sig(paths: &ProjectPaths, args: &[String]) -> Result<(), String> {
+    let mut sig_path: Option<PathBuf> = None;
+    let mut key_path: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--sig" => {
+                i += 1;
+                sig_path = Some(PathBuf::from(
+                    args.get(i).ok_or("--sig requires a signature JSON path")?,
+                ));
+            }
+            "--key" | "--cert" => {
+                i += 1;
+                key_path = Some(PathBuf::from(
+                    args.get(i)
+                        .ok_or("--key/--cert requires a public key or certificate PEM path")?,
+                ));
+            }
+            other => return Err(format!("unknown option '{other}' for `verify-sig`")),
+        }
+        i += 1;
+    }
+    let sig_path = sig_path.ok_or("usage: rush pkg verify-sig --sig <sig.json> (--key <pub.pem> | --cert <cert.pem>)")?;
+    let key_path = key_path.ok_or("usage: rush pkg verify-sig --sig <sig.json> (--key <pub.pem> | --cert <cert.pem>)")?;
+    let sig_raw = fs::read_to_string(&sig_path)
+        .map_err(|e| format!("failed to read '{}': {e}", sig_path.display()))?;
+    let sig_doc = PackageSignature::from_json_str(&sig_raw).map_err(|e| e.to_string())?;
+    let vk = load_verifying_key_file(&key_path)?;
+    verify_package_dir_signature(&paths.project_dir, &sig_doc, &vk).map_err(|e| e.to_string())?;
+    println!(
+        "signature OK for {} (content_hash={}, signer={})",
+        sig_doc.package, sig_doc.content_hash, sig_doc.signer_key_id
     );
     Ok(())
 }

@@ -40,6 +40,24 @@ _rush_print_vec:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
+
+// CLI-only string result. Prints bytes before the execution arena is released.
+// x0 = const RushAsmStr* ([0]=len, [8]=bytes...)
+.globl _rush_print_str
+_rush_print_str:
+    cbz x0, .Lps_done
+    ldr x2, [x0, #STR_LEN_OFF]
+    cbz x2, .Lps_done
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    add x1, x0, #STR_DATA_OFF
+    mov w0, #1
+    bl _rush_write_buf
+    ldp x29, x30, [sp], #16
+.Lps_done:
+    mov x0, #0
+    ret
+
 .section __TEXT,__const
 Lvec_names:
     .asciz "vec2("

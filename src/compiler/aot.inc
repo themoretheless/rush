@@ -62,6 +62,7 @@ Laot_names:
     AOT_HELPER asm_f32_axpy
     AOT_HELPER asm_f32_rope
     AOT_HELPER asm_assert_fail
+    AOT_HELPER asm_div_zero
     AOT_HELPER asm_assert_eq_i64
     AOT_HELPER asm_assert_eq_f64
     AOT_HELPER asm_assert_eq_str
@@ -118,6 +119,7 @@ Laot_names:
     AOT_HELPER jit_range_rev
     AOT_HELPER jit_str_cat
     AOT_HELPER print_vec
+    AOT_HELPER print_str
     AOT_HELPER jit_spawn
     AOT_HELPER jit_struct_alloc
     AOT_HELPER num_threads

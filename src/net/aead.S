@@ -7,7 +7,17 @@
 #define RUSH_SODIUM_DYLIB "/opt/homebrew/opt/libsodium/lib/libsodium.dylib"
 #endif
 .section __TEXT,__cstring,cstring_literals
+.Laead_env:   .asciz "RUSH_SODIUM_DYLIB"
 .Laead_path: .asciz RUSH_SODIUM_DYLIB
+.Laead_path2: .asciz "/usr/local/opt/libsodium/lib/libsodium.dylib"
+.Laead_path3: .asciz "libsodium.dylib"
+.section __DATA_CONST,__const
+.p2align 3
+.Laead_paths:
+    .quad .Laead_path
+    .quad .Laead_path2
+    .quad .Laead_path3
+    .quad 0
 .section __DATA,__bss
 .p2align 3
 .Laead_lib: .space 8
@@ -68,13 +78,15 @@ _rush_io_aead:
     stp x4, x5, [sp, #48]
     stp x6, x7, [sp, #64]
     str x9, [sp, #80]
-    adrp x0, .Laead_path@PAGE
-    add x0, x0, .Laead_path@PAGEOFF
-    adrp x1, .Laead_symbols@PAGE
-    add x1, x1, .Laead_symbols@PAGEOFF
-    adrp x2, .Laead_lib@PAGE
-    add x2, x2, .Laead_lib@PAGEOFF
-    bl _rush_host_library
+    adrp x0, .Laead_env@PAGE
+    add x0, x0, .Laead_env@PAGEOFF
+    adrp x1, .Laead_paths@PAGE
+    add x1, x1, .Laead_paths@PAGEOFF
+    adrp x2, .Laead_symbols@PAGE
+    add x2, x2, .Laead_symbols@PAGEOFF
+    adrp x3, .Laead_lib@PAGE
+    add x3, x3, .Laead_lib@PAGEOFF
+    bl _rush_host_library_list
     cbnz x0, .Laead_done
     bl Lcall_sodium_init
     tbnz w0, #31, .Laead_error

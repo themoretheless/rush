@@ -164,16 +164,16 @@ fn json_write_f64_into(mut buf: u8_buf, p0: int, cap: int, v0: float) -> int {
         buf[p + 2] = 48
         return p + 3
     }
+    if json_is_finite_pos(v) == 0 || (v < 0.0 && json_is_finite_pos(0.0 - v) == 0) {
+        if p + 4 > cap { return -8 }
+        u8_put_le(buf, p, 4, 1819047278)
+        return p + 4
+    }
     if v < 0.0 {
         if p + 1 > cap { return -8 }
         buf[p] = 45
         p += 1
         v = 0.0 - v
-    }
-    if json_is_finite_pos(v) == 0 {
-        if p + 4 > cap { return -8 }
-        u8_put_le(buf, p, 4, 1819047278)
-        return p + 4
     }
 
     if v >= 0.000001 && v < 1000000000000000.0 {
@@ -266,6 +266,44 @@ fn json_hex_char(nibble: int) -> int {
     return 87 + nibble
 }
 
+fn jw_emit_esc_byte(mut buf: u8_buf, p: int, cap: int, c: int) -> int {
+    if c == 34 || c == 92 {
+        if p + 2 > cap { return -8 }
+        buf[p] = 92; buf[p + 1] = c
+        return p + 2
+    }
+    if c == 10 {
+        if p + 2 > cap { return -8 }
+        buf[p] = 92; buf[p + 1] = 110
+        return p + 2
+    }
+    if c == 13 {
+        if p + 2 > cap { return -8 }
+        buf[p] = 92; buf[p + 1] = 114
+        return p + 2
+    }
+    if c == 9 {
+        if p + 2 > cap { return -8 }
+        buf[p] = 92; buf[p + 1] = 116
+        return p + 2
+    }
+    if c == 8 {
+        if p + 2 > cap { return -8 }
+        buf[p] = 92; buf[p + 1] = 98
+        return p + 2
+    }
+    if c == 12 {
+        if p + 2 > cap { return -8 }
+        buf[p] = 92; buf[p + 1] = 102
+        return p + 2
+    }
+    if p + 6 > cap { return -8 }
+    buf[p] = 92; buf[p + 1] = 117; buf[p + 2] = 48; buf[p + 3] = 48
+    buf[p + 4] = json_hex_char(c >> 4)
+    buf[p + 5] = json_hex_char(c & 15)
+    return p + 6
+}
+
 // Writes escaped bytes of src[off .. off+n] into w.buf using 8-byte SWAR scan + bulk buf_copy.
 fn jw_write_escaped_span(mut w: JsonWriter, src: u8_buf, off: int, n: int) -> int {
     let m01 = 72340172838076673
@@ -295,7 +333,6 @@ fn jw_write_escaped_span(mut w: JsonWriter, src: u8_buf, off: int, n: int) -> in
         if ctrl == 0 && has_q == 0 && has_b == 0 {
             s += 8
         } else {
-            // Drain bytes inside this 8-byte word
             let word_end = s + 8
             while s < word_end {
                 let c = src[s]
@@ -306,33 +343,8 @@ fn jw_write_escaped_span(mut w: JsonWriter, src: u8_buf, off: int, n: int) -> in
                         buf_copy(w.buf, p, src, clean_start, run)
                         p += run
                     }
-                    if c == 34 || c == 92 {
-                        if p + 2 > cap { w.meta[2] = 8; return 8 }
-                        w.buf[p] = 92
-                        w.buf[p + 1] = c
-                        p += 2
-                    } else if c == 10 {
-                        if p + 2 > cap { w.meta[2] = 8; return 8 }
-                        w.buf[p] = 92; w.buf[p + 1] = 110; p += 2
-                    } else if c == 13 {
-                        if p + 2 > cap { w.meta[2] = 8; return 8 }
-                        w.buf[p] = 92; w.buf[p + 1] = 114; p += 2
-                    } else if c == 9 {
-                        if p + 2 > cap { w.meta[2] = 8; return 8 }
-                        w.buf[p] = 92; w.buf[p + 1] = 116; p += 2
-                    } else if c == 8 {
-                        if p + 2 > cap { w.meta[2] = 8; return 8 }
-                        w.buf[p] = 92; w.buf[p + 1] = 98; p += 2
-                    } else if c == 12 {
-                        if p + 2 > cap { w.meta[2] = 8; return 8 }
-                        w.buf[p] = 92; w.buf[p + 1] = 102; p += 2
-                    } else {
-                        if p + 6 > cap { w.meta[2] = 8; return 8 }
-                        w.buf[p] = 92; w.buf[p + 1] = 117; w.buf[p + 2] = 48; w.buf[p + 3] = 48
-                        w.buf[p + 4] = json_hex_char(c >> 4)
-                        w.buf[p + 5] = json_hex_char(c & 15)
-                        p += 6
-                    }
+                    p = jw_emit_esc_byte(w.buf, p, cap, c)
+                    if p < 0 { w.meta[2] = 8; return 8 }
                     clean_start = s + 1
                 }
                 s += 1
@@ -349,31 +361,8 @@ fn jw_write_escaped_span(mut w: JsonWriter, src: u8_buf, off: int, n: int) -> in
                 buf_copy(w.buf, p, src, clean_start, run)
                 p += run
             }
-            if c == 34 || c == 92 {
-                if p + 2 > cap { w.meta[2] = 8; return 8 }
-                w.buf[p] = 92; w.buf[p + 1] = c; p += 2
-            } else if c == 10 {
-                if p + 2 > cap { w.meta[2] = 8; return 8 }
-                w.buf[p] = 92; w.buf[p + 1] = 110; p += 2
-            } else if c == 13 {
-                if p + 2 > cap { w.meta[2] = 8; return 8 }
-                w.buf[p] = 92; w.buf[p + 1] = 114; p += 2
-            } else if c == 9 {
-                if p + 2 > cap { w.meta[2] = 8; return 8 }
-                w.buf[p] = 92; w.buf[p + 1] = 116; p += 2
-            } else if c == 8 {
-                if p + 2 > cap { w.meta[2] = 8; return 8 }
-                w.buf[p] = 92; w.buf[p + 1] = 98; p += 2
-            } else if c == 12 {
-                if p + 2 > cap { w.meta[2] = 8; return 8 }
-                w.buf[p] = 92; w.buf[p + 1] = 102; p += 2
-            } else {
-                if p + 6 > cap { w.meta[2] = 8; return 8 }
-                w.buf[p] = 92; w.buf[p + 1] = 117; w.buf[p + 2] = 48; w.buf[p + 3] = 48
-                w.buf[p + 4] = json_hex_char(c >> 4)
-                w.buf[p + 5] = json_hex_char(c & 15)
-                p += 6
-            }
+            p = jw_emit_esc_byte(w.buf, p, cap, c)
+            if p < 0 { w.meta[2] = 8; return 8 }
             clean_start = s + 1
         }
         s += 1
@@ -438,10 +427,29 @@ pub fn jw_str(mut w: JsonWriter, s: str) -> int {
         w.meta[0] = end + 1
         return 0
     }
-    // Slow path for escaped literal strings: copy to non-overlapping scratch before escaping.
-    if nw <= w.scratch_cap {
-        buf_copy(w.scratch, 0, w.buf, p + 1, nw)
-        return jw_write_escaped_span(w, w.scratch, 0, nw)
+    // Slow path for escaped literal strings: preserve clean prefix [p+1..i) in-place,
+    // copy only tail [i..end) to scratch before escaping.
+    let rem = end - i
+    if rem <= w.scratch_cap {
+        buf_copy(w.scratch, 0, w.buf, i, rem)
+        mut dp = i
+        mut s = 0
+        while s < rem {
+            let c = w.scratch[s]
+            if c < 32 || c == 34 || c == 92 {
+                dp = jw_emit_esc_byte(w.buf, dp, w.cap, c)
+                if dp < 0 { w.meta[2] = 8; return 8 }
+            } else {
+                if dp >= w.cap { w.meta[2] = 8; return 8 }
+                w.buf[dp] = c
+                dp += 1
+            }
+            s += 1
+        }
+        if dp >= w.cap { w.meta[2] = 8; return 8 }
+        w.buf[dp] = 34
+        w.meta[0] = dp + 1
+        return 0
     }
     mut tmp = u8_buf(nw)
     buf_copy(tmp, 0, w.buf, p + 1, nw)

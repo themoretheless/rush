@@ -1,0 +1,801 @@
+// Comprehensive unit, RFC-vector, adversarial-security, and live-loopback TCP/TLS/STARTTLS/mTLS tests for packages/mail.
+// Must run with --io --threads 4. Returns 0 on success, unique non-zero code on failure.
+
+fn mt_assert_eq(a: str, b: str, code: int) -> int {
+    if mail_str_eq(a, b) != 0 { return 0 }
+    return code
+}
+
+// ---------------------------------------------------------------------------
+// 1. Core: dot-stuffing, CRLF injection guard, buffers
+// ---------------------------------------------------------------------------
+fn test_core() -> int {
+    mut src = mail_str_to_buf(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2("Hello", mail_crlf()), ".leading"), mail_crlf()), "..two"), mail_crlf()), "end"))
+    mut stuffed = mail_buf_new(128)
+    let _ds = mail_dot_stuff(src.data, 0, src.len, 1, stuffed)
+    mut unstuffed = mail_buf_new(128)
+    let _du = mail_dot_unstuff(stuffed.data, 0, stuffed.len, unstuffed)
+    let got = mail_buf_to_str(unstuffed)
+    if mail_str_eq(got, mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2("Hello", mail_crlf()), ".leading"), mail_crlf()), "..two"), mail_crlf()), "end"), mail_crlf())) == 0 { return 101 }
+
+    // CRLF injection guard
+    if mail_has_crlf("alice@example.com") != 0 { return 102 }
+    if mail_has_crlf(mail_cat2(mail_cat2("alice", mail_crlf()), "Bcc: evil@attacker.test")) == 0 { return 103 }
+    if mail_has_crlf(mail_cat2(mail_cat2("alice", mail_lf()), "evil")) == 0 { return 104 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 2. IDNA2008 (RFC 5890-5895), Punycode (RFC 3492) & IMAP Modified UTF-7 (RFC 3501 §5.1.3)
+// ---------------------------------------------------------------------------
+fn test_idna_and_utf7() -> int {
+    if mail_str_eq(idna_to_ascii("пример.рф"), "xn--e1afmkfd.xn--p1ai") == 0 { return 201 }
+    if mail_str_eq(idna_to_unicode("xn--e1afmkfd.xn--p1ai"), "пример.рф") == 0 { return 202 }
+    if mail_str_eq(idna_to_ascii("bücher.example"), "xn--bcher-kva.example") == 0 { return 203 }
+    if mail_str_eq(idna_to_unicode("xn--bcher-kva.example"), "bücher.example") == 0 { return 204 }
+    if mail_str_eq(idna_to_ascii("Example.COM"), "example.com") == 0 { return 205 }
+    if mail_str_eq(idna_to_ascii("-bad.com"), "") == 0 { return 206 }
+
+    // IMAP Modified UTF-7
+    if mail_str_eq(imap_utf7_encode("Отправленные"), "&BB4EQgQ,BEAEMAQyBDsENQQ9BD0ESwQ1-") == 0 { return 207 }
+    if mail_str_eq(imap_utf7_decode("&BB4EQgQ,BEAEMAQyBDsENQQ9BD0ESwQ1-"), "Отправленные") == 0 { return 208 }
+    if mail_str_eq(imap_utf7_encode("A&B"), "A&-B") == 0 { return 209 }
+    if mail_str_eq(imap_utf7_decode("A&-B"), "A&B") == 0 { return 210 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 3. RFC 5322 / RFC 6532 Addresses & RFC 6068 mailto:
+// ---------------------------------------------------------------------------
+fn test_addresses() -> int {
+    let a1 = mail_parse_addr(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_qt(), "John "), mail_bs()), mail_qt()), "Q"), mail_bs()), mail_qt()), " Public"), mail_qt()), " (outer (inner) comment) <john@example.com>"))
+    if a1.valid != 1 { return 301 }
+    if mail_str_eq(a1.name, mail_cat2(mail_cat2(mail_cat2(mail_cat2("John ", mail_qt()), "Q"), mail_qt()), " Public")) == 0 { return 302 }
+    if mail_str_eq(a1.addr, "john@example.com") == 0 { return 303 }
+
+    // Domain literal & obs-route
+    let a2 = mail_parse_addr("<@relay1.com,@relay2.com:user@[127.0.0.1]>")
+    if a2.valid != 1 || mail_str_eq(a2.domain, "[127.0.0.1]") == 0 { return 304 }
+
+    // Quoted local-part
+    let a3 = mail_parse_addr(mail_cat2(mail_cat2(mail_cat2(mail_qt(), "very.unusual.@.unusual.com"), mail_qt()), "@example.com"))
+    if a3.valid != 1 || mail_str_eq(a3.domain, "example.com") == 0 { return 305 }
+
+    // Group syntax + empty group
+    let gl = mail_parse_addr_list("Team: alice@example.com, Bob <bob@example.com>; Undisclosed:;")
+    if gl.count != 2 { return 306 }
+    if mail_str_eq(mail_addr_list_get(gl, 0).group, "Team") == 0 { return 307 }
+    if mail_str_eq(mail_addr_list_get(gl, 1).addr, "bob@example.com") == 0 { return 308 }
+
+    // Internationalized UTF-8 address (RFC 6532)
+    let a4 = mail_parse_addr("Иван <иван@пример.рф>")
+    if a4.valid != 1 || mail_addr_needs_smtputf8(a4.addr) != 1 { return 309 }
+    let ascii_fmt = mail_format_addr_ascii("Ivan", "иван@пример.рф")
+    if mail_str_contains_ci(ascii_fmt, "xn--e1afmkfd.xn--p1ai") == 0 { return 310 }
+
+    // Header injection rejected
+    if mail_addr_validate(mail_cat2(mail_cat2("bad", mail_crlf()), "@evil.com")) != 0 { return 311 }
+
+    // RFC 6068 mailto:
+    let uri = mail_build_mailto("alice@example.com", "bob@example.com", "", "Hello World", "Line 1")
+    let mp = mail_parse_mailto(uri)
+    if mp.valid != 1 { return 312 }
+    if mail_str_eq(mp.to, "alice@example.com") == 0 { return 313 }
+    if mail_str_eq(mp.subject, "Hello World") == 0 { return 314 }
+    if mail_str_eq(mp.body, "Line 1") == 0 { return 315 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 4. Headers, RFC 2047, RFC 2231, Dates, Folding & Injection Guard
+// ---------------------------------------------------------------------------
+fn test_headers() -> int {
+    // RFC 2047 B and Q encode/decode + adjacent whitespace collapse (§6.2)
+    let ru = "Привет, мир! Тест кодирования заголовка"
+    let enc_b = mail_rfc2047_encode_b(ru)
+    if mail_str_starts_ci(enc_b, "=?UTF-8?B?") == 0 { return 401 }
+    if mail_str_eq(mail_rfc2047_decode(enc_b), ru) == 0 { return 402 }
+
+    let q_src = "Café résumé"
+    let enc_q = mail_rfc2047_encode_q(q_src)
+    if mail_str_eq(mail_rfc2047_decode(enc_q), q_src) == 0 { return 403 }
+
+    // ISO-8859-1 Q decode + adjacent whitespace collapse
+    let adj = mail_rfc2047_decode("=?ISO-8859-1?Q?a?=   =?ISO-8859-1?Q?b?=")
+    if mail_str_eq(adj, "ab") == 0 { return 404 }
+
+    // RFC 2231 encode/decode
+    let p2231 = mail_rfc2231_encode_param("filename", "отчёт.pdf")
+    if mail_str_starts_ci(p2231, "filename*=UTF-8''") == 0 { return 405 }
+    let dec2231 = mail_rfc2231_decode_value("UTF-8''%D0%BE%D1%82%D1%87%D1%91%D1%82.pdf")
+    if mail_str_eq(dec2231, "отчёт.pdf") == 0 { return 406 }
+
+    // Header injection rejected
+    mut hdrs = mail_headers_new()
+    if mail_headers_add(hdrs, "X-Test", mail_cat2(mail_cat2("ok", mail_crlf()), "Evil: 1")) != mail_err_injection() { return 407 }
+    if mail_headers_add(hdrs, "Bad:Name", "ok") != mail_err_injection() { return 408 }
+    if mail_headers_add(hdrs, "X-Fold", mail_cat2(mail_cat2("first", mail_crlf()), " second")) != 0 { return 409 }
+    if mail_str_eq(mail_headers_get_unfolded(hdrs, "x-fold"), "first second") == 0 { return 410 }
+
+    // Date roundtrip
+    let dstr = mail_date_format(1797503083, 14400)
+    mut dout = i64_buf(2)
+    if mail_date_parse(dstr, dout) != 0 { return 411 }
+    if dout[0] != 1797503083 { return 412 }
+    // Comment in date
+    if mail_date_parse("Thu, 17 Dec 2026 14:24:43 +0400 (MSK)", dout) != 0 { return 413 }
+    if dout[0] != 1797503083 { return 414 }
+
+    // Message-ID & Threading
+    let mid = mail_generate_message_id("rush.dev")
+    let mids = mail_parse_msg_ids(mail_cat3(mid, " ", "<ref2@rush.dev>"))
+    if mids.count != 2 { return 415 }
+
+    // List-Unsubscribe One-Click (RFC 8058)
+    let _lu = mail_headers_set_list_unsubscribe_one_click(hdrs, "https://example.com/unsub", "mailto:unsub@example.com")
+    if mail_str_eq(mail_headers_get(hdrs, "List-Unsubscribe-Post"), "List-Unsubscribe=One-Click") == 0 { return 416 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 5. MIME (QP, Base64, format=flowed, builder/parser, Bcc stripping, bomb guard, DSN, MDN, mbox)
+// ---------------------------------------------------------------------------
+fn test_mime_and_message() -> int {
+    // Quoted-Printable roundtrip
+    let qp_src_s = mail_cat2(mail_cat2("Price=100€ trailing ", mail_crlf()), "Next line with UTF-8 Привет мир!")
+    mut qp_src = mail_str_to_buf(qp_src_s)
+    mut qp_enc = mail_buf_new(128)
+    let _qe = mime_qp_encode(qp_src.data, 0, qp_src.len, qp_enc)
+    mut qp_dec = mail_buf_new(128)
+    let _qd = mime_qp_decode(qp_enc.data, 0, qp_enc.len, qp_dec)
+    if mail_str_eq(mail_buf_to_str(qp_dec), qp_src_s) == 0 { return 501 }
+
+    // RFC 3676 format=flowed; delsp=yes
+    let fl_in = "This is a long line that should wrap smoothly across multiple lines when flowed encoded"
+    let fl_enc = mime_flowed_encode(fl_in, 30, 1)
+    let fl_dec = mime_flowed_decode(fl_enc, 1)
+    if mail_str_contains_ci(fl_dec, "smoothly across multiple lines") == 0 { return 502 }
+
+    // Full multipart message build + parse (plain + html + inline CID + UTF-8 attachment + Bcc stripping)
+    mut b = mail_builder_new()
+    let _r1 = mail_set_from(b, "Alice", "alice@example.com")
+    let _r2 = mail_add_to(b, "Bob", "bob@example.com")
+    let _r3 = mail_add_cc(b, "Carol", "carol@example.com")
+    let _r4 = mail_add_bcc(b, "Secret", "secret@example.com")
+    let _r5 = mail_set_subject(b, "Отчёт Q4")
+    mail_set_date(b, 1797503083, 0)
+    mail_set_text(b, "Plain text Привет")
+    mail_set_html(b, mail_cat2(mail_cat2(mail_cat2(mail_cat2("<p>HTML <img src=", mail_qt()), "cid:logo1"), mail_qt()), "></p>"))
+    mut img = u8_buf(8)
+    img[0] = 137; img[1] = 80; img[2] = 78; img[3] = 71
+    let _ri = mail_add_inline(b, "logo1", "logo.png", "image/png", img, 0, 4)
+    mut att = mail_str_to_buf("PDFDATA-12345")
+    let _ra = mail_add_attachment(b, "документ.pdf", "application/pdf", att.data, 0, att.len)
+    let built = mail_build(b)
+    if built.err != 0 { return 503 }
+    // Bcc MUST NOT appear in wire headers, MUST be in envelope_rcpts
+    let wire_s = mail_buf_to_str(built.raw)
+    if mail_str_contains_ci(wire_s, "secret@example.com") != 0 { return 504 }
+    if built.envelope_rcpts.count != 3 { return 505 }
+
+    let parsed = mail_parse_message(built.raw.data, 0, built.raw.len)
+    if parsed.err != 0 { return 506 }
+    if mail_str_eq(mail_parsed_subject(parsed), "Отчёт Q4") == 0 { return 507 }
+    if mail_str_contains_ci(parsed.text_body, "Plain text") == 0 { return 508 }
+    if mail_str_contains_ci(parsed.html_body, "cid:logo1") == 0 { return 509 }
+    if mail_parsed_attachment_count(parsed) != 1 { return 510 }
+    if mail_str_eq(mail_parsed_attachment_filename(parsed, 0), "документ.pdf") == 0 { return 511 }
+    mut att_out = mail_buf_new(64)
+    let _ao = mail_parsed_attachment_data(parsed, 0, att_out)
+    if mail_str_eq(mail_buf_to_str(att_out), "PDFDATA-12345") == 0 { return 512 }
+    mut cid_out = mail_buf_new(16)
+    if mail_parsed_inline_by_cid(parsed, "logo1", cid_out) != 4 { return 513 }
+    if (cid_out.data[0] & 255) != 137 { return 514 }
+
+    // MIME bomb depth guard (35 nested multiparts -> mail_err_too_deep)
+    mut bomb = mail_buf_new(4096)
+    mut d = 0
+    while d < 35 {
+        mail_buf_push_str(bomb, mail_cat2(mail_cat2("Content-Type: multipart/mixed; boundary=", mail_qt()), "b"))
+        mail_buf_push_int(bomb, d)
+        mail_buf_push_str(bomb, mail_qt()); mail_buf_push_crlf(bomb)
+        mail_buf_push_crlf(bomb)
+        mail_buf_push_str(bomb, "--b"); mail_buf_push_int(bomb, d); mail_buf_push_crlf(bomb)
+        d += 1
+    }
+    mail_buf_push_str(bomb, "Content-Type: text/plain"); mail_buf_push_crlf(bomb); mail_buf_push_crlf(bomb)
+    mail_buf_push_str(bomb, "boom"); mail_buf_push_crlf(bomb)
+    d = 34
+    while d >= 0 {
+        mail_buf_push_str(bomb, "--b"); mail_buf_push_int(bomb, d); mail_buf_push_str(bomb, "--"); mail_buf_push_crlf(bomb)
+        d -= 1
+    }
+    let bt = mime_parse_tree(bomb.data, 0, bomb.len)
+    if bt.err != mail_err_too_deep() { return 515 }
+
+    // DSN (RFC 3464) & MDN (RFC 8098)
+    let dsn = mail_build_dsn("mx.example.com", "bad@dest.com", "bad@dest.com", "failed", "5.1.1", "550 No such user", "Bounced", "Subject: hi")
+    let dp = mail_parse_dsn(dsn.data, 0, dsn.len)
+    if dp.valid != 1 || mail_str_eq(dp.action, "failed") == 0 || mail_str_eq(dp.status, "5.1.1") == 0 { return 516 }
+    let mdn = mail_build_mdn("RushMail/1.0", "bob@example.com", "<m1@example.com>", "manual-action/MDN-sent-manually; displayed", "Read")
+    let mp = mail_parse_mdn(mdn.data, 0, mdn.len)
+    if mp.valid != 1 || mail_str_eq(mp.original_message_id, "<m1@example.com>") == 0 { return 517 }
+
+    // mbox (RFC 4155) roundtrip with `From ` escaping
+    mut mb_raw = mail_str_to_buf(mail_cat2(mail_cat2(mail_cat2(mail_cat2("Subject: M1", mail_crlf()), mail_crlf()), "From the desk of Alice"), mail_crlf()))
+    mut mbox = mail_buf_new(256)
+    mail_mbox_append(mbox, "alice@example.com", 1797503083, mb_raw.data, 0, mb_raw.len)
+    mail_mbox_append(mbox, "bob@example.com", 1797503084, mb_raw.data, 0, mb_raw.len)
+    if mail_mbox_count(mbox.data, 0, mbox.len) != 2 { return 518 }
+    mut ex_m = mail_buf_new(128)
+    let _em = mail_mbox_get_message(mbox.data, 0, mbox.len, 0, ex_m)
+    if mail_str_contains_ci(mail_buf_to_str(ex_m), "From the desk of Alice") == 0 { return 519 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 6. SASL (PLAIN, CRAM-MD5 RFC 2195, DIGEST-MD5, SCRAM-SHA-256 RFC 7677, OAUTHBEARER, XOAUTH2)
+// ---------------------------------------------------------------------------
+fn test_sasl() -> int {
+    // RFC 2195 official CRAM-MD5 test vector
+    let cram = sasl_cram_md5_respond("PDE4OTYuNjk3MTcwOTUyQHBvc3RvZmZpY2UucmVzdG9uLm1jaS5uZXQ+", "tim", "tanstaaftanstaaf")
+    if mail_str_eq(cram, "dGltIGI5MTNhNjAyYzdlZGE3YTQ5NWI0ZTZlNzMzNGQzODkw") == 0 { return 601 }
+
+    // PLAIN
+    let pl = sasl_plain_encode("", "alice", "secret")
+    if mail_str_eq(pl, "AGFsaWNlAHNlY3JldA==") == 0 { return 602 }
+
+    // RFC 7677 SCRAM-SHA-256 exact test vector
+    mut sc = sasl_scram_sha256_init("user", "pencil", "rOprNGfwEbeRWgbNEkqO", "")
+    let cf = sasl_scram_client_first(sc)
+    if mail_str_eq(cf, "biwsbj11c2VyLHI9ck9wck5HZndFYmVSV2diTkVrcU8=") == 0 { return 603 }
+    let sf = "cj1yT3ByTkdnd0ViZVJXZ2JORWtxTyVIeVJBd0ZTQVptUHVQSmtrLHM9UVN4Q1JDU0lJUTRrZ0x3TSxpPTQwOTY="
+    // Use exact RFC 7677 server-first string
+    let sf_rfc = mail_b64_encode_str("r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096")
+    let cfin = sasl_scram_client_final(sc, sf_rfc)
+    if sc.err != 0 { return 604 }
+    let want_cfin = mail_b64_encode_str("c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=")
+    if mail_str_eq(cfin, want_cfin) == 0 { return 605 }
+    let sfin_rfc = mail_b64_encode_str("v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=")
+    if sasl_scram_verify_server_final(sc, sfin_rfc) != 1 { return 606 }
+
+    // Bad server signature MUST fail
+    let bad_sfin = mail_b64_encode_str("v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+    if sasl_scram_verify_server_final(sc, bad_sfin) != 0 { return 607 }
+
+    // Nonce mismatch MUST fail with mail_err_security
+    mut sc_bad = sasl_scram_sha256_init("user", "pencil", "goodnonce", "")
+    let _f = sasl_scram_client_final(sc_bad, mail_b64_encode_str("r=wrongnonce123,s=AAAA,i=10"))
+    if sc_bad.err != mail_err_security() { return 608 }
+
+    // DIGEST-MD5 smoke test
+    let d5 = sasl_digest_md5_respond(mail_b64_encode_str(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2("realm=", mail_qt()), "rush.local"), mail_qt()), ",nonce="), mail_qt()), "n1"), mail_qt()), ",qop="), mail_qt()), "auth"), mail_qt()), ",charset=utf-8")), "alice", "secret", "imap", "rush.local", "cn1")
+    if len(d5) == 0 { return 609 }
+
+    // OAUTHBEARER & XOAUTH2
+    let oa = sasl_oauthbearer_encode("u@example.com", "imap.example.com", 993, "tok123")
+    mut oad = mail_buf_new(128)
+    let _od = mail_b64_decode_str(oa, oad)
+    if mail_str_contains_ci(mail_buf_to_str(oad), "auth=Bearer tok123") == 0 { return 610 }
+
+    let xo = sasl_xoauth2_encode("u@example.com", "tok123")
+    if len(xo) == 0 { return 611 }
+
+    // Negotiator prefers SCRAM-SHA-256-PLUS when TLS channel binding available
+    if sasl_select_mechanism("PLAIN CRAM-MD5 SCRAM-SHA-256 SCRAM-SHA-256-PLUS", 1, 0, 1) != sasl_mech_scram_sha256_plus() { return 612 }
+    if sasl_select_mechanism("PLAIN OAUTHBEARER", 1, 1, 0) != sasl_mech_oauthbearer() { return 613 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 7. DKIM (Ed25519 + RSA-SHA256), ARC, SPF, DMARC, Auth-Results, MTA-STS, TLS-RPT, S/MIME
+// ---------------------------------------------------------------------------
+fn test_auth_security_rfcs() -> int {
+    let raw_s = mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2("From: alice@example.com", mail_crlf()), "To: bob@example.org"), mail_crlf()), "Subject: Signed Hello"), mail_crlf()), "Date: Thu, 17 Dec 2026 14:24:43 +0000"), mail_crlf()), "Message-ID: <1@example.com>"), mail_crlf()), mail_crlf()), "Hello world!   "), mail_crlf()), mail_crlf())
+    mut raw = mail_str_to_buf(raw_s)
+
+    // 7a. DKIM Ed25519 (RFC 8463)
+    mut seed = u8_buf(32); buf_fill(seed, 42)
+    mut pub32 = u8_buf(32); ed25519_public_key(seed, pub32)
+    let dns_ed = dkim_format_dns_ed25519(pub32)
+    let signed_ed = dkim_sign_ed25519(raw.data, 0, raw.len, "example.com", "ed1", "from:to:subject:date:message-id", seed, 1797503083)
+    if dkim_verify(signed_ed.data, 0, signed_ed.len, dns_ed, 1797503100) != 1 { return 701 }
+
+    // Tamper body -> MUST fail
+    mut tampered = mail_buf_new(signed_ed.len)
+    mail_buf_push_slice(tampered, signed_ed.data, 0, signed_ed.len)
+    tampered.data[tampered.len - 6] = 88 // 'X'
+    if dkim_verify(tampered.data, 0, tampered.len, dns_ed, 1797503100) != 0 { return 702 }
+
+    // 7b. DKIM RSA-SHA256 (RFC 6376 / RFC 8301) using 512-bit throwaway vector
+    let rsa_priv_b64 = "MIIBVAIBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEAvEdV50W5n2LzXYMuGBJsCyp3lJiirVAxxPclTyJqO7Icpw/MNs5bVZ/aYJsm5wrsrRY+URbFFqUbV+1VofudtwIDAQABAkEAuZwZs8WpGNgT0zxfVJvUp61V9cgDl5hXeDWtMjZbRDy/bSZciIxlRFBy7FD+k3ee8tWqb1BEObnVkDiSOKqLAQIhAPRAEl5yQvBAbrU+PH46ukcicaQn+JDwEycC9WjTnJg1AiEAxVX594kKywAvRyDVK2Gr3cwdUoBfzmvO4egfONCqk7sCIDIvwBZ779khxB2ljhR5yLC5GRSbye0uByFq8DX71R9JAiAf0Jq6Y+fPjroQl6SGl/qjibL4iCXqG8uA9HGEMXAu3QIgNJNWxmMo8lBYj3MDl6W1WQhXnbjE4lfz3O9rBumH4Tg="
+    let rsa_pub_b64 = "MFwwDQYJKoZIhvcNAQEBBQADSwAwSAJBALxHVedFuZ9i812DLhgSbAsqd5SYoq1QMcT3JU8iajuyHKcPzDbOW1Wf2mCbJucK7K0WPlEWxRalG1ftVaH7nbcCAwEAAQ=="
+    mut rpriv_der = mail_buf_new(512)
+    let rpriv_n = mail_b64_decode_str(rsa_priv_b64, rpriv_der)
+    let rpriv = rsa_parse_private_der(rpriv_der.data, 0, rpriv_n)
+    if rpriv.valid != 1 { return 703 }
+    let dns_rsa = mail_cat2("v=DKIM1; k=rsa; p=", rsa_pub_b64)
+    let signed_rsa = dkim_sign_rsa(raw.data, 0, raw.len, "example.com", "r1", "from:to:subject:date:message-id", rpriv, 1797503083)
+    if dkim_verify(signed_rsa.data, 0, signed_rsa.len, dns_rsa, 1797503100) != 1 { return 704 }
+
+    // 7c. ARC Chain (RFC 8617): 2 hops i=1 (cv=none) -> i=2 (cv=pass)
+    mut dns = mail_dns_new()
+    mail_dns_add_txt(dns, "arc1._domainkey.relay1.test", dns_ed)
+    mail_dns_add_txt(dns, "arc2._domainkey.relay2.test", dns_ed)
+    let hop1 = arc_seal_ed25519(raw, 1, "relay1.test", "arc1", "relay1.test; spf=pass", "none", seed)
+    let hop2 = arc_seal_ed25519(hop1, 2, "relay2.test", "arc2", "relay2.test; arc=pass", "pass", seed)
+    if arc_verify_chain(hop2.data, 0, hop2.len, dns) != 1 { return 705 }
+
+    // 7d. SPF (RFC 7208) with IPv4 CIDR, IPv6 CIDR, include, macros, and 10-lookup limit
+    mail_dns_add_txt(dns, "sender.test", "v=spf1 include:spf.helper.test ip6:2001:db8::/32 -all")
+    mail_dns_add_txt(dns, "spf.helper.test", "v=spf1 ip4:198.51.100.0/24 ~all")
+    if spf_check(dns, "198.51.100.42", "u@sender.test", "mail.sender.test") != spf_pass() { return 706 }
+    if spf_check(dns, "2001:db8::1", "u@sender.test", "mail.sender.test") != spf_pass() { return 707 }
+    if spf_check(dns, "203.0.113.5", "u@sender.test", "mail.sender.test") != spf_fail() { return 708 }
+    let mac = spf_expand_macro("%{ir}.%{d}", "1.2.3.4", "u@example.com", "h", "example.com")
+    if mail_str_eq(mac, "4.3.2.1.example.com") == 0 { return 709 }
+    // Loop / >10 lookup limit -> permerror
+    mail_dns_add_txt(dns, "loop.test", "v=spf1 include:loop.test -all")
+    if spf_check(dns, "1.2.3.4", "u@loop.test", "h") != spf_permerror() { return 710 }
+
+    // 7e. DMARC (RFC 7489)
+    let dm_rec = dmarc_parse_record("v=DMARC1; p=reject; sp=quarantine; adkim=r; aspf=s; pct=100")
+    if dm_rec.valid != 1 { return 711 }
+    let r_pass = dmarc_evaluate(dm_rec, "mail.example.com", spf_fail(), "other.com", 1, "example.com")
+    if r_pass.pass != 1 || r_pass.dkim_aligned != 1 { return 712 }
+    let r_fail = dmarc_evaluate(dm_rec, "mail.example.com", spf_pass(), "example.com", 0, "")
+    // aspf=s rejects subdomain alignment; sp=quarantine applies
+    if r_fail.pass != 0 || mail_str_eq(r_fail.disposition, "quarantine") == 0 { return 713 }
+
+    // 7f. Authentication-Results (RFC 8601)
+    let ar_s = authres_build("mx.rush.dev", "pass", "alice@example.com", "pass", "example.com", "pass", "example.com")
+    let ar_p = authres_parse(ar_s)
+    if mail_str_eq(ar_p.spf, "pass") == 0 || mail_str_eq(ar_p.dkim, "pass") == 0 || mail_str_eq(ar_p.dmarc, "pass") == 0 { return 714 }
+
+    // 7g. MTA-STS (RFC 8461) & TLS-RPT (RFC 8460)
+    let sts_dns = mtasts_parse_dns("v=STSv1; id=20261219T000000;")
+    if sts_dns.valid != 1 { return 715 }
+    let sts_pol = mtasts_parse_policy(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2("version: STSv1", mail_crlf()), "mode: enforce"), mail_crlf()), "mx: *.mail.example.com"), mail_crlf()), "mx: backup.example.org"), mail_crlf()), "max_age: 86400"), mail_crlf()))
+    if sts_pol.valid != 1 || mail_str_eq(sts_pol.mode, "enforce") == 0 { return 716 }
+    if mtasts_match_mx(sts_pol, "mx1.mail.example.com") != 1 { return 717 }
+    if mtasts_match_mx(sts_pol, "a.b.mail.example.com") != 0 { return 718 } // single-label wildcard only
+    let trpt = tlsrpt_parse_dns("v=TLSRPTv1; rua=mailto:tlsrpt@example.com")
+    if trpt.valid != 1 { return 719 }
+
+    // 7h. S/MIME multipart/signed (RFC 1847 / RFC 8551)
+    mut ent = mail_str_to_buf(mail_cat2(mail_cat2(mail_cat2("Content-Type: text/plain", mail_crlf()), mail_crlf()), "Signed body"))
+    let sm = smime_wrap_multipart_signed(ent.data, 0, ent.len, "QUJDRA==", "application/pkcs7-signature", "sha-256", "sm1")
+    mut out_e = mail_buf_new(128)
+    mut out_s = mail_buf_new(32)
+    if smime_extract_multipart_signed(sm.data, 0, sm.len, out_e, out_s) != 1 { return 720 }
+    if out_s.len != 4 { return 721 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 8. Live Loopback: SMTP (STARTTLS + SCRAM-SHA-256-PLUS + BDAT + PIPELINING + DKIM + mTLS + LMTP)
+// ---------------------------------------------------------------------------
+struct MailSrvCfg {
+    lis: int,
+    sctx: int,
+    implicit_tls: int,
+    lmtp: int,
+    rej_sub: str,
+}
+
+fn srv_verify_dkim_stored(st: SmtpServerStore, srv_pub: u8_buf) -> int {
+    if st.msgs.count != 1 { return 0 }
+    let m = mail_str_to_buf(mail_str_list_get(st.msgs, 0))
+    return dkim_verify(m.data, 0, m.len, dkim_format_dns_ed25519(srv_pub), 1797503100)
+}
+
+fn srv_smtp_accept_one(cfg: MailSrvCfg, store: Mutex<SmtpServerStore>) -> int {
+    let fd = io_net_accept(cfg.lis, 5000)
+    if fd < 0 { return -1 }
+    return smtp_server_handle_conn(fd, cfg.sctx, cfg.implicit_tls, cfg.lmtp, cfg.rej_sub, store)
+}
+
+fn srv_starttls_inject_mitm(lis: int) -> int {
+    let fd = io_net_accept(lis, 5000)
+    if fd < 0 { return -1 }
+    mut c = mail_conn_from_fd(fd, "127.0.0.1", 0, 3000)
+    let _w0 = mail_conn_write_line(c, "220 mitm.local ESMTP")
+    mut l = mail_buf_new(256)
+    let _l1 = mail_conn_read_line(c, l, 1024)
+    let _w1 = mail_conn_write_line(c, mail_cat2(mail_cat2("250-mitm.local", mail_crlf()), "250 STARTTLS"))
+    mail_buf_clear(l)
+    let _l2 = mail_conn_read_line(c, l, 1024)
+    // Inject pipelined plaintext command right after `220 Ready` before TLS handshake!
+    let _w2 = mail_conn_write_str(c, mail_cat2(mail_cat2(mail_cat2("220 Ready to start TLS", mail_crlf()), "550 INJECTED"), mail_crlf()))
+    io_sleep(100)
+    mail_conn_close(c)
+    return 0
+}
+
+fn test_live_smtp() -> int {
+    // Generate ephemeral Ed25519 CA + server + client certs in memory
+    mut ca_seed = u8_buf(32); buf_fill(ca_seed, 11)
+    mut srv_seed = u8_buf(32); buf_fill(srv_seed, 22)
+    mut cli_seed = u8_buf(32); buf_fill(cli_seed, 33)
+    mut srv_pub = u8_buf(32); ed25519_public_key(srv_seed, srv_pub)
+    mut cli_pub = u8_buf(32); ed25519_public_key(cli_seed, cli_pub)
+
+    let ca_pem = x509_generate_self_signed_ed25519(ca_seed, "Mail Test CA", "Rush", "", "", 1)
+    let srv_pem = x509_generate_signed_ed25519(srv_pub, "127.0.0.1", "Rush", "localhost", "127.0.0.1", 0, ca_seed, "Mail Test CA")
+    let srv_key = pkcs8_encode_ed25519_pem(srv_seed)
+    let cli_pem = x509_generate_signed_ed25519(cli_pub, "mail-client", "Rush", "mail-client", "", 0, ca_seed, "Mail Test CA")
+    let cli_key = pkcs8_encode_ed25519_pem(cli_seed)
+    let srv_parsed = x509_parse_pem(srv_pem)
+
+    mut sc_b = mail_str_to_buf(srv_pem)
+    mut sk_b = mail_str_to_buf(srv_key)
+    mut ca_b = mail_str_to_buf(ca_pem)
+    let sctx = io_tls_make_mem(0, sc_b.data, sc_b.len, sk_b.data, sk_b.len)
+    if sctx <= 0 { return 801 }
+
+    // 8a. STARTTLS + SCRAM-SHA-256-PLUS + PIPELINING + BDAT + DKIM delivery
+    let lis1 = io_listen("127.0.0.1", 0, 8)
+    let port1 = io_socket(lis1, 1)
+    let st1 = smtp_server_store_new()
+    let cfg1 = MailSrvCfg { lis: lis1, sctx: sctx, implicit_tls: 0, lmtp: 0, rej_sub: "" }
+    let t1 = spawn srv_smtp_accept_one(cfg1, st1)
+
+    mut o1 = smtp_options_default("127.0.0.1", port1)
+    o1.tls_mode = mail_tls_starttls()
+    o1.verify_mode = mail_verify_ca()
+    o1.ca_pem_or_path = ca_pem
+    o1.ca_is_mem = 1
+    o1.pin_sha256 = srv_parsed.fingerprint_sha256
+    o1.username = "alice"
+    o1.password = "secret"
+    mut c1 = smtp_connect(o1)
+    if c1.err != 0 || c1.tls_active != 1 || c1.authenticated != 1 {
+        io_close(lis1); io_tls_free(sctx); return 802
+    }
+    mut mb = mail_builder_new()
+    let _f1 = mail_set_from(mb, "Alice", "alice@example.com")
+    let _t1 = mail_add_to(mb, "Bob", "bob@example.com")
+    let _s1 = mail_set_subject(mb, "Live TLS Mail")
+    mail_set_text(mb, "Delivered over STARTTLS + BDAT + SCRAM-SHA-256-PLUS!")
+    let built = mail_build(mb)
+    mut dkim_raw = dkim_sign_ed25519(built.raw.data, 0, built.raw.len, "example.com", "s1", "from:to:subject:date:message-id", srv_seed, 1797503083)
+    let res1 = smtp_send_raw(c1, "alice@example.com", built.envelope_rcpts, dkim_raw.data, 0, dkim_raw.len, smtp_send_options_default())
+    let _q1 = smtp_quit(c1)
+    let _j1 = await t1
+    io_close(lis1)
+    if res1.ok != 1 || res1.used_bdat != 1 || res1.used_pipelining != 1 { io_tls_free(sctx); return 803 }
+    let verified = st1.lock(st => srv_verify_dkim_stored(st, srv_pub))
+    if verified != 1 { io_tls_free(sctx); return 804 }
+
+    // 8b. STARTTLS plaintext command-injection defense (MUST return mail_err_security)
+    let lis2 = io_listen("127.0.0.1", 0, 4)
+    let port2 = io_socket(lis2, 1)
+    let t2 = spawn srv_starttls_inject_mitm(lis2)
+    mut o2 = smtp_options_default("127.0.0.1", port2)
+    o2.tls_mode = mail_tls_starttls()
+    o2.verify_mode = mail_verify_insecure()
+    mut c2 = smtp_connect(o2)
+    let _j2 = await t2
+    io_close(lis2)
+    if c2.err != mail_err_security() { io_tls_free(sctx); return 805 }
+
+    // 8c. SMTPS implicit TLS + mTLS + AUTH EXTERNAL
+    let mctx = io_tls_make_mem(0, sc_b.data, sc_b.len, sk_b.data, sk_b.len)
+    if io_tls_set_client_ca(mctx, ca_b.data, ca_b.len, 1) != 0 { io_tls_free(mctx); io_tls_free(sctx); return 806 }
+    let lis3 = io_listen("127.0.0.1", 0, 4)
+    let port3 = io_socket(lis3, 1)
+    let st3 = smtp_server_store_new()
+    let cfg3 = MailSrvCfg { lis: lis3, sctx: mctx, implicit_tls: 1, lmtp: 0, rej_sub: "" }
+    let t3 = spawn srv_smtp_accept_one(cfg3, st3)
+    mut o3 = smtp_options_default("127.0.0.1", port3)
+    o3.tls_mode = mail_tls_implicit()
+    o3.verify_mode = mail_verify_ca()
+    o3.ca_pem_or_path = ca_pem
+    o3.ca_is_mem = 1
+    o3.client_cert_pem = cli_pem
+    o3.client_key_pem = cli_key
+    o3.auth_mech = sasl_mech_external()
+    mut c3 = smtp_connect(o3)
+    mut ok3 = 0
+    if c3.err == 0 && c3.tls_active == 1 && c3.authenticated == 1 { ok3 = 1 }
+    if ok3 != 0 { let _q3 = smtp_quit(c3) }
+    let _j3 = await t3
+    io_close(lis3)
+    io_tls_free(mctx)
+    io_tls_free(sctx)
+    if ok3 == 0 { return 807 }
+
+    // 8d. LMTP (RFC 2033) per-recipient partial status (250 accepted, 550 rejected)
+    let lis4 = io_listen("127.0.0.1", 0, 4)
+    let port4 = io_socket(lis4, 1)
+    let st4 = smtp_server_store_new()
+    let cfg4 = MailSrvCfg { lis: lis4, sctx: 0, implicit_tls: 0, lmtp: 1, rej_sub: "bad@" }
+    let t4 = spawn srv_smtp_accept_one(cfg4, st4)
+    mut o4 = smtp_options_default("127.0.0.1", port4)
+    o4.lmtp = 1
+    o4.use_chunking = 0 // test classic DATA dot-stuffing path too
+    mut c4 = smtp_connect(o4)
+    mut rcpts4 = mail_str_list_new(4)
+    mail_str_list_push(rcpts4, "good@local.test")
+    mail_str_list_push(rcpts4, "bad@local.test")
+    mut raw4 = mail_str_to_buf(mail_cat2(mail_cat2(mail_cat2(mail_cat2("Subject: LMTP", mail_crlf()), mail_crlf()), ".dotline"), mail_crlf()))
+    let r4 = smtp_send_raw(c4, "sender@local.test", rcpts4, raw4.data, 0, raw4.len, smtp_send_options_default())
+    let _q4 = smtp_quit(c4)
+    let _j4 = await t4
+    io_close(lis4)
+    if r4.ok != 1 || r4.rcpt_codes[0] != 250 || r4.rcpt_codes[1] != 550 { return 808 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 9. Live Loopback: IMAP4rev1/rev2 (STARTTLS, SASL-IR, ENABLE, COMPRESS=DEFLATE, LIST UTF-7, SELECT, APPEND LITERAL+, FETCH, ESEARCH, MOVE, IDLE)
+// ---------------------------------------------------------------------------
+fn srv_imap_mock(lis: int, sctx: int) -> int {
+    let fd = io_net_accept(lis, 5000)
+    if fd < 0 { return -1 }
+    mut c = mail_conn_from_fd(fd, "127.0.0.1", 0, 5000)
+    let _wg = mail_conn_write_line(c, "* OK [CAPABILITY IMAP4rev1 IMAP4rev2 STARTTLS LITERAL+ SASL-IR IDLE MOVE UIDPLUS NAMESPACE COMPRESS=DEFLATE CONDSTORE ENABLE UTF8=ACCEPT ID SPECIAL-USE UNSELECT QUOTA ESEARCH AUTH=PLAIN] Ready")
+    mut line = mail_buf_new(512)
+    while 1 {
+        mail_buf_clear(line)
+        let ln = mail_conn_read_line(c, line, 8192)
+        if ln < 0 { break }
+        let s = mail_buf_to_str(line)
+        let sp = u8_find_byte(line.data, 0, ln, 32)
+        if sp <= 0 { continue }
+        let tag = str_from_u8(line.data, 0, sp)
+        let rest = str_from_u8(line.data, sp + 1, ln - (sp + 1))
+        let u = mail_str_upper(rest)
+
+        if mail_str_eq(u, "CAPABILITY") != 0 {
+            let _w1 = mail_conn_write_line(c, "* CAPABILITY IMAP4rev1 IMAP4rev2 STARTTLS LITERAL+ SASL-IR IDLE MOVE UIDPLUS NAMESPACE COMPRESS=DEFLATE CONDSTORE ENABLE UTF8=ACCEPT ID SPECIAL-USE UNSELECT QUOTA ESEARCH AUTH=PLAIN")
+            let _w2 = mail_conn_write_line(c, mail_cat2(tag, " OK CAPABILITY completed"))
+        } else if mail_str_eq(u, "STARTTLS") != 0 {
+            let _w1 = mail_conn_write_line(c, mail_cat2(tag, " OK Begin TLS"))
+            if mail_conn_accept_tls(c, sctx) != 0 { break }
+        } else if mail_str_starts_ci(u, "AUTHENTICATE PLAIN") != 0 {
+            let _w1 = mail_conn_write_line(c, mail_cat2(tag, " OK Authenticated"))
+        } else if mail_str_starts_ci(u, "ID ") != 0 {
+            let _w1 = mail_conn_write_line(c, mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2("* ID (", mail_qt()), "name"), mail_qt()), " "), mail_qt()), "RushIMAP"), mail_qt()), ")"))
+            let _w2 = mail_conn_write_line(c, mail_cat2(tag, " OK ID done"))
+        } else if mail_str_starts_ci(u, "ENABLE ") != 0 {
+            let _w1 = mail_conn_write_line(c, "* ENABLED IMAP4rev2 UTF8=ACCEPT")
+            let _w2 = mail_conn_write_line(c, mail_cat2(tag, " OK ENABLE done"))
+        } else if mail_str_eq(u, "COMPRESS DEFLATE") != 0 {
+            let _w1 = mail_conn_write_line(c, mail_cat2(tag, " OK COMPRESS active"))
+            mail_conn_enable_deflate(c)
+        } else if mail_str_starts_ci(u, "LIST ") != 0 {
+            let _w1 = mail_conn_write_line(c, mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2("* LIST (", mail_bs()), "Sent) "), mail_qt()), "/"), mail_qt()), " "), mail_qt()), "&BB4EQgQ,BEAEMAQyBDsENQQ9BD0ESwQ1-"), mail_qt()))
+            let _w2 = mail_conn_write_line(c, mail_cat2(tag, " OK LIST done"))
+        } else if mail_str_starts_ci(u, "SELECT ") != 0 {
+            let _w1 = mail_conn_write_line(c, "* 1 EXISTS")
+            let _w2 = mail_conn_write_line(c, "* 1 RECENT")
+            let _w3 = mail_conn_write_line(c, "* OK [UIDVALIDITY 42]")
+            let _w4 = mail_conn_write_line(c, "* OK [UIDNEXT 10]")
+            let _w5 = mail_conn_write_line(c, "* OK [HIGHESTMODSEQ 77]")
+            let _w6 = mail_conn_write_line(c, mail_cat2(tag, " OK [READ-WRITE] SELECT done"))
+        } else if mail_str_starts_ci(u, "APPEND ") != 0 {
+            // Read LITERAL+ payload `{N+}`
+            let op = u8_find_byte(line.data, 0, ln, 123)
+            let pl = u8_find_byte(line.data, op + 1, ln, 43)
+            if op >= 0 && pl > op {
+                let lit_n = mail_parse_uint(line.data, op + 1, pl - (op + 1))
+                mut payload = mail_buf_new(lit_n + 4)
+                let _re = mail_conn_read_exact(c, payload, lit_n)
+                mut tr = mail_buf_new(16)
+                let _tr = mail_conn_read_line(c, tr, 64)
+            }
+            let _w1 = mail_conn_write_line(c, mail_cat2(tag, " OK APPEND done"))
+        } else if mail_str_starts_ci(u, "UID SEARCH ") != 0 {
+            let _w1 = mail_conn_write_line(c, mail_cat2(mail_cat2(mail_cat2(mail_cat2("* ESEARCH (TAG ", mail_qt()), "A"), mail_qt()), ") UID ALL 5,9"))
+            let _w2 = mail_conn_write_line(c, mail_cat2(tag, " OK SEARCH done"))
+        } else if mail_str_starts_ci(u, "UID FETCH ") != 0 {
+            let body = "Hello IMAP!"
+            mut hdr = mail_buf_new(64)
+            mail_buf_push_str(hdr, "* 1 FETCH (UID 5 BODY[] {")
+            mail_buf_push_int(hdr, len(body))
+            mail_buf_push(hdr, 125)
+            let _w1 = mail_conn_write_line(c, mail_buf_to_str(hdr))
+            let _w2 = mail_conn_write_str(c, body)
+            let _w3 = mail_conn_write_line(c, ")")
+            let _w4 = mail_conn_write_line(c, mail_cat2(tag, " OK FETCH done"))
+        } else if mail_str_starts_ci(u, "UID MOVE ") != 0 {
+            let _w1 = mail_conn_write_line(c, mail_cat2(tag, " OK MOVE done"))
+        } else if mail_str_eq(u, "IDLE") != 0 {
+            let _w1 = mail_conn_write_line(c, "+ idling")
+            let _w2 = mail_conn_write_line(c, "* 2 EXISTS")
+            mail_buf_clear(line)
+            let _d = mail_conn_read_line(c, line, 64)
+            let _w3 = mail_conn_write_line(c, mail_cat2(tag, " OK IDLE terminated"))
+        } else if mail_str_eq(u, "LOGOUT") != 0 {
+            let _w1 = mail_conn_write_line(c, "* BYE logging out")
+            let _w2 = mail_conn_write_line(c, mail_cat2(tag, " OK LOGOUT done"))
+            break
+        } else {
+            let _w1 = mail_conn_write_line(c, mail_cat2(tag, " OK"))
+        }
+    }
+    mail_conn_close(c)
+    return 0
+}
+
+fn test_live_imap() -> int {
+    mut ca_seed = u8_buf(32); buf_fill(ca_seed, 44)
+    mut srv_seed = u8_buf(32); buf_fill(srv_seed, 55)
+    mut srv_pub = u8_buf(32); ed25519_public_key(srv_seed, srv_pub)
+    let ca_pem = x509_generate_self_signed_ed25519(ca_seed, "IMAP CA", "Rush", "", "", 1)
+    let srv_pem = x509_generate_signed_ed25519(srv_pub, "127.0.0.1", "Rush", "localhost", "127.0.0.1", 0, ca_seed, "IMAP CA")
+    let srv_key = pkcs8_encode_ed25519_pem(srv_seed)
+    mut sc_b = mail_str_to_buf(srv_pem)
+    mut sk_b = mail_str_to_buf(srv_key)
+    let sctx = io_tls_make_mem(0, sc_b.data, sc_b.len, sk_b.data, sk_b.len)
+
+    let lis = io_listen("127.0.0.1", 0, 4)
+    let port = io_socket(lis, 1)
+    let t = spawn srv_imap_mock(lis, sctx)
+
+    mut opts = imap_options_default("127.0.0.1", port)
+    opts.tls_mode = mail_tls_starttls()
+    opts.verify_mode = mail_verify_ca()
+    opts.ca_pem_or_path = ca_pem
+    opts.ca_is_mem = 1
+    mut ic = imap_connect(opts)
+    if ic.err != 0 || ic.tls_active != 1 { io_close(lis); io_tls_free(sctx); return 901 }
+    if imap_authenticate(ic, sasl_mech_plain(), "alice", "secret") != 0 { io_close(lis); io_tls_free(sctx); return 902 }
+    let id_r = imap_id(ic, "RushMail", "0.2.0")
+    if mail_str_contains_ci(id_r, "RushIMAP") == 0 { io_close(lis); io_tls_free(sctx); return 903 }
+
+    // Activate RFC 4978 COMPRESS=DEFLATE!
+    if imap_compress_deflate(ic) != 0 { io_close(lis); io_tls_free(sctx); return 904 }
+
+    // LIST decodes Modified UTF-7 before UTF8=ACCEPT is enabled
+    let mboxes = imap_list(ic, "", "*")
+    if mboxes.count != 1 || mail_str_eq(mail_str_list_get(mboxes.names, 0), "Отправленные") == 0 {
+        io_close(lis); io_tls_free(sctx); return 905
+    }
+    if mail_str_contains_ci(mail_str_list_get(mboxes.flags, 0), "Sent") == 0 {
+        io_close(lis); io_tls_free(sctx); return 906
+    }
+
+    let _en = imap_enable(ic, "IMAP4rev2 UTF8=ACCEPT")
+    if ic.utf8_enabled != 1 { io_close(lis); io_tls_free(sctx); return 907 }
+
+    let st = imap_select(ic, "INBOX")
+    if st.err != 0 || st.exists != 1 || st.uidvalidity != 42 || st.highestmodseq != 77 {
+        io_close(lis); io_tls_free(sctx); return 908
+    }
+
+    mut msg = mail_str_to_buf(mail_cat2(mail_cat2(mail_cat2("Subject: Appended", mail_crlf()), mail_crlf()), "Body"))
+    if imap_append(ic, "INBOX", mail_cat2(mail_cat2("(", mail_bs()), "Seen)"), msg.data, 0, msg.len) != 0 {
+        io_close(lis); io_tls_free(sctx); return 909
+    }
+
+    let sres = imap_uid_search(ic, "ALL")
+    if sres[0] != 2 || sres[1] != 5 || sres[2] != 9 { io_close(lis); io_tls_free(sctx); return 910 }
+
+    let fres = imap_uid_fetch(ic, "5", "BODY[]")
+    if fres.err != 0 || mail_str_eq(mail_buf_to_str(fres.literal), "Hello IMAP!") == 0 {
+        io_close(lis); io_tls_free(sctx); return 911
+    }
+
+    if imap_uid_move(ic, "5", "Archive") != 0 { io_close(lis); io_tls_free(sctx); return 912 }
+
+    let ev = imap_idle(ic, 2000)
+    if ev.err != 0 || ev.exists != 2 { io_close(lis); io_tls_free(sctx); return 913 }
+
+    let _lo = imap_logout(ic)
+    let _j = await t
+    io_close(lis)
+    io_tls_free(sctx)
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 10. Live Loopback: POP3 (CAPA, STLS, APOP, STAT, LIST, UIDL, RETR dot-unstuffing, TOP, DELE, RSET, QUIT)
+// ---------------------------------------------------------------------------
+fn srv_pop3_mock(lis: int, sctx: int) -> int {
+    let fd = io_net_accept(lis, 5000)
+    if fd < 0 { return -1 }
+    mut c = mail_conn_from_fd(fd, "127.0.0.1", 0, 5000)
+    let _wg = mail_conn_write_line(c, "+OK POP3 ready <1234.5678@rush.local>")
+    mut line = mail_buf_new(256)
+    while 1 {
+        mail_buf_clear(line)
+        let ln = mail_conn_read_line(c, line, 4096)
+        if ln < 0 { break }
+        let u = mail_str_upper(mail_buf_to_str(line))
+        if mail_str_eq(u, "CAPA") != 0 {
+            let _w = mail_conn_write_str(c, mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2("+OK Capability list follows", mail_crlf()), "TOP"), mail_crlf()), "USER"), mail_crlf()), "UIDL"), mail_crlf()), "STLS"), mail_crlf()), "SASL PLAIN CRAM-MD5"), mail_crlf()), "."), mail_crlf()))
+        } else if mail_str_eq(u, "STLS") != 0 {
+            let _w = mail_conn_write_line(c, "+OK Begin TLS")
+            if mail_conn_accept_tls(c, sctx) != 0 { break }
+        } else if mail_str_starts_ci(u, "APOP ") != 0 {
+            let _w = mail_conn_write_line(c, "+OK mailbox locked")
+        } else if mail_str_eq(u, "STAT") != 0 {
+            let _w = mail_conn_write_line(c, "+OK 1 120")
+        } else if mail_str_eq(u, "LIST") != 0 {
+            let _w = mail_conn_write_str(c, mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2("+OK 1 messages", mail_crlf()), "1 120"), mail_crlf()), "."), mail_crlf()))
+        } else if mail_str_eq(u, "UIDL") != 0 {
+            let _w = mail_conn_write_str(c, mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2("+OK", mail_crlf()), "1 uid-abc-123"), mail_crlf()), "."), mail_crlf()))
+        } else if mail_str_starts_ci(u, "RETR ") != 0 {
+            let _w = mail_conn_write_str(c, mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2("+OK 120 octets", mail_crlf()), "Subject: Hi"), mail_crlf()), mail_crlf()), "..dot-stuffed line"), mail_crlf()), "End"), mail_crlf()), "."), mail_crlf()))
+        } else if mail_str_starts_ci(u, "TOP ") != 0 {
+            let _w = mail_conn_write_str(c, mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2("+OK", mail_crlf()), "Subject: Hi"), mail_crlf()), mail_crlf()), "..dot-stuffed line"), mail_crlf()), "."), mail_crlf()))
+        } else if mail_str_starts_ci(u, "DELE ") != 0 {
+            let _w = mail_conn_write_line(c, "+OK deleted")
+        } else if mail_str_eq(u, "RSET") != 0 {
+            let _w = mail_conn_write_line(c, "+OK reset")
+        } else if mail_str_eq(u, "QUIT") != 0 {
+            let _w = mail_conn_write_line(c, "+OK bye")
+            break
+        } else {
+            let _w = mail_conn_write_line(c, "-ERR unknown")
+        }
+    }
+    mail_conn_close(c)
+    return 0
+}
+
+fn test_live_pop3() -> int {
+    mut ca_seed = u8_buf(32); buf_fill(ca_seed, 66)
+    mut srv_seed = u8_buf(32); buf_fill(srv_seed, 77)
+    mut srv_pub = u8_buf(32); ed25519_public_key(srv_seed, srv_pub)
+    let ca_pem = x509_generate_self_signed_ed25519(ca_seed, "POP3 CA", "Rush", "", "", 1)
+    let srv_pem = x509_generate_signed_ed25519(srv_pub, "127.0.0.1", "Rush", "localhost", "127.0.0.1", 0, ca_seed, "POP3 CA")
+    let srv_key = pkcs8_encode_ed25519_pem(srv_seed)
+    mut sc_b = mail_str_to_buf(srv_pem)
+    mut sk_b = mail_str_to_buf(srv_key)
+    let sctx = io_tls_make_mem(0, sc_b.data, sc_b.len, sk_b.data, sk_b.len)
+
+    let lis = io_listen("127.0.0.1", 0, 4)
+    let port = io_socket(lis, 1)
+    let t = spawn srv_pop3_mock(lis, sctx)
+
+    mut opts = pop3_options_default("127.0.0.1", port)
+    opts.tls_mode = mail_tls_starttls()
+    opts.verify_mode = mail_verify_ca()
+    opts.ca_pem_or_path = ca_pem
+    opts.ca_is_mem = 1
+    mut pc = pop3_connect(opts)
+    if pc.err != 0 { io_close(lis); io_tls_free(sctx); return 1001 }
+    if pop3_apop(pc, "alice", "secret") != 0 { io_close(lis); io_tls_free(sctx); return 1002 }
+
+    mut cs = i64_buf(2)
+    if pop3_stat(pc, cs) != 0 || cs[0] != 1 || cs[1] != 120 { io_close(lis); io_tls_free(sctx); return 1003 }
+    let lst = pop3_list(pc)
+    if lst.count != 1 { io_close(lis); io_tls_free(sctx); return 1004 }
+    let uids = pop3_uidl(pc)
+    if uids.count != 1 || mail_str_contains_ci(mail_str_list_get(uids, 0), "uid-abc-123") == 0 {
+        io_close(lis); io_tls_free(sctx); return 1005
+    }
+    mut body = mail_buf_new(256)
+    if pop3_retr(pc, 1, body) < 0 { io_close(lis); io_tls_free(sctx); return 1006 }
+    if mail_str_contains_ci(mail_buf_to_str(body), mail_cat2(mail_cat2(mail_crlf(), ".dot-stuffed line"), mail_crlf())) == 0 {
+        io_close(lis); io_tls_free(sctx); return 1007
+    }
+    mut top_b = mail_buf_new(128)
+    if pop3_top(pc, 1, 1, top_b) < 0 { io_close(lis); io_tls_free(sctx); return 1008 }
+    if pop3_dele(pc, 1) != 0 { io_close(lis); io_tls_free(sctx); return 1009 }
+    if pop3_rset(pc) != 0 { io_close(lis); io_tls_free(sctx); return 1010 }
+    let _q = pop3_quit(pc)
+    let _j = await t
+    io_close(lis)
+    io_tls_free(sctx)
+    return 0
+}
+
+fn mail_run_all_tests() -> int {
+    mut rc = test_core(); if rc != 0 { return rc }
+    rc = test_idna_and_utf7(); if rc != 0 { return rc }
+    rc = test_addresses(); if rc != 0 { return rc }
+    rc = test_headers(); if rc != 0 { return rc }
+    rc = test_mime_and_message(); if rc != 0 { return rc }
+    rc = test_sasl(); if rc != 0 { return rc }
+    rc = test_auth_security_rfcs(); if rc != 0 { return rc }
+    rc = test_live_smtp(); if rc != 0 { return rc }
+    rc = test_live_imap(); if rc != 0 { return rc }
+    rc = test_live_pop3(); if rc != 0 { return rc }
+    return 0
+}
+
+mail_run_all_tests()

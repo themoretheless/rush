@@ -37,16 +37,7 @@
 #define DFMETA_GEN_OFF      40
 #define DFMETA_SIZE         48
 
-// LocalEntry offsets (must match src/jit_compiler.S)
-#define LOC_PTR_OFF         8
-#define LOC_LEN_OFF         16
-#define LOC_TY_OFF          20
-#define LOC_SLOT_OFF        24
-#define LOC_SIZE            32
-
-// RushAsmProg offsets (must match src/jit_compiler.S)
-#define PROG_SYMTAB_OFF     48
-#define PROG_NSYMS_OFF      56
+// LocalEntry & RushAsmProg offsets are defined in defs.inc.
 
 .section __DATA,__bss
 .p2align 3

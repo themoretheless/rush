@@ -101,7 +101,8 @@ struct HttpClientFactory {
     pool: Mutex<HttpPoolState>,
     tls_ctx: int,
     next_id: Mutex<i64_buf>,
-    max_clients: int
+    max_clients: int,
+    pin_sha256: str
 }
 
 struct HttpClient {
@@ -244,7 +245,8 @@ pub fn http_factory_new(max_pool_conns: int, max_clients: int) -> HttpClientFact
         pool: mutex(ps),
         tls_ctx: 0,
         next_id: mutex(nid),
-        max_clients: max_clients
+        max_clients: max_clients,
+        pin_sha256: ""
     }
 }
 
@@ -256,8 +258,82 @@ pub fn http_factory_new_tls(max_pool_conns: int, max_clients: int, tls_mode: int
         pool: mutex(ps),
         tls_ctx: ctx,
         next_id: mutex(nid),
-        max_clients: max_clients
+        max_clients: max_clients,
+        pin_sha256: ""
     }
+}
+
+pub fn http_factory_new_tls_mem(max_pool_conns: int, max_clients: int, tls_mode: int, ca_pem: str) -> HttpClientFactory {
+    mut ps = http_pool_state_new(max_pool_conns, max_clients)
+    mut nid = i64_buf(2)
+    let cn = len(ca_pem)
+    mut cb = u8_buf(cn + 4)
+    if cn > 0 { u8_write_str(cb, 0, ca_pem) }
+    let ctx = io_tls_make_mem(tls_mode, cb, cn, u8_buf(0), 0)
+    return HttpClientFactory {
+        pool: mutex(ps),
+        tls_ctx: ctx,
+        next_id: mutex(nid),
+        max_clients: max_clients,
+        pin_sha256: ""
+    }
+}
+
+pub fn http_factory_set_client_cert_pem(mut f: HttpClientFactory, cert_pem: str, key_pem: str) -> int {
+    if f.tls_ctx <= 0 { return -22 }
+    let cn = len(cert_pem)
+    let kn = len(key_pem)
+    if cn <= 0 || kn <= 0 { return -22 }
+    mut cb = u8_buf(cn + 4)
+    mut kb = u8_buf(kn + 4)
+    u8_write_str(cb, 0, cert_pem)
+    u8_write_str(kb, 0, key_pem)
+    let rc = io_tls_set_identity(f.tls_ctx, cb, cn, kb, kn)
+    buf_fill(kb, 0)
+    return rc
+}
+
+fn http_read_file_bytes(path: str, mut out: u8_buf, max_n: int) -> int {
+    let fd = io_open(path, 0)
+    if fd < 0 { return -1 }
+    mut tot = 0
+    while tot < max_n {
+        let nr = io_read(fd, out, tot, max_n - tot)
+        if nr <= 0 { break }
+        tot += nr
+    }
+    io_close(fd)
+    return tot
+}
+
+pub fn http_factory_set_client_cert_files(mut f: HttpClientFactory, cert_path: str, key_path: str) -> int {
+    if f.tls_ctx <= 0 { return -22 }
+    mut cb = u8_buf(65536)
+    mut kb = u8_buf(65536)
+    let cn = http_read_file_bytes(cert_path, cb, 65536)
+    let kn = http_read_file_bytes(key_path, kb, 65536)
+    if cn <= 0 || kn <= 0 {
+        buf_fill(kb, 0)
+        return -22
+    }
+    let rc = io_tls_set_identity(f.tls_ctx, cb, cn, kb, kn)
+    buf_fill(kb, 0)
+    return rc
+}
+
+pub fn http_factory_set_pin_sha256(mut f: HttpClientFactory, pin_hex: str) -> int {
+    f.pin_sha256 = pin_hex
+    return 0
+}
+
+pub fn http_verify_tls_pin(tls: int, pin_sha256: str) -> int {
+    if len(pin_sha256) == 0 { return 1 }
+    if tls <= 0 { return 0 }
+    mut der = u8_buf(16384)
+    let n = io_tls_peer_cert(tls, der, 16384)
+    if n <= 0 { return 0 }
+    let fp = sha256_hex(der, 0, n)
+    return x509_pin_matches(fp, pin_sha256)
 }
 
 pub fn http_factory_create_client(mut f: HttpClientFactory, mut cfg: HttpClientConfig) -> HttpClient {

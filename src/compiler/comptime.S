@@ -50,7 +50,7 @@
 .Lct_body_db_def:
     .asciz "pub fn ${P}_builder() -> $T { return $T { comptime for f in @fields(T) { ${f.name}: @default(f.type), } } }\ncomptime for f in @fields(T) {\n  pub fn ${P}_with_${f.name}(mut b: $T, v: ${f.type}) -> $T { b.${f.name} = v; return b }\n}\npub fn ${P}_build(mut b: $T) -> $T { return b }\n"
 
-// Macro descriptor layout (192 bytes each, up to 32 macros = 6144 bytes):
+// Macro descriptor layout (192 bytes each, up to 128 macros = 24576 bytes):
 #define CT_M_NAME_PTR   0
 #define CT_M_NAME_LEN   8
 #define CT_M_BODY_PTR   16
@@ -59,12 +59,12 @@
 #define CT_M_PPTRS      40
 #define CT_M_PLENS      104
 #define CT_M_SIZE       192
-#define CT_MAX_MACROS   32
+#define CT_MAX_MACROS   128
 #define CT_MAX_PARAMS   8
 
-// Struct descriptor layout (544 bytes each, up to 32 structs):
+// Struct descriptor layout (2072 bytes each, up to 256 structs):
 //   0: name_ptr (8), 8: name_len (8), 16: nfields (8)
-//  24: fields[16], each 32B: [0]=fname_ptr, [8]=fname_len, [16]=fty_ptr, [24]=fty_len
+//  24: fields[64], each 32B: [0]=fname_ptr, [8]=fname_len, [16]=fty_ptr, [24]=fty_len
 #define CT_S_NAME_PTR   0
 #define CT_S_NAME_LEN   8
 #define CT_S_NFIELDS    16
@@ -74,9 +74,9 @@
 #define CT_F_TY_PTR     16
 #define CT_F_TY_LEN     24
 #define CT_F_SIZE       32
-#define CT_S_SIZE       544
-#define CT_MAX_STRUCTS  32
-#define CT_MAX_FIELDS   16
+#define CT_S_SIZE       2072
+#define CT_MAX_STRUCTS  256
+#define CT_MAX_FIELDS   64
 
 // Expander state (allocated via calloc, freed before return):
 #define CT_SRC          0
@@ -99,7 +99,7 @@
 #define CT_LOOP_FT_PTR  240
 #define CT_LOOP_FT_LEN  248
 #define CT_MACROS       256
-#define CT_STATE_SIZE   6528
+#define CT_STATE_SIZE   24832
 
 .section __TEXT,__text,regular,pure_instructions
 .p2align 2

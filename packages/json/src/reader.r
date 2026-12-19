@@ -34,6 +34,7 @@ pub fn jr_reset(mut r: JsonReader, start: int, end: int) -> int {
     r.pos[3] = 0
     r.pos[4] = 0
     r.pos[5] = 0
+    r.pos[6] = 0
     return 0
 }
 
@@ -283,8 +284,16 @@ pub fn jr_skip_value(src: u8_buf, mut r: JsonReader) -> int {
     let c0 = src[p]
     if c0 != 123 && c0 != 91 {
         if c0 == 34 {
-            r.pos[0] = p
-            return jr_str(src, r)
+            let q = json_scan_str_fast(src, p + 1, end)
+            if q >= 0 {
+                r.pos[0] = q + 1
+                return 1
+            }
+            if q == -1 { r.pos[0] = p; r.pos[2] = 4; return 0 }
+            let err = json_validate_escaped_str(src, p + 1, end, r.tmp)
+            r.pos[0] = r.tmp[0]
+            if err != 0 { r.pos[2] = err; return 0 }
+            return 1
         }
         if c0 == 116 {
             if p + 4 > end || u8_le(src, p, 4) != 1702195828 { r.pos[0] = p; r.pos[2] = 2; return 0 }
@@ -343,7 +352,7 @@ pub fn jr_skip_value(src: u8_buf, mut r: JsonReader) -> int {
                 } else if q == -1 {
                     r.pos[0] = p; r.pos[2] = 4; return 0
                 } else {
-                    let err = json_unescape_into(src, p + 1, end, r.scratch, 0, r.scratch_cap, r.tmp)
+                    let err = json_validate_escaped_str(src, p + 1, end, r.tmp)
                     if err != 0 { r.pos[0] = r.tmp[0]; r.pos[2] = err; return 0 }
                     p = r.tmp[0]
                 }
@@ -406,7 +415,7 @@ pub fn jr_skip_value(src: u8_buf, mut r: JsonReader) -> int {
                     } else if q == -1 {
                         r.pos[0] = p; r.pos[2] = 4; return 0
                     } else {
-                        let err = json_unescape_into(src, p + 1, end, r.scratch, 0, r.scratch_cap, r.tmp)
+                        let err = json_validate_escaped_str(src, p + 1, end, r.tmp)
                         if err != 0 { r.pos[0] = r.tmp[0]; r.pos[2] = err; return 0 }
                         p = r.tmp[0]
                     }

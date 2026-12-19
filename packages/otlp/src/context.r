@@ -15,24 +15,25 @@ fn otel_hex_byte(mut dst: u8_buf, p: int, val: int) {
 }
 
 fn otel_random_hex(n_bytes: int) -> str {
-    mut raw = u8_buf(n_bytes)
-    io_random(raw, 0, n_bytes)
+    mut buf = u8_buf(n_bytes * 3)
+    io_random(buf, 0, n_bytes)
     mut nonzero = 0
     mut i = 0
     while i < n_bytes {
-        if raw[i] != 0 { nonzero = 1 }
+        if buf[i] != 0 { nonzero = 1 }
         i += 1
     }
     if nonzero == 0 {
-        raw[n_bytes - 1] = 1
+        buf[n_bytes - 1] = 1
     }
-    mut hex = u8_buf(n_bytes * 2)
     mut k = 0
     while k < n_bytes {
-        otel_hex_byte(hex, k * 2, raw[k])
+        otel_hex_byte(buf, n_bytes + k * 2, buf[k])
         k += 1
     }
-    return io_string(hex, 0, n_bytes * 2)
+    let out = io_string(buf, n_bytes, n_bytes * 2)
+    buf_fill(buf, 0)
+    return out
 }
 
 pub fn otel_new_trace_id() -> str {
@@ -70,6 +71,7 @@ fn otel_check_nonzero_hex(buf: u8_buf, off: int, n: int) -> int {
 }
 
 pub fn otel_format_traceparent(trace_id: str, span_id: str, sampled: int) -> str {
+    if len(trace_id) != 32 || len(span_id) != 16 { return "" }
     mut out = u8_buf(56)
     out[0] = 48
     out[1] = 48
@@ -109,9 +111,18 @@ pub fn otel_parse_traceparent(header: str) -> OtelTraceContext {
 }
 
 fn otel_write_i64_str(mut w: JsonWriter, val: int) {
-    mut b = u8_buf(32)
-    let n = u8_write_int(b, 0, val)
-    jw_str_bytes(w, b, 0, n)
+    let n = u8_write_int(w.scratch, 0, val)
+    jw_str_bytes(w, w.scratch, 0, n)
+}
+
+fn otel_arena_put_str(mut text: u8_buf, mut meta: i64_buf, s: str) -> int {
+    let n = len(s)
+    if n <= 0 { return meta[0] }
+    let used = meta[0]
+    if used + n > meta[1] { return -1 }
+    u8_write_str(text, used, s)
+    meta[0] = used + n
+    return used
 }
 
 fn otel_write_resource_scope_hdr(mut w: JsonWriter, root_key: str, scope_key: str, service: str, scope_name: str, version: str) {

@@ -91,6 +91,6 @@ let _rc3 = dt_parse_http_date_any_str("Sunday, 06-Nov-94 08:49:37 GMT", tri)
 ## Структура пакета
 
 - [Rush.toml](Rush.toml) — манифест с capability (`fs:read`, `host:io`)
-- [src/lib.r](src/lib.r) — точка входа и реэкспорт модулей (`core`, `civil`, `format`, `tz`, `pattern`, `standards`)
-- Подмодули: `core.r` (`Duration`/`Instant`), `civil.r` (`DateOnly`/`TimeOnly`/`DateTime`), `format.r` (`TimeCodec` и строгие парсеры), `tz.r` (`TimeZone` TZif/POSIX/IXDTF), `pattern.r` (`TimePattern`), `standards.r` (пресеты и DST-календарь)
+- [src/lib.r](src/lib.r) — точка входа и реэкспорт модулей (`core`, `civil`, `format`, `tz`, `pattern`, `standards`, `clock`)
+- Подмодули: `core.r` (`Duration`/`Instant`), `civil.r` (`DateOnly`/`TimeOnly`/`DateTime`), `format.r` (`TimeCodec` и строгие парсеры), `tz.r` (`TimeZone` TZif/POSIX/IXDTF), `pattern.r` (`TimePattern`), `standards.r` (пресеты и DST-календарь), `clock.r` (`MockClock` для детерминированных тестов)
 - [tests/test.r](tests/test.r) и [bench/src/main.r](bench/src/main.r)

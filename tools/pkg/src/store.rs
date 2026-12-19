@@ -549,6 +549,8 @@ mod tests {
                 capabilities: CapabilitySet::new(),
                 public_deps: vec![],
                 deps: vec![],
+                signer_key_id: None,
+                signature: None,
             }],
         };
         let vendor_dir = tmp.0.join("vendor");

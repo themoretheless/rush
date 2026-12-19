@@ -468,6 +468,33 @@ fn test_comptime_derive_yaml() -> int {
     return 0
 }
 
+fn test_yaml_adversarial() -> int {
+    // Deep flow nesting exceeding max_depth = 4.
+    let deep = "[[[[[1]]]]]"
+    let bd = tyaml(deep)
+    mut td = yaml_tape_new(128, 16, 128, 4)
+    if yaml_parse_tape(bd, 0, len(deep), td) != yaml_err_depth() { return 1101 }
+
+    // Undefined alias fails with yaml_err_alias().
+    let bad_alias = "a: *missing"
+    let ba = tyaml(bad_alias)
+    mut ta = yaml_tape_new(64, 8, 64, 16)
+    if yaml_parse_tape(ba, 0, len(bad_alias), ta) != yaml_err_alias() { return 1102 }
+
+    // Billion-laughs-style anchor/alias chain parses in O(N) tape nodes without blowup.
+    let laughs = "a: &a [x, x]^b: &b [*a, *a]^c: &c [*b, *b]^d: [*c, *c]"
+    let bl = tyaml(laughs)
+    mut tl = yaml_tape_new(128, 8, 128, 16)
+    if yaml_parse_tape(bl, 0, len(laughs), tl) != 0 { return 1103 }
+    let d_node = yaml_tape_map_get(bl, tl, 0, "d")
+    if d_node < 0 { return 1104 }
+    let c_alias = yaml_tape_seq_get(tl, d_node, 0)
+    if c_alias < 0 || yaml_tape_has_alias_cycle(tl, c_alias) != 0 { return 1105 }
+    let c_res = yaml_tape_resolve(tl, c_alias)
+    if yaml_tape_kind(tl, c_res) != yaml_kind_seq_start() { return 1106 }
+    return 0
+}
+
 fn run_all_tests() -> int {
     mut rc = test_core_schema_scalars()
     if rc != 0 { return rc }
@@ -488,6 +515,8 @@ fn run_all_tests() -> int {
     rc = test_async_and_parallel()
     if rc != 0 { return rc }
     rc = test_comptime_derive_yaml()
+    if rc != 0 { return rc }
+    rc = test_yaml_adversarial()
     if rc != 0 { return rc }
     return 0
 }

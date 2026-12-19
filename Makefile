@@ -11,6 +11,7 @@ LDFLAGS := -arch arm64
 
 BUILD   := build
 OBJ     := $(BUILD)/obj
+LIBEXEC := $(BUILD)/libexec
 
 vpath %.S src/compiler src/runtime src/net src/kernels
 
@@ -39,14 +40,16 @@ LIB_SRCS := \
 
 LIB_OBJS := $(patsubst %.S,$(OBJ)/%.o,$(notdir $(LIB_SRCS)))
 
-.PHONY: all mcp test test-all test-reload bench clean dirs
+.PHONY: all mcp hub test test-all test-reload bench clean dirs
 
-all: $(BUILD)/rush $(BUILD)/librush_asm.dylib $(BUILD)/mcp
+all: $(BUILD)/rush $(BUILD)/librush_asm.dylib $(LIBEXEC)/mcp $(LIBEXEC)/doctor
 
-mcp: $(BUILD)/rush $(BUILD)/mcp
+mcp: $(BUILD)/rush $(LIBEXEC)/mcp
+
+hub: $(BUILD)/rush $(LIBEXEC)/hub
 
 dirs:
-	@mkdir -p $(OBJ)
+	@mkdir -p $(OBJ) $(LIBEXEC)
 
 $(OBJ)/%.o: %.S | dirs
 	$(CC) $(ASFLAGS) -c $< -o $@
@@ -82,28 +85,40 @@ $(BUILD)/librush_asm.dylib: $(LIB_OBJS)
 $(BUILD)/rush: $(OBJ)/main.o $(LIB_OBJS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
-$(BUILD)/mcp: tools/mcp.r $(BUILD)/rush $(OBJ)/aot_main.o $(BUILD)/librush_asm.a | dirs
+$(LIBEXEC)/mcp: tools/mcp.r $(BUILD)/rush $(OBJ)/aot_main.o $(BUILD)/librush_asm.a | dirs
 	$(BUILD)/rush --io --status --emit-asm $< > $(OBJ)/mcp.s
 	$(CC) $(LDFLAGS) -Wl,-dead_strip $(OBJ)/mcp.s $(OBJ)/aot_main.o $(BUILD)/librush_asm.a -o $@
 
-$(BUILD)/test: $(OBJ)/test_main.o $(LIB_OBJS)
+$(LIBEXEC)/doctor: tools/doctor.r $(BUILD)/rush $(OBJ)/aot_main.o $(BUILD)/librush_asm.a | dirs
+	$(BUILD)/rush --io --status --emit-asm $< > $(OBJ)/doctor.s
+	$(CC) $(LDFLAGS) -Wl,-dead_strip $(OBJ)/doctor.s $(OBJ)/aot_main.o $(BUILD)/librush_asm.a -o $@
+
+HUB_SRCS := $(wildcard packages/hub/cli/Rush.toml packages/hub/cli/src/*.r packages/hub/Rush.toml packages/hub/src/*.r packages/json/src/*.r packages/log/src/*.r packages/otlp/src/*.r)
+$(LIBEXEC)/hub: $(HUB_SRCS) $(BUILD)/rush $(LIBEXEC)/pkg $(OBJ)/aot_main.o $(BUILD)/librush_asm.a | dirs
+	$(BUILD)/rush pkg --manifest-dir packages/hub/cli bundle --emit-program $(OBJ)/hub.r >/dev/null
+	$(BUILD)/rush --io --status --emit-asm $(OBJ)/hub.r > $(OBJ)/hub.s
+	$(CC) $(LDFLAGS) -Wl,-dead_strip $(OBJ)/hub.s $(OBJ)/aot_main.o $(BUILD)/librush_asm.a -o $@
+
+$(LIBEXEC)/test: $(OBJ)/test_main.o $(LIB_OBJS) | dirs
 	$(CC) $(LDFLAGS) $^ -o $@
 
-$(BUILD)/bench: $(OBJ)/bench_main.o $(LIB_OBJS)
+$(LIBEXEC)/bench: $(OBJ)/bench_main.o $(LIB_OBJS) | dirs
 	$(CC) $(LDFLAGS) $^ -o $@
 
-$(BUILD)/reload: tests/asm/reload_main.S | dirs
+$(LIBEXEC)/reload: tests/asm/reload_main.S | dirs
 	$(CC) $(LDFLAGS) $< -o $@
 
-$(BUILD)/cabi: tests/asm/cabi_main.S | dirs
+$(LIBEXEC)/cabi: tests/asm/cabi_main.S | dirs
 	$(CC) $(LDFLAGS) $< -o $@
 
-test: $(BUILD)/rush $(BUILD)/test
+test: $(BUILD)/rush $(LIBEXEC)/test
 	$(BUILD)/rush test
 	@test "$$($(BUILD)/rush tests/rush/std_checks.r)" = 1337
 	@test "$$($(BUILD)/rush tests/rush/structures.r)" = 1337
 	@test "$$($(BUILD)/rush tests/rush/generics_checks.r)" = 1337
 	@test "$$($(BUILD)/rush tests/rush/comptime_checks.r)" = 1337
+	@test "$$($(BUILD)/rush tests/rush/wave0_checks.r)" = 1337
+	@test "$$($(BUILD)/rush tests/rush/group1_stdlib_checks.r)" = 1337
 	@test "$$($(BUILD)/rush tests/rush/inline_asm.r)" = 1337
 	@test "$$($(BUILD)/rush tests/rush/try_op.r)" = 1337
 	@test "$$($(BUILD)/rush tests/rush/linq_checks.r)" = 1337
@@ -115,10 +130,10 @@ test: $(BUILD)/rush $(BUILD)/test
 	@test "$$($(BUILD)/rush --io tests/rush/metal_unified.r)" = 1337
 
 # Darwin/arm64 pure-ASM process-level reload check (no Python, no C).
-test-reload: $(BUILD)/rush $(BUILD)/reload $(BUILD)/librush_asm.dylib
+test-reload: $(BUILD)/rush $(LIBEXEC)/reload $(BUILD)/librush_asm.dylib
 	$(BUILD)/rush reload $(BUILD)/librush_asm.dylib
 
-bench: $(BUILD)/rush $(BUILD)/bench
+bench: $(BUILD)/rush $(LIBEXEC)/bench
 	./$(BUILD)/rush bench
 
 clean:
@@ -148,7 +163,7 @@ test-io: $(BUILD)/rush
 	$(BUILD)/rush --io tests/rush/test_io.r -- $(BUILD)/rush
 
 .PHONY: dist
-dist: all $(OBJ)/aot_main.o $(BUILD)/librush_asm.a $(BUILD)/pkg
+dist: all $(OBJ)/aot_main.o $(BUILD)/librush_asm.a $(LIBEXEC)/pkg $(LIBEXEC)/hub
 	$(BUILD)/rush --io tools/std_api.r -- --check
 	$(BUILD)/rush --io tools/dist.r -- $(BUILD)
 
@@ -192,23 +207,23 @@ test-http: all
 test-x64: all
 	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/x64.cases
 
-test-std: all $(BUILD)/pkg $(BUILD)/cabi
+test-std: all $(LIBEXEC)/pkg $(LIBEXEC)/cabi
 	$(BUILD)/rush --io tools/std_api.r -- --check
 	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/std_diag.cases
 	$(BUILD)/rush --io --threads 4 tests/rush/test_std.r -- $(BUILD)
 	$(BUILD)/rush cabi $(BUILD)/librush_asm.dylib tests/rush/std_checks.r tests/rush/structures.r
 
 .PHONY: pkg test-rush-pkg test-packages
-pkg: $(BUILD)/pkg
+pkg: $(LIBEXEC)/pkg
 
-$(BUILD)/pkg: tools/pkg/Cargo.toml $(wildcard tools/pkg/src/*.rs) $(wildcard tools/pkg/src/*/*.rs) | dirs
+$(LIBEXEC)/pkg: tools/pkg/Cargo.toml $(wildcard tools/pkg/src/*.rs) $(wildcard tools/pkg/src/*/*.rs) | dirs
 	cargo build --release --locked --manifest-path tools/pkg/Cargo.toml
-	cp tools/pkg/target/release/pkg $(BUILD)/pkg
+	cp tools/pkg/target/release/pkg $(LIBEXEC)/pkg
 
 test-rush-pkg:
 	cargo test --locked --manifest-path tools/pkg/Cargo.toml
 
-test-packages: $(BUILD)/rush $(BUILD)/pkg
+test-packages: $(BUILD)/rush $(LIBEXEC)/pkg
 	$(BUILD)/rush --io --threads 8 tests/rush/test_std_packages.r -- $(BUILD)
 
 test-all: test test-std test-aot test-x64 test-generics test-traits test-impl-ops test-enum test-tuple test-record test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-io test-metal test-rush-pkg test-packages test-async test-http test-rust

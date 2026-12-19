@@ -66,7 +66,7 @@ pub fn cg_schema_fields(sc: CodegenSchema) -> int { return sc.meta[1] }
 pub fn cg_schema_err(sc: CodegenSchema) -> int { return sc.meta[2] }
 pub fn cg_schema_err_pos(sc: CodegenSchema) -> int { return sc.meta[3] }
 
-fn cg_is_ident_ch(c: int) -> int {
+pub fn cg_is_ident_ch(c: int) -> int {
     if c == 95 { return 1 }
     if c >= 48 && c <= 57 { return 1 }
     if c >= 65 && c <= 90 { return 1 }
@@ -74,7 +74,7 @@ fn cg_is_ident_ch(c: int) -> int {
     return 0
 }
 
-fn cg_skip_ws_and_comments(src: u8_buf, p0: int, end: int) -> int {
+pub fn cg_skip_ws_and_comments(src: u8_buf, p0: int, end: int) -> int {
     mut p = p0
     while p < end {
         let c = src[p]
@@ -91,7 +91,7 @@ fn cg_skip_ws_and_comments(src: u8_buf, p0: int, end: int) -> int {
     return p
 }
 
-fn cg_scan_ident(src: u8_buf, p0: int, end: int) -> int {
+pub fn cg_scan_ident(src: u8_buf, p0: int, end: int) -> int {
     mut p = p0
     while p < end && cg_is_ident_ch(src[p]) != 0 {
         p += 1
@@ -99,9 +99,24 @@ fn cg_scan_ident(src: u8_buf, p0: int, end: int) -> int {
     return p
 }
 
-fn cg_slice_eq(a: u8_buf, aoff: int, alen: int, b: u8_buf, boff: int, blen: int) -> int {
+pub fn cg_skip_str_lit(src: u8_buf, q0: int, end: int) -> int {
+    mut p = q0 + 1
+    while p < end {
+        let c = src[p]
+        if c == 92 && p + 1 < end { p += 2 }
+        else if c == 34 { return p + 1 }
+        else { p += 1 }
+    }
+    return end
+}
+
+pub fn cg_slice_eq(a: u8_buf, aoff: int, alen: int, b: u8_buf, boff: int, blen: int) -> int {
     if alen != blen { return 0 }
     mut i = 0
+    while i + 8 <= alen {
+        if u8_le(a, aoff + i, 8) != u8_le(b, boff + i, 8) { return 0 }
+        i += 8
+    }
     while i < alen {
         if a[aoff + i] != b[boff + i] { return 0 }
         i += 1
@@ -121,18 +136,23 @@ fn cg_lookup_struct(sc: CodegenSchema, src: u8_buf, off: int, slen: int) -> int 
     return -1
 }
 
-fn cg_classify_type(src: u8_buf, off: int, tlen: int, sc: CodegenSchema, mut out_nested: i64_buf) -> int {
-    out_nested[0] = -1
-    if u8_eq(src, off, tlen, "int") != 0 { return 1 }
-    if u8_eq(src, off, tlen, "float") != 0 { return 2 }
-    if u8_eq(src, off, tlen, "f64") != 0 { return 3 }
-    if u8_eq(src, off, tlen, "bool") != 0 { return 4 }
-    if u8_eq(src, off, tlen, "str") != 0 { return 5 }
-    if u8_eq(src, off, tlen, "i64_buf") != 0 { return 6 }
-    if u8_eq(src, off, tlen, "f64_buf") != 0 { return 7 }
+fn cg_classify_type(src: u8_buf, off: int, tlen: int, mut sc: CodegenSchema) -> int {
+    sc.meta[4] = -1
+    if tlen == 3 {
+        if u8_eq(src, off, 3, "int") != 0 { return 1 }
+        if u8_eq(src, off, 3, "f64") != 0 { return 3 }
+        if u8_eq(src, off, 3, "str") != 0 { return 5 }
+    } else if tlen == 4 {
+        if u8_eq(src, off, 4, "bool") != 0 { return 4 }
+    } else if tlen == 5 {
+        if u8_eq(src, off, 5, "float") != 0 { return 2 }
+    } else if tlen == 7 {
+        if u8_eq(src, off, 7, "i64_buf") != 0 { return 6 }
+        if u8_eq(src, off, 7, "f64_buf") != 0 { return 7 }
+    }
     let si = cg_lookup_struct(sc, src, off, tlen)
     if si >= 0 {
-        out_nested[0] = si
+        sc.meta[4] = si
         return 8
     }
     return -1
@@ -142,7 +162,6 @@ fn cg_classify_type(src: u8_buf, off: int, tlen: int, sc: CodegenSchema, mut out
 // Ignores non-struct lines/functions before/after structs. Returns 0 or error code > 0.
 pub fn cg_parse_structs(src: u8_buf, start: int, end: int, mut sc: CodegenSchema) -> int {
     cg_schema_reset(sc)
-    mut nested_out = i64_buf(2)
     mut p = start
 
     while p < end {
@@ -183,7 +202,7 @@ pub fn cg_parse_structs(src: u8_buf, start: int, end: int, mut sc: CodegenSchema
                     let ty_start = p
                     let ty_end = cg_scan_ident(src, p, end)
                     if ty_end <= ty_start { sc.meta[2] = 3; sc.meta[3] = p; return 3 }
-                    let tk = cg_classify_type(src, ty_start, ty_end - ty_start, sc, nested_out)
+                    let tk = cg_classify_type(src, ty_start, ty_end - ty_start, sc)
                     if tk < 0 { sc.meta[2] = 3; sc.meta[3] = ty_start; return 3 }
 
                     let fi = sc.meta[1]
@@ -193,7 +212,7 @@ pub fn cg_parse_structs(src: u8_buf, start: int, end: int, mut sc: CodegenSchema
                     sc.f_type_off[fi] = ty_start
                     sc.f_type_len[fi] = ty_end - ty_start
                     sc.f_kind[fi] = tk
-                    sc.f_nested_s[fi] = nested_out[0]
+                    sc.f_nested_s[fi] = sc.meta[4]
                     sc.meta[1] = fi + 1
                     sc.s_fcount[si] = sc.s_fcount[si] + 1
 
@@ -208,8 +227,7 @@ pub fn cg_parse_structs(src: u8_buf, start: int, end: int, mut sc: CodegenSchema
             if cg_is_ident_ch(src[p]) != 0 {
                 p = cg_scan_ident(src, p, end)
             } else if src[p] == 34 {
-                let q = u8_find_byte(src, p + 1, end, 34)
-                if q < 0 { p = end } else { p = q + 1 }
+                p = cg_skip_str_lit(src, p, end)
             } else {
                 p += 1
             }
@@ -277,10 +295,26 @@ pub fn cg_emit_nl(mut o: CgOut) -> int {
     return cg_emit_byte(o, 10)
 }
 
+pub fn cg_emit_line(mut o: CgOut, s: str) -> int {
+    if o.meta[1] != 0 { return o.meta[1] }
+    let n = len(s)
+    let p = o.meta[0]
+    if p + n + 1 > o.cap { o.meta[1] = 8; return 8 }
+    let nw = u8_write_str(o.buf, p, s)
+    o.buf[p + nw] = 10
+    o.meta[0] = p + nw + 1
+    return 0
+}
+
 pub fn cg_emit_qstr_slice(mut o: CgOut, src: u8_buf, off: int, n: int) -> int {
-    cg_emit_byte(o, 34)
-    cg_emit_slice(o, src, off, n)
-    return cg_emit_byte(o, 34)
+    if o.meta[1] != 0 { return o.meta[1] }
+    let p = o.meta[0]
+    if p + n + 2 > o.cap { o.meta[1] = 8; return 8 }
+    o.buf[p] = 34
+    if n > 0 { buf_copy(o.buf, p + 1, src, off, n) }
+    o.buf[p + 1 + n] = 34
+    o.meta[0] = p + n + 2
+    return 0
 }
 
 pub fn cg_emit_struct_name(mut o: CgOut, src: u8_buf, sc: CodegenSchema, si: int) -> int {

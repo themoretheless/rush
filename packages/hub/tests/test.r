@@ -292,6 +292,189 @@ fn test_otlp_http_ingest() -> int {
     return 0
 }
 
+fn test_allure_testops_and_dot_tests() -> int {
+    mut st = hub_store_new()
+    mut stack = hub_stack_new(0)
+    mut srv = hub_server_bind(0, st, stack)
+    let srv_fd = hub_server_fd(srv)
+    if srv_fd < 0 { return 601 }
+    let port = hub_server_port(srv)
+    if port <= 0 { return 602 }
+
+    // Prepare isolated .tests dir with a real report file.
+    mut base_b = u8_buf(128)
+    mut bp = u8_write_str(base_b, 0, "/tmp/rush_hub_tests_")
+    bp += u8_write_int(base_b, bp, io_now_ms())
+    base_b[bp] = 95; bp += 1
+    bp += u8_write_int(base_b, bp, io_serial())
+    let base = str_from_u8(base_b, 0, bp)
+    io_mkdir(base)
+    let rep_js = "{'suite':'orders','passed':1,'failed':1,'skipped':0,'duration_us':450,'jobs':2,'filter':'','finished_ms':999,'tests':[{'name':'with_db/insert','status':'pass','duration_us':120,'message':'','started_ms':990,'epic':'Orders','feature':'Cart','story':'Add','severity':'critical','tags':'smoke,db','owner':'team-core','layer':'api','steps':['begin tx','insert row'],'attachments':[{'key':'sql','value':'INSERT 1'}],'params':[{'key':'env','value':'ci'}],'links':[{'kind':'tms','target':'TC-101'}]},{'name':'with_db/delete','status':'fail','duration_us':330,'message':'boom 404','started_ms':995,'epic':'Orders','feature':'Cart','story':'Del','severity':'blocker','tags':'db','owner':'team-core','layer':'api','steps':['delete row'],'attachments':[],'params':[],'links':[{'kind':'issue','target':'BUG-9'}]}]}"
+    let rep_b = t_buf_with_quotes(rep_js)
+    mut fp_b = u8_buf(len(base) + 32)
+    mut fp = u8_write_str(fp_b, 0, base)
+    fp += u8_write_str(fp_b, fp, "/orders.json")
+    let fpath = str_from_u8(fp_b, 0, fp)
+    let fd = io_open(fpath, 5)
+    if fd < 0 { return 603 }
+    io_truncate(fd, 0)
+    io_write(fd, rep_b, 0, len(rep_js))
+    io_close(fd)
+    hub_server_set_tests_dir(srv, base)
+
+    let h = spawn hub_server_serve_n(srv, 6, 5000)
+    mut resp = u8_buf(32768)
+
+    // 1. Live @@AIRBUG Allure/TestOps stream
+    mut live = u8_buf(1024)
+    mut lp = 0
+    lp = t_append_line(live, lp, "@@AIRBUG|TEST_START|auth|login|Auth|SSO|OAuth|high|smoke")
+    lp = t_append_line(live, lp, "@@AIRBUG|STEP|auth|login|open browser")
+    lp = t_append_line(live, lp, "@@AIRBUG|ATTACH|auth|login|resp|200 OK")
+    lp = t_append_line(live, lp, "@@AIRBUG|TESTOPS|auth|login|owner|team-sec")
+    lp = t_append_line(live, lp, "@@AIRBUG|TESTOPS|auth|login|layer|e2e")
+    lp = t_append_line(live, lp, "@@AIRBUG|TESTOPS|auth|login|param|browser=safari")
+    lp = t_append_line(live, lp, "@@AIRBUG|TESTOPS|auth|login|link|issue:SEC-1")
+    lp = t_append_line(live, lp, "@@AIRBUG|TEST_END|auth|login|pass|777|")
+    lp = t_append_line(live, lp, "@@AIRBUG|SUITE_END|auth|1|0|0")
+    let r1 = t_http_exchange(port, 1, "/api/v1/ingest/airbug", str_from_u8(live, 0, lp), resp, 32768)
+    if r1 <= 0 || t_has_substr(resp, r1, "ingested") == 0 { return 604 }
+
+    // 2. Reload .tests/ directory explicitly
+    let r2 = t_http_exchange(port, 1, "/api/v1/tests/reload", "", resp, 32768)
+    if r2 <= 0 || t_has_substr(resp, r2, "loaded") == 0 { return 605 }
+
+    // 3. Ingest JSON report directly via POST /api/v1/ingest/tests-json
+    let r3 = t_http_exchange(port, 1, "/api/v1/ingest/tests-json", str_from_u8(rep_b, 0, len(rep_js)), resp, 32768)
+    if r3 <= 0 || t_has_substr(resp, r3, "ingested") == 0 { return 606 }
+
+    // 4. Malformed JSON returns 400 Bad Request
+    let r4 = t_http_exchange(port, 1, "/api/v1/ingest/tests-json", "{bad", resp, 32768)
+    if r4 <= 0 || t_has_substr(resp, r4, "400 Bad Request") == 0 { return 607 }
+
+    // 5. GET /api/v1/tests exposes Allure steps, attachments, params, links, behaviors, owners, layers, launches
+    let r5 = t_http_exchange(port, 0, "/api/v1/tests", "", resp, 32768)
+    if r5 <= 0 { return 608 }
+    if t_has_substr(resp, r5, "open browser") == 0 || t_has_substr(resp, r5, "team-sec") == 0 { return 609 }
+    if t_has_substr(resp, r5, "safari") == 0 || t_has_substr(resp, r5, "SEC-1") == 0 { return 610 }
+    if t_has_substr(resp, r5, "with_db/insert") == 0 || t_has_substr(resp, r5, "INSERT 1") == 0 { return 611 }
+    if t_has_substr(resp, r5, "TC-101") == 0 || t_has_substr(resp, r5, "BUG-9") == 0 { return 612 }
+    if t_has_substr(resp, r5, "launches") == 0 || t_has_substr(resp, r5, "boom 404") == 0 { return 613 }
+
+    // 6. GET / includes Allure + TestOps UI tabs & fits inside 32 KiB
+    let r6 = t_http_exchange(port, 0, "/", "", resp, 32768)
+    if r6 <= 0 || r6 >= 32768 { return 614 }
+    if t_has_substr(resp, r6, "Suites") == 0 || t_has_substr(resp, r6, "Behaviors") == 0 { return 615 }
+    if t_has_substr(resp, r6, "Defects") == 0 || t_has_substr(resp, r6, "Timeline") == 0 { return 616 }
+    if t_has_substr(resp, r6, "TestOps") == 0 || t_has_substr(resp, r6, "Reload .tests") == 0 { return 617 }
+
+    let handled = await h
+    io_close(srv_fd)
+    io_unlink(fpath)
+    io_rmdir(base)
+    if handled != 6 { return 618 }
+    return 0
+}
+
+fn test_hub_https_and_mtls() -> int {
+    mut st = hub_store_new()
+    mut stack = hub_stack_new(0)
+    mut srv = hub_server_bind_tls_auto(0, st, stack)
+    if hub_server_fd(srv) < 0 || srv.is_tls == 0 { return 701 }
+    let port = hub_server_port(srv)
+    let cert_pem = hub_server_cert_pem(srv)
+    let fp = hub_server_cert_fingerprint(srv)
+    if len(cert_pem) < 64 || len(fp) != 64 { hub_server_close(srv); return 702 }
+
+    // Set up CA + client cert for mTLS
+    mut ca_seed = u8_buf(32); buf_fill(ca_seed, 17)
+    mut cli_seed = u8_buf(32); buf_fill(cli_seed, 29)
+    mut cli_pub = u8_buf(32); ed25519_public_key(cli_seed, cli_pub)
+    let ca_pem = x509_generate_self_signed_ed25519(ca_seed, "Hub Test CA", "Rush", "", "", 1)
+    let cli_pem = x509_generate_signed_ed25519(cli_pub, "hub-client", "Rush", "hub-client", "", 0, ca_seed, "Hub Test CA")
+    let cli_key_pem = pkcs8_encode_ed25519_pem(cli_seed)
+
+    let h1 = spawn hub_server_serve_n(srv, 1, 5000)
+
+    // 1. Plain HTTPS client verifies server cert from memory & matches fingerprint
+    mut s_cert_b = u8_buf(len(cert_pem) + 4)
+    u8_write_str(s_cert_b, 0, cert_pem)
+    let cctx = io_tls_make_mem(1, s_cert_b, len(cert_pem), u8_buf(0), 0)
+    if cctx <= 0 { return 703 }
+    let fd = io_net_dial("127.0.0.1", port, 3000)
+    if fd < 0 { io_tls_free(cctx); return 704 }
+    let tls = io_tls_start(cctx, fd, "127.0.0.1")
+    mut dummy = u8_buf(8)
+    if tls <= 0 || io_tls_net(tls, 0, dummy, 0, 0, 3000) != 1 {
+        if tls > 0 { io_tls_free(tls) }
+        io_close(fd); io_tls_free(cctx); return 705
+    }
+    mut peer_der = u8_buf(8192)
+    let p_n = io_tls_peer_cert(tls, peer_der, 8192)
+    let peer_parsed = x509_parse_der(peer_der, 0, p_n)
+    if peer_parsed.valid != 1 || x509_pin_matches(peer_parsed.fingerprint_sha256, fp) != 1 {
+        io_tls_free(tls); io_close(fd); io_tls_free(cctx); return 706
+    }
+    mut req = u8_buf(128)
+    mut rp = u8_write_str(req, 0, "GET /api/v1/status HTTP/1.1")
+    req[rp] = 13; req[rp + 1] = 10; rp += 2
+    rp += u8_write_str(req, rp, "Host: 127.0.0.1")
+    req[rp] = 13; req[rp + 1] = 10; rp += 2
+    rp += u8_write_str(req, rp, "Connection: close")
+    req[rp] = 13; req[rp + 1] = 10; rp += 2
+    req[rp] = 13; req[rp + 1] = 10; rp += 2
+    if io_tls_net(tls, 2, req, 0, rp, 3000) != rp {
+        io_tls_free(tls); io_close(fd); io_tls_free(cctx); return 707
+    }
+    mut resp = u8_buf(8192)
+    mut got = 0
+    while got < 8192 {
+        let nr = io_tls_net(tls, 1, resp, got, 8192 - got, 3000)
+        if nr <= 0 { break }
+        got += nr
+    }
+    io_tls_free(tls); io_close(fd)
+    let handled1 = await h1
+    io_tls_free(cctx)
+    if handled1 != 1 || t_has_substr(resp, got, "200 OK") == 0 { return 708 }
+
+    // 2. Enable mTLS client CA on a second HubServer and verify valid client cert succeeds
+    mut srv2 = hub_server_bind_tls_auto(0, st, stack)
+    if hub_server_fd(srv2) < 0 || srv2.is_tls == 0 { return 708 }
+    let port2 = hub_server_port(srv2)
+    let cert_pem2 = hub_server_cert_pem(srv2)
+    if hub_server_set_client_ca_pem(srv2, ca_pem, 1) != 0 {
+        hub_server_close(srv2); return 709
+    }
+    mut s_cert_b2 = u8_buf(len(cert_pem2) + 4)
+    u8_write_str(s_cert_b2, 0, cert_pem2)
+    let cctx2 = io_tls_make_mem(1, s_cert_b2, len(cert_pem2), u8_buf(0), 0)
+    if cctx2 <= 0 { hub_server_close(srv2); return 709 }
+    mut cc_b = u8_buf(len(cli_pem) + 4); u8_write_str(cc_b, 0, cli_pem)
+    mut ck_b = u8_buf(len(cli_key_pem) + 4); u8_write_str(ck_b, 0, cli_key_pem)
+    if io_tls_set_identity(cctx2, cc_b, len(cli_pem), ck_b, len(cli_key_pem)) != 0 {
+        io_tls_free(cctx2); hub_server_close(srv2); return 710
+    }
+    let h2 = spawn hub_server_serve_n(srv2, 1, 5000)
+    let fd2 = io_net_dial("127.0.0.1", port2, 3000)
+    let tls2 = io_tls_start(cctx2, fd2, "127.0.0.1")
+    if tls2 <= 0 || io_tls_net(tls2, 0, dummy, 0, 0, 3000) != 1 {
+        if tls2 > 0 { io_tls_free(tls2) }
+        io_close(fd2); io_tls_free(cctx2); return 711
+    }
+    io_tls_net(tls2, 2, req, 0, rp, 3000)
+    got = 0
+    while got < 8192 {
+        let nr = io_tls_net(tls2, 1, resp, got, 8192 - got, 3000)
+        if nr <= 0 { break }
+        got += nr
+    }
+    io_tls_free(tls2); io_close(fd2); io_tls_free(cctx2)
+    let handled2 = await h2
+    if handled2 != 1 || t_has_substr(resp, got, "200 OK") == 0 { return 712 }
+    return 0
+}
+
 fn run_all_tests() -> int {
     mut rc = test_ingest_and_store()
     if rc != 0 { return rc }
@@ -302,6 +485,10 @@ fn run_all_tests() -> int {
     rc = test_http_server_and_healthcheck()
     if rc != 0 { return rc }
     rc = test_otlp_http_ingest()
+    if rc != 0 { return rc }
+    rc = test_allure_testops_and_dot_tests()
+    if rc != 0 { return rc }
+    rc = test_hub_https_and_mtls()
     if rc != 0 { return rc }
     return 0
 }

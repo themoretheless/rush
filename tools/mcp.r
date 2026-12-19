@@ -20,9 +20,7 @@ fn buf_grow(mut b: Buf, need: int) {
     if nc < 64 { nc = 64 }
     while nc < want { nc = nc * 2 }
     mut nd = u8_buf(nc)
-    for i in irange(0, b.len) {
-        nd[i] = b.data[i]
-    }
+    if b.len > 0 { buf_copy(nd, 0, b.data, 0, b.len) }
     b.data = nd
     b.cap = nc
     return 0
@@ -76,35 +74,14 @@ fn buf_cstr_no_nul(mut b: Buf, src: u8_buf, n: int) {
 fn buf_slice(mut b: Buf, src: u8_buf, off: int, n: int) {
     if n <= 0 { return 0 }
     buf_grow(b, n)
-    for i in irange(0, n) {
-        b.data[b.len + i] = src[off + i]
-    }
+    buf_copy(b.data, b.len, src, off, n)
     b.len = b.len + n
     return 0
 }
 
 fn buf_int(mut b: Buf, val0: int) {
-    if val0 == 0 {
-        buf_byte(b, 48)
-        return 0
-    }
-    mut v = val0
-    if v < 0 {
-        buf_byte(b, 45)
-        // Guard against INT64_MIN overflow? Not needed for JSON-RPC codes/timeouts.
-        v = 0 - v
-    }
-    mut tmp = u8_buf(32)
-    mut k = 0
-    while v > 0 {
-        tmp[k] = 48 + (v % 10)
-        v = v / 10
-        k = k + 1
-    }
-    while k > 0 {
-        k = k - 1
-        buf_byte(b, tmp[k])
-    }
+    buf_grow(b, 24)
+    b.len = b.len + u8_write_int(b.data, b.len, val0)
     return 0
 }
 
@@ -130,29 +107,39 @@ fn buf_eq_str(b: Buf, s: str) -> int {
 
 fn buf_json_esc_slice(mut b: Buf, src: u8_buf, off: int, n: int) {
     buf_byte(b, 34)
-    for i in irange(0, n) {
+    mut run_start = 0
+    mut i = 0
+    while i < n {
         let c = src[off + i] & 255
-        if c == 34 {
-            buf_byte(b, 92); buf_byte(b, 34)
-        } else if c == 92 {
-            buf_byte(b, 92); buf_byte(b, 92)
-        } else if c == 8 {
-            buf_byte(b, 92); buf_byte(b, 98)
-        } else if c == 12 {
-            buf_byte(b, 92); buf_byte(b, 102)
-        } else if c == 10 {
-            buf_byte(b, 92); buf_byte(b, 110)
-        } else if c == 13 {
-            buf_byte(b, 92); buf_byte(b, 114)
-        } else if c == 9 {
-            buf_byte(b, 92); buf_byte(b, 116)
-        } else if c < 32 {
-            buf_byte(b, 92); buf_byte(b, 117)
-            buf_byte(b, 48); buf_byte(b, 48)
-            buf_hex_byte(b, c)
-        } else {
-            buf_byte(b, c)
+        if c == 34 || c == 92 || c < 32 {
+            if i > run_start {
+                buf_slice(b, src, off + run_start, i - run_start)
+            }
+            if c == 34 {
+                buf_byte(b, 92); buf_byte(b, 34)
+            } else if c == 92 {
+                buf_byte(b, 92); buf_byte(b, 92)
+            } else if c == 8 {
+                buf_byte(b, 92); buf_byte(b, 98)
+            } else if c == 12 {
+                buf_byte(b, 92); buf_byte(b, 102)
+            } else if c == 10 {
+                buf_byte(b, 92); buf_byte(b, 110)
+            } else if c == 13 {
+                buf_byte(b, 92); buf_byte(b, 114)
+            } else if c == 9 {
+                buf_byte(b, 92); buf_byte(b, 116)
+            } else {
+                buf_byte(b, 92); buf_byte(b, 117)
+                buf_byte(b, 48); buf_byte(b, 48)
+                buf_hex_byte(b, c)
+            }
+            run_start = i + 1
         }
+        i = i + 1
+    }
+    if n > run_start {
+        buf_slice(b, src, off + run_start, n - run_start)
     }
     buf_byte(b, 34)
     return 0
@@ -405,7 +392,7 @@ fn is_executable_file(path: str) -> int {
     return 1
 }
 
-fn dirname_join_rush(path: str) -> str {
+fn dirname_join(path: str, suffix: str) -> str {
     let n = len(path)
     if n <= 0 { return "" }
     mut tb = u8_buf(n)
@@ -419,15 +406,13 @@ fn dirname_join_rush(path: str) -> str {
         }
         i = i - 1
     }
-    mut out = buf_new(n + 8)
+    mut out = buf_new(n + len(suffix) + 4)
     if slash < 0 {
-        buf_str(out, "./rush")
-    } else if slash == 0 {
-        buf_str(out, "/rush")
-    } else {
+        buf_str(out, ".")
+    } else if slash > 0 {
         buf_slice(out, tb, 0, slash)
-        buf_str(out, "/rush")
     }
+    buf_str(out, suffix)
     return buf_to_str(out)
 }
 
@@ -438,10 +423,14 @@ fn resolve_rush_bin() -> str {
     }
     let self_path = io_source()
     if len(self_path) > 0 {
-        let sib = dirname_join_rush(self_path)
-        if is_executable_file(sib) != 0 {
-            return sib
-        }
+        let c1 = dirname_join(self_path, "/../bin/rush")
+        if is_executable_file(c1) != 0 { return io_realpath(c1) }
+        let c2 = dirname_join(self_path, "/../../bin/rush")
+        if is_executable_file(c2) != 0 { return io_realpath(c2) }
+        let c3 = dirname_join(self_path, "/../rush")
+        if is_executable_file(c3) != 0 { return io_realpath(c3) }
+        let c4 = dirname_join(self_path, "/rush")
+        if is_executable_file(c4) != 0 { return io_realpath(c4) }
     }
     let local_bin = io_realpath("./build/rush")
     if is_executable_file(local_bin) != 0 {
@@ -879,21 +868,19 @@ fn main_loop() -> int {
         buf_slice(pending, chunk, 0, n)
 
         mut consumed = 0
-        mut i = 0
-        while i < pending.len {
-            if pending.data[i] == 10 {
-                io_region(1)
-                process_line(rush_bin, pending.data, consumed, i)
-                io_region(0)
-                io_reset(1)
-                consumed = i + 1
-            }
-            i = i + 1
+        while consumed < pending.len {
+            let nl = u8_find_byte(pending.data, consumed, pending.len, 10)
+            if nl < 0 { break }
+            io_region(1)
+            process_line(rush_bin, pending.data, consumed, nl)
+            io_region(0)
+            io_reset(1)
+            consumed = nl + 1
         }
         if consumed > 0 {
             let rem = pending.len - consumed
-            for k in irange(0, rem) {
-                pending.data[k] = pending.data[consumed + k]
+            if rem > 0 {
+                buf_copy(pending.data, 0, pending.data, consumed, rem)
             }
             pending.len = rem
         }

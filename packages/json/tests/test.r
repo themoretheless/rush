@@ -448,6 +448,42 @@ fn test_comptime_derive_json() -> int {
     return 0
 }
 
+fn test_rfc8259_adversarial() -> int {
+    // Depth limit = 8 for nested arrays and nested objects.
+    let deep_arr = "[[[[[[[[[0]]]]]]]]]"
+    mut ta = json_tape_new(256, 16, 256, 8)
+    let ba = tjson(deep_arr)
+    if json_parse_tape(ba, 0, len(deep_arr), ta) != json_err_depth() { return 1001 }
+
+    let deep_obj = "{'a':{'a':{'a':{'a':{'a':{'a':{'a':{'a':{'a':0}}}}}}}}}"
+    mut to = json_tape_new(256, 16, 256, 8)
+    let bo = tjson(deep_obj)
+    if json_parse_tape(bo, 0, len(deep_obj), to) != json_err_depth() { return 1002 }
+
+    // Lone/reversed surrogates rejected.
+    if reject_doc("'~uD800'", 32) != 0 { return 1003 }
+    if reject_doc("'~uDC00'", 32) != 0 { return 1004 }
+    if reject_doc("'~uDC00~uD800'", 32) != 0 { return 1005 }
+
+    // Valid surrogate pair U+1F600 decodes to exact 4-byte UTF-8 F0 9F 98 80.
+    let grin = "'~uD83D~uDE00'"
+    let bg = tjson(grin)
+    mut tg = json_tape_new(32, 8, 64, 16)
+    if json_parse_tape(bg, 0, len(grin), tg) != 0 { return 1006 }
+    mut out4 = u8_buf(8)
+    let n4 = json_tape_copy_str(bg, tg, 0, out4, 0)
+    if n4 != 4 || out4[0] != 240 || out4[1] != 159 || out4[2] != 152 || out4[3] != 128 { return 1007 }
+
+    // RFC 8259 syntax negatives.
+    if reject_doc("01", 32) != 0 { return 1008 }
+    if reject_doc("-01", 32) != 0 { return 1009 }
+    if reject_doc("[1,]", 32) != 0 { return 1010 }
+    if reject_doc("{'a':1,}", 32) != 0 { return 1011 }
+    if reject_doc("123 456", 32) != 0 { return 1012 }
+    if reject_doc("'a^b'", 32) != 0 { return 1013 }
+    return 0
+}
+
 fn run_all_tests() -> int {
     mut rc = test_primitives()
     if rc != 0 { return rc }
@@ -466,6 +502,8 @@ fn run_all_tests() -> int {
     rc = test_async_and_parallel()
     if rc != 0 { return rc }
     rc = test_comptime_derive_json()
+    if rc != 0 { return rc }
+    rc = test_rfc8259_adversarial()
     if rc != 0 { return rc }
     return 0
 }

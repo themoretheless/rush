@@ -249,6 +249,25 @@ _rush_lex:
     cbz x0, .Llex_err
     mov x22, x0
 
+    // Skip optional Unix shebang line (`#!...`), leaving '\n' so cur_line advances to 2.
+    cmp x20, #2
+    b.lo .Llex_next
+    ldrb w9, [x19, #0]
+    cmp w9, #35                 // '#'
+    b.ne .Llex_next
+    ldrb w9, [x19, #1]
+    cmp w9, #33                 // '!'
+    b.ne .Llex_next
+    mov x21, #2
+.Llex_shebang:
+    cmp x21, x20
+    b.hs .Llex_next
+    ldrb w9, [x19, x21]
+    cmp w9, #10                 // '\n'
+    b.eq .Llex_next
+    add x21, x21, #1
+    b .Llex_shebang
+
 .Llex_next:
     // Inline scalar whitespace skip with single-pass newline/line tracking
     cmp x21, x20

@@ -4,10 +4,19 @@
 #include "defs.inc"
 #include "host_lib.inc"
 #ifndef RUSH_SSL_DYLIB
-#define RUSH_SSL_DYLIB "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib"
 #endif
 .section __TEXT,__cstring,cstring_literals
+.Lssl_env:   .asciz "RUSH_SSL_DYLIB"
 .Lssl_path: .asciz RUSH_SSL_DYLIB
+.Lssl_path2: .asciz "/usr/local/opt/openssl@3/lib/libssl.3.dylib"
+.Lssl_path3: .asciz "libssl.3.dylib"
+.section __DATA_CONST,__const
+.p2align 3
+.Lssl_paths:
+    .quad .Lssl_path
+    .quad .Lssl_path2
+    .quad .Lssl_path3
+    .quad 0
 .section __DATA,__bss
 .p2align 3
 .Lssl_lib: .space 8
@@ -50,6 +59,22 @@
     HOST_SYMBOL SSL_select_next_proto
     HOST_SYMBOL SSL_get0_alpn_selected
     HOST_SYMBOL ERR_clear_error
+    HOST_SYMBOL BIO_new_mem_buf
+    HOST_SYMBOL BIO_free
+    HOST_SYMBOL PEM_read_bio_X509
+    HOST_SYMBOL PEM_read_bio_PrivateKey
+    HOST_SYMBOL SSL_CTX_use_certificate
+    HOST_SYMBOL SSL_CTX_use_PrivateKey
+    HOST_SYMBOL SSL_CTX_get_cert_store
+    HOST_SYMBOL X509_STORE_add_cert
+    HOST_SYMBOL X509_free
+    HOST_SYMBOL EVP_PKEY_free
+    HOST_SYMBOL SSL_get1_peer_certificate
+    HOST_SYMBOL i2d_X509
+    HOST_SYMBOL SSL_get_verify_result
+    HOST_SYMBOL SSL_get_version
+    HOST_SYMBOL SSL_get_current_cipher
+    HOST_SYMBOL SSL_CIPHER_get_name
     .quad 0
 .p2align 3
 .Ltls_empty_str:
@@ -57,13 +82,15 @@
 .text
 .p2align 2
 .Ltls_resolve:
-    adrp x0, .Lssl_path@PAGE
-    add x0, x0, .Lssl_path@PAGEOFF
-    adrp x1, .Lssl_symbols@PAGE
-    add x1, x1, .Lssl_symbols@PAGEOFF
-    adrp x2, .Lssl_lib@PAGE
-    add x2, x2, .Lssl_lib@PAGEOFF
-    b _rush_host_library
+    adrp x0, .Lssl_env@PAGE
+    add x0, x0, .Lssl_env@PAGEOFF
+    adrp x1, .Lssl_paths@PAGE
+    add x1, x1, .Lssl_paths@PAGEOFF
+    adrp x2, .Lssl_symbols@PAGE
+    add x2, x2, .Lssl_symbols@PAGEOFF
+    adrp x3, .Lssl_lib@PAGE
+    add x3, x3, .Lssl_lib@PAGEOFF
+    b _rush_host_library_list
 
 // Handle storage (32B slot: [0]=id, [8]=ptr, [16]=kind, [24]=fd_or_alpn).
 // A context has type 0..3, a connection has type 4.
@@ -733,4 +760,458 @@ _rush_io_tls_net:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #96
+    ret
+
+// ============================================================================
+// In-Memory PEM, mTLS, Peer Certificate & Session Info Builtins
+// ============================================================================
+
+// .Ltls_buf_slice(x0=u8_buf, x1=len) -> x0=data_ptr or 0 on invalid
+.Ltls_buf_slice:
+    cbz x0, .Ltls_null
+    cmp x1, #0
+    b.le .Ltls_null
+    cmp x1, #1048576
+    b.hi .Ltls_null
+    ldr x9, [x0, #BUF_ES_OFF]
+    cmp x9, #1
+    b.ne .Ltls_null
+    ldr x9, [x0, #BUF_LEN_OFF]
+    cmp x1, x9
+    b.hi .Ltls_null
+    ldr x0, [x0, #BUF_DATA_OFF]
+    ret
+
+// .Ltls_load_pem_certs_to_store(x0=ctx, x1=ptr, x2=len) -> 0 or -22
+.Ltls_load_pem_certs_to_store:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                 // ctx
+    mov x0, x1
+    mov w1, w2
+    bl Lcall_BIO_new_mem_buf
+    cbz x0, .Lpcs_err
+    mov x20, x0                 // bio
+    mov x0, x19
+    bl Lcall_SSL_CTX_get_cert_store
+    cbz x0, .Lpcs_free_bio
+    mov x21, x0                 // store
+    mov w22, #0                 // count
+.Lpcs_loop:
+    mov x0, x20
+    mov x1, #0
+    adr x2, .Ltls_null
+    mov x3, #0
+    bl Lcall_PEM_read_bio_X509
+    cbz x0, .Lpcs_end
+    mov x19, x0                 // x509
+    mov x0, x21
+    mov x1, x19
+    bl Lcall_X509_STORE_add_cert
+    mov x0, x19
+    bl Lcall_X509_free
+    add w22, w22, #1
+    b .Lpcs_loop
+.Lpcs_end:
+    bl Lcall_ERR_clear_error
+    mov x0, x20
+    bl Lcall_BIO_free
+    cbz w22, .Lpcs_err
+    mov x0, #0
+    b .Lpcs_done
+.Lpcs_free_bio:
+    mov x0, x20
+    bl Lcall_BIO_free
+.Lpcs_err:
+    mov x0, #-22
+.Lpcs_done:
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// .Ltls_load_pem_identity(x0=ctx, x1=cert_ptr, x2=cert_len, x3=key_ptr, x4=key_len) -> 0 or -22
+.Ltls_load_pem_identity:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0                 // ctx
+    mov x21, x3                 // key_ptr
+    mov x22, x4                 // key_len
+    mov x0, x1
+    mov w1, w2
+    bl Lcall_BIO_new_mem_buf
+    cbz x0, .Lpid_err
+    mov x20, x0                 // cert_bio
+    // Leaf certificate
+    mov x1, #0
+    adr x2, .Ltls_null
+    mov x3, #0
+    bl Lcall_PEM_read_bio_X509
+    cbz x0, .Lpid_free_cbio
+    mov x23, x0
+    mov x0, x19
+    mov x1, x23
+    bl Lcall_SSL_CTX_use_certificate
+    mov w24, w0
+    mov x0, x23
+    bl Lcall_X509_free
+    cmp w24, #1
+    b.ne .Lpid_free_cbio
+    // Extra chain certificates
+.Lpid_chain:
+    mov x0, x20
+    mov x1, #0
+    adr x2, .Ltls_null
+    mov x3, #0
+    bl Lcall_PEM_read_bio_X509
+    cbz x0, .Lpid_chain_done
+    mov x23, x0
+    mov x0, x19
+    mov w1, #14                 // SSL_CTRL_EXTRA_CHAIN_CERT
+    mov x2, #0
+    mov x3, x23
+    bl Lcall_SSL_CTX_ctrl
+    cbnz x0, .Lpid_chain
+    mov x0, x23
+    bl Lcall_X509_free
+    b .Lpid_free_cbio
+.Lpid_chain_done:
+    bl Lcall_ERR_clear_error
+    mov x0, x20
+    bl Lcall_BIO_free
+    // Private key
+    mov x0, x21
+    mov w1, w22
+    bl Lcall_BIO_new_mem_buf
+    cbz x0, .Lpid_err
+    mov x20, x0                 // key_bio
+    mov x1, #0
+    adr x2, .Ltls_null
+    mov x3, #0
+    bl Lcall_PEM_read_bio_PrivateKey
+    cbz x0, .Lpid_free_cbio
+    mov x23, x0
+    mov x0, x19
+    mov x1, x23
+    bl Lcall_SSL_CTX_use_PrivateKey
+    mov w24, w0
+    mov x0, x23
+    bl Lcall_EVP_PKEY_free
+    mov x0, x20
+    bl Lcall_BIO_free
+    cmp w24, #1
+    b.ne .Lpid_err
+    mov x0, x19
+    bl Lcall_SSL_CTX_check_private_key
+    cmp w0, #1
+    b.ne .Lpid_err
+    mov x0, #0
+    b .Lpid_done
+.Lpid_free_cbio:
+    mov x0, x20
+    bl Lcall_BIO_free
+.Lpid_err:
+    mov x0, #-22
+.Lpid_done:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// io_tls_make_mem(mode, cert_or_ca_buf, cert_len, key_buf, key_len) -> handle or -errno
+.globl _rush_io_tls_make_mem
+_rush_io_tls_make_mem:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0                 // mode
+    mov x20, x1                 // cert_or_ca_buf
+    mov x21, x2                 // cert_len
+    mov x22, x3                 // key_buf
+    mov x23, x4                 // key_len
+    mov x24, #0                 // ctx
+    cmp x19, #3
+    b.hi .Lmm_err
+    bl .Ltls_resolve
+    cbnz x0, .Lmm_done
+    bl Lcall_ERR_clear_error
+    cbnz x19, 1f
+    bl Lcall_TLS_server_method
+    b 2f
+1:
+    bl Lcall_TLS_client_method
+2:
+    bl Lcall_SSL_CTX_new
+    cbz x0, .Lmm_err
+    mov x24, x0
+    mov w1, #123                // SSL_CTRL_SET_MIN_PROTO_VERSION
+    mov w2, #0x303              // TLS 1.2+
+    mov x3, #0
+    bl Lcall_SSL_CTX_ctrl
+    cbz x0, .Lmm_err
+    mov x0, x24
+    mov w1, #33                 // SSL_CTRL_MODE
+    mov w2, #19
+    mov x3, #0
+    bl Lcall_SSL_CTX_ctrl
+    cbnz x19, .Lmm_client
+    mov x0, x24
+    adr x1, .Ltls_null
+    bl Lcall_SSL_CTX_set_default_passwd_cb
+    mov x0, x20
+    mov x1, x21
+    bl .Ltls_buf_slice
+    cbz x0, .Lmm_err
+    mov x20, x0
+    mov x0, x22
+    mov x1, x23
+    bl .Ltls_buf_slice
+    cbz x0, .Lmm_err
+    mov x3, x0
+    mov x0, x24
+    mov x1, x20
+    mov x2, x21
+    mov x4, x23
+    bl .Ltls_load_pem_identity
+    cbnz x0, .Lmm_err
+    b .Lmm_reg
+.Lmm_client:
+    cmp x19, #2
+    b.eq .Lmm_reg
+    mov x0, x24
+    mov w1, #1                  // SSL_VERIFY_PEER
+    mov x2, #0
+    bl Lcall_SSL_CTX_set_verify
+    cmp x19, #3
+    b.eq .Lmm_default
+    mov x0, x20
+    mov x1, x21
+    bl .Ltls_buf_slice
+    cbz x0, .Lmm_err
+    mov x1, x0
+    mov x0, x24
+    mov x2, x21
+    bl .Ltls_load_pem_certs_to_store
+    cbnz x0, .Lmm_err
+    b .Lmm_reg
+.Lmm_default:
+    mov x0, x24
+    bl Lcall_SSL_CTX_set_default_verify_paths
+    cmp w0, #1
+    b.ne .Lmm_err
+.Lmm_reg:
+    mov x0, x24
+    mov x1, x19
+    mov x2, #0
+    bl .Ltls_register
+    tbz x0, #63, .Lmm_done
+.Lmm_err:
+    cbz x24, 3f
+    mov x0, x24
+    bl Lcall_SSL_CTX_free
+3:
+    mov x0, #-22
+.Lmm_done:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// io_tls_set_identity(ctx_handle, cert_buf, cert_len, key_buf, key_len) -> 0 or -22
+.globl _rush_io_tls_set_identity
+_rush_io_tls_set_identity:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, x4
+    mov x0, x19
+    bl .Ltls_get
+    cbz x0, .Lsi_err
+    cmp x1, #4
+    b.hs .Lsi_err
+    mov x24, x0                 // ctx
+    mov x0, x20
+    mov x1, x21
+    bl .Ltls_buf_slice
+    cbz x0, .Lsi_err
+    mov x20, x0                 // cert_ptr
+    mov x0, x22
+    mov x1, x23
+    bl .Ltls_buf_slice
+    cbz x0, .Lsi_err
+    mov x3, x0                  // key_ptr
+    mov x0, x24
+    mov x1, x20
+    mov x2, x21
+    mov x4, x23
+    bl .Ltls_load_pem_identity
+    b .Lsi_done
+.Lsi_err:
+    mov x0, #-22
+.Lsi_done:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// io_tls_set_client_ca(ctx_handle, ca_buf, ca_len, require_client_cert) -> 0 or -22
+.globl _rush_io_tls_set_client_ca
+_rush_io_tls_set_client_ca:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x1                 // ca_buf
+    mov x20, x2                 // ca_len
+    mov x21, x3                 // require
+    bl .Ltls_get
+    cbz x0, .Lsc_err
+    cmp x1, #4
+    b.hs .Lsc_err
+    mov x22, x0                 // ctx
+    mov x0, x19
+    mov x1, x20
+    bl .Ltls_buf_slice
+    cbz x0, .Lsc_err
+    mov x1, x0
+    mov x0, x22
+    mov x2, x20
+    bl .Ltls_load_pem_certs_to_store
+    cbnz x0, .Lsc_err
+    mov x0, x22
+    mov w9, #1                  // SSL_VERIFY_PEER
+    mov w10, #3                 // SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT
+    cmp x21, #0
+    csel w1, w10, w9, ne
+    mov x2, #0
+    bl Lcall_SSL_CTX_set_verify
+    mov x0, #0
+    b .Lsc_done
+.Lsc_err:
+    mov x0, #-22
+.Lsc_done:
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// io_tls_peer_cert(session_handle, out_der_buf, max_len) -> der_len, 0 if none, -106 if small, -22 bad
+.globl _rush_io_tls_peer_cert
+_rush_io_tls_peer_cert:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x1                 // out_der_buf
+    mov x20, x2                 // max_len
+    cbz x19, .Lpc_bad
+    cmp x20, #0
+    b.le .Lpc_bad
+    ldr x9, [x19, #BUF_ES_OFF]
+    cmp x9, #1
+    b.ne .Lpc_bad
+    ldr x9, [x19, #BUF_LEN_OFF]
+    cmp x20, x9
+    b.hi .Lpc_bad
+    bl .Ltls_get
+    cbz x0, .Lpc_bad
+    cmp x1, #4
+    b.ne .Lpc_bad
+    bl Lcall_SSL_get1_peer_certificate
+    cbz x0, .Lpc_none
+    mov x21, x0                 // x509
+    mov x1, #0
+    bl Lcall_i2d_X509
+    cmp w0, #0
+    b.le .Lpc_free_err
+    sxtw x22, w0
+    cmp x22, x20
+    b.gt .Lpc_free_cap
+    ldr x9, [x19, #BUF_DATA_OFF]
+    str x9, [sp, #48]
+    mov x0, x21
+    add x1, sp, #48
+    bl Lcall_i2d_X509
+    mov w22, w0
+    mov x0, x21
+    bl Lcall_X509_free
+    sxtw x0, w22
+    b .Lpc_done
+.Lpc_free_cap:
+    mov x0, x21
+    bl Lcall_X509_free
+    mov x0, #-106
+    b .Lpc_done
+.Lpc_free_err:
+    mov x0, x21
+    bl Lcall_X509_free
+.Lpc_bad:
+    mov x0, #-22
+    b .Lpc_done
+.Lpc_none:
+    mov x0, #0
+.Lpc_done:
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// io_tls_info(session_handle, kind) -> str (kind: 0=version, 1=cipher)
+.globl _rush_io_tls_info
+_rush_io_tls_info:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x1                 // kind
+    bl .Ltls_get
+    cbz x0, .Lti_empty
+    cmp x1, #4
+    b.ne .Lti_empty
+    cbz x19, .Lti_ver
+    cmp x19, #1
+    b.ne .Lti_empty
+    bl Lcall_SSL_get_current_cipher
+    cbz x0, .Lti_empty
+    bl Lcall_SSL_CIPHER_get_name
+    b .Lti_copy
+.Lti_ver:
+    bl Lcall_SSL_get_version
+.Lti_copy:
+    cbz x0, .Lti_empty
+    mov x19, x0                 // cstr
+    bl _strlen
+    cbz x0, .Lti_empty
+    mov x20, x0                 // len
+    add x0, x20, #9
+    bl _rush_io_region_alloc
+    cbz x0, .Lti_empty
+    str x20, [x0], #8
+    strb wzr, [x0, x20]
+    mov x1, x19
+    mov x2, x20
+    bl _memcpy
+    sub x0, x0, #8
+    b .Lti_done
+.Lti_empty:
+    adrp x0, .Ltls_empty_str@PAGE
+    add x0, x0, .Ltls_empty_str@PAGEOFF
+.Lti_done:
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret

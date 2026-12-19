@@ -345,7 +345,13 @@ pub fn matvec_into(m: Matrix, v: f64_buf, mut out: f64_buf) -> int {
 pub fn matvec(m: Matrix, v: f64_buf) -> f64_buf {
   if !matrix_valid(m) || len(v)!=m.cols {return f64_buf(0)}
   mut result=f64_buf(m.rows)
-  if !matvec_into(m,v,result) {return f64_buf(0)}
+  if len(result)!=m.rows {return f64_buf(0)}
+  for i in irange(0,m.rows) {
+    mut sum=0.0
+    let start=i*m.cols
+    for j in irange(0,m.cols) {sum+=m.data[start+j]*v[j]}
+    result[i]=sum
+  }
   return result
 }
 
@@ -381,11 +387,13 @@ pub fn matmul_into(a: Matrix, b: Matrix, mut out: Matrix) -> int {
 /// - `Matrix { rows: 0, cols: 0, ... }` — invalid dimensions or multiplication overflow
 pub fn matmul(a: Matrix, b: Matrix) -> Matrix {
   if !matrix_valid(a) || !matrix_valid(b) || a.cols!=b.rows || a.rows>33554432/b.cols {
-    return matrix(0,0,f64_buf(0))
+    return Matrix{rows:0,cols:0,data:f64_buf(0)}
   }
-  mut out=matrix(a.rows,b.cols,f64_buf(a.rows*b.cols))
-  if !matmul_into(a,b,out) {return matrix(0,0,f64_buf(0))}
-  return out
+  mut buf=f64_buf(a.rows*b.cols)
+  if len(buf)!=a.rows*b.cols || !f64_matmul(a.data,b.data,buf,a.rows,a.cols,b.cols) {
+    return Matrix{rows:0,cols:0,data:f64_buf(0)}
+  }
+  return Matrix{rows:a.rows,cols:b.cols,data:buf}
 }
 
 /// Allocates and returns the transpose of matrix `a`.
@@ -399,13 +407,35 @@ pub fn matmul(a: Matrix, b: Matrix) -> Matrix {
 /// ## Errors
 /// - `Matrix { rows: 0, cols: 0, ... }` — invalid input matrix
 pub fn transpose(a: Matrix) -> Matrix {
-  if !matrix_valid(a) {return matrix(0,0,f64_buf(0))}
-  mut out=matrix(a.cols,a.rows,f64_buf(len(a.data)))
-  if !matrix_valid(out) {return out}
-  for i in irange(0,a.rows) {
-    for j in irange(0,a.cols) {out.data[j*a.rows+i]=a.data[i*a.cols+j]}
+  if !matrix_valid(a) {return Matrix{rows:0,cols:0,data:f64_buf(0)}}
+  let rows=a.rows
+  let cols=a.cols
+  mut buf=f64_buf(rows*cols)
+  if len(buf)!=rows*cols {return Matrix{rows:0,cols:0,data:f64_buf(0)}}
+  if rows>=32 && cols>=32 {
+    mut ii=0
+    while ii<rows {
+      mut iend=ii+16
+      if iend>rows {iend=rows}
+      mut jj=0
+      while jj<cols {
+        mut jend=jj+16
+        if jend>cols {jend=cols}
+        for i in irange(ii,iend) {
+          let srow=i*cols
+          for j in irange(jj,jend) {buf[j*rows+i]=a.data[srow+j]}
+        }
+        jj+=16
+      }
+      ii+=16
+    }
+  } else {
+    for i in irange(0,rows) {
+      let srow=i*cols
+      for j in irange(0,cols) {buf[j*rows+i]=a.data[srow+j]}
+    }
   }
-  return out
+  return Matrix{rows:cols,cols:rows,data:buf}
 }
 
 /// Solves square linear system `a * x = b` via Gaussian elimination with partial pivoting.
@@ -428,43 +458,44 @@ pub fn solve(a: Matrix, b: f64_buf) -> f64_buf {
     return f64_buf(0)
   }
   for k in irange(0,n) {
+    let row_k=k*n
     mut pivot=k
-    mut best=abs(u[k*n+k])
+    mut best=abs(u[row_k+k])
     for i in irange(k+1,n) {
       let v=abs(u[i*n+k])
       if v>best {best=v;pivot=i}
     }
     if !finite(best) || best<=0.000000000000001 {return f64_buf(0)}
     if pivot!=k {
+      let row_p=pivot*n
       for j in irange(k,n) {
-        let tmp=u[k*n+j]
-        u[k*n+j]=u[pivot*n+j]
-        u[pivot*n+j]=tmp
+        let tmp=u[row_k+j]
+        u[row_k+j]=u[row_p+j]
+        u[row_p+j]=tmp
       }
       let t=rhs[k]
       rhs[k]=rhs[pivot]
       rhs[pivot]=t
     }
-    let diag=u[k*n+k]
+    let diag=u[row_k+k]
     for i in irange(k+1,n) {
-      let factor=u[i*n+k]/diag
-      u[i*n+k]=0.0
-      for j in irange(k+1,n) {u[i*n+j]-=factor*u[k*n+j]}
+      let row_i=i*n
+      let factor=u[row_i+k]/diag
+      for j in irange(k+1,n) {u[row_i+j]-=factor*u[row_k+j]}
       rhs[i]-=factor*rhs[k]
     }
   }
-  mut x=f64_buf(n)
-  if len(x)!=n {return f64_buf(0)}
   mut i=n
   while i {
     i-=1
+    let row_i=i*n
     mut sum=rhs[i]
-    for j in irange(i+1,n) {sum-=u[i*n+j]*x[j]}
-    let val=sum/u[i*n+i]
+    for j in irange(i+1,n) {sum-=u[row_i+j]*rhs[j]}
+    let val=sum/u[row_i+i]
     if !finite(val) {return f64_buf(0)}
-    x[i]=val
+    rhs[i]=val
   }
-  return x
+  return rhs
 }
 
 /// Checks whether scalar `x` is finite (neither `NaN` nor `+/-infinity`).
@@ -621,4 +652,194 @@ impl Vec4 {
     /// ## Returns
     /// - `Vec4` — scaled vector
     fn scale(self, s: float) -> Vec4 { return vec4(self.x * s, self.y * s, self.z * s, self.w * s) }
+}
+
+// ===========================================================================
+// Integer & Floating-Point Numeric Utilities (#265)
+// ===========================================================================
+
+/// Returns the smaller of two 64-bit integers.
+///
+/// ## Params
+/// - `a: int` — first value
+/// - `b: int` — second value
+///
+/// ## Returns
+/// - `int` — minimum of `a` and `b`
+pub fn min_i64(a: int, b: int) -> int {
+    if a < b { return a }
+    return b
+}
+
+/// Returns the larger of two 64-bit integers.
+///
+/// ## Params
+/// - `a: int` — first value
+/// - `b: int` — second value
+///
+/// ## Returns
+/// - `int` — maximum of `a` and `b`
+pub fn max_i64(a: int, b: int) -> int {
+    if a > b { return a }
+    return b
+}
+
+/// Returns the absolute value of `x`.
+///
+/// ## Params
+/// - `x: int` — input integer
+///
+/// ## Returns
+/// - `int` — non-negative magnitude (wraps at `INT64_MIN`)
+pub fn abs_i64(x: int) -> int {
+    if x < 0 { return 0 - x }
+    return x
+}
+
+/// Clamps integer `x` to the inclusive range `[lo, hi]`.
+///
+/// ## Params
+/// - `x: int` — input integer
+/// - `lo: int` — lower bound
+/// - `hi: int` — upper bound
+///
+/// ## Returns
+/// - `int` — clamped integer
+pub fn clamp_i64(x: int, lo: int, hi: int) -> int {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+
+/// Computes the greatest common divisor of `a0` and `b0`.
+///
+/// ## Params
+/// - `a0: int` — first integer
+/// - `b0: int` — second integer
+///
+/// ## Returns
+/// - `int` — non-negative GCD
+pub fn gcd(a0: int, b0: int) -> int {
+    mut a = a0
+    mut b = b0
+    while b != 0 {
+        let t = a % b
+        a = b
+        b = t
+    }
+    return abs_i64(a)
+}
+
+/// Computes the least common multiple of `a` and `b` (0 if either is 0).
+///
+/// ## Params
+/// - `a: int` — first integer
+/// - `b: int` — second integer
+///
+/// ## Returns
+/// - `int` — non-negative LCM
+pub fn lcm(a: int, b: int) -> int {
+    if a == 0 || b == 0 { return 0 }
+    return abs_i64((a / gcd(a, b)) * b)
+}
+
+/// Returns `1` if `x` is a positive power of two, else `0`.
+///
+/// ## Params
+/// - `x: int` — integer to test
+///
+/// ## Returns
+/// - `int` — `1` if power of two, `0` otherwise
+pub fn is_pow2(x: int) -> int {
+    if x > 0 && (x & (x - 1)) == 0 { return 1 }
+    return 0
+}
+
+/// Returns the smallest power of two greater than or equal to `x` (minimum 1).
+///
+/// ## Params
+/// - `x: int` — lower bound
+///
+/// ## Returns
+/// - `int` — power of two `>= x`
+pub fn next_pow2(x: int) -> int {
+    if x <= 1 { return 1 }
+    mut p = 1
+    while p < x {
+        if p > 4611686018427387903 { return p }
+        p = p * 2
+    }
+    return p
+}
+
+/// Returns normalized interpolation parameter `t` such that `lerp(a, b, t) == v`.
+///
+/// ## Params
+/// - `a: float` — start value
+/// - `b: float` — end value
+/// - `v: float` — sample value
+///
+/// ## Returns
+/// - `float` — parameter `t` (returns `0.0` when `a == b`)
+pub fn inverse_lerp(a: float, b: float, v: float) -> float {
+    let d = b - a
+    if d == 0.0 { return 0.0 }
+    return (v - a) / d
+}
+
+/// Evaluates cubic Hermite smoothstep interpolation on `[edge0, edge1]`.
+///
+/// ## Params
+/// - `edge0: float` — lower edge
+/// - `edge1: float` — upper edge
+/// - `x: float` — input scalar
+///
+/// ## Returns
+/// - `float` — smoothed value in `[0.0, 1.0]`
+pub fn smoothstep(edge0: float, edge1: float, x: float) -> float {
+    let t = clamp(inverse_lerp(edge0, edge1, x), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+}
+
+/// Returns `1` if `|a - b| <= eps`, else `0`.
+///
+/// ## Params
+/// - `a: float` — first value
+/// - `b: float` — second value
+/// - `eps: float` — absolute tolerance
+///
+/// ## Returns
+/// - `int` — `1` if within tolerance, `0` otherwise
+pub fn approx_eq(a: float, b: float, eps: float) -> int {
+    let d = a - b
+    if d < 0.0 {
+        if (0.0 - d) <= eps { return 1 }
+        return 0
+    }
+    if d <= eps { return 1 }
+    return 0
+}
+
+/// Returns `1` if `x` is NaN, else `0`.
+///
+/// ## Params
+/// - `x: float` — value to test
+///
+/// ## Returns
+/// - `int` — `1` if NaN, `0` otherwise
+pub fn is_nan(x: float) -> int {
+    if x != x { return 1 }
+    return 0
+}
+
+/// Returns `1` if `x` is positive or negative infinity, else `0`.
+///
+/// ## Params
+/// - `x: float` — value to test
+///
+/// ## Returns
+/// - `int` — `1` if infinite, `0` otherwise
+pub fn is_inf(x: float) -> int {
+    if x == x && finite(x) == 0 { return 1 }
+    return 0
 }

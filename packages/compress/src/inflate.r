@@ -8,6 +8,7 @@ struct InflateWork {
     dist_cnt: i64_buf,
     dist_sym: i64_buf,
     lens: i64_buf,
+    offs: i64_buf,
     cl_order: i64_buf,
     l_base: i64_buf,
     l_ext: i64_buf,
@@ -67,6 +68,7 @@ fn compress_inflate_work_new(src_off: int, src_end: int) -> InflateWork {
         dist_cnt: i64_buf(16),
         dist_sym: i64_buf(32),
         lens: i64_buf(320),
+        offs: i64_buf(16),
         cl_order: cl,
         l_base: lb,
         l_ext: le,
@@ -104,12 +106,12 @@ fn compress_inf_align(mut bs: i64_buf) -> int {
 fn compress_inf_construct_off(
     mut count: i64_buf,
     mut symbol: i64_buf,
+    mut offs: i64_buf,
     lengths: i64_buf,
     l_off: int,
     n: int
 ) -> int {
-    mut i = 0
-    while i < 16 { count[i] = 0; i += 1 }
+    buf_fill(count, 0)
     mut s = 0
     while s < n {
         let lv = lengths[l_off + s]
@@ -126,7 +128,6 @@ fn compress_inf_construct_off(
         if left < 0 { return -1 }
         l += 1
     }
-    mut offs = i64_buf(16)
     offs[1] = 0
     l = 1
     while l < 15 {
@@ -146,21 +147,33 @@ fn compress_inf_construct_off(
 }
 
 fn compress_inf_decode(src: u8_buf, mut bs: i64_buf, count: i64_buf, symbol: i64_buf) -> int {
+    mut val = bs[1]
+    mut cnt = bs[2]
+    mut p = bs[0]
+    let end = bs[3]
     mut code = 0
     mut first = 0
     mut index = 0
     mut l = 1
     while l <= 15 {
-        let bit = compress_inf_bits(src, bs, 1)
-        if bit < 0 { return -1 }
-        code = code + bit
+        if cnt == 0 {
+            if p >= end { return -1 }
+            val = src[p] & 255
+            p += 1
+            cnt = 8
+        }
+        code = code + (val & 1)
+        val = val >> 1
+        cnt -= 1
         let c = count[l]
         if code - c < first {
+            bs[0] = p
+            bs[1] = val
+            bs[2] = cnt
             return symbol[index + (code - first)]
         }
         index += c
-        first += c
-        first = first << 1
+        first = (first + c) << 1
         code = code << 1
         l += 1
     }
@@ -170,6 +183,7 @@ fn compress_inf_decode(src: u8_buf, mut bs: i64_buf, count: i64_buf, symbol: i64
 fn compress_inf_codes(
     src: u8_buf,
     mut dst: u8_buf,
+    dst_off: int,
     out_pos: int,
     max_out: int,
     mut w: InflateWork
@@ -195,14 +209,19 @@ fn compress_inf_codes(
             let db = compress_inf_bits(src, w.bs, w.d_ext[dsym])
             if db < 0 { return compress_err() }
             let dist = w.d_base[dsym] + db
-            if dist <= 0 || dist > op || op + length > max_out {
+            if dist <= 0 || dist > op - dst_off || op + length > max_out {
                 return compress_err()
             }
-            mut k = 0
-            while k < length {
-                dst[op] = dst[op - dist]
-                op += 1
-                k += 1
+            if dist >= length {
+                buf_copy(dst, op, dst, op - dist, length)
+                op += length
+            } else {
+                mut k = 0
+                while k < length {
+                    dst[op] = dst[op - dist]
+                    op += 1
+                    k += 1
+                }
             }
         }
     }
@@ -219,6 +238,7 @@ pub fn inflate_raw_into(
     mut out_end_pos: i64_buf
 ) -> int {
     if n <= 0 || off < 0 || off + n > len(src) { return compress_err() }
+    if dst_off < 0 || max_out < 0 || dst_off > len(dst) { return compress_err() }
     mut cap = dst_off + max_out
     if cap > len(dst) { cap = len(dst) }
     mut w = compress_inflate_work_new(off, off + n)
@@ -249,15 +269,15 @@ pub fn inflate_raw_into(
             while i < 256 { w.lens[i] = 9; i += 1 }
             while i < 280 { w.lens[i] = 7; i += 1 }
             while i < 288 { w.lens[i] = 8; i += 1 }
-            if compress_inf_construct_off(w.len_cnt, w.len_sym, w.lens, 0, 288) < 0 {
+            if compress_inf_construct_off(w.len_cnt, w.len_sym, w.offs, w.lens, 0, 288) < 0 {
                 return compress_err()
             }
             i = 0
             while i < 30 { w.lens[i] = 5; i += 1 }
-            if compress_inf_construct_off(w.dist_cnt, w.dist_sym, w.lens, 0, 30) < 0 {
+            if compress_inf_construct_off(w.dist_cnt, w.dist_sym, w.offs, w.lens, 0, 30) < 0 {
                 return compress_err()
             }
-            op = compress_inf_codes(src, dst, op, cap, w)
+            op = compress_inf_codes(src, dst, dst_off, op, cap, w)
             if op < 0 { return compress_err() }
         } else if btype == 2 {
             let nlen = compress_inf_bits(src, w.bs, 5) + 257
@@ -275,7 +295,7 @@ pub fn inflate_raw_into(
                 w.lens[w.cl_order[idx]] = 0
                 idx += 1
             }
-            if compress_inf_construct_off(w.len_cnt, w.len_sym, w.lens, 0, 19) < 0 {
+            if compress_inf_construct_off(w.len_cnt, w.len_sym, w.offs, w.lens, 0, 19) < 0 {
                 return compress_err()
             }
             let total = nlen + ndist
@@ -316,13 +336,13 @@ pub fn inflate_raw_into(
                 }
             }
             if w.lens[256] == 0 { return compress_err() }
-            if compress_inf_construct_off(w.len_cnt, w.len_sym, w.lens, 0, nlen) < 0 {
+            if compress_inf_construct_off(w.len_cnt, w.len_sym, w.offs, w.lens, 0, nlen) < 0 {
                 return compress_err()
             }
-            if compress_inf_construct_off(w.dist_cnt, w.dist_sym, w.lens, nlen, ndist) < 0 {
+            if compress_inf_construct_off(w.dist_cnt, w.dist_sym, w.offs, w.lens, nlen, ndist) < 0 {
                 return compress_err()
             }
-            op = compress_inf_codes(src, dst, op, cap, w)
+            op = compress_inf_codes(src, dst, dst_off, op, cap, w)
             if op < 0 { return compress_err() }
         } else {
             return compress_err()

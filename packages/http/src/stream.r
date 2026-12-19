@@ -164,6 +164,7 @@ fn http_stream_open_core(
                         else {
                             let hmo = http_rem_timeout_ms(total_deadline, c.cfg.connect_timeout_ms)
                             if io_tls_net(tls, 0, ex.req_buf, 0, 0, hmo) != 1 { err = -108 }
+                            else if http_verify_tls_pin(tls, c.factory.pin_sha256) == 0 { err = -108 }
                         }
                     }
                 }

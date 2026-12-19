@@ -126,6 +126,8 @@ fn http_build_request(
     mut ex: HttpExchange
 ) -> int {
     let mstr = http_method_str(method)
+    if http_has_ctl_or_sp(path) != 0 || http_has_ctl_or_sp(c.cfg.host) != 0 { return -105 }
+    if http_has_ctl(c.cfg.user_agent) != 0 || http_has_ctl(c.cfg.proxy.auth) != 0 || http_has_ctl(content_type) != 0 { return -105 }
     let plen = len(path)
     let hlen = len(c.cfg.host)
     let ualen = len(c.cfg.user_agent)
@@ -486,8 +488,10 @@ fn http_wire_write_span_ct(
         }
         if wn > 0 {
             sent += wn
-        } else if wn == -60 || wn == 0 {
+        } else if wn == -60 {
             // retry slice
+        } else if wn == 0 {
+            return -32
         } else {
             return -102
         }
@@ -894,6 +898,7 @@ fn http_client_send_inner(
                                 let hmo = http_rem_timeout_ms(total_deadline, c.cfg.connect_timeout_ms)
                                 let hs = io_tls_net(tls, 0, ex.req_buf, 0, 0, hmo)
                                 if hs != 1 { err = -108 }
+                                if err == 0 && http_verify_tls_pin(tls, c.factory.pin_sha256) == 0 { err = -108 }
                                 if err == 0 {
                                     let cr_tls = http_cts_cancel_reason_with_native(cts, ct)
                                     if cr_tls != 0 { ex.meta[19] = cr_tls; err = -110 }

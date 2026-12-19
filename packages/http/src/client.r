@@ -12,6 +12,7 @@ struct HttpFactory {
     proto_cache: Mutex<HttpProtoCache>,
     has_ca: int,
     ca_file: str,
+    pin_sha256: str,
     max_conns: int,
     clients_created: atomic_i64,
     h_box: Mutex<HttpHandlerBox>,
@@ -63,6 +64,7 @@ fn http_factory_build_core(
         proto_cache: http_proto_cache_new(),
         has_ca: has_ca,
         ca_file: ca_file,
+        pin_sha256: "",
         max_conns: mc,
         clients_created: atomic_i64(0),
         h_box: h_box,
@@ -76,6 +78,99 @@ pub fn http_factory_with_ca(max_conns: int, max_clients: int, ca_file: str) -> H
 
 pub fn http_factory() -> HttpFactory {
     return http_factory_with_ca(64, 64, "")
+}
+
+pub fn http_factory_with_tls_pem(
+    max_conns: int, max_clients: int,
+    ca_pem: str, client_cert_pem: str, client_key_pem: str,
+    pin_sha256: str
+) -> HttpFactory {
+    mut mc = max_conns
+    if mc < 4 { mc = 4 }
+    mut mcl = max_clients
+    if mcl < 4 { mcl = 4 }
+    mut h1p = http_factory_new(mc, mcl)
+    mut h1s = http_factory_new_tls(mc, mcl, 3, "")
+    mut h1d = http_factory_new_tls(mc, mcl, 2, "")
+    mut has_ca = 0
+    mut h1c = http_factory_new(1, 1)
+    mut h2c = 0
+    mut h3c = 0
+    if len(ca_pem) > 0 {
+        has_ca = 1
+        h1c = http_factory_new_tls_mem(mc, mcl, 1, ca_pem)
+        let cn = len(ca_pem)
+        mut cb = u8_buf(cn + 4)
+        u8_write_str(cb, 0, ca_pem)
+        h2c = io_tls_make_mem(1, cb, cn, u8_buf(0), 0)
+        if len(client_cert_pem) > 0 && len(client_key_pem) > 0 {
+            let _rc1 = http_factory_set_client_cert_pem(h1c, client_cert_pem, client_key_pem)
+            let ccn = len(client_cert_pem)
+            let ckn = len(client_key_pem)
+            mut ccb = u8_buf(ccn + 4)
+            mut ckb = u8_buf(ckn + 4)
+            u8_write_str(ccb, 0, client_cert_pem)
+            u8_write_str(ckb, 0, client_key_pem)
+            let _rc2 = io_tls_set_identity(h2c, ccb, ccn, ckb, ckn)
+            buf_fill(ckb, 0)
+        }
+    }
+    if len(pin_sha256) > 0 {
+        http_factory_set_pin_sha256(h1c, pin_sha256)
+        http_factory_set_pin_sha256(h1s, pin_sha256)
+        http_factory_set_pin_sha256(h1d, pin_sha256)
+    }
+    let h2s = io_tls_make(3, "", "")
+    let h2d = io_tls_make(2, "", "")
+    let h3s = http3_ctx_new(3, "", "")
+    let h3d = http3_ctx_new(2, "", "")
+    return HttpFactory {
+        h1_plain: h1p,
+        h1_tls_sys: h1s,
+        h1_tls_dev: h1d,
+        h1_tls_ca: h1c,
+        h2_tls_sys: h2s,
+        h2_tls_dev: h2d,
+        h2_tls_ca: h2c,
+        h3_ctx_sys: h3s,
+        h3_ctx_dev: h3d,
+        h3_ctx_ca: h3c,
+        proto_cache: http_proto_cache_new(),
+        has_ca: has_ca,
+        ca_file: "",
+        pin_sha256: pin_sha256,
+        max_conns: mc,
+        clients_created: atomic_i64(0),
+        h_box: http_hbox_new(),
+        h_count: atomic_i64(0)
+    }
+}
+
+pub fn http_factory_set_mtls_pem(mut f: HttpFactory, cert_pem: str, key_pem: str) -> int {
+    let cn = len(cert_pem)
+    let kn = len(key_pem)
+    if cn <= 0 || kn <= 0 { return -22 }
+    mut cb = u8_buf(cn + 4)
+    mut kb = u8_buf(kn + 4)
+    u8_write_str(cb, 0, cert_pem)
+    u8_write_str(kb, 0, key_pem)
+    mut rc = 0
+    if f.h1_tls_sys.tls_ctx > 0 { rc = io_tls_set_identity(f.h1_tls_sys.tls_ctx, cb, cn, kb, kn) }
+    if f.h1_tls_dev.tls_ctx > 0 { let _r = io_tls_set_identity(f.h1_tls_dev.tls_ctx, cb, cn, kb, kn) }
+    if f.has_ca != 0 && f.h1_tls_ca.tls_ctx > 0 { rc = io_tls_set_identity(f.h1_tls_ca.tls_ctx, cb, cn, kb, kn) }
+    if f.h2_tls_sys > 0 { let _r = io_tls_set_identity(f.h2_tls_sys, cb, cn, kb, kn) }
+    if f.h2_tls_dev > 0 { let _r = io_tls_set_identity(f.h2_tls_dev, cb, cn, kb, kn) }
+    if f.h2_tls_ca > 0 { let _r = io_tls_set_identity(f.h2_tls_ca, cb, cn, kb, kn) }
+    buf_fill(kb, 0)
+    return rc
+}
+
+pub fn http_factory_set_pin_sha256_all(mut f: HttpFactory, pin_hex: str) -> int {
+    f.pin_sha256 = pin_hex
+    http_factory_set_pin_sha256(f.h1_tls_sys, pin_hex)
+    http_factory_set_pin_sha256(f.h1_tls_dev, pin_hex)
+    http_factory_set_pin_sha256(f.h1_tls_ca, pin_hex)
+    return 0
 }
 
 fn http_factory_ref(f: HttpFactory) -> HttpFactory {
@@ -93,6 +188,7 @@ fn http_factory_ref(f: HttpFactory) -> HttpFactory {
         proto_cache: f.proto_cache,
         has_ca: f.has_ca,
         ca_file: f.ca_file,
+        pin_sha256: f.pin_sha256,
         max_conns: f.max_conns,
         clients_created: f.clients_created,
         h_box: f.h_box,
@@ -315,6 +411,12 @@ fn http_from_factory_v2_proxy(
             h2 = http2_connect_proxy(host, port, tls_ctx, ms, rs, proxy)
         } else {
             h2 = http2_connect(host, port, opts.tls, tls_ctx, ms, rs)
+        }
+        if opts.tls != 0 && h2.tls > 0 && len(f.pin_sha256) > 0 {
+            if http_verify_tls_pin(h2.tls, f.pin_sha256) == 0 {
+                http2_close(h2)
+                h2 = h2_conn_invalid(host, port, opts.tls)
+            }
         }
     }
     return http_from_factory_v2_from_conn(f, host, port, http_opts_copy(opts), h2, cli_slots, cli_cnt)
@@ -803,10 +905,11 @@ impl HttpFactory {
     }
 
     pub fn reap_idle(self) -> int {
-        mut n = http_factory_reap_idle(http_fac_mut_ref(self.h1_plain))
-        n += http_factory_reap_idle(http_fac_mut_ref(self.h1_tls_sys))
-        n += http_factory_reap_idle(http_fac_mut_ref(self.h1_tls_dev))
-        if self.has_ca != 0 { n += http_factory_reap_idle(http_fac_mut_ref(self.h1_tls_ca)) }
+        let idle_ms = 60000
+        mut n = http_factory_reap_idle(http_fac_mut_ref(self.h1_plain), idle_ms)
+        n += http_factory_reap_idle(http_fac_mut_ref(self.h1_tls_sys), idle_ms)
+        n += http_factory_reap_idle(http_fac_mut_ref(self.h1_tls_dev), idle_ms)
+        if self.has_ca != 0 { n += http_factory_reap_idle(http_fac_mut_ref(self.h1_tls_ca), idle_ms) }
         return n
     }
 

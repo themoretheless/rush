@@ -199,8 +199,8 @@ pub fn yr_str(src: u8_buf, mut r: YamlReader) -> int {
     let end = r.pos[1]
     let p = yaml_skip_spaces(src, r.pos[0], end)
     if p < end && (src[p] == 124 || src[p] == 62) {
-        let par_ind = p - r.pos[7]
-        let berr = yaml_parse_block_scalar(src, p, end, 0, r.scratch, 0, r.scratch_cap, r.tmp)
+        let key_ind = yaml_skip_spaces(src, r.pos[7], end) - r.pos[7]
+        let berr = yaml_parse_block_scalar(src, p, end, key_ind, r.scratch, 0, r.scratch_cap, r.tmp)
         if berr != 0 { r.pos[2] = berr; return 0 }
         r.pos[0] = r.tmp[0]
         r.pos[3] = 0
@@ -301,13 +301,13 @@ pub fn yr_skip_value(src: u8_buf, mut r: YamlReader, parent_indent: int) -> int 
                 r.pos[0] = yaml_after_eol(src, q + 1, end)
                 return 1
             }
-            let err = yaml_unescape_dquote(src, p + 1, end, r.scratch, 0, r.scratch_cap, r.tmp)
+            let err = yaml_validate_dquote(src, p + 1, end, r.tmp)
             if err != 0 { r.pos[2] = err; return 0 }
             r.pos[0] = yaml_after_eol(src, r.tmp[0], end)
             return 1
         }
         if ch == 39 {
-            let err = yaml_parse_squote(src, p + 1, end, r.scratch, 0, r.scratch_cap, r.tmp)
+            let err = yaml_validate_squote(src, p + 1, end, r.tmp)
             if err != 0 { r.pos[2] = err; return 0 }
             r.pos[0] = yaml_after_eol(src, r.tmp[0], end)
             return 1

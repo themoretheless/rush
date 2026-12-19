@@ -30,9 +30,7 @@ fn buf_grow(mut b: Buf, need: int) {
     if nc < 64 { nc = 64 }
     while nc < want { nc = nc * 2 }
     mut nd = u8_buf(nc)
-    for i in irange(0, b.len) {
-        nd[i] = b.data[i]
-    }
+    if b.len > 0 { buf_copy(nd, 0, b.data, 0, b.len) }
     b.data = nd
     b.cap = nc
     return 0
@@ -73,9 +71,7 @@ fn buf_cstr(mut b: Buf, s: str) {
 fn buf_slice(mut b: Buf, src: u8_buf, off: int, n: int) {
     if n <= 0 { return 0 }
     buf_grow(b, n)
-    for i in irange(0, n) {
-        b.data[b.len + i] = src[off + i]
-    }
+    buf_copy(b.data, b.len, src, off, n)
     b.len = b.len + n
     return 0
 }
@@ -83,6 +79,10 @@ fn buf_slice(mut b: Buf, src: u8_buf, off: int, n: int) {
 fn buf_int(mut b: Buf, val0: int) {
     if val0 == 0 {
         buf_byte(b, 48)
+        return 0
+    }
+    if val0 == (1 << 63) {
+        buf_str(b, "-9223372036854775808")
         return 0
     }
     mut v = val0
@@ -109,22 +109,32 @@ fn buf_to_str(b: Buf) -> str {
     return io_string(b.data, 0, b.len)
 }
 
-fn str_eq(a: str, b: str) -> int {
-    let n = len(a)
-    if n != len(b) { return 0 }
-    if n == 0 { return 1 }
-    mut ba = u8_buf(n)
-    u8_write_str(ba, 0, a)
-    return u8_eq(ba, 0, n, b)
-}
-
 fn str_ends(s: str, sfx: str) -> int {
     let n = len(s)
     let m = len(sfx)
+    if m == 0 { return 1 }
     if n < m { return 0 }
-    mut bs = u8_buf(n)
-    u8_write_str(bs, 0, s)
-    return u8_eq(bs, n - m, m, sfx)
+    mut found = 0
+    region {
+        mut bs = u8_buf(n)
+        u8_write_str(bs, 0, s)
+        found = u8_eq(bs, n - m, m, sfx)
+    }
+    return found
+}
+
+fn str_contains(s: str, needle: str) -> int {
+    let n = len(s)
+    let m = len(needle)
+    if m == 0 { return 1 }
+    if m > n { return 0 }
+    mut found = 0
+    region {
+        mut b = u8_buf(n)
+        u8_write_str(b, 0, s)
+        if u8_find(b, 0, n, needle) >= 0 { found = 1 }
+    }
+    return found
 }
 
 fn str_cat2(a: str, b: str) -> str {
@@ -431,10 +441,13 @@ fn format_hex32(digest: u8_buf) -> str {
 fn build_archive(root: str, build: str, name: str) -> Buf {
     mut e = entries_new(128)
     entries_add(e, "bin/rush", join_path(build, "rush"))
-    entries_add(e, "bin/pkg", join_path(build, "pkg"))
-    entries_add(e, "bin/mcp", join_path(build, "mcp"))
-    entries_add(e, "bin/obj/aot_main.o", join_path(build, "obj/aot_main.o"))
-    entries_add(e, "bin/librush_asm.a", join_path(build, "librush_asm.a"))
+    entries_add(e, "libexec/pkg", join_path(build, "libexec/pkg"))
+    entries_add(e, "libexec/mcp", join_path(build, "libexec/mcp"))
+    entries_add(e, "libexec/doctor", join_path(build, "libexec/doctor"))
+    entries_add(e, "libexec/hub", join_path(build, "libexec/hub"))
+    entries_add(e, "include/rush.h", join_path(root, "include/rush.h"))
+    entries_add(e, "lib/aot_main.o", join_path(build, "obj/aot_main.o"))
+    entries_add(e, "lib/librush_asm.a", join_path(build, "librush_asm.a"))
     entries_add(e, "README.md", join_path(root, "docs/DISTRIBUTION.md"))
     entries_add(e, "VERSION", join_path(root, "VERSION"))
     entries_add(e, "docs/PACKAGES.md", join_path(root, "docs/PACKAGES.md"))
@@ -469,7 +482,7 @@ fn build_archive(root: str, build: str, name: str) -> Buf {
             content = buf_replace_all(content, "[План развития](PLAN.md)", "[Пакеты и Git](PACKAGES.md)")
         }
         mut mode = 420
-        if str_eq(key, "bin/rush") != 0 || str_eq(key, "bin/pkg") != 0 || str_eq(key, "bin/mcp") != 0 {
+        if str_eq(key, "bin/rush") != 0 || str_eq(key, "libexec/pkg") != 0 || str_eq(key, "libexec/mcp") != 0 || str_eq(key, "libexec/doctor") != 0 || str_eq(key, "libexec/hub") != 0 {
             mode = 493
         }
         write_tar_entry(tar, join_path(name, key), mode, content)
@@ -594,7 +607,35 @@ fn verify_archive(artifact_path: str, name: str, version: str) {
     let kit = join_path(dest, name)
     check_md_links_dir(kit)
 
+    // Ensure bin/ contains only rush (no PATH collisions) and internal files live in libexec/ and lib/.
+    assert(io_stat(join_path(kit, "bin/pkg"), 1) < 0, "Unexpected bin/pkg in distribution")
+    assert(io_stat(join_path(kit, "bin/mcp"), 1) < 0, "Unexpected bin/mcp in distribution")
+    assert(io_stat(join_path(kit, "bin/doctor"), 1) < 0, "Unexpected bin/doctor in distribution")
+    assert(io_stat(join_path(kit, "bin/hub"), 1) < 0, "Unexpected bin/hub in distribution")
+    assert(io_stat(join_path(kit, "libexec/pkg"), 1) >= 0, "Missing libexec/pkg in distribution")
+    assert(io_stat(join_path(kit, "libexec/mcp"), 1) >= 0, "Missing libexec/mcp in distribution")
+    assert(io_stat(join_path(kit, "libexec/doctor"), 1) >= 0, "Missing libexec/doctor in distribution")
+    assert(io_stat(join_path(kit, "libexec/hub"), 1) >= 0, "Missing libexec/hub in distribution")
+    assert(io_stat(join_path(kit, "include/rush.h"), 1) >= 0, "Missing include/rush.h in distribution")
+    assert(io_stat(join_path(kit, "lib/librush_asm.a"), 1) >= 0, "Missing lib/librush_asm.a in distribution")
+    assert(io_stat(join_path(kit, "lib/aot_main.o"), 1) >= 0, "Missing lib/aot_main.o in distribution")
+
     let cli = join_path(kit, "bin/rush")
+
+    // 1b. Check relocated `rush doctor`
+    mut c_doc = env_argv_start(kit, home)
+    buf_cstr(c_doc, cli)
+    buf_cstr(c_doc, "doctor")
+    let got_doc = run_capture(out_file, c_doc)
+    assert(str_contains(got_doc, "core toolchain OK") != 0, "Relocated rush doctor check failed")
+
+    // 1c. Check relocated `rush hub --help`
+    mut c_hub = env_argv_start(kit, home)
+    buf_cstr(c_hub, cli)
+    buf_cstr(c_hub, "hub")
+    buf_cstr(c_hub, "--help")
+    let got_hub = run_capture(out_file, c_hub)
+    assert(str_contains(got_hub, "Usage: rush hub") != 0, "Relocated rush hub --help check failed")
 
     // 2. Check version
     mut c_ver = env_argv_start(dest, home)

@@ -104,10 +104,15 @@ pub fn cancel_trigger(mut t: CancelToken) -> int {
 pub fn cancel_check(t: CancelToken) -> int {
   mut cur = t
   mut hops = 0
+  mut now_loaded = 0
+  mut now = 0
   while hops < 32 {
     if cur.cancelled { return 1 }
     if cur.budget_bytes > 0 && cur.used_bytes > cur.budget_bytes { return 1 }
-    if cur.deadline_ns > 0 && clock_ns() >= cur.deadline_ns { return 1 }
+    if cur.deadline_ns > 0 {
+      if !now_loaded { now = clock_ns(); now_loaded = 1 }
+      if now >= cur.deadline_ns { return 1 }
+    }
     if !cur.has_parent { return 0 }
     cur = cur.parent
     hops += 1
@@ -138,7 +143,7 @@ pub fn cancel_can_charge(mut t: CancelToken, bytes: int) -> int {
     cur = cur.parent
     hops += 1
   }
-  return 1
+  return 0
 }
 
 /// Adds `bytes` to `used_bytes` on `t` and every ancestor token.
@@ -173,7 +178,19 @@ pub fn cancel_apply_charge(mut t: CancelToken, bytes: int) -> int {
 /// ## Errors
 /// - `0` — negative `bytes`, already cancelled, or budget exceeded
 pub fn cancel_charge(mut t: CancelToken, bytes: int) -> int {
-  if cancel_check(t) || bytes < 0 { return 0 }
+  if bytes < 0 { return 0 }
+  if !t.has_parent {
+    if t.cancelled { return 0 }
+    if t.budget_bytes > 0 && t.used_bytes > t.budget_bytes { return 0 }
+    if t.deadline_ns > 0 && clock_ns() >= t.deadline_ns { return 0 }
+    if t.budget_bytes > 0 && bytes > t.budget_bytes - t.used_bytes {
+      t.cancelled = 1
+      return 0
+    }
+    t.used_bytes += bytes
+    return 1
+  }
+  if cancel_check(t) { return 0 }
   if !cancel_can_charge(t, bytes) { return 0 }
   return cancel_apply_charge(t, bytes)
 }
@@ -308,7 +325,7 @@ pub fn pipe_policy(q: PipeQueue) -> int { return q.policy }
 /// ## Errors
 /// - `0` — invalid queue or invalid policy
 pub fn pipe_set_policy(mut q: PipeQueue, policy: int) -> int {
-  if q.cap < 1 || policy < 0 || policy > 2 { return 0 }
+  if q.cap < 1 || len(q.data) != q.cap || policy < 0 || policy > 2 { return 0 }
   q.policy = policy
   return 1
 }
@@ -359,13 +376,15 @@ pub fn pipe_push(mut q: PipeQueue, value: float) -> int {
       q.dropped += 1
       return 1
     }
-    while q.count >= q.limit {
-      q.head = (q.head + 1) % q.cap
-      q.count -= 1
-      q.dropped += 1
-    }
+    let drop = q.count - q.limit + 1
+    mut nh = q.head + drop
+    if nh >= q.cap { nh -= q.cap }
+    q.head = nh
+    q.count -= drop
+    q.dropped += drop
   }
-  let tail = (q.head + q.count) % q.cap
+  mut tail = q.head + q.count
+  if tail >= q.cap { tail -= q.cap }
   q.data[tail] = value
   q.count += 1
   q.pushed += 1
@@ -405,7 +424,9 @@ pub fn pipe_pop_into(mut q: PipeQueue, mut out: f64_buf, pos: int) -> int {
   if q.cap < 1 || len(q.data) != q.cap || q.head < 0 || q.head >= q.cap || q.count < 1 || q.count > q.cap { return 0 }
   if pos < 0 || pos >= len(out) { return 0 }
   out[pos] = q.data[q.head]
-  q.head = (q.head + 1) % q.cap
+  mut nh = q.head + 1
+  if nh >= q.cap { nh = 0 }
+  q.head = nh
   q.count -= 1
   q.popped += 1
   return 1

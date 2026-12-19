@@ -1,6 +1,6 @@
 // Pure Rush replacement for tests/py/test_std_packages.py.
-// Runs workspace list/check, parallel JIT (and optional --aot) tests for all 17
-// workspace packages, and check builds for all 7 sub-packages.
+// Runs workspace list/check, parallel JIT (and optional --aot) tests for all 20
+// workspace packages, and check builds for all 8 sub-packages.
 //
 // Usage:
 //   build/rush --io --threads 8 tests/rush/test_std_packages.r -- <build_dir> [--aot]
@@ -402,9 +402,9 @@ let build = io_realpath(build_arg)
 assert(len(build) > 0, "Failed to resolve build dir")
 
 let rush_bin = join_path(build, "rush")
-let pkg_bin = join_path(build, "pkg")
+let pkg_bin = join_path(build, "libexec/pkg")
 assert(io_stat(rush_bin, 0) >= 0, "missing build/rush")
-assert(io_stat(pkg_bin, 0) >= 0, "missing build/pkg")
+assert(io_stat(pkg_bin, 0) >= 0, "missing build/libexec/pkg")
 
 mut tmp_b = buf_new(128)
 buf_str(tmp_b, "/tmp/rush_std_pkgs_")
@@ -440,7 +440,7 @@ while pos < ws_buf.len {
     }
     pos = eol + 1
 }
-assert(pkgs.count == 17, "expected 17 workspace packages")
+assert(pkgs.count == 20, "expected 20 workspace packages")
 
 // 2. workspace check
 mut cc = env_cwd(root)
@@ -487,6 +487,7 @@ str_list_push(subpkgs, "packages/time/bench")
 str_list_push(subpkgs, "packages/uuid/bench")
 str_list_push(subpkgs, "packages/yaml/bench")
 str_list_push(subpkgs, "packages/serde/cli")
+str_list_push(subpkgs, "packages/di/cli")
 str_list_push(subpkgs, "packages/hub/cli")
 
 struct JobEnv {
@@ -514,7 +515,7 @@ fn run_one_job(env: JobEnv, idx: int) -> int {
     return 0
 }
 
-// 5. Parallel worker pool across all 17 packages + 7 sub-packages
+// 5. Parallel worker pool across all 20 packages + 8 sub-packages
 let total = ordered.count + subpkgs.count
 let env = JobEnv {
     root: root,

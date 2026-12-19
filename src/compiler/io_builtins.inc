@@ -96,6 +96,11 @@ Lname_$0:
     IO_ENTRY tls_alpn, 11, 2, 0x80, TY_INT
     IO_ENTRY tls_proto,12, 1, 0, TY_STR
     IO_ENTRY_W tls_net, 10, 6, 0x700, TY_INT, 0x04
+    IO_ENTRY tls_make_mem,     15, 5, 0x07070, TY_INT
+    IO_ENTRY tls_set_identity, 19, 5, 0x07070, TY_INT
+    IO_ENTRY tls_set_client_ca,20, 4, 0x0070,  TY_INT
+    IO_ENTRY_W tls_peer_cert,  16, 3, 0x070,   TY_INT, 0x02
+    IO_ENTRY tls_info,         11, 2, 0,       TY_STR
     IO_ENTRY quic_ctx, 11, 4, 0x8880, TY_INT
     IO_ENTRY quic_listen,14, 3, 0x80, TY_INT
     IO_ENTRY quic_port,12, 1, 0, TY_INT

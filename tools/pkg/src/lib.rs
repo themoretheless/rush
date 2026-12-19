@@ -10,6 +10,7 @@ pub mod api;
 pub mod bundle;
 pub mod cache;
 pub mod core;
+pub mod crypto;
 pub mod git;
 pub mod hash;
 pub mod manifest;
@@ -34,6 +35,12 @@ pub use cache::{
 };
 pub use core::{
     ApiEpoch, Capability, CapabilitySet, CoreParseError, PackageId, PreRelease, Version, VersionReq,
+};
+pub use crypto::{
+    CryptoError, Ed25519Signature, Ed25519SigningKey, Ed25519VerifyingKey, PackageSignature,
+    X509Certificate, generate_self_signed_cert, parse_verifying_key_or_cert_pem, parse_x509_pem,
+    release_sig_message, sha512, sign_package_dir, verify_package_dir_signature, write_pem_file,
+    write_secret_pem_file,
 };
 pub use git::{
     GitDependencySpec, GitError, GitOid, GitPackageIndex, GitRef, GitStore, GitUrl,

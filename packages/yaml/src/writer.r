@@ -71,6 +71,10 @@ fn yw_write_indent(mut w: YamlWriter, n: int) -> int {
     let p = w.meta[0]
     if p + n > w.cap { w.meta[2] = 8; return 8 }
     mut i = 0
+    while i + 8 <= n {
+        u8_put_le(w.buf, p + i, 8, 2314885530818453536)
+        i += 8
+    }
     while i < n { w.buf[p + i] = 32; i += 1 }
     w.meta[0] = p + n
     return 0
@@ -437,8 +441,8 @@ fn yaml_hex_char(nibble: int) -> int {
     return 87 + nibble
 }
 
-// Checks whether src[off..off+n] can be emitted as an unquoted YAML plain scalar/key.
-// Returns 1 if safe as plain YAML, 0 if double-quoting is required.
+// Checks whether src[off..off+n] requires double-quoting as a YAML scalar/key.
+// Returns 0 if safe as plain YAML, 1 if double-quoting is required.
 fn yaml_needs_quotes(src: u8_buf, off: int, n: int, is_flow: int, is_key: int) -> int {
     if n <= 0 { return 1 }
     let c0 = src[off]
@@ -455,18 +459,19 @@ fn yaml_needs_quotes(src: u8_buf, off: int, n: int, is_flow: int, is_key: int) -
     // Keywords that YAML 1.2 Core Schema parses as non-strings (~, null, true, false, .inf, .nan)
     if n == 1 && c0 == 126 { return 1 }
     if n == 4 {
-        if u8_eq(src, off, 4, "null") != 0 || u8_eq(src, off, 4, "Null") != 0 || u8_eq(src, off, 4, "NULL") != 0 ||
-           u8_eq(src, off, 4, "true") != 0 || u8_eq(src, off, 4, "True") != 0 || u8_eq(src, off, 4, "TRUE") != 0 ||
-           u8_eq(src, off, 4, ".nan") != 0 || u8_eq(src, off, 4, ".inf") != 0 {
-            return 1
+        if c0 == 110 || c0 == 78 {
+            if u8_eq(src, off, 4, "null") != 0 || u8_eq(src, off, 4, "Null") != 0 || u8_eq(src, off, 4, "NULL") != 0 { return 1 }
+        } else if c0 == 116 || c0 == 84 {
+            if u8_eq(src, off, 4, "true") != 0 || u8_eq(src, off, 4, "True") != 0 || u8_eq(src, off, 4, "TRUE") != 0 { return 1 }
+        } else if c0 == 46 {
+            if u8_eq(src, off, 4, ".nan") != 0 || u8_eq(src, off, 4, ".inf") != 0 { return 1 }
         }
-    }
-    if n == 5 {
+    } else if n == 5 && (c0 == 102 || c0 == 70) {
         if u8_eq(src, off, 5, "false") != 0 || u8_eq(src, off, 5, "False") != 0 || u8_eq(src, off, 5, "FALSE") != 0 {
             return 1
         }
     }
-    // Numbers starting with digit or '+': quote if Core Schema would parse as number
+    // Numbers starting with digit or '+' or '.'
     if (c0 >= 48 && c0 <= 57) || c0 == 43 || c0 == 46 {
         return 1
     }
@@ -481,6 +486,39 @@ fn yaml_needs_quotes(src: u8_buf, off: int, n: int, is_flow: int, is_key: int) -
         i += 1
     }
     return 0
+}
+
+fn yw_emit_esc_byte(mut buf: u8_buf, p: int, cap: int, c: int) -> int {
+    if c == 34 || c == 92 {
+        if p + 2 > cap { return -8 }
+        buf[p] = 92; buf[p + 1] = c
+        return p + 2
+    }
+    if c == 10 {
+        if p + 2 > cap { return -8 }
+        buf[p] = 92; buf[p + 1] = 110
+        return p + 2
+    }
+    if c == 13 {
+        if p + 2 > cap { return -8 }
+        buf[p] = 92; buf[p + 1] = 114
+        return p + 2
+    }
+    if c == 9 {
+        if p + 2 > cap { return -8 }
+        buf[p] = 92; buf[p + 1] = 116
+        return p + 2
+    }
+    if c == 8 {
+        if p + 2 > cap { return -8 }
+        buf[p] = 92; buf[p + 1] = 98
+        return p + 2
+    }
+    if p + 6 > cap { return -8 }
+    buf[p] = 92; buf[p + 1] = 117; buf[p + 2] = 48; buf[p + 3] = 48
+    buf[p + 4] = yaml_hex_char(c >> 4)
+    buf[p + 5] = yaml_hex_char(c & 15)
+    return p + 6
 }
 
 fn yw_write_dquoted_span(mut w: YamlWriter, src: u8_buf, off: int, n: int) -> int {
@@ -520,28 +558,8 @@ fn yw_write_dquoted_span(mut w: YamlWriter, src: u8_buf, off: int, n: int) -> in
                         buf_copy(w.buf, p, src, clean_start, run)
                         p += run
                     }
-                    if c == 34 || c == 92 {
-                        if p + 2 > cap { w.meta[2] = 8; return 8 }
-                        w.buf[p] = 92; w.buf[p + 1] = c; p += 2
-                    } else if c == 10 {
-                        if p + 2 > cap { w.meta[2] = 8; return 8 }
-                        w.buf[p] = 92; w.buf[p + 1] = 110; p += 2
-                    } else if c == 13 {
-                        if p + 2 > cap { w.meta[2] = 8; return 8 }
-                        w.buf[p] = 92; w.buf[p + 1] = 114; p += 2
-                    } else if c == 9 {
-                        if p + 2 > cap { w.meta[2] = 8; return 8 }
-                        w.buf[p] = 92; w.buf[p + 1] = 116; p += 2
-                    } else if c == 8 {
-                        if p + 2 > cap { w.meta[2] = 8; return 8 }
-                        w.buf[p] = 92; w.buf[p + 1] = 98; p += 2
-                    } else {
-                        if p + 6 > cap { w.meta[2] = 8; return 8 }
-                        w.buf[p] = 92; w.buf[p + 1] = 117; w.buf[p + 2] = 48; w.buf[p + 3] = 48
-                        w.buf[p + 4] = yaml_hex_char(c >> 4)
-                        w.buf[p + 5] = yaml_hex_char(c & 15)
-                        p += 6
-                    }
+                    p = yw_emit_esc_byte(w.buf, p, cap, c)
+                    if p < 0 { w.meta[2] = 8; return 8 }
                     clean_start = s + 1
                 }
                 s += 1
@@ -558,28 +576,8 @@ fn yw_write_dquoted_span(mut w: YamlWriter, src: u8_buf, off: int, n: int) -> in
                 buf_copy(w.buf, p, src, clean_start, run)
                 p += run
             }
-            if c == 34 || c == 92 {
-                if p + 2 > cap { w.meta[2] = 8; return 8 }
-                w.buf[p] = 92; w.buf[p + 1] = c; p += 2
-            } else if c == 10 {
-                if p + 2 > cap { w.meta[2] = 8; return 8 }
-                w.buf[p] = 92; w.buf[p + 1] = 110; p += 2
-            } else if c == 13 {
-                if p + 2 > cap { w.meta[2] = 8; return 8 }
-                w.buf[p] = 92; w.buf[p + 1] = 114; p += 2
-            } else if c == 9 {
-                if p + 2 > cap { w.meta[2] = 8; return 8 }
-                w.buf[p] = 92; w.buf[p + 1] = 116; p += 2
-            } else if c == 8 {
-                if p + 2 > cap { w.meta[2] = 8; return 8 }
-                w.buf[p] = 92; w.buf[p + 1] = 98; p += 2
-            } else {
-                if p + 6 > cap { w.meta[2] = 8; return 8 }
-                w.buf[p] = 92; w.buf[p + 1] = 117; w.buf[p + 2] = 48; w.buf[p + 3] = 48
-                w.buf[p + 4] = yaml_hex_char(c >> 4)
-                w.buf[p + 5] = yaml_hex_char(c & 15)
-                p += 6
-            }
+            p = yw_emit_esc_byte(w.buf, p, cap, c)
+            if p < 0 { w.meta[2] = 8; return 8 }
             clean_start = s + 1
         }
         s += 1
@@ -616,18 +614,24 @@ pub fn yw_str_bytes(mut w: YamlWriter, src: u8_buf, off: int, n: int) -> int {
 pub fn yw_str(mut w: YamlWriter, s: str) -> int {
     if yw_before_val(w) == 0 { return w.meta[2] }
     let slen = len(s)
-    if slen <= w.scratch_cap {
-        let nw = u8_write_str(w.scratch, 0, s)
+    let p = w.meta[0]
+    if p + slen + 2 <= w.cap {
+        let nw = u8_write_str(w.buf, p, s)
         let d = w.meta[1]
         let is_flow = d > 0 && w.modes[d - 1] >= 3
-        if yaml_needs_quotes(w.scratch, 0, nw, is_flow, 0) == 0 {
-            let p = w.meta[0]
-            if p + nw > w.cap { w.meta[2] = 8; return 8 }
-            buf_copy(w.buf, p, w.scratch, 0, nw)
+        if yaml_needs_quotes(w.buf, p, nw, is_flow, 0) == 0 {
             w.meta[0] = p + nw
             return yw_after_scalar(w)
         }
-        let err = yw_write_dquoted_span(w, w.scratch, 0, nw)
+        if nw <= w.scratch_cap {
+            buf_copy(w.scratch, 0, w.buf, p, nw)
+            let err = yw_write_dquoted_span(w, w.scratch, 0, nw)
+            if err != 0 { return err }
+            return yw_after_scalar(w)
+        }
+        mut tmp = u8_buf(nw)
+        buf_copy(tmp, 0, w.buf, p, nw)
+        let err = yw_write_dquoted_span(w, tmp, 0, nw)
         if err != 0 { return err }
         return yw_after_scalar(w)
     }
@@ -748,23 +752,49 @@ pub fn yw_key_bytes(mut w: YamlWriter, src: u8_buf, off: int, n: int) -> int {
 }
 
 pub fn yw_key(mut w: YamlWriter, key: str) -> int {
+    let berr = yw_before_key(w)
+    if berr != 0 { return berr }
     let klen = len(key)
-    if klen <= w.scratch_cap {
-        let nw = u8_write_str(w.scratch, 0, key)
-        return yw_key_bytes(w, w.scratch, 0, nw)
+    let p = w.meta[0]
+    if p + klen + 2 <= w.cap {
+        let nw = u8_write_str(w.buf, p, key)
+        let d = w.meta[1]
+        let is_flow = d > 0 && w.modes[d - 1] >= 3
+        if yaml_needs_quotes(w.buf, p, nw, is_flow, 1) == 0 {
+            w.buf[p + nw] = 58
+            w.meta[0] = p + nw + 1
+            w.meta[3] = 1
+            return 0
+        }
+        if nw <= w.scratch_cap {
+            buf_copy(w.scratch, 0, w.buf, p, nw)
+            let err = yw_write_dquoted_span(w, w.scratch, 0, nw)
+            if err != 0 { return err }
+        } else {
+            mut tmp = u8_buf(nw)
+            buf_copy(tmp, 0, w.buf, p, nw)
+            let err = yw_write_dquoted_span(w, tmp, 0, nw)
+            if err != 0 { return err }
+        }
+        let p2 = w.meta[0]
+        if p2 >= w.cap { w.meta[2] = 8; return 8 }
+        w.buf[p2] = 58
+        w.meta[0] = p2 + 1
+        w.meta[3] = 1
+        return 0
     }
-    mut tmp = u8_buf(klen)
-    let nw = u8_write_str(tmp, 0, key)
-    return yw_key_bytes(w, tmp, 0, nw)
+    w.meta[2] = 8
+    return 8
 }
 
-// Serializes any YamlTape subtree iteratively into `w` (zero allocations).
-pub fn yw_write_tape(mut w: YamlWriter, src: u8_buf, t: YamlTape, root_idx: int) -> int {
+// Serializes any YamlTape subtree iteratively into `w` (zero allocations for non-recursive).
+// Saves/restores tape_modes/tape_ekeys around recursive alias-to-container calls.
+fn yw_write_tape_at(mut w: YamlWriter, src: u8_buf, t: YamlTape, root_idx: int, base_depth: int) -> int {
     if w.meta[2] != 0 { return w.meta[2] }
     let rk = t.kinds[root_idx]
     mut stop = root_idx + 1
     if rk == 8 || rk == 10 { stop = t.a[root_idx] + 1 }
-    mut sdepth = 0
+    mut sdepth = base_depth
     mut i = root_idx
 
     while i < stop {
@@ -773,13 +803,13 @@ pub fn yw_write_tape(mut w: YamlWriter, src: u8_buf, t: YamlTape, root_idx: int)
             let err = yw_end_map(w)
             if err != 0 { return err }
             sdepth -= 1
-            if sdepth > 0 && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
+            if sdepth > base_depth && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
         } else if k == 11 {
             let err = yw_end_seq(w)
             if err != 0 { return err }
             sdepth -= 1
-            if sdepth > 0 && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
-        } else if sdepth > 0 && w.tape_modes[sdepth - 1] == 1 && w.tape_ekeys[sdepth - 1] != 0 {
+            if sdepth > base_depth && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
+        } else if sdepth > base_depth && w.tape_modes[sdepth - 1] == 1 && w.tape_ekeys[sdepth - 1] != 0 {
             if k == 6 {
                 let err = yw_key_bytes(w, src, t.a[i], t.b[i])
                 if err != 0 { return err }
@@ -791,49 +821,51 @@ pub fn yw_write_tape(mut w: YamlWriter, src: u8_buf, t: YamlTape, root_idx: int)
         } else if k == 8 {
             let err = yw_begin_map(w)
             if err != 0 { return err }
+            if sdepth >= w.max_depth { w.meta[2] = 6; return 6 }
             w.tape_modes[sdepth] = 1
             w.tape_ekeys[sdepth] = 1
             sdepth += 1
         } else if k == 10 {
             let err = yw_begin_seq(w)
             if err != 0 { return err }
+            if sdepth >= w.max_depth { w.meta[2] = 6; return 6 }
             w.tape_modes[sdepth] = 2
             w.tape_ekeys[sdepth] = 0
             sdepth += 1
         } else if k == 1 {
             let err = yw_null(w)
             if err != 0 { return err }
-            if sdepth > 0 && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
+            if sdepth > base_depth && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
         } else if k == 2 {
             let err = yw_bool(w, 0)
             if err != 0 { return err }
-            if sdepth > 0 && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
+            if sdepth > base_depth && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
         } else if k == 3 {
             let err = yw_bool(w, 1)
             if err != 0 { return err }
-            if sdepth > 0 && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
+            if sdepth > base_depth && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
         } else if k == 4 {
             let err = yw_i64(w, t.a[i])
             if err != 0 { return err }
-            if sdepth > 0 && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
+            if sdepth > base_depth && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
         } else if k == 5 {
             let err = yw_f64(w, t.floats[t.a[i]])
             if err != 0 { return err }
-            if sdepth > 0 && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
+            if sdepth > base_depth && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
         } else if k == 6 {
             let err = yw_str_bytes(w, src, t.a[i], t.b[i])
             if err != 0 { return err }
-            if sdepth > 0 && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
+            if sdepth > base_depth && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
         } else if k == 7 {
             let err = yw_str_bytes(w, t.scratch, t.a[i], t.b[i])
             if err != 0 { return err }
-            if sdepth > 0 && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
+            if sdepth > base_depth && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
         } else if k == 12 {
-            // Alias node: recursively serialize resolved target scalar/subtree cleanly
+            // Alias node: recursively serialize resolved target starting at `sdepth` so parent stack is preserved!
             let targ = yaml_tape_resolve(t, i)
             let tk = t.kinds[targ]
             if tk == 8 || tk == 10 {
-                let err = yw_write_tape(w, src, t, targ)
+                let err = yw_write_tape_at(w, src, t, targ, sdepth)
                 if err != 0 { return err }
             } else if tk == 1 { yw_null(w) }
             else if tk == 2 { yw_bool(w, 0) }
@@ -843,10 +875,14 @@ pub fn yw_write_tape(mut w: YamlWriter, src: u8_buf, t: YamlTape, root_idx: int)
             else if tk == 6 { yw_str_bytes(w, src, t.a[targ], t.b[targ]) }
             else if tk == 7 { yw_str_bytes(w, t.scratch, t.a[targ], t.b[targ]) }
             if w.meta[2] != 0 { return w.meta[2] }
-            if sdepth > 0 && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
+            if sdepth > base_depth && w.tape_modes[sdepth - 1] == 1 { w.tape_ekeys[sdepth - 1] = 1 }
         }
         i += 1
     }
     return w.meta[2]
+}
+
+pub fn yw_write_tape(mut w: YamlWriter, src: u8_buf, t: YamlTape, root_idx: int) -> int {
+    return yw_write_tape_at(w, src, t, root_idx, 0)
 }
 

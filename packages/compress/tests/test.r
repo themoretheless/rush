@@ -30,6 +30,27 @@ fn run_tests() -> int {
     if dfl <= 0 { return 6 }
     let ddl = deflate_decode(df, 0, dfl, out, 256)
     if ddl != n || u8_eq(out, 0, ddl, msg) == 0 { return 7 }
+
+    // Corrupted zlib Adler-32 check
+    df[dfl - 1] = df[dfl - 1] ^ 1
+    if deflate_decode(df, 0, dfl, out, 256) != compress_err() { return 8 }
+
+    // Zip-bomb / max_out guard on 8192 zero bytes
+    mut zeros = u8_buf(8192)
+    mut bomb = u8_buf(1024)
+    let bl = gzip_encode(zeros, 0, 8192, bomb, 0)
+    if bl <= 0 || bl >= 1024 { return 9 }
+    mut small = u8_buf(512)
+    if gzip_decode(bomb, 0, bl, small, 512) != compress_err() { return 10 }
+    mut big = u8_buf(8192)
+    if gzip_decode(bomb, 0, bl, big, 8192) != 8192 { return 11 }
+
+    // Negative max_out and truncated streams rejected
+    if gzip_decode(bomb, 0, bl, big, -1) != compress_err() { return 12 }
+    if deflate_decode(df, 0, dfl, out, -1) != compress_err() { return 13 }
+    if inflate_raw(df, 0, dfl, out, -1) != compress_err() { return 14 }
+    if gzip_decode(bomb, 0, bl - 4, big, 8192) != compress_err() { return 15 }
+    if deflate_decode(df, 0, dfl - 3, out, 256) != compress_err() { return 16 }
     return 0
 }
 

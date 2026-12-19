@@ -113,11 +113,8 @@ fn otlp_tape_i64(src: u8_buf, t: JsonTape, idx: int) -> int {
     let k = json_tape_kind(t, idx)
     if k == 4 { return json_tape_i64(t, idx) }
     if k == 5 { return int(json_tape_f64(t, idx)) }
-    if k == 6 || k == 7 {
-        mut tmp = u8_buf(48)
-        let n = json_tape_copy_str(src, t, idx, tmp, 0)
-        return otlp_parse_dec_i64(tmp, 0, n)
-    }
+    if k == 6 { return otlp_parse_dec_i64(src, t.a[idx], t.b[idx]) }
+    if k == 7 { return otlp_parse_dec_i64(t.scratch, t.a[idx], t.b[idx]) }
     return 0
 }
 
@@ -171,11 +168,10 @@ fn otlp_extract_scope_name(src: u8_buf, t: JsonTape, scope_wrapper: int, mut dst
     return 0
 }
 
-fn otlp_decode_one_span(src: u8_buf, t: JsonTape, sp_obj: int, svc_pair: i64_buf, sc_pair: i64_buf, mut out: OtlpDecodedSpans) -> int {
+fn otlp_decode_one_span(src: u8_buf, t: JsonTape, sp_obj: int, svc_pair: i64_buf, sc_pair: i64_buf, mut out: OtlpDecodedSpans, mut pair: i64_buf) -> int {
     let idx = out.meta[0]
     if idx >= out.meta[1] { return 0 }
     let base = idx * 16
-    mut pair = i64_buf(2)
 
     out.items[base + 0] = svc_pair[0]; out.items[base + 1] = svc_pair[1]
     out.items[base + 2] = sc_pair[0];  out.items[base + 3] = sc_pair[1]
@@ -211,56 +207,60 @@ fn otlp_decode_one_span(src: u8_buf, t: JsonTape, sp_obj: int, svc_pair: i64_buf
 pub fn otlp_decode_traces(src: u8_buf, off: int, n: int, mut out: OtlpDecodedSpans) -> int {
     out.meta[0] = 0; out.meta[2] = 0; out.meta[4] = 0
     if n <= 0 { out.meta[4] = 1; return -1 }
-    mut t = json_tape_new(4096, 128, 16384, 32)
-    let rc = json_parse_tape(src, off, off + n, t)
-    if rc != 0 || json_tape_err(t) != 0 || json_tape_len(t) == 0 || json_tape_kind(t, 0) != 8 {
-        out.meta[4] = 1
-        return -1
-    }
-    let rs = json_tape_obj_get(src, t, 0, "resourceSpans")
-    if rs < 0 || json_tape_kind(t, rs) != 10 { return 0 }
-
     mut added = 0
-    mut svc_pair = i64_buf(2)
-    mut sc_pair = i64_buf(2)
-    let rs_end = t.a[rs]
-    mut ri = rs + 1
-    while ri < rs_end {
-        if json_tape_kind(t, ri) == 8 {
-            otlp_extract_service_name(src, t, ri, out.text, out.meta, svc_pair)
-            let ss = json_tape_obj_get(src, t, ri, "scopeSpans")
-            if ss >= 0 && json_tape_kind(t, ss) == 10 {
-                let ss_end = t.a[ss]
-                mut si = ss + 1
-                while si < ss_end {
-                    if json_tape_kind(t, si) == 8 {
-                        otlp_extract_scope_name(src, t, si, out.text, out.meta, sc_pair)
-                        let spans = json_tape_obj_get(src, t, si, "spans")
-                        if spans >= 0 && json_tape_kind(t, spans) == 10 {
-                            let sp_end = t.a[spans]
-                            mut pi = spans + 1
-                            while pi < sp_end {
-                                if json_tape_kind(t, pi) == 8 {
-                                    added += otlp_decode_one_span(src, t, pi, svc_pair, sc_pair, out)
+    mut err = 0
+    region {
+        mut t = json_tape_new(4096, 128, 16384, 32)
+        let rc = json_parse_tape(src, off, off + n, t)
+        if rc != 0 || json_tape_err(t) != 0 || json_tape_len(t) == 0 || json_tape_kind(t, 0) != 8 {
+            err = 1
+        } else {
+            let rs = json_tape_obj_get(src, t, 0, "resourceSpans")
+            if rs >= 0 && json_tape_kind(t, rs) == 10 {
+                mut svc_pair = i64_buf(2)
+                mut sc_pair = i64_buf(2)
+                mut pair = i64_buf(2)
+                let rs_end = t.a[rs]
+                mut ri = rs + 1
+                while ri < rs_end {
+                    if json_tape_kind(t, ri) == 8 {
+                        otlp_extract_service_name(src, t, ri, out.text, out.meta, svc_pair)
+                        let ss = json_tape_obj_get(src, t, ri, "scopeSpans")
+                        if ss >= 0 && json_tape_kind(t, ss) == 10 {
+                            let ss_end = t.a[ss]
+                            mut si = ss + 1
+                            while si < ss_end {
+                                if json_tape_kind(t, si) == 8 {
+                                    otlp_extract_scope_name(src, t, si, out.text, out.meta, sc_pair)
+                                    let spans = json_tape_obj_get(src, t, si, "spans")
+                                    if spans >= 0 && json_tape_kind(t, spans) == 10 {
+                                        let sp_end = t.a[spans]
+                                        mut pi = spans + 1
+                                        while pi < sp_end {
+                                            if json_tape_kind(t, pi) == 8 {
+                                                added += otlp_decode_one_span(src, t, pi, svc_pair, sc_pair, out, pair)
+                                            }
+                                            pi = json_tape_next(t, pi)
+                                        }
+                                    }
                                 }
-                                pi = json_tape_next(t, pi)
+                                si = json_tape_next(t, si)
                             }
                         }
                     }
-                    si = json_tape_next(t, si)
+                    ri = json_tape_next(t, ri)
                 }
             }
         }
-        ri = json_tape_next(t, ri)
     }
+    if err != 0 { out.meta[4] = 1; return -1 }
     return added
 }
 
-fn otlp_decode_one_log(src: u8_buf, t: JsonTape, lr_obj: int, svc_pair: i64_buf, sc_pair: i64_buf, mut out: OtlpDecodedLogs) -> int {
+fn otlp_decode_one_log(src: u8_buf, t: JsonTape, lr_obj: int, svc_pair: i64_buf, sc_pair: i64_buf, mut out: OtlpDecodedLogs, mut pair: i64_buf) -> int {
     let idx = out.meta[0]
     if idx >= out.meta[1] { return 0 }
     let base = idx * 12
-    mut pair = i64_buf(2)
 
     out.items[base + 0] = svc_pair[0]; out.items[base + 1] = svc_pair[1]
     out.items[base + 2] = sc_pair[0];  out.items[base + 3] = sc_pair[1]
@@ -300,54 +300,57 @@ fn otlp_decode_one_log(src: u8_buf, t: JsonTape, lr_obj: int, svc_pair: i64_buf,
 pub fn otlp_decode_logs(src: u8_buf, off: int, n: int, mut out: OtlpDecodedLogs) -> int {
     out.meta[0] = 0; out.meta[2] = 0; out.meta[4] = 0
     if n <= 0 { out.meta[4] = 1; return -1 }
-    mut t = json_tape_new(4096, 128, 16384, 32)
-    let rc = json_parse_tape(src, off, off + n, t)
-    if rc != 0 || json_tape_err(t) != 0 || json_tape_len(t) == 0 || json_tape_kind(t, 0) != 8 {
-        out.meta[4] = 1
-        return -1
-    }
-    let rl = json_tape_obj_get(src, t, 0, "resourceLogs")
-    if rl < 0 || json_tape_kind(t, rl) != 10 { return 0 }
-
     mut added = 0
-    mut svc_pair = i64_buf(2)
-    mut sc_pair = i64_buf(2)
-    let rl_end = t.a[rl]
-    mut ri = rl + 1
-    while ri < rl_end {
-        if json_tape_kind(t, ri) == 8 {
-            otlp_extract_service_name(src, t, ri, out.text, out.meta, svc_pair)
-            let sl = json_tape_obj_get(src, t, ri, "scopeLogs")
-            if sl >= 0 && json_tape_kind(t, sl) == 10 {
-                let sl_end = t.a[sl]
-                mut si = sl + 1
-                while si < sl_end {
-                    if json_tape_kind(t, si) == 8 {
-                        otlp_extract_scope_name(src, t, si, out.text, out.meta, sc_pair)
-                        let recs = json_tape_obj_get(src, t, si, "logRecords")
-                        if recs >= 0 && json_tape_kind(t, recs) == 10 {
-                            let r_end = t.a[recs]
-                            mut pi = recs + 1
-                            while pi < r_end {
-                                if json_tape_kind(t, pi) == 8 {
-                                    added += otlp_decode_one_log(src, t, pi, svc_pair, sc_pair, out)
+    mut err = 0
+    region {
+        mut t = json_tape_new(4096, 128, 16384, 32)
+        let rc = json_parse_tape(src, off, off + n, t)
+        if rc != 0 || json_tape_err(t) != 0 || json_tape_len(t) == 0 || json_tape_kind(t, 0) != 8 {
+            err = 1
+        } else {
+            let rl = json_tape_obj_get(src, t, 0, "resourceLogs")
+            if rl >= 0 && json_tape_kind(t, rl) == 10 {
+                mut svc_pair = i64_buf(2)
+                mut sc_pair = i64_buf(2)
+                mut pair = i64_buf(2)
+                let rl_end = t.a[rl]
+                mut ri = rl + 1
+                while ri < rl_end {
+                    if json_tape_kind(t, ri) == 8 {
+                        otlp_extract_service_name(src, t, ri, out.text, out.meta, svc_pair)
+                        let sl = json_tape_obj_get(src, t, ri, "scopeLogs")
+                        if sl >= 0 && json_tape_kind(t, sl) == 10 {
+                            let sl_end = t.a[sl]
+                            mut si = sl + 1
+                            while si < sl_end {
+                                if json_tape_kind(t, si) == 8 {
+                                    otlp_extract_scope_name(src, t, si, out.text, out.meta, sc_pair)
+                                    let recs = json_tape_obj_get(src, t, si, "logRecords")
+                                    if recs >= 0 && json_tape_kind(t, recs) == 10 {
+                                        let r_end = t.a[recs]
+                                        mut pi = recs + 1
+                                        while pi < r_end {
+                                            if json_tape_kind(t, pi) == 8 {
+                                                added += otlp_decode_one_log(src, t, pi, svc_pair, sc_pair, out, pair)
+                                            }
+                                            pi = json_tape_next(t, pi)
+                                        }
+                                    }
                                 }
-                                pi = json_tape_next(t, pi)
+                                si = json_tape_next(t, si)
                             }
                         }
                     }
-                    si = json_tape_next(t, si)
+                    ri = json_tape_next(t, ri)
                 }
             }
         }
-        ri = json_tape_next(t, ri)
     }
+    if err != 0 { out.meta[4] = 1; return -1 }
     return added
 }
 
-fn otlp_decode_one_metric(src: u8_buf, t: JsonTape, m_obj: int, svc_pair: i64_buf, mut out: OtlpDecodedMetrics) -> int {
-    mut name_pair = i64_buf(2)
-    mut unit_pair = i64_buf(2)
+fn otlp_decode_one_metric(src: u8_buf, t: JsonTape, m_obj: int, svc_pair: i64_buf, mut out: OtlpDecodedMetrics, mut name_pair: i64_buf, mut unit_pair: i64_buf) -> int {
     otlp_arena_put_tape_str(src, t, json_tape_obj_get(src, t, m_obj, "name"), out.text, out.meta, name_pair)
     otlp_arena_put_tape_str(src, t, json_tape_obj_get(src, t, m_obj, "unit"), out.text, out.meta, unit_pair)
 
@@ -393,45 +396,51 @@ fn otlp_decode_one_metric(src: u8_buf, t: JsonTape, m_obj: int, svc_pair: i64_bu
 pub fn otlp_decode_metrics(src: u8_buf, off: int, n: int, mut out: OtlpDecodedMetrics) -> int {
     out.meta[0] = 0; out.meta[2] = 0; out.meta[4] = 0
     if n <= 0 { out.meta[4] = 1; return -1 }
-    mut t = json_tape_new(4096, 256, 16384, 32)
-    let rc = json_parse_tape(src, off, off + n, t)
-    if rc != 0 || json_tape_err(t) != 0 || json_tape_len(t) == 0 || json_tape_kind(t, 0) != 8 {
-        out.meta[4] = 1
-        return -1
-    }
-    let rm = json_tape_obj_get(src, t, 0, "resourceMetrics")
-    if rm < 0 || json_tape_kind(t, rm) != 10 { return 0 }
-
     mut added = 0
-    mut svc_pair = i64_buf(2)
-    let rm_end = t.a[rm]
-    mut ri = rm + 1
-    while ri < rm_end {
-        if json_tape_kind(t, ri) == 8 {
-            otlp_extract_service_name(src, t, ri, out.text, out.meta, svc_pair)
-            let sm = json_tape_obj_get(src, t, ri, "scopeMetrics")
-            if sm >= 0 && json_tape_kind(t, sm) == 10 {
-                let sm_end = t.a[sm]
-                mut si = sm + 1
-                while si < sm_end {
-                    if json_tape_kind(t, si) == 8 {
-                        let ms = json_tape_obj_get(src, t, si, "metrics")
-                        if ms >= 0 && json_tape_kind(t, ms) == 10 {
-                            let m_end = t.a[ms]
-                            mut mi = ms + 1
-                            while mi < m_end {
-                                if json_tape_kind(t, mi) == 8 {
-                                    added += otlp_decode_one_metric(src, t, mi, svc_pair, out)
+    mut err = 0
+    region {
+        mut t = json_tape_new(4096, 256, 16384, 32)
+        let rc = json_parse_tape(src, off, off + n, t)
+        if rc != 0 || json_tape_err(t) != 0 || json_tape_len(t) == 0 || json_tape_kind(t, 0) != 8 {
+            err = 1
+        } else {
+            let rm = json_tape_obj_get(src, t, 0, "resourceMetrics")
+            if rm >= 0 && json_tape_kind(t, rm) == 10 {
+                mut svc_pair = i64_buf(2)
+                mut name_pair = i64_buf(2)
+                mut unit_pair = i64_buf(2)
+                let rm_end = t.a[rm]
+                mut ri = rm + 1
+                while ri < rm_end {
+                    if json_tape_kind(t, ri) == 8 {
+                        otlp_extract_service_name(src, t, ri, out.text, out.meta, svc_pair)
+                        let sm = json_tape_obj_get(src, t, ri, "scopeMetrics")
+                        if sm >= 0 && json_tape_kind(t, sm) == 10 {
+                            let sm_end = t.a[sm]
+                            mut si = sm + 1
+                            while si < sm_end {
+                                if json_tape_kind(t, si) == 8 {
+                                    let ms = json_tape_obj_get(src, t, si, "metrics")
+                                    if ms >= 0 && json_tape_kind(t, ms) == 10 {
+                                        let m_end = t.a[ms]
+                                        mut mi = ms + 1
+                                        while mi < m_end {
+                                            if json_tape_kind(t, mi) == 8 {
+                                                added += otlp_decode_one_metric(src, t, mi, svc_pair, out, name_pair, unit_pair)
+                                            }
+                                            mi = json_tape_next(t, mi)
+                                        }
+                                    }
                                 }
-                                mi = json_tape_next(t, mi)
+                                si = json_tape_next(t, si)
                             }
                         }
                     }
-                    si = json_tape_next(t, si)
+                    ri = json_tape_next(t, ri)
                 }
             }
         }
-        ri = json_tape_next(t, ri)
     }
+    if err != 0 { out.meta[4] = 1; return -1 }
     return added
 }

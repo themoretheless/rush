@@ -3714,6 +3714,8 @@ fn run_all_tests() -> int {
     if rc != 0 { return rc }
     rc = test_o1_streaming_h2_backpressure_and_h2_h3_upload()
     if rc != 0 { return rc }
+    rc = test_http_mtls_and_pinning()
+    if rc != 0 { return rc }
     return 0
 }
 
@@ -6021,6 +6023,103 @@ fn test_o1_streaming_h2_backpressure_and_h2_h3_upload() -> int {
     }
 
     fac.close()
+    return 0
+}
+
+fn srv_mtls_one(srv: int, sctx: int) -> int {
+    let c = io_net_accept(srv, 5000)
+    if c < 0 { return -1 }
+    let t = io_tls_start(sctx, c, "")
+    if t <= 0 { io_close(c); return -2 }
+    mut dummy = u8_buf(8)
+    if io_tls_net(t, 0, dummy, 0, 0, 3000) != 1 {
+        io_tls_free(t); io_close(c); return -3
+    }
+    mut rb = u8_buf(2048)
+    let _nr = srv_tls_read_req(t, rb, 2048)
+    mut wb = u8_buf(256)
+    mut p = u8_write_str(wb, 0, "HTTP/1.1 200 OK")
+    wb[p] = 13; wb[p + 1] = 10; p += 2
+    p += u8_write_str(wb, p, "Content-Length: 7")
+    wb[p] = 13; wb[p + 1] = 10; p += 2
+    p += u8_write_str(wb, p, "Connection: close")
+    wb[p] = 13; wb[p + 1] = 10; p += 2
+    wb[p] = 13; wb[p + 1] = 10; p += 2
+    p += u8_write_str(wb, p, "mtls-ok")
+    let _nw = srv_tls_write_all(t, wb, p)
+    io_tls_free(t)
+    io_close(c)
+    return 0
+}
+
+fn test_http_mtls_and_pinning() -> int {
+    mut ca_seed = u8_buf(32); buf_fill(ca_seed, 51)
+    mut srv_seed = u8_buf(32); buf_fill(srv_seed, 62)
+    mut cli_seed = u8_buf(32); buf_fill(cli_seed, 73)
+    mut srv_pub = u8_buf(32); ed25519_public_key(srv_seed, srv_pub)
+    mut cli_pub = u8_buf(32); ed25519_public_key(cli_seed, cli_pub)
+
+    let ca_pem = x509_generate_self_signed_ed25519(ca_seed, "HTTP mTLS CA", "Rush", "", "", 1)
+    let srv_pem = x509_generate_signed_ed25519(srv_pub, "127.0.0.1", "Rush", "localhost", "127.0.0.1", 0, ca_seed, "HTTP mTLS CA")
+    let srv_key_pem = pkcs8_encode_ed25519_pem(srv_seed)
+    let cli_pem = x509_generate_signed_ed25519(cli_pub, "rush-client", "Rush", "rush-client", "", 0, ca_seed, "HTTP mTLS CA")
+    let cli_key_pem = pkcs8_encode_ed25519_pem(cli_seed)
+    let srv_parsed = x509_parse_pem(srv_pem)
+    if srv_parsed.valid != 1 { return 3401 }
+
+    mut sc_b = u8_buf(len(srv_pem) + 4); u8_write_str(sc_b, 0, srv_pem)
+    mut sk_b = u8_buf(len(srv_key_pem) + 4); u8_write_str(sk_b, 0, srv_key_pem)
+    mut ca_b = u8_buf(len(ca_pem) + 4); u8_write_str(ca_b, 0, ca_pem)
+    let sctx = io_tls_make_mem(0, sc_b, len(srv_pem), sk_b, len(srv_key_pem))
+    if sctx <= 0 { return 3402 }
+    if io_tls_set_client_ca(sctx, ca_b, len(ca_pem), 1) != 0 { io_tls_free(sctx); return 3403 }
+
+    let lis = io_listen("127.0.0.1", 0, 4)
+    if lis < 0 { io_tls_free(sctx); return 3404 }
+    let port = io_socket(lis, 1)
+
+    // 1. Valid mTLS + matching SHA-256 pin succeeds
+    let t1 = spawn srv_mtls_one(lis, sctx)
+    mut f1 = http_factory_new_tls_mem(4, 4, 1, ca_pem)
+    if http_factory_set_client_cert_pem(f1, cli_pem, cli_key_pem) != 0 {
+        http_factory_close(f1); io_close(lis); io_tls_free(sctx); return 3405
+    }
+    http_factory_set_pin_sha256(f1, srv_parsed.fingerprint_sha256)
+    mut cfg1 = http_config_tls("127.0.0.1", port)
+    mut c1 = http_factory_create_client(f1, cfg1)
+    mut ex1 = http_exchange_new(4096, 4096, 32)
+    let rc1 = http_client_get(c1, "/mtls", ex1)
+    let _s1 = await t1
+    http_factory_close(f1)
+    if rc1 != 0 || http_resp_status(ex1) != 200 || http_resp_body_eq(ex1, "mtls-ok") == 0 {
+        io_close(lis); io_tls_free(sctx); return 3406
+    }
+
+    // 2. Missing client cert fails with http_err_tls()
+    let t2 = spawn srv_mtls_one(lis, sctx)
+    mut f2 = http_factory_new_tls_mem(4, 4, 1, ca_pem)
+    mut c2 = http_factory_create_client(f2, http_config_tls("127.0.0.1", port))
+    mut ex2 = http_exchange_new(4096, 4096, 32)
+    let rc2 = http_client_get(c2, "/mtls", ex2)
+    let _s2 = await t2
+    http_factory_close(f2)
+    if rc2 != http_err_tls() {
+        io_close(lis); io_tls_free(sctx); return 3407
+    }
+
+    // 3. Wrong SHA-256 pin fails with http_err_tls()
+    let t3 = spawn srv_mtls_one(lis, sctx)
+    mut f3 = http_factory_new_tls_mem(4, 4, 1, ca_pem)
+    http_factory_set_client_cert_pem(f3, cli_pem, cli_key_pem)
+    http_factory_set_pin_sha256(f3, "0000000000000000000000000000000000000000000000000000000000000000")
+    mut c3 = http_factory_create_client(f3, http_config_tls("127.0.0.1", port))
+    mut ex3 = http_exchange_new(4096, 4096, 32)
+    let rc3 = http_client_get(c3, "/mtls", ex3)
+    let _s3 = await t3
+    http_factory_close(f3)
+    io_close(lis)
+    io_tls_free(sctx)
+    if rc3 != http_err_tls() { return 3408 }
     return 0
 }
 

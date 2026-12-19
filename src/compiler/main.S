@@ -8,6 +8,7 @@
 
 .section __TEXT,__cstring,cstring_literals
 .align 2
+.Ls_flag_v_short:   .asciz "-V"
 .Ls_flag_version:   .asciz "--version"
 .Ls_version:
     .ascii "rush "
@@ -22,6 +23,7 @@
 .Ls_flag_disasm:    .asciz "--disasm"
 .Ls_flag_threads:   .asciz "--threads"
 .Ls_flag_errfmt:    .asciz "--error-format"
+.Ls_flag_explain:   .asciz "--explain"
 .Ls_flag_ai:        .asciz "--ai"
 .Ls_flag_inspect:   .asciz "--inspect-json"
 .Ls_flag_debug:     .asciz "--debug"
@@ -36,12 +38,16 @@
 .Ls_val_json:       .asciz "json"
 .Ls_val_human:      .asciz "human"
 .Ls_flag_e:         .asciz "-e"
+.Ls_dash:           .asciz "-"
 .Ls_flag_h:         .asciz "-h"
 .Ls_flag_help:      .asciz "--help"
 
-.Ls_self_rush:       .asciz "rush"
+.Ls_self_rush:        .asciz "rush"
+.Ls_sub_libexec:      .asciz "libexec/"
+.Ls_sub_up_lib_rush:  .asciz "../libexec/rush/"
+.Ls_sub_up_libexec:   .asciz "../libexec/"
 .Ls_usage:
-    .asciz "Usage:\n  rush --version\n  rush --isa\n  rush <tool> [args...]  (pkg, mcp, test, bench, ...)\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] [--test] -e '<expr>'\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] [--test] [--io] [--status] [--debug | --debug-json] [--check | --emit-asm] <script.r> [-- args...]\n"
+    .asciz "Usage:\n  rush -V | --version\n  rush -h | --help\n  rush --isa\n  rush --explain <CODE>\n  rush <tool> [args...]  (pkg, mcp, doctor, hub, test, bench, ...)\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] [--test] -e '<expr>'\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] [--test] [--io] [--status] [--debug | --debug-json] [--check | --emit-asm] <script.r | -> [-- args...]\n"
 .Ls_err_read:       .asciz "rush-asm: failed to read file\n"
 .Ls_err_check:      .asciz "rush-asm: compilation failed\n"
 .Ls_err_eval:       .asciz "rush-asm: compile/runtime error\n"
@@ -76,7 +82,13 @@ _main:
     adrp x1, .Ls_flag_version@PAGE
     add x1, x1, .Ls_flag_version@PAGEOFF
     bl _strcmp
+    cbz w0, 10f
+    ldr x0, [x20, #8]
+    adrp x1, .Ls_flag_v_short@PAGE
+    add x1, x1, .Ls_flag_v_short@PAGEOFF
+    bl _strcmp
     cbnz w0, 1f
+10:
     mov w0, #1
     adrp x1, .Ls_version@PAGE
     add x1, x1, .Ls_version@PAGEOFF
@@ -84,7 +96,7 @@ _main:
     mov w0, #0
     b .Lexit
 1:
-    // Dispatch `rush <tool> [args...]` to sibling executable `<dir(rush)>/<tool>`
+    // Dispatch `rush <tool> [args...]` to `libexec/<tool>` relative to running `rush`.
     ldr x0, [x20, #8]
     add x1, x20, #8
     bl .Ltry_subcmd
@@ -174,12 +186,12 @@ _main:
     adrp x1, .Ls_flag_h@PAGE
     add x1, x1, .Ls_flag_h@PAGEOFF
     bl _strcmp
-    cbz w0, .Lusage
+    cbz w0, .Lhelp
     mov x0, x26
     adrp x1, .Ls_flag_help@PAGE
     add x1, x1, .Ls_flag_help@PAGEOFF
     bl _strcmp
-    cbz w0, .Lusage
+    cbz w0, .Lhelp
 
     mov x0, x26
     adrp x1, .Ls_flag_threads@PAGE
@@ -222,6 +234,18 @@ _main:
     orr w21, w21, #16
     b .Larg_next
 50:
+    mov x0, x26
+    adrp x1, .Ls_flag_explain@PAGE
+    add x1, x1, .Ls_flag_explain@PAGEOFF
+    bl _strcmp
+    cbnz w0, 519f
+    add w25, w25, #1
+    cmp w25, w19
+    b.hs .Lusage
+    ldr x0, [x20, w25, uxtw #3]
+    bl _rush_explain_code
+    b .Lexit
+519:
     mov x0, x26
     adrp x1, .Ls_flag_errfmt@PAGE
     add x1, x1, .Ls_flag_errfmt@PAGEOFF
@@ -325,8 +349,18 @@ _main:
     bl _rush_io_set_source
     sub sp, sp, #16
     mov x0, x23
+    adrp x1, .Ls_dash@PAGE
+    add x1, x1, .Ls_dash@PAGEOFF
+    bl _strcmp
+    cbnz w0, .Lread_path
+    mov x0, sp
+    bl _rush_read_stdin
+    b .Lread_done
+.Lread_path:
+    mov x0, x23
     mov x1, sp
     bl _rush_read_file
+.Lread_done:
     ldr x24, [sp], #16
     cbz x0, .Lerr_read
     mov x22, x0
@@ -481,6 +515,14 @@ _main:
     mov w0, #1
     b .Lexit
 
+.Lhelp:
+    mov w0, #1
+    adrp x1, .Ls_usage@PAGE
+    add x1, x1, .Ls_usage@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #0
+    b .Lexit
+
 .Lusage:
     mov w0, #1
     adrp x1, .Ls_usage@PAGE
@@ -496,9 +538,13 @@ _main:
     ldp x29, x30, [sp], #80
     ret
 
-// Try dispatching `rush <tool> [args...]` to sibling executable `<realpath_dir(rush)>/<tool>`.
+// Try dispatching `rush <tool> [args...]` to `libexec/<tool>` relative to `realpath(rush)`.
+// Lookup order (relative to `<exe_dir>/`):
+//   1. `libexec/<tool>`         (local build: build/rush -> build/libexec/<tool>)
+//   2. `../libexec/rush/<tool>` (FHS prefix: /usr/local/bin/rush -> /usr/local/libexec/rush/<tool>)
+//   3. `../libexec/<tool>`      (standalone kit: <kit>/bin/rush -> <kit>/libexec/<tool>)
 // x0 = argv[1] (subcommand name), x1 = &argv[1] (argv vector for execv).
-// Returns cleanly if argv[1] is not a sibling executable tool.
+// Returns cleanly if argv[1] is not an executable tool in those locations.
 .Ltry_subcmd:
     cbz x0, .Lsub_ret
     ldrb w9, [x0]
@@ -555,20 +601,50 @@ _main:
     bl _realpath
     cbz x0, .Lsub_done
 
-    // Locate last '/' in real_buf and append `<subcmd>\0`.
+    // Locate last '/' in real_buf and compute dir prefix length (including trailing '/').
     add x0, sp, #1024
     mov w1, #47                 // '/'
     bl _strrchr
     cbz x0, .Lsub_done
     add x22, x0, #1             // dir_end
-    add x23, sp, #1024          // real_buf base
-    sub x9, x22, x23            // dir prefix len
-    add x9, x9, x21
-    add x9, x9, #1
-    cmp x9, #1024
-    b.hi .Lsub_done
+    add x9, sp, #1024           // real_buf base
+    sub x23, x22, x9            // dir_prefix_len
+    mov x24, #0                 // candidate index (0..2)
 
+.Lsub_try_loop:
+    cmp x24, #0
+    b.ne 1f
+    adrp x9, .Ls_sub_libexec@PAGE
+    add x9, x9, .Ls_sub_libexec@PAGEOFF
+    mov x10, #8                 // strlen("libexec/")
+    b 3f
+1:
+    cmp x24, #1
+    b.ne 2f
+    adrp x9, .Ls_sub_up_lib_rush@PAGE
+    add x9, x9, .Ls_sub_up_lib_rush@PAGEOFF
+    mov x10, #16                // strlen("../libexec/rush/")
+    b 3f
+2:
+    adrp x9, .Ls_sub_up_libexec@PAGE
+    add x9, x9, .Ls_sub_up_libexec@PAGEOFF
+    mov x10, #11                // strlen("../libexec/")
+3:
+    add x11, x23, x10
+    add x11, x11, x21
+    add x11, x11, #1
+    cmp x11, #1024
+    b.hi .Lsub_next_cand
+
+    // Append prefix and `<subcmd>\0` at real_buf + dir_prefix_len.
+    str x10, [sp, #2216]        // save prefix_len across _memcpy
     mov x0, x22
+    mov x1, x9
+    mov x2, x10
+    bl _memcpy
+
+    ldr x10, [sp, #2216]
+    add x0, x22, x10
     mov x1, x19
     add x2, x21, #1             // copy NUL too
     bl _memcpy
@@ -577,20 +653,25 @@ _main:
     add x0, sp, #1024
     add x1, sp, #2048           // stat_buf
     bl _stat
-    cbnz w0, .Lsub_done
+    cbnz w0, .Lsub_next_cand
     ldrh w9, [sp, #2052]        // st_mode at offset 4 on Darwin arm64
     and w9, w9, #0xf000
     cmp w9, #0x8000             // S_IFREG
-    b.ne .Lsub_done
+    b.ne .Lsub_next_cand
 
     add x0, sp, #1024
     mov w1, #1                  // X_OK
     bl _access
-    cbnz w0, .Lsub_done
+    cbnz w0, .Lsub_next_cand
 
     add x0, sp, #1024
     mov x1, x20
     bl _execv
+
+.Lsub_next_cand:
+    add x24, x24, #1
+    cmp x24, #3
+    b.lo .Lsub_try_loop
 
 .Lsub_done:
     add sp, sp, #2240

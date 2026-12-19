@@ -136,14 +136,40 @@ fn http_find_crlf(buf: u8_buf, start: int, total: int) -> int {
     return -1
 }
 
-// Zero-alloc ASCII case-insensitive equality against lowercase target string.
-fn http_ascii_eq_ci(buf: u8_buf, off: int, n: int, lower_target: str) -> int {
-    let tlen = len(lower_target)
-    if n != tlen { return 0 }
-    if u8_eq(buf, off, n, lower_target) != 0 { return 1 }
-    // Lowercase into stack-sized check using a small tmp? Wait: compare byte-by-byte without alloc!
-    // Wait: we don't have str[i], so use a 64-byte stack-like scratch OR check upper/lower pairs in caller's scratch.
+// Zero-alloc CRLF / NUL control byte checks for HTTP header/request injection protection.
+fn http_has_ctl_buf(buf: u8_buf, off: int, n: int) -> int {
+    if n <= 0 { return 0 }
+    let end = off + n
+    if u8_find_byte(buf, off, end, 13) >= 0 { return 1 }
+    if u8_find_byte(buf, off, end, 10) >= 0 { return 1 }
+    if u8_find_byte(buf, off, end, 0) >= 0 { return 1 }
     return 0
+}
+
+fn http_has_ctl(s: str) -> int {
+    let n = len(s)
+    if n <= 0 { return 0 }
+    mut found = 0
+    region {
+        mut b = u8_buf(n + 1)
+        let _w = u8_write_str(b, 0, s)
+        found = http_has_ctl_buf(b, 0, n)
+    }
+    return found
+}
+
+fn http_has_ctl_or_sp(s: str) -> int {
+    let n = len(s)
+    if n <= 0 { return 0 }
+    mut found = 0
+    region {
+        mut b = u8_buf(n + 1)
+        let _w = u8_write_str(b, 0, s)
+        if http_has_ctl_buf(b, 0, n) != 0 || u8_find_byte(b, 0, n, 32) >= 0 || u8_find_byte(b, 0, n, 9) >= 0 {
+            found = 1
+        }
+    }
+    return found
 }
 
 fn http_ascii_eq_ci_buf(a: u8_buf, aoff: int, alen: int, mut scratch: u8_buf, target: str) -> int {
@@ -183,6 +209,7 @@ fn http_parse_uint(buf: u8_buf, off: int, n: int) -> int {
     while i < n {
         let d = buf[off + i] - 48
         if d < 0 || d > 9 { return -1 }
+        if acc > 922337203685477580 || (acc == 922337203685477580 && d > 7) { return -1 }
         acc = acc * 10 + d
         i += 1
     }
@@ -202,6 +229,7 @@ fn http_parse_hex_line(buf: u8_buf, off: int, n: int) -> int {
         else if c >= 65 && c <= 70 { d = c - 55 }
         else if c >= 97 && c <= 102 { d = c - 87 }
         if d < 0 { return -1 }
+        if acc > 576460752303423487 { return -1 }
         acc = (acc << 4) + d
         got += 1
         i += 1

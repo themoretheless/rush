@@ -71,16 +71,6 @@ pub fn hub_stack_running_count(stack: HubStack) -> int {
     return c
 }
 
-fn hub_stack_put_str(mut stack: HubStack, s: str) -> int {
-    let sl = len(s)
-    if sl <= 0 { return stack.meta[3] }
-    let used = stack.meta[3]
-    if used + sl + 2 > stack.meta[4] { return -1 }
-    u8_write_str(stack.text, used, s)
-    stack.meta[3] = used + sl
-    return used
-}
-
 fn hub_stack_put_bytes(mut stack: HubStack, src: u8_buf, off: int, n: int) -> int {
     if n <= 0 { return stack.meta[3] }
     let used = stack.meta[3]
@@ -283,39 +273,33 @@ pub fn hub_stack_set_env(mut stack: HubStack, idx: int, key: str, val: str) -> i
     return hub_stack_set_env_bytes(stack, idx, kb, 0, kl, vb, 0, vl)
 }
 
-fn hub_contains_upper_ascii(buf: u8_buf, off: int, n: int, pat: str) -> int {
-    let pl = len(pat)
-    if pl <= 0 || n < pl { return 0 }
-    mut pb = u8_buf(pl + 2)
-    u8_write_str(pb, 0, pat)
-    mut i = 0
-    while i <= n - pl {
-        mut ok = 1
-        mut j = 0
-        while j < pl {
-            mut c = buf[off + i + j]
-            if c >= 97 && c <= 122 { c -= 32 }
-            if c != pb[j] {
-                ok = 0
-                break
-            }
-            j += 1
-        }
-        if ok != 0 { return 1 }
-        i += 1
-    }
-    return 0
-}
-
 pub fn hub_is_secret_key(buf: u8_buf, off: int, n: int) -> int {
-    if hub_contains_upper_ascii(buf, off, n, "PASSWORD") != 0 { return 1 }
-    if hub_contains_upper_ascii(buf, off, n, "SECRET") != 0 { return 1 }
-    if hub_contains_upper_ascii(buf, off, n, "TOKEN") != 0 { return 1 }
-    if hub_contains_upper_ascii(buf, off, n, "KEY") != 0 { return 1 }
-    if hub_contains_upper_ascii(buf, off, n, "DSN") != 0 { return 1 }
-    if hub_contains_upper_ascii(buf, off, n, "AUTH") != 0 { return 1 }
-    if hub_contains_upper_ascii(buf, off, n, "CREDENTIAL") != 0 { return 1 }
-    return 0
+    if n < 3 || off < 0 || off > len(buf) || n > len(buf) - off { return 0 }
+    mut found = 0
+    region {
+        mut up = u8_buf(n + 2)
+        mut i = 0
+        while i < n {
+            mut c = buf[off + i]
+            if c >= 97 && c <= 122 { c -= 32 }
+            up[i] = c
+            i += 1
+        }
+        if u8_find(up, 0, n, "PASSWORD") >= 0 ||
+           u8_find(up, 0, n, "PASS") >= 0 ||
+           u8_find(up, 0, n, "SECRET") >= 0 ||
+           u8_find(up, 0, n, "TOKEN") >= 0 ||
+           u8_find(up, 0, n, "KEY") >= 0 ||
+           u8_find(up, 0, n, "DSN") >= 0 ||
+           u8_find(up, 0, n, "AUTH") >= 0 ||
+           u8_find(up, 0, n, "BEARER") >= 0 ||
+           u8_find(up, 0, n, "COOKIE") >= 0 ||
+           u8_find(up, 0, n, "PRIVATE") >= 0 ||
+           u8_find(up, 0, n, "CREDENTIAL") >= 0 {
+            found = 1
+        }
+    }
+    return found
 }
 
 pub fn hub_stack_load_json(mut stack: HubStack, src: u8_buf, off: int, n: int) -> int {
@@ -517,13 +501,6 @@ pub fn hub_stack_topo_sort(stack: HubStack, mut order_out: i64_buf) -> int {
     return out_n[0]
 }
 
-fn hub_pack_str(mut out: u8_buf, pos: int, s: str) -> int {
-    let sl = len(s)
-    if sl > 0 { u8_write_str(out, pos, s) }
-    out[pos + sl] = 0
-    return pos + sl + 1
-}
-
 fn hub_pack_upper_bytes(mut out: u8_buf, pos: int, src: u8_buf, off: int, n: int) -> int {
     mut i = 0
     while i < n {
@@ -575,9 +552,10 @@ pub fn hub_build_spawn_packed(stack: HubStack, idx: int, mut out: u8_buf, cap: i
     pos = hub_pack_kv_prefix_val(out, pos, "PATH", "/usr/local/bin:/usr/bin:/bin")
 
     // OTEL_SERVICE_NAME=<name>
-    u8_write_str(out, pos, "OTEL_SERVICE_NAME="); pos += 18
     let no = stack.res[base + 0]
     let nl = stack.res[base + 1]
+    if pos + 19 + nl > cap { return -1 }
+    u8_write_str(out, pos, "OTEL_SERVICE_NAME="); pos += 18
     buf_copy(out, pos, stack.text, no, nl); pos += nl
     out[pos] = 0; pos += 1
 
@@ -945,13 +923,12 @@ pub fn hub_write_resources_json(stack: HubStack, mut w: JsonWriter) -> int {
 
         jw_key_raw(w, "endpoint")
         if port > 0 {
-            mut ep = u8_buf(64)
             mut epl = 0
-            if sch == 1 { epl = u8_write_str(ep, 0, "https://127.0.0.1:") }
-            else if sch == 2 { epl = u8_write_str(ep, 0, "tcp://127.0.0.1:") }
-            else { epl = u8_write_str(ep, 0, "http://127.0.0.1:") }
-            epl += u8_write_int(ep, epl, port)
-            jw_str_bytes(w, ep, 0, epl)
+            if sch == 1 { epl = u8_write_str(w.scratch, 0, "https://127.0.0.1:") }
+            else if sch == 2 { epl = u8_write_str(w.scratch, 0, "tcp://127.0.0.1:") }
+            else { epl = u8_write_str(w.scratch, 0, "http://127.0.0.1:") }
+            epl += u8_write_int(w.scratch, epl, port)
+            jw_str_bytes(w, w.scratch, 0, epl)
         } else {
             jw_null(w)
         }

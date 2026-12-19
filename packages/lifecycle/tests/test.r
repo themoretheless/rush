@@ -10,17 +10,6 @@ fn near_f(a: float, b: float) -> int {
     return 0
 }
 
-fn str_eq(a: str, b: str) -> int {
-    let na = len(a)
-    let nb = len(b)
-    if na != nb { return 0 }
-    mut ba = u8_buf(na + 1)
-    mut bb = u8_buf(nb + 1)
-    u8_write_str(ba, 0, a)
-    u8_write_str(bb, 0, b)
-    return u8_eq(ba, 0, bb, 0, na)
-}
-
 fn test_once_cell() -> int {
     mut ci = once_cell_new(0)
     if ci.is_init() != 0 { return 101 }
@@ -339,8 +328,8 @@ fn test_scope_and_di_request() -> int {
     if trace.lock(b => b[0]) != 3 { return 509 }
     if scope_register(sc, TraceResource { id: 40, fail_code: 0, trace: trace }) != -1 { return 510 }
 
-    // Capacity overflow check
-    mut tiny = scope_new(1)
+    // Fixed-capacity overflow check
+    mut tiny = scope_new_fixed(1)
     if scope_register(tiny, TraceResource { id: 50, fail_code: 0, trace: trace }) != 1 { return 511 }
     if scope_register(tiny, TraceResource { id: 60, fail_code: 0, trace: trace }) != -2 { return 512 }
     if tiny.close() != 0 { return 513 }
@@ -362,6 +351,77 @@ fn test_scope_and_di_request() -> int {
     return 0
 }
 
+fn test_growable_and_child_scope() -> int {
+    mut raw = i64_buf(32)
+    raw[0] = 0
+    let trace = mutex(raw)
+
+    // 1. Growable Scope starting at cap=1 registers 10 items and disposes in strict LIFO order (10..1)
+    mut g = scope_new(1)
+    mut k = 1
+    while k <= 10 {
+        if scope_register(g, TraceResource { id: k, fail_code: 0, trace: trace }) != k { return 601 }
+        k += 1
+    }
+    if g.cap() < 10 || g.count() != 10 { return 602 }
+    if g.close() != 0 { return 603 }
+    let grow_ok = trace.lock(b => {
+        mut ok = 1
+        if b[0] != 10 { ok = 0 }
+        mut j = 1
+        while j <= 10 {
+            if b[j] != 11 - j { ok = 0 }
+            j += 1
+        }
+        ok
+    })
+    if grow_ok == 0 { return 604 }
+
+    // 2. Hierarchical child scope: parent closes [p_after, child(c2, c1), p_before] in exact LIFO
+    trace.lock(b => { b[0] = 0; 0 })
+    mut parent = scope_new(2)
+    if scope_register(parent, TraceResource { id: 100, fail_code: 0, trace: trace }) != 1 { return 605 }
+    mut child = scope_child(parent, 1)
+    if scope_register(child, TraceResource { id: 201, fail_code: 0, trace: trace }) != 1 { return 606 }
+    if scope_register(child, TraceResource { id: 202, fail_code: 0, trace: trace }) != 2 { return 607 }
+    if scope_register(parent, TraceResource { id: 101, fail_code: 0, trace: trace }) != 3 { return 608 }
+    if parent.close() != 0 { return 609 }
+    if child.is_closed() != 1 { return 610 }
+    let child_ok = trace.lock(b => {
+        mut ok = 1
+        if b[0] != 4 { ok = 0 }
+        if b[1] != 101 || b[2] != 202 || b[3] != 201 || b[4] != 100 { ok = 0 }
+        ok
+    })
+    if child_ok == 0 { return 611 }
+
+    // 3. Child of an already-closed parent is immediately closed
+    mut orphan = scope_child(parent, 1)
+    if orphan.is_closed() != 1 { return 612 }
+    if scope_register(orphan, TraceResource { id: 300, fail_code: 0, trace: trace }) != -1 { return 613 }
+    return 0
+}
+
+fn test_sync_gate_multicore() -> int {
+    let gate = sync_gate_new()
+    if gate.is_ready() != 0 || gate.init_count() != 0 { return 701 }
+    let calls = atomic_i64(0)
+    par_for(0, 32, i => {
+        if gate.is_ready() == 0 {
+            if gate.try_begin() != 0 {
+                calls.add(1)
+                gate.finish()
+            } else {
+                gate.wait_ready()
+            }
+        }
+    })
+    if calls.load() != 1 || gate.init_count() != 1 || gate.is_ready() != 1 { return 702 }
+    if gate.reset() != 1 || gate.is_ready() != 0 { return 703 }
+    if gate.reset() != 0 { return 704 }
+    return 0
+}
+
 fn run_all_tests() -> int {
     mut rc = test_once_cell()
     if rc != 0 { return rc }
@@ -372,6 +432,10 @@ fn run_all_tests() -> int {
     rc = test_sync_once_multicore()
     if rc != 0 { return rc }
     rc = test_scope_and_di_request()
+    if rc != 0 { return rc }
+    rc = test_growable_and_child_scope()
+    if rc != 0 { return rc }
+    rc = test_sync_gate_multicore()
     if rc != 0 { return rc }
     return 0
 }

@@ -254,16 +254,23 @@ fn yaml_find_line_colon(src: u8_buf, p0: int, end: int) -> int {
         }
         return -1
     }
-    // Plain key scan up to end of line
+    // Plain key scan up to end of line (SIMD u8_find_byte for ':')
+    let eol = yaml_find_eol(src, p0, end)
     mut p = p0
-    while p < end {
-        let c = src[p]
-        if c == 10 || c == 13 { return -1 }
-        if c == 35 && p > p0 && (src[p - 1] == 32 || src[p - 1] == 9) { return -1 }
-        if c == 58 && (p + 1 >= end || yaml_is_hs_or_eol(src[p + 1]) != 0) {
-            return p
+    while p < eol {
+        let col = u8_find_byte(src, p, eol, 58)
+        if col < 0 { return -1 }
+        // Check no " #" comment precedes this ':'
+        mut h = p
+        while h < col {
+            let hc = src[h]
+            if hc == 35 && h > p0 && (src[h - 1] == 32 || src[h - 1] == 9) { return -1 }
+            h += 1
         }
-        p += 1
+        if col + 1 >= end || yaml_is_hs_or_eol(src[col + 1]) != 0 {
+            return col
+        }
+        p = col + 1
     }
     return -1
 }
@@ -537,7 +544,80 @@ fn yaml_parse_squote(
     return 4
 }
 
+// Scan-only YAML double-quoted string validator (no scratch writes).
+fn yaml_validate_dquote(src: u8_buf, start: int, end: int, mut out_pair: i64_buf) -> int {
+    mut p = start
+    while p < end {
+        let c = src[p]
+        if c == 34 {
+            out_pair[0] = p + 1
+            return 0
+        }
+        if c < 32 && c != 9 && c != 10 && c != 13 {
+            out_pair[0] = p
+            return 4
+        }
+        if c == 92 {
+            p += 1
+            if p >= end { out_pair[0] = p; return 4 }
+            let esc = src[p]
+            p += 1
+            if esc == 120 { p += 2 }
+            else if esc == 117 { p += 4 }
+            else if esc == 85 { p += 8 }
+        } else {
+            p += 1
+        }
+    }
+    out_pair[0] = p
+    return 4
+}
+
+// Scan-only YAML single-quoted string validator (no scratch writes).
+fn yaml_validate_squote(src: u8_buf, start: int, end: int, mut out_pair: i64_buf) -> int {
+    mut p = start
+    while p < end {
+        if src[p] == 39 {
+            if p + 1 < end && src[p + 1] == 39 { p += 2 }
+            else { out_pair[0] = p + 1; return 0 }
+        } else {
+            p += 1
+        }
+    }
+    out_pair[0] = p
+    return 4
+}
+
 fn yaml_pow10(exp_abs: int) -> float {
+    if exp_abs <= 11 {
+        if exp_abs <= 5 {
+            if exp_abs == 0 { return 1.0 }
+            if exp_abs == 1 { return 10.0 }
+            if exp_abs == 2 { return 100.0 }
+            if exp_abs == 3 { return 1000.0 }
+            if exp_abs == 4 { return 10000.0 }
+            return 100000.0
+        }
+        if exp_abs == 6 { return 1000000.0 }
+        if exp_abs == 7 { return 10000000.0 }
+        if exp_abs == 8 { return 100000000.0 }
+        if exp_abs == 9 { return 1000000000.0 }
+        if exp_abs == 10 { return 10000000000.0 }
+        return 100000000000.0
+    }
+    if exp_abs <= 22 {
+        if exp_abs == 12 { return 1000000000000.0 }
+        if exp_abs == 13 { return 10000000000000.0 }
+        if exp_abs == 14 { return 100000000000000.0 }
+        if exp_abs == 15 { return 1000000000000000.0 }
+        if exp_abs == 16 { return 10000000000000000.0 }
+        if exp_abs == 17 { return 100000000000000000.0 }
+        if exp_abs == 18 { return 1000000000000000000.0 }
+        if exp_abs == 19 { return 10000000000000000000.0 }
+        if exp_abs == 20 { return 100000000000000000000.0 }
+        if exp_abs == 21 { return 1000000000000000000000.0 }
+        return 10000000000000000000000.0
+    }
     mut res = 1.0
     mut base = 10.0
     mut e = exp_abs
@@ -560,78 +640,96 @@ fn yaml_classify_plain(src: u8_buf, start: int, end: int, mut out_num: i64_buf, 
         out_num[0] = 1
         return 1
     }
-    if n == 1 && src[start] == 126 {
+    let ch0 = src[start]
+    if n == 1 && ch0 == 126 {
         // "~"
         out_num[0] = 1
         return 1
     }
+    // First-byte dispatch for YAML 1.2 Core Schema keywords
     if n == 4 {
-        if u8_eq(src, start, 4, "null") != 0 || u8_eq(src, start, 4, "Null") != 0 || u8_eq(src, start, 4, "NULL") != 0 {
-            out_num[0] = 1; return 1
+        if ch0 == 110 || ch0 == 78 {
+            if u8_eq(src, start, 4, "null") != 0 || u8_eq(src, start, 4, "Null") != 0 || u8_eq(src, start, 4, "NULL") != 0 {
+                out_num[0] = 1; return 1
+            }
+        } else if ch0 == 116 || ch0 == 84 {
+            if u8_eq(src, start, 4, "true") != 0 || u8_eq(src, start, 4, "True") != 0 || u8_eq(src, start, 4, "TRUE") != 0 {
+                out_num[0] = 3; return 3
+            }
+        } else if ch0 == 46 {
+            if u8_eq(src, start, 4, ".nan") != 0 || u8_eq(src, start, 4, ".NaN") != 0 || u8_eq(src, start, 4, ".NAN") != 0 {
+                out_num[0] = 5; out_f[0] = 0.0 / 0.0; return 5
+            }
+            if u8_eq(src, start, 4, ".inf") != 0 || u8_eq(src, start, 4, ".Inf") != 0 || u8_eq(src, start, 4, ".INF") != 0 {
+                out_num[0] = 5; out_f[0] = 1.0 / 0.0; return 5
+            }
         }
-        if u8_eq(src, start, 4, "true") != 0 || u8_eq(src, start, 4, "True") != 0 || u8_eq(src, start, 4, "TRUE") != 0 {
-            out_num[0] = 3; return 3
-        }
-        if u8_eq(src, start, 4, ".nan") != 0 || u8_eq(src, start, 4, ".NaN") != 0 || u8_eq(src, start, 4, ".NAN") != 0 {
-            out_num[0] = 5; out_f[0] = 0.0 / 0.0; return 5
-        }
-        if u8_eq(src, start, 4, ".inf") != 0 || u8_eq(src, start, 4, ".Inf") != 0 || u8_eq(src, start, 4, ".INF") != 0 {
-            out_num[0] = 5; out_f[0] = 1.0 / 0.0; return 5
+    } else if n == 5 {
+        if ch0 == 102 || ch0 == 70 {
+            if u8_eq(src, start, 5, "false") != 0 || u8_eq(src, start, 5, "False") != 0 || u8_eq(src, start, 5, "FALSE") != 0 {
+                out_num[0] = 2; return 2
+            }
+        } else if ch0 == 43 {
+            if u8_eq(src, start, 5, "+.inf") != 0 || u8_eq(src, start, 5, "+.Inf") != 0 || u8_eq(src, start, 5, "+.INF") != 0 {
+                out_num[0] = 5; out_f[0] = 1.0 / 0.0; return 5
+            }
+        } else if ch0 == 45 {
+            if u8_eq(src, start, 5, "-.inf") != 0 || u8_eq(src, start, 5, "-.Inf") != 0 || u8_eq(src, start, 5, "-.INF") != 0 {
+                out_num[0] = 5; out_f[0] = -1.0 / 0.0; return 5
+            }
         }
     }
-    if n == 5 {
-        if u8_eq(src, start, 5, "false") != 0 || u8_eq(src, start, 5, "False") != 0 || u8_eq(src, start, 5, "FALSE") != 0 {
-            out_num[0] = 2; return 2
-        }
-        if u8_eq(src, start, 5, "+.inf") != 0 || u8_eq(src, start, 5, "+.Inf") != 0 || u8_eq(src, start, 5, "+.INF") != 0 {
-            out_num[0] = 5; out_f[0] = 1.0 / 0.0; return 5
-        }
-        if u8_eq(src, start, 5, "-.inf") != 0 || u8_eq(src, start, 5, "-.Inf") != 0 || u8_eq(src, start, 5, "-.INF") != 0 {
-            out_num[0] = 5; out_f[0] = -1.0 / 0.0; return 5
-        }
+
+    // Fast reject: only digits, '+', '-', '.' can start a YAML number
+    if (ch0 < 48 || ch0 > 57) && ch0 != 45 && ch0 != 43 && ch0 != 46 {
+        out_num[0] = 6
+        return 6
     }
 
     // Hex 0x... / Octal 0o... (YAML 1.2 Core Schema: unsigned prefix)
-    if n >= 3 && src[start] == 48 && src[start + 1] == 120 {
-        mut hv = 0
-        mut ok = 1
-        mut idx = start + 2
-        while idx < end {
-            let d = yaml_hex_val(src[idx])
-            if d < 0 { ok = 0; break }
-            hv = (hv << 4) + d
-            idx += 1
+    if n >= 3 && ch0 == 48 {
+        let ch1 = src[start + 1]
+        if ch1 == 120 {
+            mut hv = 0
+            mut ok = 1
+            mut idx = start + 2
+            while idx < end {
+                let d = yaml_hex_val(src[idx])
+                if d < 0 { ok = 0; break }
+                hv = (hv << 4) + d
+                idx += 1
+            }
+            if ok != 0 {
+                out_num[0] = 4; out_num[1] = hv; out_f[0] = float(hv)
+                return 4
+            }
+            out_num[0] = 6
+            return 6
         }
-        if ok != 0 {
-            out_num[0] = 4; out_num[1] = hv; out_f[0] = float(hv)
-            return 4
+        if ch1 == 111 {
+            mut ov = 0
+            mut ok = 1
+            mut idx = start + 2
+            while idx < end {
+                let d = src[idx] - 48
+                if d < 0 || d > 7 { ok = 0; break }
+                ov = (ov << 3) + d
+                idx += 1
+            }
+            if ok != 0 {
+                out_num[0] = 4; out_num[1] = ov; out_f[0] = float(ov)
+                return 4
+            }
+            out_num[0] = 6
+            return 6
         }
-        out_num[0] = 6
-        return 6
-    }
-    if n >= 3 && src[start] == 48 && src[start + 1] == 111 {
-        mut ov = 0
-        mut ok = 1
-        mut idx = start + 2
-        while idx < end {
-            let d = src[idx] - 48
-            if d < 0 || d > 7 { ok = 0; break }
-            ov = (ov << 3) + d
-            idx += 1
-        }
-        if ok != 0 {
-            out_num[0] = 4; out_num[1] = ov; out_f[0] = float(ov)
-            return 4
-        }
-        out_num[0] = 6
-        return 6
     }
 
-    // Signed/unsigned decimal integer or float
+    // Signed/unsigned decimal integer or float (single-pass mantissa + exponent)
     mut p = start
     mut neg = 0
-    if src[p] == 45 { neg = 1; p += 1 }
-    else if src[p] == 43 { p += 1 }
+    if ch0 == 45 { neg = 1; p += 1 }
+    else if ch0 == 43 { p += 1 }
     if p >= end { out_num[0] = 6; return 6 }
 
     let c0 = src[p]
@@ -643,6 +741,10 @@ fn yaml_classify_plain(src: u8_buf, start: int, end: int, mut out_num: i64_buf, 
     mut ival = 0
     mut overflow = 0
     mut has_int_digits = 0
+    mut mant = 0
+    mut digits = 0
+    mut exp10 = 0
+    mut leading = 1
     while p < end {
         let d = src[p] - 48
         if d < 0 || d > 9 { break }
@@ -662,6 +764,13 @@ fn yaml_classify_plain(src: u8_buf, start: int, end: int, mut out_num: i64_buf, 
                 }
             }
         }
+        if leading != 0 && d == 0 {
+            // skip leading zero
+        } else {
+            leading = 0
+            if digits < 18 { mant = mant * 10 + d; digits += 1 }
+            else { exp10 += 1 }
+        }
         p += 1
     }
 
@@ -675,17 +784,23 @@ fn yaml_classify_plain(src: u8_buf, start: int, end: int, mut out_num: i64_buf, 
     }
 
     mut is_float = 0
-    mut frac_start = p
-    mut frac_end = p
     if p < end && src[p] == 46 {
         is_float = 1
         p += 1
-        frac_start = p
-        while p < end && src[p] >= 48 && src[p] <= 57 {
+        mut has_frac = 0
+        while p < end {
+            let d = src[p] - 48
+            if d < 0 || d > 9 { break }
+            has_frac = 1
+            if leading != 0 && d == 0 {
+                exp10 -= 1
+            } else {
+                leading = 0
+                if digits < 18 { mant = mant * 10 + d; digits += 1; exp10 -= 1 }
+            }
             p += 1
         }
-        frac_end = p
-        if has_int_digits == 0 && frac_end == frac_start {
+        if has_int_digits == 0 && has_frac == 0 {
             out_num[0] = 6
             return 6
         }
@@ -720,42 +835,6 @@ fn yaml_classify_plain(src: u8_buf, start: int, end: int, mut out_num: i64_buf, 
         return 6
     }
 
-    // Valid YAML 1.2 float (or int64 overflow)
-    mut mant = 0
-    mut digits = 0
-    mut exp10 = 0
-    mut q = start
-    if src[q] == 45 || src[q] == 43 { q += 1 }
-    mut leading = 1
-    while q < end {
-        let ch = src[q]
-        if ch >= 48 && ch <= 57 {
-            let dig = ch - 48
-            if leading != 0 && dig == 0 {
-                q += 1
-            } else {
-                leading = 0
-                if digits < 18 { mant = mant * 10 + dig; digits += 1 }
-                else { exp10 += 1 }
-                q += 1
-            }
-        } else {
-            break
-        }
-    }
-    if frac_end > frac_start {
-        mut f = frac_start
-        while f < frac_end {
-            let dig = src[f] - 48
-            if leading != 0 && dig == 0 {
-                exp10 -= 1
-            } else {
-                leading = 0
-                if digits < 18 { mant = mant * 10 + dig; digits += 1; exp10 -= 1 }
-            }
-            f += 1
-        }
-    }
     if exp_neg != 0 { exp10 -= exp_val } else { exp10 += exp_val }
 
     mut fv = float(mant)

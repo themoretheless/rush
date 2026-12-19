@@ -5,7 +5,6 @@
 #include "defs.inc"
 #include "host_lib.inc"
 #ifndef RUSH_SSL_DYLIB
-#define RUSH_SSL_DYLIB "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib"
 #endif
 
 #define Q_CAP                   1024
@@ -28,10 +27,19 @@
 #define Q_SOL_SOCKET            0xffff
 #define Q_SO_REUSEADDR          4
 #define Q_AI_NUMERICHOST        4
-#define EINPROGRESS             36
 
 .section __TEXT,__cstring,cstring_literals
+.Lqssl_env:   .asciz "RUSH_SSL_DYLIB"
 .Lqssl_path: .asciz RUSH_SSL_DYLIB
+.Lqssl_path2: .asciz "/usr/local/opt/openssl@3/lib/libssl.3.dylib"
+.Lqssl_path3: .asciz "libssl.3.dylib"
+.section __DATA_CONST,__const
+.p2align 3
+.Lqssl_paths:
+    .quad .Lqssl_path
+    .quad .Lqssl_path2
+    .quad .Lqssl_path3
+    .quad 0
 
 .section __DATA,__bss
 .p2align 3
@@ -90,13 +98,15 @@
 .p2align 2
 
 .Lq_resolve:
-    adrp x0, .Lqssl_path@PAGE
-    add x0, x0, .Lqssl_path@PAGEOFF
-    adrp x1, .Lq_symbols@PAGE
-    add x1, x1, .Lq_symbols@PAGEOFF
-    adrp x2, .Lq_lib@PAGE
-    add x2, x2, .Lq_lib@PAGEOFF
-    b _rush_host_library
+    adrp x0, .Lqssl_env@PAGE
+    add x0, x0, .Lqssl_env@PAGEOFF
+    adrp x1, .Lqssl_paths@PAGE
+    add x1, x1, .Lqssl_paths@PAGEOFF
+    adrp x2, .Lq_symbols@PAGE
+    add x2, x2, .Lq_symbols@PAGEOFF
+    adrp x3, .Lq_lib@PAGE
+    add x3, x3, .Lq_lib@PAGEOFF
+    b _rush_host_library_list
 
 .Lq_tbl_lock:
     adrp x9, .Lq_table_mu@PAGE

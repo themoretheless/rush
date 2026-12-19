@@ -345,12 +345,8 @@ impl<A, B> GroupJoinItem<A, B> {
 /// - `right_len: int` — right element count
 /// - `zero_b: B` — right sentinel default
 struct JoinBuilder<A, B> {
-    left: readonly A[],
-    left_len: int,
-    zero_a: A,
-    right: readonly B[],
-    right_len: int,
-    zero_b: B
+    left: readonly Vec<A>,
+    right: readonly Vec<B>
 }
 
 /// # Multi-Key Order Builder (`OrderBuilder<T>`)
@@ -359,10 +355,10 @@ struct JoinBuilder<A, B> {
 ///
 /// ## Fields
 /// - `data: T[]` — element buffer
-/// - `ranks: int[]` — equivalence class ranks from previous sort keys
+/// - `ranks: i64_buf` — equivalence class ranks from previous sort keys
 /// - `len: int` — element count
 /// - `zero: T` — sentinel default
-struct OrderBuilder<T> { data: T[], ranks: int[], len: int, zero: T }
+struct OrderBuilder<T> { data: T[], ranks: i64_buf, len: int, zero: T }
 
 /// # Indexed Element (`IndexedItem<T>`)
 ///
@@ -779,13 +775,13 @@ pub fn take_while<T, F: Fn1<T, int>>(v: Vec<T>, pred: F) -> Vec<T> {
 /// - `Vec<T>` — remaining suffix
 pub fn skip_while<T, F: Fn1<T, int>>(v: Vec<T>, pred: F) -> Vec<T> {
     mut z = v.get(-1)
-    mut out = vec_new(z)
     mut i = 0
     let n = v.len()
     while i < n {
         if pred.call(v.get(i)) == 0 { break }
         i += 1
     }
+    mut out = vec_with_cap(n - i, z)
     while i < n {
         mut item = v.get(i)
         out.push(item)
@@ -809,8 +805,9 @@ pub fn chunk<T>(v: Vec<T>, size: int) -> Vec<Chunk<T>> {
     mut d0 = array(1, z)
     mut sz = size
     if sz < 1 { sz = 1 }
-    mut out = vec_new(Chunk<T> { data: d0, len: 0, zero: z })
     let n = v.len()
+    let nchunks = if n > 0 { (n + sz - 1) / sz } else { 0 }
+    mut out = vec_with_cap(nchunks, Chunk<T> { data: d0, len: 0, zero: z })
     mut i = 0
     while i < n {
         mut rem = n - i
@@ -1108,20 +1105,20 @@ pub fn union_vec<T>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
 /// - `Vec<T>` — unique intersection
 pub fn intersect<T>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
     mut z = a.get(-1)
-    mut set_b = set_new(z)
-    mut i = 0
+    mut out = vec_new(z)
+    let na = a.len()
     let nb = b.len()
+    if na == 0 || nb == 0 { return out }
+    mut set_b = set_with_cap(nb * 2, z)
+    mut i = 0
     while i < nb {
         set_b.insert(b.get(i))
         i += 1
     }
-    mut seen = set_new(z)
-    mut out = vec_new(z)
     i = 0
-    let na = a.len()
     while i < na {
         mut item = a.get(i)
-        if set_b.contains(item) != 0 && seen.insert(item) != 0 { out.push(item) }
+        if set_b.remove(item) != 0 { out.push(item) }
         i += 1
     }
     return out
@@ -1139,20 +1136,20 @@ pub fn intersect<T>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
 /// - `Vec<T>` — unique difference
 pub fn except<T>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
     mut z = a.get(-1)
-    mut set_b = set_new(z)
-    mut i = 0
+    let na = a.len()
     let nb = b.len()
+    mut out = vec_with_cap(na, z)
+    if na == 0 { return out }
+    mut set_b = set_with_cap((nb + na) * 2, z)
+    mut i = 0
     while i < nb {
         set_b.insert(b.get(i))
         i += 1
     }
-    mut seen = set_new(z)
-    mut out = vec_new(z)
     i = 0
-    let na = a.len()
     while i < na {
         mut item = a.get(i)
-        if set_b.contains(item) == 0 && seen.insert(item) != 0 { out.push(item) }
+        if set_b.insert(item) != 0 { out.push(item) }
         i += 1
     }
     return out
@@ -1193,23 +1190,26 @@ pub fn union_by<T, K, F: Fn1<T, K>>(a: Vec<T>, b: Vec<T>, key_fn: F, mut zero_k:
 
 fn _set_filter_by<T, K, F: Fn1<T, K>>(a: Vec<T>, b: Vec<T>, key_fn: F, mut zero_k: K, want_present: int) -> Vec<T> {
     mut z = a.get(-1)
-    mut set_b = set_new(zero_k)
-    mut i = 0
+    let na = a.len()
     let nb = b.len()
+    mut out = vec_new(z)
+    if na == 0 { return out }
+    if want_present != 0 && nb == 0 { return out }
+    let init_cap = if want_present != 0 { nb * 2 } else { (nb + na) * 2 }
+    mut set_b = set_with_cap(init_cap, zero_k)
+    mut i = 0
     while i < nb {
         set_b.insert(key_fn.call(b.get(i)))
         i += 1
     }
-    mut seen = set_new(zero_k)
-    mut out = vec_new(z)
     i = 0
-    let na = a.len()
     while i < na {
         mut item = a.get(i)
         let k = key_fn.call(item)
-        let in_b = set_b.contains(k)
-        if ((want_present != 0 && in_b != 0) || (want_present == 0 && in_b == 0)) && seen.insert(k) != 0 {
-            out.push(item)
+        if want_present != 0 {
+            if set_b.remove(k) != 0 { out.push(item) }
+        } else {
+            if set_b.insert(k) != 0 { out.push(item) }
         }
         i += 1
     }
@@ -1289,10 +1289,10 @@ pub fn shuffle<T>(v: Vec<T>, seed: int) -> Vec<T> {
     mut z = v.get(-1)
     let n = v.len()
     if n == 0 { return vec_new(z) }
-    mut arr = array(n, z)
+    mut out = vec_with_cap(n, z)
     mut i = 0
     while i < n {
-        arr[i] = v.get(i)
+        out.push(v.get(i))
         i += 1
     }
     mut state = seed
@@ -1304,16 +1304,10 @@ pub fn shuffle<T>(v: Vec<T>, seed: int) -> Vec<T> {
         state = state ^ (state << 17)
         let r = state & 9223372036854775807
         let j = r % (i + 1)
-        let tmp = arr[i]
-        arr[i] = arr[j]
-        arr[j] = tmp
+        let tmp = out.get(i)
+        out.set(i, out.get(j))
+        out.set(j, tmp)
         i -= 1
-    }
-    mut out = vec_with_cap(n, z)
-    i = 0
-    while i < n {
-        out.push(arr[i])
-        i += 1
     }
     return out
 }
@@ -1581,24 +1575,8 @@ pub fn max_by_int<T, F: Fn1<T, int>>(v: Vec<T>, sel: F) -> Option<T> {
     return Option<T>.Some(best)
 }
 
-fn _order_by_impl<T, F: Fn1<T, int>>(v: Vec<T>, key_fn: F, desc: int) -> Vec<T> {
-    mut z = v.get(-1)
-    let n = v.len()
-    if n == 0 { return vec_new(z) }
-    mut arr = array(n, z)
-    mut keys = i64_buf(n)
-    mut i = 0
-    while i < n {
-        let item = v.get(i)
-        arr[i] = item
-        keys[i] = key_fn.call(item)
-        i += 1
-    }
-    mut tmp_arr = array(n, z)
-    mut tmp_keys = i64_buf(n)
-    // Stable bottom-up merge sort
-    mut width = 1
-    while width < n {
+comptime fn _gen_order_by_ops(Suffix, KeyTy, BufFn) {
+    fn _order_by_${Suffix}_pass<T>(src_arr: T[], src_keys: $BufFn, mut dst_arr: T[], mut dst_keys: $BufFn, n: int, width: int, desc: int) {
         mut left = 0
         while left < n {
             mut mid = left + width
@@ -1609,8 +1587,8 @@ fn _order_by_impl<T, F: Fn1<T, int>>(v: Vec<T>, key_fn: F, desc: int) -> Vec<T> 
             mut b = mid
             mut dst = left
             while a < mid && b < right {
-                let ka = keys[a]
-                let kb = keys[b]
+                let ka = src_keys[a]
+                let kb = src_keys[b]
                 mut take_a = 0
                 if desc == 0 {
                     if ka <= kb { take_a = 1 }
@@ -1618,73 +1596,155 @@ fn _order_by_impl<T, F: Fn1<T, int>>(v: Vec<T>, key_fn: F, desc: int) -> Vec<T> 
                     if ka >= kb { take_a = 1 }
                 }
                 if take_a != 0 {
-                    tmp_arr[dst] = arr[a]
-                    tmp_keys[dst] = ka
+                    dst_arr[dst] = src_arr[a]
+                    dst_keys[dst] = ka
                     a += 1
                 } else {
-                    tmp_arr[dst] = arr[b]
-                    tmp_keys[dst] = kb
+                    dst_arr[dst] = src_arr[b]
+                    dst_keys[dst] = kb
                     b += 1
                 }
                 dst += 1
             }
-            while a < mid {
-                tmp_arr[dst] = arr[a]
-                tmp_keys[dst] = keys[a]
-                a += 1
-                dst += 1
-            }
-            while b < right {
-                tmp_arr[dst] = arr[b]
-                tmp_keys[dst] = keys[b]
-                b += 1
-                dst += 1
+            if a < mid {
+                let rem = mid - a
+                array_copy(dst_arr, dst, src_arr, a, rem)
+                buf_copy(dst_keys, dst, src_keys, a, rem)
+            } else if b < right {
+                let rem = right - b
+                array_copy(dst_arr, dst, src_arr, b, rem)
+                buf_copy(dst_keys, dst, src_keys, b, rem)
             }
             left += width * 2
         }
-        array_copy(arr, 0, tmp_arr, 0, n)
-        buf_copy(keys, 0, tmp_keys, 0, n)
-        width *= 2
     }
-    mut out = vec_with_cap(n, z)
-    i = 0
-    while i < n {
-        mut item = arr[i]
-        out.push(item)
-        i += 1
+
+    fn _order_by_${Suffix}_impl<T, F: Fn1<T, $KeyTy>>(v: Vec<T>, key_fn: F, desc: int) -> Vec<T> {
+        mut z = v.get(-1)
+        let n = v.len()
+        if n == 0 { return vec_new(z) }
+        mut arr = array(n, z)
+        mut keys = $BufFn(n)
+        mut i = 0
+        while i < n {
+            let item = v.get(i)
+            arr[i] = item
+            keys[i] = key_fn.call(item)
+            i += 1
+        }
+        mut tmp_arr = array(n, z)
+        mut tmp_keys = $BufFn(n)
+        mut width = 1
+        mut flip = 0
+        while width < n {
+            if flip == 0 {
+                _order_by_${Suffix}_pass(arr, keys, tmp_arr, tmp_keys, n, width, desc)
+                flip = 1
+            } else {
+                _order_by_${Suffix}_pass(tmp_arr, tmp_keys, arr, keys, n, width, desc)
+                flip = 0
+            }
+            width *= 2
+        }
+        mut out = vec_with_cap(n, z)
+        i = 0
+        if flip == 0 {
+            while i < n {
+                mut item = arr[i]
+                out.push(item)
+                i += 1
+            }
+        } else {
+            while i < n {
+                mut item = tmp_arr[i]
+                out.push(item)
+                i += 1
+            }
+        }
+        return out
     }
-    return out
+
+    pub fn order_by_${Suffix}<T, F: Fn1<T, $KeyTy>>(v: Vec<T>, key_fn: F) -> Vec<T> {
+        return _order_by_${Suffix}_impl(v, key_fn, 0)
+    }
+
+    pub fn order_by_${Suffix}_desc<T, F: Fn1<T, $KeyTy>>(v: Vec<T>, key_fn: F) -> Vec<T> {
+        return _order_by_${Suffix}_impl(v, key_fn, 1)
+    }
 }
 
-/// # Stable Ascending Sort (`order_by_int`)
-///
-/// Sorts `v` in ascending order of `key_fn.call(item)` using stable merge sort.
-///
-/// ## Params
-/// - `v: Vec<T>` — source vector
-/// - `key_fn: F` — integer key selector (`Fn1<T, int>`)
-///
-/// ## Returns
-/// - `Vec<T>` — sorted vector
-pub fn order_by_int<T, F: Fn1<T, int>>(v: Vec<T>, key_fn: F) -> Vec<T> {
-    return _order_by_impl(v, key_fn, 0)
-}
+_gen_order_by_ops!(int, int, i64_buf)
+_gen_order_by_ops!(float, float, f64_buf)
 
-/// # Stable Descending Sort (`order_by_int_desc`)
-///
-/// Sorts `v` in descending order of `key_fn.call(item)` using stable merge sort.
-///
-/// ## Params
-/// - `v: Vec<T>` — source vector
-/// - `key_fn: F` — integer key selector (`Fn1<T, int>`)
-///
-/// ## Returns
-/// - `Vec<T>` — descending sorted vector
-pub fn order_by_int_desc<T, F: Fn1<T, int>>(v: Vec<T>, key_fn: F) -> Vec<T> {
-    return _order_by_impl(v, key_fn, 1)
-}
+comptime fn _gen_order_builder_ops(Suffix, KeyTy, BufFn) {
+    fn _order_builder_${Suffix}_pass<T>(src_arr: T[], src_ranks: i64_buf, src_keys: $BufFn, mut dst_arr: T[], mut dst_ranks: i64_buf, mut dst_keys: $BufFn, n: int, width_desc: int) {
+        let width = width_desc >> 1
+        let desc = width_desc & 1
+        mut left = 0
+        while left < n {
+            mut mid = left + width
+            if mid > n { mid = n }
+            mut right = left + width * 2
+            if right > n { right = n }
+            mut ia = left
+            mut ib = mid
+            mut dst = left
+            while ia < mid && ib < right {
+                let ra = src_ranks[ia]
+                let rb = src_ranks[ib]
+                let ka = src_keys[ia]
+                let kb = src_keys[ib]
+                mut take_a = 0
+                if ra < rb {
+                    take_a = 1
+                } else if ra == rb {
+                    if desc == 0 {
+                        if ka <= kb { take_a = 1 }
+                    } else {
+                        if ka >= kb { take_a = 1 }
+                    }
+                }
+                if take_a != 0 {
+                    dst_arr[dst] = src_arr[ia]
+                    dst_ranks[dst] = ra
+                    dst_keys[dst] = ka
+                    ia += 1
+                } else {
+                    dst_arr[dst] = src_arr[ib]
+                    dst_ranks[dst] = rb
+                    dst_keys[dst] = kb
+                    ib += 1
+                }
+                dst += 1
+            }
+            if ia < mid {
+                let rem = mid - ia
+                array_copy(dst_arr, dst, src_arr, ia, rem)
+                buf_copy(dst_ranks, dst, src_ranks, ia, rem)
+                buf_copy(dst_keys, dst, src_keys, ia, rem)
+            } else if ib < right {
+                let rem = right - ib
+                array_copy(dst_arr, dst, src_arr, ib, rem)
+                buf_copy(dst_ranks, dst, src_ranks, ib, rem)
+                buf_copy(dst_keys, dst, src_keys, ib, rem)
+            }
+            left += width * 2
+        }
+    }
 
-comptime fn _gen_order_builder_ops(Suffix, KeyTy, ZeroVal) {
+    fn _order_builder_${Suffix}_rank(src_ranks: i64_buf, src_keys: $BufFn, mut dst_ranks: i64_buf, n: int) {
+        dst_ranks[0] = 0
+        mut cur_rank = 0
+        mut i = 1
+        while i < n {
+            if src_ranks[i] != src_ranks[i - 1] || src_keys[i] != src_keys[i - 1] {
+                cur_rank += 1
+            }
+            dst_ranks[i] = cur_rank
+            i += 1
+        }
+    }
+
     fn _order_builder_${Suffix}_impl<T, F: Fn1<T, $KeyTy>>(b: OrderBuilder<T>, key_fn: F, desc: int) -> OrderBuilder<T> {
         let n = b.len
         mut z = b.zero
@@ -1692,20 +1752,20 @@ comptime fn _gen_order_builder_ops(Suffix, KeyTy, ZeroVal) {
             mut cap = n
             if cap < 1 { cap = 1 }
             mut arr1 = array(cap, z)
-            mut ranks1 = array(cap, 0)
+            mut ranks1 = i64_buf(cap)
             if n == 1 { arr1[0] = b.data[0] }
             return OrderBuilder<T> { data: arr1, ranks: ranks1, len: n, zero: z }
         }
         if b.ranks[n - 1] == n - 1 {
             mut arr_fast = array(n, z)
-            mut ranks_fast = array(n, 0)
+            mut ranks_fast = i64_buf(n)
             array_copy(arr_fast, 0, b.data, 0, n)
-            array_copy(ranks_fast, 0, b.ranks, 0, n)
+            buf_copy(ranks_fast, 0, b.ranks, 0, n)
             return OrderBuilder<T> { data: arr_fast, ranks: ranks_fast, len: n, zero: z }
         }
         mut arr = array(n, z)
-        mut ranks = array(n, 0)
-        mut keys = array(n, $ZeroVal)
+        mut ranks = i64_buf(n)
+        mut keys = $BufFn(n)
         mut i = 0
         while i < n {
             let item = b.data[i]
@@ -1715,79 +1775,28 @@ comptime fn _gen_order_builder_ops(Suffix, KeyTy, ZeroVal) {
             i += 1
         }
         mut tmp_arr = array(n, z)
-        mut tmp_ranks = array(n, 0)
-        mut tmp_keys = array(n, $ZeroVal)
+        mut tmp_ranks = i64_buf(n)
+        mut tmp_keys = $BufFn(n)
         mut width = 1
+        mut flip = 0
         while width < n {
-            mut left = 0
-            while left < n {
-                mut mid = left + width
-                if mid > n { mid = n }
-                mut right = left + width * 2
-                if right > n { right = n }
-                mut ia = left
-                mut ib = mid
-                mut dst = left
-                while ia < mid && ib < right {
-                    let ra = ranks[ia]
-                    let rb = ranks[ib]
-                    let ka = keys[ia]
-                    let kb = keys[ib]
-                    mut take_a = 0
-                    if ra < rb {
-                        take_a = 1
-                    } else if ra == rb {
-                        if desc == 0 {
-                            if ka <= kb { take_a = 1 }
-                        } else {
-                            if ka >= kb { take_a = 1 }
-                        }
-                    }
-                    if take_a != 0 {
-                        tmp_arr[dst] = arr[ia]
-                        tmp_ranks[dst] = ra
-                        tmp_keys[dst] = ka
-                        ia += 1
-                    } else {
-                        tmp_arr[dst] = arr[ib]
-                        tmp_ranks[dst] = rb
-                        tmp_keys[dst] = kb
-                        ib += 1
-                    }
-                    dst += 1
-                }
-                while ia < mid {
-                    tmp_arr[dst] = arr[ia]
-                    tmp_ranks[dst] = ranks[ia]
-                    tmp_keys[dst] = keys[ia]
-                    ia += 1
-                    dst += 1
-                }
-                while ib < right {
-                    tmp_arr[dst] = arr[ib]
-                    tmp_ranks[dst] = ranks[ib]
-                    tmp_keys[dst] = keys[ib]
-                    ib += 1
-                    dst += 1
-                }
-                left += width * 2
+            let wd = width * 2 + desc
+            if flip == 0 {
+                _order_builder_${Suffix}_pass(arr, ranks, keys, tmp_arr, tmp_ranks, tmp_keys, n, wd)
+                flip = 1
+            } else {
+                _order_builder_${Suffix}_pass(tmp_arr, tmp_ranks, tmp_keys, arr, ranks, keys, n, wd)
+                flip = 0
             }
-            array_copy(arr, 0, tmp_arr, 0, n)
-            array_copy(ranks, 0, tmp_ranks, 0, n)
-            array_copy(keys, 0, tmp_keys, 0, n)
             width *= 2
         }
-        tmp_ranks[0] = 0
-        mut cur_rank = 0
-        i = 1
-        while i < n {
-            if ranks[i] != ranks[i - 1] || keys[i] != keys[i - 1] {
-                cur_rank += 1
-            }
-            tmp_ranks[i] = cur_rank
-            i += 1
+        if flip == 0 {
+            _order_builder_${Suffix}_rank(ranks, keys, tmp_ranks, n)
+            return OrderBuilder<T> { data: arr, ranks: tmp_ranks, len: n, zero: z }
+        } else {
+            _order_builder_${Suffix}_rank(tmp_ranks, tmp_keys, ranks, n)
+            return OrderBuilder<T> { data: tmp_arr, ranks: ranks, len: n, zero: z }
         }
-        return OrderBuilder<T> { data: arr, ranks: tmp_ranks, len: n, zero: z }
     }
 
     pub fn then_by_${Suffix}<T, F: Fn1<T, $KeyTy>>(b: OrderBuilder<T>, key_fn: F) -> OrderBuilder<T> {
@@ -1799,8 +1808,8 @@ comptime fn _gen_order_builder_ops(Suffix, KeyTy, ZeroVal) {
     }
 }
 
-_gen_order_builder_ops!(int, int, 0)
-_gen_order_builder_ops!(float, float, 0.0)
+_gen_order_builder_ops!(int, int, i64_buf)
+_gen_order_builder_ops!(float, float, f64_buf)
 
 /// # Start Multi-Key Order Builder (`order_builder`)
 ///
@@ -1817,11 +1826,10 @@ pub fn order_builder<T>(v: Vec<T>) -> OrderBuilder<T> {
     mut cap = n
     if cap < 1 { cap = 1 }
     mut arr = array(cap, z)
-    mut ranks = array(cap, 0)
+    mut ranks = i64_buf(cap)
     mut i = 0
     while i < n {
         arr[i] = v.get(i)
-        ranks[i] = 0
         i += 1
     }
     return OrderBuilder<T> { data: arr, ranks: ranks, len: n, zero: z }
@@ -1847,34 +1855,6 @@ pub fn order_to_vec<T>(b: OrderBuilder<T>) -> Vec<T> {
         i += 1
     }
     return out
-}
-
-/// # Stable Ascending Float Sort (`order_by_float`)
-///
-/// Sorts `v` in ascending order of `key_fn.call(item)` using stable merge sort.
-///
-/// ## Params
-/// - `v: Vec<T>` — source vector
-/// - `key_fn: F` — float key selector (`Fn1<T, float>`)
-///
-/// ## Returns
-/// - `Vec<T>` — sorted vector
-pub fn order_by_float<T, F: Fn1<T, float>>(v: Vec<T>, key_fn: F) -> Vec<T> {
-    return v | order_builder() | then_by_float(key_fn) | order_to_vec()
-}
-
-/// # Stable Descending Float Sort (`order_by_float_desc`)
-///
-/// Sorts `v` in descending order of `key_fn.call(item)` using stable merge sort.
-///
-/// ## Params
-/// - `v: Vec<T>` — source vector
-/// - `key_fn: F` — float key selector (`Fn1<T, float>`)
-///
-/// ## Returns
-/// - `Vec<T>` — descending sorted vector
-pub fn order_by_float_desc<T, F: Fn1<T, float>>(v: Vec<T>, key_fn: F) -> Vec<T> {
-    return v | order_builder() | then_by_float_desc(key_fn) | order_to_vec()
 }
 
 /// # Group By Key (`group_by`)
@@ -1924,6 +1904,7 @@ pub fn group_by<T, K, F: Fn1<T, K>>(v: Vec<T>, key_fn: F, mut zero_k: K) -> Vec<
     }
 
     let ng = gkeys.len()
+    out.reserve(ng)
     mut g = 0
     while g < ng {
         let cnt = counts.get(g)
@@ -1974,6 +1955,7 @@ pub fn count_by<T, K, F: Fn1<T, K>>(v: Vec<T>, key_fn: F, mut zero_k: K) -> Vec<
         i += 1
     }
     let ng = gkeys.len()
+    out.reserve(ng)
     i = 0
     while i < ng {
         out.push(KeyCount<K> { key: gkeys.get(i), count: counts.get(i) })
@@ -2020,6 +2002,7 @@ pub fn aggregate_by<T, K, A, KF: Fn1<T, K>, AF: Fn2<A, T, A>>(v: Vec<T>, key_fn:
         i += 1
     }
     let ng = gkeys.len()
+    out.reserve(ng)
     i = 0
     while i < ng {
         out.push(KeyAgg<K, A> { key: gkeys.get(i), value: accs.get(i) })
@@ -2041,6 +2024,16 @@ pub fn aggregate_by<T, K, A, KF: Fn1<T, K>, AF: Fn2<A, T, A>>(v: Vec<T>, key_fn:
 ///
 /// ## Returns
 /// - `Vec<JoinPair<A, B>>` — matching pairs preserving left then right order
+fn _build_key_chain<T, K, F: Fn1<T, K>>(seq: Vec<T>, kf: F, mut zero_k: K, mut head_map: Map<K, int>, mut next_idx: i64_buf) {
+    mut j = seq.len() - 1
+    while j >= 0 {
+        mut k = kf.call(seq.get(j))
+        next_idx[j] = head_map.get(k)
+        head_map.insert(k, j)
+        j -= 1
+    }
+}
+
 pub fn join<A, B, K, KA: Fn1<A, K>, KB: Fn1<B, K>>(a: Vec<A>, b: Vec<B>, ka: KA, kb: KB, mut zero_k: K) -> Vec<JoinPair<A, B>> {
     mut za = a.get(-1)
     mut zb = b.get(-1)
@@ -2049,15 +2042,9 @@ pub fn join<A, B, K, KA: Fn1<A, K>, KB: Fn1<B, K>>(a: Vec<A>, b: Vec<B>, ka: KA,
     let nb = b.len()
     if na == 0 || nb == 0 { return out }
 
-    mut head_map = map_new(zero_k, -1)
+    mut head_map = map_with_cap(nb * 2, zero_k, -1)
     mut next_b = i64_buf(nb)
-    mut j = nb - 1
-    while j >= 0 {
-        mut k = kb.call(b.get(j))
-        next_b[j] = head_map.get(k)
-        head_map.insert(k, j)
-        j -= 1
-    }
+    _build_key_chain(b, kb, zero_k, head_map, next_b)
 
     mut i = 0
     while i < na {
@@ -2088,20 +2075,22 @@ pub fn join<A, B, K, KA: Fn1<A, K>, KB: Fn1<B, K>>(a: Vec<A>, b: Vec<B>, ka: KA,
 /// - `Vec<LeftJoinPair<A, B>>` — left-outer joined pairs
 pub fn left_join<A, B, K, KA: Fn1<A, K>, KB: Fn1<B, K>>(a: Vec<A>, b: Vec<B>, ka: KA, kb: KB, mut zero_k: K) -> Vec<LeftJoinPair<A, B>> {
     mut za = a.get(-1)
-    mut out = vec_new(LeftJoinPair<A, B> { left: za, right: Option<B>.None })
     let na = a.len()
     let nb = b.len()
+    mut out = vec_with_cap(na, LeftJoinPair<A, B> { left: za, right: Option<B>.None })
     if na == 0 { return out }
-
-    mut head_map = map_new(zero_k, -1)
-    mut next_b = i64_buf(nb + 1)
-    mut j = nb - 1
-    while j >= 0 {
-        mut k = kb.call(b.get(j))
-        next_b[j] = head_map.get(k)
-        head_map.insert(k, j)
-        j -= 1
+    if nb == 0 {
+        mut i = 0
+        while i < na {
+            out.push(LeftJoinPair<A, B> { left: a.get(i), right: Option<B>.None })
+            i += 1
+        }
+        return out
     }
+
+    mut head_map = map_with_cap(nb * 2, zero_k, -1)
+    mut next_b = i64_buf(nb)
+    _build_key_chain(b, kb, zero_k, head_map, next_b)
 
     mut i = 0
     while i < na {
@@ -2136,20 +2125,22 @@ pub fn left_join<A, B, K, KA: Fn1<A, K>, KB: Fn1<B, K>>(a: Vec<A>, b: Vec<B>, ka
 /// - `Vec<RightJoinPair<A, B>>` — right-outer joined pairs
 pub fn right_join<A, B, K, KA: Fn1<A, K>, KB: Fn1<B, K>>(a: Vec<A>, b: Vec<B>, ka: KA, kb: KB, mut zero_k: K) -> Vec<RightJoinPair<A, B>> {
     mut zb = b.get(-1)
-    mut out = vec_new(RightJoinPair<A, B> { left: Option<A>.None, right: zb })
     let na = a.len()
     let nb = b.len()
+    mut out = vec_with_cap(nb, RightJoinPair<A, B> { left: Option<A>.None, right: zb })
     if nb == 0 { return out }
-
-    mut head_map = map_new(zero_k, -1)
-    mut next_a = i64_buf(na + 1)
-    mut i = na - 1
-    while i >= 0 {
-        mut k = ka.call(a.get(i))
-        next_a[i] = head_map.get(k)
-        head_map.insert(k, i)
-        i -= 1
+    if na == 0 {
+        mut j = 0
+        while j < nb {
+            out.push(RightJoinPair<A, B> { left: Option<A>.None, right: b.get(j) })
+            j += 1
+        }
+        return out
     }
+
+    mut head_map = map_with_cap(na * 2, zero_k, -1)
+    mut next_a = i64_buf(na)
+    _build_key_chain(a, ka, zero_k, head_map, next_a)
 
     mut j = 0
     while j < nb {
@@ -2186,26 +2177,30 @@ pub fn group_join<A, B, K, KA: Fn1<A, K>, KB: Fn1<B, K>>(a: Vec<A>, b: Vec<B>, k
     mut za = a.get(-1)
     mut zb = b.get(-1)
     mut d0 = array(1, zb)
-    mut out = vec_new(GroupJoinItem<A, B> { left: za, data: d0, len: 0, zero: zb })
     let na = a.len()
     let nb = b.len()
+    mut out = vec_with_cap(na, GroupJoinItem<A, B> { left: za, data: d0, len: 0, zero: zb })
     if na == 0 { return out }
-
-    mut head_map = map_new(zero_k, -1)
-    mut next_b = i64_buf(nb + 1)
-    mut j = nb - 1
-    while j >= 0 {
-        mut k = kb.call(b.get(j))
-        next_b[j] = head_map.get(k)
-        head_map.insert(k, j)
-        j -= 1
+    if nb == 0 {
+        mut i = 0
+        while i < na {
+            mut e0 = array(1, zb)
+            out.push(GroupJoinItem<A, B> { left: a.get(i), data: e0, len: 0, zero: zb })
+            i += 1
+        }
+        return out
     }
+
+    mut head_map = map_with_cap(nb * 2, zero_k, -1)
+    mut next_b = i64_buf(nb)
+    _build_key_chain(b, kb, zero_k, head_map, next_b)
 
     mut i = 0
     while i < na {
         let la = a.get(i)
         let k = ka.call(la)
-        mut cur = head_map.get(k)
+        let head = head_map.get(k)
+        mut cur = head
         mut cnt = 0
         while cur >= 0 {
             cnt += 1
@@ -2214,42 +2209,19 @@ pub fn group_join<A, B, K, KA: Fn1<A, K>, KB: Fn1<B, K>>(a: Vec<A>, b: Vec<B>, k
         mut cap = cnt
         if cap < 1 { cap = 1 }
         mut arr = array(cap, zb)
-        cur = head_map.get(k)
-        mut wi = 0
-        while cur >= 0 {
-            arr[wi] = b.get(cur)
-            wi += 1
-            cur = next_b[cur]
+        if cnt > 0 {
+            cur = head
+            mut wi = 0
+            while cur >= 0 {
+                arr[wi] = b.get(cur)
+                wi += 1
+                cur = next_b[cur]
+            }
         }
         out.push(GroupJoinItem<A, B> { left: la, data: arr, len: cnt, zero: zb })
         i += 1
     }
     return out
-}
-
-fn _slice_to_vec<T>(data: readonly T[], len: int, mut zero: T) -> Vec<T> {
-    mut out = vec_with_cap(len, zero)
-    mut i = 0
-    while i < len {
-        mut item = data[i]
-        out.push(item)
-        i += 1
-    }
-    return out
-}
-
-fn _vec_to_arr<T>(v: Vec<T>) -> T[] {
-    mut z = v.get(-1)
-    let n = v.len()
-    mut cap = n
-    if cap < 1 { cap = 1 }
-    mut arr = array(cap, z)
-    mut i = 0
-    while i < n {
-        arr[i] = v.get(i)
-        i += 1
-    }
-    return arr
 }
 
 /// # Start Join Builder (`join_with`)
@@ -2263,22 +2235,13 @@ fn _vec_to_arr<T>(v: Vec<T>) -> T[] {
 /// ## Returns
 /// - `JoinBuilder<A, B>` — join builder
 pub fn join_with<A, B>(a: Vec<A>, b: Vec<B>) -> JoinBuilder<A, B> {
-    mut za = a.get(-1)
-    mut zb = b.get(-1)
-    return JoinBuilder<A, B> {
-        left: _vec_to_arr(a),
-        left_len: a.len(),
-        zero_a: za,
-        right: _vec_to_arr(b),
-        right_len: b.len(),
-        zero_b: zb
-    }
+    return JoinBuilder<A, B> { left: a, right: b }
 }
 
 /// # Generated Join Builder Executors (`join_inner`, `join_left`, `join_right`, `join_group`)
 comptime fn _gen_join_builder_op(MethodName, TargetFn, PairTy) {
     pub fn $MethodName<A, B, K, KA: Fn1<A, K>, KB: Fn1<B, K>>(jb: JoinBuilder<A, B>, ka: KA, kb: KB, mut zero_k: K) -> Vec<$PairTy<A, B>> {
-        return $TargetFn(_slice_to_vec(jb.left, jb.left_len, jb.zero_a), _slice_to_vec(jb.right, jb.right_len, jb.zero_b), ka, kb, zero_k)
+        return $TargetFn(jb.left, jb.right, ka, kb, zero_k)
     }
 }
 

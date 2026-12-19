@@ -118,13 +118,17 @@ fn otel_span_put_attr_text(mut sp: OtelSpan, s: str) -> int {
     return used
 }
 
-pub fn otel_span_attr_str(mut sp: OtelSpan, key: str, val: str) {
+pub fn otel_span_attr_str(mut sp: OtelSpan, key: str, val: str) -> int {
     let c = sp.attr_meta[1]
     if c >= sp.attr_meta[2] { return 0 }
+    let saved_used = sp.attr_meta[0]
     let ko = otel_span_put_attr_text(sp, key)
     if ko < 0 { return 0 }
     let vo = otel_span_put_attr_text(sp, val)
-    if vo < 0 { return 0 }
+    if vo < 0 {
+        sp.attr_meta[0] = saved_used
+        return 0
+    }
     let b = c * 6
     sp.attr_idx[b + 0] = ko
     sp.attr_idx[b + 1] = len(key)
@@ -136,7 +140,7 @@ pub fn otel_span_attr_str(mut sp: OtelSpan, key: str, val: str) {
     return 1
 }
 
-pub fn otel_span_attr_int(mut sp: OtelSpan, key: str, val: int) {
+pub fn otel_span_attr_int(mut sp: OtelSpan, key: str, val: int) -> int {
     let c = sp.attr_meta[1]
     if c >= sp.attr_meta[2] { return 0 }
     let ko = otel_span_put_attr_text(sp, key)
@@ -150,16 +154,6 @@ pub fn otel_span_attr_int(mut sp: OtelSpan, key: str, val: int) {
     sp.attr_idx[b + 5] = 0
     sp.attr_meta[1] = c + 1
     return 1
-}
-
-fn otel_tr_put_str(mut tr: OtelTracer, s: str) -> int {
-    let n = len(s)
-    if n <= 0 { return tr.meta[0] }
-    let used = tr.meta[0]
-    if used + n > tr.meta[1] { return -1 }
-    u8_write_str(tr.text, used, s)
-    tr.meta[0] = used + n
-    return used
 }
 
 fn otel_tr_put_bytes(mut tr: OtelTracer, src: u8_buf, off: int, n: int) -> int {
@@ -178,12 +172,16 @@ pub fn otel_span_end(mut tr: OtelTracer, sp: OtelSpan, status: int, status_msg: 
     if dt < 1 { dt = 1 }
     let end_ns = sp.start_ns + dt
 
-    let to = otel_tr_put_str(tr, sp.trace_id)
-    let so = otel_tr_put_str(tr, sp.span_id)
-    let po = otel_tr_put_str(tr, sp.parent_span_id)
-    let no = otel_tr_put_str(tr, sp.name)
-    let mo = otel_tr_put_str(tr, status_msg)
-    if to < 0 || so < 0 || po < 0 || no < 0 || mo < 0 { return -1 }
+    let saved_used = tr.meta[0]
+    let to = otel_arena_put_str(tr.text, tr.meta, sp.trace_id)
+    let so = otel_arena_put_str(tr.text, tr.meta, sp.span_id)
+    let po = otel_arena_put_str(tr.text, tr.meta, sp.parent_span_id)
+    let no = otel_arena_put_str(tr.text, tr.meta, sp.name)
+    let mo = otel_arena_put_str(tr.text, tr.meta, status_msg)
+    if to < 0 || so < 0 || po < 0 || no < 0 || mo < 0 {
+        tr.meta[0] = saved_used
+        return -1
+    }
 
     let attr_start = tr.meta[4]
     let n_attrs = sp.attr_meta[1]
