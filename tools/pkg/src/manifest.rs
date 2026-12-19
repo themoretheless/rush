@@ -33,6 +33,7 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
+#[derive(Debug)]
 pub(crate) enum TreeManifestError {
     Missing,
     NonUtf8(&'static str),
@@ -139,8 +140,9 @@ pub fn parse_duration_secs(raw: &str) -> Result<u64, String> {
         return num
             .trim()
             .parse::<u64>()
-            .map(|v| v * 86_400)
-            .map_err(|_| format!("invalid days duration '{raw}'"));
+            .ok()
+            .and_then(|v| v.checked_mul(86_400))
+            .ok_or_else(|| format!("invalid days duration '{raw}'"));
     }
     trimmed
         .parse::<u64>()
@@ -965,7 +967,7 @@ impl Lockfile {
         out.push_str(&format!("lockfile_version = {}\n", self.lockfile_version));
         out.push_str(&format!("lang_version = \"{}\"\n", self.lang_version));
 
-        let mut sorted = self.packages.clone();
+        let mut sorted: Vec<&LockedPackage> = self.packages.iter().collect();
         sorted.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.version.cmp(&b.version)));
 
         for pkg in sorted {
@@ -1162,8 +1164,23 @@ fn parse_locked_deps(val: Option<&TomlValue>) -> Result<Vec<LockedDep>, ParseErr
     Ok(out)
 }
 
-fn escape_toml(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+pub(crate) fn escape_toml(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\x7f' => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn require_str<'a>(
@@ -1530,6 +1547,7 @@ fn parse_quoted_str(raw: &str, line_no: usize) -> Result<String, ParseError> {
                 Some('"') => out.push('"'),
                 Some('\\') => out.push('\\'),
                 Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
                 Some('t') => out.push('\t'),
                 Some(other) => {
                     return Err(ParseError::new(
@@ -1539,6 +1557,11 @@ fn parse_quoted_str(raw: &str, line_no: usize) -> Result<String, ParseError> {
                 }
                 None => return Err(ParseError::new(line_no, "trailing backslash in string")),
             }
+        } else if ch == '"' {
+            return Err(ParseError::new(
+                line_no,
+                "unescaped quote inside string literal",
+            ));
         } else {
             out.push(ch);
         }

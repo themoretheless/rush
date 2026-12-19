@@ -282,10 +282,33 @@ impl GitStore {
         url: &GitUrl,
         reference: &GitRef,
     ) -> Result<GitOid, GitError> {
+        let valid_ref_name = |name: &str| -> bool {
+            !name.is_empty()
+                && !name.starts_with('-')
+                && !name.contains("..")
+                && !name.contains('\\')
+                && !name.chars().any(|c| c.is_ascii_control() || c.is_ascii_whitespace())
+        };
         let rev_expr = match reference {
             GitRef::Rev(oid) => format!("{oid}^{{commit}}"),
-            GitRef::Tag(tag) => format!("refs/tags/{tag}^{{commit}}"),
-            GitRef::Channel(ch) => format!("refs/heads/{ch}^{{commit}}"),
+            GitRef::Tag(tag) => {
+                if !valid_ref_name(tag) {
+                    return Err(GitError::RefNotFound {
+                        url: url.to_string(),
+                        reference: tag.to_string(),
+                    });
+                }
+                format!("refs/tags/{tag}^{{commit}}")
+            }
+            GitRef::Channel(ch) => {
+                if !valid_ref_name(ch) {
+                    return Err(GitError::RefNotFound {
+                        url: url.to_string(),
+                        reference: ch.to_string(),
+                    });
+                }
+                format!("refs/heads/{ch}^{{commit}}")
+            }
             GitRef::Version(req) => {
                 return Err(GitError::RefNotFound {
                     url: url.to_string(),
@@ -1125,6 +1148,12 @@ impl BatchCatFile {
                 let mut parts = header_trimmed.split_whitespace();
                 let _oid = parts.next();
                 let obj_type = parts.next().unwrap_or("");
+                if obj_type == "missing" {
+                    return Err(GitError::CommandFailed {
+                        args: format!("cat-file {spec}"),
+                        stderr: format!("object missing: {spec}"),
+                    });
+                }
                 let size_str = parts.next();
                 let (Some(size_str), true) = (size_str, parts.next().is_none()) else {
                     return Err(GitError::CommandFailed {
@@ -1132,16 +1161,17 @@ impl BatchCatFile {
                         stderr: format!("unexpected cat-file header '{header_trimmed}'"),
                     });
                 };
-                if obj_type == "missing" {
-                    return Err(GitError::CommandFailed {
-                        args: format!("cat-file {spec}"),
-                        stderr: format!("object missing: {spec}"),
-                    });
-                }
+                const MAX_GIT_BLOB_BYTES: usize = 64 * 1024 * 1024;
                 let size: usize = size_str.parse().map_err(|_| GitError::CommandFailed {
                     args: "cat-file --batch".to_string(),
                     stderr: format!("invalid object size in '{header_trimmed}'"),
                 })?;
+                if size > MAX_GIT_BLOB_BYTES {
+                    return Err(GitError::CommandFailed {
+                        args: "cat-file --batch".to_string(),
+                        stderr: format!("git object exceeded {MAX_GIT_BLOB_BYTES} byte limit"),
+                    });
+                }
                 let mut buf = vec![0u8; size];
                 self.reader
                     .read_exact(&mut buf)
@@ -1187,9 +1217,18 @@ impl BatchCatFile {
         &mut self,
         root_spec: &str,
     ) -> Result<Vec<TreeBlobEntry>, GitError> {
+        const MAX_TREE_DEPTH: usize = 64;
         let mut out = Vec::new();
         let mut level: Vec<(String, String)> = vec![(String::new(), root_spec.to_string())];
+        let mut depth = 0usize;
         while !level.is_empty() {
+            depth += 1;
+            if depth > MAX_TREE_DEPTH {
+                return Err(GitError::CommandFailed {
+                    args: "cat-file --batch".to_string(),
+                    stderr: format!("git tree recursion exceeded depth {MAX_TREE_DEPTH}"),
+                });
+            }
             let specs: Vec<&str> = level.iter().map(|(_, s)| s.as_str()).collect();
             let mut next_level = Vec::new();
             self.fetch_specs(&specs, |idx, obj_type, raw| {
@@ -1243,6 +1282,18 @@ fn parse_raw_tree(
                     stderr: "non-UTF-8 file path in git tree".to_string(),
                 }
             })?;
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains('\0')
+        {
+            return Err(GitError::CommandFailed {
+                args: format!("cat-file {tree_spec}"),
+                stderr: format!("unsafe entry name '{name}' in git tree"),
+            });
+        }
         let oid_start = name_start + nul_rel + 1;
         if oid_start + 20 > raw.len() {
             return Err(GitError::CommandFailed {
@@ -1287,6 +1338,13 @@ pub(super) fn resolve_head_oid_fast(mirror_dir: &Path) -> Option<GitOid> {
         return Some(oid);
     }
     let ref_name = head.strip_prefix("ref: ")?.trim();
+    if !ref_name.starts_with("refs/")
+        || ref_name.contains("..")
+        || ref_name.contains('\\')
+        || ref_name.contains('\0')
+    {
+        return None;
+    }
     if let Ok(ref_raw) = fs::read_to_string(mirror_dir.join(ref_name))
         && let Ok(oid) = ref_raw.trim().parse::<GitOid>()
     {
@@ -1334,7 +1392,8 @@ fn decode_commit_meta(raw: &[u8]) -> Option<(ContentHash, ContentHash, u64, Vec<
     api_bytes.copy_from_slice(&raw[36..68]);
     let ts = u64::from_le_bytes(raw[68..76].try_into().ok()?);
     let len = usize::try_from(u64::from_le_bytes(raw[76..84].try_into().ok()?)).ok()?;
-    if raw.len() != 84 + len {
+    let end = 84usize.checked_add(len)?;
+    if raw.len() != end {
         return None;
     }
     Some((
@@ -1389,7 +1448,8 @@ fn decode_workspace_index(raw: &[u8]) -> Option<Vec<WorkspaceManifestEntry>> {
     let mut pos = 8usize;
     let mut entries = Vec::with_capacity(count.min(4096));
     for _ in 0..count {
-        if pos + 1 + 9 + 5 > raw.len() {
+        let fixed_end = pos.checked_add(1 + 9 + 5)?;
+        if fixed_end > raw.len() {
             return None;
         }
         let flags = raw[pos];
@@ -1408,7 +1468,9 @@ fn decode_workspace_index(raw: &[u8]) -> Option<Vec<WorkspaceManifestEntry>> {
         let sub_len =
             usize::try_from(u32::from_le_bytes(raw[pos..pos + 4].try_into().ok()?)).ok()?;
         pos += 4;
-        if pos + sub_len + 4 > raw.len() {
+        let sub_end = pos.checked_add(sub_len)?;
+        let pkg_len_end = sub_end.checked_add(4)?;
+        if pkg_len_end > raw.len() {
             return None;
         }
         let subdir = match has_sub {
@@ -1419,10 +1481,10 @@ fn decode_workspace_index(raw: &[u8]) -> Option<Vec<WorkspaceManifestEntry>> {
                 None
             }
             1 => {
-                let s = std::str::from_utf8(&raw[pos..pos + sub_len])
+                let s = std::str::from_utf8(&raw[pos..sub_end])
                     .ok()?
                     .to_string();
-                pos += sub_len;
+                pos = sub_end;
                 Some(s)
             }
             _ => return None,
@@ -1430,11 +1492,12 @@ fn decode_workspace_index(raw: &[u8]) -> Option<Vec<WorkspaceManifestEntry>> {
         let pkg_len =
             usize::try_from(u32::from_le_bytes(raw[pos..pos + 4].try_into().ok()?)).ok()?;
         pos += 4;
-        if pos + pkg_len > raw.len() {
+        let pkg_end = pos.checked_add(pkg_len)?;
+        if pkg_end > raw.len() {
             return None;
         }
-        let pkg_str = std::str::from_utf8(&raw[pos..pos + pkg_len]).ok()?;
-        pos += pkg_len;
+        let pkg_str = std::str::from_utf8(&raw[pos..pkg_end]).ok()?;
+        pos = pkg_end;
         let package: PackageId = pkg_str.parse().ok()?;
         entries.push(WorkspaceManifestEntry {
             subdir,
@@ -1494,6 +1557,14 @@ fn run_git_bytes<'a>(
     let args_vec: Vec<&str> = args.into_iter().collect();
     let mut cmd = Command::new(git_binary());
     cmd.env("GIT_TERMINAL_PROMPT", "0");
+    cmd.args([
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ]);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }

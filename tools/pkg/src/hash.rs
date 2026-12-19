@@ -235,6 +235,23 @@ impl ContentHash {
         &self.0
     }
 
+    /// Parses a bare 64-char ASCII hex SHA-256 digest without allocating a prefixed string.
+    pub fn from_hex(hex: &str) -> Result<Self, HashParseError> {
+        if hex.len() != 64 {
+            return Err(HashParseError {
+                message: format!("expected 64 hex chars, got {}", hex.len()),
+            });
+        }
+        let mut bytes = [0u8; 32];
+        let raw = hex.as_bytes();
+        for i in 0..32 {
+            let hi = decode_hex(raw[i * 2])?;
+            let lo = decode_hex(raw[i * 2 + 1])?;
+            bytes[i] = (hi << 4) | lo;
+        }
+        Ok(Self(bytes))
+    }
+
     /// Formats the digest as 64 lowercase ASCII hex bytes on the stack.
     pub(crate) fn to_hex_bytes(self) -> [u8; 64] {
         const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -310,19 +327,7 @@ impl FromStr for ContentHash {
         let hex = s.strip_prefix("sha256:").ok_or_else(|| HashParseError {
             message: format!("expected 'sha256:' prefix, got '{s}'"),
         })?;
-        if hex.len() != 64 {
-            return Err(HashParseError {
-                message: format!("expected 64 hex chars after 'sha256:', got {}", hex.len()),
-            });
-        }
-        let mut bytes = [0u8; 32];
-        let raw = hex.as_bytes();
-        for i in 0..32 {
-            let hi = decode_hex(raw[i * 2])?;
-            let lo = decode_hex(raw[i * 2 + 1])?;
-            bytes[i] = (hi << 4) | lo;
-        }
-        Ok(Self(bytes))
+        Self::from_hex(hex)
     }
 }
 

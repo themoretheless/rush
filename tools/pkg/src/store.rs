@@ -4,26 +4,47 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::hash::{ContentHash, hash_source_tree};
+use crate::hash::{ContentHash, Sha256, hash_source_tree};
 use crate::manifest::Lockfile;
 
 static STAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Atomically writes `bytes` to `dest` via a unique staging temp file and rename.
 pub(crate) fn write_atomic_file(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let Some(parent) = dest.parent() else {
-        return fs::write(dest, bytes);
+    let parent = match dest.parent() {
+        Some(p) if !p.as_os_str().is_empty() => {
+            fs::create_dir_all(p)?;
+            p
+        }
+        _ => Path::new("."),
     };
-    fs::create_dir_all(parent)?;
-    let seq = STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".tmp-{}-{seq}", std::process::id()));
-    if let Err(err) = fs::write(&tmp, bytes) {
+    let mut attempts = 0u32;
+    let (tmp, mut file) = loop {
+        let seq = STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".tmp-{}-{seq}", std::process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => break (candidate, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempts < 16 => {
+                attempts += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    use std::io::Write;
+    if let Err(err) = file.write_all(bytes) {
+        drop(file);
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
+    drop(file);
     if let Err(err) = fs::rename(&tmp, dest) {
         let _ = fs::remove_file(&tmp);
         return Err(err);
@@ -165,18 +186,25 @@ fn collect_dir_inner(
     if !skip_subpackages {
         for entry in entries {
             let entry = entry.map_err(|e| StoreError::io(dir, &e))?;
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| StoreError::InvalidPath(entry.path().display().to_string()))?;
             if matches!(
                 name.as_str(),
                 ".git" | ".rush" | "target" | "vendor" | ".DS_Store"
             ) {
                 continue;
             }
-            let ftype = entry
-                .file_type()
-                .map_err(|e| StoreError::io(entry.path(), &e))?;
+            let meta =
+                fs::symlink_metadata(entry.path()).map_err(|e| StoreError::io(entry.path(), &e))?;
+            let ftype = meta.file_type();
+            if ftype.is_symlink() {
+                return Err(StoreError::UnsafeSymlink(entry.path()));
+            }
+            if !ftype.is_dir() && !ftype.is_file() {
+                return Err(StoreError::InvalidPath(entry.path().display().to_string()));
+            }
             collect_dir_entry(name, entry.path(), ftype, rel_prefix, false, out)?;
         }
         return Ok(());
@@ -207,12 +235,22 @@ fn collect_dir_inner(
     Ok(())
 }
 
-fn validate_rel_path(rel: &str) -> Result<(), StoreError> {
-    if rel.is_empty() || rel.starts_with('/') || rel.contains('\\') {
+pub(crate) fn validate_rel_path(rel: &str) -> Result<(), StoreError> {
+    if rel.is_empty()
+        || rel.starts_with('/')
+        || rel.contains('\\')
+        || rel.contains('\0')
+        || rel.contains(':')
+    {
         return Err(StoreError::InvalidPath(rel.to_string()));
     }
     for seg in rel.split('/') {
         if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(StoreError::InvalidPath(rel.to_string()));
+        }
+    }
+    for comp in Path::new(rel).components() {
+        if !matches!(comp, Component::Normal(_)) {
             return Err(StoreError::InvalidPath(rel.to_string()));
         }
     }
@@ -254,7 +292,7 @@ impl CasStore {
         }
         let hash = hash_source_tree(files);
         let dest = self.entry_path(&hash);
-        if dest.is_dir() && self.get_tree(&hash).is_ok() {
+        if dest.is_dir() && self.verify_tree(&hash).is_ok() {
             return Ok(hash);
         }
 
@@ -332,7 +370,7 @@ impl CasStore {
                 }
             }
             if dest.exists() {
-                if self.get_tree(&hash).is_ok() {
+                if self.verify_tree(&hash).is_ok() {
                     let _ = remove_tree_writable(&stage);
                     return Ok(hash);
                 }
@@ -346,6 +384,59 @@ impl CasStore {
         }
 
         Ok(hash)
+    }
+
+    /// Verifies the cryptographic integrity of a CAS entry by streaming files from disk
+    /// without buffering the entire package tree in memory.
+    pub fn verify_tree(&self, expected: &ContentHash) -> Result<(), StoreError> {
+        let dir = self.entry_path(expected);
+        let dir_meta = fs::symlink_metadata(&dir).map_err(|_| StoreError::MissingEntry(*expected))?;
+        if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+            return Err(StoreError::MissingEntry(*expected));
+        }
+        let mut paths: Vec<(String, PathBuf, u64)> = Vec::new();
+        collect_cas_paths(&dir, "", &mut paths)?;
+        paths.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut tree_hasher = Sha256::new();
+        tree_hasher.update(b"rush-pkg-tree-v1\0");
+        tree_hasher.update(&(paths.len() as u64).to_le_bytes());
+
+        let mut buf = vec![0u8; 64 * 1024];
+        for (rel, path, size) in paths {
+            let mut file_hasher = Sha256::new();
+            file_hasher.update(b"rush-pkg-blob-v1\0");
+            file_hasher.update(&(size).to_le_bytes());
+            let mut f = fs::File::open(&path).map_err(|e| StoreError::io(&path, &e))?;
+            let mut read_total = 0u64;
+            loop {
+                let n = f.read(&mut buf).map_err(|e| StoreError::io(&path, &e))?;
+                if n == 0 {
+                    break;
+                }
+                read_total += n as u64;
+                file_hasher.update(&buf[..n]);
+            }
+            if read_total != size {
+                return Err(StoreError::CorruptedEntry {
+                    expected: *expected,
+                    actual: ContentHash::from_bytes(file_hasher.finalize()),
+                });
+            }
+            let file_digest = file_hasher.finalize();
+            let rel_bytes = rel.as_bytes();
+            tree_hasher.update(&(rel_bytes.len() as u64).to_le_bytes());
+            tree_hasher.update(rel_bytes);
+            tree_hasher.update(&file_digest);
+        }
+        let actual = ContentHash::from_bytes(tree_hasher.finalize());
+        if &actual != expected {
+            return Err(StoreError::CorruptedEntry {
+                expected: *expected,
+                actual,
+            });
+        }
+        Ok(())
     }
 
     /// Loads and cryptographically verifies all files for `expected`.
@@ -405,20 +496,26 @@ impl CasStore {
         for shard_entry in shards {
             let shard_entry = shard_entry.map_err(|e| StoreError::io(&sha_root, &e))?;
             let shard_path = shard_entry.path();
-            if !shard_path.is_dir() {
+            let Ok(shard_meta) = fs::symlink_metadata(&shard_path) else {
+                continue;
+            };
+            if shard_meta.file_type().is_symlink() || !shard_meta.is_dir() {
                 continue;
             }
             let digests = fs::read_dir(&shard_path).map_err(|e| StoreError::io(&shard_path, &e))?;
             for digest_entry in digests {
                 let digest_entry = digest_entry.map_err(|e| StoreError::io(&shard_path, &e))?;
                 let digest_path = digest_entry.path();
-                if !digest_path.is_dir() {
+                let Ok(digest_meta) = fs::symlink_metadata(&digest_path) else {
+                    continue;
+                };
+                if digest_meta.file_type().is_symlink() || !digest_meta.is_dir() {
                     continue;
                 }
                 let Some(hex) = digest_path.file_name().and_then(|n| n.to_str()) else {
                     continue;
                 };
-                let parsed = format!("sha256:{hex}").parse::<ContentHash>();
+                let parsed = ContentHash::from_hex(hex);
                 match parsed {
                     Ok(hash) if keep.contains(&hash) => {
                         kept += 1;
@@ -440,8 +537,52 @@ impl CasStore {
     }
 }
 
+fn collect_cas_paths(
+    dir: &Path,
+    rel_prefix: &str,
+    out: &mut Vec<(String, PathBuf, u64)>,
+) -> Result<(), StoreError> {
+    let entries = fs::read_dir(dir).map_err(|e| StoreError::io(dir, &e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| StoreError::io(dir, &e))?;
+        let path = entry.path();
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| StoreError::InvalidPath(path.display().to_string()))?;
+        if matches!(
+            name.as_str(),
+            ".git" | ".rush" | "target" | "vendor" | ".DS_Store"
+        ) {
+            continue;
+        }
+        let meta = fs::symlink_metadata(&path).map_err(|e| StoreError::io(&path, &e))?;
+        let ftype = meta.file_type();
+        if ftype.is_symlink() {
+            return Err(StoreError::UnsafeSymlink(path));
+        }
+        let rel_posix = if rel_prefix.is_empty() {
+            name
+        } else {
+            format!("{rel_prefix}/{name}")
+        };
+        if ftype.is_dir() {
+            collect_cas_paths(&path, &rel_posix, out)?;
+        } else if ftype.is_file() {
+            validate_rel_path(&rel_posix)?;
+            out.push((rel_posix, path, meta.len()));
+        } else {
+            return Err(StoreError::InvalidPath(path.display().to_string()));
+        }
+    }
+    Ok(())
+}
+
 fn make_owner_writable(path: &Path) -> Result<(), StoreError> {
     let meta = fs::symlink_metadata(path).map_err(|e| StoreError::io(path, &e))?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
     let mut perms = meta.permissions();
     #[cfg(unix)]
     {
@@ -457,14 +598,18 @@ fn make_owner_writable(path: &Path) -> Result<(), StoreError> {
 }
 
 fn remove_tree_writable(dir: &Path) -> Result<(), StoreError> {
-    if !dir.exists() {
-        return Ok(());
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(StoreError::io(dir, &e)),
+    };
+    if meta.file_type().is_symlink() {
+        return fs::remove_file(dir).map_err(|e| StoreError::io(dir, &e));
     }
-    let meta = fs::symlink_metadata(dir).map_err(|e| StoreError::io(dir, &e))?;
     if meta.permissions().readonly() {
         make_owner_writable(dir)?;
     }
-    if meta.is_dir() && !meta.file_type().is_symlink() {
+    if meta.is_dir() {
         for entry in fs::read_dir(dir).map_err(|e| StoreError::io(dir, &e))? {
             let entry = entry.map_err(|e| StoreError::io(dir, &e))?;
             remove_tree_writable(&entry.path())?;

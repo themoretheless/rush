@@ -597,18 +597,19 @@ pub fn add_dependency(dir: &Path, spec: &AddDepSpec) -> Result<PackageManifest, 
     {
         fields.push(format!("package = \"{}\"", spec.package));
     }
-    fields.push(format!("git = \"{}\"", spec.git_url));
+    fields.push(format!("git = \"{}\"", crate::manifest::escape_toml(spec.git_url.as_str())));
     if let Some(sub) = &spec.subdir {
-        fields.push(format!("subdir = \"{sub}\""));
+        crate::store::validate_rel_path(sub)?;
+        fields.push(format!("subdir = \"{}\"", crate::manifest::escape_toml(sub)));
     }
     if let Some(prefix) = &spec.tag_prefix {
-        fields.push(format!("tag_prefix = \"{prefix}\""));
+        fields.push(format!("tag_prefix = \"{}\"", crate::manifest::escape_toml(prefix)));
     }
     match &spec.reference {
-        GitRef::Version(req) => fields.push(format!("version = \"{req}\"")),
-        GitRef::Tag(tag) => fields.push(format!("tag = \"{tag}\"")),
-        GitRef::Rev(oid) => fields.push(format!("rev = \"{oid}\"")),
-        GitRef::Channel(ch) => fields.push(format!("channel = \"{ch}\"")),
+        GitRef::Version(req) => fields.push(format!("version = \"{}\"", crate::manifest::escape_toml(&req.to_string()))),
+        GitRef::Tag(tag) => fields.push(format!("tag = \"{}\"", crate::manifest::escape_toml(tag))),
+        GitRef::Rev(oid) => fields.push(format!("rev = \"{}\"", crate::manifest::escape_toml(oid.as_str()))),
+        GitRef::Channel(ch) => fields.push(format!("channel = \"{}\"", crate::manifest::escape_toml(ch))),
     }
     let entry_line = format!("{key} = {{ {} }}", fields.join(", "));
 
@@ -1444,11 +1445,18 @@ pub fn verify_project_with_options(
             continue;
         }
 
-        cas.get_tree(&pkg.content_hash)?;
+        cas.verify_tree(&pkg.content_hash)?;
         verified_packages += 1;
 
         if let (Some(kid), Some(sig_s)) = (&pkg.signer_key_id, &pkg.signature) {
-            if !opts.trusted_keys.is_empty() {
+            if opts.trusted_keys.is_empty() {
+                if opts.require_signed_packages {
+                    return Err(OpsError::Signature(format!(
+                        "require_signed_packages enabled with no trusted keys configured for package {}@{}",
+                        pkg.id, pkg.version
+                    )));
+                }
+            } else {
                 let vk = opts
                     .trusted_keys
                     .iter()
@@ -1461,11 +1469,13 @@ pub fn verify_project_with_options(
                     })?;
                 let sig = crate::crypto::Ed25519Signature::from_prefixed_hex(sig_s)
                     .map_err(|e| OpsError::Signature(format!("invalid signature for {}@{}: {e}", pkg.id, pkg.version)))?;
-                let msg = format!(
-                    "rush-pkg-sig-v1\0{}\0{}\0{}\0{}",
-                    pkg.id, pkg.version, pkg.content_hash, pkg.api_hash
+                let msg = crate::crypto::pkg_sig_message(
+                    &pkg.id,
+                    Some(&pkg.version),
+                    &pkg.content_hash,
+                    &pkg.api_hash,
                 );
-                vk.verify(msg.as_bytes(), &sig).map_err(|e| {
+                vk.verify(&msg, &sig).map_err(|e| {
                     OpsError::Signature(format!(
                         "signature verification failed for {}@{}: {e}",
                         pkg.id, pkg.version
@@ -1720,6 +1730,7 @@ pub fn plan_or_apply_release(
     let store = GitStore::new(git_dir.clone());
 
     let targets: Vec<(Option<String>, PathBuf)> = if let Some(sub) = subdir {
+        crate::store::validate_rel_path(sub)?;
         vec![(Some(sub.to_string()), repo_dir.join(sub))]
     } else {
         let (_, root_src) = read_root_manifest_source(repo_dir)?;
@@ -1852,7 +1863,7 @@ pub fn plan_or_apply_release(
                 .arg("-C")
                 .arg(repo_dir)
                 .env("GIT_TERMINAL_PROMPT", "0")
-                .args(["tag", flag, &entry.next_tag, "-m", &msg])
+                .args(["tag", flag, "-m", &msg, "--", &entry.next_tag])
                 .output()
                 .map_err(|e| OpsError::Io {
                     path: repo_dir.to_path_buf(),
@@ -2162,8 +2173,8 @@ fn load_optional_lockfile(path: &Path) -> Result<Option<Lockfile>, OpsError> {
 }
 
 fn lock_packages_diff(prev: &Lockfile, next: &Lockfile) -> Option<String> {
-    let mut a = prev.packages.clone();
-    let mut b = next.packages.clone();
+    let mut a: Vec<&LockedPackage> = prev.packages.iter().collect();
+    let mut b: Vec<&LockedPackage> = next.packages.iter().collect();
     a.sort_by(|x, y| x.id.cmp(&y.id).then_with(|| x.version.cmp(&y.version)));
     b.sort_by(|x, y| x.id.cmp(&y.id).then_with(|| x.version.cmp(&y.version)));
     if a == b {

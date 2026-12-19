@@ -1311,7 +1311,14 @@ where
         }
 
         if let (Some(kid), Some(sig_s)) = (&entry.signer_key_id, &entry.signature) {
-            if !trusted_keys.is_empty() {
+            if trusted_keys.is_empty() {
+                if require_signatures {
+                    return Err(RegistryError::TransparencyLogTampered(format!(
+                        "require_signatures enabled with no trusted keys configured at seq {}",
+                        entry.seq
+                    )));
+                }
+            } else {
                 let vk = trusted_keys
                     .iter()
                     .find(|k| k.key_id() == *kid)
@@ -1694,17 +1701,13 @@ fn http_post_curl(
     }
 
     let mut child = Command::new("curl")
-        .args([
-            "-sS",
-            "--max-time",
-            "60",
-            "-i",
-            "-X",
-            "POST",
-            "--config",
-            "-",
-            "--data-binary",
-        ])
+        .args(["-sS", "--max-time", "60", "-i", "-X", "POST"])
+        .args(if url.starts_with("https://") {
+            &["--proto", "=https"][..]
+        } else {
+            &[][..]
+        })
+        .args(["--config", "-", "--data-binary"])
         .arg(format!("@{}", tmp_path.display()))
         .args(["--", url])
         .stdin(Stdio::piped())
@@ -1718,6 +1721,29 @@ fn http_post_curl(
         })?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(cfg.as_bytes());
+    }
+    let stdout_pipe = child.stdout.take().ok_or_else(|| RegistryError::Http {
+        url: url.to_string(),
+        status: None,
+        message: "curl stdout pipe missing".to_string(),
+    })?;
+    let mut stdout = Vec::new();
+    stdout_pipe
+        .take((MAX_HTTP_RESPONSE_BYTES + 1) as u64)
+        .read_to_end(&mut stdout)
+        .map_err(|e| RegistryError::Http {
+            url: url.to_string(),
+            status: None,
+            message: format!("curl stdout read failed: {e}"),
+        })?;
+    if stdout.len() > MAX_HTTP_RESPONSE_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(RegistryError::Http {
+            url: url.to_string(),
+            status: None,
+            message: format!("HTTP response exceeded {MAX_HTTP_RESPONSE_BYTES} byte limit"),
+        });
     }
     let out = child.wait_with_output().map_err(|e| RegistryError::Http {
         url: url.to_string(),
@@ -1736,22 +1762,56 @@ fn http_post_curl(
             },
         });
     }
-    parse_http_response(&out.stdout, url)
+    parse_http_response(&stdout, url)
 }
 
 #[allow(clippy::result_large_err)]
 fn http_get_curl(url: &str, if_none_match: Option<&str>) -> Result<HttpResponse, RegistryError> {
+    use std::process::Stdio;
     validate_http_url(url)?;
     let mut cmd = Command::new("curl");
     cmd.args(["-sS", "--max-time", "30", "-i"]);
+    if url.starts_with("https://") {
+        cmd.args(["--proto", "=https"]);
+    }
     if let Some(etag) = if_none_match.and_then(sanitize_etag) {
         cmd.args(["-H", &format!("If-None-Match: {etag}")]);
     }
-    cmd.args(["--", url]);
-    let out = cmd.output().map_err(|e| RegistryError::Http {
+    cmd.args(["--", url])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| RegistryError::Http {
         url: url.to_string(),
         status: None,
         message: format!("failed to invoke curl: {e}"),
+    })?;
+    let stdout_pipe = child.stdout.take().ok_or_else(|| RegistryError::Http {
+        url: url.to_string(),
+        status: None,
+        message: "curl stdout pipe missing".to_string(),
+    })?;
+    let mut stdout = Vec::new();
+    stdout_pipe
+        .take((MAX_HTTP_RESPONSE_BYTES + 1) as u64)
+        .read_to_end(&mut stdout)
+        .map_err(|e| RegistryError::Http {
+            url: url.to_string(),
+            status: None,
+            message: format!("curl stdout read failed: {e}"),
+        })?;
+    if stdout.len() > MAX_HTTP_RESPONSE_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(RegistryError::Http {
+            url: url.to_string(),
+            status: None,
+            message: format!("HTTP response exceeded {MAX_HTTP_RESPONSE_BYTES} byte limit"),
+        });
+    }
+    let out = child.wait_with_output().map_err(|e| RegistryError::Http {
+        url: url.to_string(),
+        status: None,
+        message: format!("curl wait failed: {e}"),
     })?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -1765,7 +1825,7 @@ fn http_get_curl(url: &str, if_none_match: Option<&str>) -> Result<HttpResponse,
             },
         });
     }
-    parse_http_response(&out.stdout, url)
+    parse_http_response(&stdout, url)
 }
 
 fn find_header_end(buf: &[u8]) -> Option<(usize, usize)> {
@@ -1911,19 +1971,40 @@ fn decode_chunked_body(raw: &[u8], url: &str) -> Result<Vec<u8>, RegistryError> 
             status: None,
             message: format!("invalid HTTP chunk size '{size_line}'"),
         })?;
-        pos += rel_end + 2;
+        pos = pos.checked_add(rel_end + 2).ok_or_else(|| RegistryError::Http {
+            url: url.to_string(),
+            status: None,
+            message: "HTTP chunk offset overflow".to_string(),
+        })?;
         if chunk_len == 0 {
             break;
         }
-        if pos + chunk_len + 2 > raw.len() {
+        let payload_end = pos.checked_add(chunk_len).ok_or_else(|| RegistryError::Http {
+            url: url.to_string(),
+            status: None,
+            message: "HTTP chunk size overflow".to_string(),
+        })?;
+        let next_pos = payload_end.checked_add(2).ok_or_else(|| RegistryError::Http {
+            url: url.to_string(),
+            status: None,
+            message: "HTTP chunk terminator overflow".to_string(),
+        })?;
+        if next_pos > raw.len() || &raw[payload_end..next_pos] != b"\r\n" {
             return Err(RegistryError::Http {
                 url: url.to_string(),
                 status: None,
-                message: "truncated HTTP chunk payload".to_string(),
+                message: "truncated or malformed HTTP chunk payload".to_string(),
             });
         }
-        out.extend_from_slice(&raw[pos..pos + chunk_len]);
-        pos += chunk_len + 2;
+        if out.len().saturating_add(chunk_len) > MAX_HTTP_RESPONSE_BYTES {
+            return Err(RegistryError::Http {
+                url: url.to_string(),
+                status: None,
+                message: format!("HTTP chunked response exceeded {MAX_HTTP_RESPONSE_BYTES} byte limit"),
+            });
+        }
+        out.extend_from_slice(&raw[pos..payload_end]);
+        pos = next_pos;
     }
     Ok(out)
 }
@@ -1973,35 +2054,51 @@ fn encode_rpkg_archive(files: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
     out
 }
 
+const MAX_RPKG_FILES: usize = 65536;
+
 fn decode_rpkg_archive(raw: &[u8]) -> Option<BTreeMap<String, Vec<u8>>> {
     if raw.len() < 9 || &raw[..5] != b"RPKG1" {
         return None;
     }
     let count = usize::try_from(u32::from_le_bytes(raw[5..9].try_into().ok()?)).ok()?;
+    if count > MAX_RPKG_FILES {
+        return None;
+    }
     let mut pos = 9usize;
+    let mut total_bytes = 0usize;
     let mut files = BTreeMap::new();
     for _ in 0..count {
-        if pos + 4 > raw.len() {
+        let len_end = pos.checked_add(4)?;
+        if len_end > raw.len() {
             return None;
         }
         let path_len =
-            usize::try_from(u32::from_le_bytes(raw[pos..pos + 4].try_into().ok()?)).ok()?;
-        pos += 4;
-        if pos + path_len + 8 > raw.len() {
+            usize::try_from(u32::from_le_bytes(raw[pos..len_end].try_into().ok()?)).ok()?;
+        pos = len_end;
+        let path_end = pos.checked_add(path_len)?;
+        let dlen_end = path_end.checked_add(8)?;
+        if dlen_end > raw.len() {
             return None;
         }
-        let path = std::str::from_utf8(&raw[pos..pos + path_len])
-            .ok()?
-            .to_string();
-        pos += path_len;
+        let path = std::str::from_utf8(&raw[pos..path_end]).ok()?.to_string();
+        crate::store::validate_rel_path(&path).ok()?;
+        if files.contains_key(&path) {
+            return None;
+        }
+        pos = path_end;
         let data_len =
-            usize::try_from(u64::from_le_bytes(raw[pos..pos + 8].try_into().ok()?)).ok()?;
-        pos += 8;
-        if pos + data_len > raw.len() {
+            usize::try_from(u64::from_le_bytes(raw[pos..dlen_end].try_into().ok()?)).ok()?;
+        pos = dlen_end;
+        total_bytes = total_bytes.checked_add(data_len)?;
+        if total_bytes > MAX_HTTP_RESPONSE_BYTES {
             return None;
         }
-        let data = raw[pos..pos + data_len].to_vec();
-        pos += data_len;
+        let data_end = pos.checked_add(data_len)?;
+        if data_end > raw.len() {
+            return None;
+        }
+        let data = raw[pos..data_end].to_vec();
+        pos = data_end;
         files.insert(path, data);
     }
     if pos != raw.len() {
@@ -2259,7 +2356,8 @@ fn decode_release_object(
     let api_hash: ContentHash = json_req_str(obj, "api_hash")?
         .parse()
         .map_err(|e| RegistryError::Parse(format!("invalid api_hash: {e}")))?;
-    let state_epoch = json_req_u64(obj, "state_epoch")? as u32;
+    let state_epoch = u32::try_from(json_req_u64(obj, "state_epoch")?)
+        .map_err(|_| RegistryError::Parse("state_epoch exceeds u32".to_string()))?;
     let lang_min = match obj.get("lang_min") {
         Some(JsonVal::Str(s)) => Some(
             s.parse()
@@ -2433,6 +2531,7 @@ fn parse_json_object(src: &str) -> Result<BTreeMap<String, JsonVal>, String> {
     let mut p = JsonParser {
         bytes: src.as_bytes(),
         pos: 0,
+        depth: 0,
     };
     p.skip_ws();
     let val = p.parse_value()?;
@@ -2446,9 +2545,12 @@ fn parse_json_object(src: &str) -> Result<BTreeMap<String, JsonVal>, String> {
     }
 }
 
+const MAX_JSON_DEPTH: usize = 64;
+
 struct JsonParser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> JsonParser<'a> {
@@ -2571,11 +2673,16 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse_array(&mut self) -> Result<JsonVal, String> {
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err(format!("JSON nesting depth exceeded {MAX_JSON_DEPTH}"));
+        }
         self.pos += 1; // `[`
         let mut arr = Vec::new();
         self.skip_ws();
         if self.peek() == Some(b']') {
             self.pos += 1;
+            self.depth -= 1;
             return Ok(JsonVal::Array(arr));
         }
         loop {
@@ -2590,15 +2697,21 @@ impl<'a> JsonParser<'a> {
                 _ => return Err("expected ',' or ']' in JSON array".to_string()),
             }
         }
+        self.depth -= 1;
         Ok(JsonVal::Array(arr))
     }
 
     fn parse_object(&mut self) -> Result<JsonVal, String> {
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err(format!("JSON nesting depth exceeded {MAX_JSON_DEPTH}"));
+        }
         self.pos += 1; // `{`
         let mut map = BTreeMap::new();
         self.skip_ws();
         if self.peek() == Some(b'}') {
             self.pos += 1;
+            self.depth -= 1;
             return Ok(JsonVal::Object(map));
         }
         loop {
@@ -2621,6 +2734,7 @@ impl<'a> JsonParser<'a> {
                 _ => return Err("expected ',' or '}' in JSON object".to_string()),
             }
         }
+        self.depth -= 1;
         Ok(JsonVal::Object(map))
     }
 }

@@ -54,6 +54,12 @@ impl FromStr for GitUrl {
                 "git URL '{trimmed}' cannot contain whitespace or control characters"
             )));
         }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("ext::") || lower.starts_with("fd::") {
+            return Err(GitError::InvalidUrl(
+                "forbidden git transport protocol (ext::/fd::)".to_string(),
+            ));
+        }
         Ok(Self(trimmed.to_string()))
     }
 }
@@ -530,14 +536,35 @@ pub enum GitError {
     },
 }
 
+fn redact_url_creds(s: &str) -> String {
+    if let Some(scheme_end) = s.find("://") {
+        let rest = &s[scheme_end + 3..];
+        let auth_end = rest.find('/').unwrap_or(rest.len());
+        let auth = &rest[..auth_end];
+        if let Some(at_pos) = auth.rfind('@') {
+            let mut out = String::with_capacity(s.len());
+            out.push_str(&s[..scheme_end + 3]);
+            out.push_str("***@");
+            out.push_str(&rest[at_pos + 1..]);
+            return out;
+        }
+    }
+    s.to_string()
+}
+
 impl fmt::Display for GitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidUrl(msg) => write!(f, "invalid git URL: {msg}"),
+            Self::InvalidUrl(msg) => write!(f, "invalid git URL: {}", redact_url_creds(msg)),
             Self::InvalidOid(msg) => write!(f, "invalid git commit OID: {msg}"),
             Self::InvalidSubdir(msg) => write!(f, "invalid git subdir: {msg}"),
             Self::CommandFailed { args, stderr } => {
-                write!(f, "git command ({args}) failed: {stderr}")
+                write!(
+                    f,
+                    "git command ({}) failed: {}",
+                    redact_url_creds(args),
+                    redact_url_creds(stderr)
+                )
             }
             Self::ManifestMissing {
                 url,
@@ -545,7 +572,8 @@ impl fmt::Display for GitError {
                 subdir,
             } => write!(
                 f,
-                "rush.pkg missing in git repo '{url}' at {commit}{}",
+                "rush.pkg missing in git repo '{}' at {commit}{}",
+                redact_url_creds(url),
                 subdir
                     .as_deref()
                     .map(|s| format!(" (subdir '{s}')"))
@@ -557,14 +585,15 @@ impl fmt::Display for GitError {
                 message,
             } => write!(
                 f,
-                "invalid rush.pkg in git repo '{url}' at {commit}: {message}"
+                "invalid rush.pkg in git repo '{}' at {commit}: {message}",
+                redact_url_creds(url)
             ),
             Self::UnsafeTreeEntry { path, mode } => write!(
                 f,
                 "unsafe git tree entry '{path}' with mode {mode} (symlinks and submodules are forbidden)"
             ),
             Self::RefNotFound { url, reference } => {
-                write!(f, "git ref '{reference}' not found in '{url}'")
+                write!(f, "git ref '{reference}' not found in '{}'", redact_url_creds(url))
             }
             Self::TagMoved {
                 package,

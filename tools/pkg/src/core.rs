@@ -358,15 +358,17 @@ impl FromStr for Version {
             Some((c, p)) => (c, Some(p.parse::<PreRelease>()?)),
             None => (s, None),
         };
-        let parts: Vec<&str> = core_part.split('.').collect();
-        if parts.len() != 3 {
+        let mut parts = core_part.split('.');
+        let (Some(p0), Some(p1), Some(p2), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
             return Err(CoreParseError::new(format!(
                 "version '{s}' must have three numeric components MAJOR.MINOR.PATCH"
             )));
-        }
-        let major = parse_numeric_component(parts[0], s)?;
-        let minor = parse_numeric_component(parts[1], s)?;
-        let patch = parse_numeric_component(parts[2], s)?;
+        };
+        let major = parse_numeric_component(p0, s)?;
+        let minor = parse_numeric_component(p1, s)?;
+        let patch = parse_numeric_component(p2, s)?;
         Ok(Self {
             major,
             minor,

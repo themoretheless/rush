@@ -686,7 +686,7 @@ pub fn resolve(
         );
 
         if version_changed {
-            direct_dep_map.entry(target_key.clone()).or_default();
+            direct_dep_map.entry(target_key.clone()).or_default().clear();
             for sub in chosen.public_deps.iter().chain(chosen.deps.iter()) {
                 queue.push((target_key.clone(), sub.clone(), Rc::clone(&new_node)));
             }
@@ -732,6 +732,24 @@ pub fn resolve(
             },
         );
     }
+
+    // Prune any nodes unreachable from root after version upgrades replaced their parent.
+    let mut reachable: BTreeSet<(PackageId, ApiEpoch)> = BTreeSet::new();
+    let mut stack: Vec<(PackageId, ApiEpoch)> = vec![root_key.clone()];
+    while let Some(cur) = stack.pop() {
+        if !reachable.insert(cur.clone()) {
+            continue;
+        }
+        if let Some(node) = packages.get(&cur) {
+            for (dep_id, dep_epoch, _) in node.direct_deps.values() {
+                let dk = (dep_id.clone(), *dep_epoch);
+                if !reachable.contains(&dk) {
+                    stack.push(dk);
+                }
+            }
+        }
+    }
+    packages.retain(|k, _| reachable.contains(k));
 
     // 1. Cycle detection (DFS).
     detect_cycles(&root_key, &packages)?;

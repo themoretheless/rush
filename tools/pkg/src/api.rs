@@ -120,56 +120,56 @@ impl TypeRef {
         }
     }
 
-    fn encode_canonical(&self, out: &mut Vec<u8>) {
+    fn hash_canonical(&self, h: &mut HashBuf) {
         match self {
-            Self::Number => out.push(0x01),
-            Self::Int => out.push(0x02),
-            Self::Str => out.push(0x03),
-            Self::Bool => out.push(0x04),
-            Self::Null => out.push(0x05),
-            Self::Angle => out.push(0x06),
-            Self::Vec2 => out.push(0x07),
-            Self::Vec3 => out.push(0x08),
-            Self::Vec4 => out.push(0x09),
-            Self::Mat4 => out.push(0x0a),
-            Self::Quat => out.push(0x0b),
-            Self::Polygon => out.push(0x0c),
-            Self::Mesh => out.push(0x0d),
-            Self::Sequence => out.push(0x0e),
+            Self::Number => h.push(0x01),
+            Self::Int => h.push(0x02),
+            Self::Str => h.push(0x03),
+            Self::Bool => h.push(0x04),
+            Self::Null => h.push(0x05),
+            Self::Angle => h.push(0x06),
+            Self::Vec2 => h.push(0x07),
+            Self::Vec3 => h.push(0x08),
+            Self::Vec4 => h.push(0x09),
+            Self::Mat4 => h.push(0x0a),
+            Self::Quat => h.push(0x0b),
+            Self::Polygon => h.push(0x0c),
+            Self::Mesh => h.push(0x0d),
+            Self::Sequence => h.push(0x0e),
             Self::List(inner) => {
-                out.push(0x10);
-                inner.encode_canonical(out);
+                h.push(0x10);
+                inner.hash_canonical(h);
             }
             Self::Tuple(items) => {
-                out.push(0x11);
-                encode_u64(items.len() as u64, out);
+                h.push(0x11);
+                hash_u64(items.len() as u64, h);
                 for item in items {
-                    item.encode_canonical(out);
+                    item.hash_canonical(h);
                 }
             }
             Self::Option(inner) => {
-                out.push(0x12);
-                inner.encode_canonical(out);
+                h.push(0x12);
+                inner.hash_canonical(h);
             }
             Self::Result(ok, err) => {
-                out.push(0x13);
-                ok.encode_canonical(out);
-                err.encode_canonical(out);
+                h.push(0x13);
+                ok.hash_canonical(h);
+                err.hash_canonical(h);
             }
             Self::Fn { params, ret } => {
-                out.push(0x14);
-                encode_u64(params.len() as u64, out);
+                h.push(0x14);
+                hash_u64(params.len() as u64, h);
                 for p in params {
-                    p.encode_canonical(out);
+                    p.hash_canonical(h);
                 }
-                ret.encode_canonical(out);
+                ret.hash_canonical(h);
             }
             Self::Nominal(id) => {
-                out.push(0x15);
-                encode_pkg_id(&id.package, out);
-                encode_epoch(id.epoch, out);
-                encode_str(&id.module, out);
-                encode_str(&id.name, out);
+                h.push(0x15);
+                hash_pkg_id(&id.package, h);
+                hash_epoch(id.epoch, h);
+                hash_str(&id.module, h);
+                hash_str(&id.name, h);
             }
         }
     }
@@ -253,7 +253,7 @@ impl ExportedItem {
         }
     }
 
-    fn encode_canonical(&self, out: &mut Vec<u8>) {
+    fn hash_canonical(&self, h: &mut HashBuf) {
         match self {
             Self::Function {
                 params,
@@ -261,44 +261,42 @@ impl ExportedItem {
                 is_async,
                 is_transactional,
             } => {
-                out.push(0x01);
-                out.push(u8::from(*is_async));
-                out.push(u8::from(*is_transactional));
-                encode_u64(params.len() as u64, out);
+                h.write(&[0x01, u8::from(*is_async), u8::from(*is_transactional)]);
+                hash_u64(params.len() as u64, h);
                 for p in params {
-                    encode_str(&p.name, out);
-                    p.ty.encode_canonical(out);
-                    out.push(u8::from(p.has_default));
+                    hash_str(&p.name, h);
+                    p.ty.hash_canonical(h);
+                    h.push(u8::from(p.has_default));
                 }
-                ret.encode_canonical(out);
+                ret.hash_canonical(h);
             }
             Self::Struct { fields, invariants } => {
-                out.push(0x02);
-                encode_u64(fields.len() as u64, out);
+                h.push(0x02);
+                hash_u64(fields.len() as u64, h);
                 for (name, spec) in fields {
-                    encode_str(name, out);
-                    spec.ty.encode_canonical(out);
-                    out.push(u8::from(spec.has_default));
+                    hash_str(name, h);
+                    spec.ty.hash_canonical(h);
+                    h.push(u8::from(spec.has_default));
                 }
-                encode_u64(invariants.len() as u64, out);
+                hash_u64(invariants.len() as u64, h);
                 for inv in invariants {
-                    encode_str(inv, out);
+                    hash_str(inv, h);
                 }
             }
             Self::Enum { variants } => {
-                out.push(0x03);
-                encode_u64(variants.len() as u64, out);
+                h.push(0x03);
+                hash_u64(variants.len() as u64, h);
                 for (name, payloads) in variants {
-                    encode_str(name, out);
-                    encode_u64(payloads.len() as u64, out);
+                    hash_str(name, h);
+                    hash_u64(payloads.len() as u64, h);
                     for ty in payloads {
-                        ty.encode_canonical(out);
+                        ty.hash_canonical(h);
                     }
                 }
             }
             Self::Const { ty } => {
-                out.push(0x04);
-                ty.encode_canonical(out);
+                h.push(0x04);
+                ty.hash_canonical(h);
             }
         }
     }
@@ -321,64 +319,120 @@ pub struct ApiSnapshot {
     pub exports: BTreeMap<String, ExportedItem>,
 }
 
-impl ApiSnapshot {
-    /// Computes the canonical SHA-256 digest of this public API snapshot for early-cutoff caching.
-    pub fn api_hash(&self) -> ContentHash {
-        let mut buf = Vec::with_capacity(64 + self.exports.len() * 64);
-        buf.extend_from_slice(b"rush-pkg-api-v1\0");
-        encode_pkg_id(&self.package, &mut buf);
-        buf.extend_from_slice(&self.state_epoch.to_le_bytes());
-        buf.push(u8::from(self.transactional));
+struct HashBuf {
+    hasher: Sha256,
+    buf: [u8; 256],
+    len: usize,
+}
 
-        encode_u64(self.capabilities.len() as u64, &mut buf);
-        for cap in self.capabilities.iter() {
-            encode_str(cap.as_str(), &mut buf);
+impl HashBuf {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            hasher: Sha256::new(),
+            buf: [0u8; 256],
+            len: 0,
         }
+    }
 
-        encode_u64(self.public_deps.len() as u64, &mut buf);
-        for (dep, epoch) in &self.public_deps {
-            encode_pkg_id(dep, &mut buf);
-            encode_epoch(*epoch, &mut buf);
+    #[inline]
+    fn push(&mut self, b: u8) {
+        if self.len == self.buf.len() {
+            self.hasher.update(&self.buf);
+            self.len = 0;
         }
+        self.buf[self.len] = b;
+        self.len += 1;
+    }
 
-        encode_u64(self.exports.len() as u64, &mut buf);
-        for (name, item) in &self.exports {
-            encode_str(name, &mut buf);
-            item.encode_canonical(&mut buf);
+    #[inline]
+    fn write(&mut self, data: &[u8]) {
+        if self.len + data.len() <= self.buf.len() {
+            self.buf[self.len..self.len + data.len()].copy_from_slice(data);
+            self.len += data.len();
+            return;
         }
+        if self.len > 0 {
+            self.hasher.update(&self.buf[..self.len]);
+            self.len = 0;
+        }
+        if data.len() >= self.buf.len() {
+            self.hasher.update(data);
+        } else {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.len = data.len();
+        }
+    }
 
-        ContentHash::from_bytes(Sha256::digest(&buf))
+    #[inline]
+    fn finalize(mut self) -> ContentHash {
+        if self.len > 0 {
+            self.hasher.update(&self.buf[..self.len]);
+        }
+        ContentHash::from_bytes(self.hasher.finalize())
     }
 }
 
-fn encode_u64(n: u64, out: &mut Vec<u8>) {
-    out.extend_from_slice(&n.to_le_bytes());
+impl ApiSnapshot {
+    /// Computes the canonical SHA-256 digest of this public API snapshot for early-cutoff caching.
+    pub fn api_hash(&self) -> ContentHash {
+        let mut h = HashBuf::new();
+        h.write(b"rush-pkg-api-v1\0");
+        hash_pkg_id(&self.package, &mut h);
+        h.write(&self.state_epoch.to_le_bytes());
+        h.push(u8::from(self.transactional));
+
+        hash_u64(self.capabilities.len() as u64, &mut h);
+        for cap in self.capabilities.iter() {
+            hash_str(cap.as_str(), &mut h);
+        }
+
+        hash_u64(self.public_deps.len() as u64, &mut h);
+        for (dep, epoch) in &self.public_deps {
+            hash_pkg_id(dep, &mut h);
+            hash_epoch(*epoch, &mut h);
+        }
+
+        hash_u64(self.exports.len() as u64, &mut h);
+        for (name, item) in &self.exports {
+            hash_str(name, &mut h);
+            item.hash_canonical(&mut h);
+        }
+
+        h.finalize()
+    }
 }
 
-fn encode_str(s: &str, out: &mut Vec<u8>) {
-    encode_u64(s.len() as u64, out);
-    out.extend_from_slice(s.as_bytes());
+#[inline]
+fn hash_u64(n: u64, h: &mut HashBuf) {
+    h.write(&n.to_le_bytes());
 }
 
-fn encode_pkg_id(pkg: &PackageId, out: &mut Vec<u8>) {
+#[inline]
+fn hash_str(s: &str, h: &mut HashBuf) {
+    hash_u64(s.len() as u64, h);
+    h.write(s.as_bytes());
+}
+
+fn hash_pkg_id(pkg: &PackageId, h: &mut HashBuf) {
     let scope = pkg.scope();
     let name = pkg.name();
-    encode_u64((2 + scope.len() + name.len()) as u64, out);
-    out.push(b'@');
-    out.extend_from_slice(scope.as_bytes());
-    out.push(b'/');
-    out.extend_from_slice(name.as_bytes());
+    hash_u64((2 + scope.len() + name.len()) as u64, h);
+    h.push(b'@');
+    h.write(scope.as_bytes());
+    h.push(b'/');
+    h.write(name.as_bytes());
 }
 
-fn encode_epoch(epoch: ApiEpoch, out: &mut Vec<u8>) {
+fn hash_epoch(epoch: ApiEpoch, h: &mut HashBuf) {
     match epoch {
         ApiEpoch::Zero(minor) => {
-            out.push(0);
-            encode_u64(minor, out);
+            h.push(0);
+            hash_u64(minor, h);
         }
         ApiEpoch::Major(major) => {
-            out.push(1);
-            encode_u64(major, out);
+            h.push(1);
+            hash_u64(major, h);
         }
     }
 }
@@ -509,6 +563,15 @@ pub struct ApiDiffReport {
 pub fn diff_api(old: &ApiSnapshot, new: &ApiSnapshot) -> ApiDiffReport {
     let old_hash = old.api_hash();
     let new_hash = new.api_hash();
+    if old_hash == new_hash {
+        return ApiDiffReport {
+            required_bump: BumpKind::Patch,
+            changes: Vec::new(),
+            state_epoch_bump_required: false,
+            old_hash,
+            new_hash,
+        };
+    }
     let mut changes = Vec::new();
     let mut required_bump = BumpKind::Patch;
     let mut state_epoch_bump_required = false;

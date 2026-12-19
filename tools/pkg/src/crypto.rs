@@ -815,8 +815,14 @@ impl Ed25519VerifyingKey {
 }
 
 /// Ed25519 private signing key (32-byte seed).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Ed25519SigningKey([u8; 32]);
+
+impl fmt::Debug for Ed25519SigningKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Ed25519SigningKey([REDACTED])")
+    }
+}
 
 impl Ed25519SigningKey {
     /// Generates a new Ed25519 signing key using OS entropy (`/dev/urandom`).
@@ -1365,7 +1371,7 @@ pub struct PackageSignature {
     pub signature: String,
 }
 
-fn pkg_sig_message(
+pub(crate) fn pkg_sig_message(
     package: &PackageId,
     version: Option<&Version>,
     content_hash: &ContentHash,
@@ -1506,9 +1512,9 @@ pub fn sign_package_dir(
     signing_key: &Ed25519SigningKey,
     cert_pem: Option<String>,
 ) -> Result<PackageSignature, CryptoError> {
-    let (_, manifest) = crate::ops::load_manifest_from_dir(dir)
-        .map_err(|e| CryptoError::new(e.to_string()))?;
     let files = crate::store::read_dir_tree(dir).map_err(|e| CryptoError::new(e.to_string()))?;
+    let manifest = crate::manifest::PackageManifest::parse_from_tree(&files)
+        .map_err(|e| CryptoError::new(format!("{e:?}")))?;
     let content_hash = crate::hash::hash_source_tree(&files);
     let api_snap =
         crate::surface::extract_api_snapshot(&manifest, manifest.version.api_epoch(), &files);
@@ -1541,9 +1547,9 @@ pub fn verify_package_dir_signature(
     sig_doc: &PackageSignature,
     trusted_key: &Ed25519VerifyingKey,
 ) -> Result<(), CryptoError> {
-    let (_, manifest) = crate::ops::load_manifest_from_dir(dir)
-        .map_err(|e| CryptoError::new(e.to_string()))?;
     let files = crate::store::read_dir_tree(dir).map_err(|e| CryptoError::new(e.to_string()))?;
+    let manifest = crate::manifest::PackageManifest::parse_from_tree(&files)
+        .map_err(|e| CryptoError::new(format!("{e:?}")))?;
     let content_hash = crate::hash::hash_source_tree(&files);
     let api_snap =
         crate::surface::extract_api_snapshot(&manifest, manifest.version.api_epoch(), &files);
