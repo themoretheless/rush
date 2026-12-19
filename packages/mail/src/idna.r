@@ -218,11 +218,13 @@ pub fn idna_punycode_decode(ascii: str) -> str {
             let digit = idna_pc_decode_digit(sb[pos])
             pos += 1
             if digit < 0 { return "" }
+            if digit > (9223372036854775807 - idx) / w { return "" }
             idx += digit * w
             mut t = k - bias
             if t < 1 { t = 1 }
             else if t > 26 { t = 26 }
             if digit < t { break }
+            if w > 9223372036854775807 / (36 - t) { return "" }
             w = w * (36 - t)
             k += 36
         }
@@ -230,8 +232,11 @@ pub fn idna_punycode_decode(ascii: str) -> str {
         mut ft = 0
         if oldi == 0 { ft = 1 }
         bias = idna_pc_adapt(idx - oldi, out_len, ft)
-        n += idx / out_len
+        let dn = idx / out_len
+        if dn > 1114111 - n { return "" }
+        n += dn
         idx = idx % out_len
+        if n > 1114111 || idx < 0 || cpn >= 1024 { return "" }
         // Grow cps if needed
         if cpn + 1 >= cap {
             let ncap = cap * 2

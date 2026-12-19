@@ -502,11 +502,10 @@ pub fn dkim_sign_rsa(
 }
 
 // Verifies DKIM-Signature on message using provided DNS TXT record (`v=DKIM1; k=...; p=...`).
-// Returns 1 on pass, 0 on fail.
-pub fn dkim_verify(raw_msg: u8_buf, off: int, n: int, dns_txt: str, now_unix: int) -> int {
-    mut bo = i64_buf(2)
-    let hdrs = mail_headers_parse(raw_msg, off, n, bo)
-    let sig_raw_val = mail_headers_get(hdrs, "DKIM-Signature")
+fn dkim_verify_hdr_val(
+    raw_msg: u8_buf, body_off: int, body_len: int,
+    hdrs: MailHeaders, sig_raw_val: str, dns_txt: str, now_unix: int
+) -> int {
     if len(sig_raw_val) == 0 { return 0 }
     let sig = dkim_parse_sig(sig_raw_val)
     if sig.valid == 0 { return 0 }
@@ -514,10 +513,6 @@ pub fn dkim_verify(raw_msg: u8_buf, off: int, n: int, dns_txt: str, now_unix: in
 
     let dkey = dkim_parse_dns_key(dns_txt)
     if dkey.valid == 0 { return 0 }
-
-    let body_off = off + bo[0]
-    mut body_len = n - bo[0]
-    if body_len < 0 { body_len = 0 }
 
     mut rel_b = 0
     if mail_str_eq(sig.canon_body, "relaxed") != 0 { rel_b = 1 }
@@ -552,6 +547,56 @@ pub fn dkim_verify(raw_msg: u8_buf, off: int, n: int, dns_txt: str, now_unix: in
         let pubk = rsa_parse_public_der(pk_raw.data, 0, pk_len)
         return rsa_sha256_verify(pubk, sign_in.data, 0, sign_in.len, b_raw.data, 0, b_len)
     }
+    return 0
+}
+
+// Returns 1 on pass, 0 on fail (verifies first DKIM-Signature header).
+pub fn dkim_verify(raw_msg: u8_buf, off: int, n: int, dns_txt: str, now_unix: int) -> int {
+    mut bo = i64_buf(2)
+    let hdrs = mail_headers_parse(raw_msg, off, n, bo)
+    let sig_raw_val = mail_headers_get(hdrs, "DKIM-Signature")
+    let body_off = off + bo[0]
+    mut body_len = n - bo[0]
+    if body_len < 0 { body_len = 0 }
+    return dkim_verify_hdr_val(raw_msg, body_off, body_len, hdrs, sig_raw_val, dns_txt, now_unix)
+}
+
+// Multi-signature DKIM verifier: checks ALL DKIM-Signature headers against `dns` table.
+// Returns number of valid signatures (>= 0).
+pub fn dkim_verify_count(raw_msg: u8_buf, off: int, n: int, dns: MailDnsTable, now_unix: int) -> int {
+    mut bo = i64_buf(2)
+    let hdrs = mail_headers_parse(raw_msg, off, n, bo)
+    let body_off = off + bo[0]
+    mut body_len = n - bo[0]
+    if body_len < 0 { body_len = 0 }
+    mut passed = 0
+    mut i = 0
+    while i < hdrs.count {
+        if mail_str_eq_ci(mail_headers_name_at(hdrs, i), "DKIM-Signature") != 0 {
+            let sval = mail_headers_val_at(hdrs, i)
+            let sig = dkim_parse_sig(sval)
+            if sig.valid != 0 {
+                let qname = mail_cat3(sig.selector, "._domainkey.", sig.domain)
+                let txts = mail_dns_query(dns, 1, qname)
+                mut ti = 0
+                while ti < txts.count {
+                    let rec = mail_str_list_get(txts, ti)
+                    if dkim_verify_hdr_val(raw_msg, body_off, body_len, hdrs, sval, rec, now_unix) != 0 {
+                        passed += 1
+                        break
+                    }
+                    ti += 1
+                }
+            }
+        }
+        i += 1
+    }
+    return passed
+}
+
+// Returns 1 if at least one DKIM-Signature verifies against `dns`, else 0.
+pub fn dkim_verify_all(raw_msg: u8_buf, off: int, n: int, dns: MailDnsTable, now_unix: int) -> int {
+    if dkim_verify_count(raw_msg, off, n, dns, now_unix) > 0 { return 1 }
     return 0
 }
 
@@ -883,7 +928,23 @@ pub fn spf_match_ipv6_cidr(ip: str, cidr: str) -> int {
     return 1
 }
 
+fn spf_is_delim(ch: int, delims: u8_buf, dlen: int) -> int {
+    let c = ch & 255
+    if dlen <= 0 {
+        if c == 46 { return 1 }
+        return 0
+    }
+    mut i = 0
+    while i < dlen {
+        if (delims[i] & 255) == c { return 1 }
+        i += 1
+    }
+    return 0
+}
+
 // RFC 7208 §7 Macro Expander (`%{s}`, `%{l}`, `%{o}`, `%{d}`, `%{i}`, `%{v}`, `%{h}`, `%%`, `%_`, `%-`)
+// Supports digit truncation (`%{d2}`), reverse (`%{d2r}`), custom delimiters (`%{s.-}`),
+// and uppercase URL percent-encoding (`%{S}`, `%{D}`).
 pub fn spf_expand_macro(tmpl: str, ip: str, mail_from: str, helo: str, domain: str) -> str {
     let parsed = mail_parse_addr(mail_from)
     let local = parsed.local
@@ -906,7 +967,10 @@ pub fn spf_expand_macro(tmpl: str, ip: str, mail_from: str, helo: str, domain: s
             if nc == 123 {
                 let close = u8_find_byte(b, i + 2, n, 125)
                 if close > i + 2 {
-                    let mc = mail_ascii_lower(b[i + 2])
+                    let raw_mc = b[i + 2] & 255
+                    mut is_upper = 0
+                    if raw_mc >= 65 && raw_mc <= 90 { is_upper = 1 }
+                    let mc = mail_ascii_lower(raw_mc)
                     mut val = ""
                     if mc == 115 { val = mail_from }
                     else if mc == 108 { val = local }
@@ -917,29 +981,59 @@ pub fn spf_expand_macro(tmpl: str, ip: str, mail_from: str, helo: str, domain: s
                     else if mc == 118 {
                         if is_v6 { val = "ip6" } else { val = "in-addr" }
                     }
-                    // Check reverse modifier 'r'
-                    let spec = str_from_u8(b, i + 3, close - (i + 3))
-                    if len(spec) > 0 && mail_str_contains_ci(spec, "r") != 0 {
-                        // Reverse dot-separated labels
+                    // Parse optional digits, 'r', and delimiter chars in b[i+3..close]
+                    mut sp = i + 3
+                    mut dig_start = sp
+                    while sp < close && mail_ascii_is_digit(b[sp]) != 0 { sp += 1 }
+                    mut keep_n = 0
+                    if sp > dig_start { keep_n = mail_parse_uint(b, dig_start, sp - dig_start) }
+                    mut do_rev = 0
+                    if sp < close && mail_ascii_lower(b[sp]) == 114 {
+                        do_rev = 1
+                        sp += 1
+                    }
+                    mut delims = u8_buf(16)
+                    mut dlen = 0
+                    while sp < close && dlen < 16 {
+                        delims[dlen] = b[sp] & 255
+                        dlen += 1
+                        sp += 1
+                    }
+                    if do_rev != 0 || keep_n > 0 || dlen > 0 {
                         mut labels = mail_str_list_new(8)
                         mut vb = mail_str_to_buf(val)
-                        mut vp = 0
-                        while vp <= vb.len {
-                            mut dot = u8_find_byte(vb.data, vp, vb.len, 46)
-                            if dot < 0 { dot = vb.len }
-                            mail_str_list_push(labels, str_from_u8(vb.data, vp, dot - vp))
-                            if dot >= vb.len { break }
-                            vp = dot + 1
+                        mut ls = 0
+                        mut vi = 0
+                        while vi <= vb.len {
+                            if vi == vb.len || spf_is_delim(vb.data[vi], delims, dlen) != 0 {
+                                mail_str_list_push(labels, str_from_u8(vb.data, ls, vi - ls))
+                                ls = vi + 1
+                            }
+                            vi += 1
                         }
-                        mut rev = mail_buf_new(len(val) + 4)
-                        mut li = labels.count - 1
-                        while li >= 0 {
-                            if li < labels.count - 1 { mail_buf_push(rev, 46) }
-                            mail_buf_push_str(rev, mail_str_list_get(labels, li))
-                            li -= 1
+                        if do_rev != 0 {
+                            mut rev_l = mail_str_list_new(labels.count + 2)
+                            mut li = labels.count - 1
+                            while li >= 0 {
+                                mail_str_list_push(rev_l, mail_str_list_get(labels, li))
+                                li -= 1
+                            }
+                            labels = rev_l
                         }
-                        val = mail_buf_to_str(rev)
+                        mut start_l = 0
+                        if keep_n > 0 && keep_n < labels.count {
+                            start_l = labels.count - keep_n
+                        }
+                        mut joined = mail_buf_new(len(val) + 4)
+                        mut ji = start_l
+                        while ji < labels.count {
+                            if ji > start_l { mail_buf_push(joined, 46) }
+                            mail_buf_push_str(joined, mail_str_list_get(labels, ji))
+                            ji += 1
+                        }
+                        val = mail_buf_to_str(joined)
                     }
+                    if is_upper != 0 { val = url_encode(val) }
                     mail_buf_push_str(out, val)
                     i = close + 1
                     continue
@@ -950,6 +1044,72 @@ pub fn spf_expand_macro(tmpl: str, ip: str, mail_from: str, helo: str, domain: s
         i += 1
     }
     return mail_buf_to_str(out)
+}
+
+// Parses optional domain-spec + dual-cidr (`[domain][/v4][//v6]`).
+// Stores out_cidr[0]=v4_prefix (default 32), out_cidr[1]=v6_prefix (default 128).
+fn spf_parse_target_cidr(spec: str, default_dom: str, ip: str, mail_from: str, helo: str, mut out_cidr: i64_buf) -> str {
+    out_cidr[0] = 32
+    out_cidr[1] = 128
+    if len(spec) == 0 { return default_dom }
+    mut sb = mail_str_to_buf(spec)
+    mut dom_end = sb.len
+    mut sl = u8_find_byte(sb.data, 0, sb.len, 47) // '/'
+    if sl >= 0 {
+        dom_end = sl
+        if sl + 1 < sb.len && (sb.data[sl + 1] & 255) == 47 {
+            // `//v6`
+            let v6 = mail_parse_uint(sb.data, sl + 2, sb.len - (sl + 2))
+            if v6 >= 0 && v6 <= 128 { out_cidr[1] = v6 }
+        } else {
+            let dsl = u8_find(sb.data, sl + 1, sb.len, "//")
+            if dsl >= 0 {
+                let v4 = mail_parse_uint(sb.data, sl + 1, dsl - (sl + 1))
+                let v6 = mail_parse_uint(sb.data, dsl + 2, sb.len - (dsl + 2))
+                if v4 >= 0 && v4 <= 32 { out_cidr[0] = v4 }
+                if v6 >= 0 && v6 <= 128 { out_cidr[1] = v6 }
+            } else {
+                let v4 = mail_parse_uint(sb.data, sl + 1, sb.len - (sl + 1))
+                if v4 >= 0 && v4 <= 32 { out_cidr[0] = v4 }
+            }
+        }
+    }
+    if dom_end <= 0 { return default_dom }
+    return spf_expand_macro(str_from_u8(sb.data, 0, dom_end), ip, mail_from, helo, default_dom)
+}
+
+fn spf_match_host_cidr(dns: MailDnsTable, host: str, ip: str, v4_pref: int, v6_pref: int) -> int {
+    let a_recs = mail_dns_query(dns, 2, host)
+    mut ai = 0
+    while ai < a_recs.count {
+        mut cidr = mail_buf_new(32)
+        mail_buf_push_str(cidr, mail_str_list_get(a_recs, ai))
+        mail_buf_push(cidr, 47)
+        mail_buf_push_int(cidr, v4_pref)
+        if spf_match_ipv4_cidr(ip, mail_buf_to_str(cidr)) != 0 { return 1 }
+        ai += 1
+    }
+    let aaaa_recs = mail_dns_query(dns, 3, host)
+    ai = 0
+    while ai < aaaa_recs.count {
+        mut cidr = mail_buf_new(64)
+        mail_buf_push_str(cidr, mail_str_list_get(aaaa_recs, ai))
+        mail_buf_push(cidr, 47)
+        mail_buf_push_int(cidr, v6_pref)
+        if spf_match_ipv6_cidr(ip, mail_buf_to_str(cidr)) != 0 { return 1 }
+        ai += 1
+    }
+    return 0
+}
+
+fn spf_ptr_host_matches(host_l: str, target_l: str) -> int {
+    if mail_str_eq(host_l, target_l) != 0 { return 1 }
+    let suf = mail_cat2(".", target_l)
+    if len(host_l) > len(suf) {
+        mut hb = mail_str_to_buf(host_l)
+        if mail_buf_eq_ci_str(hb.data, hb.len - len(suf), len(suf), suf) != 0 { return 1 }
+    }
+    return 0
 }
 
 fn spf_check_rec(dns: MailDnsTable, ip: str, mail_from: str, helo: str, domain: str, mut lookups: i64_buf, depth: int) -> int {
@@ -1018,51 +1178,57 @@ fn spf_check_rec(dns: MailDnsTable, ip: str, mail_from: str, helo: str, domain: 
             if sub == spf_pass() { return qual_res }
             if sub == spf_permerror() || sub == spf_none() { return spf_permerror() }
             if sub == spf_temperror() { return spf_temperror() }
-        } else if mail_str_eq_ci(mech, "a") != 0 || mail_str_starts_ci(mech, "a:") != 0 {
+        } else if mail_str_eq_ci(mech, "a") != 0 || mail_str_starts_ci(mech, "a:") != 0 || mail_str_starts_ci(mech, "a/") != 0 {
             lookups[0] += 1
             if lookups[0] > 10 { return spf_permerror() }
-            mut target = domain
-            if len(mech) > 2 {
+            mut spec = ""
+            if mail_str_starts_ci(mech, "a:") != 0 {
                 mut mb = mail_str_to_buf(mech)
-                target = spf_expand_macro(str_from_u8(mb.data, 2, mb.len - 2), ip, mail_from, helo, domain)
+                spec = str_from_u8(mb.data, 2, mb.len - 2)
+            } else if mail_str_starts_ci(mech, "a/") != 0 {
+                mut mb = mail_str_to_buf(mech)
+                spec = str_from_u8(mb.data, 1, mb.len - 1)
             }
-            let a_recs = mail_dns_query(dns, 2, target)
-            mut ai = 0
-            while ai < a_recs.count {
-                if spf_match_ipv4_cidr(ip, mail_str_list_get(a_recs, ai)) != 0 { return qual_res }
-                ai += 1
-            }
-            let aaaa_recs = mail_dns_query(dns, 3, target)
-            ai = 0
-            while ai < aaaa_recs.count {
-                if spf_match_ipv6_cidr(ip, mail_str_list_get(aaaa_recs, ai)) != 0 { return qual_res }
-                ai += 1
-            }
-        } else if mail_str_eq_ci(mech, "mx") != 0 || mail_str_starts_ci(mech, "mx:") != 0 {
+            mut c2 = i64_buf(2)
+            let target = spf_parse_target_cidr(spec, domain, ip, mail_from, helo, c2)
+            if spf_match_host_cidr(dns, target, ip, c2[0], c2[1]) != 0 { return qual_res }
+        } else if mail_str_eq_ci(mech, "mx") != 0 || mail_str_starts_ci(mech, "mx:") != 0 || mail_str_starts_ci(mech, "mx/") != 0 {
             lookups[0] += 1
             if lookups[0] > 10 { return spf_permerror() }
-            mut target = domain
-            if len(mech) > 3 {
+            mut spec = ""
+            if mail_str_starts_ci(mech, "mx:") != 0 {
                 mut mb = mail_str_to_buf(mech)
-                target = spf_expand_macro(str_from_u8(mb.data, 3, mb.len - 3), ip, mail_from, helo, domain)
+                spec = str_from_u8(mb.data, 3, mb.len - 3)
+            } else if mail_str_starts_ci(mech, "mx/") != 0 {
+                mut mb = mail_str_to_buf(mech)
+                spec = str_from_u8(mb.data, 2, mb.len - 2)
             }
+            mut c2 = i64_buf(2)
+            let target = spf_parse_target_cidr(spec, domain, ip, mail_from, helo, c2)
             let mxs = mail_dns_query(dns, 4, target)
             mut mi = 0
             while mi < mxs.count {
-                let mxh = mail_str_list_get(mxs, mi)
-                let a_recs = mail_dns_query(dns, 2, mxh)
-                mut ai = 0
-                while ai < a_recs.count {
-                    if spf_match_ipv4_cidr(ip, mail_str_list_get(a_recs, ai)) != 0 { return qual_res }
-                    ai += 1
-                }
-                let aaaa_recs = mail_dns_query(dns, 3, mxh)
-                ai = 0
-                while ai < aaaa_recs.count {
-                    if spf_match_ipv6_cidr(ip, mail_str_list_get(aaaa_recs, ai)) != 0 { return qual_res }
-                    ai += 1
-                }
+                if spf_match_host_cidr(dns, mail_str_list_get(mxs, mi), ip, c2[0], c2[1]) != 0 { return qual_res }
                 mi += 1
+            }
+        } else if mail_str_eq_ci(mech, "ptr") != 0 || mail_str_starts_ci(mech, "ptr:") != 0 {
+            lookups[0] += 1
+            if lookups[0] > 10 { return spf_permerror() }
+            mut target = domain
+            if len(mech) > 4 {
+                mut mb = mail_str_to_buf(mech)
+                target = spf_expand_macro(str_from_u8(mb.data, 4, mb.len - 4), ip, mail_from, helo, domain)
+            }
+            let target_l = mail_str_lower(target)
+            let ptrs = mail_dns_query(dns, 5, ip)
+            mut pi = 0
+            while pi < ptrs.count && pi < 10 {
+                let p_host = mail_str_lower(mail_str_list_get(ptrs, pi))
+                // RFC 7208 §5.5 forward-confirmed PTR check
+                if spf_match_host_cidr(dns, p_host, ip, 32, 128) != 0 && spf_ptr_host_matches(p_host, target_l) != 0 {
+                    return qual_res
+                }
+                pi += 1
             }
         } else if mail_str_starts_ci(mech, "exists:") != 0 {
             lookups[0] += 1
@@ -1099,6 +1265,7 @@ struct DmarcRecord {
     adkim_strict: int, // 1=s, 0=r
     aspf_strict: int,  // 1=s, 0=r
     pct: int,
+    fo: str,           // "0" | "1" | "d" | "s"
     rua: str,
     ruf: str,
     valid: int,
@@ -1107,7 +1274,7 @@ struct DmarcRecord {
 pub fn dmarc_parse_record(txt: str) -> DmarcRecord {
     let v = dkim_tag_get(txt, "v")
     if mail_str_eq(v, "DMARC1") == 0 {
-        return DmarcRecord { policy: "none", sub_policy: "", adkim_strict: 0, aspf_strict: 0, pct: 100, rua: "", ruf: "", valid: 0 }
+        return DmarcRecord { policy: "none", sub_policy: "", adkim_strict: 0, aspf_strict: 0, pct: 100, fo: "0", rua: "", ruf: "", valid: 0 }
     }
     let p = mail_str_lower(dkim_tag_get(txt, "p"))
     mut sp = mail_str_lower(dkim_tag_get(txt, "sp"))
@@ -1117,13 +1284,15 @@ pub fn dmarc_parse_record(txt: str) -> DmarcRecord {
     let pct_s = dkim_tag_get(txt, "pct")
     mut pct = 100
     if len(pct_s) > 0 { pct = mail_str_parse_uint(pct_s) }
+    mut fo = mail_str_lower(dkim_tag_get(txt, "fo"))
+    if len(fo) == 0 { fo = "0" }
     mut ad_s = 0
     if mail_str_eq(adkim, "s") != 0 { ad_s = 1 }
     mut as_s = 0
     if mail_str_eq(aspf, "s") != 0 { as_s = 1 }
     return DmarcRecord {
         policy: p, sub_policy: sp, adkim_strict: ad_s, aspf_strict: as_s,
-        pct: pct, rua: dkim_tag_get(txt, "rua"), ruf: dkim_tag_get(txt, "ruf"), valid: 1,
+        pct: pct, fo: fo, rua: dkim_tag_get(txt, "rua"), ruf: dkim_tag_get(txt, "ruf"), valid: 1,
     }
 }
 
@@ -1175,6 +1344,34 @@ pub fn dmarc_evaluate(rec: DmarcRecord, from_domain: str, spf_res: int, spf_doma
     }
     if len(disp) == 0 { disp = "none" }
     return DmarcResult { pass: 0, spf_aligned: 0, dkim_aligned: 0, disposition: disp }
+}
+
+// RFC 7489 §6.6.4 pct sampling: when sample_0_99 >= rec.pct, downgrade reject->quarantine, quarantine->none.
+pub fn dmarc_evaluate_sampled(rec: DmarcRecord, from_domain: str, spf_res: int, spf_domain: str, dkim_pass: int, dkim_domain: str, sample_0_99: int) -> DmarcResult {
+    mut base = dmarc_evaluate(rec, from_domain, spf_res, spf_domain, dkim_pass, dkim_domain)
+    if base.pass != 0 || sample_0_99 < rec.pct { return base }
+    mut disp = base.disposition
+    if mail_str_eq(disp, "reject") != 0 { disp = "quarantine" }
+    else if mail_str_eq(disp, "quarantine") != 0 { disp = "none" }
+    return DmarcResult { pass: 0, spf_aligned: 0, dkim_aligned: 0, disposition: disp }
+}
+
+// BIMI (Brand Indicators for Message Identification: `v=BIMI1; l=...; a=...`)
+struct BimiRecord {
+    version: str,
+    logo_url: str,
+    authority_url: str,
+    valid: int,
+}
+
+pub fn bimi_parse_dns(txt: str) -> BimiRecord {
+    let v = dkim_tag_get(txt, "v")
+    if mail_str_eq(v, "BIMI1") == 0 {
+        return BimiRecord { version: "", logo_url: "", authority_url: "", valid: 0 }
+    }
+    let l = dkim_tag_get(txt, "l")
+    let a = dkim_tag_get(txt, "a")
+    return BimiRecord { version: v, logo_url: l, authority_url: a, valid: 1 }
 }
 
 // ---------------------------------------------------------------------------

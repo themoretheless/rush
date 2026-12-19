@@ -784,6 +784,438 @@ fn test_live_pop3() -> int {
     return 0
 }
 
+// ---------------------------------------------------------------------------
+// 11. RFC 4978 Z_SYNC_FLUSH & RFC 5322 obs-zones
+// ---------------------------------------------------------------------------
+fn test_z_sync_flush_and_obs_dates() -> int {
+    mut src = mail_str_to_buf("A0001 CAPABILITY\r\n* OK ready\r\n")
+    mut enc = u8_buf(256)
+    let en = mail_deflate_sync_encode(src.data, 0, src.len, enc, 0)
+    if en <= 4 { return 1101 }
+    // Verify canonical Z_SYNC_FLUSH trailer 00 00 ff ff
+    if (enc[en - 4] & 255) != 0 || (enc[en - 3] & 255) != 0 ||
+       (enc[en - 2] & 255) != 255 || (enc[en - 1] & 255) != 255 {
+        return 1102
+    }
+    mut dec = u8_buf(256)
+    mut cons = i64_buf(2)
+    let dn = mail_inflate_sync_chunk(enc, 0, en, dec, 0, 256, cons)
+    if dn != src.len || cons[0] != en { return 1103 }
+    if mail_str_eq(str_from_u8(dec, 0, dn), mail_buf_to_str(src)) == 0 { return 1104 }
+
+    // Also verify two concatenated Z_SYNC_FLUSH chunks decode one-by-one
+    let en2 = mail_deflate_sync_encode(src.data, 0, src.len, enc, en)
+    let dn1 = mail_inflate_sync_chunk(enc, 0, en + en2, dec, 0, 256, cons)
+    if dn1 != src.len || cons[0] != en { return 1105 }
+    let dn2 = mail_inflate_sync_chunk(enc, cons[0], (en + en2) - cons[0], dec, 0, 256, cons)
+    if dn2 != src.len { return 1106 }
+
+    // RFC 5322 §4.3 obs-zone parsing
+    mut dout = i64_buf(2)
+    if mail_date_parse("Thu, 17 Dec 2026 10:24:43 GMT", dout) != 0 { return 1107 }
+    let gmt_ts = dout[0]
+    if mail_date_parse("Thu, 17 Dec 2026 05:24:43 EST", dout) != 0 { return 1108 }
+    if dout[0] != gmt_ts { return 1109 }
+    if mail_date_parse("Thu, 17 Dec 2026 03:24:43 PDT", dout) != 0 { return 1110 }
+    if dout[0] != gmt_ts { return 1111 }
+    if mail_date_parse("Thu, 17 Dec 2026 10:24:43 Z", dout) != 0 { return 1112 }
+    if dout[0] != gmt_ts { return 1113 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 12. Multi-DKIM, Complete SPF (a/24, mx/24, ptr, macros), DMARC pct/fo, BIMI
+// ---------------------------------------------------------------------------
+fn test_multi_dkim_spf_bimi() -> int {
+    mut raw = mail_str_to_buf(mail_cat2(mail_cat2("From: alice@example.com", mail_crlf()), mail_cat2(mail_cat2("To: bob@example.org", mail_crlf()), mail_cat2(mail_cat2("Subject: Dual", mail_crlf()), mail_cat2(mail_cat2("Date: Thu, 17 Dec 2026 14:24:43 +0000", mail_crlf()), mail_cat2(mail_cat2("Message-ID: <2@example.com>", mail_crlf()), mail_cat2(mail_crlf(), "Dual signed!")))))))
+    mut seed = u8_buf(32); buf_fill(seed, 88)
+    mut pub32 = u8_buf(32); ed25519_public_key(seed, pub32)
+    let rsa_priv_b64 = "MIIBVAIBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEAvEdV50W5n2LzXYMuGBJsCyp3lJiirVAxxPclTyJqO7Icpw/MNs5bVZ/aYJsm5wrsrRY+URbFFqUbV+1VofudtwIDAQABAkEAuZwZs8WpGNgT0zxfVJvUp61V9cgDl5hXeDWtMjZbRDy/bSZciIxlRFBy7FD+k3ee8tWqb1BEObnVkDiSOKqLAQIhAPRAEl5yQvBAbrU+PH46ukcicaQn+JDwEycC9WjTnJg1AiEAxVX594kKywAvRyDVK2Gr3cwdUoBfzmvO4egfONCqk7sCIDIvwBZ779khxB2ljhR5yLC5GRSbye0uByFq8DX71R9JAiAf0Jq6Y+fPjroQl6SGl/qjibL4iCXqG8uA9HGEMXAu3QIgNJNWxmMo8lBYj3MDl6W1WQhXnbjE4lfz3O9rBumH4Tg="
+    let rsa_pub_b64 = "MFwwDQYJKoZIhvcNAQEBBQADSwAwSAJBALxHVedFuZ9i812DLhgSbAsqd5SYoq1QMcT3JU8iajuyHKcPzDbOW1Wf2mCbJucK7K0WPlEWxRalG1ftVaH7nbcCAwEAAQ=="
+    mut rpriv_der = mail_buf_new(512)
+    let rpriv_n = mail_b64_decode_str(rsa_priv_b64, rpriv_der)
+    let rpriv = rsa_parse_private_der(rpriv_der.data, 0, rpriv_n)
+
+    let signed1 = dkim_sign_rsa(raw.data, 0, raw.len, "example.com", "r1", "from:to:subject:date:message-id", rpriv, 1797503083)
+    let signed2 = dkim_sign_ed25519(signed1.data, 0, signed1.len, "example.com", "ed1", "from:to:subject:date:message-id", seed, 1797503083)
+
+    mut dns = mail_dns_new()
+    mail_dns_add_txt(dns, "r1._domainkey.example.com", mail_cat2("v=DKIM1; k=rsa; p=", rsa_pub_b64))
+    mail_dns_add_txt(dns, "ed1._domainkey.example.com", dkim_format_dns_ed25519(pub32))
+    if dkim_verify_count(signed2.data, 0, signed2.len, dns, 1797503100) != 2 { return 1201 }
+    if dkim_verify_all(signed2.data, 0, signed2.len, dns, 1797503100) != 1 { return 1202 }
+
+    // SPF a/24, mx/24, ptr, and macro truncation/delimiters/uppercase
+    mail_dns_add_txt(dns, "cidr.test", "v=spf1 a/24 -all")
+    mail_dns_add_a(dns, "cidr.test", "192.0.2.10")
+    if spf_check(dns, "192.0.2.99", "u@cidr.test", "h") != spf_pass() { return 1203 }
+    if spf_check(dns, "192.0.3.99", "u@cidr.test", "h") != spf_fail() { return 1204 }
+
+    mail_dns_add_txt(dns, "mxnet.test", "v=spf1 mx/24 -all")
+    mail_dns_add_mx(dns, "mxnet.test", "m1.mxnet.test", 10)
+    mail_dns_add_a(dns, "m1.mxnet.test", "198.51.100.1")
+    if spf_check(dns, "198.51.100.200", "u@mxnet.test", "h") != spf_pass() { return 1205 }
+
+    mail_dns_add_txt(dns, "ptrdom.test", "v=spf1 ptr -all")
+    mail_dns_add_ptr(dns, "203.0.113.7", "mail.ptrdom.test")
+    mail_dns_add_a(dns, "mail.ptrdom.test", "203.0.113.7")
+    if spf_check(dns, "203.0.113.7", "u@ptrdom.test", "h") != spf_pass() { return 1206 }
+    if spf_check(dns, "203.0.113.8", "u@ptrdom.test", "h") != spf_fail() { return 1207 }
+
+    let m_d2 = spf_expand_macro("%{d2}", "1.2.3.4", "a+b@sub.example.com", "h", "sub.example.com")
+    if mail_str_eq(m_d2, "example.com") == 0 { return 1208 }
+    let m_del = spf_expand_macro("%{l+}", "1.2.3.4", "a+b@example.com", "h", "example.com")
+    if mail_str_eq(m_del, "a.b") == 0 { return 1209 }
+    let m_up = spf_expand_macro("%{S}", "1.2.3.4", "a@b.com", "h", "b.com")
+    if mail_str_eq(m_up, "a%40b.com") == 0 { return 1210 }
+
+    // DMARC pct & fo + BIMI
+    let dm = dmarc_parse_record("v=DMARC1; p=reject; pct=50; fo=1")
+    if mail_str_eq(dm.fo, "1") == 0 || dm.pct != 50 { return 1211 }
+    let ds_in = dmarc_evaluate_sampled(dm, "example.com", spf_fail(), "x.com", 0, "", 20)
+    if mail_str_eq(ds_in.disposition, "reject") == 0 { return 1212 }
+    let ds_out = dmarc_evaluate_sampled(dm, "example.com", spf_fail(), "x.com", 0, "", 75)
+    if mail_str_eq(ds_out.disposition, "quarantine") == 0 { return 1213 }
+
+    let bimi = bimi_parse_dns("v=BIMI1; l=https://example.com/logo.svg; a=https://example.com/vmc.pem")
+    if bimi.valid != 1 || mail_str_eq(bimi.logo_url, "https://example.com/logo.svg") == 0 { return 1214 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 13. IMAP Parsers (ENVELOPE/BODYSTRUCTURE/NAMESPACE), Commands, SMTP EXPN/HELP/ORCPT, POP3 SASL
+// ---------------------------------------------------------------------------
+fn test_imap_parsers_and_ext() -> int {
+    let q = mail_qt()
+    mut eb = mail_buf_new(256)
+    mail_buf_push_str(eb, "* 1 FETCH (UID 5 ENVELOPE (")
+    mail_buf_push_str(eb, q); mail_buf_push_str(eb, "Thu, 17 Dec 2026 14:24:43 +0000"); mail_buf_push_str(eb, q); mail_buf_push(eb, 32)
+    mail_buf_push_str(eb, q); mail_buf_push_str(eb, "Hello"); mail_buf_push_str(eb, q); mail_buf_push_str(eb, " ((")
+    mail_buf_push_str(eb, q); mail_buf_push_str(eb, "Alice"); mail_buf_push_str(eb, q); mail_buf_push_str(eb, " NIL ")
+    mail_buf_push_str(eb, q); mail_buf_push_str(eb, "alice"); mail_buf_push_str(eb, q); mail_buf_push(eb, 32)
+    mail_buf_push_str(eb, q); mail_buf_push_str(eb, "example.com"); mail_buf_push_str(eb, q); mail_buf_push_str(eb, ")) NIL NIL ((")
+    mail_buf_push_str(eb, q); mail_buf_push_str(eb, "Bob"); mail_buf_push_str(eb, q); mail_buf_push_str(eb, " NIL ")
+    mail_buf_push_str(eb, q); mail_buf_push_str(eb, "bob"); mail_buf_push_str(eb, q); mail_buf_push(eb, 32)
+    mail_buf_push_str(eb, q); mail_buf_push_str(eb, "example.org"); mail_buf_push_str(eb, q); mail_buf_push_str(eb, ")) NIL NIL NIL ")
+    mail_buf_push_str(eb, q); mail_buf_push_str(eb, "<m1@example.com>"); mail_buf_push_str(eb, q); mail_buf_push_str(eb, "))")
+    let env = imap_parse_envelope(mail_buf_to_str(eb))
+    if env.valid != 1 { return 1301 }
+    if mail_str_eq(env.subject, "Hello") == 0 { return 1302 }
+    if mail_str_eq(env.from_addr, "alice@example.com") == 0 { return 1303 }
+    if mail_str_eq(env.to_addr, "bob@example.org") == 0 { return 1304 }
+    if mail_str_eq(env.message_id, "<m1@example.com>") == 0 { return 1305 }
+
+    mut bb = mail_buf_new(256)
+    mail_buf_push_str(bb, "* 1 FETCH (BODYSTRUCTURE ((")
+    mail_buf_push_str(bb, q); mail_buf_push_str(bb, "TEXT"); mail_buf_push_str(bb, q); mail_buf_push(bb, 32)
+    mail_buf_push_str(bb, q); mail_buf_push_str(bb, "PLAIN"); mail_buf_push_str(bb, q); mail_buf_push_str(bb, " NIL NIL NIL ")
+    mail_buf_push_str(bb, q); mail_buf_push_str(bb, "7BIT"); mail_buf_push_str(bb, q); mail_buf_push_str(bb, " 12) (")
+    mail_buf_push_str(bb, q); mail_buf_push_str(bb, "IMAGE"); mail_buf_push_str(bb, q); mail_buf_push(bb, 32)
+    mail_buf_push_str(bb, q); mail_buf_push_str(bb, "PNG"); mail_buf_push_str(bb, q); mail_buf_push_str(bb, " NIL NIL NIL ")
+    mail_buf_push_str(bb, q); mail_buf_push_str(bb, "BASE64"); mail_buf_push_str(bb, q); mail_buf_push_str(bb, " 99) ")
+    mail_buf_push_str(bb, q); mail_buf_push_str(bb, "MIXED"); mail_buf_push_str(bb, q); mail_buf_push_str(bb, "))")
+    let bs = imap_parse_bodystructure(mail_buf_to_str(bb))
+    if bs.valid != 1 || bs.is_multipart != 1 || bs.part_count != 2 || mail_str_eq(bs.subtype, "mixed") == 0 { return 1306 }
+
+    // SMTP EXPN, HELP, ORCPT loopback check
+    let lis_s = io_listen("127.0.0.1", 0, 4)
+    let port_s = io_socket(lis_s, 1)
+    let st_s = smtp_server_store_new()
+    let ts = spawn srv_smtp_accept_one(MailSrvCfg { lis: lis_s, sctx: 0, implicit_tls: 0, lmtp: 0, rej_sub: "" }, st_s)
+    mut cs = smtp_connect(smtp_options_default("127.0.0.1", port_s))
+    let exp_l = smtp_expn(cs, "team")
+    let hlp = smtp_help(cs, "")
+    mut sop = smtp_send_options_default()
+    sop.dsn_orcpt = "orig@example.com"
+    sop.dsn_notify = "FAILURE"
+    mut rlist = mail_str_list_new(2)
+    mail_str_list_push(rlist, "bob@example.com")
+    mut smsg = mail_str_to_buf(mail_cat3("Subject: ORCPT", mail_crlf(), mail_cat2(mail_crlf(), "Test")))
+    let sres = smtp_send_raw(cs, "alice@example.com", rlist, smsg.data, 0, smsg.len, sop)
+    let _qs = smtp_quit(cs)
+    let _js = await ts
+    io_close(lis_s)
+    if exp_l.count != 2 || hlp.code != 214 || sres.ok != 1 { return 1307 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 14. Maildir Local Mailbox Storage
+// ---------------------------------------------------------------------------
+fn test_maildir() -> int {
+    mut root_b = mail_buf_new(64)
+    mail_buf_push_str(root_b, "/tmp/rush_maildir_")
+    mail_buf_push_int(root_b, io_now_ms())
+    mail_buf_push(root_b, 95)
+    mail_buf_push_int(root_b, io_serial())
+    let root = mail_buf_to_str(root_b)
+    if maildir_init(root) != 0 { return 1401 }
+
+    mut raw = mail_str_to_buf(mail_cat3("Subject: Maildir", mail_crlf(), mail_cat2(mail_crlf(), "Hello local box!")))
+    let key = maildir_deliver(root, "rush.local", raw.data, 0, raw.len)
+    if len(key) == 0 { return 1402 }
+    let news = maildir_list_new(root)
+    if news.count != 1 { return 1403 }
+
+    let cur_name = maildir_move_to_cur(root, key, "SR")
+    if len(cur_name) == 0 { return 1404 }
+    if mail_str_eq(maildir_get_flags(cur_name), "RS") == 0 { return 1405 }
+    let cur_name2 = maildir_set_flags(root, cur_name, "FSD")
+    if mail_str_eq(maildir_get_flags(cur_name2), "DFS") == 0 { return 1406 }
+
+    mut read_b = mail_buf_new(128)
+    if maildir_read(root, "cur", cur_name2, read_b) != raw.len { return 1407 }
+    if mail_str_eq(mail_buf_to_str(read_b), mail_buf_to_str(raw)) == 0 { return 1408 }
+
+    // Cleanup temp maildir
+    let _u1 = io_unlink(mail_cat3(root, "/cur/", cur_name2))
+    let _u2 = io_rmdir(mail_cat2(root, "/cur"))
+    let _u3 = io_rmdir(mail_cat2(root, "/new"))
+    let _u4 = io_rmdir(mail_cat2(root, "/tmp"))
+    let _u5 = io_rmdir(root)
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 15. Sieve (RFC 5228) & ManageSieve Client (RFC 5804)
+// ---------------------------------------------------------------------------
+fn srv_msieve_mock(lis: int, sctx: int) -> int {
+    let fd = io_net_accept(lis, 5000)
+    if fd < 0 { return -1 }
+    mut c = mail_conn_from_fd(fd, "127.0.0.1", 0, 5000)
+    let q = mail_qt()
+    let _c1 = mail_conn_write_line(c, mail_cat4(q, "IMPLEMENTATION", q, mail_cat4(" ", q, "RushSieve", q)))
+    let _c2 = mail_conn_write_line(c, mail_cat4(q, "SIEVE", q, mail_cat4(" ", q, "fileinto reject imap4flags", q)))
+    let _c3 = mail_conn_write_line(c, mail_cat4(q, "SASL", q, mail_cat4(" ", q, "PLAIN", q)))
+    let _c4 = mail_conn_write_line(c, mail_cat3(q, "STARTTLS", q))
+    let _c5 = mail_conn_write_line(c, "OK")
+    mut line = mail_buf_new(512)
+    mut saved = ""
+    while 1 {
+        mail_buf_clear(line)
+        let ln = mail_conn_read_line(c, line, 8192)
+        if ln < 0 { break }
+        let u = mail_str_upper(mail_buf_to_str(line))
+        if mail_str_eq(u, "STARTTLS") != 0 {
+            let _w = mail_conn_write_line(c, "OK Begin TLS")
+            if mail_conn_accept_tls(c, sctx) != 0 { break }
+            let _r1 = mail_conn_write_line(c, mail_cat4(q, "SIEVE", q, mail_cat2(" ", mail_cat3(q, "fileinto reject", q))))
+            let _r2 = mail_conn_write_line(c, "OK")
+        } else if mail_str_starts_ci(u, "AUTHENTICATE ") != 0 {
+            let _w = mail_conn_write_line(c, "OK Authenticated")
+        } else if mail_str_starts_ci(u, "PUTSCRIPT ") != 0 {
+            let op = u8_find_byte(line.data, 0, ln, 123)
+            let pl = u8_find_byte(line.data, op + 1, ln, 43)
+            let sz = mail_parse_uint(line.data, op + 1, pl - (op + 1))
+            mut pb = mail_buf_new(sz + 4)
+            let _re = mail_conn_read_exact(c, pb, sz)
+            saved = mail_buf_to_str(pb)
+            mut nl = mail_buf_new(16)
+            let _nl = mail_conn_read_line(c, nl, 64)
+            let _w = mail_conn_write_line(c, "OK PUTSCRIPT ok")
+        } else if mail_str_starts_ci(u, "CHECKSCRIPT ") != 0 {
+            let op = u8_find_byte(line.data, 0, ln, 123)
+            let pl = u8_find_byte(line.data, op + 1, ln, 43)
+            let sz = mail_parse_uint(line.data, op + 1, pl - (op + 1))
+            mut pb = mail_buf_new(sz + 4)
+            let _re = mail_conn_read_exact(c, pb, sz)
+            mut nl = mail_buf_new(16)
+            let _nl = mail_conn_read_line(c, nl, 64)
+            let _w = mail_conn_write_line(c, "OK CHECKSCRIPT ok")
+        } else if mail_str_starts_ci(u, "GETSCRIPT ") != 0 {
+            mut hdr = mail_buf_new(32)
+            mail_buf_push(hdr, 123); mail_buf_push_int(hdr, len(saved)); mail_buf_push(hdr, 125)
+            let _w1 = mail_conn_write_line(c, mail_buf_to_str(hdr))
+            let _w2 = mail_conn_write_line(c, saved)
+            let _w3 = mail_conn_write_line(c, "OK")
+        } else if mail_str_eq(u, "LISTSCRIPTS") != 0 {
+            let _w1 = mail_conn_write_line(c, mail_cat4(q, "main", q, " ACTIVE"))
+            let _w2 = mail_conn_write_line(c, "OK")
+        } else if mail_str_starts_ci(u, "SETACTIVE ") != 0 || mail_str_starts_ci(u, "HAVESPACE ") != 0 || mail_str_starts_ci(u, "DELETESCRIPT ") != 0 {
+            let _w = mail_conn_write_line(c, "OK")
+        } else if mail_str_eq(u, "LOGOUT") != 0 {
+            let _w = mail_conn_write_line(c, "OK Bye")
+            break
+        } else {
+            let _w = mail_conn_write_line(c, "OK")
+        }
+    }
+    mail_conn_close(c)
+    return 0
+}
+
+fn test_sieve_and_managesieve() -> int {
+    let q = mail_qt()
+    mut rb = mail_buf_new(256)
+    mail_buf_push_str(rb, "require ["); mail_buf_push_str(rb, q); mail_buf_push_str(rb, "fileinto"); mail_buf_push_str(rb, q)
+    mail_buf_push_str(rb, ", "); mail_buf_push_str(rb, q); mail_buf_push_str(rb, "imap4flags"); mail_buf_push_str(rb, q); mail_buf_push_str(rb, "]; ")
+    mail_buf_push_str(rb, "if allof (header :matches "); mail_buf_push_str(rb, q); mail_buf_push_str(rb, "Subject"); mail_buf_push_str(rb, q)
+    mail_buf_push(rb, 32); mail_buf_push_str(rb, q); mail_buf_push_str(rb, "[VIP]*"); mail_buf_push_str(rb, q)
+    mail_buf_push_str(rb, ", address :domain :is "); mail_buf_push_str(rb, q); mail_buf_push_str(rb, "From"); mail_buf_push_str(rb, q)
+    mail_buf_push(rb, 32); mail_buf_push_str(rb, q); mail_buf_push_str(rb, "boss.com"); mail_buf_push_str(rb, q)
+    mail_buf_push_str(rb, ") { addflag "); mail_buf_push_str(rb, q); mail_buf_push_str(rb, "Flagged"); mail_buf_push_str(rb, q)
+    mail_buf_push_str(rb, "; fileinto "); mail_buf_push_str(rb, q); mail_buf_push_str(rb, "Priority"); mail_buf_push_str(rb, q); mail_buf_push_str(rb, "; stop; }")
+    let rule = mail_buf_to_str(rb)
+    mut msg = mail_str_to_buf(mail_cat4("From: ceo@boss.com", mail_crlf(), "Subject: [VIP] Urgent", mail_cat3(mail_crlf(), mail_crlf(), "Hi")))
+    let res = sieve_eval(rule, "ceo@boss.com", "me@rush.dev", msg.data, 0, msg.len)
+    if mail_str_eq(res.action, "fileinto") == 0 || mail_str_eq(res.target, "Priority") == 0 { return 1501 }
+    if mail_str_eq(res.flags, "Flagged") == 0 || res.stopped != 1 { return 1502 }
+
+    let size_rule = "if size :over 1K { discard; }"
+    let sr = sieve_eval(size_rule, "a@b.com", "c@d.com", msg.data, 0, msg.len)
+    if mail_str_eq(sr.action, "keep") == 0 { return 1503 }
+
+    // Live ManageSieve loopback with STARTTLS
+    mut ca_seed = u8_buf(32); buf_fill(ca_seed, 91)
+    mut srv_seed = u8_buf(32); buf_fill(srv_seed, 92)
+    mut srv_pub = u8_buf(32); ed25519_public_key(srv_seed, srv_pub)
+    let ca_pem = x509_generate_self_signed_ed25519(ca_seed, "Sieve CA", "Rush", "", "", 1)
+    let srv_pem = x509_generate_signed_ed25519(srv_pub, "127.0.0.1", "Rush", "localhost", "127.0.0.1", 0, ca_seed, "Sieve CA")
+    let srv_key = pkcs8_encode_ed25519_pem(srv_seed)
+    mut sc_b = mail_str_to_buf(srv_pem)
+    mut sk_b = mail_str_to_buf(srv_key)
+    let sctx = io_tls_make_mem(0, sc_b.data, sc_b.len, sk_b.data, sk_b.len)
+
+    let lis = io_listen("127.0.0.1", 0, 4)
+    let port = io_socket(lis, 1)
+    let t = spawn srv_msieve_mock(lis, sctx)
+    mut mc = msieve_connect("127.0.0.1", port, mail_tls_starttls(), mail_verify_ca(), ca_pem, 1, 5000)
+    if mc.err != 0 || mc.tls_active != 1 { io_close(lis); io_tls_free(sctx); return 1504 }
+    if msieve_authenticate(mc, sasl_mech_plain(), "alice", "secret") != 0 { io_close(lis); io_tls_free(sctx); return 1505 }
+    if msieve_havespace(mc, "main", 64) != 0 { io_close(lis); io_tls_free(sctx); return 1506 }
+    if msieve_checkscript(mc, rule) != 0 { io_close(lis); io_tls_free(sctx); return 1507 }
+    if msieve_putscript(mc, "main", size_rule) != 0 { io_close(lis); io_tls_free(sctx); return 1508 }
+    if msieve_setactive(mc, "main") != 0 { io_close(lis); io_tls_free(sctx); return 1509 }
+    mut got_s = mail_buf_new(128)
+    if msieve_getscript(mc, "main", got_s) != 0 { io_close(lis); io_tls_free(sctx); return 1510 }
+    if mail_str_eq(mail_buf_to_str(got_s), size_rule) == 0 { io_close(lis); io_tls_free(sctx); return 1511 }
+    let lst = msieve_listscripts(mc)
+    if lst.count != 1 { io_close(lis); io_tls_free(sctx); return 1512 }
+    if msieve_deletescript(mc, "main") != 0 { io_close(lis); io_tls_free(sctx); return 1513 }
+    let _lo = msieve_logout(mc)
+    let _j = await t
+    io_close(lis)
+    io_tls_free(sctx)
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 16. Live Loopback HTTPS JMAP Core & Mail (RFC 8620 / RFC 8621)
+// ---------------------------------------------------------------------------
+fn srv_jmap_mock(lis: int, sctx: int) -> int {
+    let q = mail_qt()
+    mut sb = mail_buf_new(256)
+    mail_buf_push_str(sb, "{"); mail_buf_push_str(sb, q); mail_buf_push_str(sb, "apiUrl"); mail_buf_push_str(sb, q); mail_buf_push_str(sb, ":")
+    mail_buf_push_str(sb, q); mail_buf_push_str(sb, "/jmap"); mail_buf_push_str(sb, q); mail_buf_push_str(sb, ",")
+    mail_buf_push_str(sb, q); mail_buf_push_str(sb, "state"); mail_buf_push_str(sb, q); mail_buf_push_str(sb, ":")
+    mail_buf_push_str(sb, q); mail_buf_push_str(sb, "s1"); mail_buf_push_str(sb, q); mail_buf_push_str(sb, ",")
+    mail_buf_push_str(sb, q); mail_buf_push_str(sb, "primaryAccounts"); mail_buf_push_str(sb, q); mail_buf_push_str(sb, ":{")
+    mail_buf_push_str(sb, q); mail_buf_push_str(sb, "urn:ietf:params:jmap:mail"); mail_buf_push_str(sb, q); mail_buf_push_str(sb, ":")
+    mail_buf_push_str(sb, q); mail_buf_push_str(sb, "acc1"); mail_buf_push_str(sb, q); mail_buf_push_str(sb, "},")
+    mail_buf_push_str(sb, q); mail_buf_push_str(sb, "capabilities"); mail_buf_push_str(sb, q); mail_buf_push_str(sb, ":{")
+    mail_buf_push_str(sb, q); mail_buf_push_str(sb, "urn:ietf:params:jmap:mail"); mail_buf_push_str(sb, q); mail_buf_push_str(sb, ":{},")
+    mail_buf_push_str(sb, q); mail_buf_push_str(sb, "urn:ietf:params:jmap:submission"); mail_buf_push_str(sb, q); mail_buf_push_str(sb, ":{}}}")
+    let sess_full = mail_buf_to_str(sb)
+
+    mut ab = mail_buf_new(256)
+    mail_buf_push_str(ab, "{"); mail_buf_push_str(ab, q); mail_buf_push_str(ab, "sessionState"); mail_buf_push_str(ab, q); mail_buf_push_str(ab, ":")
+    mail_buf_push_str(ab, q); mail_buf_push_str(ab, "s2"); mail_buf_push_str(ab, q); mail_buf_push_str(ab, ",")
+    mail_buf_push_str(ab, q); mail_buf_push_str(ab, "methodResponses"); mail_buf_push_str(ab, q); mail_buf_push_str(ab, ":[[")
+    mail_buf_push_str(ab, q); mail_buf_push_str(ab, "Email/query"); mail_buf_push_str(ab, q); mail_buf_push_str(ab, ",{")
+    mail_buf_push_str(ab, q); mail_buf_push_str(ab, "ids"); mail_buf_push_str(ab, q); mail_buf_push_str(ab, ":[")
+    mail_buf_push_str(ab, q); mail_buf_push_str(ab, "e1"); mail_buf_push_str(ab, q); mail_buf_push_str(ab, "]},")
+    mail_buf_push_str(ab, q); mail_buf_push_str(ab, "q1"); mail_buf_push_str(ab, q); mail_buf_push_str(ab, "],[")
+    mail_buf_push_str(ab, q); mail_buf_push_str(ab, "Email/get"); mail_buf_push_str(ab, q); mail_buf_push_str(ab, ",{")
+    mail_buf_push_str(ab, q); mail_buf_push_str(ab, "list"); mail_buf_push_str(ab, q); mail_buf_push_str(ab, ":[{")
+    mail_buf_push_str(ab, q); mail_buf_push_str(ab, "id"); mail_buf_push_str(ab, q); mail_buf_push_str(ab, ":")
+    mail_buf_push_str(ab, q); mail_buf_push_str(ab, "e1"); mail_buf_push_str(ab, q); mail_buf_push_str(ab, "}]},")
+    mail_buf_push_str(ab, q); mail_buf_push_str(ab, "g1"); mail_buf_push_str(ab, q); mail_buf_push_str(ab, "]]}")
+    let api_done = mail_buf_to_str(ab)
+
+    mut req_i = 0
+    while req_i < 2 {
+        let fd = io_net_accept(lis, 5000)
+        if fd < 0 { return -1 }
+        mut c = mail_conn_from_fd(fd, "127.0.0.1", 0, 5000)
+        if mail_conn_accept_tls(c, sctx) != 0 { mail_conn_close(c); return -1 }
+        mut l = mail_buf_new(512)
+        let _rline = mail_conn_read_line(c, l, 4096)
+        let req_line = mail_buf_to_str(l)
+        mut cl = 0
+        while 1 {
+            mail_buf_clear(l)
+            let hl = mail_conn_read_line(c, l, 4096)
+            if hl <= 0 { break }
+            let hs = mail_buf_to_str(l)
+            if mail_str_starts_ci(hs, "content-length:") != 0 {
+                cl = mail_str_parse_uint(mail_str_trim(str_from_u8(l.data, 15, hl - 15)))
+            }
+        }
+        if cl > 0 {
+            mut b = mail_buf_new(cl + 4)
+            let _re = mail_conn_read_exact(c, b, cl)
+        }
+        mut resp_body = api_done
+        if mail_str_contains_ci(req_line, "well-known") != 0 { resp_body = sess_full }
+        mut hdr = mail_buf_new(128)
+        mail_buf_push_str(hdr, "HTTP/1.1 200 OK"); mail_buf_push_crlf(hdr)
+        mail_buf_push_str(hdr, "Content-Type: application/json"); mail_buf_push_crlf(hdr)
+        mail_buf_push_str(hdr, "Content-Length: "); mail_buf_push_int(hdr, len(resp_body)); mail_buf_push_crlf(hdr)
+        mail_buf_push_str(hdr, "Connection: close"); mail_buf_push_crlf(hdr)
+        mail_buf_push_crlf(hdr)
+        mail_buf_push_str(hdr, resp_body)
+        let _w = mail_conn_write_all(c, hdr.data, 0, hdr.len)
+        mail_conn_close(c)
+        req_i += 1
+    }
+    return 0
+}
+
+fn test_live_jmap() -> int {
+    mut ca_seed = u8_buf(32); buf_fill(ca_seed, 101)
+    mut srv_seed = u8_buf(32); buf_fill(srv_seed, 102)
+    mut srv_pub = u8_buf(32); ed25519_public_key(srv_seed, srv_pub)
+    let ca_pem = x509_generate_self_signed_ed25519(ca_seed, "JMAP CA", "Rush", "", "", 1)
+    let srv_pem = x509_generate_signed_ed25519(srv_pub, "127.0.0.1", "Rush", "localhost", "127.0.0.1", 0, ca_seed, "JMAP CA")
+    let srv_key = pkcs8_encode_ed25519_pem(srv_seed)
+    mut sc_b = mail_str_to_buf(srv_pem)
+    mut sk_b = mail_str_to_buf(srv_key)
+    let sctx = io_tls_make_mem(0, sc_b.data, sc_b.len, sk_b.data, sk_b.len)
+
+    let lis = io_listen("127.0.0.1", 0, 8)
+    let port = io_socket(lis, 1)
+    let t = spawn srv_jmap_mock(lis, sctx)
+
+    mut jc = jmap_client_new("127.0.0.1", port, 1, "jmap-tok-123")
+    jc.verify_mode = mail_verify_ca()
+    jc.ca_pem = ca_pem
+    jc.ca_is_mem = 1
+
+    let sess = jmap_get_session(jc, "/.well-known/jmap")
+    if sess.valid != 1 || mail_str_eq(sess.primary_mail_account, "acc1") == 0 {
+        io_close(lis); io_tls_free(sctx); return 1601
+    }
+    if sess.has_mail != 1 || sess.has_submission != 1 {
+        io_close(lis); io_tls_free(sctx); return 1602
+    }
+
+    mut req = jmap_req_new()
+    jmap_call_email_query(req, sess.primary_mail_account, "", "", 10, "q1")
+    jmap_call_email_get(req, sess.primary_mail_account, "", "q1", "", "g1")
+    jmap_call_submission_set(req, sess.primary_mail_account, "id1", "e1", "s1")
+    let built_j = jmap_req_build(req)
+    if mail_str_contains_ci(built_j, "#ids") == 0 {
+        io_close(lis); io_tls_free(sctx); return 1603
+    }
+    let resp = jmap_execute(jc, sess.api_url, req)
+    let _j = await t
+    io_close(lis)
+    io_tls_free(sctx)
+    if resp.err != 0 || mail_str_eq(resp.session_state, "s2") == 0 { return 1604 }
+    if jmap_response_has_call(resp, "q1") == 0 || jmap_response_has_call(resp, "g1") == 0 { return 1605 }
+    return 0
+}
+
 fn mail_run_all_tests() -> int {
     mut rc = test_core(); if rc != 0 { return rc }
     rc = test_idna_and_utf7(); if rc != 0 { return rc }
@@ -795,6 +1227,12 @@ fn mail_run_all_tests() -> int {
     rc = test_live_smtp(); if rc != 0 { return rc }
     rc = test_live_imap(); if rc != 0 { return rc }
     rc = test_live_pop3(); if rc != 0 { return rc }
+    rc = test_z_sync_flush_and_obs_dates(); if rc != 0 { return rc }
+    rc = test_multi_dkim_spf_bimi(); if rc != 0 { return rc }
+    rc = test_imap_parsers_and_ext(); if rc != 0 { return rc }
+    rc = test_maildir(); if rc != 0 { return rc }
+    rc = test_sieve_and_managesieve(); if rc != 0 { return rc }
+    rc = test_live_jmap(); if rc != 0 { return rc }
     return 0
 }
 

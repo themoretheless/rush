@@ -234,13 +234,52 @@ pub fn pop3_apop(mut c: Pop3Client, user: str, secret: str) -> int {
     return mail_err_auth()
 }
 
-// RFC 5034 SASL AUTH
+// RFC 5034 SASL AUTH: PLAIN, LOGIN, CRAM-MD5, DIGEST-MD5, SCRAM-SHA-256[-PLUS], OAUTHBEARER, XOAUTH2, EXTERNAL
 pub fn pop3_auth(mut c: Pop3Client, mech: int, user: str, pass_or_tok: str) -> int {
     let mname = sasl_mech_name(mech)
     if len(mname) == 0 { return mail_err_unsupported() }
     if mech == sasl_mech_plain() {
         let ir = sasl_plain_encode("", user, pass_or_tok)
         let _w = mail_conn_write_line(c.conn, mail_cat4("AUTH ", mname, " ", ir))
+        let r = pop3_read_reply(c.conn)
+        let _sr_r = pop3_set_reply(c, r)
+        if r.err == 0 && r.ok != 0 { return 0 }
+        return mail_err_auth()
+    }
+    if mech == sasl_mech_oauthbearer() {
+        let ir = sasl_oauthbearer_encode(user, c.conn.host, c.conn.port, pass_or_tok)
+        let _w = mail_conn_write_line(c.conn, mail_cat2("AUTH OAUTHBEARER ", ir))
+        let r = pop3_read_reply(c.conn)
+        let _sr_r = pop3_set_reply(c, r)
+        if r.err == 0 && r.ok != 0 { return 0 }
+        return mail_err_auth()
+    }
+    if mech == sasl_mech_xoauth2() {
+        let ir = sasl_xoauth2_encode(user, pass_or_tok)
+        let _w = mail_conn_write_line(c.conn, mail_cat2("AUTH XOAUTH2 ", ir))
+        let r = pop3_read_reply(c.conn)
+        let _sr_r = pop3_set_reply(c, r)
+        if r.err == 0 && r.ok != 0 { return 0 }
+        return mail_err_auth()
+    }
+    if mech == sasl_mech_external() {
+        let ir = sasl_external_encode(user)
+        let _w = mail_conn_write_line(c.conn, mail_cat2("AUTH EXTERNAL ", ir))
+        let r = pop3_read_reply(c.conn)
+        let _sr_r = pop3_set_reply(c, r)
+        if r.err == 0 && r.ok != 0 { return 0 }
+        return mail_err_auth()
+    }
+    if mech == sasl_mech_login() {
+        let _w0 = mail_conn_write_line(c.conn, "AUTH LOGIN")
+        mut chal = mail_buf_new(256)
+        let cn0 = mail_conn_read_line(c.conn, chal, 4096)
+        if cn0 < 1 || (chal.data[0] & 255) != 43 { return mail_err_auth() }
+        let _w1 = mail_conn_write_line(c.conn, sasl_login_step(0, user, pass_or_tok))
+        mail_buf_clear(chal)
+        let cn1 = mail_conn_read_line(c.conn, chal, 4096)
+        if cn1 < 1 || (chal.data[0] & 255) != 43 { return mail_err_auth() }
+        let _w2 = mail_conn_write_line(c.conn, sasl_login_step(1, user, pass_or_tok))
         let r = pop3_read_reply(c.conn)
         let _sr_r = pop3_set_reply(c, r)
         if r.err == 0 && r.ok != 0 { return 0 }
@@ -256,6 +295,47 @@ pub fn pop3_auth(mut c: Pop3Client, mech: int, user: str, pass_or_tok: str) -> i
         let r = pop3_read_reply(c.conn)
         let _sr_r = pop3_set_reply(c, r)
         if r.err == 0 && r.ok != 0 { return 0 }
+        return mail_err_auth()
+    }
+    if mech == sasl_mech_digest_md5() {
+        let _w0 = mail_conn_write_line(c.conn, "AUTH DIGEST-MD5")
+        mut chal = mail_buf_new(512)
+        let cn = mail_conn_read_line(c.conn, chal, 4096)
+        if cn < 2 || (chal.data[0] & 255) != 43 { return mail_err_auth() }
+        let resp = sasl_digest_md5_respond(mail_str_trim(str_from_u8(chal.data, 2, cn - 2)), user, pass_or_tok, "pop", c.conn.host, sasl_gen_nonce())
+        let _w1 = mail_conn_write_line(c.conn, resp)
+        let r = pop3_read_reply(c.conn)
+        let _sr_r = pop3_set_reply(c, r)
+        if r.err == 0 && r.ok != 0 { return 0 }
+        return mail_err_auth()
+    }
+    if mech == sasl_mech_scram_sha256() || mech == sasl_mech_scram_sha256_plus() {
+        mut cb_hex = ""
+        if mech == sasl_mech_scram_sha256_plus() { cb_hex = mail_conn_peer_cert_sha256(c.conn) }
+        mut sc = sasl_scram_sha256_init(user, pass_or_tok, "", cb_hex)
+        let cf = sasl_scram_client_first(sc)
+        let _w0 = mail_conn_write_line(c.conn, mail_cat4("AUTH ", mname, " ", cf))
+        mut line = mail_buf_new(512)
+        let cn0 = mail_conn_read_line(c.conn, line, 4096)
+        if cn0 < 2 || (line.data[0] & 255) != 43 { return mail_err_auth() }
+        let cfin = sasl_scram_client_final(sc, mail_str_trim(str_from_u8(line.data, 2, cn0 - 2)))
+        if sc.err != 0 { return sc.err }
+        let _w1 = mail_conn_write_line(c.conn, cfin)
+        mail_buf_clear(line)
+        let cn1 = mail_conn_read_line(c.conn, line, 4096)
+        if cn1 < 2 { return mail_err_auth() }
+        if (line.data[0] & 255) == 43 {
+            if sasl_scram_verify_server_final(sc, mail_str_trim(str_from_u8(line.data, 2, cn1 - 2))) == 0 {
+                return mail_err_security()
+            }
+            let _w2 = mail_conn_write_line(c.conn, "")
+            let r = pop3_read_reply(c.conn)
+            let _sr_r = pop3_set_reply(c, r)
+            if r.err == 0 && r.ok != 0 { return 0 }
+            return mail_err_auth()
+        }
+        let s1 = mail_buf_to_str(line)
+        if mail_str_starts_ci(s1, "+OK") != 0 { return 0 }
         return mail_err_auth()
     }
     return mail_err_unsupported()
@@ -310,6 +390,32 @@ pub fn pop3_uidl(mut c: Pop3Client) -> MailStrList {
         p = next_p
     }
     return list
+}
+
+pub fn pop3_list_one(mut c: Pop3Client, msg_num: int) -> int {
+    mut cmd = mail_buf_new(32)
+    mail_buf_push_str(cmd, "LIST "); mail_buf_push_int(cmd, msg_num)
+    let _w = mail_conn_write_line(c.conn, mail_buf_to_str(cmd))
+    let r = pop3_read_reply(c.conn)
+    let _sr_r = pop3_set_reply(c, r)
+    if r.err != 0 || r.ok == 0 { return mail_err_server() }
+    mut tb = mail_str_to_buf(r.text)
+    let sp = u8_find_byte(tb.data, 0, tb.len, 32)
+    if sp < 0 { return mail_err_proto() }
+    return mail_parse_uint(tb.data, sp + 1, tb.len - (sp + 1))
+}
+
+pub fn pop3_uidl_one(mut c: Pop3Client, msg_num: int) -> str {
+    mut cmd = mail_buf_new(32)
+    mail_buf_push_str(cmd, "UIDL "); mail_buf_push_int(cmd, msg_num)
+    let _w = mail_conn_write_line(c.conn, mail_buf_to_str(cmd))
+    let r = pop3_read_reply(c.conn)
+    let _sr_r = pop3_set_reply(c, r)
+    if r.err != 0 || r.ok == 0 { return "" }
+    mut tb = mail_str_to_buf(r.text)
+    let sp = u8_find_byte(tb.data, 0, tb.len, 32)
+    if sp < 0 || sp + 1 >= tb.len { return "" }
+    return str_from_u8(tb.data, sp + 1, tb.len - (sp + 1))
 }
 
 pub fn pop3_retr(mut c: Pop3Client, msg_num: int, mut out: MailBuf) -> int {

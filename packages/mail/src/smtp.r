@@ -426,6 +426,7 @@ struct SmtpSendOptions {
     dsn_ret: str,    // "" | "FULL" | "HDRS"
     dsn_envid: str,
     dsn_notify: str, // "" | "SUCCESS,FAILURE,DELAY" | "NEVER"
+    dsn_orcpt: str,  // "" | original recipient address for ORCPT=rfc822;...
     require_tls: int,
     mt_priority: int, // -9..9 (0 = omit)
     deliverby_sec: int,
@@ -435,7 +436,7 @@ struct SmtpSendOptions {
 pub fn smtp_send_options_default() -> SmtpSendOptions {
     return SmtpSendOptions {
         uses_8bit: 0, uses_smtputf8: 0,
-        dsn_ret: "", dsn_envid: "", dsn_notify: "",
+        dsn_ret: "", dsn_envid: "", dsn_notify: "", dsn_orcpt: "",
         require_tls: 0, mt_priority: 0, deliverby_sec: 0,
         bdat_chunk_size: 16384,
     }
@@ -520,6 +521,9 @@ pub fn smtp_send_raw(
             if (c.caps & smtp_cap_dsn()) != 0 && len(sopts.dsn_notify) > 0 {
                 mail_buf_push_str(pipe_buf, " NOTIFY="); mail_buf_push_str(pipe_buf, sopts.dsn_notify)
             }
+            if (c.caps & smtp_cap_dsn()) != 0 && len(sopts.dsn_orcpt) > 0 {
+                mail_buf_push_str(pipe_buf, " ORCPT=rfc822;"); mail_buf_push_str(pipe_buf, sopts.dsn_orcpt)
+            }
             mail_buf_push_crlf(pipe_buf)
             ri += 1
         }
@@ -549,6 +553,9 @@ pub fn smtp_send_raw(
             mail_buf_push(rc, 62)
             if (c.caps & smtp_cap_dsn()) != 0 && len(sopts.dsn_notify) > 0 {
                 mail_buf_push_str(rc, " NOTIFY="); mail_buf_push_str(rc, sopts.dsn_notify)
+            }
+            if (c.caps & smtp_cap_dsn()) != 0 && len(sopts.dsn_orcpt) > 0 {
+                mail_buf_push_str(rc, " ORCPT=rfc822;"); mail_buf_push_str(rc, sopts.dsn_orcpt)
             }
             let _wr = mail_conn_write_line(c.conn, mail_buf_to_str(rc))
             let rr = smtp_read_reply(c.conn, ltmp)
@@ -666,6 +673,25 @@ pub fn smtp_noop(mut c: SmtpClient) -> int {
 pub fn smtp_vrfy(mut c: SmtpClient, target: str) -> SmtpReply {
     let _w = mail_conn_write_line(c.conn, mail_cat2("VRFY ", target))
     mut l = mail_str_list_new(2)
+    mut r = smtp_read_reply(c.conn, l)
+    let _sr_r = smtp_set_reply(c, r)
+    return r
+}
+
+pub fn smtp_expn(mut c: SmtpClient, list_name: str) -> MailStrList {
+    mut out = mail_str_list_new(8)
+    let _w = mail_conn_write_line(c.conn, mail_cat2("EXPN ", list_name))
+    mut r = smtp_read_reply(c.conn, out)
+    let _sr_r = smtp_set_reply(c, r)
+    if r.err != 0 || r.code != 250 { return mail_str_list_new(1) }
+    return out
+}
+
+pub fn smtp_help(mut c: SmtpClient, topic: str) -> SmtpReply {
+    mut cmd = "HELP"
+    if len(topic) > 0 { cmd = mail_cat2("HELP ", topic) }
+    let _w = mail_conn_write_line(c.conn, cmd)
+    mut l = mail_str_list_new(8)
     mut r = smtp_read_reply(c.conn, l)
     let _sr_r = smtp_set_reply(c, r)
     return r
@@ -968,6 +994,11 @@ pub fn smtp_server_handle_conn(
             let _w = mail_conn_write_line(conn, "250 2.0.0 OK")
         } else if mail_str_starts_ci(upper, "VRFY") != 0 {
             let _w = mail_conn_write_line(conn, "252 Cannot VRFY user")
+        } else if mail_str_starts_ci(upper, "EXPN") != 0 {
+            let _w1 = mail_conn_write_line(conn, "250-alice@rush.local")
+            let _w2 = mail_conn_write_line(conn, "250 bob@rush.local")
+        } else if mail_str_starts_ci(upper, "HELP") != 0 {
+            let _w = mail_conn_write_line(conn, "214 Rush ESMTP server ready")
         } else if mail_str_eq(upper, "QUIT") != 0 {
             let _w = mail_conn_write_line(conn, "221 2.0.0 Bye")
             break

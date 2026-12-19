@@ -931,15 +931,97 @@ fn mail_conn_raw_read(c: MailConn, mut dst: u8_buf, off: int, cap: int, timeout_
     return io_net_read(c.fd, dst, off, cap, timeout_ms)
 }
 
+// RFC 4978 / RFC 1951 Z_SYNC_FLUSH streaming DEFLATE encoder.
+// Emits non-final stored block(s) (BFINAL=0, BTYPE=00) up to 65535 bytes each,
+// terminated by an empty sync-flush stored block (00 00 00 ff ff -> ends with 00 00 ff ff).
+// Compatible with zlib/OpenSSL/Dovecot/Gmail inflate(-15) streams without sending Z_STREAM_END.
+pub fn mail_deflate_sync_encode(src: u8_buf, off: int, n: int, mut dst: u8_buf, dst_off: int) -> int {
+    if n < 0 || off < 0 || off + n > len(src) || dst_off < 0 { return mail_err_proto() }
+    mut w = dst_off
+    mut pos = 0
+    while pos < n {
+        mut chunk = n - pos
+        if chunk > 65535 { chunk = 65535 }
+        let nlen = (chunk ^ 65535) & 65535
+        if w + 5 + chunk > len(dst) { return mail_err_cap() }
+        dst[w] = 0 // BFINAL=0, BTYPE=00
+        dst[w + 1] = chunk & 255
+        dst[w + 2] = (chunk >> 8) & 255
+        dst[w + 3] = nlen & 255
+        dst[w + 4] = (nlen >> 8) & 255
+        w += 5
+        buf_copy(dst, w, src, off + pos, chunk)
+        w += chunk
+        pos += chunk
+    }
+    if w + 5 > len(dst) { return mail_err_cap() }
+    dst[w] = 0
+    dst[w + 1] = 0
+    dst[w + 2] = 0
+    dst[w + 3] = 255
+    dst[w + 4] = 255
+    w += 5
+    return w - dst_off
+}
+
+// Decodes one RFC 4978 Z_SYNC_FLUSH delimited raw-DEFLATE chunk (ending with 00 00 ff ff)
+// from src[off..off+n] into dst[dst_off..]. Sets out_consumed[0] to wire bytes consumed.
+// Works for Stored, Fixed-Huffman, and Dynamic-Huffman DEFLATE streams from Dovecot/Gmail/zlib.
+// Falls back to direct BFINAL=1 inflate_raw_into when no sync-flush marker is present.
+pub fn mail_inflate_sync_chunk(
+    src: u8_buf, off: int, n: int,
+    mut dst: u8_buf, dst_off: int, max_out: int,
+    mut out_consumed: i64_buf
+) -> int {
+    out_consumed[0] = 0
+    if n <= 0 || off < 0 || off + n > len(src) { return -1 }
+    // Scan for 4-byte Z_SYNC_FLUSH marker: 00 00 ff ff
+    mut m = -1
+    mut i = off
+    let lim = off + n - 4
+    while i <= lim {
+        if (src[i] & 255) == 0 && (src[i + 1] & 255) == 0 &&
+           (src[i + 2] & 255) == 255 && (src[i + 3] & 255) == 255 {
+            m = i
+            break
+        }
+        i += 1
+    }
+    if m >= 0 {
+        let clen = (m + 4) - off
+        mut tmp = u8_buf(clen + 4)
+        buf_copy(tmp, 0, src, off, clen)
+        // Append final empty Fixed-Huffman EOB block: BFINAL=1, BTYPE=01, EOB(256)=0000000 -> [3, 0]
+        tmp[clen] = 3
+        tmp[clen + 1] = 0
+        mut ep = i64_buf(2)
+        let dn = inflate_raw_into(tmp, 0, clen + 2, dst, dst_off, max_out, ep)
+        if dn >= 0 {
+            out_consumed[0] = clen
+            return dn
+        }
+        return -1
+    }
+    // Fallback: direct BFINAL=1 raw-DEFLATE block
+    mut ep = i64_buf(2)
+    let dn = inflate_raw_into(src, off, n, dst, dst_off, max_out, ep)
+    if dn >= 0 {
+        out_consumed[0] = ep[0] - off
+        return dn
+    }
+    return -1
+}
+
 pub fn mail_conn_write_all(mut c: MailConn, mut src: u8_buf, off: int, n: int) -> int {
     if n <= 0 { return 0 }
     if c.compressed == 0 {
         return mail_conn_raw_write(c, src, off, n)
     }
-    // RFC 4978 raw-DEFLATE write (single complete deflate block per flush)
-    let cap = n + n / 8 + 64
+    // RFC 4978 Z_SYNC_FLUSH streaming raw-DEFLATE write (compatible with Dovecot/Gmail/zlib)
+    let blocks = (n + 65534) / 65535
+    let cap = n + blocks * 5 + 16
     mut ctmp = u8_buf(cap)
-    let cn = deflate_raw_encode(src, off, n, ctmp, 0)
+    let cn = mail_deflate_sync_encode(src, off, n, ctmp, 0)
     if cn < 0 { return mail_err_proto() }
     return mail_conn_raw_write(c, ctmp, 0, cn)
 }
@@ -979,15 +1061,13 @@ fn mail_conn_fill(mut c: MailConn, timeout_ms: int) -> int {
     if c.cpos < c.clen { return c.clen - c.cpos }
     c.cpos = 0
     c.clen = 0
-    mut ep = i64_buf(2)
+    mut consumed = i64_buf(2)
     while 1 {
         if c.rpos < c.rlen {
             let avail = c.rlen - c.rpos
-            let dn = inflate_raw_into(c.rbuf, c.rpos, avail, c.cbuf, 0, len(c.cbuf), ep)
-            if dn >= 0 {
-                let consumed = ep[0] - c.rpos
-                if consumed <= 0 { return mail_err_proto() }
-                c.rpos = ep[0]
+            let dn = mail_inflate_sync_chunk(c.rbuf, c.rpos, avail, c.cbuf, 0, len(c.cbuf), consumed)
+            if dn >= 0 && consumed[0] > 0 {
+                c.rpos += consumed[0]
                 if c.rpos >= c.rlen {
                     c.rpos = 0
                     c.rlen = 0

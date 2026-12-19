@@ -670,6 +670,41 @@ pub fn mail_date_format(unix_secs: int, offset_sec: int) -> str {
     return dt_to_rfc2822_str(c, dt)
 }
 
+fn mail_obs_zone_to_offset(tz_raw: str) -> str {
+    let z = mail_str_upper(tz_raw)
+    if mail_str_eq(z, "UT") != 0 || mail_str_eq(z, "GMT") != 0 { return "+0000" }
+    if mail_str_eq(z, "EST") != 0 { return "-0500" }
+    if mail_str_eq(z, "EDT") != 0 { return "-0400" }
+    if mail_str_eq(z, "CST") != 0 { return "-0600" }
+    if mail_str_eq(z, "CDT") != 0 { return "-0500" }
+    if mail_str_eq(z, "MST") != 0 { return "-0700" }
+    if mail_str_eq(z, "MDT") != 0 { return "-0600" }
+    if mail_str_eq(z, "PST") != 0 { return "-0800" }
+    if mail_str_eq(z, "PDT") != 0 { return "-0700" }
+    if len(z) == 1 {
+        mut zb = u8_buf(4)
+        let _w = u8_write_str(zb, 0, z)
+        let ch = zb[0] & 255
+        // RFC 5322 §4.3 military zones: single alpha A..Z except J (74) -> -0000
+        if ch >= 65 && ch <= 90 && ch != 74 { return "-0000" }
+    }
+    return tz_raw
+}
+
+fn mail_normalize_obs_zone(s: str) -> str {
+    let n = len(s)
+    if n <= 0 { return s }
+    mut b = u8_buf(n + 2)
+    let _w = u8_write_str(b, 0, s)
+    mut sp = n - 1
+    while sp >= 0 && (b[sp] & 255) != 32 { sp -= 1 }
+    if sp <= 0 { return s }
+    let last_tok = str_from_u8(b, sp + 1, n - (sp + 1))
+    let mapped = mail_obs_zone_to_offset(last_tok)
+    if mail_str_eq(mapped, last_tok) != 0 { return s }
+    return mail_cat2(str_from_u8(b, 0, sp + 1), mapped)
+}
+
 pub fn mail_date_parse(date_hdr: str, mut out_unix_off: i64_buf) -> int {
     let unf = mail_header_unfold(date_hdr)
     let n = len(unf)
@@ -694,7 +729,7 @@ pub fn mail_date_parse(date_hdr: str, mut out_unix_off: i64_buf) -> int {
         }
         i += 1
     }
-    let s = mail_str_trim(mail_buf_to_str(clean))
+    let s = mail_normalize_obs_zone(mail_str_trim(mail_buf_to_str(clean)))
     mut triple = i64_buf(4)
     let rc = dt_parse_rfc2822_str(s, triple)
     if rc != 0 { return rc }

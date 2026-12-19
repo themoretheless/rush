@@ -275,26 +275,36 @@ pub fn imap_login(mut c: ImapClient, user: str, pass: str) -> int {
 }
 
 // SASL AUTHENTICATE with optional SASL-IR (RFC 4959)
+// Supports PLAIN, LOGIN, CRAM-MD5, DIGEST-MD5, SCRAM-SHA-256, SCRAM-SHA-256-PLUS, OAUTHBEARER, XOAUTH2, EXTERNAL.
 pub fn imap_authenticate(mut c: ImapClient, mech: int, user: str, pass_or_tok: str) -> int {
     let mname = sasl_mech_name(mech)
     if len(mname) == 0 { return mail_err_unsupported() }
-    let has_ir = ((c.caps & imap_cap_sasl_ir()) != 0)
+    mut has_ir = 0
+    if (c.caps & imap_cap_sasl_ir()) != 0 { has_ir = 1 }
+    mut cb_hex = ""
+    if mech == sasl_mech_scram_sha256_plus() { cb_hex = mail_conn_peer_cert_sha256(c.conn) }
+    mut sc = sasl_scram_sha256_init(user, pass_or_tok, "", cb_hex)
+
     mut ir = ""
     if mech == sasl_mech_plain() { ir = sasl_plain_encode("", user, pass_or_tok) }
     else if mech == sasl_mech_oauthbearer() { ir = sasl_oauthbearer_encode(user, c.conn.host, c.conn.port, pass_or_tok) }
     else if mech == sasl_mech_xoauth2() { ir = sasl_xoauth2_encode(user, pass_or_tok) }
     else if mech == sasl_mech_external() { ir = sasl_external_encode(user) }
+    else if mech == sasl_mech_scram_sha256() || mech == sasl_mech_scram_sha256_plus() {
+        ir = sasl_scram_client_first(sc)
+    }
 
     let tag = imap_next_tag(c)
-    if has_ir && len(ir) > 0 {
+    mut sc_step = 0
+    if has_ir != 0 && len(ir) > 0 {
         let _w = mail_conn_write_line(c.conn, mail_cat4(tag, " AUTHENTICATE ", mname, mail_cat2(" ", ir)))
+        if mech == sasl_mech_scram_sha256() || mech == sasl_mech_scram_sha256_plus() { sc_step = 1 }
     } else {
         let _w = mail_conn_write_line(c.conn, mail_cat4(tag, " AUTHENTICATE ", mname, ""))
     }
 
     mut line = mail_buf_new(512)
-    mut sc = sasl_scram_sha256_init(user, pass_or_tok, "", "")
-    mut sc_step = 0
+    mut login_step = 0
     while 1 {
         mail_buf_clear(line)
         let ln = mail_conn_read_line(c.conn, line, 8192)
@@ -303,14 +313,23 @@ pub fn imap_authenticate(mut c: ImapClient, mech: int, user: str, pass_or_tok: s
         if mail_str_starts_ci(s, "+") != 0 {
             mut chal = ""
             if ln > 2 { chal = mail_str_trim(str_from_u8(line.data, 2, ln - 2)) }
-            if mech == sasl_mech_plain() { let _w = mail_conn_write_line(c.conn, sasl_plain_encode("", user, pass_or_tok)) }
-            else if mech == sasl_mech_cram_md5() { let _w = mail_conn_write_line(c.conn, sasl_cram_md5_respond(chal, user, pass_or_tok)) }
-            else if mech == sasl_mech_scram_sha256() {
+            if mech == sasl_mech_plain() {
+                let _w = mail_conn_write_line(c.conn, sasl_plain_encode("", user, pass_or_tok))
+            } else if mech == sasl_mech_login() {
+                let _w = mail_conn_write_line(c.conn, sasl_login_step(login_step, user, pass_or_tok))
+                login_step += 1
+            } else if mech == sasl_mech_cram_md5() {
+                let _w = mail_conn_write_line(c.conn, sasl_cram_md5_respond(chal, user, pass_or_tok))
+            } else if mech == sasl_mech_digest_md5() {
+                let _w = mail_conn_write_line(c.conn, sasl_digest_md5_respond(chal, user, pass_or_tok, "imap", c.conn.host, sasl_gen_nonce()))
+            } else if mech == sasl_mech_scram_sha256() || mech == sasl_mech_scram_sha256_plus() {
                 if sc_step == 0 {
                     let _w = mail_conn_write_line(c.conn, sasl_scram_client_first(sc))
                     sc_step = 1
                 } else if sc_step == 1 {
-                    let _w = mail_conn_write_line(c.conn, sasl_scram_client_final(sc, chal))
+                    let cfin = sasl_scram_client_final(sc, chal)
+                    if sc.err != 0 { return sc.err }
+                    let _w = mail_conn_write_line(c.conn, cfin)
                     sc_step = 2
                 } else {
                     if sasl_scram_verify_server_final(sc, chal) == 0 { return mail_err_security() }
@@ -361,10 +380,151 @@ pub fn imap_compress_deflate(mut c: ImapClient) -> int {
     return 0
 }
 
+// RFC 3501 S-expression cursor helpers (for NAMESPACE, ENVELOPE, BODYSTRUCTURE)
+fn imap_sexp_skip_ws(b: u8_buf, pos0: int, end: int) -> int {
+    mut p = pos0
+    while p < end && ((b[p] & 255) == 32 || (b[p] & 255) == 9) { p += 1 }
+    return p
+}
+
+fn imap_sexp_read_nstring(b: u8_buf, end: int, mut cur: i64_buf) -> str {
+    mut p = imap_sexp_skip_ws(b, cur[0], end)
+    if p >= end { cur[0] = end; return "" }
+    if (b[p] & 255) == 34 {
+        p += 1
+        mut out = mail_buf_new(64)
+        while p < end {
+            let ch = b[p] & 255
+            if ch == 92 && p + 1 < end {
+                mail_buf_push(out, b[p + 1] & 255)
+                p += 2
+            } else if ch == 34 {
+                cur[0] = p + 1
+                return mail_buf_to_str(out)
+            } else {
+                mail_buf_push(out, ch)
+                p += 1
+            }
+        }
+        cur[0] = end
+        return mail_buf_to_str(out)
+    }
+    if p + 3 <= end && mail_buf_eq_ci_str(b, p, 3, "NIL") != 0 {
+        cur[0] = p + 3
+        return ""
+    }
+    mut e = p
+    while e < end && (b[e] & 255) != 32 && (b[e] & 255) != 41 && (b[e] & 255) != 40 { e += 1 }
+    cur[0] = e
+    if e <= p { return "" }
+    return str_from_u8(b, p, e - p)
+}
+
+fn imap_sexp_skip_elem(b: u8_buf, end: int, mut cur: i64_buf) {
+    let p = imap_sexp_skip_ws(b, cur[0], end)
+    cur[0] = p
+    if p >= end { return 0 }
+    if (b[p] & 255) == 40 {
+        mut depth = 0
+        mut i = p
+        mut in_q = 0
+        while i < end {
+            let ch = b[i] & 255
+            if in_q != 0 {
+                if ch == 92 && i + 1 < end { i += 2; continue }
+                if ch == 34 { in_q = 0 }
+            } else {
+                if ch == 34 { in_q = 1 }
+                else if ch == 40 { depth += 1 }
+                else if ch == 41 {
+                    depth -= 1
+                    if depth == 0 { cur[0] = i + 1; return 0 }
+                }
+            }
+            i += 1
+        }
+        cur[0] = end
+        return 0
+    }
+    let _s = imap_sexp_read_nstring(b, end, cur)
+    return 0
+}
+
+// Parses RFC 3501 address list `((name adl mailbox host) ...)` into comma-joined `mailbox@host`.
+fn imap_sexp_read_addr_list(b: u8_buf, end: int, mut cur: i64_buf) -> str {
+    mut p = imap_sexp_skip_ws(b, cur[0], end)
+    if p >= end { cur[0] = end; return "" }
+    if p + 3 <= end && mail_buf_eq_ci_str(b, p, 3, "NIL") != 0 {
+        cur[0] = p + 3
+        return ""
+    }
+    if (b[p] & 255) != 40 {
+        let _s = imap_sexp_read_nstring(b, end, cur)
+        return ""
+    }
+    cur[0] = p + 1
+    mut out = mail_buf_new(128)
+    while cur[0] < end {
+        let np = imap_sexp_skip_ws(b, cur[0], end)
+        cur[0] = np
+        if np >= end { break }
+        if (b[np] & 255) == 41 { cur[0] = np + 1; break }
+        if (b[np] & 255) == 40 {
+            cur[0] = np + 1
+            let _name = imap_sexp_read_nstring(b, end, cur)
+            let _adl = imap_sexp_read_nstring(b, end, cur)
+            let mbox = imap_sexp_read_nstring(b, end, cur)
+            let host = imap_sexp_read_nstring(b, end, cur)
+            // Skip to closing ')'
+            while cur[0] < end {
+                let cp = imap_sexp_skip_ws(b, cur[0], end)
+                cur[0] = cp
+                if cp >= end { break }
+                if (b[cp] & 255) == 41 { cur[0] = cp + 1; break }
+                imap_sexp_skip_elem(b, end, cur)
+            }
+            if len(mbox) > 0 && len(host) > 0 {
+                if out.len > 0 { mail_buf_push_str(out, ", ") }
+                mail_buf_push_str(out, mbox)
+                mail_buf_push(out, 64)
+                mail_buf_push_str(out, host)
+            }
+        } else {
+            imap_sexp_skip_elem(b, end, cur)
+        }
+    }
+    return mail_buf_to_str(out)
+}
+
+fn imap_sexp_read_ns_first(b: u8_buf, end: int, mut cur: i64_buf, mut out_delim: MailBuf) -> str {
+    mut p = imap_sexp_skip_ws(b, cur[0], end)
+    if p >= end { cur[0] = end; return "" }
+    if p + 3 <= end && mail_buf_eq_ci_str(b, p, 3, "NIL") != 0 {
+        cur[0] = p + 3
+        return ""
+    }
+    if (b[p] & 255) != 40 { cur[0] = p; return "" }
+    let save = p
+    cur[0] = p + 1
+    mut first_prefix = ""
+    let np = imap_sexp_skip_ws(b, cur[0], end)
+    if np < end && (b[np] & 255) == 40 {
+        cur[0] = np + 1
+        first_prefix = imap_sexp_read_nstring(b, end, cur)
+        let delim = imap_sexp_read_nstring(b, end, cur)
+        if out_delim.len == 0 && len(delim) > 0 { mail_buf_push_str(out_delim, delim) }
+    }
+    cur[0] = save
+    imap_sexp_skip_elem(b, end, cur)
+    return first_prefix
+}
+
 // RFC 2342 NAMESPACE
 struct ImapNamespace {
     personal: str,
     delimiter: str,
+    other: str,
+    shared: str,
     raw: str,
 }
 
@@ -374,7 +534,127 @@ pub fn imap_namespace(mut c: ImapClient) -> ImapNamespace {
     let _rc = imap_exec(c, "NAMESPACE", u, lit)
     mut raw = ""
     if u.count > 0 { raw = mail_str_list_get(u, 0) }
-    return ImapNamespace { personal: "", delimiter: "/", raw: raw }
+    mut personal = ""
+    mut other = ""
+    mut shared = ""
+    mut delim_b = mail_buf_new(8)
+    if mail_str_starts_ci(raw, "* NAMESPACE ") != 0 {
+        mut rb = mail_str_to_buf(raw)
+        mut cur = i64_buf(2)
+        cur[0] = 12
+        personal = imap_sexp_read_ns_first(rb.data, rb.len, cur, delim_b)
+        other = imap_sexp_read_ns_first(rb.data, rb.len, cur, delim_b)
+        shared = imap_sexp_read_ns_first(rb.data, rb.len, cur, delim_b)
+    }
+    mut delim = "/"
+    if delim_b.len > 0 { delim = mail_buf_to_str(delim_b) }
+    return ImapNamespace { personal: personal, delimiter: delim, other: other, shared: shared, raw: raw }
+}
+
+// Structured RFC 3501 §7.4.2 ENVELOPE parser
+struct ImapEnvelope {
+    date: str,
+    subject: str,
+    from_addr: str,
+    sender_addr: str,
+    reply_to_addr: str,
+    to_addr: str,
+    cc_addr: str,
+    bcc_addr: str,
+    in_reply_to: str,
+    message_id: str,
+    valid: int,
+}
+
+fn imap_env_invalid() -> ImapEnvelope {
+    return ImapEnvelope { date: "", subject: "", from_addr: "", sender_addr: "", reply_to_addr: "", to_addr: "", cc_addr: "", bcc_addr: "", in_reply_to: "", message_id: "", valid: 0 }
+}
+
+pub fn imap_parse_envelope(fetch_line: str) -> ImapEnvelope {
+    mut fb = mail_str_to_buf(fetch_line)
+    mut pos = -1
+    mut i = 0
+    while i <= fb.len - 9 {
+        if mail_ascii_starts_ci(fb.data, i, 9, "ENVELOPE ") != 0 {
+            pos = i + 9
+            break
+        }
+        i += 1
+    }
+    if pos < 0 { return imap_env_invalid() }
+    mut cur = i64_buf(2)
+    cur[0] = imap_sexp_skip_ws(fb.data, pos, fb.len)
+    if cur[0] >= fb.len || (fb.data[cur[0]] & 255) != 40 { return imap_env_invalid() }
+    cur[0] += 1
+    let date = imap_sexp_read_nstring(fb.data, fb.len, cur)
+    let subj = mail_rfc2047_decode(imap_sexp_read_nstring(fb.data, fb.len, cur))
+    let from_a = imap_sexp_read_addr_list(fb.data, fb.len, cur)
+    let sender_a = imap_sexp_read_addr_list(fb.data, fb.len, cur)
+    let reply_a = imap_sexp_read_addr_list(fb.data, fb.len, cur)
+    let to_a = imap_sexp_read_addr_list(fb.data, fb.len, cur)
+    let cc_a = imap_sexp_read_addr_list(fb.data, fb.len, cur)
+    let bcc_a = imap_sexp_read_addr_list(fb.data, fb.len, cur)
+    let irt = imap_sexp_read_nstring(fb.data, fb.len, cur)
+    let mid = imap_sexp_read_nstring(fb.data, fb.len, cur)
+    return ImapEnvelope {
+        date: date, subject: subj, from_addr: from_a, sender_addr: sender_a,
+        reply_to_addr: reply_a, to_addr: to_a, cc_addr: cc_a, bcc_addr: bcc_a,
+        in_reply_to: irt, message_id: mid, valid: 1,
+    }
+}
+
+// Structured RFC 3501 §7.4.2 BODYSTRUCTURE summary parser
+struct ImapBodySummary {
+    media_type: str,
+    subtype: str,
+    encoding: str,
+    part_count: int,
+    is_multipart: int,
+    valid: int,
+}
+
+fn imap_body_invalid() -> ImapBodySummary {
+    return ImapBodySummary { media_type: "", subtype: "", encoding: "", part_count: 0, is_multipart: 0, valid: 0 }
+}
+
+pub fn imap_parse_bodystructure(fetch_line: str) -> ImapBodySummary {
+    mut fb = mail_str_to_buf(fetch_line)
+    mut pos = -1
+    mut i = 0
+    while i <= fb.len - 14 {
+        if mail_ascii_starts_ci(fb.data, i, 14, "BODYSTRUCTURE ") != 0 {
+            pos = i + 14
+            break
+        }
+        i += 1
+    }
+    if pos < 0 { return imap_body_invalid() }
+    mut cur = i64_buf(2)
+    cur[0] = imap_sexp_skip_ws(fb.data, pos, fb.len)
+    if cur[0] >= fb.len || (fb.data[cur[0]] & 255) != 40 { return imap_body_invalid() }
+    cur[0] += 1
+    let first_p = imap_sexp_skip_ws(fb.data, cur[0], fb.len)
+    if first_p < fb.len && (fb.data[first_p] & 255) == 40 {
+        // Multipart: one or more nested `(...)` parts followed by subtype string
+        mut cnt = 0
+        while cur[0] < fb.len {
+            let np = imap_sexp_skip_ws(fb.data, cur[0], fb.len)
+            cur[0] = np
+            if np >= fb.len || (fb.data[np] & 255) != 40 { break }
+            imap_sexp_skip_elem(fb.data, fb.len, cur)
+            cnt += 1
+        }
+        let sub = mail_str_lower(imap_sexp_read_nstring(fb.data, fb.len, cur))
+        return ImapBodySummary { media_type: "multipart", subtype: sub, encoding: "", part_count: cnt, is_multipart: 1, valid: 1 }
+    }
+    // Single-part: type subtype params id desc encoding size ...
+    let mt = mail_str_lower(imap_sexp_read_nstring(fb.data, fb.len, cur))
+    let st = mail_str_lower(imap_sexp_read_nstring(fb.data, fb.len, cur))
+    imap_sexp_skip_elem(fb.data, fb.len, cur) // params
+    imap_sexp_skip_elem(fb.data, fb.len, cur) // id
+    imap_sexp_skip_elem(fb.data, fb.len, cur) // desc
+    let enc = mail_str_lower(imap_sexp_read_nstring(fb.data, fb.len, cur))
+    return ImapBodySummary { media_type: mt, subtype: st, encoding: enc, part_count: 1, is_multipart: 0, valid: 1 }
 }
 
 // Mailbox list with Special-Use flags (RFC 6154) and automatic Modified UTF-7 decoding
@@ -603,11 +883,13 @@ pub fn imap_uid_move(mut c: ImapClient, uid_set: str, dest: str) -> int {
     return imap_exec(c, mail_cat4("UID MOVE ", uid_set, " ", imap_quote_str(dest)), u, l)
 }
 
-// APPEND (uses RFC 7888 LITERAL+ `{n+}` when supported)
+// APPEND (uses RFC 7888 LITERAL+ `{n+}` when supported and RFC 6855 `UTF8 (~{n})` when UTF8=ACCEPT enabled)
 pub fn imap_append(mut c: ImapClient, mailbox: str, flags: str, mut raw_msg: u8_buf, off: int, n: int) -> int {
     let tag = imap_next_tag(c)
     mut use_lit_plus = 0
     if (c.caps & imap_cap_literal_plus()) != 0 { use_lit_plus = 1 }
+    mut use_utf8 = 0
+    if c.utf8_enabled != 0 && mail_has_non_ascii_buf(raw_msg, off, n) != 0 { use_utf8 = 1 }
     mut cmd = mail_buf_new(256)
     mail_buf_push_str(cmd, tag)
     mail_buf_push_str(cmd, " APPEND ")
@@ -615,7 +897,11 @@ pub fn imap_append(mut c: ImapClient, mailbox: str, flags: str, mut raw_msg: u8_
     if len(flags) > 0 {
         mail_buf_push(cmd, 32); mail_buf_push_str(cmd, flags)
     }
-    mail_buf_push_str(cmd, " {")
+    if use_utf8 != 0 {
+        mail_buf_push_str(cmd, " UTF8 (~{")
+    } else {
+        mail_buf_push_str(cmd, " {")
+    }
     mail_buf_push_int(cmd, n)
     if use_lit_plus != 0 { mail_buf_push(cmd, 43) } // '+'
     mail_buf_push(cmd, 125)
@@ -626,7 +912,11 @@ pub fn imap_append(mut c: ImapClient, mailbox: str, flags: str, mut raw_msg: u8_
         if ln < 0 || (line.data[0] & 255) != 43 { return mail_err_proto() }
     }
     let _wb = mail_conn_write_all(c.conn, raw_msg, off, n)
-    let _we = mail_conn_write_line(c.conn, "")
+    if use_utf8 != 0 {
+        let _we = mail_conn_write_line(c.conn, ")")
+    } else {
+        let _we = mail_conn_write_line(c.conn, "")
+    }
     while 1 {
         mail_buf_clear(line)
         let ln = mail_conn_read_line(c.conn, line, 4096)
@@ -687,6 +977,167 @@ pub fn imap_getquotaroot(mut c: ImapClient, mailbox: str) -> str {
         i += 1
     }
     return ""
+}
+
+pub fn imap_getquota(mut c: ImapClient, root: str) -> str {
+    mut u = mail_str_list_new(8); mut l = mail_buf_new(16)
+    let _rc = imap_exec(c, mail_cat2("GETQUOTA ", imap_quote_str(root)), u, l)
+    mut i = 0
+    while i < u.count {
+        let ln = mail_str_list_get(u, i)
+        if mail_str_starts_ci(ln, "* QUOTA ") != 0 { return ln }
+        i += 1
+    }
+    return ""
+}
+
+// STATUS (RFC 3501 / RFC 9051)
+struct ImapStatusResult {
+    messages: int,
+    recent: int,
+    uidnext: int,
+    uidvalidity: int,
+    unseen: int,
+    highestmodseq: int,
+    err: int,
+}
+
+pub fn imap_status(mut c: ImapClient, mailbox: str, items: str) -> ImapStatusResult {
+    mut mb = mailbox
+    if c.utf8_enabled == 0 { mb = imap_utf7_encode(mailbox) }
+    mut use_items = items
+    if len(use_items) == 0 { use_items = "MESSAGES RECENT UIDNEXT UIDVALIDITY UNSEEN" }
+    mut u = mail_str_list_new(8); mut l = mail_buf_new(16)
+    let rc = imap_exec(c, mail_cat4("STATUS ", imap_quote_str(mb), " (", mail_cat2(use_items, ")")), u, l)
+    mut msgs = 0; mut rec = 0; mut un = 0; mut uv = 0; mut uns = 0; mut hm = 0
+    mut i = 0
+    while i < u.count {
+        let ln = mail_str_list_get(u, i)
+        if mail_str_starts_ci(ln, "* STATUS ") != 0 {
+            msgs = imap_parse_bracket_uint(ln, "MESSAGES ")
+            rec = imap_parse_bracket_uint(ln, "RECENT ")
+            un = imap_parse_bracket_uint(ln, "UIDNEXT ")
+            uv = imap_parse_bracket_uint(ln, "UIDVALIDITY ")
+            uns = imap_parse_bracket_uint(ln, "UNSEEN ")
+            hm = imap_parse_bracket_uint(ln, "HIGHESTMODSEQ ")
+        }
+        i += 1
+    }
+    return ImapStatusResult { messages: msgs, recent: rec, uidnext: un, uidvalidity: uv, unseen: uns, highestmodseq: hm, err: rc }
+}
+
+pub fn imap_subscribe(mut c: ImapClient, mailbox: str) -> int {
+    mut u = mail_str_list_new(4); mut l = mail_buf_new(16)
+    return imap_exec(c, mail_cat2("SUBSCRIBE ", imap_quote_str(mailbox)), u, l)
+}
+
+pub fn imap_unsubscribe(mut c: ImapClient, mailbox: str) -> int {
+    mut u = mail_str_list_new(4); mut l = mail_buf_new(16)
+    return imap_exec(c, mail_cat2("UNSUBSCRIBE ", imap_quote_str(mailbox)), u, l)
+}
+
+// RFC 5819 LIST-STATUS
+pub fn imap_list_status(mut c: ImapClient, reference: str, pattern: str, status_items: str) -> MailStrList {
+    mut u = mail_str_list_new(16); mut l = mail_buf_new(16)
+    mut si = status_items
+    if len(si) == 0 { si = "MESSAGES UNSEEN" }
+    let cmd = mail_cat4("LIST ", imap_quote_str(reference), " ", mail_cat4(imap_quote_str(pattern), " RETURN (STATUS (", si, "))"))
+    let _rc = imap_exec(c, cmd, u, l)
+    return u
+}
+
+// RFC 5256 UID SORT
+pub fn imap_sort(mut c: ImapClient, sort_keys: str, charset: str, criteria: str) -> i64_buf {
+    mut u = mail_str_list_new(8); mut l = mail_buf_new(16)
+    let cmd = mail_cat4("UID SORT (", sort_keys, ") ", mail_cat3(charset, " ", criteria))
+    let _rc = imap_exec(c, cmd, u, l)
+    mut ids = i64_buf(1024)
+    mut cnt = 0
+    mut i = 0
+    while i < u.count {
+        let ln = mail_str_list_get(u, i)
+        if mail_str_starts_ci(ln, "* SORT ") != 0 {
+            mut lb = mail_str_to_buf(ln)
+            mut p = 7
+            while p < lb.len {
+                while p < lb.len && (lb.data[p] & 255) == 32 { p += 1 }
+                mut e = p
+                while e < lb.len && mail_ascii_is_digit(lb.data[e]) != 0 { e += 1 }
+                if e > p && cnt < 1023 {
+                    ids[cnt + 1] = mail_parse_uint(lb.data, p, e - p)
+                    cnt += 1
+                }
+                p = e + 1
+            }
+        }
+        i += 1
+    }
+    ids[0] = cnt
+    return ids
+}
+
+// RFC 5256 UID THREAD
+pub fn imap_thread(mut c: ImapClient, alg: str, charset: str, criteria: str) -> str {
+    mut u = mail_str_list_new(8); mut l = mail_buf_new(16)
+    let cmd = mail_cat4("UID THREAD ", alg, " ", mail_cat3(charset, " ", criteria))
+    let _rc = imap_exec(c, cmd, u, l)
+    mut i = 0
+    while i < u.count {
+        let ln = mail_str_list_get(u, i)
+        if mail_str_starts_ci(ln, "* THREAD ") != 0 { return ln }
+        i += 1
+    }
+    return ""
+}
+
+// Non-UID sequence-number wrappers
+pub fn imap_fetch(mut c: ImapClient, seq_set: str, items: str) -> ImapFetchResult {
+    mut u = mail_str_list_new(16); mut lit = mail_buf_new(256)
+    let rc = imap_exec(c, mail_cat4("FETCH ", seq_set, " ", items), u, lit)
+    return ImapFetchResult { lines: u, literal: lit, err: rc }
+}
+
+pub fn imap_search(mut c: ImapClient, criteria: str) -> i64_buf {
+    mut u = mail_str_list_new(8); mut l = mail_buf_new(16)
+    let _rc = imap_exec(c, mail_cat2("SEARCH ", criteria), u, l)
+    mut ids = i64_buf(1024)
+    mut cnt = 0
+    mut i = 0
+    while i < u.count {
+        let ln = mail_str_list_get(u, i)
+        if mail_str_starts_ci(ln, "* SEARCH ") != 0 {
+            mut lb = mail_str_to_buf(ln)
+            mut p = 9
+            while p < lb.len {
+                while p < lb.len && (lb.data[p] & 255) == 32 { p += 1 }
+                mut e = p
+                while e < lb.len && mail_ascii_is_digit(lb.data[e]) != 0 { e += 1 }
+                if e > p && cnt < 1023 {
+                    ids[cnt + 1] = mail_parse_uint(lb.data, p, e - p)
+                    cnt += 1
+                }
+                p = e + 1
+            }
+        }
+        i += 1
+    }
+    ids[0] = cnt
+    return ids
+}
+
+pub fn imap_store(mut c: ImapClient, seq_set: str, mode: str, flags: str) -> int {
+    mut u = mail_str_list_new(8); mut l = mail_buf_new(16)
+    return imap_exec(c, mail_cat4("STORE ", seq_set, " ", mail_cat3(mode, " ", flags)), u, l)
+}
+
+pub fn imap_copy(mut c: ImapClient, seq_set: str, dest: str) -> int {
+    mut u = mail_str_list_new(4); mut l = mail_buf_new(16)
+    return imap_exec(c, mail_cat4("COPY ", seq_set, " ", imap_quote_str(dest)), u, l)
+}
+
+pub fn imap_move(mut c: ImapClient, seq_set: str, dest: str) -> int {
+    mut u = mail_str_list_new(8); mut l = mail_buf_new(16)
+    return imap_exec(c, mail_cat4("MOVE ", seq_set, " ", imap_quote_str(dest)), u, l)
 }
 
 pub fn imap_noop(mut c: ImapClient) -> int {
