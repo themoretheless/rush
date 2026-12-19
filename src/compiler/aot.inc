@@ -89,6 +89,9 @@ Laot_names:
     AOT_HELPER asm_u8_put_le
     AOT_HELPER asm_u8_write_int
     AOT_HELPER asm_u8_write_str
+    AOT_HELPER asm_capture_pcs
+    AOT_HELPER asm_symbolicate_pcs
+    AOT_HELPER asm_symtab_lookup
     AOT_HELPER chan_cap
     AOT_HELPER chan_close
     AOT_HELPER chan_create

@@ -60,6 +60,7 @@
 #define FIBER_IO_RES_OFF        384
 #define FIBER_POOL_NEXT_OFF     392
 #define FIBER_WAIT_TASK_OFF     400
+#define FIBER_REGION_OFF        408
 
 // Darwin ARM64 kqueue, pollfd, mmap & errno constants
 #define KEVENT_SIZE             32

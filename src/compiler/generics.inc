@@ -566,6 +566,12 @@
     mov w2, #10
     bl .Ltok_eq
     cbnz w0, .Lpt_is_atomic
+    mov x0, x20
+    adrp x1, .Ls_chan@PAGE
+    add x1, x1, .Ls_chan@PAGEOFF
+    mov w2, #4
+    bl .Ltok_eq
+    cbnz w0, .Lpt_is_chan
 
     // Task[T] type constructor (nested Task[Task[...]] and Task[...][] rejected)
     mov x0, x20
@@ -752,6 +758,9 @@
     b .Lpt_ret_w21
 .Lpt_is_atomic:
     mov w21, #TY_ATOMIC_I64
+    b .Lpt_prim_no_arr
+.Lpt_is_chan:
+    mov w21, #TY_CHAN
 .Lpt_prim_no_arr:
     ldr x9, [x19, #COMP_PENDING_GT]
     cbnz x9, .Lpt_ret_w21

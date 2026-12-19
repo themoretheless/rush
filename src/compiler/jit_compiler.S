@@ -362,6 +362,9 @@
 .Ls_dbg:            .asciz "dbg"
 .Ls_u8_write_str:   .asciz "u8_write_str"
 .Ls_u8_write_int:   .asciz "u8_write_int"
+.Ls_capture_pcs:    .asciz "capture_pcs"
+.Ls_symbolicate_pcs: .asciz "symbolicate_pcs"
+.Ls_symtab_lookup:  .asciz "symtab_lookup"
 .Ls_u8_count_records: .asciz "u8_count_records"
 .Ls_u8_gram_add:    .asciz "u8_gram_add"
 .Ls_u8_find:        .asciz "u8_find"
@@ -6733,11 +6736,47 @@
     add x1, x1, .Ls_u8_write_int@PAGEOFF
     mov w2, #12
     bl .Ltok_eq
-    cbz w0, 27f
+    cbz w0, .Lp_chk_capture_pcs
     mov w0, #3
     movk w0, #1, lsl #16
     adrp x1, _rush_asm_u8_write_int@GOTPAGE
     ldr x1, [x1, _rush_asm_u8_write_int@GOTPAGEOFF]
+    b .Lp_gp_helper
+.Lp_chk_capture_pcs:
+    mov x0, x20
+    adrp x1, .Ls_capture_pcs@PAGE
+    add x1, x1, .Ls_capture_pcs@PAGEOFF
+    mov w2, #11
+    bl .Ltok_eq
+    cbz w0, .Lp_chk_symbolicate_pcs
+    mov w0, #3
+    movk w0, #1, lsl #16
+    adrp x1, _rush_asm_capture_pcs@GOTPAGE
+    ldr x1, [x1, _rush_asm_capture_pcs@GOTPAGEOFF]
+    b .Lp_gp_helper
+.Lp_chk_symbolicate_pcs:
+    mov x0, x20
+    adrp x1, .Ls_symbolicate_pcs@PAGE
+    add x1, x1, .Ls_symbolicate_pcs@PAGEOFF
+    mov w2, #15
+    bl .Ltok_eq
+    cbz w0, .Lp_chk_symtab_lookup
+    mov w0, #6
+    movk w0, #8, lsl #16
+    adrp x1, _rush_asm_symbolicate_pcs@GOTPAGE
+    ldr x1, [x1, _rush_asm_symbolicate_pcs@GOTPAGEOFF]
+    b .Lp_gp_helper
+.Lp_chk_symtab_lookup:
+    mov x0, x20
+    adrp x1, .Ls_symtab_lookup@PAGE
+    add x1, x1, .Ls_symtab_lookup@PAGEOFF
+    mov w2, #13
+    bl .Ltok_eq
+    cbz w0, 27f
+    mov w0, #5
+    movk w0, #18, lsl #16
+    adrp x1, _rush_asm_symtab_lookup@GOTPAGE
+    ldr x1, [x1, _rush_asm_symtab_lookup@GOTPAGEOFF]
     b .Lp_gp_helper
 27:
     mov x0, x20

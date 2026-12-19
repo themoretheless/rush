@@ -302,13 +302,20 @@ _rush_fiber_yield:
 .Lfiber_exit_cb:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
-    str x19, [sp, #16]
-    ldr x9, [x0, #FIBER_TASK_OFF]
+    stp x19, x20, [sp, #16]
+    mov x20, x0
+    ldr x9, [x20, #FIBER_TASK_OFF]
     ldr x19, [x9, #TASK_GROUP_OFF]
+    ldr x0, [x20, #FIBER_REGION_OFF]
+    cbz x0, 1f
+    str xzr, [x20, #FIBER_REGION_OFF]
+    bl _rush_scoped_region_free_state
+1:
+    mov x0, x20
     bl _rush_fiber_free
     mov x0, x19
     bl _rush_group_end
-    ldr x19, [sp, #16]
+    ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
 
@@ -341,6 +348,7 @@ _rush_fiber_start_task:
     str xzr, [x19, #FIBER_WAIT_NEXT_OFF]
     str xzr, [x19, #FIBER_IO_RES_OFF]
     str xzr, [x19, #FIBER_WAIT_TASK_OFF]
+    str xzr, [x19, #FIBER_REGION_OFF]
 
     stp x19, x20, [x19, #(FIBER_CTX_OFF + 0)]
     str xzr, [x19, #(FIBER_CTX_OFF + 80)]       // x29 = 0

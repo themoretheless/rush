@@ -30,6 +30,7 @@ _g_rush_ai_mode:    .quad 0
 .Lsym_j_enl:     .asciz "\\n"
 .Lsym_j_ecr:     .asciz "\\r"
 .Lsym_j_etab:    .asciz "\\t"
+.Lsym_hex_dig:   .asciz "0123456789abcdef"
 
 .section __TEXT,__text,regular,pure_instructions
 .p2align 2
@@ -389,3 +390,319 @@ _rush_panic:
     add sp, sp, #512
     mov w0, #1
     bl _exit
+
+// Append x2 bytes from x1 into [x19 + x20], cap x21. Sets w28=1 if truncated.
+.Lsym_put_bytes:
+    cbz x2, 1f
+    sub x9, x21, x20
+    cmp x2, x9
+    b.ls 2f
+    mov w28, #1
+    mov x2, x9
+    cbz x2, 1f
+2:
+    add x10, x19, x20
+3:
+    ldrb w11, [x1], #1
+    strb w11, [x10], #1
+    add x20, x20, #1
+    subs x2, x2, #1
+    b.ne 3b
+1:
+    ret
+
+// Append C-string x1 into [x19 + x20], cap x21. Sets w28=1 if truncated.
+.Lsym_put_cstr:
+    cbz x1, 2f
+1:
+    ldrb w11, [x1], #1
+    cbz w11, 2f
+    cmp x20, x21
+    b.hs 3f
+    strb w11, [x19, x20]
+    add x20, x20, #1
+    b 1b
+3:
+    mov w28, #1
+2:
+    ret
+
+// Append decimal u64 x1 into [x19 + x20], cap x21. Sets w28=1 if truncated.
+.Lsym_put_u64:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    add x10, sp, #48
+    mov x11, #10
+    cbnz x1, 1f
+    sub x10, x10, #1
+    mov w13, #'0'
+    strb w13, [x10]
+    b 2f
+1:
+    udiv x14, x1, x11
+    msub x13, x14, x11, x1
+    add w13, w13, #'0'
+    sub x10, x10, #1
+    strb w13, [x10]
+    mov x1, x14
+    cbnz x1, 1b
+2:
+    add x12, sp, #48
+    sub x2, x12, x10
+    mov x1, x10
+    bl .Lsym_put_bytes
+    ldp x29, x30, [sp], #48
+    ret
+
+// Append 16 lowercase hex digits of x1 into [x19 + x20], cap x21. Sets w28=1 if truncated.
+.Lsym_put_hex64:
+    sub x9, x21, x20
+    cmp x9, #16
+    b.hs 1f
+    mov w28, #1
+    ret
+1:
+    adrp x10, .Lsym_hex_dig@PAGE
+    add x10, x10, .Lsym_hex_dig@PAGEOFF
+    mov w11, #60
+2:
+    lsr x12, x1, x11
+    and x12, x12, #15
+    ldrb w13, [x10, x12]
+    strb w13, [x19, x20]
+    add x20, x20, #1
+    cbz w11, 3f
+    sub w11, w11, #4
+    b 2b
+3:
+    ret
+
+// int64_t _rush_asm_capture_pcs(RushBuf *x0_pcs, int64_t x1_off, int64_t x2_max)
+// Lock-free, zero-allocation ARM64 x29 frame unwind into caller's i64_buf.
+.globl _rush_asm_capture_pcs
+_rush_asm_capture_pcs:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    cbz x0, .Lcap_zero
+    tbnz x1, #63, .Lcap_zero
+    cmp x2, #0
+    b.le .Lcap_zero
+    ldr x9, [x0, #BUF_LEN_OFF]
+    cmp x1, x9
+    b.hs .Lcap_zero
+    sub x9, x9, x1
+    cmp x2, x9
+    csel x2, x2, x9, lo
+    mov x10, #64
+    cmp x2, x10
+    csel x2, x2, x10, lo        // clamped_max
+    ldr x9, [x0, #BUF_DATA_OFF]
+    add x0, x9, x1, lsl #3      // dst = data + off*8
+    mov x1, x2
+    mov x2, x29                 // frame 0 = Rush call site
+    bl _rush_unwind_stack
+    ldp x29, x30, [sp], #16
+    ret
+.Lcap_zero:
+    mov x0, #0
+    ldp x29, x30, [sp], #16
+    ret
+
+// int64_t _rush_asm_symbolicate_pcs(RushBuf *x0_pcs, int64_t x1_off, int64_t x2_count,
+//                                   RushBuf *x3_out, int64_t x4_out_off, int64_t x5_out_cap)
+// Formats captured PCs into out_buf as "  at <fn> (line N)\n" (JIT) or "  at 0x...\n" (AOT).
+.globl _rush_asm_symbolicate_pcs
+_rush_asm_symbolicate_pcs:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+
+    cbz x0, .Lsp_zero
+    cbz x3, .Lsp_zero
+    tbnz x1, #63, .Lsp_zero
+    tbnz x4, #63, .Lsp_zero
+    cmp x2, #0
+    b.le .Lsp_zero
+    cmp x5, #0
+    b.le .Lsp_zero
+
+    ldr x9, [x0, #BUF_LEN_OFF]
+    cmp x1, x9
+    b.hs .Lsp_zero
+    sub x9, x9, x1
+    cmp x2, x9
+    csel x2, x2, x9, lo
+    mov x10, #64
+    cmp x2, x10
+    csel x23, x2, x10, lo       // clamped count
+
+    ldr x9, [x3, #BUF_LEN_OFF]
+    cmp x4, x9
+    b.hs .Lsp_zero
+    sub x9, x9, x4
+    cmp x5, x9
+    csel x21, x5, x9, lo        // clamped out_cap
+
+    ldr x9, [x3, #BUF_DATA_OFF]
+    add x19, x9, x4             // out_ptr
+    mov x20, #0                 // out_pos
+    ldr x9, [x0, #BUF_DATA_OFF]
+    add x22, x9, x1, lsl #3     // pcs_ptr
+    mov x24, #0                 // i
+    adrp x9, _g_rush_symtab_cnt@PAGE
+    ldr x25, [x9, _g_rush_symtab_cnt@PAGEOFF]
+    mov x26, #0                 // unresolved_emitted
+
+.Lsp_loop:
+    cmp x24, x23
+    b.hs .Lsp_done
+    ldr x27, [x22, x24, lsl #3] // pc
+    mov x0, x27
+    bl _rush_symtab_lookup
+    cbz x0, .Lsp_miss
+
+    mov x27, x0                 // RushSymEntry*
+    str x20, [sp, #96]          // save pos
+    mov w28, #0                 // truncated flag
+    adrp x1, .Lsym_at_pre@PAGE
+    add x1, x1, .Lsym_at_pre@PAGEOFF
+    bl .Lsym_put_cstr
+    ldr x1, [x27, #16]          // name
+    bl .Lsym_put_cstr
+    ldr x9, [x27, #24]          // line
+    cbz x9, .Lsp_no_line
+    adrp x1, .Lsym_line_pre@PAGE
+    add x1, x1, .Lsym_line_pre@PAGEOFF
+    bl .Lsym_put_cstr
+    ldr x1, [x27, #24]
+    bl .Lsym_put_u64
+    adrp x1, .Lsym_line_post@PAGE
+    add x1, x1, .Lsym_line_post@PAGEOFF
+    bl .Lsym_put_cstr
+    b .Lsp_check_trunc
+.Lsp_no_line:
+    adrp x1, .Lsym_panic_nl@PAGE
+    add x1, x1, .Lsym_panic_nl@PAGEOFF
+    bl .Lsym_put_cstr
+.Lsp_check_trunc:
+    cbz w28, .Lsp_next
+    ldr x20, [sp, #96]          // rollback partial line
+    b .Lsp_done
+
+.Lsp_miss:
+    cbnz x25, .Lsp_next         // JIT mode: skip host/runtime frames
+    cmp x26, #16
+    b.hs .Lsp_done
+    str x20, [sp, #96]
+    mov w28, #0
+    adrp x1, .Lsym_hex_pre@PAGE
+    add x1, x1, .Lsym_hex_pre@PAGEOFF
+    bl .Lsym_put_cstr
+    mov x1, x27
+    bl .Lsym_put_hex64
+    adrp x1, .Lsym_panic_nl@PAGE
+    add x1, x1, .Lsym_panic_nl@PAGEOFF
+    bl .Lsym_put_cstr
+    cbz w28, .Lsp_miss_ok
+    ldr x20, [sp, #96]
+    b .Lsp_done
+.Lsp_miss_ok:
+    add x26, x26, #1
+
+.Lsp_next:
+    add x24, x24, #1
+    b .Lsp_loop
+
+.Lsp_done:
+    mov x0, x20
+    b .Lsp_ret
+.Lsp_zero:
+    mov x0, #0
+.Lsp_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// int64_t _rush_asm_symtab_lookup(int64_t x0_pc, RushBuf *x1_name_out, int64_t x2_name_off,
+//                                 int64_t x3_name_cap, RushBuf *x4_line_out)
+// Returns name byte len (>= 0) on hit, 0 on JIT host miss (skip), -1 on AOT/empty symtab miss.
+.globl _rush_asm_symtab_lookup
+_rush_asm_symtab_lookup:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+
+    mov x19, x1                 // name_out buf
+    mov x20, x2                 // name_off
+    mov x21, x3                 // name_cap
+    mov x22, x4                 // line_out buf
+
+    bl _rush_symtab_lookup
+    cbz x0, .Lstl_miss
+
+    mov x23, x0                 // RushSymEntry*
+    cbz x22, .Lstl_copy_name
+    ldr x9, [x22, #BUF_LEN_OFF]
+    cbz x9, .Lstl_copy_name
+    ldr x10, [x22, #BUF_DATA_OFF]
+    ldr x11, [x23, #24]         // line
+    str x11, [x10]
+
+.Lstl_copy_name:
+    mov x24, #0                 // copied
+    cbz x19, .Lstl_ret_hit
+    tbnz x20, #63, .Lstl_ret_hit
+    cmp x21, #0
+    b.le .Lstl_ret_hit
+    ldr x9, [x19, #BUF_LEN_OFF]
+    cmp x20, x9
+    b.hs .Lstl_ret_hit
+    sub x9, x9, x20
+    cmp x21, x9
+    csel x21, x21, x9, lo       // max bytes to copy
+    ldr x10, [x19, #BUF_DATA_OFF]
+    add x10, x10, x20
+    ldr x11, [x23, #16]         // name cstr
+    cbz x11, .Lstl_ret_hit
+1:
+    cmp x24, x21
+    b.hs .Lstl_ret_hit
+    ldrb w12, [x11, x24]
+    cbz w12, .Lstl_ret_hit
+    strb w12, [x10, x24]
+    add x24, x24, #1
+    b 1b
+.Lstl_ret_hit:
+    mov x0, x24
+    b .Lstl_ret
+
+.Lstl_miss:
+    cbz x22, 2f
+    ldr x9, [x22, #BUF_LEN_OFF]
+    cbz x9, 2f
+    ldr x10, [x22, #BUF_DATA_OFF]
+    str xzr, [x10]
+2:
+    adrp x9, _g_rush_symtab_cnt@PAGE
+    ldr x9, [x9, _g_rush_symtab_cnt@PAGEOFF]
+    cbz x9, .Lstl_miss_aot
+    mov x0, #0
+    b .Lstl_ret
+.Lstl_miss_aot:
+    mov x0, #-1
+.Lstl_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
