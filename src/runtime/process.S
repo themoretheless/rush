@@ -65,8 +65,12 @@ _rush_io_stream_setup:
     add sp, sp, #16
     cbnz w0, 1f
     ldr w0, [sp, #32]
+    mov w1, #3                      // F_GETFL
+    bl _fcntl
+    tbnz w0, #31, 1f
+    orr w9, w0, #4                  // O_NONBLOCK
+    ldr w0, [sp, #32]
     mov w1, #4                      // F_SETFL
-    mov x9, #4                      // O_NONBLOCK
     sub sp, sp, #16
     str x9, [sp]
     bl _fcntl
@@ -134,6 +138,14 @@ _rush_io_spawn:
     bl _rush_io_errno
     b .Lspawn_return
 2:
+    ldr w0, [sp, #36]
+    mov w1, #2                      // F_SETFD
+    mov x9, #1                      // FD_CLOEXEC
+    sub sp, sp, #16
+    str x9, [sp]
+    bl _fcntl
+    add sp, sp, #16
+    cbnz w0, .Lclose_pair_errno
     ldr w0, [sp, #32]
     bl _rush_io_stream_setup
     cbnz x0, .Lclose_pair
@@ -190,6 +202,9 @@ _rush_io_spawn:
     b .Lspawn_return
 .Lattr_error:
     neg x0, x0
+    b .Lclose_pair
+.Lclose_pair_errno:
+    bl _rush_io_errno
 .Lclose_pair:
     str x0, [sp, #64]
     ldr w0, [sp, #36]

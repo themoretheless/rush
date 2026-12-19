@@ -59,12 +59,12 @@ pub fn hub_ingest_otlp_logs(mut st: HubStore, src: u8_buf, off: int, n: int) -> 
             count = -1
         } else {
             mut args = i64_buf(10)
-            mut ext = i64_buf(4)
+            mut ext = i64_buf(8)
             mut bargs = i64_buf(16)
             mut i = 0
             while i < rc {
                 let b = i * 12
-                let eb = i * 4
+                let eb = i * 8
                 // HubStore log: [0..1]=suite(service), [2..3]=test(scope),
                 // [4..5]=level, [6..7]=msg(body), [8]=time_ms
                 args[0] = dec.items[b + 0]; args[1] = dec.items[b + 1]
@@ -74,6 +74,8 @@ pub fn hub_ingest_otlp_logs(mut st: HubStore, src: u8_buf, off: int, n: int) -> 
                 args[8] = dec.items[b + 8]
                 ext[0] = dec.items[b + 10]; ext[1] = dec.items[b + 11]
                 ext[2] = dec.extras[eb + 2]; ext[3] = dec.extras[eb + 3]
+                ext[4] = dec.extras[eb + 4]; ext[5] = dec.extras[eb + 5]
+                ext[6] = dec.extras[eb + 6]; ext[7] = dec.extras[eb + 7]
                 hub_store_add_log_ext(st, dec.text, args, ext)
                 if dec.items[b + 9] >= 17 && ext[3] > 0 {
                     bargs[0] = args[0]; bargs[1] = args[1]

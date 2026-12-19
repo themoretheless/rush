@@ -65,6 +65,7 @@ fn demo_run_orders(all_pass: int) -> int {
     demo_default_jobs(r)
 
     ab_t_meta(r.root, "Checkout", "Order Service", "Core flows", "normal")
+    ab_t_description(r.root, "Core order calculation, repository CRUD, and payment processing test suite.")
     ab_t_owner(r.root, "@orders-team")
     ab_t_layer(r.root, "unit")
 
@@ -79,6 +80,7 @@ fn demo_run_orders(all_pass: int) -> int {
 
     // 3 fast unit tests
     ab_run(r, "calc_subtotal", (t: AbT) => {
+        ab_t_description(t, "Sums three line-item amounts and asserts the exact subtotal in cents.")
         ab_t_tag(t, "smoke")
         ab_t_tms(t, "ORD-001")
         ab_t_param(t, "items", "3")
@@ -110,6 +112,7 @@ fn demo_run_orders(all_pass: int) -> int {
 
     // 1 skipped test
     ab_run(r, "legacy_xml_export", (t: AbT) => {
+        ab_t_description(t, "Legacy v1 XML invoice export retained for reference while disabled.")
         ab_t_tag(t, "legacy")
         ab_t_skip(t, "deprecated v1 XML format disabled")
         return 0
@@ -119,6 +122,7 @@ fn demo_run_orders(all_pass: int) -> int {
     let db = ab_group(r, "with_db")
     ab_parallel_limit(db, 2)
     ab_t_meta(db, "Checkout", "Order Repository", "CRUD lifecycle", "critical")
+    ab_t_description(db, "Parallel DB CRUD tests (limit 2) wrapped in shared before_all/after_all and per-test tx rollback.")
     ab_t_owner(db, "@data-team")
     ab_t_layer(db, "integration")
     ab_t_tag(db, "db")
@@ -183,6 +187,7 @@ fn demo_run_orders(all_pass: int) -> int {
     let pay = ab_group(r, "payments")
     ab_serial(pay)
     ab_t_meta(pay, "Checkout", "Payments", "Card processing", "blocker")
+    ab_t_description(pay, "Sequential card gateway tests guarded by a single-slot resource semaphore.")
     ab_t_owner(pay, "@billing-team")
     ab_t_layer(pay, "api")
     ab_t_tag(pay, "payments")
@@ -210,6 +215,7 @@ fn demo_run_orders(all_pass: int) -> int {
     })
 
     ab_sub(pay, "refund_expired_card", (t: AbT) => {
+        ab_t_description(t, "Simulates refunding an expired card (HTTP 402 vs 200) to showcase Allure Defects and issue links.")
         ab_acquire(t, gateway_sem)
         ab_t_param(t, "card_exp", "2023-01")
         ab_t_tms(t, "PAY-203")
@@ -254,6 +260,7 @@ fn demo_run_auth() -> int {
     let tok = ab_group(ra, "tokens")
     ab_parallel(tok)
     ab_t_meta(tok, "Identity", "JWT", "Token rotation", "critical")
+    ab_t_description(tok, "Parallel JWT issuance, refresh rotation, and global session revocation checks.")
     ab_t_owner(tok, "@security-team")
     ab_t_layer(tok, "api")
     ab_t_tag(tok, "security")

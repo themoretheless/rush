@@ -57,7 +57,7 @@ pub fn hub_store_new() -> HubStore {
         spans: i64_buf(256 * 16),
         span_extras: i64_buf(256 * 4),
         logs: i64_buf(512 * 10),
-        log_extras: i64_buf(512 * 4),
+        log_extras: i64_buf(512 * 8),
         metrics: i64_buf(256 * 10),
         metric_vals: f64_buf(256),
         tests: i64_buf(256 * 28),
@@ -186,8 +186,8 @@ pub fn hub_store_add_span(mut st: HubStore, src: u8_buf, args: i64_buf) -> int {
 // logs stride 10:
 //   [0]=suite_off, [1]=suite_len, [2]=test_off, [3]=test_len,
 //   [4]=level_off, [5]=level_len, [6]=msg_off, [7]=msg_len, [8]=time_ms
-// log_extras stride 4:
-//   [0..1]=trace_id, [2..3]=stacktrace
+// log_extras stride 8:
+//   [0..1]=trace_id, [2..3]=stacktrace, [4..5]=template, [6..7]=params_json
 pub fn hub_store_add_log_ext(mut st: HubStore, src: u8_buf, args: i64_buf, ext: i64_buf) -> int {
     let idx = st.meta[4] % hub_log_cap()
     let base = idx * 10
@@ -199,11 +199,15 @@ pub fn hub_store_add_log_ext(mut st: HubStore, src: u8_buf, args: i64_buf, ext: 
         k += 1
     }
     st.logs[base + 8] = args[8]
-    let eb = idx * 4
+    let eb = idx * 8
     st.log_extras[eb + 0] = hub_arena_put(st, src, ext[0], ext[1])
     st.log_extras[eb + 1] = ext[1]
     st.log_extras[eb + 2] = hub_arena_put(st, src, ext[2], ext[3])
     st.log_extras[eb + 3] = ext[3]
+    st.log_extras[eb + 4] = hub_arena_put(st, src, ext[4], ext[5])
+    st.log_extras[eb + 5] = ext[5]
+    st.log_extras[eb + 6] = hub_arena_put(st, src, ext[6], ext[7])
+    st.log_extras[eb + 7] = ext[7]
     st.meta[4] = st.meta[4] + 1
     return st.meta[4]
 }
@@ -219,11 +223,12 @@ pub fn hub_store_add_log(mut st: HubStore, src: u8_buf, args: i64_buf) -> int {
         k += 1
     }
     st.logs[base + 8] = args[8]
-    let eb = idx * 4
-    st.log_extras[eb + 0] = 0
-    st.log_extras[eb + 1] = 0
-    st.log_extras[eb + 2] = 0
-    st.log_extras[eb + 3] = 0
+    let eb = idx * 8
+    mut j = 0
+    while j < 8 {
+        st.log_extras[eb + j] = 0
+        j += 1
+    }
     st.meta[4] = st.meta[4] + 1
     return st.meta[4]
 }
@@ -420,7 +425,7 @@ pub fn hub_store_set_test_meta_nums(mut st: HubStore, test_seq: int, status: int
     return 1
 }
 
-// kind: 0=step, 1=attachment, 2=param, 3=link
+// kind: 0=step, 1=attachment, 2=param, 3=link, 4=description
 // test_details[base+7] chains next detail seq+1 (0=end) for O(T+D) serialization.
 pub fn hub_store_add_test_detail(mut st: HubStore, test_seq: int, kind: int, src: u8_buf, k_off: int, k_len: int, v_off: int, v_len: int) -> int {
     let tcount = st.meta[6]
@@ -589,7 +594,7 @@ pub fn hub_write_logs_json(st: HubStore, mut w: JsonWriter) -> int {
     while k < count {
         let idx = k % cap
         let base = idx * 10
-        let eb = idx * 4
+        let eb = idx * 8
         jw_begin_obj(w)
         jw_key_raw(w, "suite"); jw_str_bytes(w, st.text, st.logs[base + 0], st.logs[base + 1])
         jw_key_raw(w, "test"); jw_str_bytes(w, st.text, st.logs[base + 2], st.logs[base + 3])
@@ -601,6 +606,12 @@ pub fn hub_write_logs_json(st: HubStore, mut w: JsonWriter) -> int {
         }
         if st.log_extras[eb + 3] > 0 {
             jw_key_raw(w, "stacktrace"); jw_str_bytes(w, st.text, st.log_extras[eb + 2], st.log_extras[eb + 3])
+        }
+        if st.log_extras[eb + 5] > 0 {
+            jw_key_raw(w, "template"); jw_str_bytes(w, st.text, st.log_extras[eb + 4], st.log_extras[eb + 5])
+        }
+        if st.log_extras[eb + 7] > 0 {
+            jw_key_raw(w, "params"); jw_raw_bytes(w, st.text, st.log_extras[eb + 6], st.log_extras[eb + 7])
         }
         jw_end_obj(w)
         k += 1
@@ -667,6 +678,35 @@ fn hub_write_test_details_arr(st: HubStore, test_seq: int, head1: int, kind: int
         guard += 1
     }
     jw_end_arr(w)
+    return 0
+}
+
+fn hub_write_test_description_str(st: HubStore, test_seq: int, head1: int, mut w: JsonWriter) {
+    let dcount = st.meta[12]
+    let dcap = hub_detail_cap()
+    mut dstart = 0
+    if dcount > dcap { dstart = dcount - dcap }
+    mut last_off = 0
+    mut last_len = 0
+    mut cur1 = head1
+    mut guard = 0
+    while cur1 > 0 && guard < dcap {
+        let j = cur1 - 1
+        if j < dstart || j >= dcount { break }
+        let db = (j % dcap) * 8
+        if st.test_details[db + 0] != test_seq { break }
+        if st.test_details[db + 1] == 4 {
+            last_off = st.test_details[db + 2]
+            last_len = st.test_details[db + 3]
+        }
+        cur1 = st.test_details[db + 7]
+        guard += 1
+    }
+    if last_len > 0 {
+        jw_str_bytes(w, st.text, last_off, last_len)
+    } else {
+        jw_str(w, "")
+    }
     return 0
 }
 
@@ -746,6 +786,7 @@ pub fn hub_write_tests_json(st: HubStore, mut w: JsonWriter) -> int {
             jw_key_raw(w, "owner"); jw_str_bytes(w, st.text, st.tests[base + 18], st.tests[base + 19])
             jw_key_raw(w, "layer"); jw_str_bytes(w, st.text, st.tests[base + 20], st.tests[base + 21])
             let dh = st.tests[base + 25]
+            jw_key_raw(w, "description"); hub_write_test_description_str(st, k, dh, w)
             jw_key_raw(w, "steps"); hub_write_test_details_arr(st, k, dh, 0, "", "", w)
             jw_key_raw(w, "attachments"); hub_write_test_details_arr(st, k, dh, 1, "key", "value", w)
             jw_key_raw(w, "params"); hub_write_test_details_arr(st, k, dh, 2, "key", "value", w)

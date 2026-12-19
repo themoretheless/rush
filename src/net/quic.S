@@ -4,8 +4,6 @@
 //   [32]=aux(alpn_buf or driver_entry*), [40]=poller_busy(u32), [44]=owns_fd(u32)
 #include "defs.inc"
 #include "host_lib.inc"
-#ifndef RUSH_SSL_DYLIB
-#endif
 
 #define Q_CAP                   1024
 #define Q_MASK                  1023
@@ -73,7 +71,6 @@
     HOST_SYMBOL SSL_set_blocking_mode
     HOST_SYMBOL SSL_set_default_stream_mode
     HOST_SYMBOL SSL_set_alpn_protos
-    HOST_SYMBOL SSL_get0_alpn_selected
     HOST_SYMBOL SSL_ctrl
     HOST_SYMBOL SSL_set1_host
     HOST_SYMBOL SSL_get0_param
@@ -89,7 +86,6 @@
     HOST_SYMBOL SSL_read
     HOST_SYMBOL SSL_write
     HOST_SYMBOL SSL_get_error
-    HOST_SYMBOL SSL_shutdown
     HOST_SYMBOL SSL_free
     HOST_SYMBOL ERR_clear_error
     .quad 0
@@ -157,13 +153,14 @@
     ret
 2:
     str x10, [x9]
-    stp x10, x0, [x13, #Q_ID_OFF]
+    str x0, [x13, #Q_PTR_OFF]
     str w1, [x13, #Q_KIND_OFF]
     str wzr, [x13, #Q_LOCK_OFF]
     str x2, [x13, #Q_FD_OFF]
     str x3, [x13, #Q_AUX_OFF]
     str wzr, [x13, #Q_BUSY_OFF]
     str w15, [x13, #Q_OWNFD_OFF]
+    stlr x10, [x13, #Q_ID_OFF]
     mov x14, x10
     mov x15, x13
     bl .Lq_tbl_unlock
@@ -312,7 +309,8 @@
 
     ldr w10, [sp, #64]
     cbnz w10, 5f                // is_inf != 0 -> keep rem_ms
-    ldp x11, x12, [sp, #48]     // tv_sec, tv_usec
+    ldr x11, [sp, #48]          // tv_sec (64-bit)
+    ldrsw x12, [sp, #56]        // tv_usec (32-bit signed suseconds_t on Darwin)
     mov x13, #1000
     mul x11, x11, x13
     sdiv x12, x12, x13
@@ -1323,12 +1321,18 @@ _rush_io_quic_write:
     mov x0, x19
     mov w1, #0
     bl Lcall_SSL_stream_conclude
+    cbz w0, .Lqwr_conclude_err
     ldr x0, [x20, #Q_PTR_OFF]
     bl Lcall_SSL_handle_events
     mov x0, x20
     bl .Lq_entry_unlock
 .Lqwr_ok:
     mov x0, x25
+    b .Lqwr_done
+.Lqwr_conclude_err:
+    mov x0, x20
+    bl .Lq_entry_unlock
+    mov x0, #-5
     b .Lqwr_done
 .Lqwr_bad:
     mov x0, #-22

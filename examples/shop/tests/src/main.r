@@ -171,11 +171,13 @@ fn st_main() -> int {
     let ug = ab_group(r, "unit")
     ab_parallel(ug)
     ab_t_meta(ug, "Shop", "Pricing", "Price calculations", "normal")
+    ab_t_description(ug, "Fast parallel unit checks verifying line-item math, combo discounts, and input validation.")
     ab_t_owner(ug, "@shop-core")
     ab_t_layer(ug, "unit")
     ab_t_tag(ug, "unit")
 
     ab_sub(ug, "calc_pizza_total", (t: AbT) => {
+        ab_t_description(t, "Verifies that ordering 2 pizzas at 1290 cents produces a total of 2580 cents.")
         ab_t_tms(t, "SHOP-001")
         ab_t_param(t, "item", "pizza")
         ab_t_param(t, "qty", "2")
@@ -186,6 +188,7 @@ fn st_main() -> int {
     })
 
     ab_sub(ug, "calc_combo_discount", (t: AbT) => {
+        ab_t_description(t, "Checks that a 10 percent combo discount is subtracted cleanly from pizza + burger.")
         ab_t_tms(t, "SHOP-002")
         ab_t_step(t, "apply 10 percent combo discount")
         io_sleep(5)
@@ -194,6 +197,7 @@ fn st_main() -> int {
     })
 
     ab_sub(ug, "reject_zero_qty", (t: AbT) => {
+        ab_t_description(t, "Ensures zero-quantity orders are rejected before hitting pricing or inventory.")
         ab_t_tms(t, "SHOP-003")
         ab_t_step(t, "validate qty > 0")
         io_sleep(3)
@@ -205,6 +209,7 @@ fn st_main() -> int {
     let eg = ab_group(r, "e2e")
     ab_serial(eg)
     ab_t_meta(eg, "Shop", "Checkout", "End-to-end checkout", "critical")
+    ab_t_description(eg, "Live sequential E2E flows across gateway -> orders -> inventory with W3C traceparent propagation.")
     ab_t_owner(eg, "@shop-qa")
     ab_t_layer(eg, "e2e")
     ab_t_tag(eg, "e2e")
@@ -219,6 +224,7 @@ fn st_main() -> int {
     })
 
     ab_sub(eg, "checkout_pizza", (t: AbT) => {
+        ab_t_description(t, "Places a pizza x2 checkout through gateway and expects HTTP 201 with total 2580 cents.")
         ab_t_tms(t, "SHOP-101")
         ab_t_eq(t, "gateway_healthy", gw_ready.load(), 1)
         st_run_e2e_case(t, "e2e/checkout_pizza", "/checkout?item=pizza&qty=2", 201, "2580")
@@ -226,6 +232,7 @@ fn st_main() -> int {
     })
 
     ab_sub(eg, "checkout_burger", (t: AbT) => {
+        ab_t_description(t, "Places a burger x3 checkout through gateway and expects HTTP 201 with total 2670 cents.")
         ab_t_tms(t, "SHOP-102")
         ab_t_eq(t, "gateway_healthy", gw_ready.load(), 1)
         st_run_e2e_case(t, "e2e/checkout_burger", "/checkout?item=burger&qty=3", 201, "2670")
@@ -233,6 +240,7 @@ fn st_main() -> int {
     })
 
     ab_sub(eg, "checkout_sushi", (t: AbT) => {
+        ab_t_description(t, "Places a sushi x1 checkout through gateway and expects HTTP 201 with total 1590 cents.")
         ab_t_tms(t, "SHOP-103")
         ab_t_eq(t, "gateway_healthy", gw_ready.load(), 1)
         st_run_e2e_case(t, "e2e/checkout_sushi", "/checkout?item=sushi&qty=1", 201, "1590")
@@ -240,6 +248,7 @@ fn st_main() -> int {
     })
 
     ab_sub(eg, "checkout_out_of_stock", (t: AbT) => {
+        ab_t_description(t, "Requests an out-of-stock item and verifies HTTP 409 inventory_unavailable plus ERROR telemetry.")
         ab_t_tms(t, "SHOP-104")
         ab_t_issue(t, "SHOP-409")
         ab_t_eq(t, "gateway_healthy", gw_ready.load(), 1)

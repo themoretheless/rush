@@ -315,6 +315,31 @@ fn test_sentry_dsn_and_async_client() -> int {
     return 0
 }
 
+fn test_log_template_otlp_roundtrip() -> int {
+    mut lb = otel_log_batch_new("orders")
+    mut e = log_tpl(log_level_info(), "Order {order_id} for {item} x{qty} (ok={ok})")
+    log_field_int(e, "order_id", 1042)
+    log_field_str(e, "item", "pizza")
+    log_field_int(e, "qty", 2)
+    log_field_f64(e, "latency_ms", 12.5)
+    log_field_bool(e, "ok", 1)
+    let tid = otel_new_trace_id()
+    let sid = otel_new_span_id()
+    if otel_log_record_entry(lb, e, tid, sid) != 1 { return 801 }
+
+    mut jw = jw_new(65536, 32)
+    if otel_encode_logs_json(lb, jw) != 0 { return 802 }
+    mut dl = otlp_decoded_logs_new(8)
+    if otlp_decode_logs(jw.buf, 0, jw_len(jw), dl) != 1 { return 803 }
+    if t_eq(dl.text, dl.items[6], dl.items[7], "Order 1042 for pizza x2 (ok=true)") == 0 { return 804 }
+    if t_eq(dl.text, dl.extras[4], dl.extras[5], "Order {order_id} for {item} x{qty} (ok={ok})") == 0 { return 805 }
+    if dl.extras[7] <= 0 { return 806 }
+    if t_has(dl.text, dl.extras[6] + dl.extras[7], "pizza") == 0 { return 807 }
+    if t_has(dl.text, dl.extras[6] + dl.extras[7], "1042") == 0 { return 808 }
+    if t_has(dl.text, dl.extras[6] + dl.extras[7], "latency_ms") == 0 { return 809 }
+    return 0
+}
+
 fn run_all() -> int {
     mut rc = test_traceparent()
     if rc != 0 { return rc }
@@ -329,6 +354,8 @@ fn run_all() -> int {
     rc = test_stacktrace_encode_decode()
     if rc != 0 { return rc }
     rc = test_sentry_dsn_and_async_client()
+    if rc != 0 { return rc }
+    rc = test_log_template_otlp_roundtrip()
     if rc != 0 { return rc }
     return 0
 }

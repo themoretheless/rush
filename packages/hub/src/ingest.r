@@ -200,6 +200,8 @@ pub fn hub_ingest_line(mut st: HubStore, buf: u8_buf, start: int, end: int) -> i
                     hub_store_set_test_field(st, tseq, 18, buf, val_o, val_l)
                 } else if hub_slice_eq(buf, sub_o, sub_l, "layer") != 0 {
                     hub_store_set_test_field(st, tseq, 20, buf, val_o, val_l)
+                } else if hub_slice_eq(buf, sub_o, sub_l, "description") != 0 {
+                    hub_store_add_test_detail(st, tseq, 4, buf, val_o, val_l, 0, 0)
                 } else if hub_slice_eq(buf, sub_o, sub_l, "param") != 0 {
                     let eq = u8_find_byte(buf, val_o, val_o + val_l, 61)
                     if eq > val_o {

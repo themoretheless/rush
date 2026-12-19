@@ -135,6 +135,8 @@ _rush_checked_path:
     cbz w11, .Linvalid
     subs x9, x9, #1
     b.ne 1b
+    ldrb w11, [x10]
+    cbnz w11, .Linvalid
     ret
 
 // Canonical name of an existing path. The returned string belongs to the
@@ -172,11 +174,16 @@ _rush_io_open:
     tbnz x0, #63, 2f
     adr x9, .Lflags
     ldr w1, [x9, x1, lsl #2]
+    stp x0, x1, [sp, #16]
+.Lopen_retry:
+    ldp x0, x1, [sp, #16]
     mov w9, #0600
     str x9, [sp, #-16]!
     bl _open
     add sp, sp, #16
     bl .Lresult32
+    cmn x0, #4
+    b.eq .Lopen_retry
 2:
     ldp x29, x30, [sp], #32
     ret
@@ -477,7 +484,12 @@ _rush_io_cpu_ns:
 .p2align 2
 .globl _rush_io_isatty
 _rush_io_isatty:
+    lsr x9, x0, #31
+    cbnz x9, 1f
     b _isatty
+1:
+    mov x0, #0
+    ret
 
 .globl _rush_io_unlink
 _rush_io_unlink:

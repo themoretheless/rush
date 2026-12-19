@@ -4,6 +4,8 @@ port = 8790
 [services.inventory]
 project = "inventory"
 command = "build/inventory"
+icon = "box"
+description = "Stock reservation service tracking pizza, burger, and sushi availability"
 port = 18101
 scheme = "http"
 health = "http:/health"
@@ -15,6 +17,8 @@ INVENTORY_API_KEY = "sk-demo-secret-123"
 [services.orders]
 project = "orders"
 command = "build/orders"
+icon = "cart"
+description = "Order creation and pricing service coordinating inventory reservations"
 port = 18102
 scheme = "http"
 depends_on = ["inventory"]
@@ -27,6 +31,8 @@ BILLING_TOKEN = "tok-demo-secret-456"
 [services.gateway]
 project = "gateway"
 command = "build/gateway"
+icon = "globe"
+description = "Public HTTP checkout entrypoint propagating W3C traceparent across services"
 port = 18103
 scheme = "http"
 depends_on = ["orders"]

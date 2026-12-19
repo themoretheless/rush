@@ -165,6 +165,131 @@ pub fn log_entry_new(level: int, msg: str) -> LogEntry {
     }
 }
 
+/// Creates a structured log entry with a message template (e.g. `"Order {order_id} for {item}"`).
+/// Placeholders are rendered from typed fields attached via `log_field_*`, while the raw
+/// template and parameters remain stored separately for indexing and search.
+pub fn log_tpl(level: int, template: str) -> LogEntry {
+    return log_entry_new(level, template)
+}
+
+/// Computes a stable non-zero hash for a message template (returns `0` if empty).
+pub fn log_template_hash(template: str) -> int {
+    let n = len(template)
+    if n <= 0 { return 0 }
+    mut h = 0
+    region {
+        mut b = u8_buf(n + 2)
+        u8_write_str(b, 0, template)
+        h = u8_hash(b, 0, n)
+    }
+    return h
+}
+
+fn log_find_field(e: LogEntry, kbuf: u8_buf, k_off: int, k_len: int) -> int {
+    let fc = e.meta[1]
+    mut i = 0
+    while i < fc {
+        let b = i * 6
+        if e.fidx[b + 1] == k_len && k_len > 0 {
+            let fo = e.fidx[b + 0]
+            mut eq = 1
+            mut j = 0
+            while j < k_len {
+                if e.fbuf[fo + j] != kbuf[k_off + j] {
+                    eq = 0
+                    break
+                }
+                j += 1
+            }
+            if eq != 0 { return i }
+        }
+        i += 1
+    }
+    return -1
+}
+
+/// Renders `e.msg` template into `dst[0..cap)` by substituting `{name}` / `{name:spec}`
+/// placeholders from `e`'s typed fields. Supports `{{` / `}}` escaping and preserves unknown
+/// placeholders verbatim. Returns bytes written to `dst`.
+pub fn log_render_template(e: LogEntry, mut dst: u8_buf, cap: int) -> int {
+    let tl = len(e.msg)
+    if tl <= 0 || cap <= 0 { return 0 }
+    mut p = 0
+    region {
+        mut tbuf = u8_buf(tl + 2)
+        u8_write_str(tbuf, 0, e.msg)
+        mut i = 0
+        while i < tl && p < cap {
+            let ch = tbuf[i]
+            if ch == 123 { // '{'
+                if i + 1 < tl && tbuf[i + 1] == 123 {
+                    dst[p] = 123; p += 1
+                    i += 2
+                } else {
+                    mut close = i + 1
+                    while close < tl && tbuf[close] != 125 { close += 1 }
+                    if close < tl && close > i + 1 {
+                        mut k_end = i + 1
+                        while k_end < close && tbuf[k_end] != 58 { k_end += 1 }
+                        let fidx = log_find_field(e, tbuf, i + 1, k_end - (i + 1))
+                        if fidx >= 0 {
+                            let b = fidx * 6
+                            let kind = e.fidx[b + 2]
+                            if kind == 1 {
+                                p = log_buf_slice(dst, p, cap, e.fbuf, e.fidx[b + 3], e.fidx[b + 4])
+                            } else if kind == 2 {
+                                if p + 24 < cap { p += u8_write_int(dst, p, e.fidx[b + 3]) }
+                            } else if kind == 3 {
+                                p = log_append_f64_3(dst, p, cap, e.fvals[e.fidx[b + 5]])
+                            } else {
+                                if e.fidx[b + 3] != 0 { p = log_buf_str(dst, p, cap, "true") }
+                                else { p = log_buf_str(dst, p, cap, "false") }
+                            }
+                        } else {
+                            p = log_buf_slice(dst, p, cap, tbuf, i, close - i + 1)
+                        }
+                        i = close + 1
+                    } else {
+                        dst[p] = ch; p += 1
+                        i += 1
+                    }
+                }
+            } else if ch == 125 && i + 1 < tl && tbuf[i + 1] == 125 {
+                dst[p] = 125; p += 1
+                i += 2
+            } else {
+                dst[p] = ch; p += 1
+                i += 1
+            }
+        }
+    }
+    return p
+}
+
+/// Renders `e.msg` template with `e`'s fields and returns the rendered string.
+pub fn log_entry_rendered(e: LogEntry) -> str {
+    let fc = e.meta[1]
+    if fc == 0 && len(e.msg) == 0 { return "" }
+    mut out = e.msg
+    mut need = 0
+    region {
+        mut tbuf = u8_buf(len(e.msg) + 2)
+        u8_write_str(tbuf, 0, e.msg)
+        mut i = 0
+        let tl = len(e.msg)
+        while i < tl {
+            if tbuf[i] == 123 || tbuf[i] == 125 { need = 1; break }
+            i += 1
+        }
+    }
+    if need != 0 {
+        mut rb = u8_buf(4096)
+        let rn = log_render_template(e, rb, 4096)
+        out = io_string(rb, 0, rn)
+    }
+    return out
+}
+
 fn log_put_text(mut e: LogEntry, s: str) -> int {
     let n = len(s)
     if n <= 0 { return e.meta[0] }
@@ -354,7 +479,8 @@ fn log_format_text_hdr(l: Logger, level: int, time_ms: int, msg: str, mut dst: u
 }
 
 fn log_format_text(l: Logger, e: LogEntry, mut dst: u8_buf, cap: int) -> int {
-    mut p = log_format_text_hdr(l, e.level, e.time_ms, e.msg, dst, cap)
+    let rendered = log_entry_rendered(e)
+    mut p = log_format_text_hdr(l, e.level, e.time_ms, rendered, dst, cap)
     let fc = e.meta[1]
     mut i = 0
     while i < fc {
@@ -396,7 +522,10 @@ fn log_format_json_hdr(mut l: Logger, level: int, time_ms: int, msg: str) {
 }
 
 fn log_format_json(mut l: Logger, e: LogEntry) -> int {
-    log_format_json_hdr(l, e.level, e.time_ms, e.msg)
+    let rendered = log_entry_rendered(e)
+    log_format_json_hdr(l, e.level, e.time_ms, rendered)
+    jw_key_raw(l.jw, "template"); jw_str(l.jw, e.msg)
+    jw_key_raw(l.jw, "template_hash"); jw_i64(l.jw, log_template_hash(e.msg))
     let fc = e.meta[1]
     if fc > 0 {
         jw_key_raw(l.jw, "fields")

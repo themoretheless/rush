@@ -14,8 +14,8 @@ struct OtlpDecodedSpans {
 
 // items stride 12:
 //   [0..1]=service, [2..3]=scope, [4..5]=level, [6..7]=body, [8]=time_ms, [9]=severity_num, [10..11]=trace_id
-// extras stride 4:
-//   [0..1]=span_id, [2..3]=stacktrace
+// extras stride 8:
+//   [0..1]=span_id, [2..3]=stacktrace, [4..5]=log.template, [6..7]=params_json
 struct OtlpDecodedLogs {
     meta: i64_buf, // [0]=count, [1]=cap, [2]=text_used, [3]=text_cap, [4]=err
     text: u8_buf,
@@ -43,7 +43,7 @@ pub fn otlp_decoded_logs_new(cap: int) -> OtlpDecodedLogs {
     mut m = i64_buf(8)
     m[1] = cap
     m[3] = 262144
-    return OtlpDecodedLogs { meta: m, text: u8_buf(262144), items: i64_buf(cap * 12), extras: i64_buf(cap * 4) }
+    return OtlpDecodedLogs { meta: m, text: u8_buf(262144), items: i64_buf(cap * 12), extras: i64_buf(cap * 8) }
 }
 
 pub fn otlp_decoded_metrics_new(cap: int) -> OtlpDecodedMetrics {
@@ -327,6 +327,74 @@ pub fn otlp_decode_traces(src: u8_buf, off: int, n: int, mut out: OtlpDecodedSpa
     return added
 }
 
+fn otlp_extract_log_params_json(src: u8_buf, t: JsonTape, lr_obj: int, mut dst: u8_buf, mut meta: i64_buf, mut out_pair: i64_buf) -> int {
+    out_pair[0] = 0
+    out_pair[1] = 0
+    if lr_obj < 0 || json_tape_kind(t, lr_obj) != 8 { return 0 }
+    let attrs = json_tape_obj_get(src, t, lr_obj, "attributes")
+    if attrs < 0 || json_tape_kind(t, attrs) != 10 { return 0 }
+    mut found = 0
+    region {
+        mut pw = jw_new(16384, 8)
+        jw_begin_obj(pw)
+        mut kbuf = u8_buf(512)
+        mut vbuf = u8_buf(2048)
+        let end_idx = t.a[attrs]
+        mut cur = attrs + 1
+        while cur < end_idx {
+            if json_tape_kind(t, cur) == 8 {
+                let k_idx = json_tape_obj_get(src, t, cur, "key")
+                let v_obj = json_tape_obj_get(src, t, cur, "value")
+                if k_idx >= 0 && v_obj >= 0 && json_tape_kind(t, v_obj) == 8 {
+                    let is_meta = if json_tape_str_eq(src, t, k_idx, "log.template") != 0 ||
+                                     json_tape_str_eq(src, t, k_idx, "exception.stacktrace") != 0 ||
+                                     json_tape_str_eq(src, t, k_idx, "code.stacktrace") != 0 { 1 } else { 0 }
+                    if is_meta == 0 {
+                        let kn = json_tape_copy_str(src, t, k_idx, kbuf, 0)
+                        if kn > 0 {
+                            let sv = json_tape_obj_get(src, t, v_obj, "stringValue")
+                            let iv = json_tape_obj_get(src, t, v_obj, "intValue")
+                            let dv = json_tape_obj_get(src, t, v_obj, "doubleValue")
+                            let bv = json_tape_obj_get(src, t, v_obj, "boolValue")
+                            if sv >= 0 {
+                                let vn = json_tape_copy_str(src, t, sv, vbuf, 0)
+                                jw_key_bytes(pw, kbuf, 0, kn)
+                                jw_str_bytes(pw, vbuf, 0, vn)
+                                found += 1
+                            } else if iv >= 0 {
+                                jw_key_bytes(pw, kbuf, 0, kn)
+                                jw_i64(pw, otlp_tape_i64(src, t, iv))
+                                found += 1
+                            } else if dv >= 0 {
+                                jw_key_bytes(pw, kbuf, 0, kn)
+                                jw_f64(pw, otlp_tape_f64(src, t, dv))
+                                found += 1
+                            } else if bv >= 0 {
+                                jw_key_bytes(pw, kbuf, 0, kn)
+                                jw_bool(pw, json_tape_bool(t, bv))
+                                found += 1
+                            }
+                        }
+                    }
+                }
+            }
+            cur = json_tape_next(t, cur)
+        }
+        jw_end_obj(pw)
+        if found > 0 && jw_err(pw) == 0 {
+            let plen = jw_len(pw)
+            let used = meta[2]
+            if plen > 0 && used + plen <= meta[3] {
+                buf_copy(dst, used, pw.buf, 0, plen)
+                meta[2] = used + plen
+                out_pair[0] = used
+                out_pair[1] = plen
+            }
+        }
+    }
+    return found
+}
+
 fn otlp_decode_one_log(src: u8_buf, t: JsonTape, lr_obj: int, svc_pair: i64_buf, sc_pair: i64_buf, mut out: OtlpDecodedLogs, mut pair: i64_buf) -> int {
     let idx = out.meta[0]
     if idx >= out.meta[1] { return 0 }
@@ -363,7 +431,7 @@ fn otlp_decode_one_log(src: u8_buf, t: JsonTape, lr_obj: int, svc_pair: i64_buf,
     otlp_arena_put_tape_str(src, t, json_tape_obj_get(src, t, lr_obj, "traceId"), out.text, out.meta, pair)
     out.items[base + 10] = pair[0]; out.items[base + 11] = pair[1]
 
-    let eb = idx * 4
+    let eb = idx * 8
     otlp_arena_put_tape_str(src, t, json_tape_obj_get(src, t, lr_obj, "spanId"), out.text, out.meta, pair)
     out.extras[eb + 0] = pair[0]; out.extras[eb + 1] = pair[1]
     if otlp_find_attr_str(src, t, lr_obj, "exception.stacktrace", out.text, out.meta, pair) != 0 {
@@ -373,6 +441,13 @@ fn otlp_decode_one_log(src: u8_buf, t: JsonTape, lr_obj: int, svc_pair: i64_buf,
     } else {
         out.extras[eb + 2] = 0; out.extras[eb + 3] = 0
     }
+    if otlp_find_attr_str(src, t, lr_obj, "log.template", out.text, out.meta, pair) != 0 {
+        out.extras[eb + 4] = pair[0]; out.extras[eb + 5] = pair[1]
+    } else {
+        out.extras[eb + 4] = 0; out.extras[eb + 5] = 0
+    }
+    otlp_extract_log_params_json(src, t, lr_obj, out.text, out.meta, pair)
+    out.extras[eb + 6] = pair[0]; out.extras[eb + 7] = pair[1]
 
     out.meta[0] = idx + 1
     return 1

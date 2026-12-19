@@ -297,8 +297,13 @@ fn gw_handle_request(cfd: int, mut lg: Logger, ep: OtelEndpoint, ord_ep: OtelEnd
             otel_span_end(tr, ord_sp, otel_status_ok(), "")
             otel_span_attr_int(root, "http.status_code", ord_status)
             otel_span_end(tr, root, otel_status_ok(), "")
-            log_info(lg, "checkout completed")
-            otel_log_record_traced(lb, log_level_info(), "checkout completed", root.trace_id, root.span_id)
+            mut le = log_tpl(log_level_info(), "Checkout completed for {item} x{qty} -> HTTP {status} in {latency_ms}ms")
+            log_field_str(le, "item", item)
+            log_field_int(le, "qty", qty)
+            log_field_int(le, "status", ord_status)
+            log_field_f64(le, "latency_ms", dur_ms)
+            log_write_entry(lg, le)
+            otel_log_record_entry(lb, le, root.trace_id, root.span_id)
             gw_http_respond(cfd, ord_status, "Created", ord_body, ord_blen[0], root.trace_id)
         } else {
             let resp_code = if ord_status > 0 { ord_status } else { 502 }
@@ -306,8 +311,13 @@ fn gw_handle_request(cfd: int, mut lg: Logger, ep: OtelEndpoint, ord_ep: OtelEnd
             otel_span_end(tr, ord_sp, otel_status_error(), "checkout_failed")
             otel_span_attr_int(root, "http.status_code", resp_code)
             otel_span_end(tr, root, otel_status_error(), "checkout_failed")
-            log_error(lg, "checkout failed")
-            otel_log_record_traced(lb, log_level_error(), "checkout failed", root.trace_id, root.span_id)
+            mut le = log_tpl(log_level_error(), "Checkout failed for {item} x{qty} -> HTTP {status} in {latency_ms}ms")
+            log_field_str(le, "item", item)
+            log_field_int(le, "qty", qty)
+            log_field_int(le, "status", resp_code)
+            log_field_f64(le, "latency_ms", dur_ms)
+            log_write_entry(lg, le)
+            otel_log_record_entry(lb, le, root.trace_id, root.span_id)
             if ord_blen[0] > 0 {
                 gw_http_respond(cfd, resp_code, reason, ord_body, ord_blen[0], root.trace_id)
             } else {

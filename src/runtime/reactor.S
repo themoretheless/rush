@@ -64,10 +64,12 @@ _rush_fiber_init:
     add x0, x0, _g_fiber_key@PAGEOFF
     mov x1, #0
     bl _pthread_key_create
+    cbnz w0, 1f
     adrp x9, _g_fiber_key_ready@PAGE
     add x9, x9, _g_fiber_key_ready@PAGEOFF
     mov w10, #1
     stlr w10, [x9]
+1:
     ldp x29, x30, [sp], #16
     ret
 
@@ -432,6 +434,7 @@ _rush_fiber_await_task:
     cbnz w11, .Ler_retry
 
     bl _kqueue
+    tbnz w0, #31, .Ler_fail
     adrp x9, _g_kq_fd@PAGE
     str w0, [x9, _g_kq_fd@PAGEOFF]
 
@@ -463,10 +466,26 @@ _rush_fiber_await_task:
     add x2, x2, .Lreactor_main@PAGEOFF
     mov x3, #0
     bl _pthread_create
+    cbnz w0, .Ler_fail_close
 
     mov w10, #2
     stlr w10, [x19]
+    mov x0, #1
+    b .Ler_ret
+.Ler_fail_close:
+    adrp x9, _g_kq_fd@PAGE
+    ldr w0, [x9, _g_kq_fd@PAGEOFF]
+    bl _close
+.Ler_fail:
+    adrp x9, _g_kq_fd@PAGE
+    mov w10, #-1
+    str w10, [x9, _g_kq_fd@PAGEOFF]
+    stlr wzr, [x19]
+    mov x0, #0
+    b .Ler_ret
 .Ler_done:
+    mov x0, #1
+.Ler_ret:
     ldr x19, [sp, #16]
     ldp x29, x30, [sp], #64
     ret
@@ -749,6 +768,7 @@ _rush_io_wait:
     cbz x21, .Liw_poll
 
     bl .Lensure_reactor
+    cbz x0, .Liw_poll
     mov x0, #TICKET_SIZE
     bl _malloc
     cbz x0, .Liw_poll
@@ -775,13 +795,26 @@ _rush_io_wait:
     b .Liw_ret
 
 .Liw_poll:
-    // Direct poll(&pfd, 1, timeout_ms) retrying on EINTR
+    // Direct poll(&pfd, 1, timeout_ms) retrying on EINTR with deadline recomputation
     str w19, [sp, #48]
     mov w9, #POLLIN
     mov w10, #POLLOUT
     cmp x20, #1
     csel w9, w9, w10, eq
     strh w9, [sp, #52]
+    // Clamp positive 64-bit timeout_ms to INT32_MAX (0x7fffffff)
+    mov x9, #0x7fffffff
+    cmp x21, x9
+    csel x21, x9, x21, gt
+    str xzr, [sp, #56]          // deadline_ns (0 if infinite or 0ms)
+    cmp x21, #0
+    b.le .Liw_poll_loop
+    mov w0, #6                  // CLOCK_MONOTONIC
+    bl _clock_gettime_nsec_np
+    movz x9, #0x4240
+    movk x9, #0x000f, lsl #16   // 1_000_000
+    madd x9, x21, x9, x0
+    str x9, [sp, #56]
 .Liw_poll_loop:
     strh wzr, [sp, #54]
     add x0, sp, #48
@@ -793,7 +826,23 @@ _rush_io_wait:
     b.gt .Liw_poll_ok
     bl _rush_io_errno
     cmn x0, #EINTR
-    b.eq .Liw_poll_loop
+    b.ne .Liw_ret
+    ldr x9, [sp, #56]
+    cbz x9, .Liw_poll_loop
+    mov w0, #6                  // CLOCK_MONOTONIC
+    bl _clock_gettime_nsec_np
+    ldr x9, [sp, #56]
+    subs x9, x9, x0
+    b.le .Liw_timeout
+    movz x10, #0x4240
+    movk x10, #0x000f, lsl #16  // 1_000_000
+    udiv x21, x9, x10
+    cmp x21, #1
+    mov x10, #1
+    csel x21, x10, x21, lt
+    b .Liw_poll_loop
+.Liw_timeout:
+    mov x0, #0
     b .Liw_ret
 .Liw_poll_ok:
     ldrh w9, [sp, #54]
@@ -839,6 +888,7 @@ _rush_io_sleep:
     b .Lis_done
 .Lis_fiber:
     bl .Lensure_reactor
+    cbz x0, .Lis_os
     mov x0, #TICKET_SIZE
     bl _malloc
     cbz x0, .Lis_os

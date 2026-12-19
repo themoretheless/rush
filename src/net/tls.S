@@ -3,8 +3,6 @@
 // Sessions borrow the socket. The owner closes it after freeing the SSL.
 #include "defs.inc"
 #include "host_lib.inc"
-#ifndef RUSH_SSL_DYLIB
-#endif
 .section __TEXT,__cstring,cstring_literals
 .Lssl_env:   .asciz "RUSH_SSL_DYLIB"
 .Lssl_path: .asciz RUSH_SSL_DYLIB
@@ -71,7 +69,6 @@
     HOST_SYMBOL EVP_PKEY_free
     HOST_SYMBOL SSL_get1_peer_certificate
     HOST_SYMBOL i2d_X509
-    HOST_SYMBOL SSL_get_verify_result
     HOST_SYMBOL SSL_get_version
     HOST_SYMBOL SSL_get_current_cipher
     HOST_SYMBOL SSL_CIPHER_get_name
@@ -140,8 +137,9 @@
     ret
 2:
     str x10, [x9]
-    stp x10, x0, [x13]
+    str x0, [x13, #8]
     stp x1, x15, [x13, #16]
+    stlr x10, [x13]
     mov x14, x10
     bl .Ltls_unlock
     mov x0, x14
@@ -173,7 +171,7 @@
     add x9, x9, .Lssl_table@PAGEOFF
     and x10, x0, #4095
     add x2, x9, x10, lsl #5
-    ldr x11, [x2]
+    ldar x11, [x2]
     cmp x0, x11
     b.ne .Ltls_null
     ldp x0, x1, [x2, #8]
@@ -553,9 +551,13 @@ _rush_io_tls_alpn:
     mov x1, x20
     mov x2, x21
     bl _memcpy
+    bl .Ltls_lock
     ldr x0, [x23, #24]
     ldr x9, [sp, #56]
     str x9, [x23, #24]
+    str x0, [sp, #64]
+    bl .Ltls_unlock
+    ldr x0, [sp, #64]
     cbz x0, 1f
     bl _free
 1:
@@ -784,10 +786,11 @@ _rush_io_tls_net:
 
 // .Ltls_load_pem_certs_to_store(x0=ctx, x1=ptr, x2=len) -> 0 or -22
 .Ltls_load_pem_certs_to_store:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
     mov x19, x0                 // ctx
     mov x0, x1
     mov w1, w2
@@ -810,8 +813,10 @@ _rush_io_tls_net:
     mov x0, x21
     mov x1, x19
     bl Lcall_X509_STORE_add_cert
+    mov w23, w0
     mov x0, x19
     bl Lcall_X509_free
+    cbz w23, .Lpcs_loop
     add w22, w22, #1
     b .Lpcs_loop
 .Lpcs_end:
@@ -827,9 +832,10 @@ _rush_io_tls_net:
 .Lpcs_err:
     mov x0, #-22
 .Lpcs_done:
+    ldr x23, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #64
     ret
 
 // .Ltls_load_pem_identity(x0=ctx, x1=cert_ptr, x2=cert_len, x3=key_ptr, x4=key_len) -> 0 or -22

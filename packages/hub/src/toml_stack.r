@@ -29,9 +29,9 @@ struct _HtPending {
 }
 
 fn ht_pending_new() -> _HtPending {
-    mut m = i64_buf(16)
+    mut m = i64_buf(20)
     mut i = 0
-    while i < 16 { m[i] = 0; i += 1 }
+    while i < 20 { m[i] = 0; i += 1 }
     return _HtPending {
         meta: m,
         tmp: u8_buf(8192),
@@ -48,7 +48,7 @@ fn ht_pending_new() -> _HtPending {
 
 fn ht_pending_reset(mut p: _HtPending) {
     mut i = 0
-    while i < 16 { p.meta[i] = 0; i += 1 }
+    while i < 20 { p.meta[i] = 0; i += 1 }
 }
 
 fn ht_is_ws(ch: int) -> int {
@@ -248,6 +248,12 @@ fn ht_flush_pending(mut stack: HubStack, mut p: _HtPending, base_dir: str) -> in
     mut added = 0
     if r_idx >= 0 {
         added = 1
+        if p.meta[13] > 0 {
+            hub_stack_set_description_bytes(stack, r_idx, p.tmp, 5120, p.meta[13])
+        }
+        if p.meta[14] > 0 {
+            hub_stack_set_icon_bytes(stack, r_idx, p.tmp, 6144, p.meta[14])
+        }
         let argc = p.meta[9]
         mut ai = 0
         while ai < argc {
@@ -292,6 +298,10 @@ fn ht_set_health_shorthand(mut p: _HtPending, val_buf: u8_buf, vl: int) {
 fn ht_apply_service_kv(mut p: _HtPending, src: u8_buf, ks: int, ke: int, vs: int, ve: int) {
     if ht_eq_lit(src, ks, ke, "command") != 0 || ht_eq_lit(src, ks, ke, "cmd") != 0 {
         p.meta[2] = ht_copy_val(src, vs, ve, p.tmp, 512, 1000)
+    } else if ht_eq_lit(src, ks, ke, "description") != 0 || ht_eq_lit(src, ks, ke, "desc") != 0 {
+        p.meta[13] = ht_copy_val(src, vs, ve, p.tmp, 5120, 1000)
+    } else if ht_eq_lit(src, ks, ke, "icon") != 0 {
+        p.meta[14] = ht_copy_val(src, vs, ve, p.tmp, 6144, 64)
     } else if ht_eq_lit(src, ks, ke, "project") != 0 {
         p.meta[3] = ht_copy_val(src, vs, ve, p.tmp, 1536, 500)
     } else if ht_eq_lit(src, ks, ke, "port") != 0 {

@@ -153,6 +153,40 @@ fn test_async_logger() -> int {
     return 0
 }
 
+fn test_template_logger() -> int {
+    let tpl = "Order {order_id} for {item} x{qty} ({{total}}={total_cents}) {missing}"
+    mut lt = logger_new_fd("orders", log_level_info(), log_fmt_text(), -1)
+    mut e = log_tpl(log_level_info(), tpl)
+    log_field_int(e, "order_id", 1001)
+    log_field_str(e, "item", "pizza")
+    log_field_int(e, "qty", 2)
+    log_field_int(e, "total_cents", 2580)
+    log_field_str(e, "region", "eu")
+    if log_write_entry(lt, e) != 1 { return 701 }
+    let tn = logger_buf_len(lt)
+    if t_has(lt.out, tn, "Order 1001 for pizza x2 ({total}=2580) {missing}") == 0 { return 702 }
+    if t_has(lt.out, tn, "order_id=1001 item=pizza qty=2 total_cents=2580 region=eu") == 0 { return 703 }
+
+    mut lj = logger_new_fd("orders", log_level_info(), log_fmt_json(), -1)
+    if log_write_entry(lj, e) != 1 { return 704 }
+    let jn = logger_buf_len(lj)
+    mut tape = json_tape_new(128, 16, 2048, 16)
+    if json_parse_tape(lj.out, 0, jn, tape) != 0 || json_tape_err(tape) != 0 { return 705 }
+    let msg_i = json_tape_obj_get(lj.out, tape, 0, "message")
+    if msg_i < 0 || json_tape_str_eq(lj.out, tape, msg_i, "Order 1001 for pizza x2 ({total}=2580) {missing}") == 0 { return 706 }
+    let tpl_i = json_tape_obj_get(lj.out, tape, 0, "template")
+    if tpl_i < 0 || json_tape_str_eq(lj.out, tape, tpl_i, tpl) == 0 { return 707 }
+    let th_i = json_tape_obj_get(lj.out, tape, 0, "template_hash")
+    if th_i < 0 || json_tape_i64(tape, th_i) == 0 { return 708 }
+    if json_tape_i64(tape, th_i) != log_template_hash(tpl) { return 709 }
+    let fields = json_tape_obj_get(lj.out, tape, 0, "fields")
+    if fields < 0 { return 710 }
+    if json_tape_i64(tape, json_tape_obj_get(lj.out, tape, fields, "order_id")) != 1001 { return 711 }
+    if json_tape_str_eq(lj.out, tape, json_tape_obj_get(lj.out, tape, fields, "item"), "pizza") == 0 { return 712 }
+    if json_tape_i64(tape, json_tape_obj_get(lj.out, tape, fields, "qty")) != 2 { return 713 }
+    return 0
+}
+
 fn run_all() -> int {
     mut rc = test_levels()
     if rc != 0 { return rc }
@@ -165,6 +199,8 @@ fn run_all() -> int {
     rc = test_sync_stack_field()
     if rc != 0 { return rc }
     rc = test_async_logger()
+    if rc != 0 { return rc }
+    rc = test_template_logger()
     if rc != 0 { return rc }
     return 0
 }

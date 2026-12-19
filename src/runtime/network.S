@@ -203,6 +203,9 @@ _rush_io_accept:
     cbnz x9, .Lbad_socket
     stp x29, x30, [sp, #-32]!
     mov x29, sp
+    str w0, [sp, #16]
+.Laccept_retry:
+    ldr w0, [sp, #16]
     mov x1, #0
     mov x2, #0
     bl _accept
@@ -219,8 +222,11 @@ _rush_io_accept:
     ldp x29, x30, [sp], #32
     ret
 .Laccept_error:
+    bl _rush_io_errno
+    cmn x0, #4
+    b.eq .Laccept_retry
     ldp x29, x30, [sp], #32
-    b _rush_io_errno
+    ret
 .Laccept_setup_error:
     bl _rush_io_errno
 .Laccept_close:
@@ -260,10 +266,22 @@ _rush_io_socket:
     str w9, [x2]
     bl _getsockname
     cbnz w0, .Lopt_errno
+    ldr w9, [sp, #16]
+    cmp w9, #4
+    b.lo .Lport_bad
+    ldrb w10, [sp, #33]
+    cmp w10, #2                     // AF_INET
+    b.eq 1f
+    cmp w10, #30                    // AF_INET6
+    b.ne .Lport_bad
+1:
     ldrh w0, [sp, #34]
     rev16 w0, w0
     ldp x29, x30, [sp], #160
     ret
+.Lport_bad:
+    ldp x29, x30, [sp], #160
+    b .Lbad_socket
 .Lopt_errno:
     ldp x29, x30, [sp], #160
     b _rush_io_errno
