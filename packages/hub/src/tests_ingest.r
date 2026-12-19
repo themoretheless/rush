@@ -156,6 +156,11 @@ pub fn hub_ingest_test_report_json(mut st: HubStore, src: u8_buf, off: int, n: i
                         hub_store_set_test_field(st, tseq, 6, scratch, msg_o, msg_l)
                         hub_store_set_test_meta_nums(st, tseq, tst, tdur, tstart)
 
+                        let desc_l = hub_ti_copy_obj_str(src, tape, cur, "description", dscratch, 0)
+                        if desc_l > 0 {
+                            hub_store_add_test_detail(st, tseq, 4, dscratch, 0, desc_l, 0, 0)
+                        }
+
                         hub_ti_ingest_steps(st, tseq, src, tape, cur, dscratch)
                         hub_ti_ingest_kv(st, tseq, src, tape, cur, 1, dscratch)
                         hub_ti_ingest_kv(st, tseq, src, tape, cur, 2, dscratch)

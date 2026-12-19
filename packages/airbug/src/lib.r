@@ -463,6 +463,11 @@ pub fn ab_layer(mut s: AbSuite, layer: str) -> int {
   return _ab_emit_testops(s, "layer", layer)
 }
 
+/// Annotates the active test with a human-readable Allure/TestOps description.
+pub fn ab_description(mut s: AbSuite, desc: str) -> int {
+  return _ab_emit_testops(s, "description", desc)
+}
+
 /// Attaches an external TestOps link (`kind:target`) to the active test.
 ///
 /// ## Params
@@ -3503,11 +3508,12 @@ pub fn ab_sem_release(sem: AbSem) -> int {
 
 fn _ab_mk_t(name: str, st: _AbRunState) -> AbT {
   mut mv = vec_new<str>("")
-  // [0]=epic, [1]=feature, [2]=story, [3]=severity, [4]=tags, [5]=owner, [6]=layer
+  // [0]=epic, [1]=feature, [2]=story, [3]=severity, [4]=tags, [5]=owner, [6]=layer, [7]=description
   mv.push("")
   mv.push("")
   mv.push("")
   mv.push("normal")
+  mv.push("")
   mv.push("")
   mv.push("")
   mv.push("")
@@ -3606,6 +3612,12 @@ fn _ab_inherit_meta(parent: AbT, child: AbT) {
     if len(cv.get(6)) == 0 && len(pv6) > 0 { cv.set(6, pv6) }
     0
   })
+  mut pv7 = ""
+  p_meta.lock(v => { pv7 = v.get(7); 0 })
+  child.meta_vals.lock(cv => {
+    if len(cv.get(7)) == 0 && len(pv7) > 0 { cv.set(7, pv7) }
+    0
+  })
   return 0
 }
 
@@ -3640,6 +3652,12 @@ pub fn ab_t_owner(t: AbT, owner: str) -> int {
 /// Sets TestOps layer (e.g. `unit`, `api`, `e2e`) on test or group `t` (inherited by child tests).
 pub fn ab_t_layer(t: AbT, layer: str) -> int {
   t.meta_vals.lock(v => { v.set(6, layer); 0 })
+  return 0
+}
+
+/// Sets human-readable Allure/TestOps description on test or group `t` (inherited by child tests).
+pub fn ab_t_description(t: AbT, desc: str) -> int {
+  t.meta_vals.lock(v => { v.set(7, desc); 0 })
   return 0
 }
 
@@ -4022,6 +4040,7 @@ fn _ab_json_str(mut b: _AbBuf, s: str) {
   _ab_byte(b, 34)
   let n = len(s)
   if n > 0 {
+    _ab_grow(b, n * 6 + 2)
     region {
       mut src = _ab_buf(n)
       _ab_add(src, s)
@@ -4140,6 +4159,9 @@ fn _ab_build_test_json(ct: AbT, status: str, dur_us: int, msg: str) -> str {
   _ab_json_key(j, "tags", 1); _ab_json_str(j, mv4)
   _ab_json_key(j, "owner", 1); _ab_json_str(j, mv5)
   _ab_json_key(j, "layer", 1); _ab_json_str(j, mv6)
+  mut mv7 = ""
+  ct.meta_vals.lock(v => { mv7 = v.get(7); 0 })
+  _ab_json_key(j, "description", 1); _ab_json_str(j, mv7)
   _ab_json_key(j, "steps", 1); _ab_byte(j, 91)
   mut steps_json = ""
   ct.steps.lock(v => {
@@ -4265,6 +4287,16 @@ fn _ab_emit_test_start(ct: AbT) {
     _ab_add_safe(bl, ct.name); _ab_add(bl, "|layer|")
     _ab_add_safe(bl, mv6)
     _ab_emit(bl)
+  }
+  mut mv7 = ""
+  ct.meta_vals.lock(v => { mv7 = v.get(7); 0 })
+  if len(mv7) > 0 {
+    mut bd = _ab_buf(128 + len(mv7))
+    _ab_add(bd, "@@AIRBUG|TESTOPS|")
+    _ab_add_safe(bd, st.suite_name); _ab_byte(bd, 124)
+    _ab_add_safe(bd, ct.name); _ab_add(bd, "|description|")
+    _ab_add_safe(bd, mv7)
+    _ab_emit(bd)
   }
   return 0
 }

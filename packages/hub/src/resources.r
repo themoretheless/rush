@@ -6,6 +6,7 @@
 struct HubStack {
     meta: i64_buf,
     res: i64_buf,
+    extra: i64_buf,
     text: u8_buf,
     logs: u8_buf,
     scratch: u8_buf,
@@ -44,9 +45,16 @@ pub fn hub_stack_new(hub_port: int) -> HubStack {
         r[k * 24 + 20] = -1
         k += 1
     }
+    mut ex = i64_buf(32 * 4)
+    mut xi = 0
+    while xi < 32 * 4 {
+        ex[xi] = 0
+        xi += 1
+    }
     return HubStack {
         meta: m,
         res: r,
+        extra: ex,
         text: u8_buf(262144),
         logs: u8_buf(32 * 16384),
         scratch: u8_buf(65536),
@@ -177,9 +185,34 @@ pub fn hub_stack_add_bytes(mut stack: HubStack, buf: u8_buf, spec: i64_buf) -> i
     stack.res[base + 21] = 0
     stack.res[base + 22] = 0
     stack.res[base + 23] = 0
+    let xbase = idx * 4
+    stack.extra[xbase + 0] = 0
+    stack.extra[xbase + 1] = 0
+    stack.extra[xbase + 2] = 0
+    stack.extra[xbase + 3] = 0
 
     stack.meta[0] = idx + 1
     return idx
+}
+
+pub fn hub_stack_set_description_bytes(mut stack: HubStack, idx: int, buf: u8_buf, off: int, n: int) -> int {
+    if idx < 0 || idx >= stack.meta[0] || n <= 0 { return -1 }
+    let d_off = hub_stack_put_bytes(stack, buf, off, n)
+    if d_off < 0 { return -1 }
+    let xbase = idx * 4
+    stack.extra[xbase + 0] = d_off
+    stack.extra[xbase + 1] = n
+    return 0
+}
+
+pub fn hub_stack_set_icon_bytes(mut stack: HubStack, idx: int, buf: u8_buf, off: int, n: int) -> int {
+    if idx < 0 || idx >= stack.meta[0] || n <= 0 { return -1 }
+    let i_off = hub_stack_put_bytes(stack, buf, off, n)
+    if i_off < 0 { return -1 }
+    let xbase = idx * 4
+    stack.extra[xbase + 2] = i_off
+    stack.extra[xbase + 3] = n
+    return 0
 }
 
 pub fn hub_stack_add(
@@ -337,6 +370,8 @@ pub fn hub_stack_load_json(mut stack: HubStack, src: u8_buf, off: int, n: int) -
                 mut cmd_off = 512; mut cmd_len = 0
                 mut hc_off = 1024; mut hc_len = 0
                 mut deps_off = 2048; mut deps_len = 0
+                mut desc_off = 4096; mut desc_len = 0
+                mut icon_off = 5120; mut icon_len = 0
                 mut port = 0
                 mut scheme = 0
                 mut hc_kind = 0
@@ -354,6 +389,12 @@ pub fn hub_stack_load_json(mut stack: HubStack, src: u8_buf, off: int, n: int) -
                     } else if jr_key_eq(src, r, "command") != 0 {
                         if jr_str(src, r) == 0 { return -4 }
                         cmd_len = jr_str_copy(src, r, tmp, cmd_off)
+                    } else if jr_key_eq(src, r, "description") != 0 || jr_key_eq(src, r, "desc") != 0 {
+                        if jr_str(src, r) == 0 { return -4 }
+                        desc_len = jr_str_copy(src, r, tmp, desc_off)
+                    } else if jr_key_eq(src, r, "icon") != 0 {
+                        if jr_str(src, r) == 0 { return -4 }
+                        icon_len = jr_str_copy(src, r, tmp, icon_off)
                     } else if jr_key_eq(src, r, "port") != 0 {
                         port = jr_i64(src, r)
                     } else if jr_key_eq(src, r, "scheme") != 0 {
@@ -439,6 +480,12 @@ pub fn hub_stack_load_json(mut stack: HubStack, src: u8_buf, off: int, n: int) -
                     let r_idx = hub_stack_add_bytes(stack, tmp, spec)
                     if r_idx >= 0 {
                         added += 1
+                        if desc_len > 0 {
+                            hub_stack_set_description_bytes(stack, r_idx, tmp, desc_off, desc_len)
+                        }
+                        if icon_len > 0 {
+                            hub_stack_set_icon_bytes(stack, r_idx, tmp, icon_off, icon_len)
+                        }
                         mut ai = 0
                         while ai < argc_extra {
                             hub_stack_add_arg_bytes(stack, r_idx, args_buf, args_offs[ai], args_lens[ai])
@@ -919,6 +966,9 @@ pub fn hub_write_resources_json(stack: HubStack, mut w: JsonWriter) -> int {
 
         jw_begin_obj(w)
         jw_key_raw(w, "name"); jw_str_bytes(w, stack.text, stack.res[base + 0], stack.res[base + 1])
+        let xbase = i * 4
+        jw_key_raw(w, "description"); jw_str_bytes(w, stack.text, stack.extra[xbase + 0], stack.extra[xbase + 1])
+        jw_key_raw(w, "icon"); jw_str_bytes(w, stack.text, stack.extra[xbase + 2], stack.extra[xbase + 3])
         jw_key_raw(w, "command"); jw_str_bytes(w, stack.text, stack.res[base + 2], stack.res[base + 3])
         jw_key_raw(w, "port"); jw_i64(w, port)
         jw_key_raw(w, "pid"); jw_i64(w, stack.res[base + 16])
