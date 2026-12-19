@@ -435,13 +435,28 @@ struct HttpMultipart {
 pub fn http_multipart_boundary(boundary: str) -> HttpMultipart {
     mut b = boundary
     if len(b) == 0 { b = "----RushBoundary7f3a" }
+    if http_has_ctl(b) != 0 {
+        return HttpMultipart { boundary: "", buf: u8_buf(1), pos: 0, err: -105 }
+    }
     return HttpMultipart { boundary: b, buf: u8_buf(8192), pos: 0, err: 0 }
 }
 
 pub fn http_multipart() -> HttpMultipart {
+    mut rnd = u8_buf(16)
+    let _rc = io_random(rnd, 0, 16)
     mut b = u8_buf(64)
     mut p = u8_write_str(b, 0, "----RushBoundary")
-    p += u8_write_int(b, p, clock_ns() & 2147483647)
+    mut i = 0
+    while i < 16 {
+        let v = rnd[i] & 255
+        let hi = v >> 4
+        let lo = v & 15
+        if hi < 10 { b[p] = 48 + hi } else { b[p] = 87 + hi }
+        if lo < 10 { b[p + 1] = 48 + lo } else { b[p + 1] = 87 + lo }
+        p += 2
+        i += 1
+    }
+    buf_fill(rnd, 0)
     return HttpMultipart { boundary: str_from_u8(b, 0, p), buf: u8_buf(8192), pos: 0, err: 0 }
 }
 
@@ -478,6 +493,9 @@ impl HttpMultipart {
         if self.err != 0 {
             return HttpMultipart { boundary: self.boundary, buf: self.buf, pos: self.pos, err: self.err }
         }
+        if http_has_ctl(name) != 0 {
+            return HttpMultipart { boundary: self.boundary, buf: self.buf, pos: self.pos, err: -105 }
+        }
         let bl = len(self.boundary)
         let nl = len(name)
         let vl = len(val)
@@ -513,6 +531,9 @@ impl HttpMultipart {
         if len(bname) == 0 { bname = "file.bin" }
         mut ct = content_type
         if len(ct) == 0 { ct = http_mime_from_ext(bname) }
+        if http_has_ctl(field_name) != 0 || http_has_ctl(bname) != 0 || http_has_ctl(ct) != 0 {
+            return HttpMultipart { boundary: self.boundary, buf: self.buf, pos: self.pos, err: -105 }
+        }
         let need = len(self.boundary) + len(field_name) + len(bname) + len(ct) + n + 192
         mut dst = http_query_ensure(self.buf, self.pos, need)
         mut p = http_mp_write_file_header(dst, self.pos, self.boundary, field_name, bname, ct)
@@ -789,20 +810,19 @@ fn http_write_hex_int(mut dst: u8_buf, off: int, val: int) -> int {
         dst[off] = 48
         return 1
     }
-    mut hex = u8_buf(20)
-    let _wh = u8_write_str(hex, 0, "0123456789abcdef")
-    mut tmp = u8_buf(20)
     mut n = val
     mut k = 0
     while n > 0 {
-        tmp[k] = hex[n & 15]
         n = n >> 4
         k += 1
     }
-    mut i = 0
-    while i < k {
-        dst[off + i] = tmp[k - 1 - i]
-        i += 1
+    n = val
+    mut i = k - 1
+    while i >= 0 {
+        let d = n & 15
+        if d < 10 { dst[off + i] = 48 + d } else { dst[off + i] = 87 + d }
+        n = n >> 4
+        i -= 1
     }
     return k
 }
@@ -833,6 +853,9 @@ fn http_h1_upload_stream(
     cts: HttpCts,
     spec: HttpUploadStreamSpec
 ) -> int {
+    if http_has_ctl(spec.path) != 0 || http_has_ctl(spec.ct) != 0 || http_has_ctl(c.cfg.host) != 0 {
+        return -105
+    }
     let f_fd = io_open(spec.file_path, 0)
     if f_fd < 0 { return http_err_io() }
 
@@ -878,36 +901,46 @@ fn http_h1_upload_stream(
     }
 
     if err == 0 {
-        mut p = u8_write_str(ex.req_buf, 0, http_method_str(spec.method))
-        if len(spec.path) == 0 { ex.req_buf[p] = 47; p += 1 }
-        else { p += u8_write_str(ex.req_buf, p, spec.path) }
-        p += u8_write_str(ex.req_buf, p, " HTTP/1.1")
-        p = http_write_crlf(ex.req_buf, p)
-        p += u8_write_str(ex.req_buf, p, "Host: ")
-        p += u8_write_str(ex.req_buf, p, c.cfg.host)
-        if (c.cfg.is_tls == 0 && c.cfg.port != 80) || (c.cfg.is_tls != 0 && c.cfg.port != 443) {
-            ex.req_buf[p] = 58
-            p += 1 + u8_write_int(ex.req_buf, p + 1, c.cfg.port)
-        }
-        p = http_write_crlf(ex.req_buf, p)
-        p += u8_write_str(ex.req_buf, p, "Connection: keep-alive")
-        p = http_write_crlf(ex.req_buf, p)
-        if ex.meta[5] > 0 {
-            buf_copy(ex.req_buf, p, ex.custom_hdrs, 0, ex.meta[5])
-            p += ex.meta[5]
-        }
-        if len(spec.ct) > 0 {
-            p += u8_write_str(ex.req_buf, p, "Content-Type: ")
-            p += u8_write_str(ex.req_buf, p, spec.ct)
+        let mstr = http_method_str(spec.method)
+        let sp_len = len(spec.path)
+        let ch_len = len(c.cfg.host)
+        let custom_len = ex.meta[5]
+        let sct_len = len(spec.ct)
+        let est = len(mstr) + sp_len + ch_len + custom_len + sct_len + 160
+        if est > ex.req_cap {
+            err = -106
+        } else {
+            mut p = u8_write_str(ex.req_buf, 0, mstr)
+            if sp_len == 0 { ex.req_buf[p] = 47; p += 1 }
+            else { p += u8_write_str(ex.req_buf, p, spec.path) }
+            p += u8_write_str(ex.req_buf, p, " HTTP/1.1")
             p = http_write_crlf(ex.req_buf, p)
-        }
-        p += u8_write_str(ex.req_buf, p, "Transfer-Encoding: chunked")
-        p = http_write_crlf(ex.req_buf, p)
-        p = http_write_crlf(ex.req_buf, p)
+            p += u8_write_str(ex.req_buf, p, "Host: ")
+            p += u8_write_str(ex.req_buf, p, c.cfg.host)
+            if (c.cfg.is_tls == 0 && c.cfg.port != 80) || (c.cfg.is_tls != 0 && c.cfg.port != 443) {
+                ex.req_buf[p] = 58
+                p += 1 + u8_write_int(ex.req_buf, p + 1, c.cfg.port)
+            }
+            p = http_write_crlf(ex.req_buf, p)
+            p += u8_write_str(ex.req_buf, p, "Connection: keep-alive")
+            p = http_write_crlf(ex.req_buf, p)
+            if custom_len > 0 {
+                buf_copy(ex.req_buf, p, ex.custom_hdrs, 0, custom_len)
+                p += custom_len
+            }
+            if sct_len > 0 {
+                p += u8_write_str(ex.req_buf, p, "Content-Type: ")
+                p += u8_write_str(ex.req_buf, p, spec.ct)
+                p = http_write_crlf(ex.req_buf, p)
+            }
+            p += u8_write_str(ex.req_buf, p, "Transfer-Encoding: chunked")
+            p = http_write_crlf(ex.req_buf, p)
+            p = http_write_crlf(ex.req_buf, p)
 
-        ex.meta[20] = total_deadline
-        let wh = http_wire_write_ex_ct(fd, tls, ex, p, ct, cts)
-        if wh < 0 { err = wh }
+            ex.meta[20] = total_deadline
+            let wh = http_wire_write_ex_ct(fd, tls, ex, p, ct, cts)
+            if wh < 0 { err = wh }
+        }
 
         mut cbuf = u8_buf(16448)
         if err == 0 && spec.pre_len > 0 {

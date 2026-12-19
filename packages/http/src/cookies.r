@@ -91,20 +91,24 @@ fn http_cookie_domain_matches(
     return http_slice_eq(h_buf, h_off + hlen - d_len, d_len, arena, d_off, d_len)
 }
 
-fn http_cookie_path_matches(
-    p_buf: u8_buf,
-    plen: int,
-    arena: u8_buf,
-    p_off: int,
-    p_len: int
-) -> int {
-    if p_len <= 0 { return 1 }
-    if plen < p_len { return 0 }
-    if http_slice_eq(p_buf, 0, p_len, arena, p_off, p_len) == 0 { return 0 }
-    if plen == p_len { return 1 }
-    if arena[p_off + p_len - 1] == 47 { return 1 }
-    if p_buf[p_len] == 47 { return 1 }
-    return 0
+fn http_cookie_is_valid_attr_domain(b: u8_buf, off: int, n: int) -> int {
+    if n < 3 || n >= 500 { return 0 }
+    mut has_dot = 0
+    mut all_ip = 1
+    mut i = 0
+    while i < n {
+        let c = b[off + i] & 255
+        if c == 0 || c == 13 || c == 10 || c <= 32 || c == 59 { return 0 }
+        if c == 46 {
+            has_dot = 1
+        } else if !((c >= 48 && c <= 57) || c == 58) {
+            all_ip = 0
+        }
+        i += 1
+    }
+    if has_dot == 0 || all_ip != 0 { return 0 }
+    if b[off + n - 1] == 46 { return 0 }
+    return 1
 }
 
 fn http_cookie_default_path(raw_path: str, mut dst: u8_buf, off: int) -> int {
@@ -302,6 +306,7 @@ fn http_cookie_parse_set_locked(
     let _vl = http_trim_bounds(src, eq + 1, semi, tb)
     let v_s = tb[0]
     let v_l = tb[1] - tb[0]
+    if http_has_ctl_buf(src, n_s, n_l) != 0 || http_has_ctl_buf(src, v_s, v_l) != 0 { return 0 }
 
     // Layout inside st.tmp_buf:
     // [0..512): normalized domain, [512..1024): req_host lowercase, [1024..2048): path, [2048..2560): attr scratch
@@ -346,9 +351,11 @@ fn http_cookie_parse_set_locked(
                     mut ds = av_s
                     mut dl = av_l
                     if dl > 0 && src[ds] == 46 { ds += 1; dl -= 1 }
-                    if dl > 0 && dl < 500 {
+                    if http_cookie_is_valid_attr_domain(src, ds, dl) != 0 {
                         d_len = http_lower_bytes(src, ds, dl, st.tmp_buf, 0)
                         host_only = 0
+                    } else {
+                        return 0
                     }
                 } else if http_ascii_eq_ci_buf(src, an_s, an_l, st.hdr_buf, "path") != 0 {
                     if av_l > 0 && av_l < 1000 && src[av_s] == 47 {
@@ -400,8 +407,8 @@ fn http_cookie_parse_set_locked(
         }
     }
 
-    if h_len > 0 && host_only == 0 {
-        if http_cookie_domain_matches(st.tmp_buf, 512, h_len, st.tmp_buf, 0, d_len, 0) == 0 {
+    if host_only == 0 {
+        if h_len <= 0 || http_cookie_domain_matches(st.tmp_buf, 512, h_len, st.tmp_buf, 0, d_len, 0) == 0 {
             return 0
         }
     }
@@ -578,6 +585,9 @@ fn http_cookie_set_manual_locked(
 
     mut pstr = path
     if len(pstr) == 0 { pstr = "/" }
+    if http_has_ctl(dom) != 0 || http_has_ctl(pstr) != 0 || http_has_ctl(name) != 0 || http_has_ctl(val) != 0 {
+        return -105
+    }
     let pl = len(pstr)
     let p_off = wp
     if wp + pl + len(name) + len(val) > len(st.tmp_buf) { return -106 }
@@ -640,6 +650,9 @@ fn http_cookie_get_locked(
     let dl = http_lower_write_str(dom, st.tmp_buf, 0)
     mut pstr = path
     if len(pstr) == 0 { pstr = "/" }
+    if http_has_ctl(dom) != 0 || http_has_ctl(pstr) != 0 || http_has_ctl(name) != 0 {
+        return -105
+    }
     let pl = len(pstr)
     let nl = len(name)
     if pl + nl + 64 > len(st.tmp_buf) { return -1 }
@@ -763,41 +776,37 @@ impl HttpHandler for HttpCookieHandler {
 
 // --- Automatic Redirects (RFC 9110) ---
 
-fn http_extract_redirect_path(loc: str, cur_host: str) -> str {
-    let n = len(loc)
-    if n <= 0 { return "" }
-    mut buf = u8_buf(n + 16)
-    let _w = u8_write_str(buf, 0, loc)
-    if buf[0] == 47 { return loc }
-
-    mut off = -1
-    if n >= 7 && u8_eq(buf, 0, 7, "http://") != 0 {
-        off = 7
-    } else if n >= 8 && u8_eq(buf, 0, 8, "https://") != 0 {
-        off = 8
-    }
-    if off >= 0 {
-        mut sl = u8_find_byte(buf, off, n, 47)
-        if sl < 0 { sl = n }
-        let col = u8_find_byte(buf, off, sl, 58)
-        mut ah_end = sl
-        if col >= 0 && col < sl { ah_end = col }
-        mut tmp = u8_buf(len(cur_host) + 8)
-        let ch_len = http_lower_write_str(cur_host, tmp, 0)
-        mut loc_h = u8_buf(ah_end - off + 8)
-        let lh_len = http_lower_bytes(buf, off, ah_end - off, loc_h, 0)
-        if ch_len > 0 && http_slice_eq(tmp, 0, ch_len, loc_h, 0, lh_len) == 0 {
-            return ""
+fn http_strip_sensitive_hdrs(mut ex: HttpExchange) -> int {
+    let n = ex.meta[5]
+    if n <= 0 { return 0 }
+    mut src = ex.custom_hdrs
+    mut dst = u8_buf(n + 4)
+    mut scratch = u8_buf(64)
+    mut wp = 0
+    mut p = 0
+    while p < n {
+        mut nl = http_find_crlf(src, p, n)
+        mut nxt = n
+        if nl >= 0 { nxt = nl + 2 } else { nl = n }
+        let col = u8_find_byte(src, p, nl, 58)
+        mut drop = 0
+        if col > p {
+            let nlen = col - p
+            if http_ascii_eq_ci_buf(src, p, nlen, scratch, "authorization") != 0 ||
+               http_ascii_eq_ci_buf(src, p, nlen, scratch, "proxy-authorization") != 0 ||
+               http_ascii_eq_ci_buf(src, p, nlen, scratch, "cookie") != 0 {
+                drop = 1
+            }
         }
-        if sl >= n { return "/" }
-        return str_from_u8(buf, sl, n - sl)
+        if drop == 0 && nxt > p {
+            buf_copy(dst, wp, src, p, nxt - p)
+            wp += nxt - p
+        }
+        p = nxt
     }
-
-    // Relative without leading '/': prepend '/'
-    mut rel = u8_buf(n + 2)
-    rel[0] = 47
-    buf_copy(rel, 1, buf, 0, n)
-    return str_from_u8(rel, 0, n + 1)
+    if wp > 0 { buf_copy(src, 0, dst, 0, wp) }
+    ex.meta[5] = wp
+    return 0
 }
 
 fn http_parse_redirect_target(
@@ -809,7 +818,7 @@ fn http_parse_redirect_target(
     mut out_meta: i64_buf
 ) -> int {
     let n = len(loc)
-    if n <= 0 { return -1 }
+    if n <= 0 || http_has_ctl(loc) != 0 { return -1 }
     mut buf = u8_buf(n + 16)
     let _w = u8_write_str(buf, 0, loc)
     if buf[0] == 47 {
@@ -910,6 +919,7 @@ impl HttpHandler for HttpRedirectHandler {
         ctx.meta[10] = 1
         ctx.meta[11] = rm[0]
         if kind == 1 {
+            let _ss = http_strip_sensitive_hdrs(ctx.ex)
             ctx.meta[21] = 1
             ctx.meta[24] = rm[1]
             ctx.meta[23] = rm[2]

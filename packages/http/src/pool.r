@@ -35,7 +35,7 @@ struct HttpPoolState {
     // [12]=rate_limit_rejects, [13]=bulkhead_rejects, [14]=cancellations,
     // [15]=retry_after_hits, [16]=cb_opens, [17]=hedges_launched,
     // [18]=hedges_won, [19]=fallbacks_used,
-    // [20]=retry_budget_rejects, [21]=aimd_rejects
+    // [20]=retry_budget_rejects, [21]=aimd_rejects, [22]=tls_ctx_freed
     meta: i64_buf,
     max_conns: int,
     max_clients: int
@@ -345,6 +345,9 @@ pub fn http_factory_create_client(mut f: HttpClientFactory, mut cfg: HttpClientC
     mut eh = http_hash_endpoint(cfg.host, cfg.port, cfg.is_tls)
     if len(cfg.proxy.host) > 0 && cfg.proxy.port > 0 {
         eh = eh ^ http_hash_endpoint(cfg.proxy.host, cfg.proxy.port, 1)
+        if len(cfg.proxy.auth) > 0 {
+            eh = eh ^ http_hash_endpoint(cfg.proxy.auth, cfg.proxy.port, 0)
+        }
     }
     return HttpClient {
         factory: f,
@@ -365,6 +368,7 @@ fn http_rb_deposit_locked(mut st: HttpPoolState, c: HttpClient) -> int {
     let rb = c.cfg.retry_budget
     if rb.ratio_pct <= 0 { return 0 }
     let cid = c.client_id
+    if cid < 0 || cid >= st.max_clients { return 0 }
     mut max_tok = rb.max_tokens * 1000
     if max_tok <= 0 { max_tok = rb.min_tokens * 1000 }
     if st.cli_rb_init[cid] == 0 {
@@ -383,6 +387,7 @@ fn http_rb_try_consume_locked(mut st: HttpPoolState, c: HttpClient) -> int {
     let rb = c.cfg.retry_budget
     if rb.ratio_pct <= 0 { return 1 }
     let cid = c.client_id
+    if cid < 0 || cid >= st.max_clients { return 0 }
     if st.cli_rb_tokens_x1000[cid] >= 1000 {
         st.cli_rb_tokens_x1000[cid] = st.cli_rb_tokens_x1000[cid] - 1000
         return 1
@@ -416,6 +421,7 @@ pub fn http_client_aimd_limit(c: HttpClient) -> int {
 
 fn http_resilience_enter_locked(mut st: HttpPoolState, c: HttpClient, now_ns: int) -> int {
     let cid = c.client_id
+    if cid < 0 || cid >= st.max_clients { return -112 }
     let ac = c.cfg.aimd
     let rb = c.cfg.retry_budget
     if c.cfg.bulkhead_max_concurrent > 0 && st.cli_bh_inflight[cid] >= c.cfg.bulkhead_max_concurrent {
@@ -474,6 +480,7 @@ fn http_resilience_enter_locked(mut st: HttpPoolState, c: HttpClient, now_ns: in
 
 fn http_resilience_finish_locked(mut st: HttpPoolState, c: HttpClient, info: i64_buf) -> int {
     let cid = c.client_id
+    if cid < 0 || cid >= st.max_clients { return 0 }
     let ac = c.cfg.aimd
     if c.cfg.bulkhead_max_concurrent > 0 && st.cli_bh_inflight[cid] > 0 {
         st.cli_bh_inflight[cid] = st.cli_bh_inflight[cid] - 1
@@ -560,7 +567,15 @@ pub fn http_factory_close(f: HttpClientFactory) -> int {
     while f.pool.lock(st => http_pop_any_for_close_locked(st, tmp)) != 0 {
         http_close_conn(tmp[0], tmp[1])
     }
-    if f.tls_ctx > 0 {
+    let should_free = f.pool.lock(st => {
+        mut do_free = 0
+        if st.meta[22] == 0 {
+            st.meta[22] = 1
+            do_free = 1
+        }
+        do_free
+    })
+    if should_free != 0 && f.tls_ctx > 0 {
         io_tls_free(f.tls_ctx)
     }
     return 0

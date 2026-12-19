@@ -1,12 +1,5 @@
 // mail/message — High-Level RFC 5322/MIME Message Builder & Parser, DSN (RFC 3464), MDN (RFC 8098), iCalendar & mbox (RFC 4155).
 
-struct MailPartSpec {
-    filename: str,
-    mime_type: str,
-    content_id: str,
-    data: MailBuf,
-}
-
 struct MailBuilder {
     from_name: str,
     from_addr: str,

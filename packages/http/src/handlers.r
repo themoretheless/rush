@@ -130,6 +130,7 @@ pub fn http_metrics_avg_ns(h: HttpMetricsHandler) -> int {
 pub fn http_metrics_max_ns(h: HttpMetricsHandler) -> int { return h.stats.lock(b => b[7]) }
 
 struct HttpCacheState {
+    origins: u8_buf,
     paths: u8_buf,
     bodies: u8_buf,
     etags: u8_buf,
@@ -140,7 +141,7 @@ struct HttpCacheState {
     vkey_buf: u8_buf,
     cc_tmp: i64_buf,
     vary_tmp: u8_buf,
-    meta: i64_buf, // per slot i*12: [0]=plen,[1]=status,[2]=blen,[3]=exp_ms,[4]=valid,[5]=etag_len,[6]=lm_len,[7]=vary_len,[8]=vary_star,[9]=must_reval,[10]=no_cache,[11]=vary_val_len
+    meta: i64_buf, // per slot i*14: [0]=plen,[1]=status,[2]=blen,[3]=exp_ms,[4]=valid,[5]=etag_len,[6]=lm_len,[7]=vary_len,[8]=vary_star,[9]=must_reval,[10]=no_cache,[11]=vary_val_len,[12]=port_tls,[13]=orig_len
     cap: int,
     max_body: int,
     next_slot: int,
@@ -157,6 +158,7 @@ pub fn http_cache_handler(max_entries: int, ttl_ms: int) -> HttpCacheHandler {
     if cap < 4 { cap = 4 }
     mut mb = 4096
     mut st = HttpCacheState {
+        origins: u8_buf(cap * 256),
         paths: u8_buf(cap * 256),
         bodies: u8_buf(cap * mb),
         etags: u8_buf(cap * 128),
@@ -167,7 +169,7 @@ pub fn http_cache_handler(max_entries: int, ttl_ms: int) -> HttpCacheHandler {
         vkey_buf: u8_buf(256),
         cc_tmp: i64_buf(8),
         vary_tmp: u8_buf(128),
-        meta: i64_buf(cap * 12),
+        meta: i64_buf(cap * 14),
         cap: cap,
         max_body: mb,
         next_slot: 0,
@@ -304,18 +306,33 @@ fn http_cache_build_vary_key(
     }
     return wp
 }
+fn http_cache_origin_match(st: HttpCacheState, slot: int, host: str, port_tls: int) -> int {
+    let b = slot * 14
+    let hlen = len(host)
+    if st.meta[b + 12] != port_tls || st.meta[b + 13] != hlen { return 0 }
+    if hlen == 0 { return 1 }
+    return u8_eq(st.origins, slot * 256, hlen, host)
+}
+fn http_cache_clamp_sec(s: int) -> int {
+    if s < 0 { return 0 }
+    if s > 1000000000 { return 1000000000 }
+    return s
+}
 fn http_cache_req_locked(mut st: HttpCacheState, mut ctx: HttpContext, now_ms: int) -> int {
+    let host = ctx.host()
+    let hlen = len(host)
+    let port_tls = (ctx.port() << 1) + (ctx.is_tls() & 1)
     let path = ctx.path()
     let plen = len(path)
     let dst_cap = ctx.ex.resp_cap
     let req_hdrs = ctx.ex.custom_hdrs
     let req_len = ctx.ex.meta[5]
-    if plen <= 0 || plen > 256 { st.misses = st.misses + 1; return 0 }
+    if hlen > 256 || plen <= 0 || plen > 256 { st.misses = st.misses + 1; return 0 }
     mut vkey = st.vkey_buf
     mut i = 0
     while i < st.cap {
-        let b = i * 12
-        if st.meta[b + 4] != 0 && st.meta[b] == plen && u8_eq(st.paths, i * 256, plen, path) != 0 {
+        let b = i * 14
+        if st.meta[b + 4] != 0 && st.meta[b] == plen && http_cache_origin_match(st, i, host, port_tls) != 0 && u8_eq(st.paths, i * 256, plen, path) != 0 {
             if st.meta[b + 8] != 0 {
                 i += 1
                 continue
@@ -358,13 +375,13 @@ fn http_cache_req_locked(mut st: HttpCacheState, mut ctx: HttpContext, now_ms: i
     st.misses = st.misses + 1
     return 0
 }
-fn http_cache_invalidate_locked(mut st: HttpCacheState, path: str) -> int {
+fn http_cache_invalidate_locked(mut st: HttpCacheState, host: str, port_tls: int, path: str) -> int {
     let plen = len(path)
     if plen <= 0 || plen > 256 { return 0 }
     mut i = 0
     while i < st.cap {
-        let b = i * 12
-        if st.meta[b + 4] != 0 && st.meta[b] == plen && u8_eq(st.paths, i * 256, plen, path) != 0 {
+        let b = i * 14
+        if st.meta[b + 4] != 0 && st.meta[b] == plen && http_cache_origin_match(st, i, host, port_tls) != 0 && u8_eq(st.paths, i * 256, plen, path) != 0 {
             st.meta[b + 4] = 0
         }
         i += 1
@@ -374,13 +391,16 @@ fn http_cache_invalidate_locked(mut st: HttpCacheState, path: str) -> int {
 fn http_cache_resp_locked(mut st: HttpCacheState, mut ctx: HttpContext, ttl_ms: int) -> int {
     let m = ctx.method()
     let status = ctx.status()
+    let host = ctx.host()
+    let hlen = len(host)
+    let port_tls = (ctx.port() << 1) + (ctx.is_tls() & 1)
     let p = ctx.path()
     let plen = len(p)
 
     // RFC 9111 §4.4: Invalidate on unsafe methods returning 2xx/3xx
     if m == 2 || m == 3 || m == 4 || m == 6 {
         if status >= 200 && status < 400 {
-            let _iv = http_cache_invalidate_locked(st, p)
+            let _iv = http_cache_invalidate_locked(st, host, port_tls, p)
         }
         return 0
     }
@@ -441,18 +461,19 @@ fn http_cache_resp_locked(mut st: HttpCacheState, mut ctx: HttpContext, ttl_ms: 
     }
 
     let now_ms = io_now_ms()
+    let age_ms = http_cache_clamp_sec(age_s) * 1000
     mut exp_ms = 0
     if cc[4] >= 0 {
-        mut rem_ms = cc[4] * 1000 - age_s * 1000
+        mut rem_ms = http_cache_clamp_sec(cc[4]) * 1000 - age_ms
         if rem_ms < 0 { rem_ms = 0 }
         exp_ms = now_ms + rem_ms
     } else if cc[3] >= 0 {
-        mut rem_ms = cc[3] * 1000 - age_s * 1000
+        mut rem_ms = http_cache_clamp_sec(cc[3]) * 1000 - age_ms
         if rem_ms < 0 { rem_ms = 0 }
         exp_ms = now_ms + rem_ms
     } else if exp_hdr_ms >= 0 {
         if date_hdr_ms > 0 {
-            mut fresh_ms = exp_hdr_ms - date_hdr_ms - age_s * 1000
+            mut fresh_ms = exp_hdr_ms - date_hdr_ms - age_ms
             if fresh_ms < 0 { fresh_ms = 0 }
             exp_ms = now_ms + fresh_ms
         } else {
@@ -467,8 +488,8 @@ fn http_cache_resp_locked(mut st: HttpCacheState, mut ctx: HttpContext, ttl_ms: 
     if status == 304 && rslot_1 > 0 {
         let sl = rslot_1 - 1
         if sl >= 0 && sl < st.cap {
-            let b = sl * 12
-            if st.meta[b + 4] != 0 {
+            let b = sl * 14
+            if st.meta[b + 4] != 0 && st.meta[b] == plen && http_cache_origin_match(st, sl, host, port_tls) != 0 && u8_eq(st.paths, sl * 256, plen, p) != 0 {
                 if cc[0] != 0 || vary_star != 0 {
                     st.meta[b + 4] = 0
                     return 0
@@ -500,13 +521,13 @@ fn http_cache_resp_locked(mut st: HttpCacheState, mut ctx: HttpContext, ttl_ms: 
 
     if status != 200 { return 0 }
     if cc[0] != 0 || vary_star != 0 {
-        let _iv = http_cache_invalidate_locked(st, p)
+        let _iv = http_cache_invalidate_locked(st, host, port_tls, p)
         return 0
     }
 
     let blen = ctx.body_len()
     let boff = ctx.body_off()
-    if plen <= 0 || plen > 256 || blen < 0 || blen > st.max_body { return 0 }
+    if hlen > 256 || plen <= 0 || plen > 256 || blen < 0 || blen > st.max_body { return 0 }
 
     mut vkey = st.vkey_buf
     mut vkl = 0
@@ -518,8 +539,8 @@ fn http_cache_resp_locked(mut st: HttpCacheState, mut ctx: HttpContext, ttl_ms: 
     mut slot = -1
     mut i = 0
     while i < st.cap {
-        let b = i * 12
-        if st.meta[b + 4] != 0 && st.meta[b] == plen && u8_eq(st.paths, i * 256, plen, p) != 0 {
+        let b = i * 14
+        if st.meta[b + 4] != 0 && st.meta[b] == plen && http_cache_origin_match(st, i, host, port_tls) != 0 && u8_eq(st.paths, i * 256, plen, p) != 0 {
             if st.meta[b + 7] == vary_len && (vary_len == 0 || http_slice_eq(st.vary_hdrs, i * 128, vary_len, vary_buf, 0, vary_len) != 0) {
                 if st.meta[b + 11] == vkl && (vkl == 0 || http_slice_eq(st.vary_vals, i * 256, vkl, vkey, 0, vkl) != 0) {
                     slot = i
@@ -534,9 +555,10 @@ fn http_cache_resp_locked(mut st: HttpCacheState, mut ctx: HttpContext, ttl_ms: 
         slot = st.next_slot
         st.next_slot = (st.next_slot + 1) % st.cap
     }
+    if hlen > 0 { let _wo = u8_write_str(st.origins, slot * 256, host) }
     let _wp = u8_write_str(st.paths, slot * 256, p)
     if blen > 0 { buf_copy(st.bodies, slot * st.max_body, ctx.ex.resp_buf, boff, blen) }
-    let sb = slot * 12
+    let sb = slot * 14
     st.meta[sb] = plen
     st.meta[sb + 1] = 200
     st.meta[sb + 2] = blen
@@ -547,6 +569,8 @@ fn http_cache_resp_locked(mut st: HttpCacheState, mut ctx: HttpContext, ttl_ms: 
     st.meta[sb + 9] = cc[2]
     st.meta[sb + 10] = cc[1]
     st.meta[sb + 11] = vkl
+    st.meta[sb + 12] = port_tls
+    st.meta[sb + 13] = hlen
     if vary_len > 0 { buf_copy(st.vary_hdrs, slot * 128, vary_buf, 0, vary_len) }
     if vkl > 0 { buf_copy(st.vary_vals, slot * 256, vkey, 0, vkl) }
 
@@ -587,7 +611,7 @@ pub fn http_cache_revalidated(h: HttpCacheHandler) -> int { return h.state.lock(
 pub fn http_cache_clear(h: HttpCacheHandler) -> int {
     return h.state.lock(st => {
         mut i = 0
-        while i < st.cap { st.meta[i * 12 + 4] = 0; i += 1 }
+        while i < st.cap { st.meta[i * 14 + 4] = 0; i += 1 }
         st.hits = 0
         st.misses = 0
         st.revalidated = 0

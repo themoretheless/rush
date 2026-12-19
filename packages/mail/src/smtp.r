@@ -292,8 +292,8 @@ pub fn smtp_auth(mut c: SmtpClient, mech0: int, user: str, pass_or_tok: str) -> 
             return mail_err_auth()
         }
         let _sr_r1 = smtp_set_reply(c, r1)
-        if r1.code == 235 { c.authenticated = 1; return 0 }
-        return mail_err_auth()
+        // RFC 5802: never accept 235 without verified server signature
+        return mail_err_security()
     }
     if mech == sasl_mech_oauthbearer() {
         let tok = c.opts.oauth_token
@@ -456,6 +456,20 @@ fn smtp_fail_result(err: int, code: int) -> SmtpSendResult {
     return SmtpSendResult { ok: 0, err: err, code: code, used_bdat: 0, used_pipelining: 0, rcpt_codes: i64_buf(4), rcpt_count: 0 }
 }
 
+fn smtp_env_addr_unsafe(addr: str) -> int {
+    let n = len(addr)
+    if n == 0 { return 0 }
+    mut b = u8_buf(n + 2)
+    let _w = u8_write_str(b, 0, addr)
+    mut i = 0
+    while i < n {
+        let c = b[i] & 255
+        if c < 33 || c == 127 || c == 62 { return 1 }
+        i += 1
+    }
+    return 0
+}
+
 pub fn smtp_send_raw(
     mut c: SmtpClient,
     mail_from: str,
@@ -463,15 +477,18 @@ pub fn smtp_send_raw(
     mut raw_msg: u8_buf, off: int, n: int,
     sopts: SmtpSendOptions
 ) -> SmtpSendResult {
-    if mail_has_ctl(mail_from) != 0 { return smtp_fail_result(mail_err_injection(), 0) }
+    if smtp_env_addr_unsafe(mail_from) != 0 { return smtp_fail_result(mail_err_injection(), 0) }
     if mail_has_ctl(sopts.dsn_ret) != 0 || mail_has_ctl(sopts.dsn_envid) != 0 || mail_has_ctl(sopts.dsn_notify) != 0 {
         return smtp_fail_result(mail_err_injection(), 0)
+    }
+    if (sopts.require_tls != 0 || c.opts.require_tls != 0) && (c.conn.tls <= 0 || (c.caps & smtp_cap_requiretls()) == 0) {
+        return smtp_fail_result(mail_err_security(), 0)
     }
     if rcpts.count <= 0 { return smtp_fail_result(mail_err_syntax(), 0) }
     if c.max_size > 0 && n > c.max_size { return smtp_fail_result(mail_err_size(), 552) }
     mut ri = 0
     while ri < rcpts.count {
-        if mail_has_crlf(mail_str_list_get(rcpts, ri)) != 0 {
+        if smtp_env_addr_unsafe(mail_str_list_get(rcpts, ri)) != 0 {
             return smtp_fail_result(mail_err_injection(), 0)
         }
         ri += 1
@@ -671,6 +688,9 @@ pub fn smtp_noop(mut c: SmtpClient) -> int {
 }
 
 pub fn smtp_vrfy(mut c: SmtpClient, target: str) -> SmtpReply {
+    if mail_has_ctl(target) != 0 {
+        return SmtpReply { code: 0, enh_class: 0, enh_subject: 0, enh_detail: 0, text: "", lines_count: 0, err: mail_err_injection() }
+    }
     let _w = mail_conn_write_line(c.conn, mail_cat2("VRFY ", target))
     mut l = mail_str_list_new(2)
     mut r = smtp_read_reply(c.conn, l)
@@ -679,6 +699,7 @@ pub fn smtp_vrfy(mut c: SmtpClient, target: str) -> SmtpReply {
 }
 
 pub fn smtp_expn(mut c: SmtpClient, list_name: str) -> MailStrList {
+    if mail_has_ctl(list_name) != 0 { return mail_str_list_new(1) }
     mut out = mail_str_list_new(8)
     let _w = mail_conn_write_line(c.conn, mail_cat2("EXPN ", list_name))
     mut r = smtp_read_reply(c.conn, out)
@@ -854,6 +875,11 @@ fn smtp_srv_handle_auth(mut conn: MailConn, mut line: MailBuf, ln: int, upper: s
         mut ssig = u8_buf(32)
         let _rs = hmac_sha256_bytes(sk, 0, 32, auth_msg.data, 0, auth_msg.len, ssig, 0)
         let sfin = mail_cat2("v=", mail_b64_encode(ssig, 0, 32))
+        buf_fill(pw_b, 0)
+        buf_fill(salt_b, 0)
+        buf_fill(salted, 0)
+        buf_fill(sk, 0)
+        buf_fill(ssig, 0)
         let _w2 = mail_conn_write_line(conn, mail_cat2("334 ", mail_b64_encode_str(sfin)))
         mail_buf_clear(line)
         let _l3 = mail_conn_read_line(conn, line, 64)
@@ -908,12 +934,18 @@ pub fn smtp_server_handle_conn(
         } else if mail_str_starts_ci(upper, "HELO") != 0 {
             let _w = mail_conn_write_line(conn, "250 rush.local")
         } else if mail_str_eq(upper, "STARTTLS") != 0 {
-            if server_tls_ctx <= 0 {
+            if server_tls_ctx <= 0 || tls_on != 0 {
                 let _w = mail_conn_write_line(conn, "454 TLS not available")
             } else {
                 let _w = mail_conn_write_line(conn, "220 2.0.0 Ready to start TLS")
                 if mail_conn_accept_tls(conn, server_tls_ctx) != 0 { break }
                 tls_on = 1
+                cur_from = ""
+                cur_rcpts = mail_str_list_new(8)
+                mail_buf_clear(cur_body)
+                auth_user = ""
+                used_bdat = 0
+                used_utf8 = 0
             }
         } else if mail_str_starts_ci(upper, "AUTH ") != 0 {
             auth_user = smtp_srv_handle_auth(conn, line, ln, upper)
@@ -930,13 +962,23 @@ pub fn smtp_server_handle_conn(
         } else if mail_str_eq(upper, "DATA") != 0 {
             let _w = mail_conn_write_line(conn, "354 End data with <CR><LF>.<CR><LF>")
             mut raw_data = mail_buf_new(2048)
+            mut data_too_big = 0
             while 1 {
                 mail_buf_clear(line)
                 let dl = mail_conn_read_line(conn, line, 65536)
                 if dl < 0 { break }
                 if dl == 1 && (line.data[0] & 255) == 46 { break }
-                if dl > 0 { mail_buf_push_slice(raw_data, line.data, 0, dl) }
-                mail_buf_push_crlf(raw_data)
+                if raw_data.len + dl + 2 > 10485760 {
+                    data_too_big = 1
+                } else {
+                    if dl > 0 { mail_buf_push_slice(raw_data, line.data, 0, dl) }
+                    mail_buf_push_crlf(raw_data)
+                }
+            }
+            if data_too_big != 0 {
+                mail_buf_clear(cur_body)
+                let _wd = mail_conn_write_line(conn, "552 5.3.4 Message size exceeds fixed limit")
+                continue
             }
             let _du = mail_dot_unstuff(raw_data.data, 0, raw_data.len, cur_body)
             let body_s = mail_buf_to_str(cur_body)
@@ -967,6 +1009,11 @@ pub fn smtp_server_handle_conn(
             if sp2 >= 0 { sz_end = sp2 }
             let chunk_n = mail_parse_uint(line.data, 5, sz_end - 5)
             let is_last = mail_str_contains_ci(upper, "LAST")
+            if chunk_n < 0 || cur_body.len + chunk_n > 10485760 {
+                mail_buf_clear(cur_body)
+                let _wd = mail_conn_write_line(conn, "552 5.3.4 Message size exceeds fixed limit")
+                continue
+            }
             if chunk_n > 0 {
                 let _re = mail_conn_read_exact(conn, cur_body, chunk_n)
             }

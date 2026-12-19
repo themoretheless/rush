@@ -1108,9 +1108,18 @@ fn h3_read_resp_frames(
             }
             if err != 0 { break }
         } else if ftype == 7 {
-            // RFC 9114 §7.2.6: GOAWAY is only valid on the control stream, never a request stream
-            err = -105
-            break
+            if flen > 0 && flen <= ex.req_cap {
+                let eg = h3_ensure_bytes(strm, ex.req_buf, ex.req_cap, state, flen, cts, ex)
+                if eg != 0 { err = eg; break }
+                mut gv = ex.rel_tmp
+                if h3_read_varint(ex.req_buf, state[0], state[0] + flen, gv) > 0 {
+                    atomic_store(conn.goaway_id, gv[0])
+                }
+                state[0] = state[0] + flen
+            } else {
+                let de = h3_drain_unknown_frame(strm, ex, state, flen, cts)
+                if de != 0 { err = de; break }
+            }
         } else {
             let de = h3_drain_unknown_frame(strm, ex, state, flen, cts)
             if de != 0 { err = de; break }

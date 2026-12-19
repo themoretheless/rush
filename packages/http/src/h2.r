@@ -936,12 +936,16 @@ fn h2_handle_data_payload(conn: Http2Conn, mut rctx: H2ReaderCtx, sid: int, flag
             rctx.unacked[0] = 0
             let _wc = h2_send_window_update(conn, 0, inc0)
         }
-        if slot >= 0 && (flags & 1) == 0 {
-            rctx.unacked[1 + slot] = rctx.unacked[1 + slot] + dlen
-            if rctx.unacked[1 + slot] >= 32768 {
-                let incs = rctx.unacked[1 + slot]
+        if slot >= 0 {
+            if (flags & 1) != 0 {
                 rctx.unacked[1 + slot] = 0
-                let _ws = h2_send_window_update(conn, sid, incs)
+            } else {
+                rctx.unacked[1 + slot] = rctx.unacked[1 + slot] + dlen
+                if rctx.unacked[1 + slot] >= 32768 {
+                    let incs = rctx.unacked[1 + slot]
+                    rctx.unacked[1 + slot] = 0
+                    let _ws = h2_send_window_update(conn, sid, incs)
+                }
             }
         }
     }
@@ -1025,24 +1029,29 @@ fn h2_reader_loop(conn: Http2Conn) -> int {
         } else if ftype == 5 {
             mut poff = 0
             if (fflags & 8) != 0 && flen > 0 { poff = 1 }
-            if flen >= poff + 4 {
-                let psid = h2_read_u32_be(rctx.rx_buf, poff) & 2147483647
-                if (fflags & 4) == 0 {
-                    mut p_done = 0
-                    while p_done == 0 {
-                        if h2_wire_read_exact(conn, rctx.rx_buf, 0, 9, rctx.pfd) <= 0 { break }
-                        let clen = h2_read_u24_be(rctx.rx_buf, 0)
-                        let ctype = rctx.rx_buf[3] & 255
-                        let cflags = rctx.rx_buf[4] & 255
-                        if ctype != 9 || clen > len(rctx.rx_buf) { break }
-                        if clen > 0 {
-                            if h2_wire_read_exact(conn, rctx.rx_buf, 0, clen, rctx.pfd) <= 0 { break }
-                        }
-                        if (cflags & 4) != 0 { p_done = 1 }
+            if flen < poff + 4 { break }
+            let psid = h2_read_u32_be(rctx.rx_buf, poff) & 2147483647
+            if (fflags & 4) == 0 {
+                mut p_done = 0
+                mut p_cont = 0
+                while p_done == 0 {
+                    p_cont += 1
+                    if p_cont > 16 { break }
+                    if h2_wire_read_exact(conn, rctx.rx_buf, 0, 9, rctx.pfd) <= 0 { break }
+                    let clen = h2_read_u24_be(rctx.rx_buf, 0)
+                    let ctype = rctx.rx_buf[3] & 255
+                    let cflags = rctx.rx_buf[4] & 255
+                    let csid = h2_read_u32_be(rctx.rx_buf, 5) & 2147483647
+                    if ctype != 9 || csid != sid || clen > len(rctx.rx_buf) { break }
+                    if clen == 0 && (cflags & 4) == 0 { break }
+                    if clen > 0 {
+                        if h2_wire_read_exact(conn, rctx.rx_buf, 0, clen, rctx.pfd) <= 0 { break }
                     }
+                    if (cflags & 4) != 0 { p_done = 1 }
                 }
-                let _sr = h2_wire_write_u32_frame(conn, 3, 0, psid, 8)
+                if p_done == 0 { break }
             }
+            let _sr = h2_wire_write_u32_frame(conn, 3, 0, psid, 8)
         } else if ftype == 6 {
             if (fflags & 1) == 0 && flen == 8 {
                 let _pa = h2_wire_write_frame(conn, 6, 1, 0, rctx.rx_buf, 0, 8)
@@ -1587,16 +1596,20 @@ pub fn http2_get(conn: Http2Conn, path: str, timeout_ms: int) -> int {
 }
 
 pub fn http2_slot_status(conn: Http2Conn, slot: int) -> int {
+    if slot < 0 || slot >= conn.max_streams { return -1 }
     return conn.state.lock(st => st.stream_meta[slot * 8 + 2])
 }
 pub fn http2_slot_err(conn: Http2Conn, slot: int) -> int {
+    if slot < 0 || slot >= conn.max_streams { return -105 }
     return conn.state.lock(st => st.stream_meta[slot * 8 + 3])
 }
 pub fn http2_slot_body_len(conn: Http2Conn, slot: int) -> int {
+    if slot < 0 || slot >= conn.max_streams { return 0 }
     return conn.state.lock(st => st.stream_meta[slot * 8 + 4])
 }
 
 pub fn http2_slot_body_eq(conn: Http2Conn, slot: int, target: str) -> int {
+    if slot < 0 || slot >= conn.max_streams { return 0 }
     let rcap = conn.resp_cap
     return conn.state.lock(st => {
         let bl = st.stream_meta[slot * 8 + 4]
@@ -1607,6 +1620,7 @@ pub fn http2_slot_body_eq(conn: Http2Conn, slot: int, target: str) -> int {
 }
 
 pub fn http2_slot_body_copy(conn: Http2Conn, slot: int, mut dst: u8_buf, off: int) -> int {
+    if slot < 0 || slot >= conn.max_streams { return 0 }
     let rcap = conn.resp_cap
     return conn.state.lock(st => {
         let bl = st.stream_meta[slot * 8 + 4]
@@ -1616,6 +1630,7 @@ pub fn http2_slot_body_copy(conn: Http2Conn, slot: int, mut dst: u8_buf, off: in
 }
 
 pub fn http2_slot_header_find(conn: Http2Conn, slot: int, lower_name: str) -> int {
+    if slot < 0 || slot >= conn.max_streams { return -1 }
     let mh = conn.max_hdrs
     mut scratch = u8_buf(64)
     return conn.state.lock(st => {
@@ -1635,6 +1650,7 @@ pub fn http2_slot_header_find(conn: Http2Conn, slot: int, lower_name: str) -> in
 }
 
 pub fn http2_slot_header_copy(conn: Http2Conn, slot: int, hidx: int, mut dst: u8_buf, off: int) -> int {
+    if slot < 0 || slot >= conn.max_streams { return -1 }
     let mh = conn.max_hdrs
     return conn.state.lock(st => {
         mut out = -1

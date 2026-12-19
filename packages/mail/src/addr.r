@@ -177,7 +177,10 @@ fn mail_parse_addr_spec(raw_spec: str, name: str, group: str) -> MailAddress {
             if ch == 34 { in_q = 0 }
         } else {
             if ch == 34 { in_q = 1 }
-            else if ch == 64 { at = i }
+            else if ch == 64 {
+                if at >= 0 { return mail_addr_empty() }
+                at = i
+            }
         }
         i += 1
     }
@@ -187,8 +190,8 @@ fn mail_parse_addr_spec(raw_spec: str, name: str, group: str) -> MailAddress {
     let domain = mail_str_trim(str_from_u8(b, at + 1, n0 - (at + 1)))
     if len(local_raw) == 0 || len(domain) == 0 { return mail_addr_empty() }
 
-    // Reject CR/LF/NUL anywhere
-    if mail_has_crlf(local_raw) != 0 || mail_has_crlf(domain) != 0 { return mail_addr_empty() }
+    // Reject CR/LF/NUL/CTL anywhere
+    if mail_has_ctl(local_raw) != 0 || mail_has_ctl(domain) != 0 { return mail_addr_empty() }
 
     // Domain literal `[...]` must end with `]`
     mut db = u8_buf(len(domain) + 2)

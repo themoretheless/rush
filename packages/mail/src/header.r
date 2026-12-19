@@ -358,6 +358,9 @@ pub fn mail_header_unfold(val: str) -> str {
 }
 
 pub fn mail_header_fold(name: str, val: str, max_col0: int, mut out: MailBuf) {
+    if mail_header_name_valid(name) == 0 || mail_header_val_has_injection(val) != 0 {
+        return 0
+    }
     mut max_col = max_col0
     if max_col < 20 { max_col = 78 }
     if max_col > 998 { max_col = 998 }

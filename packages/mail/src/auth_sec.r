@@ -112,6 +112,7 @@ pub fn dkim_canon_body_relaxed(body: u8_buf, off: int, n: int, mut out: MailBuf)
     let start = out.len
     mut p = off
     let end = off + n
+    mut line = mail_buf_new(256)
     while p < end {
         mut eol = mail_find_crlf(body, p, end)
         mut next_p = end
@@ -122,7 +123,7 @@ pub fn dkim_canon_body_relaxed(body: u8_buf, off: int, n: int, mut out: MailBuf)
             else { eol = end }
         }
         // Collapse WSP sequences to single SP; drop trailing WSP
-        mut line = mail_buf_new((eol - p) + 4)
+        mail_buf_clear(line)
         mut in_wsp = 0
         mut i = p
         while i < eol {

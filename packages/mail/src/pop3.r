@@ -59,6 +59,7 @@ fn pop3_read_multiline(mut conn: MailConn, mut out: MailBuf) -> int {
         let n = mail_conn_read_line(conn, line, 65536)
         if n < 0 { return n }
         if n == 1 && (line.data[0] & 255) == 46 { break }
+        if raw.len + n + 2 > 16777216 { return mail_err_size() }
         if n > 0 { mail_buf_push_slice(raw, line.data, 0, n) }
         mail_buf_push_crlf(raw)
     }
@@ -202,7 +203,15 @@ pub fn pop3_connect(opts: Pop3Options) -> Pop3Client {
             mail_conn_close(c.conn)
             return c
         }
-        let _cr2 = pop3_capa(c)
+        // RFC 2595 §4: discard pre-STLS capabilities before re-querying
+        // (preserve greeting apop_timestamp because POP3 does not resend greeting after STLS)
+        c.caps = 0
+        c.sasl_mechs = ""
+        if pop3_capa(c) != 0 {
+            c.err = mail_err_tls()
+            mail_conn_close(c.conn)
+            return c
+        }
     }
     return c
 }

@@ -1040,7 +1040,9 @@ pub fn mail_conn_write_line(mut c: MailConn, line: str) -> int {
     if n > 0 { let _w = u8_write_str(b, 0, line) }
     b[n] = 13
     b[n + 1] = 10
-    return mail_conn_write_all(c, b, 0, n + 2)
+    let rc = mail_conn_write_all(c, b, 0, n + 2)
+    buf_fill(b, 0)
+    return rc
 }
 
 // Ensures at least 1 plaintext byte is available in active buffer (cbuf if compressed, else rbuf).

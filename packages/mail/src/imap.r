@@ -165,6 +165,7 @@ fn imap_read_line_and_lit(mut conn: MailConn, mut out_line: MailBuf, mut out_lit
 // Sends `<tag> <cmd>\r\n`, collects untagged lines into `untagged` and any literal bytes into `lit_buf`.
 // Returns 0 if tagged OK, mail_err_server() if NO/BAD, or negative transport error.
 pub fn imap_exec(mut c: ImapClient, cmd: str, mut untagged: MailStrList, mut lit_buf: MailBuf) -> int {
+    if mail_has_ctl(cmd) != 0 { return mail_err_injection() }
     let tag = imap_next_tag(c)
     let _w = mail_conn_write_line(c.conn, mail_cat3(tag, " ", cmd))
     mut line = mail_buf_new(512)
@@ -259,7 +260,13 @@ pub fn imap_connect(opts: ImapOptions) -> ImapClient {
         }
         c.tls_active = 1
         // Refresh CAPABILITY after TLS upgrade (RFC 2595 §3.1)
-        let _cr2 = imap_capability(c)
+        c.caps = 0
+        c.auth_mechs = ""
+        if imap_capability(c) != 0 {
+            c.err = mail_err_tls()
+            mail_conn_close(c.conn)
+            return c
+        }
     }
     return c
 }
@@ -305,6 +312,8 @@ pub fn imap_authenticate(mut c: ImapClient, mech: int, user: str, pass_or_tok: s
 
     mut line = mail_buf_new(512)
     mut login_step = 0
+    let is_scram = (mech == sasl_mech_scram_sha256() || mech == sasl_mech_scram_sha256_plus())
+    mut sc_verified = 0
     while 1 {
         mail_buf_clear(line)
         let ln = mail_conn_read_line(c.conn, line, 8192)
@@ -322,7 +331,7 @@ pub fn imap_authenticate(mut c: ImapClient, mech: int, user: str, pass_or_tok: s
                 let _w = mail_conn_write_line(c.conn, sasl_cram_md5_respond(chal, user, pass_or_tok))
             } else if mech == sasl_mech_digest_md5() {
                 let _w = mail_conn_write_line(c.conn, sasl_digest_md5_respond(chal, user, pass_or_tok, "imap", c.conn.host, sasl_gen_nonce()))
-            } else if mech == sasl_mech_scram_sha256() || mech == sasl_mech_scram_sha256_plus() {
+            } else if is_scram {
                 if sc_step == 0 {
                     let _w = mail_conn_write_line(c.conn, sasl_scram_client_first(sc))
                     sc_step = 1
@@ -333,6 +342,7 @@ pub fn imap_authenticate(mut c: ImapClient, mech: int, user: str, pass_or_tok: s
                     sc_step = 2
                 } else {
                     if sasl_scram_verify_server_final(sc, chal) == 0 { return mail_err_security() }
+                    sc_verified = 1
                     let _w = mail_conn_write_line(c.conn, "")
                 }
             } else {
@@ -340,6 +350,7 @@ pub fn imap_authenticate(mut c: ImapClient, mech: int, user: str, pass_or_tok: s
             }
         } else if mail_str_starts_ci(s, mail_cat2(tag, " ")) != 0 {
             if mail_str_starts_ci(s, mail_cat2(tag, " OK")) != 0 {
+                if is_scram && sc_verified == 0 { return mail_err_security() }
                 let _cr = imap_capability(c)
                 return 0
             }
