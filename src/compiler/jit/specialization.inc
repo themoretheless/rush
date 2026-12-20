@@ -541,7 +541,7 @@
     stp x9, xzr, [sp, #-16]!
     ldr x10, [x19, #COMP_DECL_RET]
     str x10, [x19, #COMP_EXPECTED_TY]
-    bl .Lparse_block            // w0 = tail expr ty (or TY_INT)
+    bl .Lparse_body             // w0 = tail expr ty (or TY_INT)
     ldp x9, xzr, [sp], #16
     str x9, [x19, #COMP_EXPECTED_TY]
     bl .Lvalidate_return

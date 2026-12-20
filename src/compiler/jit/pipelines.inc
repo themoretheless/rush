@@ -874,7 +874,7 @@
     str w7, [x3, #LOC_TY_OFF]
 180:
 
-    bl .Lparse_expr             // w0 = expr_ty
+    bl .Lparse_body_expr             // w0 = expr_ty
     mov w3, w0
     ldr x4, [sp, #200]
     cmp x4, #1                  // STG_MAP

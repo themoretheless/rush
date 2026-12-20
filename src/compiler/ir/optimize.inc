@@ -5,12 +5,15 @@
 
 // x0 = node address -> x0 = the (up to four) values it reads, packed as u16.
 // A select reads the operands of its compare: flags never outlive one node.
-// Phi operands belong to the edges and are not listed. Uses x9, x10.
+// A call writes constants into the argument registers itself. Phi operands
+// belong to the edges and are not listed. Gaps are zero. Uses x9, x10.
 .Lir_operands:
     ldrb w9, [x0, #N_OP]
     ldr x10, [x0, #N_A]
     cmp w9, #IR_PHI
     b.eq 1f
+    cmp w9, #IR_CALL
+    b.eq 3f
     cmp w9, #IR_SELECT
     mov x0, x10
     b.eq 2f
@@ -24,6 +27,21 @@
     ldr w9, [x9, #N_A]          // both compare operands
     lsr x10, x10, #16
     orr x0, x9, x10, lsl #32
+    ret
+3:
+    mov w0, #4
+4:
+    and x9, x10, #0xFFFF
+    IR_NODE x9, x9
+    ldrb w9, [x9, #N_OP]
+    cmp w9, #IR_FCONST          // IR_CONST, IR_FCONST, and no argument at all
+    b.hi 5f
+    and x10, x10, #~0xFFFF
+5:
+    ror x10, x10, #16
+    subs w0, w0, #1
+    b.ne 4b
+    mov x0, x10
     ret
 
 // Same for the terminator of the block at x0; constants to return need no register

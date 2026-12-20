@@ -475,7 +475,7 @@
     mov x24, x0                 // sub sp, sp, #16 placeholder
     EMIT 0xD10043FF
 
-    bl .Lparse_block
+    bl .Lparse_body
     mov w25, w0                 // tail_ty
     cmp w25, #TY_FLOAT
     b.ne 1f

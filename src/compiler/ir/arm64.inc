@@ -8,6 +8,7 @@
 #define FIX_END                 0xFFFD  // behind the nest
 #define FIX_TRAP                0xFFFE  // division by zero
 #define FIX_RET                 0xFFFF  // the epilogue
+#define FIX_CALL                0x10000 // + specialization: a call, resolved with the program's other calls
 // Kinds of out-of-line code
 #define STUB_ZERO_INT           0
 #define STUB_ZERO_FP            1
@@ -34,7 +35,7 @@
     .long 0x9AC02000, 0x9AC02800                        // lslv, asrv
     .long 0xD3400000, 0x9340FC00, 0xD340FC00            // lsl, asr, lsr by a constant
     .long 0, 0, 0                                       // divp2, modp2, iabs
-    .long 0, 0, 0, 0, 0, 0, 0, 0, 0, 0                  // icmp .. divchk
+    .long 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0               // icmp .. call
     .long 0x1E602800, 0x1E603800, 0x1E600800, 0x1E601800 // fadd, fsub, fmul, fdiv
     .long 0x1E61C000, 0x1F400000, 0x1F408000            // fsqrt, fmadd, fmsub
     .long 0x1E614000, 0x1E60C000                        // fneg, fabs
@@ -395,6 +396,144 @@
     OUT
     ret
 
+// Give back x21..x26 where the nest borrowed them (IR_SAVED)
+.Lia_unsave:
+    ldr x9, [x28, #IR_SAVED]
+    cbz x9, 1f
+    WORD w0, 0xA8C16BF9         // ldp x25, x26, [sp], #16
+    OUT
+    WORD w0, 0xA8C163F7         // ldp x23, x24, [sp], #16
+    OUT
+    WORD w0, 0xA8C15BF5         // ldp x21, x22, [sp], #16
+    OUT
+1:
+    ret
+
+// Does node x22 hold a value the call at position w24 would lose: live on
+// both sides of it, in a register a callee is free to use? -> w0 = the
+// register, + 32 for a float one, or -1. Leaf, uses x9..x12.
+.Lia_kept:
+    ldrb w9, [x22, #N_FLAGS]
+    ldrb w0, [x22, #N_REG]
+    ldrb w10, [x22, #N_TY]
+    ldp w11, w12, [x22, #N_START]
+    tbz w9, #0, 2f              // NF_LIVE
+    cmp w11, w24
+    ccmp w24, w12, #2, lo
+    b.hi 2f
+    cmp w10, #IR_T_FP
+    b.eq 1f
+    b.hi 2f
+    cmp w0, #18                 // x21..x26 come back, zero and no register need nothing
+    b.hs 2f
+    ret
+1:
+    cmp w0, #31
+    b.hi 2f
+    add w0, w0, #32
+    ret
+2:
+    mov w0, #-1
+    ret
+
+// The call x21. What must outlast it waits on the stack, 16 bytes each to
+// keep sp aligned. The arguments go to x0..x3 as if at once, a float as its
+// bits; the result comes back in x0, a float one in d0 as well.
+.Lia_call:
+    IR_ENTER
+    ldr w24, [x21, #N_START]
+    mov w25, #0xF81F0000
+    movk w25, #0x0FE0           // str xt, [sp, #-16]!
+    mov w20, #1
+1:
+    ldr x9, [x28, #IR_NNODES]
+    cmp x20, x9
+    b.hs 2f
+    IR_NODE x22, x20
+    add w20, w20, #1
+    bl .Lia_kept
+    tbnz w0, #31, 1b
+    and w9, w0, #31
+    lsr w10, w0, #5
+    orr w0, w25, w9
+    orr w0, w0, w10, lsl #26    // dt
+    OUT
+    b 1b
+2:
+    str xzr, [x28, #IR_NMOVES]
+    ldrb w23, [x21, #N_AUX]
+    mov w20, #0
+3:
+    cmp w20, w23
+    b.hs 5f
+    add x9, x21, #N_A
+    ldrh w1, [x9, x20, lsl #1]
+    IR_NODE x9, x1
+    ldrb w10, [x9, #N_OP]
+    ldrb w11, [x9, #N_TY]
+    cmp w10, #IR_FCONST
+    ccmp w11, #IR_T_FP, #0, hi
+    b.eq 4f                     // a float in a register: below
+    mov w0, w20
+    bl .Lia_move
+4:
+    add w20, w20, #1
+    b 3b
+5:
+    bl .Lia_resolve_moves
+    mov w20, #0
+6:
+    cmp w20, w23
+    b.hs 8f
+    add x9, x21, #N_A
+    ldrh w1, [x9, x20, lsl #1]
+    IR_NODE x9, x1
+    ldrb w10, [x9, #N_OP]
+    ldrb w11, [x9, #N_TY]
+    ldrb w12, [x9, #N_REG]
+    cmp w10, #IR_FCONST
+    ccmp w11, #IR_T_FP, #0, hi
+    b.ne 7f
+    movz w0, #0x9E66, lsl #16   // fmov xd, dn
+    orr w0, w0, w12, lsl #5
+    orr w0, w0, w20
+    OUT
+7:
+    add w20, w20, #1
+    b 6b
+8:
+    ldr w1, [x21, #N_IMM]
+    orr w1, w1, #FIX_CALL
+    bl .Lia_fix
+    movz w0, #0x9400, lsl #16   // bl
+    OUT
+    ldrb w9, [x21, #N_REG]
+    ldrb w10, [x21, #N_TY]
+    cmp w9, #31
+    b.hs 9f                     // nobody reads the result
+    cbz w9, 9f                  // wanted where it is
+    add w0, w9, w10, lsl #5
+    lsl w1, w10, #5
+    bl .Lia_mov
+9:
+    mov w25, #0xF8410000
+    movk w25, #0x07E0           // ldr xt, [sp], #16
+    ldr x20, [x28, #IR_NNODES]
+10:
+    sub w20, w20, #1
+    cbz w20, 11f
+    IR_NODE x22, x20
+    bl .Lia_kept
+    tbnz w0, #31, 10b
+    and w9, w0, #31
+    lsr w10, w0, #5
+    orr w0, w25, w9
+    orr w0, w0, w10, lsl #26
+    OUT
+    b 10b
+11:
+    IR_LEAVE
+
 // Access the frame slot w0: w1 = register | SLOT_LOAD | SLOT_FP
 .Lia_slot:
     add w9, w0, #1
@@ -531,6 +670,15 @@
     str xzr, [x28, #IR_ORIGINAL]
     ldr x9, [x28, #IR_NBLOCKS]
     str x9, [x28, #IR_STOP]
+    ldr x9, [x28, #IR_SAVED]
+    cbz x9, 1f
+    WORD w0, 0xA9BF5BF5         // stp x21, x22, [sp, #-16]!
+    OUT
+    WORD w0, 0xA9BF63F7         // stp x23, x24, [sp, #-16]!
+    OUT
+    WORD w0, 0xA9BF6BF9         // stp x25, x26, [sp, #-16]!
+    OUT
+1:
     mov w20, #1
 .Lie_block:
     ldr x9, [x28, #IR_STOP]
@@ -664,6 +812,7 @@
     lsl w0, w0, #5              // x0 or d0
     bl .Lia_move
     bl .Lia_resolve_moves
+    bl .Lia_unsave              // what the return jumps to need not be an epilogue
     mov w1, #FIX_RET
     bl .Lia_fix
     mov w0, #0x14000000
@@ -714,6 +863,7 @@
     b 1b
 7:
     bl .Lia_resolve_moves
+    bl .Lia_unsave
     ldr x9, [x28, #IR_NSTUBS]   // does anything follow the last block?
     ldp x10, x11, [x28, #IR_TRAP]
     orr x9, x9, x10
@@ -782,6 +932,7 @@
     mov w0, w10
     lsr x10, x10, #32
     tbnz w10, #15, 5b
+    tbnz w10, #16, 5b
     tst w10, #FIX_SLOW
     and x10, x10, #(FIX_SLOW - 1)
     IR_BLOCK x9, x10
@@ -849,6 +1000,8 @@
     b.eq .Lie_header
     cmp w9, #IR_DIVCHK
     b.eq .Lie_divisor
+    cmp w9, #IR_CALL
+    b.eq .Lie_call
     cmp w9, #IR_DIVP2
     b.eq .Lie_div_pow2
     cmp w9, #IR_MODP2
@@ -872,6 +1025,10 @@
     ldp x22, x23, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
+
+.Lie_call:
+    bl .Lia_call
+    b .Lie_done
 
 .Lie_livein:
     mov w0, w1

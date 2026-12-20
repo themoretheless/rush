@@ -1,6 +1,7 @@
 // =========================================================================
 // Statements. They move the cursor, write IR_CUR and open blocks. Only
-// scalar and buffer statements are known; the rest ends the attempt.
+// scalar and buffer statements and plain calls are known; the rest ends the
+// attempt.
 // =========================================================================
 
 // Same as .Lir_write for a name bound here
@@ -65,6 +66,12 @@
 .Lips_done:
     IR_LEAVE
 
+// name(arguments), run for what it does: its value is dropped
+.Lips_call:
+    bl .Lirp_expr
+    bl .Lirp_value
+    b .Lips_done
+
 // let [mut] name [: type] = value
 .Lips_let:
     bl .Ladvance
@@ -114,6 +121,8 @@
 .Lips_assign:
     bl .Lpeek_next_kind
     mov w21, w0                 // operator token
+    cmp w0, #TOK_LPAREN
+    b.eq .Lips_call
     IS_ONE_OF w0, TOK_LBRACKET, TOK_DOT
     b.eq .Lips_place
     bl .Lis_assign_tok
@@ -181,21 +190,25 @@
 // w22 = structure, w23 = field type, w24 = its number, w21 = operator
 .Lips_field:
     bl .Ladvance
+    cmp w21, #TOK_EQ
+    b.eq 1f
+    cmp w23, #TY_FLOAT
+    b.hi .Lir_bail
+    // The old value is read before the right side, which may call, runs
+    mov w0, w22
+    mov w1, w23
+    mov w2, w24
+    bl .Lir_get
+    mov w25, w0
+1:
     bl .Lirp_expr
     bl .Lirp_value
     cmp w1, w23
     b.ne .Lir_bail
     cmp w21, #TOK_EQ
     b.eq 2f
-    cmp w23, #TY_FLOAT
-    b.hi .Lir_bail
-    mov w25, w0
-    mov w0, w22
-    mov w1, w23
-    mov w2, w24
-    bl .Lir_get
-    mov w1, w0
-    mov w2, w25
+    mov w2, w0
+    mov w1, w25
     mov w3, w23
     mov w0, w21
     mov w4, w23
@@ -622,6 +635,8 @@
     ldr w0, [x23, #TOK_SIZE]
     cmp w0, #TOK_KW_IN
     b.eq 2f
+    cmp w0, #TOK_LPAREN
+    b.eq 7f
     bl .Lis_assign_tok
     cbz w0, 5f
 2:
@@ -649,6 +664,15 @@
     add x21, x21, #1
     add x23, x23, #TOK_SIZE
     b 1b
+7:
+    // A function of the program may write whatever it can reach
+    mov x0, x23
+    bl .Lfind_fn
+    tbnz x0, #63, 5b
+    ldr x9, [sp]
+    orr x9, x9, #3
+    str x9, [sp]
+    b 5b
 6:
     mov x0, x24
     ldr x1, [sp]

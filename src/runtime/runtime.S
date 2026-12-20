@@ -3,6 +3,18 @@
 // The loader maps zero-filled pages on demand and reclaims them at dlclose.
 // Only the prefix actually touched by an execution needs to be cleared.
 #define ARENA_SLAB_BYTES (32 * 1024 * 1024)
+// A thread of an execution with a task group bumps a chunk of its own and
+// meets the other threads only when the chunk runs out. The record lives
+// behind a thread key and outlives executions; the epoch tells it that its
+// chunk went with the previous one.
+#define TLAB_CUR                0
+#define TLAB_END                8
+#define TLAB_EPOCH              16
+#define TLAB_NEXT               24      // size of the next chunk
+#define TLAB_SIZE               32
+#define TLAB_FIRST_CHUNK        4096    // doubles up to TLAB_LAST_CHUNK
+#define TLAB_LAST_CHUNK         (256 * 1024)
+#define TLAB_MAX_REQUEST        2048    // larger requests go to the shared arena
 .zerofill __DATA,__bss,_g_arena_primary,ARENA_SLAB_BYTES,6
 
 .section __DATA,__data
@@ -27,6 +39,8 @@ _g_exec_lock:       .long 0
 _g_arena_lock:      .long 0
 .p2align 3
 _g_arena_head:      .quad 0
+_g_arena_epoch:     .quad 1     // executions the arena has served, plus one
+_g_tlab_key1:       .quad 0     // thread key of the chunk records plus one, 0 until made
 // Overflow (base, used, capacity) must remain adjacent for the serial path.
 _g_arena_prim_used: .quad 0
 _g_arena_ovf_base:  .quad 0
@@ -2133,6 +2147,119 @@ _rush_asm_arena_alloc:
     ldp x29, x30, [sp], #48
     ret
 
+// void *.Ltlab_alloc(size_t x0_bytes): _rush_asm_arena_alloc for a thread of
+// an execution with a task group. No atomics on the way: the chunk is this
+// thread's alone, cut from the shared arena, so its bytes start at zero too.
+.Ltlab_alloc:
+    sub x9, x0, #1
+    cmp x9, #TLAB_MAX_REQUEST
+    b.hs _rush_asm_arena_alloc  // zero or large
+    add x0, x0, #15
+    and x0, x0, #-16
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    adrp x9, _g_tlab_key1@PAGE
+    ldr x0, [x9, _g_tlab_key1@PAGEOFF]
+    cbz x0, .Ltlab_first
+    sub x0, x0, #1
+    bl _pthread_getspecific
+    mov x20, x0
+    cbz x0, .Ltlab_first
+.Ltlab_bump:
+    ldp x10, x11, [x20, #TLAB_CUR]
+    ldr x12, [x20, #TLAB_EPOCH]
+    adrp x9, _g_arena_epoch@PAGE
+    ldr x9, [x9, _g_arena_epoch@PAGEOFF]
+    cmp x12, x9
+    b.ne .Ltlab_stale
+    add x13, x10, x19
+    cmp x13, x11
+    b.hi .Ltlab_refill
+    str x13, [x20, #TLAB_CUR]
+    mov x0, x10
+.Ltlab_ret:
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+.Ltlab_stale:
+    mov x10, #TLAB_FIRST_CHUNK
+    stp x9, x10, [x20, #TLAB_EPOCH]
+.Ltlab_refill:
+    ldr x0, [x20, #TLAB_NEXT]
+    lsl x9, x0, #1
+    mov x10, #TLAB_LAST_CHUNK
+    cmp x9, x10
+    csel x9, x9, x10, ls
+    str x9, [x20, #TLAB_NEXT]
+    stp xzr, x0, [x20, #TLAB_CUR] // the end slot keeps the size over the call
+    bl _rush_asm_arena_alloc
+    ldr x10, [x20, #TLAB_END]
+    cbz x0, .Ltlab_empty
+    add x11, x0, x10
+    add x12, x0, x19
+    stp x12, x11, [x20, #TLAB_CUR]
+    b .Ltlab_ret
+.Ltlab_empty:
+    str xzr, [x20, #TLAB_END]   // out of memory: nothing to bump
+    b .Ltlab_ret
+// This thread has no record yet, or the process has no key yet. Without
+// either the shared arena serves the request.
+.Ltlab_first:
+    bl .Ltlab_thread_init
+    mov x20, x0
+    cbnz x0, .Ltlab_bump
+    mov x0, x19
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    b _rush_asm_arena_alloc
+
+// -> x0 = this thread's zeroed record, or 0
+.Ltlab_thread_init:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    adrp x0, _g_arena_lock@PAGE
+    add x0, x0, _g_arena_lock@PAGEOFF
+    bl _os_unfair_lock_lock
+    adrp x9, _g_tlab_key1@PAGE
+    ldr x19, [x9, _g_tlab_key1@PAGEOFF]
+    cbnz x19, 1f
+    add x0, sp, #24             // pthread_key_t
+    adrp x1, _free@GOTPAGE
+    ldr x1, [x1, _free@GOTPAGEOFF] // the record goes with its thread
+    bl _pthread_key_create
+    cbnz w0, 1f
+    ldr x19, [sp, #24]
+    add x19, x19, #1
+    adrp x9, _g_tlab_key1@PAGE
+    add x9, x9, _g_tlab_key1@PAGEOFF
+    stlr x19, [x9]
+1:
+    adrp x0, _g_arena_lock@PAGE
+    add x0, x0, _g_arena_lock@PAGEOFF
+    bl _os_unfair_lock_unlock
+    mov x0, #0
+    cbz x19, 3f
+    mov x0, #1
+    mov x1, #TLAB_SIZE
+    bl _calloc
+    cbz x0, 3f
+    str x0, [sp, #24]
+    mov x1, x0
+    sub x0, x19, #1
+    bl _pthread_setspecific
+    mov w9, w0
+    ldr x0, [sp, #24]
+    cbz w9, 3f
+    bl _free                    // the key did not take it
+    mov x0, #0
+3:
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // void _rush_asm_arena_reset(void)
 .globl _rush_asm_arena_reset
 _rush_asm_arena_reset:
@@ -2156,6 +2283,10 @@ _rush_asm_arena_reset:
     str xzr, [x19]
 
 .Lar_free_ovf:
+    adrp x9, _g_arena_epoch@PAGE
+    ldr x10, [x9, _g_arena_epoch@PAGEOFF]
+    add x10, x10, #1            // every thread's chunk is gone
+    str x10, [x9, _g_arena_epoch@PAGEOFF]
     adrp x9, _g_arena_ovf_base@PAGE
     add x9, x9, _g_arena_ovf_base@PAGEOFF
     str xzr, [x9]
@@ -2204,7 +2335,8 @@ _rush_jit_buf_alloc:
     adr x16, .Lregion_alloc
     b .Lba_region
 1:
-    cbnz x19, _rush_asm_buf_alloc
+    adr x16, .Ltlab_alloc
+    cbnz x19, .Lba_region
     adr x16, .Lreg_dispatch
     b .Lba_region
 
@@ -2224,8 +2356,8 @@ _rush_jit_struct_alloc:
     lsl x0, x0, #3
     b .Lregion_alloc
 1:
-    cbnz x19, _rush_asm_struct_alloc
     lsl x0, x0, #3
+    cbnz x19, .Ltlab_alloc
     b .Lreg_dispatch
 
 // int64_t *_rush_jit_atomic_alloc(int64_t x0_init)

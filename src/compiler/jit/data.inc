@@ -159,6 +159,15 @@
 #define COMP_ABORT_FP           3696  // compile driver frame RUSH_STACK_GUARD unwinds to
 #define COMP_ABORT_REGS         3704  // the driver's x20..x28 at that point (72 bytes)
 #define COMP_REDUCTIONS         3776  // loops .Lreduce_induction has collapsed so far
+// Which locals every path has declared (jit/symbols.inc, LOC_UNDECL_BIT)
+#define COMP_FLOW_EXIT          3784  // 1 after return/break/continue until the enclosing block ends
+#define COMP_BLOCK_PRE          3792  // slots declared on every path where the innermost branch or loop began
+#define COMP_BLOCK_END          3800  // slots declared where the latest block or if-chain ended (all ones: no way out)
+#define COMP_RETYPED            3808  // slots whose type a `let` changed in place since the current else-arm began
+#define COMP_SHADOWS            3816  // slots that took a name over for another type until their block ends
+#define COMP_LOOP_KEEP          3824  // counters the current loop stored before its first test
+#define COMP_SHADOW_SEQ         3832  // names taken over so far: a loop that did it is not for the loop backend
+#define COMP_CALL_SEQ           3840  // plain calls of program functions compiled so far (COMP_CALL_HINTS)
 // AOT placeholder words: kind in the high half, COMP_AOT_EXTERNALS index in the low half
 #define AOT_CALL                0x0200
 #define AOT_LITERAL             0x0201
@@ -173,6 +182,15 @@
 #define TRAIT_DYN_SID_OFF       24
 #define TRAIT_NTPARAMS_OFF      32
 #define TRAIT_SIZE              1024
+// The specialization each plain call went to, for the loop backend, which
+// reads the tokens of a loop a second time. Direct mapped by token index.
+#define COMP_CALL_HINTS         5111808 // 0x4E0000: 512 * 16 = 8192B
+#define CALL_HINTS              512
+#define HINT_TOK                0       // u32 token of the function name
+#define HINT_SPEC               4       // u16 specialization the call went to
+#define HINT_RET                6       // u16 type of the result as the call saw it
+#define HINT_SEQ                8       // u32 COMP_CALL_SEQ when written, never 0
+#define HINT_SCOPE              12      // u32 COMP_SCOPE_PTR: which body was being compiled
 #define COMP_IR_OFF             5242880 // 1 MiB working area of the loop backend (ir/data.inc)
 #define COMP_SIZE               6291456
 

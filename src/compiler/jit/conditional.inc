@@ -17,7 +17,7 @@
     ret
 .Lif_normal:
     ldr x9, [x19, #COMP_EXPECTED_TY]
-    sub sp, sp, #32
+    sub sp, sp, #48
     str x9, [sp, #0]
     str xzr, [x19, #COMP_EXPECTED_TY]
     bl .Lparse_expr
@@ -26,13 +26,20 @@
     str x9, [x19, #COMP_EXPECTED_TY]
     bl .Lemit_cbz_or_fuse_cset
     mov x20, x0                 // patch_else
+    ldr x9, [x19, #COMP_FLOW_EXIT]
+    str x9, [sp, #40]           // whether this point can be reached
     bl .Lsave_moved_mask
     str x0, [sp, #8]            // pre_moved_mask
     bl .Lparse_block
     mov w22, w0                 // preserve the then-arm type
+    ldr x9, [x19, #COMP_BLOCK_END]
+    str x9, [sp, #24]           // then_declared
     mov w0, #TOK_KW_ELSE
     bl .Lmatch
     cbz w0, 1f
+    ldr x9, [x19, #COMP_RETYPED]
+    str x9, [sp, #32]           // retyped before the else-arm
+    str xzr, [x19, #COMP_RETYPED]
     bl .Lsave_moved_mask
     str x0, [sp, #16]           // then_moved_mask
     ldr x0, [sp, #8]
@@ -77,6 +84,34 @@
 5:
     ldr x0, [sp, #16]
     bl .Lmerge_moved_mask
+    // What both arms of a statement declared is declared from here on. An
+    // arm that cannot fall through declares everything; a local the
+    // else-arm gave another type is not the one the then-arm left. An
+    // expression may sit where only some paths evaluate it, and joins nothing.
+    ldr x10, [x19, #COMP_RETYPED]
+    ldr x9, [sp, #32]
+    orr x9, x9, x10
+    str x9, [x19, #COMP_RETYPED]
+    ldr x9, [sp, #40]
+    str x9, [x19, #COMP_FLOW_EXIT]  // an else-if may have ended every path of its own
+    cbnz w23, 51f
+    ldr x0, [x19, #COMP_BLOCK_END]
+    ldr x9, [sp, #24]
+    cmn x9, #1
+    b.eq 50f
+    and x0, x0, x9
+    bic x0, x0, x10
+50:
+    cmn x0, #1
+    b.ne 53f
+    mov x9, #1
+    str x9, [x19, #COMP_FLOW_EXIT]
+    b 51f
+53:
+    bl .Ldeclare_mask
+51:
+    bl .Ldeclared_mask
+    str x0, [x19, #COMP_BLOCK_END]
     bl .Lcur_word
     mov x1, x0
     mov x0, x21
@@ -95,9 +130,11 @@
     mov x0, x20
     mov w2, #1
     bl .Lpatch_word
+    bl .Ldeclared_mask          // an else-if hands this to the if before it
+    str x0, [x19, #COMP_BLOCK_END]
 4:
     ldr x9, [sp, #0]
-    add sp, sp, #32
+    add sp, sp, #48
     str x9, [x19, #COMP_EXPECTED_TY]
     mov w0, w22
     ldp x22, x23, [sp, #32]

@@ -454,6 +454,10 @@
     cmp w21, #TOK_EQ
     b.eq .Lpe_eq
     tbnz w9, #1, .Lpe_moved_err
+    tbz w9, #2, .Lpe_declared
+    mov x1, x20
+    bl .Lundeclared_use         // a compound op reads the old value
+.Lpe_declared:
     // For TY_INT compound ops, try imm12 fast-path or evaluate RHS first to avoid stack push/pop.
     cbnz w23, .Lpe_load_then_compound
     cmp w21, #TOK_PLUS_EQ

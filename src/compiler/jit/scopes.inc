@@ -1,6 +1,10 @@
 // Parse `scope { ... }`: structured concurrency barrier that waits all inner spawns,
 // temporarily borrows outer mut locals as deep readonly, and restores them on exit.
+// What it declares ends with it (.Lparse_guarded).
 .Lparse_scope:
+    adr x9, .Lscope_body
+    b .Lparse_guarded
+.Lscope_body:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     sub sp, sp, #304

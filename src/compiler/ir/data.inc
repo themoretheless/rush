@@ -1,8 +1,9 @@
 // =========================================================================
 // Loop backend. The single-pass generator compiles a loop first; if every
-// construct in it is a scalar or buffer operation, the same tokens are read
-// again into an SSA graph and the loop is replaced by code with values kept
-// in registers. Anything else leaves the first version untouched.
+// construct in it is a scalar or buffer operation or a plain call of a
+// function of the program, the same tokens are read again into an SSA graph
+// and the loop is replaced by code with values kept in registers. Anything
+// else leaves the first version untouched.
 //
 //   graph.inc     nodes, folding, value numbering
 //   blocks.inc    blocks, edges, phis, loops
@@ -51,7 +52,15 @@
 #define IR_STOP                 248     // block the current pass ends in front of
 #define IR_OWNER                256     // u16[64]: node holding each register (32 int, 32 float)
 #define IR_MOVES                384     // 16B records: dst, src, kind, imm
+#define IR_CALLSEQ              1920    // COMP_CALL_SEQ before the first pass compiled the nest
+#define IR_NCALLS               1928
+#define IR_SAVED                1936    // 1 = the nest borrows x21..x26 and gives them back
+#define IR_NARGS                1944    // parameters + 1 while a called function is written out in place
+#define IR_INLINED              1952    // functions written out in place in this attempt
+#define IR_NOINLINE             1960    // 1 = this attempt leaves every call a call
 #define IR_CUR                  2048    // u16[80]: value of every slot at this point
+#define IR_CALLS                2304    // u16[IR_MAX_CALLS]: the calls of the nest
+#define IR_ARGS                 3328    // LocalEntry[4] of those parameters; LOC_SLOT_OFF = the argument's node
 
 #define IR_NODES                0x1000
 #define IR_BLOCKS               0x41000
@@ -75,6 +84,8 @@
 #define IR_MAX_FIX              2048
 #define IR_MAX_STUBS            1024
 #define IR_MAX_MOVES            96
+#define IR_MAX_CALLS            512
+#define IR_INLINE_TOKENS        48      // longest expression written out in place of a call
 #define IR_HASH_SIZE            2048
 #define IR_SNAP_SIZE            160
 
@@ -198,28 +209,29 @@
 #define IR_PUT                  27      // A structure, B value, aux number, imm memory before
 #define IR_NULLCHK              28      // A pointer, imm next check
 #define IR_DIVCHK               29      // A = divisor
-#define IR_FADD                 30
-#define IR_FSUB                 31
-#define IR_FMUL_                32
-#define IR_FDIV                 33
-#define IR_FSQRT                34
-#define IR_FMADD                35      // C + A * B
-#define IR_FMSUB                36      // C - A * B
-#define IR_FNEG                 37
-#define IR_FABS                 38
-#define IR_ITOF                 39
-#define IR_FTOI                 40
+#define IR_CALL                 30      // A..D = arguments, aux = how many, imm = specialization
+#define IR_FADD                 31
+#define IR_FSUB                 32
+#define IR_FMUL_                33
+#define IR_FDIV                 34
+#define IR_FSQRT                35
+#define IR_FMADD                36      // C + A * B
+#define IR_FMSUB                37      // C - A * B
+#define IR_FNEG                 38
+#define IR_FABS                 39
+#define IR_ITOF                 40
+#define IR_FTOI                 41
 // Produced by instruction selection only
-#define IR_ADDI                 41
-#define IR_SUBI                 42
-#define IR_ANDI                 43
-#define IR_ORI                  44
-#define IR_XORI                 45
-#define IR_MVN                  46      // B = operand
-#define IR_MADD                 47      // C + A * B
-#define IR_MSUB                 48      // C - A * B
-#define IR_MULH                 49      // upper half of A * B, signed
-#define IR_NOPS                 50
+#define IR_ADDI                 42
+#define IR_SUBI                 43
+#define IR_ANDI                 44
+#define IR_ORI                  45
+#define IR_XORI                 46
+#define IR_MVN                  47      // B = operand
+#define IR_MADD                 48      // C + A * B
+#define IR_MSUB                 49      // C - A * B
+#define IR_MULH                 50      // upper half of A * B, signed
+#define IR_NOPS                 51
 
 // Element kinds of IR_LOAD / IR_STORE
 #define EK_I64                  0
@@ -278,7 +290,7 @@
 // "ls" when operation \reg happens exactly where it was written
 .macro IS_PINNED reg
     sub w17, \reg, #IR_STORE
-    cmp w17, #(IR_DIVCHK - IR_STORE)
+    cmp w17, #(IR_CALL - IR_STORE)
 .endm
 
 // "ls" when operation \reg reads memory that can be written

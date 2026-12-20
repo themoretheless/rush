@@ -1,5 +1,9 @@
 // Parse `region { ... }` -> returns w0 = scalar result ty (TY_INT or TY_FLOAT)
+// What it declares ends with it (.Lparse_guarded).
 .Lparse_region:
+    adr x9, .Lregion_body
+    b .Lparse_guarded
+.Lregion_body:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x20, x21, [sp, #16]

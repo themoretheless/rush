@@ -15,8 +15,11 @@
 #define D_SCOPE                 48
 #define D_POS                   56
 #define D_FN_HIGH               64
+#define D_SHADOWS               72
 #define D_TYPES                 80      // u32[64]
-#define D_SIZE                  336
+#define D_CALLSEQ               336     // plain calls and specializations before the loop
+#define D_NSPECS                344
+#define D_SIZE                  352
 
 // Unlabelled loop statement at the cursor; w0 = its keyword token
 .Lir_loop:
@@ -43,6 +46,11 @@
     ldr x9, [x19, #COMP_POS]
     ldr x11, [x19, #COMP_FN_HIGH]
     stp x9, x11, [sp, #D_POS]
+    ldr x9, [x19, #COMP_SHADOW_SEQ]
+    str x9, [sp, #D_SHADOWS]
+    ldr x9, [x19, #COMP_CALL_SEQ]
+    ldr x11, [x19, #COMP_NSPECS]
+    stp x9, x11, [sp, #D_CALLSEQ]
     ldr x11, [x19, #COMP_SCOPE_PTR]
     add x12, sp, #D_TYPES
 1:
@@ -101,6 +109,12 @@
     ldr x10, [sp, #D_REDUCTIONS]
     cmp x9, x10
     b.ne .Lil_leave
+    // A name the loop took over for another type is retired by now: the
+    // second parse would find the outer variable under it.
+    ldr x9, [x19, #COMP_SHADOW_SEQ]
+    ldr x10, [sp, #D_SHADOWS]
+    cmp x9, x10
+    b.ne .Lil_leave
     ldr x9, [x19, #COMP_SCOPE_N]
     cmp x9, #64
     b.hi .Lil_leave
@@ -117,6 +131,8 @@
     b.eq 7b
     b .Lil_leave
 8:
+    mov w0, #0
+.Lil_again:
     bl .Lil_start
     bl .Lirp_stmt
     ldr x9, [x19, #COMP_POS]
@@ -159,13 +175,20 @@
     mov sp, x9
     ldr x9, [x28, #IR_POS_END]
     str x9, [x19, #COMP_POS]
-    b .Lil_leave
+    ldr x9, [x28, #IR_INLINED]
+    cbz x9, .Lil_leave
+    // A function written out in place may be what did not fit: once more,
+    // with every call left a call
+    mov w0, #1
+    b .Lil_again
 
 // Empty graph with an entry block, cursor back at the loop. The caller's
-// frame is where .Lir_bail returns to.
+// frame is where .Lir_bail returns to. w0 = 1: calls stay calls.
 .Lil_start:
     add x28, x19, #COMP_IR_OFF
     add x27, x28, #IR_NODES
+    str xzr, [x28, #IR_INLINED]
+    str x0, [x28, #IR_NOINLINE]
     mov x9, sp
     str x9, [x28, #IR_SP]
     stp x29, x30, [sp, #-16]!
@@ -174,6 +197,10 @@
     str x11, [x28, #IR_POS_END]
     ldr x11, [x9, #D_POS]
     str x11, [x19, #COMP_POS]
+    ldr x11, [x9, #D_CALLSEQ]
+    str x11, [x28, #IR_CALLSEQ]
+    str xzr, [x28, #IR_NCALLS]
+    str xzr, [x28, #IR_NARGS]
     ldr x11, [x9, #D_SCOPE]
     str x11, [x28, #IR_SCOPE0]
     mov x12, #-1
@@ -337,6 +364,10 @@
 
 // Put the finished words where the first version starts. x26 = their end,
 // sp = the frame of .Lir_loop.
+//
+// A function the first pass compiled on the way lies inside the first
+// version, or left its own records behind. Then that version stays as it
+// is, its first word becomes a jump, and the new one follows it.
 .Lir_commit:
     mov x24, sp
     stp x29, x30, [sp, #-16]!
@@ -344,7 +375,41 @@
     add x9, x28, #IR_OUT
     sub x20, x26, x9
     lsr x20, x20, #2            // length in words
-    ldr x21, [x24, #D_WORD]
+    ldr x21, [x24, #D_WORD]     // where the new words go
+    ldr x22, [x24, #D_NPATCH]   // records the first version leaves behind
+    ldr x27, [x24, #D_NRELOCS]
+    ldr x9, [x19, #COMP_NSPECS]
+    ldr x10, [x24, #D_NSPECS]
+    subs x26, x9, x10           // 0 = the first version goes
+    b.eq 1f
+    // Nothing may still want to patch the word that becomes the jump
+    ldr x9, [x19, #COMP_NRELOCS]
+    mov x10, #COMP_RELOCS_OFF
+    add x10, x19, x10
+11:
+    cmp x27, x9
+    b.hs 12f
+    add x11, x10, x27, lsl #5
+    ldr x11, [x11, #RELOC_PATCH_OFF]
+    add x27, x27, #1
+    cmp x11, x21
+    b.ne 11b
+    b .Lir_bail
+12:
+    ldr x9, [x19, #COMP_FN_RET_NPATCH]
+    ldr x10, [x19, #COMP_FN_RET_PATCH_PTR]
+13:
+    cmp x22, x9
+    b.hs 14f
+    ldr x11, [x10, x22, lsl #3]
+    add x22, x22, #1
+    cmp x11, x21
+    b.ne 13b
+    b .Lir_bail
+14:
+    bl .Lcur_word
+    mov x21, x0
+1:
     // Everything that can fail is checked before the first word moves
     ldr x9, [x19, #COMP_IS_FN]
     mov w10, #FN_REGION_START_WORD
@@ -355,29 +420,38 @@
     add x9, x9, #64
     cmp x9, x10
     b.hs .Lir_bail
-    ldr x22, [x24, #D_NPATCH]
     ldr x23, [x28, #IR_NFIX]
     add x25, x28, #IR_FIX
     mov x9, #0
     mov x12, x22
-1:
+    mov x13, x27
+2:
     cmp x9, x23
-    b.hs 2f
+    b.hs 3f
     add x10, x25, x9, lsl #3
     ldr w10, [x10, #4]
     mov w11, #FIX_RET
     cmp w10, w11
     cinc x12, x12, eq
+    add x13, x13, x10, lsr #16  // FIX_CALL
     add x9, x9, #1
-    b 1b
-2:
+    b 2b
+3:
     cmp x12, #MAX_RETURNS
     b.hi .Lir_bail
+    cmp x13, #MAX_RELOCS
+    b.hi .Lir_bail
+    cbz x26, 4f
+    ldr x0, [x24, #D_WORD]
+    mov x1, x21
+    mov w2, #0
+    bl .Lpatch_word
+    b 5f
+4:
     str x22, [x19, #COMP_FN_RET_NPATCH]
     ldr x9, [x24, #D_AOT_COUNT]
     str x9, [x19, #COMP_AOT_COUNT]
-    ldr x9, [x24, #D_NRELOCS]
-    str x9, [x19, #COMP_NRELOCS]
+    str x27, [x19, #COMP_NRELOCS]
     ldr x9, [x19, #COMP_IS_FN]
     mov x10, #COMP_MAIN_LEN
     mov x11, #COMP_FN_LEN
@@ -386,6 +460,7 @@
     str x21, [x19, x10]
     ldr x9, [x24, #D_FN_HIGH]   // the first version leaves nothing behind
     str x9, [x19, #COMP_FN_HIGH]
+5:
     add x26, x28, #IR_OUT
 3:
     cbz x20, 4f
@@ -408,6 +483,7 @@
     lsr x10, x9, #32
     ubfx x9, x9, #2, #30
     add x0, x21, x9             // word of the branch
+    tbnz w10, #16, 75f          // FIX_CALL
     mov w11, #FIX_END
     subs w10, w10, w11
     b.lo 5b                     // between blocks: done already
@@ -419,6 +495,11 @@
     str x0, [x10, x11, lsl #3]
     add x11, x11, #1
     str x11, [x19, #COMP_FN_RET_NPATCH]
+    b 5b
+75:
+    and x1, x10, #0xFFFF
+    mov w2, #RELOC_BL
+    bl .Ladd_reloc
     b 5b
 6:
     ldr x1, [x28, #IR_TRAP]

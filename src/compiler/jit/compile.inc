@@ -157,6 +157,12 @@ _rush_asm_compile:
     add x0, x19, x0
     str x0, [x19, #COMP_SCOPE_PTR]
     str xzr, [x19, #COMP_SCOPE_N]
+    str xzr, [x19, #COMP_FLOW_EXIT]
+    str xzr, [x19, #COMP_BLOCK_PRE]
+    str xzr, [x19, #COMP_RETYPED]
+    str xzr, [x19, #COMP_SHADOWS]
+    str xzr, [x19, #COMP_LOOP_KEEP]
+    str xzr, [x19, #COMP_SHADOW_SEQ]
 
     // From here on the parser recurses on its input: arm RUSH_STACK_GUARD.
     // x29 is this frame, which is all .Lcmp_jit_err needs besides x19.

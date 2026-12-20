@@ -139,8 +139,20 @@
     ldp x29, x30, [sp], #48
     ret
 
-// x0 = label_tok or 0
+// The three loops: x0 = label_tok or 0. Some paths skip a loop's body
+// (.Lparse_guarded_loop).
 .Lparse_while:
+    adr x9, .Lwhile_loop
+    b .Lparse_guarded_loop
+.Lparse_loop:
+    adr x9, .Lloop_loop
+    b .Lparse_guarded_loop
+.Lparse_for:
+    adr x9, .Lfor_loop
+    b .Lparse_guarded_loop
+
+// x0 = label_tok or 0
+.Lwhile_loop:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x20, x21, [sp, #16]
@@ -229,7 +241,7 @@
     ret
 
 // x0 = label_tok or 0
-.Lparse_loop:
+.Lloop_loop:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x20, x21, [sp, #16]
@@ -304,7 +316,7 @@
     ret
 
 // x0 = label_tok or 0
-.Lparse_for:
+.Lfor_loop:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x20, x21, [sp, #16]
@@ -361,6 +373,7 @@
     mov x0, x20
     mov w1, #TY_INT
     bl .Ladd_local
+    bl .Lkeep_after_loop
     mov w21, w0                 // slot_i
     mov w1, #TY_INT
     bl .Lemit_store_local
@@ -755,6 +768,7 @@
     mov x0, x20
     mov w1, #TY_INT
     bl .Ladd_local
+    bl .Lkeep_after_loop
     mov w21, w0                 // slot_i
     mov w1, #TY_INT
     bl .Lemit_store_local
@@ -849,6 +863,7 @@
     mov x0, x20
     mov w1, #TY_INT
     bl .Ladd_local
+    bl .Lkeep_after_loop
     mov w21, w0                 // slot_i
     mov w1, #TY_INT
     bl .Lemit_store_local

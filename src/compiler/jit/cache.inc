@@ -115,6 +115,13 @@
     lsl x1, x20, #6
     bl _bzero
 42:
+    ldr x20, [x19, #COMP_CALL_SEQ]
+    cbz x20, 43f
+    mov x0, #COMP_CALL_HINTS
+    add x0, x19, x0
+    mov x1, #(CALL_HINTS * 16)
+    bl _bzero
+43:
     mov x0, x19
     mov x1, #4096
     bl _bzero

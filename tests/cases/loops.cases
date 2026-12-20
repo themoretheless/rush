@@ -314,3 +314,491 @@ f(i64_buf(4), 4)
 fn f(mut y: f64_buf, x: f64_buf, a: float, n: int) -> int { for i in 0..n { y[i] = y[i] + a * x[i] }; return 0 }
 mut y = f64_buf(4)
 f(y, f64_buf(4), 2.0, 4)
+// A `let` of another type in the body is a new variable there: the outer one keeps its value
+=== case: buffer_let_takes_the_name_over | mode: jit_aot | expect: 122
+fn f(n: int) -> int {
+  mut a = i64_buf(2)
+  let c = i64_buf(4)
+  mut i = 0
+  mut s = 0
+  while i < n {
+    let a = c
+    s += len(a)
+    i += 1
+  }
+  return s * 10 + len(a)
+}
+f(3)
+=== case: struct_let_takes_the_name_over | mode: jit_aot | expect: 1201
+struct P { v: int, w: float }
+fn f(n: int) -> int {
+  mut p = P { v: 1, w: 0.5 }
+  let q = P { v: 40, w: 2.0 }
+  mut i = 0
+  mut s = 0
+  while i < n {
+    let p = q
+    s += p.v
+    i += 1
+  }
+  return s * 10 + p.v
+}
+f(3)
+=== case: scalar_let_takes_the_name_over | mode: jit_aot | expect: 24
+fn f(n: int) -> int {
+  mut s = 0
+  mut x = 1.5
+  mut i = 0
+  while i < n {
+    s += int(x * 2.0)
+    let x = 5
+    s += x - 5
+    i += 1
+  }
+  return s + int(x * 10.0)
+}
+f(3)
+=== case: counter_takes_the_name_over | mode: jit_aot | expect: 95
+fn f(n: int) -> int {
+  mut s = 0
+  let x = 2.5
+  for i in 0..n {
+    for x in 0..3 { s += x }
+  }
+  return s * 10 + int(x * 2.0)
+}
+f(3)
+=== case: loop_after_a_taken_name_sees_it | mode: jit_aot | expect: 1215
+fn f(n: int) -> int {
+  mut s = 0
+  let x = 2.5
+  if n > 0 {
+    let x = 4
+    mut i = 0
+    while i < n { s += x; i += 1 }
+    s *= 100
+  }
+  for i in 0..n { s += int(x * 2.0) }
+  return s
+}
+f(3)
+=== case: calls_keep_many_values | mode: jit_aot | expect: -8350830713039073947
+fn mixi(a: int, b: int) -> int { return (a * 31 + b) ^ (a >> 3) }
+fn f(n: int) -> int {
+  mut a = 1; mut b = 2; mut c = 3; mut d = 4; mut e = 5; mut g = 6; mut h = 7; mut k = 8; mut m = 9
+  for i in 0..n {
+    a = mixi(a, i)
+    b = b + mixi(c, a) * 3
+    c = c ^ mixi(i, d)
+    d = d + a + b
+    e = mixi(e + g, h) - k
+    g = g * 5 + m
+    h = h ^ (e + i)
+    k = k + mixi(m, 7)
+    m = m * 3 + mixi(2, i)
+  }
+  return a + b * 3 + c * 5 + d * 7 + e * 11 + g * 13 + h * 17 + k * 19 + m * 23
+}
+f(1000) + f(17)
+=== case: calls_with_floats | mode: jit_aot | expect: 120804715
+fn fm(a: float, b: float) -> float { return a * 0.75 + b * 0.25 + 0.5 }
+fn fi(a: float, k: int) -> float { return a + float(k & 7) }
+fn mix4(a: float, i: int, b: float, j: int) -> float { return a * float(i & 3) - b * float(j & 1) + 1.0 }
+fn toi(a: float) -> int { return int(a * 16.0) }
+fn f(n: int) -> int {
+  mut x = 1.0; mut y = 2.0; mut z = 0.5; mut w = 3.0; mut s = 0
+  for i in 0..n {
+    x = fm(x, y)
+    y = fi(y * 0.5, i)
+    z = mix4(z * 0.25, i, x, i + 1)
+    w = fm(w, 0.125) + fm(1.5, z)
+    s = s + toi(x) + toi(fm(y, 2.0))
+    if z > 100.0 { z = z * 0.01 }
+  }
+  return s + toi(x) + toi(y) * 3 + toi(z) * 5 + toi(w) * 7
+}
+f(500) * 1000 + f(9)
+=== case: calls_keep_many_floats | mode: jit_aot | expect: 386256
+fn sq(a: float) -> float { return a * a }
+fn half(a: float) -> float { return a * 0.5 }
+fn f(n: int) -> int {
+  mut a = 1.0; mut b = 2.0; mut c = 3.0; mut d = 4.0; mut e = 5.0; mut g = 6.0; mut h = 7.0; mut k = 8.0; mut m = 9.0; mut q = 10.0
+  for i in 0..n {
+    a = half(a) + b * 0.001
+    b = half(b + c)
+    c = c * 0.5 + sq(half(d))
+    d = half(d) + e * 0.25
+    e = half(e + g) + 1.0
+    g = g * 0.5 + h * 0.125
+    h = half(h) + k * 0.5
+    k = half(k + m) + float(i & 1)
+    m = m * 0.25 + q
+    q = half(q) + a
+  }
+  return int((a + b * 2.0 + c * 3.0 + d * 4.0 + e * 5.0 + g * 6.0 + h * 7.0 + k * 8.0 + m * 9.0 + q * 10.0) * 1024.0)
+}
+f(300) + f(2)
+=== case: calls_swap_their_arguments | mode: jit_aot | expect: 1108055
+fn sub2(a: int, b: int) -> int { return a * 2 - b }
+fn fsub(a: float, b: float) -> float { return a - b * 0.5 }
+fn four(a: int, b: int, c: int, d: int) -> int { return a + b * 3 + c * 5 + d * 7 }
+fn f(n: int) -> int {
+  mut x = 3; mut y = 5; mut u = 1.5; mut v = 2.5; mut s = 0
+  for i in 0..n {
+    mut t = sub2(y, x)
+    x = sub2(x, y) & 65535
+    y = t & 65535
+    mut r = fsub(v, u)
+    u = fsub(u, v)
+    v = r
+    if u > 1000.0 || u < 0.0 - 1000.0 { u = 1.0; v = 2.0 }
+    s = s + four(y, x, i, s) + four(i, i, x, y) + four(3, x, 4, y) + four(s, 2, 1, 0)
+    s = s & 1048575
+  }
+  return s + x + y + int(u * 4.0) + int(v * 4.0)
+}
+f(400) + f(5)
+=== case: calls_write_memory | mode: jit_aot | expect: 5927060436399586498
+struct Box { v: int, w: float }
+fn poke(mut b: i64_buf, i: int, v: int) -> int { b[i & 15] = b[i & 15] + v; return 0 }
+fn bump(mut s: Box, k: int) { s.v = s.v + k; s.w = s.w * 0.5 + 1.0 }
+fn f(mut b: i64_buf, mut s: Box, n: int) -> int {
+  mut h = 0
+  for i in 0..n {
+    mut before = b[3] + s.v
+    poke(b, i, i * 3 + 1)
+    bump(s, i)
+    h = h * 3 + b[3] + s.v + before + b[i & 15]
+    poke(b, 3, h & 255)
+    h = h ^ (b[3] + int(s.w * 4.0))
+  }
+  return h
+}
+mut b = i64_buf(16)
+mut s = Box { v: 5, w: 1.5 }
+f(b, s, 200) + b[3] * 7 + s.v
+=== case: calls_on_a_cold_path | mode: jit_aot | expect: -7750995198679830944
+fn note(mut c: i64_buf, v: int) -> int { c[0] = c[0] + 1; c[1] = c[1] ^ v; return c[0] }
+fn f(mut c: i64_buf, x: i64_buf, n: int) -> int {
+  mut s = 0; mut t = 7
+  for i in 0..n {
+    mut v = x[i & 63] * 3 + s
+    if v & 1023 == 5 { t = t + note(c, v) }
+    s = (s + v) ^ t
+    if i == 77 { s = s + note(c, i) * 5 }
+  }
+  return s + t * 3 + c[0] * 1000 + c[1]
+}
+mut c = i64_buf(4)
+mut x = i64_buf(64)
+for i in 0..64 { x[i] = i * i * 7 + 3 }
+f(c, x, 30000) + c[1]
+=== case: calls_in_the_loop_test | mode: jit_aot | expect: 2156073784396
+fn lim(i: int, n: int) -> int { return n - (i & 3) }
+fn ok(i: int) -> int { return i * i % 7 }
+fn f(n: int) -> int {
+  mut i = 0; mut s = 0
+  while i < lim(i, n) {
+    if ok(i) == 3 { s += 5 } else { s += ok(i + 1) }
+    i += 1
+  }
+  mut j = 0
+  while ok(j) != 6 || j < 10 { j += 1; s += j }
+  return s * 100 + i + j
+}
+f(1000) + f(3)
+=== case: calls_inside_calls | mode: jit_aot | expect: 3432570
+fn g(x: int) -> int { return x * 3 + 1 }
+fn h(x: int, y: int) -> int { return (x ^ y) + (x & 255) }
+fn z() -> int { return 41 }
+fn f(n: int) -> int {
+  mut s = 0
+  for i in 0..n {
+    s = h(g(i), h(s, g(g(i) + z()))) + z()
+    for j in 0..3 { s = s + h(j, g(s & 1023)) }
+  }
+  return s
+}
+f(700) + f(1)
+=== case: calls_that_recurse | mode: jit_aot | expect: 75489900669
+fn walk(d: int, k: int) -> int {
+  if d == 0 { return k }
+  mut s = 0
+  for i in 0..3 { s = s * 7 + walk(d - 1, k + i) + i }
+  return s
+}
+fn gcd(a: int, b: int) -> int { if b == 0 { return a }; return gcd(b, a % b) }
+fn f(n: int) -> int {
+  mut s = 0
+  for i in 1..n { s += gcd(i * 12, n + i) * walk(3, i) }
+  return s
+}
+f(60) + walk(6, 1)
+=== case: calls_compiled_inside_the_loop | mode: jit_aot | expect: 88103
+fn outer(n: int) -> int {
+  mut s = 0
+  for i in 0..n {
+    s = s + late(i, s) + later(float(i))
+    if s > 100000 { s = s - late2(s) }
+  }
+  return s
+}
+fn late(a: int, b: int) -> int {
+  mut t = 0
+  for k in 0..4 { t += deep(a + k) ^ b }
+  return t & 4095
+}
+fn deep(a: int) -> int { return a * a + 1 }
+fn later(x: float) -> int { return int(x * 1.5) }
+fn late2(s: int) -> int { return s / 2 + 1 }
+outer(2000) + outer(3)
+=== case: calls_outside_a_function | mode: jit_aot | expect: -5968088358856562473
+fn step(a: int, b: int) -> int { return (a * 33 + b) ^ (b >> 2) }
+fn fs(a: float, b: float) -> float { return a * 0.5 + b }
+mut s = 1
+mut t = 2
+mut u = 3
+mut v = 4
+mut w = 5
+mut p = 6
+mut q = 7
+mut r = 8
+mut x = 0.5
+mut y = 1.5
+mut b = i64_buf(8)
+for i in 0..3000 {
+  s = step(s, i)
+  t = t + step(u, s)
+  u = u ^ step(v + w, t)
+  v = v + p
+  w = step(w, q) + r
+  p = p * 3 + i
+  q = q ^ step(r, p)
+  r = r + s
+  x = fs(x, y)
+  y = fs(y, float(i & 3))
+  if x > 1000.0 { x = x * 0.001 }
+  b[i & 7] = b[i & 7] + step(i, s)
+}
+mut k = 0
+while step(k, k) & 255 != 77 { k += 1 }
+s + t * 3 + u * 5 + v * 7 + w * 11 + p * 13 + q * 17 + r * 19 + int(x * 8.0) + int(y * 8.0) + b[3] + b[5] * 3 + k
+=== case: calls_of_tiny_functions | mode: jit_aot | expect: 2248
+fn one() -> int { return 1 }
+fn inc(x: int) -> int { return x + 1 }
+fn dec3(x: int) -> int { return x - 3 }
+fn nothing() { }
+fn pi() -> float { return 3.25 }
+fn f(n: int) -> int {
+  mut s = 0; mut a = 0.0
+  for i in 0..n {
+    s = inc(s) + one() + dec3(i)
+    nothing()
+    a = a + pi()
+    s = inc(inc(dec3(s))) ^ i
+  }
+  return s + int(a)
+}
+f(999) + f(0)
+=== case: calls_and_early_exits | mode: jit_aot | expect: 1303999
+fn p(x: int) -> int { return x * x % 11 }
+fn find(n: int, want: int) -> int {
+  for i in 0..n {
+    if p(i) == want { return i * 100 + p(i + 1) }
+  }
+  return 0 - 1
+}
+fn g(n: int) -> int {
+  mut s = 0
+  outer: for i in 0..n {
+    for j in 0..n {
+      if p(i + j) == 3 { continue outer }
+      if p(i * j) == 10 { break outer }
+      if p(j) == 5 { continue }
+      if p(i) == 9 { break }
+      s += p(i + j * 2) + 1
+    }
+    s = s * 3 + p(i)
+  }
+  return s
+}
+find(100, 9) + find(5, 10) * 1000 + g(40) * 7 + g(6)
+=== case: calls_before_a_return | mode: jit_aot | expect: 2774246183321231978
+fn add3(a: int, b: int, c: int) -> int { return a + b * 2 + c * 3 }
+fn pf(n: int) -> int {
+  mut s = 0; mut a = 1; mut b = 2; mut c = 3; mut d = 4; mut e = 5; mut g = 6; mut h = 7
+  for i in 0..n {
+    s = add3(s & 4095, a, i)
+    a = a + add3(b, c, d)
+    b = b ^ add3(e, g, h)
+    c = c + i; d = d + a; e = e ^ s; g = g + b; h = h + add3(i, i, i)
+    if add3(i, 0, 0) == 500 { return s + a + b + c + d + e + g + h }
+  }
+  return s + a * 3 + b * 5 + c * 7 + d * 11 + e * 13 + g * 17 + h * 19
+}
+pf(400) + pf(600)
+=== case: calls_returning_buffers | mode: jit_aot | expect: -6678413076378707804
+fn same(mut b: i64_buf) -> i64_buf { return b }
+fn pick(mut a: i64_buf, mut b: i64_buf, i: int) -> i64_buf { if i & 1 == 0 { return a }; return b }
+fn f(mut a: i64_buf, mut b: i64_buf, n: int) -> int {
+  mut s = 0
+  for i in 0..n {
+    s = s * 3 + same(a)[i & 7] + pick(a, b, i)[(i + 1) & 7]
+    mut c = pick(b, a, i)
+    s = s ^ c[i & 7]
+  }
+  return s
+}
+mut a = i64_buf(8)
+mut b = i64_buf(8)
+for i in 0..8 { a[i] = i * 11 + 1; b[i] = i * 101 + 7 }
+f(a, b, 300)
+=== case: calls_with_checked_accesses | mode: jit_aot | expect: 83746
+fn d(a: int, b: int) -> int { return a / (b + 1) }
+fn f(mut x: i64_buf, y: i64_buf, n: int) -> int {
+  mut s = 0
+  for i in 0..n {
+    x[i] = y[i] / (d(i, 3) + 1) + x[i] % (i + 1)
+    s += x[i] + d(y[i], i)
+  }
+  return s
+}
+mut x = i64_buf(100)
+mut y = i64_buf(100)
+for i in 0..100 { x[i] = i * 97; y[i] = i * i * 3 + 5 }
+f(x, y, 100) + f(x, y, 37)
+=== case: calls_with_strings_and_structures | mode: jit_aot | expect: 16550285
+struct P { x: int, y: int }
+fn at(s: str, i: int) -> int { return s[i] }
+fn px(p: P) -> int { return p.x * 3 + p.y }
+fn mk(a: int, b: int) -> P { return P { x: a, y: b } }
+fn f(s: str, n: int) -> int {
+  mut h = 0
+  mut p = P { x: 1, y: 2 }
+  for i in 0..n {
+    h = h * 31 + at(s, i % 9) + px(p)
+    p.x = p.x + i
+    if i % 5 == 0 { p = mk(i, h & 15) }
+    h = h & 16777215
+  }
+  return h + px(p)
+}
+f("abcdefghi", 500)
+=== case: calls_of_functions_with_loops | mode: jit_aot | expect: 22867634
+fn sumto(n: int) -> int { mut s = 0; for i in 0..n { s += i * i }; return s }
+fn fill(mut b: i64_buf, v: int) -> int { for i in 0..8 { b[i] = b[i] + v + i }; return b[0] }
+fn f(mut b: i64_buf, n: int) -> int {
+  mut s = 0
+  for i in 0..n {
+    s += sumto(i & 31) + fill(b, i)
+    s = s ^ b[i & 7]
+  }
+  return s
+}
+mut b = i64_buf(8)
+f(b, 500) + b[7]
+=== case: calls_in_a_pipeline_stage | mode: jit_aot | expect: 93443390
+fn step(a: int, b: int) -> int { return (a * 33 + b) ^ (b >> 2) }
+mut k = 5
+mut t = range_iter(0, 40) | map(x => { mut s = 0; for i in 0..x { s += step(i, x) & 255 }; s }) | sum()
+mut u = 0
+for j in 0..50 { u += step(j, t) & 1023 }
+t * 1000 + u + k
+=== case: calls_and_the_order_of_an_assignment | mode: jit_aot | expect: 348346734012
+// Which side of an assignment is read first shows once the right side
+// calls a function that writes the target
+struct In { v: int, w: float, q: i64_buf }
+struct S { a: int, f: float, q: i64_buf, u: i64_buf, i: In, j: In }
+fn g(mut b: i64_buf) -> int { b[0] = b[0] + 10; b[1] = b[1] + 1; return 1 }
+fn gs(mut s: S) -> int { s.a = s.a + 100; s.f = s.f + 8.0; return 3 }
+fn gf(mut s: S) -> float { s.f = s.f * 2.0; s.a = s.a + 1; return 0.5 }
+fn sw(mut s: S) -> int { mut t = s.i; s.i = s.j; s.j = t; mut q = s.q; s.q = s.u; s.u = q; s.a = s.a + 1; return s.a & 3 }
+fn f(mut b: i64_buf, mut s: S, n: int) -> int {
+  mut h = 0
+  for i in 0..n {
+    s.a += gs(s)
+    s.a ^= gs(s) + i
+    s.f += gf(s)
+    b[0] += g(b)
+    b[b[1] & 3] -= g(b)
+    h = h * 31 + s.a + b[0]
+    if s.f > 1000000.0 { s.f = 1.0 }
+  }
+  for i in 0..n {
+    s.i.v += sw(s)
+    s.i.w *= float(sw(s))
+    s.q[sw(s)] += s.u[0]
+    s.i.q[s.i.v & 3] += sw(s)
+    h = (h * 31 + s.i.v + s.q[1]) & 1099511627775
+  }
+  return (h * 31 + b[0] + b[1] * 3 + b[2] * 5 + b[3] * 7 + s.a * 11 + int(s.f * 4.0) + s.q[0] + s.q[1] * 3 + s.q[2] * 5 + s.u[0] * 7 + s.u[1] * 9 + s.i.v * 13 + s.j.v * 17 + int(s.i.w * 8.0) + s.i.q[0] + s.j.q[1]) & 1099511627775
+}
+mut b = i64_buf(4)
+mut s = S { a: 1, f: 1.5, q: i64_buf(4), u: i64_buf(4), i: In { v: 3, w: 0.5, q: i64_buf(4) }, j: In { v: 40, w: 2.5, q: i64_buf(4) } }
+s.u[0] = 1000; s.u[1] = 2000; s.j.q[1] = 77; s.i.q[0] = 5
+f(b, s, 9) + b[0] + s.a
+=== case: calls_written_out_in_place | mode: jit_aot | expect: 13168437
+// Functions of one returned expression are written out where a loop calls them
+struct P { x: int, y: int, w: float, q: i64_buf }
+fn half(a: float) -> float { return a * 0.5 }
+fn scale(a: float, k: float) -> float { return a * k + 1.0 }
+fn any(a, b) { return a * 3 + b }
+fn px(p: P) -> int { return p.x * 3 + p.y }
+fn pw(p: P, k: int) -> float { return p.w * float(k & 3) - 0.25 }
+fn at(b: i64_buf, i: int) -> int { return b[i & 7] + len(b) }
+fn ch(s: str, i: int) -> int { return s[i % 9] }
+fn lt(a: int, b: int) -> int { return a < b && b != 3 || a == 7 }
+fn neg(a: int) -> int { return -a + ~a + !a }
+fn div(a: int, b: int) -> int { return a / ((b & 7) + 1) + a % 5 }
+fn root(a: float) -> float { return sqrt(abs(a)) + float(int(a)) }
+fn seven() -> int { return 7; }
+fn swap(a: int, b: int) -> int { return b - a }
+fn same(s: int, i: int) -> int { return s + i * 2 }
+fn f(p: P, t: str, n: int) -> int {
+  mut s = 0; mut i = 3; mut x = 1.5; mut a = 2
+  for k in 0..n {
+    x = half(x) + scale(k, 2) + scale(x, 0.25)
+    s = s + any(k, s & 15) + int(any(x, 0.5)) + int(any(0.5, k))
+    s = s + px(p) + int(pw(p, k)) + at(p.q, k) + ch(t, k)
+    s = s + lt(k, i) * 100 + neg(k) + div(s & 1023, k)
+    x = x + root(x - float(k))
+    a = swap(a, s & 255)
+    i = same(i, k) & 31
+    s = (s + seven() + a + same(same(k, a), swap(i, k))) & 1099511627775
+    if x > 100000.0 { x = 1.0 }
+  }
+  return s + i + int(x * 64.0)
+}
+mut p = P { x: 3, y: 4, w: 2.5, q: i64_buf(8) }
+for i in 0..8 { p.q[i] = i * i + 1 }
+f(p, "the quick brown fox", 300)
+=== case: calls_written_out_convert_like_the_function | mode: jit_aot | expect: 5115
+// An int for a float parameter and an int returned as a float are widened;
+// an expression that goes on over a line break is one expression
+fn tof(a: int) -> float { return a }
+fn twice(a: float) -> float { return a * 2.0 }
+fn two(a: int, b: int) -> int {
+  return a
+    + b * 2
+}
+fn f(n: int) -> int {
+  mut s = 0.0; mut k = 0
+  for i in 0..n { s = s + tof(i) * 0.5 + twice(i); k += two(i, k & 7) }
+  return int(s * 8.0) + k
+}
+f(10) + f(20)
+=== case: division_by_zero_in_a_call_written_out | mode: assert_fail | stderr_has: integer division by zero
+fn quot(a: int, b: int) -> int { return a / b }
+fn f(n: int) -> int { mut s = 0; for i in 0..n { s += quot(100, 5 - i) }; return s }
+f(10)
+=== case: loops_with_calls_are_taken | mode: disasm | stdout_has: 0xa9bf5bf5
+// Outside a function the loop borrows x21..x26 for what has to outlast a call
+fn step(a: int, b: int) -> int { let t = a * 33 + b; return t ^ (b >> 2) }
+mut s = 1
+for i in 0..100 { s = step(s, i) }
+s
+=== case: calls_written_out_leave_a_vector_loop | mode: disasm | stdout_has: 0x927ef631
+fn fma(y: float, a: float, x: float) -> float { return y + a * x }
+fn f(mut y: f64_buf, x: f64_buf, a: float, n: int) -> int { for i in 0..n { y[i] = fma(y[i], a, x[i]) }; return 0 }
+mut y = f64_buf(4)
+f(y, f64_buf(4), 2.0, 4)

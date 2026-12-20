@@ -150,6 +150,187 @@
 2:
     ret
 
+// Flow-sensitive declarations. A local can be read only where every path
+// has declared it. Where a block, a loop, a match or an if-let ends, what it
+// declared is undeclared again (LOC_UNDECL_BIT): the name and the slot stay,
+// a read is E015. What both arms of an if/else statement declare is declared
+// after it.
+
+// Return x0 = bitmask of the slots declared on every path to this point,
+// all ones where the point cannot be reached.
+.Ldeclared_mask:
+    ldr x0, [x19, #COMP_FLOW_EXIT]
+    cbnz x0, 4f
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    mov x3, #0
+1:
+    cmp x3, x2
+    b.hs 3f
+    add x5, x1, x3, lsl #5
+    ldr x6, [x5, #LOC_HASH_OFF]
+    ldr w7, [x5, #LOC_LEN_OFF]
+    orr x6, x6, x7
+    cbz x6, 2f                  // retired
+    ldr w6, [x5, #LOC_MUT_OFF]
+    tbnz w6, #2, 2f
+    mov x6, #1
+    lsl x6, x6, x3
+    orr x0, x0, x6
+2:
+    add x3, x3, #1
+    b 1b
+3:
+    ret
+4:
+    mov x0, #-1
+    ret
+
+// Undeclare every local outside bitmask x0. A slot that took a name over
+// for another type (COMP_SHADOWS) is retired, so the name is its owner's again.
+.Lundeclare_outside:
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    ldr x4, [x19, #COMP_SHADOWS]
+    mov x3, #0
+1:
+    cmp x3, x2
+    b.hs 3f
+    lsr x7, x0, x3
+    tbnz x7, #0, 2f
+    add x5, x1, x3, lsl #5
+    ldr w6, [x5, #LOC_MUT_OFF]
+    orr w6, w6, #LOC_UNDECL_BIT
+    str w6, [x5, #LOC_MUT_OFF]
+    lsr x7, x4, x3
+    tbz x7, #0, 2f
+    str xzr, [x5, #LOC_HASH_OFF]
+    str wzr, [x5, #LOC_LEN_OFF]
+    mov x7, #1
+    lsl x7, x7, x3
+    bic x4, x4, x7
+2:
+    add x3, x3, #1
+    b 1b
+3:
+    str x4, [x19, #COMP_SHADOWS]
+    ret
+
+// Declare the locals in bitmask x0.
+.Ldeclare_mask:
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    mov x3, #0
+1:
+    cmp x3, x2
+    b.hs 3f
+    lsr x7, x0, x3
+    tbz x7, #0, 2f
+    add x5, x1, x3, lsl #5
+    ldr w6, [x5, #LOC_MUT_OFF]
+    bic w6, w6, #LOC_UNDECL_BIT
+    str w6, [x5, #LOC_MUT_OFF]
+2:
+    add x3, x3, #1
+    b 1b
+3:
+    ret
+
+// w0 = slot of a loop counter that is stored before the loop's first test:
+// it is declared after the loop as well. Keeps w0.
+.Lkeep_after_loop:
+    ldr x9, [x19, #COMP_LOOP_KEEP]
+    mov x10, #1
+    lsl x10, x10, x0
+    orr x9, x9, x10
+    str x9, [x19, #COMP_LOOP_KEEP]
+    ret
+
+// Declare the local named by token x0, if there is one: a statement has
+// just assigned it on every path through its block.
+.Ldeclare_assigned:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    ldr x2, [x19, #COMP_SCOPE_N]
+    bl .Lfind_local_in
+    cbz x0, 1f
+    ldr w9, [x0, #LOC_MUT_OFF]
+    bic w9, w9, #LOC_UNDECL_BIT
+    str w9, [x0, #LOC_MUT_OFF]
+1:
+    ldp x29, x30, [sp], #16
+    ret
+
+// A use of a local that some path has not declared: x1 = its name token.
+// Keeps x0. Code that cannot be reached uses nothing.
+.Lundeclared_use:
+    ldr x9, [x19, #COMP_FLOW_EXIT]
+    cbnz x9, 2f
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, 2f
+    ldr x9, [x19, #COMP_TOKS]
+    sub x9, x1, x9
+    lsr x9, x9, #5
+    ldr x10, [x19, #COMP_TOK_CNT]
+    cmp x9, x10
+    b.lo 1f
+    ldr x9, [x19, #COMP_POS]    // not a token of the source
+1:
+    add x9, x9, #1
+    str x9, [x19, #COMP_ERR]
+    mov x9, #ERR_UNDECLARED
+    str x9, [x19, #COMP_ERR_CODE]
+2:
+    ret
+
+// A construct that some paths skip, parsed by x9 with x0 as its argument:
+// a loop (.Lparse_guarded_loop), a match, an if-let, a scope. What it
+// declares is undeclared again where it ends, except the counters a loop
+// handed to .Lkeep_after_loop. Returns what the parser returns in w0.
+.Lparse_guarded_loop:
+    mov x10, #1
+    b 0f
+.Lparse_guarded:
+    mov x10, #0
+0:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    stp x24, x25, [sp, #48]
+    str x26, [sp, #64]
+    mov x22, x9
+    mov x23, x10
+    mov x24, x0
+    ldr x25, [x19, #COMP_FLOW_EXIT]
+    ldr x21, [x19, #COMP_BLOCK_PRE]
+    ldr x26, [x19, #COMP_LOOP_KEEP]
+    str xzr, [x19, #COMP_LOOP_KEEP]
+    bl .Ldeclared_mask
+    mov x20, x0                 // declared before it
+    str x20, [x19, #COMP_BLOCK_PRE]
+    mov x0, x24
+    blr x22
+    mov w24, w0
+    str x21, [x19, #COMP_BLOCK_PRE]
+    str x25, [x19, #COMP_FLOW_EXIT]
+    ldr x0, [x19, #COMP_LOOP_KEEP]
+    str x26, [x19, #COMP_LOOP_KEEP]
+    cmp x23, #0
+    csel x0, x0, xzr, ne
+    orr x0, x0, x20
+    bl .Lundeclare_outside
+    bl .Ldeclared_mask          // for an if/else this is an arm of
+    str x0, [x19, #COMP_BLOCK_END]
+    mov w0, w24
+    ldr x26, [sp, #64]
+    ldp x24, x25, [sp, #48]
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
 // Capture rhs expression start: returns x0 = start COMP_POS, x1 = cur_tok if TOK_IDENT else 0
 .Lcapture_rhs_start:
     stp x29, x30, [sp, #-16]!
@@ -417,13 +598,44 @@
     mov x0, x20
     bl .Lfind_local_in
     cbz x0, 1f
+    ldr w9, [x0, #LOC_TY_OFF]
+    cmp w9, w21
+    b.eq 10f
+    // The name gets another type. Code on the paths around this statement
+    // was compiled for the old one, so a local they can still read keeps
+    // its slot and the name moves to a new slot above it. A local nobody
+    // can read here changes in place; an if/else must not then take it
+    // for declared by both arms.
+    ldr w10, [x0, #LOC_SLOT_OFF]
+    mov x11, #1
+    lsl x11, x11, x10
+    ldr w9, [x0, #LOC_MUT_OFF]
+    tbnz w9, #2, .Lal_retype
+    ldr x12, [x19, #COMP_BLOCK_PRE]
+    tst x12, x11
+    b.ne .Lal_shadow
+.Lal_retype:
+    ldr x12, [x19, #COMP_RETYPED]
+    orr x12, x12, x11
+    str x12, [x19, #COMP_RETYPED]
+10:
     str w21, [x0, #LOC_TY_OFF]
     ldr w9, [x19, #COMP_REGION_DEPTH]
     lsl w9, w9, #8
     str w9, [x0, #LOC_MUT_OFF]
     ldr w0, [x0, #LOC_SLOT_OFF]
     b .Lal_clear_outer
+.Lal_shadow:
+    ldr x12, [x19, #COMP_SHADOW_SEQ]
+    add x12, x12, #1
+    str x12, [x19, #COMP_SHADOW_SEQ]
+    // .Lfind_local_in takes the highest match, so the new slot is the top one
+    ldr x2, [x19, #COMP_SCOPE_N]
+    ldr x1, [x19, #COMP_SCOPE_PTR]
+    mov x13, #1                 // takes the name over
+    b .Lal_grow
 1:
+    mov x13, #0
     ldr x2, [x19, #COMP_SCOPE_N]
     ldr x1, [x19, #COMP_SCOPE_PTR]
     // Reuse any retired slot (LOC_HASH_OFF == 0 && LOC_LEN_OFF == 0) before growing COMP_SCOPE_N
@@ -469,6 +681,13 @@
     ldr w9, [x19, #COMP_REGION_DEPTH]
     lsl w9, w9, #8
     str w9, [x1, #LOC_MUT_OFF]
+    ldr x9, [x19, #COMP_SHADOWS]
+    mov x10, #1
+    lsl x10, x10, x2
+    bic x9, x9, x10
+    lsl x10, x13, x2
+    orr x9, x9, x10
+    str x9, [x19, #COMP_SHADOWS]
     cbnz w7, 11f
     add x3, x2, #1
     str x3, [x19, #COMP_SCOPE_N]
@@ -503,6 +722,10 @@
     cbz x0, 1f
     ldr w9, [x0, #LOC_MUT_OFF]
     tbnz w9, #1, .Lres_miss
+    tbz w9, #2, 5f
+    mov x1, x20
+    bl .Lundeclared_use
+5:
     ldr w1, [x0, #LOC_TY_OFF]
     ldr w0, [x0, #LOC_SLOT_OFF]
     mov w2, #0
@@ -519,6 +742,10 @@
     cbz x0, .Lres_miss
     ldr w9, [x0, #LOC_MUT_OFF]
     tbnz w9, #1, .Lres_miss
+    tbz w9, #2, 6f
+    mov x1, x20
+    bl .Lundeclared_use
+6:
     ldr w3, [x0, #LOC_SLOT_OFF] // parent slot
     ldr w4, [x0, #LOC_TY_OFF]   // parent ty
     ldr x9, [x19, #COMP_PAR_BORROW_RO]

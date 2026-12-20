@@ -143,10 +143,10 @@
     bl .Lpeek_kind
     cmp w0, #TOK_LBRACE
     b.ne 1f
-    bl .Lparse_block
+    bl .Lparse_body
     b 2f
 1:
-    bl .Lparse_expr
+    bl .Lparse_body_expr
 2:
     // i += 1
     mov w0, #0
@@ -471,10 +471,10 @@
     bl .Lpeek_kind
     cmp w0, #TOK_LBRACE
     b.ne 1f
-    bl .Lparse_block
+    bl .Lparse_body
     b 2f
 1:
-    bl .Lparse_expr
+    bl .Lparse_body_expr
 2:
     EMIT 0xD2800000
     bl .Lemit_base_epilogue

@@ -100,3 +100,48 @@ mut data = i64_buf(4); let m = mutex(data); data[0]
 mut data = i64_buf(4); let m = mutex(data); let leak = m.lock(d => d); len(leak)
 === case: mutex_escape_buf | mode: fail_both | eval: 1
 mut out = i64_buf(1); mut data = i64_buf(4); let m = mutex(data); m.lock(d => { out = d; 0 }); len(out)
+// Eight tasks and the main thread allocate structs and buffers of mixed sizes at once: no two objects may share memory, and every buffer starts at zero
+=== case: threads_allocate_apart | mode: jit_aot | flags: --threads 8 | expect: 0
+struct Cell { a: int, b: int, c: int, d: int }
+struct Wide { a: int, b: int, c: int, d: int, e: int, f: int, g: int }
+fn work(k: int, n: int) -> int {
+  mut arr = array(n, Cell{a: 0, b: 0, c: 0, d: 0})
+  mut bad = 0
+  mut i = 0
+  while i < n {
+    arr[i] = Cell{a: k, b: i, c: k ^ i, d: k + i}
+    if i % 64 == 0 {
+      mut b = i64_buf(3 + i % 200)
+      if b[0] != 0 || b[1] != 0 || b[len(b) - 1] != 0 { bad += 1 }
+      b[0] = k
+      b[len(b) - 1] = i
+      let w = Wide{a: k, b: i, c: 3, d: 4, e: 5, f: 6, g: k * i}
+      if w.a != k || w.g != k * i || b[0] != k || b[len(b) - 1] != i { bad += 1 }
+    }
+    if i % 4096 == 0 {
+      mut big = i64_buf(400 + i % 7)
+      if big[0] != 0 || big[len(big) - 1] != 0 { bad += 1 }
+      big[0] = 0 - k
+      big[len(big) - 1] = 0 - i
+    }
+    i += 1
+  }
+  i = 0
+  while i < n {
+    let c = arr[i]
+    if c.a != k || c.b != i || c.c != (k ^ i) || c.d != k + i { bad += 1 }
+    i += 1
+  }
+  return bad
+}
+let n = 150000
+let t1 = spawn { work(1, n) }
+let t2 = spawn { work(2, n) }
+let t3 = spawn { work(3, n) }
+let t4 = spawn { work(4, n) }
+let t5 = spawn { work(5, n) }
+let t6 = spawn { work(6, n) }
+let t7 = spawn { work(7, n) }
+let t8 = spawn { work(8, n) }
+let r = await t1 + await t2 + await t3 + await t4 + await t5 + await t6 + await t7 + await t8
+r + work(9, n)

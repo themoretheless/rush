@@ -113,3 +113,141 @@ int(-2.5)
 abs(-4) + sqrt(abs(-2.25))
 === case: reject_unknown_callee | mode: fail_x64
 missing(3)
+=== case: reject_undeclared_if_only | mode: fail_x64
+fn f(x: int) -> int {
+  if x > 100 { let q = 3 }
+  return q
+}
+f(1)
+=== case: declared_redecl | mode: jit_x64 | eval: 1 | expect: 2
+fn f(x: int) -> int {
+  let q = 1
+  let q = 2
+  return q
+}
+f(1)
+=== case: declared_both | mode: jit_x64 | eval: 1 | expect: 31
+fn f(x: int) -> int {
+  if x > 0 { let q = 1 } else { let q = 3 }
+  return q
+}
+f(0) * 10 + f(1)
+=== case: reject_undeclared_while | mode: fail_x64
+fn f(n: int) -> int {
+  mut i = 0
+  while i < n { let t = i + 7; i += 1 }
+  return t
+}
+f(0)
+=== case: declared_branch_type | mode: jit_x64 | eval: 1 | expect: 55
+fn f(x: int) -> int {
+  mut p = 2.5
+  if x > 100 { let p = 3; let z = p + 1 }
+  return int(p * 2.0)
+}
+f(1) * 10 + f(200)
+=== case: reject_undeclared_top | mode: fail_x64
+if 1 > 2 { let q = 3 }
+q
+=== case: declared_arm_returns | mode: jit_x64 | eval: 1 | expect: 13
+fn f(x: int) -> int {
+  if x > 0 { return 1 } else { let q = 3 }
+  return q
+}
+f(1) * 10 + f(0)
+=== case: declared_statement_assign | mode: jit_x64 | eval: 1 | expect: 77
+fn f(n: int) -> int {
+  if n > 5 { mut q = 1 }
+  q = 7
+  return q
+}
+f(9) * 10 + f(1)
+=== case: reject_undeclared_compound | mode: fail_x64
+fn f(c: int) -> int {
+  if c > 5 { mut q = 1 }
+  q += 1
+  return q
+}
+f(1)
+=== case: reject_undeclared_two_types | mode: fail_x64
+fn f(c: int) -> int {
+  if c > 5 { let q = 1 } else { let q = 1.5 }
+  return int(q)
+}
+f(1)
+=== case: declared_loop_let_type | mode: jit_x64 | eval: 1 | expect: 9
+fn f(n: int) -> int {
+  mut s = 0
+  let x = 1.5
+  mut i = 0
+  while i < n {
+    s += int(x * 2.0)
+    let x = 5
+    s += x - 5
+    i += 1
+  }
+  return s
+}
+f(3)
+=== case: declared_dead_code | mode: jit_x64 | eval: 1 | expect: 5
+fn f(c: int) -> int {
+  if c > 5 { let q = 3 }
+  return 5
+  return q
+}
+f(1)
+=== case: declared_nested_join | mode: jit_x64 | eval: 1 | expect: 1234
+fn f(a: int, b: int) -> int {
+  if a > 0 {
+    if b > 0 { let q = 1 } else { let q = 2 }
+  } else {
+    if b > 0 { let q = 3 } else { let q = 4 }
+  }
+  return q
+}
+f(1, 1) * 1000 + f(1, 0) * 100 + f(0, 1) * 10 + f(0, 0)
+=== case: declared_same_type_let_assigns | mode: jit_x64 | eval: 1 | expect: 50
+fn f(c: int) -> int {
+  mut t = 0
+  if c > 0 { let t = 5 }
+  return t
+}
+f(1) * 10 + f(0)
+=== case: reject_undeclared_break_first | mode: fail_x64
+fn f(c: int) -> int {
+  loop { if c > 0 { break }; let q = 1; break }
+  return q
+}
+f(1)
+=== case: reject_undeclared_field_read | mode: fail_x64
+struct P { a: int, b: int }
+fn f(c: int) -> int {
+  if c > 5 { let p = P { a: 1, b: 2 } }
+  return p.a
+}
+f(1)
+=== case: reject_undeclared_else_reads_then | mode: fail_x64
+fn f(c: int) -> int {
+  if c > 5 { let q = 1 } else { return q }
+  return 0
+}
+f(1)
+=== case: declared_top_join | mode: jit_x64 | eval: 1 | expect: 4
+let c = 3
+if c > 5 { let q = 1 } else { let q = 4 }
+q
+=== case: declared_retype_after_branch | mode: jit_x64 | eval: 1 | expect: 9
+fn f(c: int) -> int {
+  if c > 5 { let q = 3.5 }
+  let q = 9
+  return q
+}
+f(1)
+=== case: declared_let_shadows_let_same_block | mode: jit_x64 | eval: 1 | expect: 3
+fn f(c: int) -> int {
+  let q = 1
+  let q = 2.5
+  let q = 3
+  return q
+}
+f(1)

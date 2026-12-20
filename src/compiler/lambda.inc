@@ -299,9 +299,10 @@
     cbz x0, .Ltl_scan_adv
     ldr w9, [x0, #LOC_MUT_OFF]
     tbnz w9, #1, .Ltl_scan_adv  // skip moved locals
+    and w8, w9, #LOC_UNDECL_BIT // some path has not declared it: so for the body
     ldr w28, [x0, #LOC_SLOT_OFF] // slot
     ldr w9, [x0, #LOC_TY_OFF]   // ty
-    stp x9, xzr, [sp, #-16]!
+    stp x9, x8, [sp, #-16]!
 
     // Deduplicate by enclosing slot
     ldr w10, [sp, #172]         // ncaps (sp shifted by 16 -> 156+16)
@@ -322,7 +323,7 @@
     add sp, sp, #16
     b .Ltl_scan_adv
 42:
-    ldp x9, xzr, [sp], #16      // ty
+    ldp x9, x8, [sp], #16       // ty, undeclared
     ldr w10, [sp, #156]         // ncaps
     cmp w10, #8
     b.hs .Ltl_scan_adv
@@ -333,6 +334,7 @@
     str x27, [x14, #0]          // tok
     str w28, [x14, #8]          // slot
     str w9, [x14, #12]          // raw_ty
+    str w8, [x14, #20]          // LOC_UNDECL_BIT or 0
     add w10, w10, #1
     str w10, [sp, #156]
 
@@ -680,7 +682,8 @@
     ldr x1, [x19, #COMP_SCOPE_PTR]
     lsl x2, x27, #5
     add x1, x1, x2
-    str wzr, [x1, #LOC_MUT_OFF]
+    ldr w9, [x25, #20]
+    str w9, [x1, #LOC_MUT_OFF]
     mov w0, w27
     mov w1, w26
     bl .Lemit_store_local
@@ -691,11 +694,11 @@
     // Compile lambda body
     ldr w9, [sp, #108]          // is_block
     cbnz w9, 64f
-    bl .Lparse_expr
+    bl .Lparse_body_expr
     bl .Lemit_auto_await
     b 65f
 64:
-    bl .Lparse_block
+    bl .Lparse_body
 65:
     mov w27, w0                 // tail_ty
     ldr x1, [x19, #COMP_FN_RET_NPATCH]

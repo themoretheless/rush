@@ -81,6 +81,10 @@
 .Ld_m_e014: .asciz "duplicate function or type definition"
 .Ld_h_e014: .asciz "rename one of the declarations so each top-level fn, struct, or enum has a unique name"
 
+.Ld_c_e015: .asciz "E015"
+.Ld_m_e015: .asciz "variable is not declared on every path to this use"
+.Ld_h_e015: .asciz "declare it before the branch or loop, or in every branch; a `let` of another type inside a branch or loop names a new variable there"
+
 .Ld_c_e020: .asciz "E020"
 .Ld_m_e020: .asciz "type mismatch"
 .Ld_h_e020: .asciz "ensure argument, assignment, and return types match the expected type"
@@ -120,6 +124,7 @@
     .quad ERR_IMMUTABLE,     .Ld_c_e012, .Ld_m_e012, .Ld_h_e012
     .quad ERR_PRIVATE,       .Ld_c_e013, .Ld_m_e013, .Ld_h_e013
     .quad ERR_DUPLICATE,     .Ld_c_e014, .Ld_m_e014, .Ld_h_e014
+    .quad ERR_UNDECLARED,    .Ld_c_e015, .Ld_m_e015, .Ld_h_e015
     .quad ERR_TYPE_MISMATCH, .Ld_c_e020, .Ld_m_e020, .Ld_h_e020
     .quad ERR_ARITY,         .Ld_c_e021, .Ld_m_e021, .Ld_h_e021
     .quad ERR_FIELD,         .Ld_c_e022, .Ld_m_e022, .Ld_h_e022

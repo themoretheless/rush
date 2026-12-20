@@ -99,6 +99,7 @@
 #define LOC_MUT_OFF             28
 #define LOC_MUT_BIT             1       // bit 0: mut (reassignable)
 #define LOC_MOVED_BIT           2       // bit 1: moved/frozen (dead until reassigned)
+#define LOC_UNDECL_BIT          4       // bit 2: declared on some paths only (unreadable until declared again)
 #define LOC_SIZE                32
 
 // Shared RushAsmProg offsets (used by jit_compiler.S and debugger.S)
@@ -310,6 +311,7 @@
 #define ERR_IMMUTABLE           12
 #define ERR_PRIVATE             13
 #define ERR_DUPLICATE           14
+#define ERR_UNDECLARED          15
 #define ERR_TYPE_MISMATCH       20
 #define ERR_ARITY               21
 #define ERR_FIELD               22

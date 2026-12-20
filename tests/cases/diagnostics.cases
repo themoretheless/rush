@@ -235,3 +235,394 @@ fn f(c: int) -> int {
   return s.n
 }
 f(1)
+// E015: a variable is readable only where every path to the read has declared it
+=== case: d63_E015_if_only | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 3,
+fn f(x: int) -> int {
+  if x > 100 { let q = 3 }
+  return q
+}
+f(1)
+=== case: d64_E015_while_zero_trip | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 4,
+fn f(n: int) -> int {
+  mut i = 0
+  while i < n { let t = i; i += 1 }
+  return t
+}
+f(0)
+=== case: d65_E015_for_element | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 4,
+fn f(n: int) -> int {
+  mut b = i64_buf(n)
+  for v in b { let t = v }
+  return v
+}
+f(0)
+=== case: d66_E015_compound | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 3,
+fn f(c: int) -> int {
+  if c > 5 { mut q = 1 }
+  q += 1
+  return q
+}
+f(1)
+=== case: d67_E015_else_if_no_else | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 3,
+fn f(c: int) -> int {
+  if c > 5 { let q = 1 } else if c > 2 { let q = 2 }
+  return q
+}
+f(1)
+=== case: d68_E015_inner_counter | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 3,
+fn f(n: int) -> int {
+  for i in 0..n { for j in 0..3 { } }
+  return i + j
+}
+f(0)
+=== case: d69_E015_loop_break_first | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 3,
+fn f(c: int) -> int {
+  loop { if c > 0 { break }; let q = 1; break }
+  return q
+}
+f(1)
+=== case: d70_E015_two_types | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 3,
+fn f(c: int) -> int {
+  if c > 5 { let q = 1 } else { let q = "abc" }
+  return len(q)
+}
+f(1)
+=== case: d71_E015_field_read | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 4,
+struct P { a: int, b: int }
+fn f(c: int) -> int {
+  if c > 5 { let p = P { a: 1, b: 2 } }
+  return p.a
+}
+f(1)
+=== case: d72_E015_field_write | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 4,
+struct P { a: int, b: int }
+fn f(c: int) -> int {
+  if c > 5 { mut p = P { a: 1, b: 2 } }
+  p.a = 7
+  return 0
+}
+f(1)
+=== case: d73_E015_index_read | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 3,
+fn f(c: int) -> int {
+  if c > 5 { mut b = i64_buf(4) }
+  return b[0]
+}
+f(1)
+=== case: d74_E015_index_write | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 3,
+fn f(c: int) -> int {
+  if c > 5 { mut b = i64_buf(4) }
+  b[0] = 9
+  return 0
+}
+f(1)
+=== case: d75_E015_call_arg | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 4,
+fn g(s: str) -> int { return len(s) }
+fn f(c: int) -> int {
+  if c > 5 { let s = "abc" }
+  return g(s)
+}
+f(1)
+=== case: d76_E015_lambda_capture | mode: fail_both | eval: 1 | stderr_has: error[E015]
+fn f(c: int) -> int {
+  if c > 5 { let q = 3 }
+  let g = (a: int) => { return a + q }
+  return g.call(1)
+}
+f(1)
+=== case: d77_E015_top_level | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 2,
+if 1 > 2 { let q = 3 }
+q
+=== case: d78_E015_expr_if_joins_nothing | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 3,
+fn f(c: int) -> int {
+  let r = c > 0 && (if c > 5 { let t = 1; t > 0 } else { let t = 2; t > 0 })
+  return t
+}
+f(0)
+=== case: d79_E015_else_reads_then | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 2,
+fn f(c: int) -> int {
+  if c > 5 { let q = 1 } else { return q }
+  return 0
+}
+f(1)
+=== case: d80_E015_spawn_block | mode: fail_both | eval: 1 | stderr_has: error[E015]
+fn f(c: int) -> int {
+  if c > 5 { let q = 3 }
+  let t = spawn { q + 1 }
+  return await t
+}
+f(1)
+=== case: d81_E015_while_cond | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 3,
+fn f(n: int) -> int {
+  if n > 5 { mut k = 0 }
+  while k < n { k += 1 }
+  return 0
+}
+f(1)
+=== case: d82_E015_range_value | mode: fail_both | eval: 1 | stderr_has: error[E015] | stderr_has: (line 4,
+fn f(n: int) -> int {
+  let r = 0..n
+  for i in r { }
+  return i
+}
+f(0)
+=== case: d83_E015_pipeline_lambda | mode: fail_both | eval: 1 | stderr_has: error[E015]
+fn f(c: int) -> int {
+  if c > 5 { let k = 3 }
+  return range_iter(0, 10) | map(x => x + k) | sum()
+}
+f(1)
+=== case: d84_E015_string_use | mode: fail_both | eval: 1 | stderr_has: error[E015]
+fn f(c: int) -> int {
+  if c > 5 { let s = "abc" }
+  let t = s + "x"
+  return len(t)
+}
+f(1)
+=== case: d85_E015_method_call | mode: fail_both | eval: 1 | stderr_has: error[E015]
+struct P { a: int }
+impl P { fn get(self) -> int { return self.a } }
+fn f(c: int) -> int {
+  if c > 5 { let p = P { a: 1 } }
+  return p.get()
+}
+f(1)
+=== case: d86_E015_await_task | mode: fail_both | eval: 1 | stderr_has: error[E015]
+fn f(c: int) -> int {
+  if c > 5 { let t = spawn { 42 } }
+  return await t
+}
+f(1)
+=== case: d87_E015_nested_assign_does_not_declare | mode: fail_both | eval: 1 | stderr_has: error[E015]
+fn f(c: int) -> int {
+  if c > 5 { mut q = 1 }
+  let r = c > 9 && (q = 7) > 0
+  return q
+}
+f(1)
+=== case: d88_E015_while_true_inner | mode: fail_both | eval: 1 | stderr_has: error[E015]
+fn f(c: int) -> int {
+  mut i = 0
+  while i < c { let q = i; i += 1; if i > 2 { break } }
+  return q
+}
+f(0)
+=== case: d89_E015_else_let_then_read | mode: fail_both | eval: 1 | stderr_has: error[E015]
+fn f(c: int) -> int {
+  if c > 5 { let a = 1 } else { let b = 2 }
+  return a
+}
+f(1)
+=== case: d90_E015_tuple_destructure | mode: fail_both | eval: 1 | stderr_has: error[E015]
+fn f(c: int) -> int {
+  if c > 5 { let (a, b) = (1, 2) }
+  return a + b
+}
+f(1)
+=== case: d91_E012_branch_mut_does_not_unlock_let | mode: fail_both | eval: 1 | stderr_has: error[E012] | stderr_has: (line 4,
+fn f(c: int) -> int {
+  let b = i64_buf(2)
+  if c > 0 { mut b = i64_buf(4) }
+  b[0] = 7
+  return b[0]
+}
+f(1)
+// The other side of E015: these are declared on every path, or name a new variable in their block
+=== case: d92_declared_both_arms | mode: jit_aot | expect: 31
+fn f(x: int) -> int {
+  if x > 0 { let q = 1 } else { let q = 3 }
+  return q
+}
+f(0) * 10 + f(1)
+=== case: d93_declared_arm_returns | mode: jit_aot | expect: 13
+fn f(x: int) -> int {
+  if x > 0 { return 1 } else { let q = 3 }
+  return q
+}
+f(1) * 10 + f(0)
+=== case: d94_declared_counter_after | mode: jit_aot | expect: 50
+fn f(n: int) -> int {
+  for i in 0..n { }
+  return i
+}
+f(5) * 10 + f(0)
+=== case: d95_declared_statement_assign | mode: jit_aot | expect: 77
+fn f(n: int) -> int {
+  if n > 5 { mut q = 1 }
+  q = 7
+  return q
+}
+f(9) * 10 + f(1)
+=== case: d96_declared_branch_let_of_another_type | mode: jit_aot | expect: 55
+fn f(x: int) -> int {
+  mut p = 2.5
+  if x > 100 { let p = 3; let z = p + 1 }
+  return int(p * 2.0)
+}
+f(1) * 10 + f(200)
+=== case: d97_declared_loop_let_of_another_type | mode: jit_aot | expect: 6
+fn f(n: int) -> int {
+  mut s = 0
+  let x = "ab"
+  mut i = 0
+  while i < n {
+    s += len(x)
+    let x = 5
+    s += x - 5
+    i += 1
+  }
+  return s
+}
+f(3)
+=== case: d98_declared_pattern_binding_of_another_type | mode: jit_aot | expect: 310
+enum Opt { None, Some(int) }
+fn f(o: Opt) -> int {
+  let x = "abc"
+  let r = match o { Some(x) => x, None => 0 }
+  return len(x) * 100 + r
+}
+f(Opt.Some(10))
+=== case: d99_declared_else_if_chain | mode: jit_aot | expect: 123
+fn f(c: int) -> int {
+  if c > 5 { let q = 1 } else if c > 2 { let q = 2 } else { let q = 3 }
+  return q
+}
+f(9) * 100 + f(4) * 10 + f(0)
+=== case: d100_declared_else_if_returns | mode: jit_aot | expect: 178
+fn f(c: int) -> int {
+  if c > 5 { let q = 1 } else if c > 2 { return 7 } else { return 8 }
+  return q
+}
+f(9) * 100 + f(4) * 10 + f(0)
+=== case: d101_declared_scope_let_of_another_type | mode: jit_aot | expect: 3
+fn f(n: int) -> int {
+  let s = "abc"
+  scope { let s = 5; 0 }
+  return len(s)
+}
+f(0)
+=== case: d102_declared_nested_join | mode: jit_aot | expect: 1234
+fn f(a: int, b: int) -> int {
+  if a > 0 {
+    if b > 0 { let q = 1 } else { let q = 2 }
+  } else {
+    if b > 0 { let q = 3 } else { let q = 4 }
+  }
+  return q
+}
+f(1, 1) * 1000 + f(1, 0) * 100 + f(0, 1) * 10 + f(0, 0)
+=== case: d103_declared_dead_code_is_not_checked | mode: jit_aot | expect: 5
+fn f(c: int) -> int {
+  if c > 5 { let q = 3 }
+  return 5
+  return q
+}
+f(1)
+=== case: d104_declared_break_then_use_outer | mode: jit_aot | expect: 12
+fn f(n: int) -> int {
+  mut q = 0
+  loop { q = n + 1; if q > 0 { break } }
+  mut i = 0
+  while true { i += 1; if i > 1 { break } }
+  return q * 4 + i - 2
+}
+f(2)
+=== case: d105_declared_lambda_in_branch | mode: jit_aot | expect: 42
+fn f(c: int) -> int {
+  mut r = 0
+  if c > 0 {
+    let k = 40
+    let g = (a: int) => { if a > 0 { let t = a + k; return t } else { let t = 0; return t } }
+    r = g.call(2)
+  }
+  return r
+}
+f(1)
+=== case: d106_declared_same_type_let_assigns | mode: jit_aot | expect: 50
+fn f(c: int) -> int {
+  mut t = 0
+  if c > 0 { let t = 5 }
+  return t
+}
+f(1) * 10 + f(0)
+=== case: d107_declared_top_level_join | mode: jit_aot | expect: 4
+let c = 3
+if c > 5 { let q = 1 } else { let q = 4 }
+q
+=== case: d108_declared_if_let_else | mode: jit_aot | expect: 61
+enum Opt { None, Some(int) }
+fn f(o: Opt) -> int {
+  mut r = 1
+  if let Some(v) = o { let t = v; r = t + 1 } else { let t = 0; r = t + 1 }
+  return r
+}
+f(Opt.Some(5)) * 10 + f(Opt.None)
+=== case: d109_declared_for_counter_takes_name | mode: jit_aot | expect: 306
+fn f(n: int) -> int {
+  let x = "abc"
+  mut s = 0
+  if n > 0 { for x in 0..n { s += x } }
+  return len(x) * 100 + s
+}
+f(4)
+=== case: d110_declared_region_keeps_outer | mode: jit_aot | expect: 3
+fn f(n: int) -> int {
+  let s = "abc"
+  let k = region { let s = 5; s }
+  return len(s) + k - 5
+}
+f(0)
+=== case: d111_declared_lambda_own_local | mode: jit_aot | expect: 9
+fn f(c: int) -> int {
+  if c > 5 { let q = 3 }
+  let g = (a: int) => { let q = a * 2; return q + 1 }
+  return g.call(4)
+}
+f(1)
+=== case: d112_declared_lambda_captures_declared | mode: jit_aot | expect: 47
+fn f(c: int) -> int {
+  let k = 40
+  mut r = 0
+  for i in 0..c { let g = (a: int) => a + k + i; r = g.call(5) }
+  return r
+}
+f(3)
+=== case: d113_declared_tuple_both | mode: jit_aot | expect: 37
+fn f(c: int) -> int {
+  if c > 5 { let (a, b) = (1, 2) } else { let (a, b) = (3, 4) }
+  return a + b
+}
+f(9) * 10 + f(1)
+=== case: d114_declared_labelled_loops | mode: jit_aot | expect: 12
+fn f(n: int) -> int {
+  mut s = 0
+  outer: for i in 0..n {
+    for j in 0..n {
+      if j > i { continue outer }
+      if s > 10 { break outer }
+      s += 2
+    }
+  }
+  return s
+}
+f(5)
+=== case: d115_declared_let_after_branch_decl | mode: jit_aot | expect: 9
+fn f(c: int) -> int {
+  if c > 5 { let q = 3 }
+  let q = 9
+  return q
+}
+f(1)
+=== case: d116_declared_retype_after_branch_decl | mode: jit_aot | expect: 2
+fn f(c: int) -> int {
+  if c > 5 { let q = 3 }
+  let q = "ab"
+  return len(q)
+}
+f(1)
+=== case: d117_declared_branch_buffer_of_other_mutability | mode: jit_aot | expect: 22
+fn f(c: int) -> int {
+  mut b = i64_buf(2)
+  if c > 0 { let b = i64_buf(4) }
+  return len(b)
+}
+f(1) * 10 + f(0)

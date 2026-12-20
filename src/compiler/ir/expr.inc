@@ -48,12 +48,28 @@
 .Lirp_name:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
+    ldr x2, [x28, #IR_NARGS]
+    cbnz x2, 1f
     bl .Lirp_bound
     stp x0, x1, [sp, #16]
     bl .Ladvance
     ldr x0, [sp, #16]
     bl .Lir_read
     ldr x1, [sp, #24]
+    ldp x29, x30, [sp], #32
+    ret
+1:
+    // A function written out in place knows its parameters and nothing else
+    sub x2, x2, #1
+    mov x0, x20
+    add x1, x28, #IR_ARGS
+    bl .Lfind_local_in
+    cbz x0, .Lir_bail
+    ldr w9, [x0, #LOC_SLOT_OFF]
+    ldr w10, [x0, #LOC_TY_OFF]
+    stp x9, x10, [sp, #16]
+    bl .Ladvance
+    ldp x0, x1, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
 
@@ -658,37 +674,25 @@
     mov w22, w1
     b .Lipp_done
 
-// The scalar builtins. A user function or a local of that name wins.
+// A function of the program, else one of the scalar builtins. A local of
+// that name wins over both.
 .Lipp_call:
+    ldr x9, [x28, #IR_NARGS]
+    cbnz x9, 1f                 // written out in place: the caller's locals are out of sight
     mov x0, x20
     ldr x1, [x19, #COMP_SCOPE_PTR]
     ldr x2, [x19, #COMP_SCOPE_N]
     bl .Lfind_local_in
     cbnz x0, .Lir_bail
+1:
     mov x0, x20
     bl .Lfind_fn
     cmp x0, #0
-    b.ge .Lir_bail
-    ldr w9, [x20, #TOK_LEN_OFF]
-    ldr x10, [x20, #TOK_PTR_OFF]
-    mov x21, #0
-1:
-    cmp w9, #6                  // up to five letters packed into x21
-    b.hs .Lir_bail
-    cbz w9, 2f
-    sub w9, w9, #1
-    ldrb w11, [x10, w9, uxtw]
-    orr x21, x11, x21, lsl #8
-    b 1b
-2:
-    adr x10, .Lirp_builtins
-    mov w23, #0
-3:
-    ldr x11, [x10], #8
-    cbz x11, .Lir_bail
-    add w23, w23, #1
-    cmp x11, x21
-    b.ne 3b
+    b.ge .Lipp_user
+    mov x0, x20
+    bl .Lirp_builtin
+    cbz w0, .Lir_bail
+    mov w23, w0
     bl .Ladvance
     bl .Ladvance
     bl .Lirp_expr
@@ -747,6 +751,34 @@
     bl .Lir_header
     mov w22, #TY_INT
     b .Lipp_done
+// x0 = name token -> w0 = the scalar builtin it names, counted from 1 in
+// the order of the table, 0 = none. Leaf, uses x9..x12.
+.Lirp_builtin:
+    ldr w9, [x0, #TOK_LEN_OFF]
+    ldr x10, [x0, #TOK_PTR_OFF]
+    mov x12, #0
+    mov w0, #0
+1:
+    cmp w9, #6                  // up to five letters packed into x12
+    b.hs 4f
+    cbz w9, 2f
+    sub w9, w9, #1
+    ldrb w11, [x10, w9, uxtw]
+    orr x12, x11, x12, lsl #8
+    b 1b
+2:
+    adr x10, .Lirp_builtins
+3:
+    ldr x11, [x10], #8
+    cbz x11, 5f
+    add w0, w0, #1
+    cmp x11, x12
+    b.ne 3b
+4:
+    ret
+5:
+    mov w0, #0
+    ret
 .p2align 3
 .Lirp_builtins:
     .quad 0x746E69              // int
@@ -756,6 +788,390 @@
     .quad 0x6E656C              // len
     .quad 0
 .p2align 2
+
+// Function w0 called at the name token x20. The first pass compiled this
+// very call a moment ago and left the specialization it chose. Whatever it
+// did beyond passing plain values shows here as a difference and ends the
+// attempt: default or generic arguments, a task, an argument it awaited or
+// converted. Up to four arguments travel in x0..x3, floats as their bits.
+.Lipp_user:
+    ldr x9, [x28, #IR_NARGS]
+    cbnz x9, .Lir_bail          // the first pass left no note for calls in another body
+    mov w21, w0
+    add x9, x19, #COMP_FNS_OFF
+    add x9, x9, x21, lsl #6
+    ldr w10, [x9, #FNDEF_ASYNC_OFF]
+    ldr w11, [x9, #FNDEF_NTPARAMS_OFF]
+    ldr w24, [x9, #FNDEF_NPARAMS_OFF]
+    tst w10, #1                 // async
+    b.ne .Lir_bail
+    tst w10, #FNDEF_HAS_DEF_BIT
+    ccmp w11, #0, #0, eq
+    ccmp w24, #4, #2, eq
+    b.hi .Lir_bail
+    ldr x9, [x19, #COMP_TOKS]
+    sub x9, x20, x9
+    lsr x9, x9, #5
+    and x10, x9, #(CALL_HINTS - 1)
+    mov x11, #COMP_CALL_HINTS
+    add x11, x19, x11
+    add x11, x11, x10, lsl #4
+    ldr w12, [x11, #HINT_TOK]
+    ldrh w23, [x11, #HINT_SPEC]
+    ldrh w22, [x11, #HINT_RET]  // type of the result
+    ldp w13, w10, [x11, #HINT_SEQ]
+    ldr x14, [x28, #IR_CALLSEQ]
+    ldr x15, [x19, #COMP_SCOPE_PTR]
+    cmp w12, w9
+    ccmp w10, w15, #0, eq       // the same tokens compiled for another specialization
+    ccmp x13, x14, #0, eq
+    b.ls .Lir_bail              // not compiled as a plain call in this nest
+    mov x9, #COMP_SPECS_OFF
+    add x9, x19, x9
+    add x9, x9, x23, lsl #5
+    ldr w10, [x9, #FNSPEC_FN_OFF]
+    cmp w10, w21
+    b.ne .Lir_bail
+    tst w22, #(TY_TASK | TY_ARRAY)
+    b.ne .Lir_bail
+    bl .Ladvance
+    bl .Ladvance
+    mov x20, #0                 // arguments
+    mov w25, #0
+1:
+    cmp w25, w24
+    b.hs 3f
+    cbz w25, 2f
+    mov w0, #TOK_COMMA
+    bl .Lirp_expect
+2:
+    bl .Lirp_expr
+    bl .Lirp_value
+    add x9, x19, #COMP_MASKS_OFF
+    add x9, x9, x23, lsl #4
+    ldr x9, [x9]
+    lsl w10, w25, #4
+    lsr x9, x9, x10
+    and w9, w9, #0xFFFF
+    bic w9, w9, #TY_CONST
+    cmp w9, w1                  // the type the first pass passed
+    b.ne .Lir_bail
+    mov w0, w0
+    lsl x0, x0, x10
+    orr x20, x20, x0
+    add w25, w25, #1
+    b 1b
+3:
+    mov w0, #TOK_RPAREN
+    bl .Lirp_expect
+    mov w0, w21
+    mov w1, w24
+    mov x2, x20
+    mov w3, w22
+    mov x4, x23
+    bl .Lir_inline
+    cbz w0, 35f
+    mov w22, w1
+    b .Lipp_done
+35:
+    // The first pass writes one instruction for x + c and x - c
+    add x9, x19, #COMP_MASKS_OFF
+    add x9, x9, x23, lsl #4
+    ldr x9, [x9]
+    orr x9, x9, x22
+    cmp w24, #1
+    ccmp x9, #0, #0, eq
+    b.ne 4f
+    mov x0, x23
+    bl .Lspec_one_insn
+    cbz w0, 4f
+    mov w21, w0
+    ubfx x0, x21, #10, #12
+    bl .Lir_const
+    mov w2, w0
+    mov w1, w20
+    mov w0, #IR_ADD
+    tst w21, #0x40000000
+    cinc w0, w0, ne             // IR_SUB
+    bl .Lir_int
+    mov w22, #TY_INT
+    b .Lipp_done
+4:
+    ldr x9, [x28, #IR_NCALLS]
+    cmp x9, #IR_MAX_CALLS
+    b.hs .Lir_bail
+    bic w22, w22, #TY_CONST
+    cmp w22, #TY_FLOAT
+    cset w9, eq
+    mov w0, #IR_CALL
+    orr w0, w0, w9, lsl #8
+    orr w0, w0, w24, lsl #16
+    mov x1, x20
+    mov x2, x23
+    bl .Lir_node
+    bl .Lir_pin
+    // It may have written anything it can reach
+    add x9, x28, #IR_CUR
+    strh w0, [x9, #(IR_SLOT_MEM * 2)]
+    strh w0, [x9, #(IR_SLOT_FIELDS * 2)]
+    ldr x10, [x28, #IR_NCALLS]
+    add x11, x28, #IR_CALLS
+    strh w0, [x11, x10, lsl #1]
+    add x10, x10, #1
+    str x10, [x28, #IR_NCALLS]
+    b .Lipp_done
+
+// x23 = token index -> x9 = the token, w10 = its kind; 0 and 0 past the end.
+// Leaf, uses nothing else.
+.Linl_tok:
+    ldr x9, [x19, #COMP_TOK_CNT]
+    cmp x23, x9
+    b.hs 1f
+    ldr x9, [x19, #COMP_TOKS]
+    add x9, x9, x23, lsl #5
+    ldr w10, [x9, #TOK_KIND_OFF]
+    ret
+1:
+    mov x9, #0
+    mov w10, #0
+    ret
+
+// A call of function w0, specialization x4, result of type w3, with the w1
+// argument nodes packed in x2. A function that is nothing but
+//
+//     fn name(a, b: type, ..) -> type { return <expression> }
+//
+// with an expression over its parameters, numbers, fields, elements and the
+// scalar builtins is written out here instead: -> w0 = node, w1 = type.
+// w0 = 0: it is something else, and nothing was changed.
+//
+// The tokens are checked before any of them is parsed, since a token the
+// parser stumbles over would cost the whole nest and a call would not.
+.Lir_inline:
+    IR_ENTER
+    sub sp, sp, #48             // expression, cursor to return to or a token, specialization, node, type, end
+    mov w20, w1
+    mov x21, x2
+    mov w22, w3
+    str x4, [sp, #16]
+    ldr x9, [x28, #IR_NOINLINE]
+    cbnz x9, .Linl_no
+    add x9, x19, #COMP_FNS_OFF
+    add x9, x9, x0, lsl #6
+    ldr x10, [x9, #FNDEF_HASH_OFF]
+    ldr w11, [x9, #FNDEF_RECV_SID_OFF]
+    ldr w12, [x9, #FNDEF_IMPL_TOK_OFF]
+    ldr x23, [x9, #FNDEF_TOK_OFF]
+    cbz x10, .Linl_no            // a lambda
+    orr w11, w11, w12
+    cbnz w11, .Linl_no           // a method
+    add x23, x23, #1
+    bl .Linl_tok
+    cmp w10, #TOK_LPAREN
+    b.ne .Linl_no
+    add x23, x23, #1
+    mov w24, #0                 // parameter
+1:
+    cmp w24, w20
+    b.hs 4f
+    bl .Linl_tok
+    cmp w10, #TOK_KW_MUT
+    b.ne 2f
+    add x23, x23, #1
+    bl .Linl_tok
+2:
+    cmp w10, #TOK_IDENT
+    b.ne .Linl_no
+    add x11, x28, #IR_ARGS
+    add x11, x11, x24, lsl #5
+    ldr x12, [x9, #TOK_VAL_OFF]
+    ldr x13, [x9, #TOK_PTR_OFF]
+    ldr w14, [x9, #TOK_LEN_OFF]
+    str x12, [x11, #LOC_HASH_OFF]
+    str x13, [x11, #LOC_PTR_OFF]
+    str w14, [x11, #LOC_LEN_OFF]
+    stp wzr, wzr, [x11, #LOC_SLOT_OFF]  // and LOC_MUT_OFF
+    add x23, x23, #1
+    bl .Linl_tok
+    cmp w10, #TOK_COLON
+    b.ne 3f
+    add x23, x23, #1
+    str w23, [x11, #LOC_SLOT_OFF]   // for now: where its type stands, one token
+    add x23, x23, #1
+    bl .Linl_tok
+3:
+    add w24, w24, #1
+    cmp w10, #TOK_COMMA
+    b.ne 1b
+    add x23, x23, #1
+    b 1b
+4:
+    bl .Linl_tok
+    cmp w10, #TOK_RPAREN
+    b.ne .Linl_no
+    add x23, x23, #1
+    bl .Linl_tok
+    cmp w10, #TOK_ARROW
+    b.ne 5f
+    add x23, x23, #2            // the type of the result: one token
+    bl .Linl_tok
+5:
+    cmp w10, #TOK_LBRACE
+    b.ne .Linl_no
+    add x23, x23, #1
+    bl .Linl_tok
+    cmp w10, #TOK_KW_RETURN
+    b.ne .Linl_no
+    add x23, x23, #1
+    str x23, [sp]
+    mov w24, #0                 // tokens of the expression
+    mov w25, #0                 // kind of the one before
+6:
+    bl .Linl_tok
+    str x23, [sp, #40]
+    cmp w10, #TOK_RBRACE
+    b.eq 9f
+    cmp w10, #TOK_SEMI
+    b.eq 8f
+    add w24, w24, #1
+    cmp w24, #IR_INLINE_TOKENS
+    b.hi .Linl_no
+    cmp w10, #TOK_IDENT
+    b.eq 65f
+    IS_ONE_OF w10, TOK_INT, TOK_FLOAT, TOK_KW_TRUE, TOK_KW_FALSE, TOK_DOT
+    b.eq 7f
+    IS_ONE_OF w10, TOK_LPAREN, TOK_RPAREN, TOK_LBRACKET, TOK_RBRACKET
+    b.eq 7f
+    IS_ONE_OF w10, TOK_BANG, TOK_TILDE
+    b.eq 7f
+    sub w11, w10, #TOK_PLUS     // a binary operator the parser knows
+    cmp w11, #(TOK_SHR - TOK_PLUS)
+    b.hi .Linl_no
+    adr x12, .Lirp_prec_table
+    ldrb w12, [x12, w11, uxtw]
+    cbz w12, .Linl_no
+    b 7f
+65:
+    str x9, [sp, #8]
+    add x23, x23, #1
+    bl .Linl_tok
+    sub x23, x23, #1
+    cmp w25, #TOK_DOT
+    mov w25, w10                // what follows the name
+    b.ne 67f
+    cmp w25, #TOK_LPAREN
+    b.eq .Linl_no               // a method
+    mov w10, #TOK_IDENT         // the name of a field
+    b 7f
+67:
+    ldr x0, [sp, #8]
+    add x1, x28, #IR_ARGS
+    mov w2, w20
+    bl .Lfind_local_in
+    cmp w25, #TOK_LPAREN
+    b.eq 66f
+    cbz x0, .Linl_no             // not a parameter
+    mov w10, #TOK_IDENT
+    b 7f
+66:
+    cbnz x0, .Linl_no            // a parameter that is called
+    ldr x0, [sp, #8]
+    bl .Lfind_fn
+    tbz x0, #63, .Linl_no        // a function of the program
+    ldr x0, [sp, #8]
+    bl .Lirp_builtin
+    cbz w0, .Linl_no
+    mov w10, #TOK_IDENT
+7:
+    mov w25, w10
+    add x23, x23, #1
+    b 6b
+8:
+    add x23, x23, #1
+    bl .Linl_tok
+    cmp w10, #TOK_RBRACE
+    b.ne .Linl_no
+9:
+    cbz w24, .Linl_no
+    // Parameters take the arguments, converted as the function's entry
+    // code converts them: an int for a parameter declared float is widened.
+    // Any other pair of types the first pass let through is one type.
+    ldr x9, [x19, #COMP_POS]
+    str x9, [sp, #8]
+    mov w24, #0
+10:
+    cmp w24, w20
+    b.hs 13f
+    add x25, x28, #IR_ARGS
+    add x25, x25, x24, lsl #5
+    ldr x9, [sp, #16]
+    mov x10, #COMP_MASKS_OFF
+    add x10, x19, x10
+    add x10, x10, x9, lsl #4
+    ldr x10, [x10]
+    lsl w9, w24, #4
+    lsr x10, x10, x9
+    and w1, w10, #0xFFFF
+    bic w1, w1, #TY_CONST       // the type the first pass passed
+    tst w1, #(TY_ARRAY | TY_TASK)
+    b.ne .Linl_no               // nothing an expression here can take apart
+    lsr x0, x21, x9
+    and w0, w0, #0xFFFF
+    ldr w9, [x25, #LOC_SLOT_OFF]
+    cbz w9, 12f
+    cbnz w1, 12f
+    stp x0, x1, [sp, #24]
+    ldr x10, [x19, #COMP_TOKS]
+    add x0, x10, x9, lsl #5
+    ldr w9, [x0, #TOK_KIND_OFF]
+    cmp w9, #TOK_IDENT
+    b.ne .Linl_no
+    bl .Lirp_builtin            // the two types are named as their conversions are
+    mov w9, w0
+    ldp x0, x1, [sp, #24]
+    cmp w9, #1
+    b.eq 12f                    // int
+    cmp w9, #2
+    b.ne .Linl_no               // another name for one of the two
+    bl .Lir_itof
+    mov w1, #TY_FLOAT
+12:
+    str w0, [x25, #LOC_SLOT_OFF]
+    str w1, [x25, #LOC_TY_OFF]
+    add w24, w24, #1
+    b 10b
+13:
+    ldr x9, [sp]
+    str x9, [x19, #COMP_POS]
+    add w9, w20, #1
+    str x9, [x28, #IR_NARGS]
+    ldr x9, [x28, #IR_INLINED]
+    add x9, x9, #1
+    str x9, [x28, #IR_INLINED]
+    bl .Lirp_expr
+    bl .Lirp_value
+    str xzr, [x28, #IR_NARGS]
+    ldr x9, [x19, #COMP_POS]
+    ldp x10, x11, [sp, #32]     // type slot is free now; x11 = where the expression ends
+    cmp x9, x11
+    b.ne .Lir_bail              // the parser read it another way
+    ldr x9, [sp, #8]
+    str x9, [x19, #COMP_POS]
+    bic w9, w22, #TY_CONST
+    cmp w1, w9
+    b.eq 14f
+    cmp w9, #TY_FLOAT           // an int returned as the declared float is widened
+    ccmp w1, #TY_INT, #0, eq
+    b.ne .Lir_bail
+    bl .Lir_itof
+    mov w1, #TY_FLOAT
+14:
+    add sp, sp, #48
+    IR_LEAVE
+.Linl_no:
+    mov w0, #0
+    add sp, sp, #48
+    IR_LEAVE
 
 // w1 = buffer type -> w1 = EK_*; gives up on other types
 .Lir_elem_kind:

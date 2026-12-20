@@ -3,6 +3,7 @@
 // interval over that line, stretched to the end of each loop it is live
 // through. A single scan then hands out registers. Nothing is ever spilled:
 // a nest that needs more registers than there are keeps its first version.
+// A call saves and restores what it would lose (.Lia_call).
 // =========================================================================
 
 // Positions: a block start, two per node (operands read at p, result
@@ -243,8 +244,9 @@
     mov w20, #0xFFFF            // x0..x15
     str xzr, [x28, #IR_KEEP]
     str xzr, [x28, #(IR_KEEP + 8)]
+    str xzr, [x28, #IR_SAVED]
     ldr x9, [x19, #COMP_REG_LOCALS]
-    cbz x9, 3f
+    cbz x9, 26f
     mov w21, #0
 1:
     // x21..x26: a local that is only read stays where it is
@@ -272,6 +274,15 @@
     add w21, w21, #1
     cmp w21, #6
     b.lo 1b
+    b 3f
+26:
+    // Outside a function x21..x26 belong to whatever surrounds the loop. A
+    // nest with calls borrows them: nothing else outlasts a call for free.
+    ldr x9, [x28, #IR_NCALLS]
+    cbz x9, 3f
+    orr x20, x20, #0x07E00000
+    mov x9, #1
+    str x9, [x28, #IR_SAVED]
 3:
     mov w9, #0xFF               // d0..d7, d16..d30; the ABI owns d8..d15
     movk w9, #0x7FFF, lsl #16
@@ -347,20 +358,49 @@
     lsr x12, x23, x24
     tbnz x12, #0, .Lia_take
 3:
+    // 3. a variable's own home
     ldrb w9, [x21, #N_OP]
     cmp w9, #IR_PHI
-    b.ne 6f
-    cbnz w22, 4f
+    ccmp w22, #IR_T_INT, #0, eq
+    b.ne 31f
     ldrh w0, [x21, #N_A]
     cmp w0, #IR_SLOT_MEM
-    b.hs 4f
+    b.hs 31f
     bl .Lir_home
-    cbz w0, 4f
+    cbz w0, 31f
     mov w24, w0
     lsr x12, x23, x24
     tbnz x12, #0, .Lia_take
+31:
+    // 4. x21..x26 when it has to outlast a call, which keeps only those
+    mov x9, #0x07E00000
+    ands x9, x23, x9
+    ccmp w22, #IR_T_INT, #0, ne
+    b.ne 33f
+    ldr x10, [x28, #IR_NCALLS]
+    ldp w11, w12, [x21, #N_START]
+    add x13, x28, #IR_CALLS
+32:
+    cbz x10, 33f
+    sub x10, x10, #1
+    ldrh w14, [x13, x10, lsl #1]
+    IR_NODE x14, x14
+    ldr w14, [x14, #N_START]
+    cmp w11, w14
+    ccmp w14, w12, #2, lo
+    b.hi 32b
+    ldr x10, [x28, #IR_KEEP]
+    bics x10, x9, x10
+    csel x9, x9, x10, eq
+    rbit x9, x9
+    clz x24, x9
+    b .Lia_take
+33:
+    ldrb w9, [x21, #N_OP]
+    cmp w9, #IR_PHI
+    b.ne 6f
 4:
-    // 3. the register of one of its operands
+    // 5. the register of one of its operands
     ldrb w10, [x21, #N_AUX]
     ldr x11, [x21, #N_IMM]
     add x12, x28, #IR_PHIOPS
@@ -379,7 +419,7 @@
     subs w10, w10, #1
     b.ne 5b
 6:
-    // 4. any, sparing those a loop value or a final value will come back to
+    // 6. any, sparing those a loop value or a final value will come back to
     add x9, x28, #IR_KEEP
     ldr x9, [x9, w22, uxtw #3]
     bics x9, x23, x9
@@ -474,6 +514,8 @@
     ldr x11, [x23, #N_IMM]
     cmp w10, #REG_NONE
     b.ne 7b                     // arrived in a register
+    cmp w9, #IR_CALL
+    b.eq 76f
     IS_PINNED w9
     b.ls 7b
     cmp w9, #IR_CONST
@@ -485,6 +527,10 @@
 75:
     ldr w1, [x23, #N_START]
     bl .Lir_assign
+    b 7b
+76:
+    ldrh w9, [x23, #N_USES]     // the only pinned node with a value
+    cbnz w9, 75b
     b 7b
 8:
     add w20, w20, #1

@@ -286,14 +286,14 @@
     mov w0, #0
     bl .Lemit_loop_jump
     mov w0, #TY_INT
-    b .Lpst_done
+    b .Lpst_exit
 55:
     cmp w0, #TOK_KW_CONTINUE
     b.ne 6f
     mov w0, #1
     bl .Lemit_loop_jump
     mov w0, #TY_INT
-    b .Lpst_done
+    b .Lpst_exit
 
 6:
     cmp w0, #TOK_KW_RETURN
@@ -392,7 +392,7 @@
     EMIT 0x14000000
 63:
     mov w0, w21
-    b .Lpst_done
+    b .Lpst_exit
 
 7:
     cmp w0, #TOK_IDENT
@@ -431,11 +431,36 @@
     mov w0, #TY_INT
     b .Lpst_done
 75:
+    // `name = value` as a statement assigns the local on every path through
+    // its block, so it declares it once the value is compiled.
+    str xzr, [sp, #56]
+    bl .Lpeek_kind
+    cmp w0, #TOK_IDENT
+    b.ne 76f
+    bl .Lpeek_next_kind
+    cmp w0, #TOK_EQ
+    b.ne 76f
+    bl .Lcur_tok
+    str x0, [sp, #56]
+76:
     ldr x9, [x19, #COMP_BLOCK_DISCARD]
     str x9, [x19, #COMP_STMT_DISCARD]
     bl .Lparse_expr
     str xzr, [x19, #COMP_STMT_DISCARD]
+    ldr x9, [sp, #56]
+    cbz x9, .Lpst_done
+    ldr x10, [x19, #COMP_ERR]
+    cbnz x10, .Lpst_done
+    stp x0, x1, [sp, #-16]!
+    mov x0, x9
+    bl .Ldeclare_assigned
+    ldp x0, x1, [sp], #16
+    b .Lpst_done
 
+// The rest of the block cannot be reached: return, break, continue.
+.Lpst_exit:
+    mov x9, #1
+    str x9, [x19, #COMP_FLOW_EXIT]
 .Lpst_done:
     ldp x22, x23, [sp, #32]
     ldp x20, x21, [sp, #16]

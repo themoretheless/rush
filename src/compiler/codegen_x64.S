@@ -60,6 +60,13 @@
 #define XG_ABORT_FP             11400   // driver frame XG_STACK_GUARD unwinds to
 #define XG_ABORT_REGS           11408   // x24..x28 as the driver's caller left them (40 bytes)
 #define XG_OUTPUT_FD            11448   // -1 for check only
+// Which locals every path has declared, as in the ARM64 front end
+// (jit/symbols.inc). A mask bit is a local's index, which is its slot.
+#define XG_FLOW_EXIT            11456   // 1 after return/break/continue until the enclosing block ends
+#define XG_BLOCK_PRE            11464   // locals declared on every path where the innermost block began
+#define XG_BLOCK_END            11472   // locals declared where the latest block ended (all ones: no way out)
+#define XG_RETYPED              11480   // locals a `let` gave another type in place since the current else-arm began
+#define XG_SHADOWS              11488   // locals that took a name over for another type until their block ends
 #define XG_SIZE                 16384
 
 // Opens every routine that closes a recursion cycle driven by the source
@@ -401,11 +408,20 @@
     ldp x29, x30, [sp], #32
     ret
 
-// Find local by hash x0 -> returns entry* or 0
+// Find local by hash x0 for a read -> returns entry* or 0. The newest entry
+// of a name wins. One that some path has not declared (LOC_UNDECL_BIT in
+// XG_LOC_MUT) cannot be read: that is an error unless the code is unreachable.
 .Lx_find_local:
+    mov x7, #1
+    b 0f
+// The same for a declaration or a plain assignment, which read nothing.
+.Lx_find_local_any:
+    mov x7, #0
+0:
     ldr x1, [x19, #XG_NLOCALS]
     add x2, x19, #XG_LOCALS_OFF
     ldr x3, [x19, #XG_LOC_START]
+    mov x8, #0
 1:
     cmp x3, x1
     b.hs 2f
@@ -414,14 +430,206 @@
     add x5, x2, x4
     ldr x6, [x5, #XG_LOC_HASH]
     cmp x6, x0
-    b.eq 3f
+    csel x8, x5, x8, eq
     add x3, x3, #1
     b 1b
 2:
-    mov x0, #0
-    ret
+    mov x0, x8
+    cbz x0, 3f
+    cbz x7, 3f
+    ldr w6, [x0, #XG_LOC_MUT]
+    tbz w6, #2, 3f
+    ldr x6, [x19, #XG_FLOW_EXIT]
+    cbnz x6, 3f
+    mov x6, #1
+    str x6, [x19, #XG_ERR]
 3:
-    mov x0, x5
+    ret
+
+// Return x0 = bitmask of the locals declared on every path to this point,
+// all ones where the point cannot be reached.
+.Lx_declared_mask:
+    ldr x0, [x19, #XG_FLOW_EXIT]
+    cbnz x0, 4f
+    ldr x1, [x19, #XG_NLOCALS]
+    add x2, x19, #XG_LOCALS_OFF
+    ldr x3, [x19, #XG_LOC_START]
+    mov x7, #XG_LOC_SIZE
+1:
+    cmp x3, x1
+    b.hs 3f
+    madd x5, x3, x7, x2
+    ldr x6, [x5, #XG_LOC_HASH]
+    cbz x6, 2f                  // reserved or retired
+    ldr w6, [x5, #XG_LOC_MUT]
+    tbnz w6, #2, 2f
+    mov x6, #1
+    lsl x6, x6, x3
+    orr x0, x0, x6
+2:
+    add x3, x3, #1
+    b 1b
+3:
+    ret
+4:
+    mov x0, #-1
+    ret
+
+// Undeclare every local outside bitmask x0. One that took a name over for
+// another type (XG_SHADOWS) is retired, so the name is its owner's again.
+.Lx_undeclare_outside:
+    ldr x1, [x19, #XG_NLOCALS]
+    add x2, x19, #XG_LOCALS_OFF
+    ldr x3, [x19, #XG_LOC_START]
+    ldr x4, [x19, #XG_SHADOWS]
+    mov x7, #XG_LOC_SIZE
+1:
+    cmp x3, x1
+    b.hs 3f
+    lsr x6, x0, x3
+    tbnz x6, #0, 2f
+    madd x5, x3, x7, x2
+    ldr w6, [x5, #XG_LOC_MUT]
+    orr w6, w6, #LOC_UNDECL_BIT
+    str w6, [x5, #XG_LOC_MUT]
+    lsr x6, x4, x3
+    tbz x6, #0, 2f
+    str xzr, [x5, #XG_LOC_HASH]
+    mov x6, #1
+    lsl x6, x6, x3
+    bic x4, x4, x6
+2:
+    add x3, x3, #1
+    b 1b
+3:
+    str x4, [x19, #XG_SHADOWS]
+    ret
+
+// Declare the locals in bitmask x0.
+.Lx_declare_mask:
+    ldr x1, [x19, #XG_NLOCALS]
+    add x2, x19, #XG_LOCALS_OFF
+    ldr x3, [x19, #XG_LOC_START]
+    mov x7, #XG_LOC_SIZE
+1:
+    cmp x3, x1
+    b.hs 3f
+    lsr x6, x0, x3
+    tbz x6, #0, 2f
+    madd x5, x3, x7, x2
+    ldr w6, [x5, #XG_LOC_MUT]
+    bic w6, w6, #LOC_UNDECL_BIT
+    str w6, [x5, #XG_LOC_MUT]
+2:
+    add x3, x3, #1
+    b 1b
+3:
+    ret
+
+// A function, a lambda or the top level starts with nothing declared.
+.Lx_flow_reset:
+    str xzr, [x19, #XG_FLOW_EXIT]
+    str xzr, [x19, #XG_BLOCK_PRE]
+    str xzr, [x19, #XG_RETYPED]
+    str xzr, [x19, #XG_SHADOWS]
+    ret
+
+// Parse `{ stmt* }` that some paths skip. What it declares is undeclared
+// again where it ends, and XG_BLOCK_END tells an if/else what its arm had
+// declared.
+.Lx_block:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    str x22, [sp, #32]
+    ldr x21, [x19, #XG_FLOW_EXIT]
+    ldr x22, [x19, #XG_BLOCK_PRE]
+    bl .Lx_declared_mask
+    mov x20, x0                 // declared before the block
+    str x20, [x19, #XG_BLOCK_PRE]
+    mov w0, #TOK_LBRACE
+    bl .Lx_expect
+1:
+    bl .Lx_skip_semis
+    bl .Lx_peek_kind
+    cbz w0, 2f
+    cmp w0, #TOK_RBRACE
+    b.eq 2f
+    bl .Lx_stmt
+    ldr x0, [x19, #XG_ERR]
+    cbnz x0, 2f
+    b 1b
+2:
+    mov w0, #TOK_RBRACE
+    bl .Lx_expect
+    bl .Lx_declared_mask
+    str x0, [x19, #XG_BLOCK_END]
+    and x0, x0, x20
+    bl .Lx_undeclare_outside
+    str x22, [x19, #XG_BLOCK_PRE]
+    str x21, [x19, #XG_FLOW_EXIT]
+    ldr x22, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// Declare a local for `let` (x0 = hash, w1 = is_mut, x2 = sid) -> w0 = slot.
+// A name that is already there keeps its slot. With another type, one that
+// the code around this block can still read gets a new slot above it until
+// the block ends; one that nobody can read changes in place, and an if/else
+// must not then take it for declared by both arms.
+.Lx_declare_local:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    stp x22, x23, [sp, #32]
+    mov x20, x0
+    mov w21, w1
+    mov x22, x2
+    mov x23, #0                 // takes the name over
+    bl .Lx_find_local_any
+    cbz x0, 3f
+    add x9, x19, #XG_LOCALS_OFF
+    sub x9, x0, x9
+    mov x10, #XG_LOC_SIZE
+    udiv x9, x9, x10
+    mov x11, #1
+    lsl x11, x11, x9
+    ldr x10, [x0, #XG_LOC_SID]
+    cmp x10, x22
+    b.eq 2f
+    ldr w10, [x0, #XG_LOC_MUT]
+    tbnz w10, #2, 1f
+    ldr x12, [x19, #XG_BLOCK_PRE]
+    mov x23, #1
+    tst x12, x11
+    b.ne 3f
+1:
+    ldr x12, [x19, #XG_RETYPED]
+    orr x12, x12, x11
+    str x12, [x19, #XG_RETYPED]
+2:
+    str x22, [x0, #XG_LOC_SID]
+    str w21, [x0, #XG_LOC_MUT]
+    ldr w0, [x0, #XG_LOC_SLOT]
+    b 9f
+3:
+    mov x0, x20
+    mov w1, w21
+    bl .Lx_add_local
+    cbz x1, 9f
+    str x22, [x1, #XG_LOC_SID]
+    ldr x9, [x19, #XG_SHADOWS]
+    mov x10, #1
+    lsl x10, x10, x0
+    bic x9, x9, x10
+    lsl x10, x23, x0
+    orr x9, x9, x10
+    str x9, [x19, #XG_SHADOWS]
+9:
+    ldp x22, x23, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #64
     ret
 
 // Add local (x0=hash, w1=is_mut) -> returns slot in w0
@@ -1014,6 +1222,7 @@
     str xzr, [x19, #XG_LOC_START]
     str xzr, [x19, #XG_INLINE_DEPTH]
     str xzr, [x19, #XG_LOOP_DEPTH]
+    bl .Lx_flow_reset
     mov w0, #TOK_LPAREN
     bl .Lx_expect
     mov w20, #0                 // param_idx
@@ -2539,21 +2748,7 @@
     mov x0, x21
     bl .Lx_cond_jz
 1:
-    mov w0, #TOK_LBRACE
-    bl .Lx_expect
-11:
-    bl .Lx_skip_semis
-    bl .Lx_peek_kind
-    cbz w0, 2f
-    cmp w0, #TOK_RBRACE
-    b.eq 2f
-    bl .Lx_stmt
-    ldr x0, [x19, #XG_ERR]
-    cbnz x0, 2f
-    b 11b
-2:
-    mov w0, #TOK_RBRACE
-    bl .Lx_expect
+    bl .Lx_block                // a zero-trip loop skips it
     adrp x0, .Lx_jmp_pre@PAGE
     add x0, x0, .Lx_jmp_pre@PAGEOFF
     bl .Lx_puts
@@ -2828,10 +3023,8 @@
     csel x22, x9, x22, ne
     ldr x0, [x20, #TOK_VAL_OFF]
     mov w1, w21
-    bl .Lx_add_local
-    cbz x1, 14f
-    str x22, [x1, #XG_LOC_SID]
-14:
+    mov x2, x22
+    bl .Lx_declare_local
     bl .Lx_emit_store
     b .Lx_stmt_done
 
@@ -2849,7 +3042,7 @@
     adrp x0, .Lx_epi@PAGE
     add x0, x0, .Lx_epi@PAGEOFF
     bl .Lx_puts
-    b .Lx_stmt_done
+    b .Lx_stmt_exit
 
 3:
     // break [label]
@@ -2857,14 +3050,14 @@
     b.ne 35f
     mov w0, #0
     bl .Lx_loop_jump
-    b .Lx_stmt_done
+    b .Lx_stmt_exit
 35:
     // continue [label]
     cmp w0, #TOK_KW_CONTINUE
     b.ne 4f
     mov w0, #1
     bl .Lx_loop_jump
-    b .Lx_stmt_done
+    b .Lx_stmt_exit
 
 4:
     // if / else
@@ -2877,24 +3070,13 @@
     mov x21, x0                 // end_lbl
     mov x0, x20
     bl .Lx_cond_jz
-    mov w0, #TOK_LBRACE
-    bl .Lx_expect
-41:
-    bl .Lx_skip_semis
-    bl .Lx_peek_kind
-    cbz w0, 42f
-    cmp w0, #TOK_RBRACE
-    b.eq 42f
-    bl .Lx_stmt
-    ldr x0, [x19, #XG_ERR]
-    cbnz x0, 42f
-    b 41b
-42:
-    mov w0, #TOK_RBRACE
-    bl .Lx_expect
+    bl .Lx_block
+    ldr x22, [x19, #XG_BLOCK_END] // then_declared
     mov w0, #TOK_KW_ELSE
     bl .Lx_match
     cbz w0, 45f
+    ldr x23, [x19, #XG_RETYPED] // retyped before the else-arm
+    str xzr, [x19, #XG_RETYPED]
     adrp x0, .Lx_jmp_pre@PAGE
     add x0, x0, .Lx_jmp_pre@PAGEOFF
     bl .Lx_puts
@@ -2905,21 +3087,27 @@
     bl .Lx_puts
     mov x0, x20
     bl .Lx_emit_lbl
-    mov w0, #TOK_LBRACE
-    bl .Lx_expect
+    bl .Lx_block
+    // What both arms declared is declared from here on. An arm that cannot
+    // fall through declares everything; a local the else-arm gave another
+    // type is not the one the then-arm left.
+    ldr x10, [x19, #XG_RETYPED]
+    orr x9, x23, x10
+    str x9, [x19, #XG_RETYPED]
+    ldr x0, [x19, #XG_BLOCK_END]
+    cmn x22, #1
+    b.eq 43f
+    and x0, x0, x22
+    bic x0, x0, x10
 43:
-    bl .Lx_skip_semis
-    bl .Lx_peek_kind
-    cbz w0, 44f
-    cmp w0, #TOK_RBRACE
-    b.eq 44f
-    bl .Lx_stmt
-    ldr x0, [x19, #XG_ERR]
-    cbnz x0, 44f
-    b 43b
+    cmn x0, #1
+    b.ne 44f
+    mov x9, #1
+    str x9, [x19, #XG_FLOW_EXIT]
+    b 46f
 44:
-    mov w0, #TOK_RBRACE
-    bl .Lx_expect
+    bl .Lx_declare_mask
+46:
     mov x0, x21
     bl .Lx_emit_lbl
     b .Lx_stmt_done
@@ -2959,15 +3147,20 @@
 60:
     bl .Lx_cur_tok
     ldr x0, [x0, #TOK_VAL_OFF]
-    bl .Lx_find_local
+    bl .Lx_find_local_any
     cbz x0, 69f
     ldr w1, [x0, #XG_LOC_MUT]
-    cbz w1, 69f                 // immutable `let` binding!
+    tbz w1, #0, 69f             // immutable `let` binding!
     mov x20, x0                 // LocalEntry*
     bl .Lx_adv
     bl .Lx_adv
     cmp w21, #TOK_EQ
     b.eq 65f
+    ldr w9, [x20, #XG_LOC_MUT]
+    tbz w9, #2, .Lx_compound_declared
+    ldr x9, [x19, #XG_FLOW_EXIT]
+    cbz x9, 69f                 // a compound op reads the old value
+.Lx_compound_declared:
     ldr x9, [x20, #XG_LOC_SID]
     cmp x9, #XG_F64
     b.ne .Lx_int_update
@@ -3077,6 +3270,9 @@
     b.eq 69f
     str x9, [x20, #XG_LOC_SID]
 66:
+    ldr w9, [x20, #XG_LOC_MUT]  // assigned on every path through this block
+    bic w9, w9, #LOC_UNDECL_BIT
+    str w9, [x20, #XG_LOC_MUT]
     ldr w0, [x20, #XG_LOC_SLOT]
     bl .Lx_emit_store
     b .Lx_stmt_done
@@ -3103,7 +3299,7 @@
     bl .Lx_find_local
     cbz x0, 69f
     ldr w1, [x0, #XG_LOC_MUT]
-    cbz w1, 69f
+    tbz w1, #0, 69f
     ldr w23, [x0, #XG_LOC_SLOT] // var slot
     ldr x0, [x0, #XG_LOC_SID]   // preferred sid
     ldr x1, [x22, #TOK_VAL_OFF] // field hash
@@ -3177,6 +3373,11 @@
 
 7:
     bl .Lx_expr
+    b .Lx_stmt_done
+// The rest of the block cannot be reached: return, break, continue.
+.Lx_stmt_exit:
+    mov x9, #1
+    str x9, [x19, #XG_FLOW_EXIT]
 .Lx_stmt_done:
     ldp x24, x25, [sp, #48]
     ldp x22, x23, [sp, #32]
@@ -3538,6 +3739,7 @@ _rush_x64_emit_fd:
     str xzr, [x19, #XG_LOC_START]
     str xzr, [x19, #XG_INLINE_DEPTH]
     str xzr, [x19, #XG_LOOP_DEPTH]
+    bl .Lx_flow_reset
     adrp x0, .Lx_entry@PAGE
     add x0, x0, .Lx_entry@PAGEOFF
     bl .Lx_puts

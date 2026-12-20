@@ -1,3 +1,45 @@
+// x0 = specialization -> w0 = the one instruction it stands for, 0 = call it.
+// Only a finished unary integer specialization whose entire body is the
+// argument round trip and one add/sub immediate on x0. Leaf, uses x2..x8.
+.Lspec_one_insn:
+    mov x2, #COMP_SPECS_OFF
+    add x2, x19, x2
+    add x2, x2, x0, lsl #5
+    ldr x3, [x2, #FNSPEC_CODE_OFF]
+    ldr x4, [x2, #FNSPEC_END_OFF]
+    sub x4, x4, x3
+    ldr x5, [x19, #COMP_CODE]
+    add x5, x5, x3, lsl #2
+    cmp x4, #17                 // 7 prologue + 3 body + 7 epilogue
+    b.eq 1f
+    cmp x4, #18
+    b.ne 2f
+    ldr w6, [x5, #40]
+    movz w7, #0x1400, lsl #16
+    add w7, w7, #1              // explicit return branches to epilogue
+    cmp w6, w7
+    b.ne 2f
+1:
+    ldp w6, w7, [x5, #28]
+    movz w8, #0xAA00, lsl #16
+    movk w8, #0x03F5            // mov x21, x0
+    cmp w6, w8
+    b.ne 2f
+    movz w8, #0xAA15, lsl #16
+    movk w8, #0x03E0            // mov x0, x21
+    cmp w7, w8
+    b.ne 2f
+    ldr w0, [x5, #36]
+    bic w6, w0, #0x003FFC00     // ignore imm12
+    bic w6, w6, #0x40000000     // add or sub
+    movz w7, #0x9100, lsl #16
+    cmp w6, w7
+    b.ne 2f
+    ret
+2:
+    mov w0, #0
+    ret
+
 .Lp_user_call:
     mov x0, x20
     bl .Lresolve_local
@@ -263,46 +305,30 @@
     tbnz x9, #10, 70f
     b .Lp_uc_dbg_call
 70:
+    // The loop backend reads these tokens again and calls what was chosen here
+    ldr x9, [x19, #COMP_TOKS]
+    sub x9, x20, x9
+    lsr x9, x9, #5
+    and x10, x9, #(CALL_HINTS - 1)
+    mov x11, #COMP_CALL_HINTS
+    add x11, x19, x11
+    add x11, x11, x10, lsl #4
+    ldr x12, [x19, #COMP_CALL_SEQ]
+    add x12, x12, #1
+    str x12, [x19, #COMP_CALL_SEQ]
+    ldr x13, [x19, #COMP_SCOPE_PTR]
+    str w9, [x11, #HINT_TOK]
+    strh w24, [x11, #HINT_SPEC]
+    strh w25, [x11, #HINT_RET]
+    stp w12, w13, [x11, #HINT_SEQ]
 
-    // Only inline a finished unary integer specialization whose entire
-    // body is the argument round trip and one add/sub immediate on x0.
     cmp w22, #1
     b.ne .Lp_uc_sync
     cbnz w23, .Lp_uc_sync
     cbnz w25, .Lp_uc_sync
-    mov x2, #COMP_SPECS_OFF
-    add x2, x19, x2
-    add x2, x2, x24, lsl #5
-    ldr x3, [x2, #FNSPEC_CODE_OFF]
-    ldr x4, [x2, #FNSPEC_END_OFF]
-    sub x4, x4, x3
-    ldr x5, [x19, #COMP_CODE]
-    add x5, x5, x3, lsl #2
-    cmp x4, #17                 // 7 prologue + 3 body + 7 epilogue
-    b.eq 1f
-    cmp x4, #18
-    b.ne .Lp_uc_sync
-    ldr w6, [x5, #40]
-    movz w7, #0x1400, lsl #16
-    add w7, w7, #1              // explicit return branches to epilogue
-    cmp w6, w7
-    b.ne .Lp_uc_sync
-1:
-    ldp w6, w7, [x5, #28]
-    movz w8, #0xAA00, lsl #16
-    movk w8, #0x03F5            // mov x21, x0
-    cmp w6, w8
-    b.ne .Lp_uc_sync
-    movz w8, #0xAA15, lsl #16
-    movk w8, #0x03E0            // mov x0, x21
-    cmp w7, w8
-    b.ne .Lp_uc_sync
-    ldr w0, [x5, #36]
-    bic w6, w0, #0x003FFC00     // ignore imm12
-    bic w6, w6, #0x40000000     // add or sub
-    movz w7, #0x9100, lsl #16
-    cmp w6, w7
-    b.ne .Lp_uc_sync
+    mov x0, x24
+    bl .Lspec_one_insn
+    cbz w0, .Lp_uc_sync
     bl .Lemit
     b .Lp_uc_result
 .Lp_uc_sync:

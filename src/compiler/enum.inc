@@ -965,7 +965,11 @@
 
 // Match expression / statement: match expr { Variant => body, ... }
 // w0 = is_expr (1 = expression, 0 = statement) -> returns w0 = result ty
+// w0 = is_expr. Each arm runs on some paths only (.Lparse_guarded).
 .Lparse_match:
+    adr x9, .Lmatch_arms
+    b .Lparse_guarded
+.Lmatch_arms:
     stp x29, x30, [sp, #-512]!
     mov x29, sp
     stp x20, x21, [sp, #16]
@@ -1080,6 +1084,8 @@
     mov w24, w0                 // arm_ty
     ldr x0, [sp, #136]
     bl .Lretire_match_locals    // hide arm locals without shrinking COMP_SCOPE_N
+    ldr x0, [x19, #COMP_BLOCK_PRE]
+    bl .Lundeclare_outside      // the next arm has none of this one's
     bl .Lsave_moved_mask
     ldr x9, [sp, #504]
     orr x9, x9, x0
@@ -1474,6 +1480,8 @@
     mov w24, w0                 // arm_ty
     ldr x0, [sp, #136]
     bl .Lretire_match_locals
+    ldr x0, [x19, #COMP_BLOCK_PRE]
+    bl .Lundeclare_outside
     bl .Lsave_moved_mask
     ldr x9, [sp, #504]
     orr x9, x9, x0
@@ -1578,7 +1586,11 @@
     ret
 
 // if let Pattern = expr { ... } [else ...] (w0 = is_expr) -> returns w0 = result ty
+// w0 = is_expr. The pattern may fail (.Lparse_guarded).
 .Lparse_if_let:
+    adr x9, .Lif_let_arms
+    b .Lparse_guarded
+.Lif_let_arms:
     stp x29, x30, [sp, #-240]!
     mov x29, sp
     stp x20, x21, [sp, #16]
@@ -1670,6 +1682,8 @@
     mov w20, w0                 // then_ty
     mov x0, x25
     bl .Lretire_match_locals
+    ldr x0, [x19, #COMP_BLOCK_PRE]
+    bl .Lundeclare_outside      // the else-arm has no bindings
     ldr x9, [x19, #COMP_ERR]
     cbnz x9, .Lil_err_rest
 
