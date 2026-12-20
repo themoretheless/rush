@@ -131,6 +131,10 @@ fn test_process_spawn_and_live_ingest() -> int {
 }
 
 fn t_http_exchange_method(port: int, method: str, path: str, body: str, mut resp: u8_buf, cap: int) -> int {
+    return t_http_exchange_from(port, method, path, "127.0.0.1", "", body, resp, cap)
+}
+
+fn t_http_exchange_from(port: int, method: str, path: str, host: str, origin: str, body: str, mut resp: u8_buf, cap: int) -> int {
     let fd = io_net_dial("127.0.0.1", port, 2000)
     if fd < 0 { return -1 }
     mut req = u8_buf(4096)
@@ -139,8 +143,14 @@ fn t_http_exchange_method(port: int, method: str, path: str, body: str, mut resp
     p += u8_write_str(req, p, path)
     p += u8_write_str(req, p, " HTTP/1.1")
     req[p] = 13; req[p + 1] = 10; p += 2
-    p += u8_write_str(req, p, "Host: 127.0.0.1")
+    p += u8_write_str(req, p, "Host: ")
+    p += u8_write_str(req, p, host)
     req[p] = 13; req[p + 1] = 10; p += 2
+    if len(origin) > 0 {
+        p += u8_write_str(req, p, "Origin: ")
+        p += u8_write_str(req, p, origin)
+        req[p] = 13; req[p + 1] = 10; p += 2
+    }
     let bl = len(body)
     if bl > 0 {
         p += u8_write_str(req, p, "Content-Length: ")
@@ -175,6 +185,37 @@ fn t_http_exchange_method(port: int, method: str, path: str, body: str, mut resp
 fn t_http_exchange(port: int, is_post: int, path: str, body: str, mut resp: u8_buf, cap: int) -> int {
     if is_post != 0 { return t_http_exchange_method(port, "POST", path, body, resp, cap) }
     return t_http_exchange_method(port, "GET", path, body, resp, cap)
+}
+
+// A page on another site must neither read the hub through its own DNS name nor drive it.
+fn test_request_origin_guard() -> int {
+    mut srv = hub_server_bind(0, hub_store_new(), hub_stack_new(0))
+    let srv_fd = hub_server_fd(srv)
+    if srv_fd < 0 { return 701 }
+    let port = hub_server_port(srv)
+    let h = spawn hub_server_serve_n(srv, 6, 5000)
+    mut resp = u8_buf(8192)
+    let stop = "/api/v1/resources/stop?name=svc"
+    let denied = "403 Forbidden"
+
+    let r1 = t_http_exchange_from(port, "GET", "/api/v1/status", "attacker.example", "", "", resp, 8192)
+    if r1 <= 0 || t_has_substr(resp, r1, denied) == 0 { return 702 }
+    let r2 = t_http_exchange_from(port, "GET", "/api/v1/status", "localhost:9000", "", "", resp, 8192)
+    if r2 <= 0 || t_has_substr(resp, r2, denied) != 0 { return 703 }
+    let r3 = t_http_exchange_from(port, "POST", stop, "localhost:9000", "http://attacker.example", "", resp, 8192)
+    if r3 <= 0 || t_has_substr(resp, r3, denied) == 0 { return 704 }
+    let r4 = t_http_exchange_from(port, "POST", stop, "localhost:9000", "null", "", resp, 8192)
+    if r4 <= 0 || t_has_substr(resp, r4, denied) == 0 { return 705 }
+    let r5 = t_http_exchange_from(port, "POST", stop, "localhost:9000", "http://localhost:9000", "", resp, 8192)
+    if r5 <= 0 || t_has_substr(resp, r5, denied) != 0 { return 706 }
+    // telemetry SDKs post across origins
+    let r6 = t_http_exchange_from(port, "POST", "/api/v1/ingest/airbug", "localhost:9000", "http://localhost:3000", "@@AIRBUG|LOG|s|t|INFO|1|ok", resp, 8192)
+    if r6 <= 0 || t_has_substr(resp, r6, "ingested") == 0 { return 707 }
+
+    let handled = await h
+    io_close(srv_fd)
+    if handled != 6 { return 708 }
+    return 0
 }
 
 fn test_http_server_and_healthcheck() -> int {
@@ -282,6 +323,7 @@ fn test_otlp_http_ingest() -> int {
 
     let rl = t_http_exchange(port, 0, "/api/v1/logs", "", resp, 16384)
     if rl <= 0 || t_has_substr(resp, rl, "card declined") == 0 || t_has_substr(resp, rl, "ERROR") == 0 { return 508 }
+    if t_has_substr(resp, rl, t_qstr("'id':")) == 0 { return 511 }
 
     let rm = t_http_exchange(port, 0, "/api/v1/metrics", "", resp, 16384)
     if rm <= 0 || t_has_substr(resp, rm, "queue_depth") == 0 || t_has_substr(resp, rm, "charges_total") == 0 { return 509 }
@@ -323,7 +365,7 @@ fn test_allure_testops_and_dot_tests() -> int {
     hub_server_set_tests_dir(srv, base)
 
     let h = spawn hub_server_serve_n(srv, 6, 5000)
-    mut resp = u8_buf(32768)
+    mut resp = u8_buf(98304)
 
     // 1. Live @@AIRBUG Allure/TestOps stream
     mut live = u8_buf(1024)
@@ -361,12 +403,14 @@ fn test_allure_testops_and_dot_tests() -> int {
     if t_has_substr(resp, r5, "TC-101") == 0 || t_has_substr(resp, r5, "BUG-9") == 0 { return 612 }
     if t_has_substr(resp, r5, "launches") == 0 || t_has_substr(resp, r5, "boom 404") == 0 { return 613 }
 
-    // 6. GET / includes Allure + TestOps UI tabs & fits inside 32 KiB
-    let r6 = t_http_exchange(port, 0, "/", "", resp, 32768)
-    if r6 <= 0 || r6 >= 32768 { return 614 }
+    // 6. GET / includes Allure + TestOps UI tabs & fits inside 96 KiB
+    let r6 = t_http_exchange(port, 0, "/", "", resp, 98304)
+    if r6 <= 0 || r6 >= 98304 { return 614 }
     if t_has_substr(resp, r6, "Suites") == 0 || t_has_substr(resp, r6, "Behaviors") == 0 { return 615 }
     if t_has_substr(resp, r6, "Defects") == 0 || t_has_substr(resp, r6, "Timeline") == 0 { return 616 }
     if t_has_substr(resp, r6, "TestOps") == 0 || t_has_substr(resp, r6, "Reload .tests") == 0 { return 617 }
+    if t_has_substr(resp, r6, "buildTestTimeline") == 0 || t_has_substr(resp, r6, "By Launch") == 0 || t_has_substr(resp, r6, "Compress gaps") == 0 { return 619 }
+    if t_has_substr(resp, r6, "togLog") == 0 || t_has_substr(resp, r6, "log-params") == 0 { return 620 }
 
     let handled = await h
     io_close(srv_fd)
@@ -547,10 +591,10 @@ fn test_sentry_end_to_end() -> int {
     // Serve up to 20 requests across direct HTTP + live SentryClient tests
     let h = spawn hub_server_serve_n(srv, 20, 5000)
 
-    mut resp = u8_buf(65536)
+    mut resp = u8_buf(98304)
 
     // 1. Verify dashboard HTML exposes Errors (Sentry) tab & API
-    let r_html = t_http_exchange(port, 0, "/", "", resp, 65536)
+    let r_html = t_http_exchange(port, 0, "/", "", resp, 98304)
     if r_html <= 0 || t_has_substr(resp, r_html, "Errors (Sentry)") == 0 ||
        t_has_substr(resp, r_html, "/api/v1/issues") == 0 { return 902 }
 
@@ -652,6 +696,8 @@ fn run_all_tests() -> int {
     rc = test_stack_toml_manifest()
     if rc != 0 { return rc }
     rc = test_process_spawn_and_live_ingest()
+    if rc != 0 { return rc }
+    rc = test_request_origin_guard()
     if rc != 0 { return rc }
     rc = test_http_server_and_healthcheck()
     if rc != 0 { return rc }

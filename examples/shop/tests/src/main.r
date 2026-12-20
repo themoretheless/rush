@@ -1,44 +1,7 @@
 // Shop unit + live E2E test suite (`airbug`).
-// Generates `.tests/shop.json` and sends W3C traceparent headers to
-// gateway (:18103) -> orders (:18102) -> inventory (:18101), which export
-// distributed traces, logs, and metrics to Rush Hub.
-
-fn st_hex_byte(mut dst: u8_buf, p: int, val: int) {
-    let hi = (val >> 4) & 15
-    let lo = val & 15
-    if hi < 10 { dst[p] = 48 + hi } else { dst[p] = 87 + hi }
-    if lo < 10 { dst[p + 1] = 48 + lo } else { dst[p + 1] = 87 + lo }
-}
-
-fn st_random_hex(n_bytes: int) -> str {
-    mut buf = u8_buf(n_bytes * 3)
-    io_random(buf, 0, n_bytes)
-    mut nonzero = 0
-    mut i = 0
-    while i < n_bytes {
-        if buf[i] != 0 { nonzero = 1 }
-        i += 1
-    }
-    if nonzero == 0 { buf[n_bytes - 1] = 1 }
-    mut k = 0
-    while k < n_bytes {
-        st_hex_byte(buf, n_bytes + k * 2, buf[k])
-        k += 1
-    }
-    let out = io_string(buf, n_bytes, n_bytes * 2)
-    buf_fill(buf, 0)
-    return out
-}
-
-fn st_traceparent(tid: str, sid: str) -> str {
-    mut b = u8_buf(64)
-    mut p = u8_write_str(b, 0, "00-")
-    p += u8_write_str(b, p, tid)
-    b[p] = 45; p += 1
-    p += u8_write_str(b, p, sid)
-    p += u8_write_str(b, p, "-01")
-    return io_string(b, 0, p)
-}
+// Generates `.tests/shop.json`, starts an OTel root span (`shop-tests`), and
+// sends W3C traceparent headers to gateway (:18103) -> orders (:18102) -> inventory (:18101),
+// which export distributed traces, logs, and metrics to Rush Hub.
 
 fn st_write_all(fd: int, buf: u8_buf, total: int, timeout_ms: int) -> int {
     mut sent = 0
@@ -119,27 +82,48 @@ fn st_contains(buf: u8_buf, n: int, needle: str) -> int {
 }
 
 fn st_run_e2e_case(t: AbT, case_name: str, path: str, expect_status: int, expect_substr: str) -> int {
-    let tid = st_random_hex(16)
-    let sid = st_random_hex(8)
-    let tp = st_traceparent(tid, sid)
+    mut tr = otel_tracer_new("shop-tests")
+    mut sp = otel_span_start(case_name, otel_span_kind_client())
+    let tid = sp.trace_id
+    let tp = otel_span_traceparent(sp)
+    otel_span_attr_str(sp, "http.target", path)
 
     ab_t_param(t, "path", path)
     ab_t_attach(t, "trace_id", tid)
     ab_t_step(t, "call gateway")
 
+    io_sleep(2)
     mut body = u8_buf(2048)
     mut blen = i64_buf(2)
     let status = st_http_get("127.0.0.1", 18103, path, tp, body, blen, 5000)
     let body_str = if blen[0] > 0 { io_string(body, 0, blen[0]) } else { "" }
     ab_t_attach(t, "response", body_str)
+    otel_span_attr_int(sp, "http.status_code", status)
 
     let ok_status = ab_t_eq(t, "http_status", status, expect_status)
     let ok_body = ab_t_ok(t, "body_contains_expected", st_contains(body, blen[0], expect_substr))
+    if status >= 400 || ok_status == 0 || ok_body == 0 {
+        let emsg = if status == 409 { "http_409" } else if status >= 400 { "http_error" } else { "assertion_failed" }
+        otel_span_end(tr, sp, otel_status_error(), emsg)
+    } else {
+        otel_span_end(tr, sp, otel_status_ok(), "")
+    }
+
+    mut hub_url = io_env("RUSH_HUB_URL")
+    if len(hub_url) == 0 { hub_url = "http://127.0.0.1:8790" }
+    let ep = otel_parse_endpoint(hub_url)
+    if ep.valid != 0 {
+        otel_export_traces(ep, tr, 500)
+    }
+    otel_tracer_clear(tr)
+
     if ok_status != 0 && ok_body != 0 {
         ab_t_log(t, "INFO", case_name)
     } else {
         ab_t_log(t, "ERROR", case_name)
     }
+    // Give gateway/orders/inventory time to finish post-close OTLP flush before the next serial test.
+    io_sleep(1200)
     return 0
 }
 

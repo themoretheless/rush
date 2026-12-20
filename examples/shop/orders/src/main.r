@@ -261,7 +261,7 @@ fn ord_build_reserve_path(item: str, qty: int) -> str {
 fn ord_handle_request(cfd: int, mut lg: Logger, ep: OtelEndpoint, inv_ep: OtelEndpoint, mut seq: i64_buf) -> int {
     mut req = u8_buf(4096)
     let rn = io_net_read(cfd, req, 0, 4095, 500)
-    if rn <= 0 { return 0 }
+    if rn <= 0 { io_close(cfd); return 0 }
 
     let target = ord_extract_target(req, rn)
     let tp = ord_extract_traceparent(req, rn)
@@ -273,6 +273,7 @@ fn ord_handle_request(cfd: int, mut lg: Logger, ep: OtelEndpoint, inv_ep: OtelEn
         jw_key_raw(jw, "service"); jw_str(jw, "orders")
         jw_end_obj(jw)
         ord_http_respond(cfd, 200, "OK", jw.buf, jw_len(jw), "")
+        io_close(cfd)
         return 0
     }
 
@@ -296,6 +297,7 @@ fn ord_handle_request(cfd: int, mut lg: Logger, ep: OtelEndpoint, inv_ep: OtelEn
         otel_span_attr_int(root, "shop.qty", qty)
         logger_set_trace(lg, root.trace_id, root.span_id)
 
+        io_sleep(2)
         mut inv_sp = otel_span_child(root, "HTTP GET inventory/reserve", otel_span_kind_client())
         let inv_path = ord_build_reserve_path(item, qty)
         mut inv_body = u8_buf(1024)
@@ -354,6 +356,7 @@ fn ord_handle_request(cfd: int, mut lg: Logger, ep: OtelEndpoint, inv_ep: OtelEn
             otel_counter_add(meter, "orders_failed_total", "1", 1.0)
             ord_http_respond(cfd, 409, "Conflict", jw.buf, jw_len(jw), root.trace_id)
         }
+        io_close(cfd)
 
         if ep.valid != 0 {
             otel_export_traces(ep, tr, 500)
@@ -372,6 +375,7 @@ fn ord_handle_request(cfd: int, mut lg: Logger, ep: OtelEndpoint, inv_ep: OtelEn
     jw_key_raw(jw, "error"); jw_str(jw, "not_found")
     jw_end_obj(jw)
     ord_http_respond(cfd, 404, "Not Found", jw.buf, jw_len(jw), "")
+    io_close(cfd)
     return 0
 }
 
@@ -395,7 +399,6 @@ fn ord_main() -> int {
         let cfd = io_net_accept(srv_fd, 200)
         if cfd >= 0 {
             ord_handle_request(cfd, lg, ep, inv_ep, seq)
-            io_close(cfd)
         }
     }
     io_close(srv_fd)

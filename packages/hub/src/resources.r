@@ -340,6 +340,18 @@ pub fn hub_is_secret_key(buf: u8_buf, off: int, n: int) -> int {
     return found
 }
 
+// A value of the form scheme://user:password@host carries credentials whatever its key is called.
+pub fn hub_is_secret_value(buf: u8_buf, off: int, n: int) -> int {
+    if n < 6 || off < 0 || off > len(buf) || n > len(buf) - off { return 0 }
+    let end = off + n
+    let sch = u8_find(buf, off, end, "://")
+    if sch < 0 { return 0 }
+    mut auth_end = u8_find_byte(buf, sch + 3, end, 47)
+    if auth_end < 0 { auth_end = end }
+    if u8_find_byte(buf, sch + 3, auth_end, 64) >= 0 { return 1 }
+    return 0
+}
+
 pub fn hub_stack_load_json(mut stack: HubStack, src: u8_buf, off: int, n: int) -> int {
     mut r = jr_new(4096, 32)
     jr_reset(r, off, off + n)
@@ -1034,7 +1046,7 @@ pub fn hub_write_resources_json(stack: HubStack, mut w: JsonWriter) -> int {
                 let voff = eqp + 1
                 let vlen = pair_end - voff
                 jw_key_bytes(w, stack.text, ep_off, klen)
-                if hub_is_secret_key(stack.text, ep_off, klen) != 0 {
+                if hub_is_secret_key(stack.text, ep_off, klen) != 0 || hub_is_secret_value(stack.text, voff, vlen) != 0 {
                     jw_str(w, "***MASKED***")
                 } else {
                     jw_str_bytes(w, stack.text, voff, vlen)

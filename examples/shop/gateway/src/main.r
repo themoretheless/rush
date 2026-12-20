@@ -245,7 +245,7 @@ fn gw_build_create_path(item: str, qty: int) -> str {
 fn gw_handle_request(cfd: int, mut lg: Logger, ep: OtelEndpoint, ord_ep: OtelEndpoint) -> int {
     mut req = u8_buf(4096)
     let rn = io_net_read(cfd, req, 0, 4095, 500)
-    if rn <= 0 { return 0 }
+    if rn <= 0 { io_close(cfd); return 0 }
 
     let target = gw_extract_target(req, rn)
     let tp = gw_extract_traceparent(req, rn)
@@ -257,6 +257,7 @@ fn gw_handle_request(cfd: int, mut lg: Logger, ep: OtelEndpoint, ord_ep: OtelEnd
         jw_key_raw(jw, "service"); jw_str(jw, "gateway")
         jw_end_obj(jw)
         gw_http_respond(cfd, 200, "OK", jw.buf, jw_len(jw), "")
+        io_close(cfd)
         return 0
     }
 
@@ -282,6 +283,7 @@ fn gw_handle_request(cfd: int, mut lg: Logger, ep: OtelEndpoint, ord_ep: OtelEnd
         otel_span_attr_int(root, "shop.qty", qty)
         logger_set_trace(lg, root.trace_id, root.span_id)
 
+        io_sleep(2)
         mut ord_sp = otel_span_child(root, "HTTP GET orders/create", otel_span_kind_client())
         let ord_path = gw_build_create_path(item, qty)
         mut ord_body = u8_buf(2048)
@@ -328,6 +330,7 @@ fn gw_handle_request(cfd: int, mut lg: Logger, ep: OtelEndpoint, ord_ep: OtelEnd
                 gw_http_respond(cfd, resp_code, reason, jw.buf, jw_len(jw), root.trace_id)
             }
         }
+        io_close(cfd)
 
         if ep.valid != 0 {
             otel_export_traces(ep, tr, 500)
@@ -346,6 +349,7 @@ fn gw_handle_request(cfd: int, mut lg: Logger, ep: OtelEndpoint, ord_ep: OtelEnd
     jw_key_raw(jw, "error"); jw_str(jw, "not_found")
     jw_end_obj(jw)
     gw_http_respond(cfd, 404, "Not Found", jw.buf, jw_len(jw), "")
+    io_close(cfd)
     return 0
 }
 
@@ -367,7 +371,6 @@ fn gw_main() -> int {
         let cfd = io_net_accept(srv_fd, 200)
         if cfd >= 0 {
             gw_handle_request(cfd, lg, ep, ord_ep)
-            io_close(cfd)
         }
     }
     io_close(srv_fd)

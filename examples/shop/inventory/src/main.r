@@ -199,7 +199,7 @@ fn inv_stock_for(item: str) -> int {
 fn inv_handle_request(cfd: int, mut lg: Logger, ep: OtelEndpoint) -> int {
     mut req = u8_buf(4096)
     let rn = io_net_read(cfd, req, 0, 4095, 500)
-    if rn <= 0 { return 0 }
+    if rn <= 0 { io_close(cfd); return 0 }
 
     let target = inv_extract_target(req, rn)
     let tp = inv_extract_traceparent(req, rn)
@@ -211,6 +211,7 @@ fn inv_handle_request(cfd: int, mut lg: Logger, ep: OtelEndpoint) -> int {
         jw_key_raw(jw, "service"); jw_str(jw, "inventory")
         jw_end_obj(jw)
         inv_http_respond(cfd, 200, "OK", jw.buf, jw_len(jw), "")
+        io_close(cfd)
         return 0
     }
 
@@ -280,6 +281,7 @@ fn inv_handle_request(cfd: int, mut lg: Logger, ep: OtelEndpoint) -> int {
             otel_gauge_set(meter, "inventory_latency_ms", "ms", dur_ms)
             inv_http_respond(cfd, 200, "OK", jw.buf, jw_len(jw), sp.trace_id)
         }
+        io_close(cfd)
 
         if ep.valid != 0 {
             otel_export_traces(ep, tr, 500)
@@ -298,6 +300,7 @@ fn inv_handle_request(cfd: int, mut lg: Logger, ep: OtelEndpoint) -> int {
     jw_key_raw(jw, "error"); jw_str(jw, "not_found")
     jw_end_obj(jw)
     inv_http_respond(cfd, 404, "Not Found", jw.buf, jw_len(jw), "")
+    io_close(cfd)
     return 0
 }
 
@@ -315,7 +318,6 @@ fn inv_main() -> int {
         let cfd = io_net_accept(srv_fd, 200)
         if cfd >= 0 {
             inv_handle_request(cfd, lg, ep)
-            io_close(cfd)
         }
     }
     io_close(srv_fd)

@@ -323,7 +323,9 @@ pub fn hub_store_add_test(mut st: HubStore, src: u8_buf, args: i64_buf) -> int {
     st.tests[base + 6] = hub_arena_put(st, src, args[6], args[7])
     st.tests[base + 7] = args[7]
     st.tests[base + 22] = st.meta[14]
-    st.tests[base + 23] = io_now_ms()
+    mut start_ms = io_now_ms() - (args[5] / 1000)
+    if start_ms < 0 { start_ms = 0 }
+    st.tests[base + 23] = start_ms
     st.tests[base + 24] = 0
     st.tests[base + 27] = hub_pair_hash(src, args[0], args[1], args[2], args[3])
     st.meta[6] = seq + 1
@@ -596,6 +598,7 @@ pub fn hub_write_logs_json(st: HubStore, mut w: JsonWriter) -> int {
         let base = idx * 10
         let eb = idx * 8
         jw_begin_obj(w)
+        jw_key_raw(w, "id"); jw_i64(w, k)
         jw_key_raw(w, "suite"); jw_str_bytes(w, st.text, st.logs[base + 0], st.logs[base + 1])
         jw_key_raw(w, "test"); jw_str_bytes(w, st.text, st.logs[base + 2], st.logs[base + 3])
         jw_key_raw(w, "level"); jw_str_bytes(w, st.text, st.logs[base + 4], st.logs[base + 5])
