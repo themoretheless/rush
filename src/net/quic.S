@@ -1,7 +1,7 @@
 // OpenSSL 3.5 non-blocking QUIC transport (RFC 9000) integrated with M:N fibers & kqueue.
 // Handle slots are 64 bytes:
 //   [0]=id, [8]=ssl_or_ctx, [16]=kind(u32), [20]=lock(u32), [24]=fd(i64),
-//   [32]=aux(alpn_buf or driver_entry*), [40]=poller_busy(u32), [44]=owns_fd(u32)
+//   [32]=aux(interned ALPN list or driver_entry*), [40]=poller_busy(u32), [44]=owns_fd(u32)
 #include "defs.inc"
 #include "host_lib.inc"
 
@@ -22,7 +22,7 @@
 #define Q_AF_INET6              30
 #define Q_SOCK_DGRAM            2
 #define Q_IPPROTO_UDP           17
-#define Q_SOL_SOCKET            0xffff
+#define Q_SOL_SOCKET            0xFFFF
 #define Q_SO_REUSEADDR          4
 #define Q_AI_NUMERICHOST        4
 
@@ -30,13 +30,11 @@
 .Lqssl_env:   .asciz "RUSH_SSL_DYLIB"
 .Lqssl_path: .asciz RUSH_SSL_DYLIB
 .Lqssl_path2: .asciz "/usr/local/opt/openssl@3/lib/libssl.3.dylib"
-.Lqssl_path3: .asciz "libssl.3.dylib"
 .section __DATA_CONST,__const
 .p2align 3
 .Lqssl_paths:
     .quad .Lqssl_path
     .quad .Lqssl_path2
-    .quad .Lqssl_path3
     .quad 0
 
 .section __DATA,__bss
@@ -410,17 +408,10 @@ _rush_io_quic_ctx:
     str x9, [sp, #64]
     bl .Lq_cstr
     cbz x0, .Lqc_bad
-    mov x23, x0                 // alpn cstr
-    mov x0, #32
-    bl _malloc
+    ldr x1, [sp, #64]
+    bl _rush_alpn_intern        // static: outlives the context, never freed
     cbz x0, .Lqc_bad
     mov x24, x0
-    ldr x9, [sp, #64]
-    strb w9, [x24]
-    add x0, x24, #1
-    mov x1, x23
-    mov x2, x9
-    bl _memcpy
 
     bl .Lq_resolve
     cbnz x0, .Lqc_err_free
@@ -508,10 +499,6 @@ _rush_io_quic_ctx:
     mov x0, x22
     bl Lcall_SSL_CTX_free
 4:
-    cbz x24, 5f
-    mov x0, x24
-    bl _free
-5:
     ldr x0, [sp, #64]
 .Lqc_done:
     ldp x23, x24, [sp, #48]
@@ -1374,10 +1361,6 @@ _rush_io_quic_close:
 
     cmp w20, #4
     b.hs .Lqc_ssl
-    cbz x22, 1f
-    mov x0, x22
-    bl _free
-1:
     mov x0, x19
     bl Lcall_SSL_CTX_free
     b .Lqc_ok
@@ -1400,4 +1383,3 @@ _rush_io_quic_close:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
     ret
-

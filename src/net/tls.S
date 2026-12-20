@@ -7,13 +7,11 @@
 .Lssl_env:   .asciz "RUSH_SSL_DYLIB"
 .Lssl_path: .asciz RUSH_SSL_DYLIB
 .Lssl_path2: .asciz "/usr/local/opt/openssl@3/lib/libssl.3.dylib"
-.Lssl_path3: .asciz "libssl.3.dylib"
 .section __DATA_CONST,__const
 .p2align 3
 .Lssl_paths:
     .quad .Lssl_path
     .quad .Lssl_path2
-    .quad .Lssl_path3
     .quad 0
 .section __DATA,__bss
 .p2align 3
@@ -22,6 +20,13 @@
 .Lssl_table_mu: .space 4
 .p2align 3
 .Lssl_table: .space 131072
+// ALPN lists given to OpenSSL, see _rush_alpn_intern.
+#define ALPN_NAME_MAX           30
+#define ALPN_CELL_BYTES         32      // length byte + name, padded
+#define ALPN_POOL_CELLS         256
+.Lalpn_pool: .space (ALPN_POOL_CELLS * ALPN_CELL_BYTES)
+.Lalpn_used: .space 8
+.Lalpn_lock: .space 4
 .section __DATA_CONST,__const
 .p2align 3
 .Lssl_symbols:
@@ -89,7 +94,7 @@
     add x3, x3, .Lssl_lib@PAGEOFF
     b _rush_host_library_list
 
-// Handle storage (32B slot: [0]=id, [8]=ptr, [16]=kind, [24]=fd_or_alpn).
+// Handle storage (32B slot: [0]=id, [8]=ptr, [16]=kind, [24]=fd of a connection).
 // A context has type 0..3, a connection has type 4.
 .Ltls_lock:
     adrp x9, .Lssl_table_mu@PAGE
@@ -165,6 +170,80 @@
     ldp x29, x30, [sp], #16
     ret
 
+// const uint8_t *_rush_alpn_intern(const char *x0_name, size_t x1_len)
+// -> static wire-format cell [len][name bytes], or 0 when len is not in
+//    1..ALPN_NAME_MAX or the pool is full.
+// OpenSSL calls the ALPN select callback with this pointer for as long as
+// the SSL_CTX lives, and sessions keep their context alive after the Rush
+// handle is closed. Cells are therefore static, written once and never
+// reused: the callback can never read freed or half-written memory.
+.globl _rush_alpn_intern
+_rush_alpn_intern:
+    sub x9, x1, #1
+    cmp x9, #(ALPN_NAME_MAX - 1)
+    b.hi .Lai_reject
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0                 // name
+    mov x20, x1                 // len
+    adrp x21, .Lalpn_lock@PAGE
+    add x21, x21, .Lalpn_lock@PAGEOFF
+1:
+    mov w10, #1
+    swpal w10, w11, [x21]
+    cbz w11, 2f
+    yield
+    b 1b
+2:
+    adrp x22, .Lalpn_pool@PAGE
+    add x22, x22, .Lalpn_pool@PAGEOFF // cell cursor
+    adrp x9, .Lalpn_used@PAGE
+    ldr x23, [x9, .Lalpn_used@PAGEOFF] // cells left to compare
+.Lai_scan:
+    cbz x23, .Lai_claim
+    ldrb w9, [x22]
+    cmp x9, x20
+    b.ne .Lai_next
+    add x0, x22, #1
+    mov x1, x19
+    mov x2, x20
+    bl _memcmp
+    cbz w0, .Lai_found
+.Lai_next:
+    add x22, x22, #ALPN_CELL_BYTES
+    sub x23, x23, #1
+    b .Lai_scan
+.Lai_claim:
+    adrp x9, .Lalpn_used@PAGE
+    ldr x10, [x9, .Lalpn_used@PAGEOFF]
+    cmp x10, #ALPN_POOL_CELLS
+    b.hs .Lai_full
+    add x10, x10, #1
+    str x10, [x9, .Lalpn_used@PAGEOFF]
+    strb w20, [x22]
+    add x0, x22, #1
+    mov x1, x19
+    mov x2, x20
+    bl _memcpy
+.Lai_found:
+    mov x0, x22
+    b .Lai_unlock
+.Lai_full:
+    mov x0, #0
+.Lai_unlock:
+    stlr wzr, [x21]
+    ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+.Lai_reject:
+    mov x0, #0
+    ret
+
 .Ltls_get:
     cbz x0, .Ltls_null
     adrp x9, .Lssl_table@PAGE
@@ -224,7 +303,7 @@ _rush_io_tls_make:
     bl Lcall_SSL_CTX_new
     cbz x0, .Lctx_error
     mov x22, x0
-    mov w1, #123                 // SSL_CTRL_SET_MIN_PROTO_VERSION
+    mov w1, #123                // SSL_CTRL_SET_MIN_PROTO_VERSION
     mov w2, #0x303              // TLS 1.2+
     mov x3, #0
     bl Lcall_SSL_CTX_ctrl
@@ -349,7 +428,7 @@ _rush_io_tls_start:
     cmp w0, #1
     b.eq .Lstart_ip
     mov x0, x22
-    mov w1, #55                // SSL_CTRL_SET_TLSEXT_HOSTNAME
+    mov w1, #55                 // SSL_CTRL_SET_TLSEXT_HOSTNAME
     mov x2, #0
     mov x3, x21
     bl Lcall_SSL_ctrl
@@ -497,10 +576,6 @@ _rush_io_tls_free:
     bl Lcall_SSL_free
     b 2f
 1:
-    ldr x0, [sp, #32]
-    cbz x0, 3f
-    bl _free
-3:
     mov x0, x19
     bl Lcall_SSL_CTX_free
 2:
@@ -542,29 +617,14 @@ _rush_io_tls_alpn:
 
     cmp x22, #4
     b.eq .Lalpn_ssl
-    mov x0, #32
-    bl _malloc
+    mov x0, x20
+    mov x1, x21
+    bl _rush_alpn_intern
     cbz x0, .Lalpn_bad
-    str x0, [sp, #56]
-    strb w21, [x0]
-    add x0, x0, #1
-    mov x1, x20
-    mov x2, x21
-    bl _memcpy
-    bl .Ltls_lock
-    ldr x0, [x23, #24]
-    ldr x9, [sp, #56]
-    str x9, [x23, #24]
-    str x0, [sp, #64]
-    bl .Ltls_unlock
-    ldr x0, [sp, #64]
-    cbz x0, 1f
-    bl _free
-1:
+    mov x2, x0
     mov x0, x19
     adrp x1, .Ltls_alpn_cb@PAGE
     add x1, x1, .Ltls_alpn_cb@PAGEOFF
-    ldr x2, [sp, #56]
     bl Lcall_SSL_CTX_set_alpn_select_cb
     mov x0, #0
     b .Lalpn_done

@@ -38,12 +38,9 @@
     bl .Lexpect
     cmp w22, #TY_FLOAT
     b.ne 2f
-    movz w0, #0x9E66, lsl #16   // fmov x0, d0
-    bl .Lemit
+    EMIT 0x9E660000             // fmov x0, d0
 2:
-    movz w0, #0xf841, lsl #16
-    movk w0, #0x07e1               // pop length to x1, x0 = initializer
-    bl .Lemit
+    EMIT 0xF84107E1             // pop length to x1, x0 = initializer
     adrp x0, _rush_jit_array_alloc@GOTPAGE
     ldr x0, [x0, _rush_jit_array_alloc@GOTPAGEOFF]
     bl .Lemit_local_call
@@ -96,21 +93,11 @@
     b.ne .Larr_undef
     mov w0, #TOK_RPAREN
     bl .Lexpect
-    movz w0, #0xAA00, lsl #16
-    movk w0, #0x03E4            // mov x4, x0 (cnt)
-    bl .Lemit
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E3            // ldr x3, [sp], #16 (soff)
-    bl .Lemit
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E2            // ldr x2, [sp], #16 (src)
-    bl .Lemit
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E1            // ldr x1, [sp], #16 (doff)
-    bl .Lemit
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E0            // ldr x0, [sp], #16 (dst)
-    bl .Lemit
+    EMIT 0xAA0003E4             // mov x4, x0 (cnt)
+    EMIT 0xF84107E3             // ldr x3, [sp], #16 (soff)
+    EMIT 0xF84107E2             // ldr x2, [sp], #16 (src)
+    EMIT 0xF84107E1             // ldr x1, [sp], #16 (doff)
+    EMIT 0xF84107E0             // ldr x0, [sp], #16 (dst)
     adrp x0, _rush_jit_array_copy@GOTPAGE
     ldr x0, [x0, _rush_jit_array_copy@GOTPAGEOFF]
     bl .Lemit_local_call

@@ -141,10 +141,10 @@ _rush_io_sparse_tile8:
     ldp q0, q1, [sp], #32
     faddp v0.2d, v0.2d, v1.2d
     faddp d0, v0.2d
-    movz x11, #0x43ac
-    movk x11, #0xd1d2, lsl #16
-    movk x11, #0x725d, lsl #32
-    movk x11, #0x3c32, lsl #48
+    movz x11, #0x43AC
+    movk x11, #0xD1D2, lsl #16
+    movk x11, #0x725D, lsl #32
+    movk x11, #0x3C32, lsl #48
     fmov d1, x11
     fcmp d0, d1
     b.le Lst_zero

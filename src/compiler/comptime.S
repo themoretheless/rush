@@ -99,7 +99,27 @@
 #define CT_LOOP_FT_PTR  240
 #define CT_LOOP_FT_LEN  248
 #define CT_MACROS       256
-#define CT_STATE_SIZE   24832
+// Source offset where the not-yet-copied verbatim span starts.
+#define CT_COPY_FROM    24832
+#define CT_STATE_SIZE   24840
+
+// Main-loop byte classes: 0 = plain, 1 = [A-Za-z0-9_], 2 = '"', 3 = '/'.
+#define CT_CLS_IDENT 1
+#define CT_CLS_QUOTE 2
+.section __TEXT,__const
+.Lct_class:
+    .fill 34, 1, 0
+    .byte CT_CLS_QUOTE
+    .fill 12, 1, 0
+    .byte 3
+    .fill 10, 1, CT_CLS_IDENT
+    .fill 7, 1, 0
+    .fill 26, 1, CT_CLS_IDENT
+    .fill 4, 1, 0
+    .byte CT_CLS_IDENT
+    .byte 0
+    .fill 26, 1, CT_CLS_IDENT
+    .fill 133, 1, 0
 
 .section __TEXT,__text,regular,pure_instructions
 .p2align 2
@@ -165,11 +185,19 @@
 .Lct_append_done:
     ret
 
+// Helper: append the pending verbatim source span [CT_COPY_FROM, x0) to state->out.
+.Lct_flush_to:
+    ldr x9, [x19, #CT_COPY_FROM]
+    ldr x10, [x19, #CT_SRC]
+    sub x1, x0, x9
+    add x0, x10, x9
+    b .Lct_append
+
 // Helper: append unsigned decimal integer x0 to state->out
 .Lct_append_u64:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
-    add x9, sp, #40                 // end of 24B scratch buf on stack
+    add x9, sp, #40             // end of 24B scratch buf on stack
     mov x10, x9
     mov x11, #10
     cbnz x0, 1f
@@ -543,7 +571,7 @@
     stp x22, x23, [sp, #32]
     str x24, [sp, #48]
 
-    ldr x20, [x19, #CT_POS]         // saved pos
+    ldr x20, [x19, #CT_POS]     // saved pos
     ldr x9, [x19, #CT_NSTRUCTS]
     cmp x9, #CT_MAX_STRUCTS
     b.hs .Lct_rs_done
@@ -553,8 +581,8 @@
     bl .Lct_skip_ws
     bl .Lct_parse_ident
     cbz x1, .Lct_rs_done
-    mov x21, x0                     // sname_ptr
-    mov x22, x1                     // sname_len
+    mov x21, x0                 // sname_ptr
+    mov x22, x1                 // sname_len
 
     bl .Lct_skip_ws
     ldr x9, [x19, #CT_SRC]
@@ -571,7 +599,7 @@
     ldr x9, [x19, #CT_STRUCTS_PTR]
     ldr x10, [x19, #CT_NSTRUCTS]
     mov x11, #CT_S_SIZE
-    madd x24, x10, x11, x9          // x24 = StructRec*
+    madd x24, x10, x11, x9      // x24 = StructRec*
     str x21, [x24, #CT_S_NAME_PTR]
     str x22, [x24, #CT_S_NAME_LEN]
     str xzr, [x24, #CT_S_NFIELDS]
@@ -589,8 +617,8 @@
 
     bl .Lct_parse_ident
     cbz x1, .Lct_rs_finish
-    mov x21, x0                     // fname_ptr
-    mov x22, x1                     // fname_len
+    mov x21, x0                 // fname_ptr
+    mov x22, x1                 // fname_len
 
     // Skip optional `pub` / `readonly` field modifiers
     cmp x22, #3
@@ -628,7 +656,7 @@
     str x10, [x19, #CT_POS]
 
     bl .Lct_skip_ws
-    bl .Lct_parse_ident             // fty_ptr, fty_len
+    bl .Lct_parse_ident         // fty_ptr, fty_len
     ldr x12, [x24, #CT_S_NFIELDS]
     cmp x12, #CT_MAX_FIELDS
     b.hs 1f
@@ -678,10 +706,10 @@
     stp x24, x25, [sp, #48]
     stp x26, x27, [sp, #64]
 
-    mov x20, x0                     // macro_ptr
-    mov x21, x1                     // body_ptr
-    mov x22, x2                     // body_len
-    mov x23, #0                     // i
+    mov x20, x0                 // macro_ptr
+    mov x21, x1                 // body_ptr
+    mov x22, x2                 // body_len
+    mov x23, #0                 // i
 
 .Lct_exp_loop:
     cmp x23, x22
@@ -715,7 +743,7 @@
     add x24, x24, #3
     bl .Lct_slice_skip_ws
     // Parse loop var name
-    mov x25, x24                    // var_start
+    mov x25, x24                // var_start
 1:
     cmp x24, x22
     b.hs .Lct_exp_lit
@@ -725,7 +753,7 @@
     add x24, x24, #1
     b 1b
 2:
-    sub x26, x24, x25               // var_len
+    sub x26, x24, x25           // var_len
     cbz x26, .Lct_exp_lit
     bl .Lct_slice_skip_ws
     // Expect "in"
@@ -754,7 +782,7 @@
     add x24, x24, #1
     bl .Lct_slice_skip_ws
     // Parse type param name inside @fields(T)
-    mov x27, x24                    // ty_start
+    mov x27, x24                // ty_start
 3:
     cmp x24, x22
     b.hs .Lct_exp_lit
@@ -764,7 +792,7 @@
     add x24, x24, #1
     b 3b
 4:
-    sub x13, x24, x27               // ty_len
+    sub x13, x24, x27           // ty_len
     bl .Lct_slice_skip_ws
     cmp x24, x22
     b.hs .Lct_exp_lit
@@ -778,9 +806,9 @@
     ldrb w0, [x21, x24]
     cmp w0, #'{'
     b.ne .Lct_exp_lit
-    add x24, x24, #1                // loop_body_start
+    add x24, x24, #1            // loop_body_start
     mov x14, x24
-    mov x15, #1                     // brace depth
+    mov x15, #1                 // brace depth
 5:
     cmp x24, x22
     b.hs 6f
@@ -801,7 +829,7 @@
     add x24, x24, #1
     b 5b
 6:
-    sub x15, x24, x14               // loop_body_len
+    sub x15, x24, x14           // loop_body_len
     cmp x24, x22
     b.hs 9f
     add x24, x24, #1                // skip closing '}'
@@ -816,10 +844,10 @@
     bl .Lct_find_struct
     ldp x25, x26, [sp, #16]
     ldp x14, x15, [sp], #32
-    cbz x0, .Lct_for_advance        // unknown struct -> expand 0 times
+    cbz x0, .Lct_for_advance    // unknown struct -> expand 0 times
 
     // Iterate fields of struct x0
-    mov x27, x0                     // StructRec*
+    mov x27, x0                 // StructRec*
     add x9, x21, x25
     str x9, [x19, #CT_LOOP_VAR_PTR]
     str x26, [x19, #CT_LOOP_VAR_LEN]
@@ -960,7 +988,7 @@
     bl .Lct_find_struct
     cbz x0, 3f
     ldr x0, [x0, #CT_S_NFIELDS]
-    lsl x0, x0, #3                  // nfields * 8
+    lsl x0, x0, #3              // nfields * 8
     b 4f
 3:
     mov x0, #8
@@ -1098,13 +1126,13 @@
     cmp x24, x22
     b.hs .Lct_exp_lit
     ldrb w9, [x21, x24]
-    mov x25, #0                     // braced = 0
+    mov x25, #0                 // braced = 0
     cmp w9, #'{'
     b.ne 1f
     mov x25, #1
     add x24, x24, #1
 1:
-    mov x26, x24                    // ident_start
+    mov x26, x24                // ident_start
 2:
     cmp x24, x22
     b.hs 3f
@@ -1114,7 +1142,7 @@
     add x24, x24, #1
     b 2b
 3:
-    sub x27, x24, x26               // ident_len
+    sub x27, x24, x26           // ident_len
     cbz x27, .Lct_exp_lit
 
     // Check loop var `${f.name}` / `${f.type}`
@@ -1325,93 +1353,136 @@ _rush_comptime_expand:
     mov x2, #2
     bl .Lct_reg_builtin_builder
 
+// Verbatim text is not copied as it is scanned: the loop only advances and
+// the span is appended in one piece before a comptime fn or a macro call.
+// x20 = src, x21 = len, x22 = pos, x11 = class table (valid between helper calls).
+.Lct_resume:
+    ldr x9, [x19, #CT_POS]
+    str x9, [x19, #CT_COPY_FROM]
 .Lct_main_loop:
     ldr x22, [x19, #CT_POS]
-    ldr x23, [x19, #CT_LEN]
-    cmp x22, x23
+    adrp x11, .Lct_class@PAGE
+    add x11, x11, .Lct_class@PAGEOFF
+.Lct_scan:
+    cmp x22, x21
     b.hs .Lct_finish
+    ldrb w0, [x20, x22]
+    ldrb w1, [x11, x0]
+    cbnz w1, .Lct_special
+.Lct_one:
+    add x22, x22, #1
+    b .Lct_scan
 
-    ldr x9, [x19, #CT_SRC]
-    ldrb w0, [x9, x22]
-
-    // Copy // comments literally
-    cmp w0, #'/'
-    b.ne .Lct_chk_str
+.Lct_special:
+    cmp w1, #CT_CLS_IDENT
+    b.eq .Lct_ident
+    cmp w1, #CT_CLS_QUOTE
+    b.eq .Lct_str
+    // '/': a // comment runs through its newline, a lone slash is plain
     add x10, x22, #1
-    cmp x10, x23
-    b.hs .Lct_copy_one
-    ldrb w1, [x9, x10]
+    cmp x10, x21
+    b.hs .Lct_one
+    ldrb w1, [x20, x10]
     cmp w1, #'/'
-    b.ne .Lct_copy_one
-    mov x24, x22
+    b.ne .Lct_one
 1:
-    cmp x24, x23
-    b.hs 2f
-    ldrb w1, [x9, x24]
-    add x24, x24, #1
+    cmp x22, x21
+    b.hs .Lct_scan
+    ldrb w1, [x20, x22]
+    add x22, x22, #1
     cmp w1, #'\n'
     b.ne 1b
-2:
-    add x0, x9, x22
-    sub x1, x24, x22
-    str x24, [x19, #CT_POS]
-    bl .Lct_append
-    b .Lct_main_loop
+    b .Lct_scan
 
-.Lct_chk_str:
-    cmp w0, #'"'
-    b.ne .Lct_chk_ident
-    add x24, x22, #1
+.Lct_str:
+    add x22, x22, #1
 1:
-    cmp x24, x23
-    b.hs 2f
-    ldrb w1, [x9, x24]
+    cmp x22, x21
+    b.hs .Lct_scan
+    ldrb w1, [x20, x22]
     cmp w1, #'\\'
     b.ne 3f
-    add x24, x24, #2
+    add x22, x22, #2
     b 1b
 3:
-    add x24, x24, #1
+    add x22, x22, #1
     cmp w1, #'"'
     b.ne 1b
+    b .Lct_scan
+
+.Lct_ident:
+    mov x12, x22                // run start
+    add x13, x22, #1
+1:
+    cmp x13, x21
+    b.hs 2f
+    ldrb w1, [x20, x13]
+    ldrb w1, [x11, x1]
+    cmp w1, #CT_CLS_IDENT
+    b.ne 2f
+    add x13, x13, #1
+    b 1b
 2:
-    add x0, x9, x22
-    sub x1, x24, x22
-    str x24, [x19, #CT_POS]
-    bl .Lct_append
+    sub x14, x13, x12           // run length; x13 = run end
+    cmp x14, #6
+    b.eq .Lct_ident_6
+    cmp x14, #8
+    b.eq .Lct_ident_8
+.Lct_ident_other:
+    // name!( ... ) is a macro call when the name is a known macro
+    add x15, x13, #1
+    cmp x15, x21
+    b.hs .Lct_ident_plain
+    ldrb w1, [x20, x13]
+    cmp w1, #'!'
+    b.ne .Lct_ident_plain
+    ldrb w1, [x20, x15]
+    cmp w1, #'('
+    b.eq .Lct_chk_macro_call
+.Lct_ident_plain:
+    mov x22, x13
+    b .Lct_scan
+
+.Lct_ident_6:
+    add x9, x20, x12
+    ldr w1, [x9]
+    ldrh w2, [x9, #4]
+    movz w3, #('s' | ('t' << 8))
+    movk w3, #('r' | ('u' << 8)), lsl #16
+    cmp w1, w3
+    b.ne .Lct_ident_other
+    movz w4, #('c' | ('t' << 8))
+    cmp w2, w4
+    b.ne .Lct_ident_other
+    // Record `struct Name { ... }` definitions for @fields(T) / @size_of(T)
+    str x12, [x19, #CT_POS]
+    mov x23, x13
+    bl .Lct_record_struct
+    str x23, [x19, #CT_POS]
     b .Lct_main_loop
 
-.Lct_chk_ident:
-    bl .Lct_is_ident
-    cbz w0, .Lct_copy_one
-
-    // Record `struct Name { ... }` definitions for @fields(T) / @size_of(T)
-    adrp x0, .Lct_kw_struct@PAGE
-    add x0, x0, .Lct_kw_struct@PAGEOFF
-    mov x1, #6
-    bl .Lct_match_kw
-    cbz w0, .Lct_chk_comptime_kw
-    bl .Lct_record_struct
-    b .Lct_copy_ident
-
-.Lct_chk_comptime_kw:
-    adrp x0, .Lct_kw_comptime@PAGE
-    add x0, x0, .Lct_kw_comptime@PAGEOFF
-    mov x1, #8
-    bl .Lct_match_kw
-    cbz w0, .Lct_chk_macro_call
-
-    ldr x24, [x19, #CT_POS]
-    add x9, x24, #8
-    str x9, [x19, #CT_POS]
+.Lct_ident_8:
+    ldr x1, [x20, x12]
+    movz x3, #('c' | ('o' << 8))
+    movk x3, #('m' | ('p' << 8)), lsl #16
+    movk x3, #('t' | ('i' << 8)), lsl #32
+    movk x3, #('m' | ('e' << 8)), lsl #48
+    cmp x1, x3
+    b.ne .Lct_ident_other
+    mov x24, x12
+    str x13, [x19, #CT_POS]
     bl .Lct_skip_ws
     adrp x0, .Lct_kw_fn@PAGE
     add x0, x0, .Lct_kw_fn@PAGEOFF
     mov x1, #2
     bl .Lct_match_kw
-    cbnz w0, .Lct_parse_comptime_fn
-    str x24, [x19, #CT_POS]
-    b .Lct_copy_ident
+    cbnz w0, 1f
+    add x9, x24, #8             // plain `comptime` keyword stays verbatim
+    str x9, [x19, #CT_POS]
+    b .Lct_main_loop
+1:
+    mov x0, x24
+    bl .Lct_flush_to
 
 .Lct_parse_comptime_fn:
     ldr x9, [x19, #CT_POS]
@@ -1424,7 +1495,7 @@ _rush_comptime_expand:
     mov x23, x1
     ldr x9, [x19, #CT_NMACROS]
     cmp x9, #CT_MAX_MACROS
-    b.hs .Lct_main_loop
+    b.hs .Lct_resume
     mov x10, #CT_M_SIZE
     mul x10, x9, x10
     add x24, x19, x10
@@ -1438,10 +1509,10 @@ _rush_comptime_expand:
     ldr x10, [x19, #CT_POS]
     ldr x11, [x19, #CT_LEN]
     cmp x10, x11
-    b.hs .Lct_main_loop
+    b.hs .Lct_resume
     ldrb w0, [x9, x10]
     cmp w0, #'('
-    b.ne .Lct_main_loop
+    b.ne .Lct_resume
     add x10, x10, #1
     str x10, [x19, #CT_POS]
 
@@ -1451,11 +1522,15 @@ _rush_comptime_expand:
     ldr x10, [x19, #CT_POS]
     ldr x11, [x19, #CT_LEN]
     cmp x10, x11
-    b.hs .Lct_main_loop
+    b.hs .Lct_resume
     ldrb w0, [x9, x10]
     cmp w0, #')'
     b.eq .Lct_param_done
     bl .Lct_parse_ident
+    // A parameter list entry that is not a bare identifier (a type
+    // annotation, stray punctuation) is not a comptime fn header; without
+    // this the loop would never advance.
+    cbz x1, .Lct_resume
     ldr x12, [x24, #CT_M_NPARAMS]
     cmp x12, #CT_MAX_PARAMS
     b.hs 1f
@@ -1471,7 +1546,7 @@ _rush_comptime_expand:
     ldr x10, [x19, #CT_POS]
     ldr x11, [x19, #CT_LEN]
     cmp x10, x11
-    b.hs .Lct_main_loop
+    b.hs .Lct_resume
     ldrb w0, [x9, x10]
     cmp w0, #','
     b.ne .Lct_param_loop
@@ -1488,10 +1563,10 @@ _rush_comptime_expand:
     ldr x10, [x19, #CT_POS]
     ldr x11, [x19, #CT_LEN]
     cmp x10, x11
-    b.hs .Lct_main_loop
+    b.hs .Lct_resume
     ldrb w0, [x9, x10]
     cmp w0, #'{'
-    b.ne .Lct_main_loop
+    b.ne .Lct_resume
     add x10, x10, #1
     mov x22, x10
     mov x12, #1
@@ -1527,31 +1602,20 @@ _rush_comptime_expand:
     ldr x9, [x19, #CT_NMACROS]
     add x9, x9, #1
     str x9, [x19, #CT_NMACROS]
-    b .Lct_main_loop
+    b .Lct_resume
 
-.Lct_chk_macro_call:
-    bl .Lct_parse_ident
-    mov x22, x0
-    mov x23, x1
-
-    ldr x9, [x19, #CT_POS]
-    ldr x10, [x19, #CT_LEN]
-    add x11, x9, #1
-    cmp x11, x10
-    b.hs .Lct_emit_saved_ident
-    ldr x12, [x19, #CT_SRC]
-    ldrb w0, [x12, x9]
-    cmp w0, #'!'
-    b.ne .Lct_emit_saved_ident
-    ldrb w0, [x12, x11]
-    cmp w0, #'('
-    b.ne .Lct_emit_saved_ident
+.Lct_chk_macro_call:               // x12 = name start, x13 = name end, "!(" follows
+    add x22, x20, x12
+    sub x23, x13, x12
+    str x13, [x19, #CT_POS]
 
     mov x0, x22
     mov x1, x23
     bl .Lct_find_macro
-    cbz x0, .Lct_emit_saved_ident
+    cbz x0, .Lct_main_loop
     mov x24, x0
+    sub x0, x22, x20
+    bl .Lct_flush_to
 
     ldr x9, [x19, #CT_POS]
     add x9, x9, #2
@@ -1648,30 +1712,11 @@ _rush_comptime_expand:
     ldr x1, [x24, #CT_M_BODY_PTR]
     ldr x2, [x24, #CT_M_BODY_LEN]
     bl .Lct_expand_slice
-    b .Lct_main_loop
-
-.Lct_emit_saved_ident:
-    mov x0, x22
-    mov x1, x23
-    bl .Lct_append
-    b .Lct_main_loop
-
-.Lct_copy_ident:
-    bl .Lct_parse_ident
-    bl .Lct_append
-    b .Lct_main_loop
-
-.Lct_copy_one:
-    ldr x9, [x19, #CT_SRC]
-    ldr x10, [x19, #CT_POS]
-    add x0, x9, x10
-    mov x1, #1
-    add x10, x10, #1
-    str x10, [x19, #CT_POS]
-    bl .Lct_append
-    b .Lct_main_loop
+    b .Lct_resume
 
 .Lct_finish:
+    mov x0, x22
+    bl .Lct_flush_to
     ldr x20, [x19, #CT_OUT]
     ldr x21, [x19, #CT_OUT_LEN]
     ldr x0, [x19, #CT_STRUCTS_PTR]
@@ -1704,9 +1749,9 @@ _rush_comptime_expand:
     mov x29, sp
     stp x20, x21, [sp, #16]
     stp x22, x23, [sp, #32]
-    mov x20, x0                     // name_cstr
-    mov x21, x1                     // body_cstr
-    mov x22, x2                     // nparams
+    mov x20, x0                 // name_cstr
+    mov x21, x1                 // body_cstr
+    mov x22, x2                 // nparams
 
     ldr x9, [x19, #CT_NMACROS]
     cmp x9, #CT_MAX_MACROS

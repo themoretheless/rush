@@ -10,13 +10,11 @@
 .Laead_env:   .asciz "RUSH_SODIUM_DYLIB"
 .Laead_path: .asciz RUSH_SODIUM_DYLIB
 .Laead_path2: .asciz "/usr/local/opt/libsodium/lib/libsodium.dylib"
-.Laead_path3: .asciz "libsodium.dylib"
 .section __DATA_CONST,__const
 .p2align 3
 .Laead_paths:
     .quad .Laead_path
     .quad .Laead_path2
-    .quad .Laead_path3
     .quad 0
 .section __DATA,__bss
 .p2align 3

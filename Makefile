@@ -56,7 +56,7 @@ $(OBJ)/%.o: %.S | dirs
 
 $(OBJ)/jit_compiler.o: $(wildcard std/*.r)
 
-$(OBJ)/main.o: src/compiler/main.S VERSION | dirs
+$(OBJ)/main.o: src/compiler/main.S src/compiler/x64/driver.s VERSION | dirs
 	$(CC) $(ASFLAGS) -DRUSH_VERSION='"$(shell cat VERSION)"' -c $< -o $@
 
 $(OBJ)/test_main.o: tests/asm/test_main.S | dirs
@@ -119,6 +119,7 @@ test: $(BUILD)/rush $(LIBEXEC)/test
 	@test "$$($(BUILD)/rush tests/rush/comptime_checks.r)" = 1337
 	@test "$$($(BUILD)/rush tests/rush/wave0_checks.r)" = 1337
 	@test "$$($(BUILD)/rush tests/rush/group1_stdlib_checks.r)" = 1337
+	@test "$$($(BUILD)/rush --test tests/rush/group1_batch2_checks.r)" = 1337
 	@test "$$($(BUILD)/rush tests/rush/inline_asm.r)" = 1337
 	@test "$$($(BUILD)/rush tests/rush/try_op.r)" = 1337
 	@test "$$($(BUILD)/rush tests/rush/linq_checks.r)" = 1337
@@ -167,7 +168,7 @@ dist: all $(OBJ)/aot_main.o $(BUILD)/librush_asm.a $(LIBEXEC)/pkg $(LIBEXEC)/hub
 	$(BUILD)/rush --io tools/std_api.r -- --check
 	$(BUILD)/rush --io tools/dist.r -- $(BUILD)
 
-.PHONY: test-std test-generics test-enum test-tuple test-record test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-traits test-impl-ops test-async test-http test-x64
+.PHONY: test-std test-loops test-generics test-enum test-tuple test-record test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-traits test-impl-ops test-async test-http test-x64
 test-const: all
 	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/const.cases
 test-region: all
@@ -198,6 +199,9 @@ test-tuple: all
 test-record: all
 	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/record.cases
 
+test-loops: all
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/loops.cases
+
 test-async: all
 	$(BUILD)/rush --io --threads 4 tests/rush/test_async_net.r -- $(BUILD)
 
@@ -205,6 +209,11 @@ test-http: all
 	$(BUILD)/rush --io --threads 4 tests/rush/test_http23.r -- $(BUILD)
 
 test-x64: all
+	@test "$$($(BUILD)/rush --target=x86_64 -e 'asm("incq %rax", 41)')" = 42
+	@$(BUILD)/rush --target=x86_64 --status -e '42'; test $$? -eq 42
+	@$(BUILD)/rush --target=x86_64 --check -e '1.25 + 3'
+	@! $(BUILD)/rush --target=x86_64 --check -e 'let x = 1; x = 2' 2>/dev/null
+	@! $(BUILD)/rush --target=x86 --emit-asm -e 1 >/dev/null
 	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/x64.cases
 
 test-std: all $(LIBEXEC)/pkg $(LIBEXEC)/cabi
@@ -226,4 +235,4 @@ test-rush-pkg:
 test-packages: $(BUILD)/rush $(LIBEXEC)/pkg
 	$(BUILD)/rush --io --threads 8 tests/rush/test_std_packages.r -- $(BUILD)
 
-test-all: test test-std test-aot test-x64 test-generics test-traits test-impl-ops test-enum test-tuple test-record test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-io test-metal test-rush-pkg test-packages test-async test-http test-rust
+test-all: test test-std test-aot test-x64 test-generics test-traits test-impl-ops test-enum test-tuple test-record test-loops test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-io test-metal test-rush-pkg test-packages test-async test-http test-rust

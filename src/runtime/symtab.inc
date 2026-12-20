@@ -487,6 +487,9 @@ _rush_asm_capture_pcs:
     tbnz x1, #63, .Lcap_zero
     cmp x2, #0
     b.le .Lcap_zero
+    ldr x9, [x0, #BUF_ES_OFF]
+    cmp x9, #8                  // addresses are stored as 8-byte elements
+    b.ne .Lcap_zero
     ldr x9, [x0, #BUF_LEN_OFF]
     cmp x1, x9
     b.hs .Lcap_zero
@@ -529,6 +532,12 @@ _rush_asm_symbolicate_pcs:
     b.le .Lsp_zero
     cmp x5, #0
     b.le .Lsp_zero
+    ldr x9, [x0, #BUF_ES_OFF]
+    cmp x9, #8                  // pcs: 8-byte elements
+    b.ne .Lsp_zero
+    ldr x9, [x3, #BUF_ES_OFF]
+    cmp x9, #1                  // out: bytes
+    b.ne .Lsp_zero
 
     ldr x9, [x0, #BUF_LEN_OFF]
     cmp x1, x9
@@ -646,7 +655,17 @@ _rush_asm_symtab_lookup:
     mov x20, x2                 // name_off
     mov x21, x3                 // name_cap
     mov x22, x4                 // line_out buf
-
+    // An output of the wrong element size is treated as absent.
+    cbz x22, 1f
+    ldr x9, [x22, #BUF_ES_OFF]
+    cmp x9, #8
+    csel x22, x22, xzr, eq
+1:
+    cbz x19, 1f
+    ldr x9, [x19, #BUF_ES_OFF]
+    cmp x9, #1
+    csel x19, x19, xzr, eq
+1:
     bl _rush_symtab_lookup
     cbz x0, .Lstl_miss
 

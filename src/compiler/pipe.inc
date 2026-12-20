@@ -8,6 +8,7 @@
 //   | fn / fn() / fn(arg1, ...) / fn<Types>(arg1, ...)
 // =========================================================================
 .Lparse_pipe:
+    RUSH_STACK_GUARD
     stp x29, x30, [sp, #-160]!
     mov x29, sp
     stp x20, x21, [sp, #16]
@@ -94,8 +95,7 @@
     bic w20, w20, #TY_TASK
     cmp w20, #TY_FLOAT
     b.ne .Lpp_loop_next
-    movz w0, #0x9E67, lsl #16   // fmov d0, x0
-    bl .Lemit
+    EMIT 0x9E670000             // fmov d0, x0
     b .Lpp_loop_next
 
 .Lpp_postfix:
@@ -132,8 +132,7 @@
     b.hi .Lpp_err
     cmp w20, #TY_FLOAT
     b.ne 2f
-    movz w0, #0x9E78, lsl #16   // fcvtzs x0, d0
-    bl .Lemit
+    EMIT 0x9E780000             // fcvtzs x0, d0
 2:
     mov w20, #TY_INT
     b .Lpp_loop_next
@@ -474,8 +473,7 @@
 1:
     cmp w20, #TY_FLOAT
     b.ne .Lpp_do_call
-    movz w0, #0x9E66, lsl #16   // fmov x0, d0
-    bl .Lemit
+    EMIT 0x9E660000             // fmov x0, d0
 
 .Lpp_do_call:
     ldr x0, [sp, #112]
@@ -530,28 +528,16 @@
     b.hi .Lpp_err
 
     // async fn pipe: mov x5,x3; mov x4,x2; mov x3,x1; mov x2,x0; mov x0,x19; adr x1; call _rush_jit_spawn
-    movz w0, #0xAA03, lsl #16
-    movk w0, #0x03E5
-    bl .Lemit
-    movz w0, #0xAA02, lsl #16
-    movk w0, #0x03E4
-    bl .Lemit
-    movz w0, #0xAA01, lsl #16
-    movk w0, #0x03E3
-    bl .Lemit
-    movz w0, #0xAA00, lsl #16
-    movk w0, #0x03E2
-    bl .Lemit
-    movz w0, #0xAA13, lsl #16   // mov x0, x19
-    movk w0, #0x03E0
-    bl .Lemit
+    EMIT 0xAA0303E5
+    EMIT 0xAA0203E4
+    EMIT 0xAA0103E3
+    EMIT 0xAA0003E2
+    EMIT 0xAA1303E0             // mov x0, x19
     bl .Lcur_word
     mov x1, x26
     mov w2, #RELOC_ADR_X1
     bl .Ladd_reloc
-    movz w0, #0x1000, lsl #16   // adr x1, 0
-    movk w0, #0x0001
-    bl .Lemit
+    EMIT 0x10000001             // adr x1, 0
     adrp x0, _rush_jit_spawn@GOTPAGE
     ldr x0, [x0, _rush_jit_spawn@GOTPAGEOFF]
     bl .Lemit_call_abs
@@ -564,8 +550,7 @@
     mov x1, x26
     mov w2, #RELOC_BL
     bl .Ladd_reloc
-    movz w0, #0x9400, lsl #16   // bl 0
-    bl .Lemit
+    EMIT 0x94000000             // bl 0
     mov w20, w27
 .Lpp_after_call:
     bl .Lpeek_kind

@@ -23,6 +23,154 @@ _rush_write_cstr:
 .Lwc_done:
     ret
 
+// void _rush_write_json_str(int fd, const void *buf, size_t len)
+// Writes the bytes as the inside of a JSON string: quote and backslash
+// escaped, \n \r \t by name, every other control byte as \u00XX. Output
+// goes out in chunks, never a system call per byte.
+.globl _rush_write_json_str
+_rush_write_json_str:
+    cbz x1, .Lwj_ret
+    cbz x2, .Lwj_ret
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    sub sp, sp, #WRITE_CHUNK_BYTES
+    mov w19, w0                 // fd
+    mov x20, x1                 // cursor
+    add x21, x1, x2             // end
+    mov x22, #0                 // bytes in the chunk
+.Lwj_loop:
+    cmp x20, x21
+    b.hs .Lwj_flush
+    ldrb w9, [x20], #1
+    cmp w9, #'"'
+    b.eq .Lwj_escape_self
+    cmp w9, #'\\'
+    b.eq .Lwj_escape_self
+    cmp w9, #' '
+    b.lo .Lwj_control
+    strb w9, [sp, x22]
+    add x22, x22, #1
+    b .Lwj_check
+.Lwj_control:
+    mov w10, #'n'
+    cmp w9, #10
+    b.eq .Lwj_escape_named
+    mov w10, #'r'
+    cmp w9, #13
+    b.eq .Lwj_escape_named
+    mov w10, #'t'
+    cmp w9, #9
+    b.eq .Lwj_escape_named
+    mov w10, #'\\'
+    strb w10, [sp, x22]
+    add x22, x22, #1
+    mov w10, #'u'
+    strb w10, [sp, x22]
+    add x22, x22, #1
+    mov w10, #'0'
+    strb w10, [sp, x22]
+    add x22, x22, #1
+    strb w10, [sp, x22]
+    add x22, x22, #1
+    lsr w10, w9, #4             // 0 or 1 for a control byte
+    add w10, w10, #'0'
+    strb w10, [sp, x22]
+    add x22, x22, #1
+    and w10, w9, #15
+    add w11, w10, #'0'
+    add w12, w10, #('a' - 10)
+    cmp w10, #10
+    csel w10, w11, w12, lo
+    strb w10, [sp, x22]
+    add x22, x22, #1
+    b .Lwj_check
+.Lwj_escape_self:
+    mov w10, w9
+.Lwj_escape_named:
+    mov w11, #'\\'
+    strb w11, [sp, x22]
+    add x22, x22, #1
+    strb w10, [sp, x22]
+    add x22, x22, #1
+.Lwj_check:
+    cmp x22, #(WRITE_CHUNK_BYTES - 8) // room for the longest escape
+    b.lo .Lwj_loop
+    mov w0, w19
+    mov x1, sp
+    mov x2, x22
+    bl _write
+    mov x22, #0
+    b .Lwj_loop
+.Lwj_flush:
+    cbz x22, .Lwj_done
+    mov w0, w19
+    mov x1, sp
+    mov x2, x22
+    bl _write
+.Lwj_done:
+    add sp, sp, #WRITE_CHUNK_BYTES
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+.Lwj_ret:
+    ret
+
+// void _rush_write_terminal_text(int fd, const void *buf, size_t len)
+// Echoes untrusted text to a terminal. A control byte could start an
+// escape sequence, so each is shown as '?'; a tab is kept, which leaves
+// every column where it was.
+.globl _rush_write_terminal_text
+_rush_write_terminal_text:
+    cbz x1, .Lwt_ret
+    cbz x2, .Lwt_ret
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    sub sp, sp, #WRITE_CHUNK_BYTES
+    mov w19, w0                 // fd
+    mov x20, x1                 // cursor
+    add x21, x1, x2             // end
+    mov x22, #0                 // bytes in the chunk
+.Lwt_loop:
+    cmp x20, x21
+    b.hs .Lwt_flush
+    ldrb w9, [x20], #1
+    cmp w9, #9
+    b.eq .Lwt_keep
+    cmp w9, #' '
+    b.lo .Lwt_mask
+    cmp w9, #127
+    b.ne .Lwt_keep
+.Lwt_mask:
+    mov w9, #'?'
+.Lwt_keep:
+    strb w9, [sp, x22]
+    add x22, x22, #1
+    cmp x22, #WRITE_CHUNK_BYTES
+    b.lo .Lwt_loop
+    mov w0, w19
+    mov x1, sp
+    mov x2, x22
+    bl _write
+    mov x22, #0
+    b .Lwt_loop
+.Lwt_flush:
+    cbz x22, .Lwt_done
+    mov w0, w19
+    mov x1, sp
+    mov x2, x22
+    bl _write
+.Lwt_done:
+    add sp, sp, #WRITE_CHUNK_BYTES
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+.Lwt_ret:
+    ret
+
 // void _rush_write_u64(int fd, uint64_t val)
 .globl _rush_write_u64
 _rush_write_u64:
@@ -56,11 +204,11 @@ _rush_write_i64:
     mov x29, sp
     add x9, sp, #48
     mov x10, #10
-    mov x13, #0             // is_neg
+    mov x13, #0                 // is_neg
     cmp x1, #0
     b.ge .Lwi_pos
     mov x13, #1
-    neg x1, x1              // safe for INT64_MIN since we loop on unsigned udiv
+    neg x1, x1                  // safe for INT64_MIN since we loop on unsigned udiv
 .Lwi_pos:
     cbnz x1, .Lwi_loop
     mov w11, #'0'
@@ -90,7 +238,7 @@ _rush_write_f64:
     stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    mov x19, x0             // fd
+    mov x19, x0                 // fd
     fmov x9, d0
     // Check NaN/Inf via exponent bits [62:52] == 0x7FF
     lsr x10, x9, #52
@@ -119,20 +267,20 @@ _rush_write_f64:
     bl _rush_write_cstr
     b .Lwf_done
 .Lwf_finite:
-    mov x20, #0             // is_neg
+    mov x20, #0                 // is_neg
     fcmp d0, #0.0
     b.ge .Lwf_nonneg
     mov x20, #1
     fabs d0, d0
 .Lwf_nonneg:
-    frintz d1, d0           // integer part
-    fcvtzs x9, d1           // integer u64 (fits standard prints)
-    fsub d2, d0, d1         // frac [0, 1)
+    frintz d1, d0               // integer part
+    fcvtzs x9, d1               // integer u64 (fits standard prints)
+    fsub d2, d0, d1             // frac [0, 1)
     adrp x10, .Lconst_1e6@PAGE
     ldr d3, [x10, .Lconst_1e6@PAGEOFF]
     fmul d2, d2, d3
     frintn d2, d2
-    fcvtzs x10, d2          // frac in [0..1000000]
+    fcvtzs x10, d2              // frac in [0..1000000]
     movz x11, #0x4240
     movk x11, #0x000F, lsl #16
     cmp x10, x11
@@ -142,7 +290,7 @@ _rush_write_f64:
 .Lwf_no_carry:
     // Single stack buffer layout: sp+32..sp+79 (48 bytes).
     // Write integer digits backwards from sp+64; optional '.' + frac forwards from sp+64.
-    add x11, sp, #64        // start pointer (moves backward)
+    add x11, sp, #64            // start pointer (moves backward)
     mov x12, #10
     cbnz x9, .Lwf_iloop
     mov w13, #'0'
@@ -160,11 +308,11 @@ _rush_write_f64:
     mov w13, #'-'
     strb w13, [x11, #-1]!
 .Lwf_frac:
-    add x13, sp, #64        // end pointer
+    add x13, sp, #64            // end pointer
     cbz x10, .Lwf_emit
     mov w14, #'.'
     strb w14, [x13], #1
-    mov x15, x13            // base of frac digits (sp+65)
+    mov x15, x13                // base of frac digits (sp+65)
     movz x16, #0x86A0
     movk x16, #0x0001, lsl #16
     mov x17, #0
@@ -227,19 +375,21 @@ _rush_read_file:
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     str x23, [sp, #48]
-    mov x19, x1             // out_len
-    mov w1, #SYS_O_RDONLY
+    mov x19, x1                 // out_len
+    // Non-blocking open: a FIFO with no writer fails the seek below
+    // instead of hanging the compiler. Regular files are unaffected.
+    mov w1, #(SYS_O_RDONLY | SYS_O_NONBLOCK)
     bl _open
     cmp w0, #0
     b.lt .Lrf_fail
-    mov w20, w0             // fd
+    mov w20, w0                 // fd
     mov w0, w20
     mov x1, #0
     mov w2, #SYS_SEEK_END
     bl _lseek
     cmp x0, #0
     b.lt .Lrf_close_fail
-    mov x21, x0             // size
+    mov x21, x0                 // size
     mov w0, w20
     mov x1, #0
     mov w2, #SYS_SEEK_SET
@@ -247,8 +397,8 @@ _rush_read_file:
     add x0, x21, #1
     bl _malloc
     cbz x0, .Lrf_close_fail
-    mov x22, x0             // buf
-    mov x23, #0             // total bytes read
+    mov x22, x0                 // buf
+    mov x23, #0                 // total bytes read
     cbz x21, .Lrf_eof
 .Lrf_read_loop:
     mov w0, w20
@@ -366,10 +516,10 @@ _rush_read_stdin:
     str wzr, [sp, #16]
     mov x1, #4
     str x1, [sp, #24]
-    add x1, sp, #16         // oldp
-    add x2, sp, #24         // oldlenp
-    mov x3, #0              // newp
-    mov x4, #0              // newlen
+    add x1, sp, #16             // oldp
+    add x2, sp, #24             // oldlenp
+    mov x3, #0                  // newp
+    mov x4, #0                  // newlen
     bl _sysctlbyname
     cbnz w0, .Lsi_zero
     ldr w0, [sp, #16]
@@ -869,7 +1019,7 @@ _rush_asm_dbg_range:
     b 9f
 1:
     ldp x20, x21, [x19, #RNG_START_OFF] // start, end
-    ldr x22, [x19, #RNG_FLAGS_OFF]      // flags
+    ldr x22, [x19, #RNG_FLAGS_OFF] // flags
     tbnz x22, #3, 2f            // RNG_OPEN_START
     tbz x22, #1, 11f            // RNG_FROM_END_START
     mov w0, #2

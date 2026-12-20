@@ -19,6 +19,7 @@ _g_global_buf:      .quad 0
 _g_global_head:     .quad 0
 _g_global_tail:     .quad 0
 _g_global_len:      .quad 0
+_g_global_cap:      .quad 0     // ring capacity in jobs, a power of two
 _g_global_approx:   .quad 0
 _g_atexit_done:     .long 0
 .p2align 2
@@ -144,9 +145,19 @@ _rush_deque_steal:
 
     adrp x9, _g_global_len@PAGE
     ldr x10, [x9, _g_global_len@PAGEOFF]
-    cmp x10, #RUSH_GLOBAL_CAP
-    b.hs .Lgp_unlock            // should not overflow 16k queue in normal workloads
-
+    adrp x11, _g_global_cap@PAGE
+    ldr x11, [x11, _g_global_cap@PAGEOFF]
+    cmp x10, x11
+    b.lo 1f
+    // A job that is not queued never runs: its task group never drains
+    // and a parked fiber is never resumed. The ring grows instead.
+    bl .Lglobal_grow
+1:
+    adrp x9, _g_global_len@PAGE
+    ldr x10, [x9, _g_global_len@PAGEOFF]
+    adrp x15, _g_global_cap@PAGE
+    ldr x15, [x15, _g_global_cap@PAGEOFF]
+    sub x15, x15, #1            // index mask
     adrp x11, _g_global_tail@PAGE
     ldr x12, [x11, _g_global_tail@PAGEOFF]
     adrp x13, _g_global_buf@PAGE
@@ -155,7 +166,7 @@ _rush_deque_steal:
     stp x19, x20, [x14]
 
     add x12, x12, #1
-    and x12, x12, #RUSH_GLOBAL_MASK
+    and x12, x12, x15
     str x12, [x11, _g_global_tail@PAGEOFF]
 
     add x10, x10, #1
@@ -168,7 +179,6 @@ _rush_deque_steal:
     add x0, x0, _g_wake_cv@PAGEOFF
     bl _pthread_cond_signal
 
-.Lgp_unlock:
     adrp x0, _g_global_mu@PAGE
     add x0, x0, _g_global_mu@PAGEOFF
     bl _pthread_mutex_unlock
@@ -176,6 +186,58 @@ _rush_deque_steal:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
+
+// Double the global ring, keeping queue order. Caller holds _g_global_mu.
+// Without memory for the ring the scheduler cannot keep its promise to run
+// what was submitted, so that ends the process rather than losing a job.
+.Lglobal_grow:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    adrp x9, _g_global_cap@PAGE
+    ldr x19, [x9, _g_global_cap@PAGEOFF]
+    lsl x0, x19, #5             // 2 * capacity * sizeof(RushJob)
+    bl _malloc
+    cbz x0, .Lgg_oom
+    mov x20, x0
+    adrp x9, _g_global_buf@PAGE
+    ldr x21, [x9, _g_global_buf@PAGEOFF]
+    adrp x9, _g_global_head@PAGE
+    ldr x10, [x9, _g_global_head@PAGEOFF]
+    adrp x9, _g_global_len@PAGE
+    ldr x11, [x9, _g_global_len@PAGEOFF]
+    sub x12, x19, #1
+    mov x13, #0
+1:
+    cmp x13, x11
+    b.hs 2f
+    add x14, x21, x10, lsl #4
+    ldp x15, x16, [x14]
+    add x14, x20, x13, lsl #4
+    stp x15, x16, [x14]
+    add x10, x10, #1
+    and x10, x10, x12
+    add x13, x13, #1
+    b 1b
+2:
+    adrp x9, _g_global_buf@PAGE
+    str x20, [x9, _g_global_buf@PAGEOFF]
+    adrp x9, _g_global_head@PAGE
+    str xzr, [x9, _g_global_head@PAGEOFF]
+    adrp x9, _g_global_tail@PAGE
+    str x11, [x9, _g_global_tail@PAGEOFF]
+    lsl x19, x19, #1
+    adrp x9, _g_global_cap@PAGE
+    str x19, [x9, _g_global_cap@PAGEOFF]
+    mov x0, x21
+    bl _free
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+.Lgg_oom:
+    bl _abort
 
 // static bool global_pop(RushJob *x0_out)
 .Lglobal_pop:
@@ -214,7 +276,10 @@ _rush_deque_steal:
     stp x15, x16, [x19]
 
     add x12, x12, #1
-    and x12, x12, #RUSH_GLOBAL_MASK
+    adrp x15, _g_global_cap@PAGE
+    ldr x15, [x15, _g_global_cap@PAGEOFF]
+    sub x15, x15, #1
+    and x12, x12, x15
     str x12, [x11, _g_global_head@PAGEOFF]
 
     sub x10, x10, #1
@@ -500,6 +565,19 @@ _rush_deque_steal:
     bl _malloc
     adrp x9, _g_global_buf@PAGE
     str x0, [x9, _g_global_buf@PAGEOFF]
+    // The ring starts empty at its initial size on every pool start.
+    mov x10, #RUSH_GLOBAL_CAP
+    adrp x9, _g_global_cap@PAGE
+    str x10, [x9, _g_global_cap@PAGEOFF]
+    adrp x9, _g_global_head@PAGE
+    str xzr, [x9, _g_global_head@PAGEOFF]
+    adrp x9, _g_global_tail@PAGE
+    str xzr, [x9, _g_global_tail@PAGEOFF]
+    adrp x9, _g_global_len@PAGE
+    str xzr, [x9, _g_global_len@PAGEOFF]
+    adrp x9, _g_global_approx@PAGE
+    add x9, x9, _g_global_approx@PAGEOFF
+    stlr xzr, [x9]
 
     adrp x0, _g_worker_key@PAGE
     add x0, x0, _g_worker_key@PAGEOFF
@@ -1236,6 +1314,30 @@ _rush_chan_send:
     mov x0, #-1
     ret
 
+// x9 = dequeue cursor address, x11 = mask, x12 = slot base.
+// Arguments: optional output pointer, empty label, contention label.
+// After winning CAS, always release the slot before leaving this macro.
+.macro channel_try_dequeue
+    ldr x10, [x9]
+    and x13, x10, x11
+    add x13, x12, x13, lsl #4
+    ldar x14, [x13]
+    add x15, x10, #1
+    cmp x14, x15
+    b.lt $1
+    b.gt $2
+    mov x17, x10
+    casal x17, x15, [x9]
+    cmp x17, x10
+    b.ne $2
+    ldr x14, [x13, #CH_SLOT_VAL_OFF]
+    cbz $0, 1f
+    str x14, [$0]
+1:
+    add x15, x15, x11           // pos + 1 + mask == pos + capacity
+    stlr x15, [x13]
+.endm
+
 // int64_t _rush_chan_recv(RushChannel *x0, int64_t *x1_out, int64_t x2_block) -> 1=ok, 0=closed/empty
 .globl _rush_chan_recv
 _rush_chan_recv:
@@ -1243,24 +1345,7 @@ _rush_chan_recv:
     add x9, x0, #CH_DEQ_OFF
     ldp x11, x12, [x0, #CH_MASK_OFF]
 .Lcr_loop:
-    ldr x10, [x9]
-    and x13, x10, x11
-    add x13, x12, x13, lsl #4
-    ldar x14, [x13]
-    add x15, x10, #1
-    cmp x14, x15
-    b.lt .Lcr_empty
-    b.gt .Lcr_contend
-    mov x17, x10
-    casal x17, x15, [x9]
-    cmp x17, x10
-    b.ne .Lcr_contend
-    ldr x14, [x13, #CH_SLOT_VAL_OFF]
-    cbz x1, 1f
-    str x14, [x1]
-1:
-    add x15, x15, x11           // pos + 1 + mask == pos + capacity
-    stlr x15, [x13]
+    channel_try_dequeue x1, .Lcr_empty, .Lcr_contend
     mov x0, #1
     ret
 .Lcr_empty:
@@ -1482,24 +1567,7 @@ _rush_chan_recv_ct:
     cbnz x0, .Lcr_ct_cancelled
     add x9, x19, #CH_DEQ_OFF
     ldp x11, x12, [x19, #CH_MASK_OFF]
-    ldr x10, [x9]
-    and x13, x10, x11
-    add x13, x12, x13, lsl #4
-    ldar x14, [x13]
-    add x15, x10, #1
-    cmp x14, x15
-    b.lt .Lcr_ct_empty
-    b.gt .Lcr_ct_contend
-    mov x17, x10
-    casal x17, x15, [x9]
-    cmp x17, x10
-    b.ne .Lcr_ct_contend
-    ldr x14, [x13, #CH_SLOT_VAL_OFF]
-    cbz x20, .Lcr_ct_noout
-    str x14, [x20]
-.Lcr_ct_noout:
-    add x15, x15, x11
-    stlr x15, [x13]
+    channel_try_dequeue x20, .Lcr_ct_empty, .Lcr_ct_contend
     mov x0, #1
     b .Lcr_ct_ret
 .Lcr_ct_empty:
@@ -3279,7 +3347,7 @@ _rush_asm_u8_write_int:
     add x9, sp, #32
     mov x4, x2
     cmp x2, #0
-    cneg x2, x2, lt              // unsigned magnitude, including INT64_MIN
+    cneg x2, x2, lt             // unsigned magnitude, including INT64_MIN
     // Emit zero-padded groups of four before the leading 1..4 digits.
     cmp x2, x12
     b.lo .Lwi_leading
@@ -3323,7 +3391,7 @@ _rush_asm_u8_write_int:
     b.hi .Lwi_err_sp
     ldr x11, [x0, #BUF_DATA_OFF]
     add x11, x11, x1
-    tbz x10, #4, 6f              // at most 20 bytes with the sign
+    tbz x10, #4, 6f             // at most 20 bytes with the sign
     ldr q0, [x9], #16
     str q0, [x11], #16
 6:

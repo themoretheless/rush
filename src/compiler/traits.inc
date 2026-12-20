@@ -102,9 +102,12 @@
 // Prescan `trait Name { (fn m(mut? self, ...) (-> Ret)?;)* }`
 // Entered from .Lprescan_fns with COMP_POS at TOK_KW_TRAIT. Jumps to .Lps_next or .Lps_limit.
 .Lps_trait:
-    sub sp, sp, #64
-    // [sp, 0..31] saved callee-like temps (we return directly to .Lps_next/.Lps_limit using parser loop regs?
-    // Prescan doesn't require preserving x20..x28 across .Lps_next, so use frame locals cleanly)
+    // [sp, 0..63] is the type-parameter scratch buffer. The prescan frame
+    // saves only x20..x24, so the x25..x27 temporaries used below are kept
+    // here: without it x27 leaks out of rush_asm_compile to the C caller.
+    sub sp, sp, #96
+    stp x25, x26, [sp, #64]
+    str x27, [sp, #80]
     bl .Ladvance                // consume 'trait'
     bl .Lpeek_kind
     cmp w0, #TOK_IDENT
@@ -332,11 +335,15 @@
     str x9, [x19, #COMP_NSTRUCTS]
     add x22, x22, #1
     str x22, [x19, #COMP_NTRAITS]
-    add sp, sp, #64
+    ldp x25, x26, [sp, #64]
+    ldr x27, [sp, #80]
+    add sp, sp, #96
     b .Lps_next
 
 .Lptr_limit:
-    add sp, sp, #64
+    ldp x25, x26, [sp, #64]
+    ldr x27, [sp, #80]
+    add sp, sp, #96
     b .Lps_limit
 
 // Register (w0 = trait_id, w1 = target_tag, x2 = targs_lo, x3 = targs_hi) in COMP_TIMPLS_OFF.
@@ -467,8 +474,8 @@
     stp x24, x25, [sp, #48]
 
     sub w20, w9, #TY_STRUCT_BASE // sid
-    mov x21, x1                  // assoc name tok
-    add w22, w20, #1             // concrete tag
+    mov x21, x1                 // assoc name tok
+    add w22, w20, #1            // concrete tag
     add x3, x19, #COMP_STRUCTS_OFF
     lsl x4, x20, #11
     add x3, x3, x4
@@ -476,7 +483,7 @@
     cbz w23, 1f
     sub w23, w23, #1
     mov w9, #0x80000000
-    orr w23, w23, w9             // generic template tag
+    orr w23, w23, w9            // generic template tag
 1:
     ldr x24, [x19, #COMP_NTIMPLS]
     mov x25, #0
@@ -486,7 +493,7 @@
     mov x8, #COMP_TIMPLS_OFF
     add x8, x19, x8
     lsl x9, x25, #6
-    add x8, x8, x9               // TraitImpl*
+    add x8, x8, x9              // TraitImpl*
     ldr w10, [x8, #TIMPL_TAG_OFF]
     cmp w10, w22
     b.eq 3f
@@ -499,7 +506,7 @@
     add x2, x19, x2
     mov x3, #TRAIT_SIZE
     mul x3, x11, x3
-    add x2, x2, x3               // TraitDef*
+    add x2, x2, x3              // TraitDef*
     ldr w3, [x2, #TRAIT_NASSOC_OFF]
     cbz w3, 21f
     add x4, x2, #TRAIT_ASSOC_OFF
@@ -1180,9 +1187,7 @@
 
     // Ensure at least 1 word if trait has 0 methods
     cbnz w24, 8f
-    movz w0, #0xD65F, lsl #16
-    movk w0, #0x03C0            // ret
-    bl .Lemit
+    EMIT 0xD65F03C0             // ret
     b 82f
 8:
     mov w9, #0                  // m
@@ -1196,8 +1201,7 @@
     ldr w1, [x10, x9, lsl #2]
     mov w2, #RELOC_B
     bl .Ladd_reloc
-    movz w0, #0x1400, lsl #16   // b 0
-    bl .Lemit
+    EMIT 0x14000000             // b 0
     ldp x9, xzr, [sp], #16
     add w9, w9, #1
     b 81b
@@ -1303,31 +1307,21 @@
     mov x23, x0                 // vt_spec_idx
 
     // Push concrete struct ptr x0, alloc 16B fat obj, pop x2 -> [x0,#0], adr x1, vt -> [x0,#8]
-    movz w0, #0xF81F, lsl #16
-    movk w0, #0x0FE0            // str x0, [sp, #-16]!
-    bl .Lemit
+    EMIT 0xF81F0FE0             // str x0, [sp, #-16]!
     mov w0, #0
     mov x1, #16
     bl .Lemit_mov64
     adrp x0, _rush_jit_struct_alloc@GOTPAGE
     ldr x0, [x0, _rush_jit_struct_alloc@GOTPAGEOFF]
     bl .Lemit_local_call
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E2            // ldr x2, [sp], #16
-    bl .Lemit
-    movz w0, #0xF900, lsl #16
-    movk w0, #0x0002            // str x2, [x0, #0]
-    bl .Lemit
+    EMIT 0xF84107E2             // ldr x2, [sp], #16
+    EMIT 0xF9000002             // str x2, [x0, #0]
     bl .Lcur_word
     mov x1, x23
     mov w2, #RELOC_ADR_X1
     bl .Ladd_reloc
-    movz w0, #0x1000, lsl #16
-    movk w0, #0x0001            // adr x1, 0
-    bl .Lemit
-    movz w0, #0xF900, lsl #16
-    movk w0, #0x0401            // str x1, [x0, #8]
-    bl .Lemit
+    EMIT 0x10000001             // adr x1, 0
+    EMIT 0xF9000401             // str x1, [x0, #8]
 
     and w9, w20, #TY_CONST
     orr w0, w21, w9
@@ -1693,9 +1687,7 @@
     b 8b
 9:
     // ldp x0, x16, [x0] = 0xA9404000
-    movz w0, #0xA940, lsl #16
-    movk w0, #0x4000
-    bl .Lemit
+    EMIT 0xA9404000
     cbz w26, 91f
     movz w0, #0x9100, lsl #16
     movk w0, #0x0210
@@ -1704,9 +1696,7 @@
     bl .Lemit
 91:
     // blr x16 = 0xD63F0200
-    movz w0, #0xD63F, lsl #16
-    movk w0, #0x0200
-    bl .Lemit
+    EMIT 0xD63F0200
 
     ldr w0, [sp, #32]           // ret_ty
     add sp, sp, #64
@@ -1795,23 +1785,16 @@
     cbnz w21, .Lcda_opt
 
     // `expr as Type`: check [x0, #8] == vt_ptr, else _rush_panic("downcast failed")
-    movz w0, #0xF940, lsl #16
-    movk w0, #0x0402            // ldr x2, [x0, #8]
-    bl .Lemit
+    EMIT 0xF9400402             // ldr x2, [x0, #8]
     bl .Lcur_word
     mov x1, x25
     mov w2, #RELOC_ADR_X1
     bl .Ladd_reloc
-    movz w0, #0x1000, lsl #16
-    movk w0, #0x0001            // adr x1, 0
-    bl .Lemit
-    movz w0, #0xEB01, lsl #16
-    movk w0, #0x005F            // cmp x2, x1
-    bl .Lemit
+    EMIT 0x10000001             // adr x1, 0
+    EMIT 0xEB01005F             // cmp x2, x1
     bl .Lcur_word
     mov x26, x0                 // patch word for b.eq
-    movz w0, #0x5400, lsl #16   // b.eq #0
-    bl .Lemit
+    EMIT 0x54000000             // b.eq #0
 
     adrp x0, .Ls_downcast_err@PAGE
     add x0, x0, .Ls_downcast_err@PAGEOFF
@@ -1827,8 +1810,7 @@
     mov x0, x26
     mov w2, #1                  // imm19
     bl .Lpatch_word
-    movz w0, #0xF940, lsl #16   // ldr x0, [x0, #0]
-    bl .Lemit
+    EMIT 0xF9400000             // ldr x0, [x0, #0]
 
     mov w0, w23
     mov w1, w20
@@ -1837,22 +1819,14 @@
 
 .Lcda_is:
     // `expr is Type`: check [x0, #8] == vt_ptr -> int 1 or 0
-    movz w0, #0xF940, lsl #16
-    movk w0, #0x0402            // ldr x2, [x0, #8]
-    bl .Lemit
+    EMIT 0xF9400402             // ldr x2, [x0, #8]
     bl .Lcur_word
     mov x1, x25
     mov w2, #RELOC_ADR_X1
     bl .Ladd_reloc
-    movz w0, #0x1000, lsl #16
-    movk w0, #0x0001            // adr x1, 0
-    bl .Lemit
-    movz w0, #0xEB01, lsl #16
-    movk w0, #0x005F            // cmp x2, x1
-    bl .Lemit
-    movz w0, #0x9A9F, lsl #16
-    movk w0, #0x17E0            // cset x0, eq
-    bl .Lemit
+    EMIT 0x10000001             // adr x1, 0
+    EMIT 0xEB01005F             // cmp x2, x1
+    EMIT 0x9A9F17E0             // cset x0, eq
     mov w0, #TY_INT
     b .Lcda_ret
 
@@ -1895,50 +1869,29 @@
     add w24, w0, #TY_STRUCT_BASE // opt_ty
 
     // Allocate Option<Type> (16B): save fat ptr x0, alloc, check [x3, #8] == vt_ptr
-    movz w0, #0xF81F, lsl #16
-    movk w0, #0x0FE0            // str x0, [sp, #-16]!
-    bl .Lemit
+    EMIT 0xF81F0FE0             // str x0, [sp, #-16]!
     mov w0, #2
     bl .Lemit_struct_alloc
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E3            // ldr x3, [sp], #16
-    bl .Lemit
-    movz w0, #0xF940, lsl #16
-    movk w0, #0x0462            // ldr x2, [x3, #8]
-    bl .Lemit
+    EMIT 0xF84107E3             // ldr x3, [sp], #16
+    EMIT 0xF9400462             // ldr x2, [x3, #8]
     bl .Lcur_word
     mov x1, x25
     mov w2, #RELOC_ADR_X1
     bl .Ladd_reloc
-    movz w0, #0x1000, lsl #16
-    movk w0, #0x0001            // adr x1, 0
-    bl .Lemit
-    movz w0, #0xEB01, lsl #16
-    movk w0, #0x005F            // cmp x2, x1
-    bl .Lemit
+    EMIT 0x10000001             // adr x1, 0
+    EMIT 0xEB01005F             // cmp x2, x1
     bl .Lcur_word
     mov x26, x0                 // patch word for b.ne
-    movz w0, #0x5400, lsl #16
-    movk w0, #0x0001            // b.ne #0
-    bl .Lemit
+    EMIT 0x54000001             // b.ne #0
 
     // Match -> Option.Some(data_ptr): [x0, #0] = 1, [x0, #8] = [x3, #0]
-    movz w0, #0xD280, lsl #16
-    movk w0, #0x0021            // movz x1, #1
-    bl .Lemit
-    movz w0, #0xF900, lsl #16
-    movk w0, #0x0001            // str x1, [x0, #0]
-    bl .Lemit
-    movz w0, #0xF940, lsl #16
-    movk w0, #0x0062            // ldr x2, [x3, #0]
-    bl .Lemit
-    movz w0, #0xF900, lsl #16
-    movk w0, #0x0402            // str x2, [x0, #8]
-    bl .Lemit
+    EMIT 0xD2800021             // movz x1, #1
+    EMIT 0xF9000001             // str x1, [x0, #0]
+    EMIT 0xF9400062             // ldr x2, [x3, #0]
+    EMIT 0xF9000402             // str x2, [x0, #8]
     bl .Lcur_word
     mov x27, x0                 // patch word for b
-    movz w0, #0x1400, lsl #16   // b #0
-    bl .Lemit
+    EMIT 0x14000000             // b #0
 
     // Mismatch -> Option.None: [x0, #0] = 0, [x0, #8] = 0
     bl .Lcur_word
@@ -1946,12 +1899,8 @@
     mov x0, x26
     mov w2, #1                  // imm19
     bl .Lpatch_word
-    movz w0, #0xF900, lsl #16
-    movk w0, #0x001F            // str xzr, [x0, #0]
-    bl .Lemit
-    movz w0, #0xF900, lsl #16
-    movk w0, #0x041F            // str xzr, [x0, #8]
-    bl .Lemit
+    EMIT 0xF900001F             // str xzr, [x0, #0]
+    EMIT 0xF900041F             // str xzr, [x0, #8]
 
     bl .Lcur_word
     mov x1, x0

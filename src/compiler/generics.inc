@@ -369,6 +369,7 @@
 
 // Parse full recursive type annotation starting at COMP_POS (advances PAST type) -> w0 = TY_*
 .Lparse_type:
+    RUSH_STACK_GUARD
     stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x20, x21, [sp, #16]
@@ -1361,6 +1362,7 @@
 // Inputs: w0=actual_ty, x1=tparam_toks (u64[8]), w2=ntparams, x3=inferred (u32[8])
 // Output: w0=0 ok / -1 mismatch, w1=expected concrete ty (or -1 if polymorphic)
 .Lunify_type_pattern:
+    RUSH_STACK_GUARD
     stp x29, x30, [sp, #-128]!
     mov x29, sp
     stp x20, x21, [sp, #16]
@@ -1984,9 +1986,7 @@
     ldr w0, [x22, #GSDEF_NFIELDS_OFF]
     bl .Lemit_struct_alloc
     // Push struct pointer onto [sp, #-16]! so nested calls cannot clobber it
-    movz w0, #0xF81F, lsl #16
-    movk w0, #0x0FE0
-    bl .Lemit
+    EMIT 0xF81F0FE0
 
     // Compiler stack scratch: [0..31]=inferred[8], [32]=saved TENV_PTR, [40]=saved TENV_N, [48]=saved PENDING_GT
     sub sp, sp, #64
@@ -2005,7 +2005,7 @@
     cbnz w0, .Lpgli_err
     mov w0, w21
     mov x1, x23
-    bl .Lfind_gstruct_field    // x0 = idx, x1 = field_ty_tok_pos
+    bl .Lfind_gstruct_field     // x0 = idx, x1 = field_ty_tok_pos
     cmp x0, #0
     b.lt .Lpgli_err
     mov w24, w0                 // field_idx
@@ -2084,9 +2084,7 @@
 .Lpgli_store:
     cmp w27, #TY_FLOAT
     b.eq .Lpgli_flt
-    movz w0, #0xF940, lsl #16
-    movk w0, #0x03E1            // ldr x1, [sp]
-    bl .Lemit
+    EMIT 0xF94003E1             // ldr x1, [sp]
     movz w0, #0xF900, lsl #16
     movk w0, #0x0020
     orr w0, w0, w24, lsl #10    // str x0, [x1, #(idx*8)]
@@ -2095,9 +2093,7 @@
 .Lpgli_flt:
     mov w0, w26
     bl .Lcoerce_d0
-    movz w0, #0xF940, lsl #16
-    movk w0, #0x03E1            // ldr x1, [sp]
-    bl .Lemit
+    EMIT 0xF94003E1             // ldr x1, [sp]
     movz w0, #0xFD00, lsl #16
     movk w0, #0x0020
     orr w0, w0, w24, lsl #10    // str d0, [x1, #(idx*8)]
@@ -2139,9 +2135,7 @@
     b.lt .Lpgli_err_parsed
     mov x21, x0
     add sp, sp, #64
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E0            // ldr x0, [sp], #16
-    bl .Lemit
+    EMIT 0xF84107E0             // ldr x0, [sp], #16
     add w0, w21, #TY_STRUCT_BASE
     mov w1, #0
     b .Lp_done
@@ -2151,9 +2145,7 @@
     RUSH_REJECT
 .Lpgli_err_parsed:
     add sp, sp, #64
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E0
-    bl .Lemit
+    EMIT 0xF84107E0
     b .Lp_undef_parsed
 .Lpgli_err:
     add sp, sp, #64

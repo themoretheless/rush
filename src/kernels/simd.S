@@ -414,7 +414,7 @@ _rush_asm_u8_find:
     ldrb w3, [x3, #STR_DATA_OFF]
     b _rush_asm_u8_find_byte
 2:
-    ldr x6, [x0, #BUF_DATA_OFF]  // base
+    ldr x6, [x0, #BUF_DATA_OFF] // base
     add x7, x6, x1              // cur = base + start
     add x8, x6, x2
     sub x8, x8, x11

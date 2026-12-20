@@ -1,0 +1,316 @@
+=== case: nested_control | mode: jit_aot | expect: 8210830314
+fn f(n: int) -> int {
+  mut s = 0
+  outer: for i in 0..n {
+    mut j = 0
+    while j < i {
+      j += 1
+      if j == 3 { continue }
+      if i * j > 60 { break }
+      if i == 9 && j == 5 { continue outer }
+      if i == 11 { break outer }
+      s += i * 10 + j
+    }
+    s = s * 3 ^ i
+  }
+  return s
+}
+fn early(n: int) -> int {
+  for i in 0..n { for j in 0..n { if i * j == 42 { return i * 100 + j } } }
+  return 0 - 1
+}
+f(14) * 10000 + early(20)
+=== case: trip_counts | mode: jit_aot | expect: 1639289
+fn f(a: int, b: int) -> int {
+  mut s = 0
+  mut i = a
+  while i < b { s += i * i; i += 1 }
+  mut k = 100
+  for k2 in a..=b { k = k2 + 7 }
+  return s * 1000 + i * 10 + k
+}
+f(0, 0) + f(5, 1) * 3 + f(0, 1) * 5 + f(0 - 4, 9) * 7
+=== case: index_outside_the_buffer | mode: jit_aot | expect: -7765123212889359444
+// A read outside gives zero and a write outside is dropped, on every side
+fn f(mut x: f64_buf, mut p: i64_buf, a: int, n: int) -> int {
+  mut s = 0
+  mut i = a
+  while i < n { x[i] = x[i] + 1.5; p[i] = p[i] + i; s += p[i] + int(x[i] * 2.0); i += 1 }
+  return s
+}
+mut x = f64_buf(12)
+mut p = i64_buf(9)
+mut h = f(x, p, 0, 9)
+h = h * 31 + f(x, p, 0, 12)
+h = h * 31 + f(x, p, 0, 40)
+h = h * 31 + f(x, p, 0 - 5, 12)
+h = h * 31 + f(x, p, 0 - 9, 0 - 2)
+h = h * 31 + f(x, p, 11, 12)
+for i in 0..12 { h = h * 31 + int(x[i] * 2.0) + p[i] }
+h
+=== case: overlapping_elements | mode: jit_aot | expect: -8011245325847801843
+// Every distance between the element read and the one written
+fn up(mut x: f64_buf, n: int, d: int) -> int {
+  mut i = 0
+  while i < n { x[i + d] = x[i] * 0.5 + 1.0; i += 1 }
+  return 0
+}
+fn down(mut x: f64_buf, n: int, d: int) -> int {
+  mut i = 0
+  while i < n { x[i] = x[i + d] * 0.5 + x[i]; i += 1 }
+  return 0
+}
+fn two(mut x: f64_buf, mut y: f64_buf, n: int, d: int) -> int {
+  mut i = 0
+  while i < n { y[i + d] = x[i] + 1.0; x[i] = y[i] * 0.5; i += 1 }
+  return 0
+}
+fn same(mut b: f64_buf) -> f64_buf { return b }
+mut h = 7
+for d in 0..6 {
+  mut x = f64_buf(40)
+  for i in 0..40 { x[i] = float(i * 7 % 11) }
+  up(x, 33, d)
+  down(x, 34, d)
+  mut y = same(x)
+  two(x, y, 31, d)
+  for i in 0..40 { h = h * 31 + int(x[i] * 65536.0) }
+}
+h
+=== case: index_shapes | mode: jit_aot | expect: 6677822909637609500
+fn f(mut x: f64_buf, y: f64_buf, n: int, k: int) -> int {
+  for i in 0..n { x[i] = x[i] + y[n - 1 - i] }
+  for i in 0..n / 2 { x[i * 2 + 1] = x[i * 2] * 0.5 }
+  mut i = 1
+  while i <= n - 3 { x[i] = y[i + 2] - y[i - 1] * x[i]; i += 3 }
+  for i in 0..8 { x[k * 8 + i] += y[(i << 2) + k] }
+  return int(x[0] * 16.0) + int(x[n - 1] * 64.0)
+}
+mut x = f64_buf(32)
+mut y = f64_buf(32)
+for i in 0..32 { x[i] = float(i); y[i] = float(i * 5 % 9) * 0.25 }
+mut h = 1
+for k in 0..5 { h = h * 1009 + f(x, y, 32, k) }
+for i in 0..32 { h = h * 31 + int(x[i] * 4096.0) }
+h
+=== case: variable_wraps_around | mode: jit_aot | expect: 411024005024
+fn f(mut x: f64_buf, n: int, a: int, d: int) -> int {
+  mut i = a
+  mut c = 0
+  while i < n {
+    x[i] = x[i] + 1.0
+    c += 1
+    if c > 9 { break }
+    if d == 3 { i += 3 } else { i += 1 }
+  }
+  return c * 100 + (i & 63)
+}
+fn g(mut x: i64_buf, n: int, a: int) -> int {
+  mut i = a
+  mut c = 0
+  while i <= n { x[i] = x[i] + i; c += 1; if c > 9 { break }; i += 3 }
+  return c * 100 + (i & 63)
+}
+mut x = f64_buf(8)
+mut y = i64_buf(8)
+let max = 9223372036854775807
+f(x, max, max - 4, 3) + f(x, 8, 0 - 5, 1) * 1000 + g(y, max, max - 3) * 1000000 + g(y, 7, 0 - 2) * 1000000000 + int(x[1]) + y[1]
+=== case: vector_kernels | mode: jit_aot | expect: 3419219831832819870
+fn axpy(mut y: f64_buf, x: f64_buf, a: float, n: int) -> int { for i in 0..n { y[i] = y[i] + a * x[i] }; return 0 }
+fn mixed(mut z: f64_buf, x: f64_buf, y: f64_buf, n: int) -> int {
+  for i in 0..n { let t = sqrt(abs(x[i] - y[i])); z[i] = -t / (x[i] * x[i] + 1.0) - x[i] * y[i] }
+  return 0
+}
+fn fill(mut z: f64_buf, v: float, n: int) -> int { for i in 0..n { z[i] = v }; return 0 }
+mut h = 3
+for n in 0..24 {
+  mut x = f64_buf(n)
+  mut y = f64_buf(n)
+  mut z = f64_buf(n + 1)
+  for i in 0..n { x[i] = float(i * 3 % 7) - 1.25; y[i] = float(i) * 0.5 }
+  axpy(y, x, 1.75, n)
+  mixed(z, x, y, n)
+  for i in 0..n + 1 { h = h * 31 + int(z[i] * 1048576.0) + int(y[i] * 1024.0) }
+  fill(z, 2.5, n)
+  h = h * 31 + int(z[0] * 2.0) + int(z[n] * 2.0) + int(z[n - 1] * 2.0)
+}
+h
+=== case: element_kinds | mode: jit_aot | expect: 1764094525457762122
+fn f(mut a: i64_buf, mut b: f32_buf, mut c: u8_buf, s: str, n: int) -> int {
+  mut h = 0
+  for i in 0..n {
+    a[i] = a[i] * 3 + c[i]
+    b[i] = b[i] + float(a[i]) * 0.1
+    c[i] = a[i] + s[i]
+    if s[i] == 111 { h += 1000 }
+    h = h * 7 + c[i] + int(b[i] * 8.0)
+  }
+  return h
+}
+mut a = i64_buf(30)
+mut b = f32_buf(28)
+mut c = u8_buf(26)
+for i in 0..30 { a[i] = i * i; b[i] = float(i); c[i] = i * 77 }
+f(a, b, c, "the quick brown fox", 19) + f(a, b, c, "jumps over the lazy dog", 30)
+=== case: structure_fields | mode: jit_aot | expect: 2760629581
+struct Inner { v: int, w: float, q: i64_buf }
+struct Outer { a: int, f: float, i: Inner, j: Inner }
+fn f(mut s: Outer, mut o: Outer, n: int) -> int {
+  mut k = 0
+  while k < n {
+    s.a += k
+    s.i.v = s.i.v * 3 + s.a
+    s.f = s.f * 0.5 + float(s.i.v & 15)
+    o.j.w += s.f
+    s.i.q[k & 3] += s.i.v
+    if k == 5 { o.i = s.j }
+    o.i.v ^= k
+    k += 1
+  }
+  return s.a * 31 + s.i.v + int(s.f * 64.0) + int(o.j.w * 8.0) + o.i.v + s.j.v + s.i.q[2]
+}
+fn inner(n: int) -> Inner { return Inner { v: n, w: 0.5, q: i64_buf(4) } }
+mut s = Outer { a: 1, f: 2.0, i: inner(3), j: inner(4) }
+mut o = Outer { a: 5, f: 6.0, i: inner(7), j: inner(8) }
+f(s, o, 12) * 1000 + f(o, s, 4)
+=== case: field_of_a_missing_structure | mode: jit_aot | expect: 573374
+// The read stands behind a test that fails: hoisting it must not run it
+struct Leaf { v: int }
+struct Node { n: int, leaf: Leaf }
+fn f(s: Node, n: int) -> int {
+  mut h = 1
+  for i in 0..n { if s.n > i { h += s.leaf.v * 3 }; h = h * 5 + s.n }
+  return h
+}
+f(Node { n: 0 }, 6) + f(Node { n: 4, leaf: Leaf { v: 9 } }, 6)
+=== case: division_by_constants | mode: jit_aot | expect: -3878317175800673092
+fn f(v: i64_buf, n: int, t3: int, t7: int, t10: int, t1e9: int, big: int) -> int {
+  mut bad = 0
+  for i in 0..n {
+    let x = v[i]
+    if x / 3 != x / t3 || x % 3 != x % t3 { bad += 1 }
+    if x / 7 != x / t7 || x % 7 != x % t7 { bad += 1 }
+    if x / 10 != x / t10 || x % 10 != x % t10 { bad += 1 }
+    if x / 1000000007 != x / t1e9 || x % 1000000007 != x % t1e9 { bad += 1 }
+    if x / 9223372036854775807 != x / big || x % 9223372036854775807 != x % big { bad += 1 }
+    if x / 8 != (x - x % 8) / 8 || x % 8 * x < 0 && x != 0 - 9223372036854775807 - 1 && abs(x) < 1000 { bad += 1 }
+  }
+  return bad
+}
+mut v = i64_buf(400)
+v[0] = 0 - 9223372036854775807 - 1
+v[1] = 9223372036854775807
+v[2] = 0 - 9223372036854775807
+for i in 3..200 { v[i] = i - 100 }
+for i in 200..400 { v[i] = v[i - 1] * 6364136223846793005 + 1442695040888963407 }
+let q = f(v, 400, 3, 7, 10, 1000000007, 9223372036854775807)
+mut h = q
+for i in 0..400 { h = (h * 31) ^ (v[i] / 10) ^ (v[i] % 3600) }
+if q > 0 { 0 } else { h }
+=== case: value_after_the_loop | mode: jit_aot | expect: 3473365
+fn f(n: int) -> int {
+  mut last = 0 - 1
+  mut x = 0.0
+  mut i = 0
+  while i < n { if i % 4 == 1 { last = i; x = x + 0.5 }; i += 1 }
+  let before = i * 1000 + last
+  while i > 3 { i -= 3 }
+  return before * 10 + i + int(x * 2.0)
+}
+f(0) + f(1) * 3 + f(2) * 7 + f(30) * 11
+=== case: more_values_than_registers | mode: jit_aot | expect: 562435963461
+fn f(n: int) -> int {
+  mut a = 1; mut b = 2; mut c = 3; mut d = 4; mut e = 5; mut g = 6; mut h = 7; mut k = 8; mut l = 9; mut m = 10
+  mut o = 11; mut p = 12; mut q = 13; mut r = 14; mut s = 15; mut t = 16; mut u = 17; mut v = 18; mut w = 19; mut x = 20
+  mut y = 21; mut z = 22; mut a2 = 23; mut b2 = 24; mut c2 = 25; mut d2 = 26; mut e2 = 27; mut g2 = 28; mut h2 = 29; mut k2 = 30
+  for i in 0..n {
+    a += b; b ^= c; c += d; d ^= e; e += g; g ^= h; h += k; k ^= l; l += m; m ^= o
+    o += p; p ^= q; q += r; r ^= s; s += t; t ^= u; u += v; v ^= w; w += x; x ^= y
+    y += z; z ^= a2; a2 += b2; b2 ^= c2; c2 += d2; d2 ^= e2; e2 += g2; g2 ^= h2; h2 += k2; k2 ^= a + i
+  }
+  return a + b + c + d + e + g + h + k + l + m + o + p + q + r + s + t + u + v + w + x + y + z + a2 + b2 + c2 + d2 + e2 + g2 + h2 + k2
+}
+f(50)
+=== case: compare_floats_with_nan | mode: jit_aot | expect: 31233
+fn f(x: f64_buf, n: int) -> int {
+  mut s = 0
+  for i in 0..n {
+    let a = x[i]
+    if a < 1.0 { s += 1 }
+    if !(a < 1.0) { s += 10 }
+    if a >= 1.0 { s += 100 }
+    if a != a { s += 1000 }
+    if a > 0.0 && a <= 2.0 || a == 5.0 { s += 10000 }
+  }
+  return s
+}
+mut x = f64_buf(6)
+x[0] = 0.0 / x[1]
+x[2] = 1.0
+x[3] = 0.5
+x[4] = 5.0
+x[5] = -3.0
+f(x, 6)
+=== case: int_into_a_float_variable | mode: jit_aot | expect: 144702858604
+struct P { a: float, n: int }
+fn last(n: int) -> int {
+  mut p = 2.5
+  for i in 0..n { p = i }
+  return int(p * 2.0)
+}
+fn sum(n: int) -> int {
+  mut t = 0.5
+  mut i = 0
+  while i < n { if i % 3 == 0 { t = i } else { t += i }; i += 1 }
+  return int(t * 2.0)
+}
+fn field(n: int) -> int {
+  mut s = P { a: 0.5, n: 0 }
+  for i in 0..n { if i == 2 { s.a = i }; s.a += i; s.n += 1 }
+  return int(s.a * 2.0) + s.n
+}
+fn el(n: int) -> int {
+  mut b = f64_buf(8)
+  mut t = 0.25
+  for i in 0..n { t = i * 3; b[i & 7] = t / 2 }
+  return int((b[1] + b[2] + t) * 4.0)
+}
+mut h = last(0)
+h = h * 31 + last(5)
+h = h * 31 + sum(0)
+h = h * 31 + sum(7)
+h = h * 31 + field(0)
+h = h * 31 + field(4)
+h = h * 31 + el(0)
+h * 31 + el(6)
+=== case: wait_for_another_thread | mode: jit_aot | flags: --threads 2 | expect: 50
+// The test reads memory that only another thread changes
+async fn raise(mut f: i64_buf) -> int {
+  mut s = 0
+  for i in 0..3000000 { s = s * 31 ^ i }
+  f[0] = (s & 1) * 2 + 5
+  return 0
+}
+fn same(mut b: i64_buf) -> i64_buf { return b }
+fn wait(f: i64_buf) -> int {
+  while f[0] == 0 {}
+  return f[0]
+}
+mut f = i64_buf(1)
+mut g = same(f)
+let t = spawn raise(g)
+wait(f) * 10 + t
+=== case: division_by_zero_in_a_loop | mode: assert_fail | stderr_has: integer division by zero
+fn f(n: int) -> int {
+  mut s = 0
+  for i in 0..n { s += 100 / (n - 3 - i) }
+  return s
+}
+f(9)
+=== case: loops_run_without_bounds_checks | mode: disasm | stdout_has: 0xd368fe30
+fn f(x: i64_buf, n: int) -> int { mut s = 0; for i in 0..n { s += x[i] ^ x[i + 1] }; return s }
+f(i64_buf(4), 4)
+=== case: loops_run_on_vectors | mode: disasm | stdout_has: 0x927ef631
+fn f(mut y: f64_buf, x: f64_buf, a: float, n: int) -> int { for i in 0..n { y[i] = y[i] + a * x[i] }; return 0 }
+mut y = f64_buf(4)
+f(y, f64_buf(4), 2.0, 4)

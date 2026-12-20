@@ -6,10 +6,10 @@
 
 #include "defs.inc"
 
-#define MAX_DBG_SITES       4096
+#define MAX_DBG_SITES       16384
 #define MAX_DBG_LOCALS      65536
 #define DBG_STRPOOL_SIZE    262144
-#define MAX_DBG_FNS         1024
+#define MAX_DBG_FNS         8192    // = MAX_SPECS: every specialization gets its own slot
 #define MAX_DBG_BPS         256
 #define MAX_DBG_PROGS       64
 
@@ -176,11 +176,6 @@ _g_dbg_merged_nsym:   .quad 0
 .Lds_j_err0:          .asciz "{\"event\":\"error\",\"message\":\""
 .Lds_j_err_q:         .asciz "\"}\n"
 .Lds_j_exit_ev:       .asciz "{\"event\":\"exited\"}\n"
-.Lds_j_eq:            .asciz "\\\""
-.Lds_j_ebs:           .asciz "\\\\"
-.Lds_j_enl:           .asciz "\\n"
-.Lds_j_ecr:           .asciz "\\r"
-.Lds_j_etab:          .asciz "\\t"
 
 // JSON keys
 .Lds_jk_cmd:          .asciz "cmd"
@@ -484,7 +479,7 @@ _rush_dbg_add_site:
     ldr x25, [x9, _g_dbg_site_cnt@PAGEOFF]
     cmp x25, #MAX_DBG_SITES
     b.lo 1f
-    mov x0, #0
+    mov x0, #-1                 // table full: no id, never another site's
     b .Ldas_ret
 1:
     add x10, x25, #1
@@ -613,8 +608,7 @@ _rush_dbg_intern_fn:
 .Ldif_new:
     cmp x24, #MAX_DBG_FNS
     b.lo 1f
-    adrp x0, _g_dbg_fn_ptrs@PAGE
-    add x0, x0, _g_dbg_fn_ptrs@PAGEOFF
+    mov x0, #0                  // table full: no slot, never another function's
     b .Ldif_ret
 1:
     mov x0, x19
@@ -655,6 +649,7 @@ _rush_dbg_publish_fn:
     mov x19, x4                 // code_addr
     mov x4, #0
     bl _rush_dbg_intern_fn
+    cbz x0, 1f
     stlr x19, [x0]
     adrp x9, _g_dbg_fn_ptrs@PAGE
     add x9, x9, _g_dbg_fn_ptrs@PAGEOFF
@@ -668,6 +663,7 @@ _rush_dbg_publish_fn:
     ldr x13, [x13, _g_dbg_gen@PAGEOFF]
     str x13, [x11, #DFMETA_GEN_OFF]
     mov w0, #1
+1:
     ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
@@ -730,65 +726,10 @@ _rush_dbg_merge_symtab:
 
 // Write JSON-escaped bytes (x0_ptr, x1_len) to stdout (fd 1)
 .Ldbg_write_json_str:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
-    mov x19, x0
-    mov x20, x1
-    mov x21, #0
-1:
-    cmp x21, x20
-    b.hs 9f
-    ldrb w9, [x19, x21]
-    cmp w9, #'"'
-    b.ne 2f
-    adrp x1, .Lds_j_eq@PAGE
-    add x1, x1, .Lds_j_eq@PAGEOFF
-    b 8f
-2:
-    cmp w9, #'\\'
-    b.ne 3f
-    adrp x1, .Lds_j_ebs@PAGE
-    add x1, x1, .Lds_j_ebs@PAGEOFF
-    b 8f
-3:
-    cmp w9, #10
-    b.ne 4f
-    adrp x1, .Lds_j_enl@PAGE
-    add x1, x1, .Lds_j_enl@PAGEOFF
-    b 8f
-4:
-    cmp w9, #13
-    b.ne 5f
-    adrp x1, .Lds_j_ecr@PAGE
-    add x1, x1, .Lds_j_ecr@PAGEOFF
-    b 8f
-5:
-    cmp w9, #9
-    b.ne 6f
-    adrp x1, .Lds_j_etab@PAGE
-    add x1, x1, .Lds_j_etab@PAGEOFF
-    b 8f
-6:
-    cmp w9, #0x20
-    b.lo 7f
+    mov x2, x1
+    mov x1, x0
     mov w0, #1
-    add x1, x19, x21
-    mov x2, #1
-    bl _rush_write_buf
-    b 7f
-8:
-    mov w0, #1
-    bl _rush_write_cstr
-7:
-    add x21, x21, #1
-    b 1b
-9:
-    ldr x21, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
-    ret
+    b _rush_write_json_str
 
 // const char *type_name(w0_ty)
 .Ldbg_type_name:
@@ -2447,10 +2388,26 @@ _rush_dbg_merge_symtab:
     b .Ldce_col
 
 .Ldce_col_done:
-    // Allocate wrapper buffer: src_len + code_len + 1024
+    // Wrapper buffer: extracted declarations (each at most its source
+    // bytes plus a newline, so under 2 * src_len), the parameter names,
+    // the expression, and under 1024 bytes of fixed text and dummy args.
+    mov x26, #0                 // total length of the parameter names
+    mov x27, #0
+69:
+    cmp x27, x24
+    b.hs 68f
+    add x12, sp, #64
+    ldr x28, [x12, x27, lsl #3]
+    ldr x0, [x28, #DLOC_NAME_OFF]
+    bl _strlen
+    add x26, x26, x0
+    add x27, x27, #1
+    b 69b
+68:
     adrp x9, _g_dbg_src_len@PAGE
     ldr x10, [x9, _g_dbg_src_len@PAGEOFF]
-    add x0, x10, x23
+    add x0, x23, x10, lsl #1
+    add x0, x0, x26
     add x0, x0, #1024
     bl _malloc
     cbz x0, .Ldce_fail_sp
@@ -3564,7 +3521,7 @@ _rush_dbg_hook:
     cmp w9, #'{'
     b.ne 40f
     add x4, sp, #4096
-    add x4, x4, #128           // name buf
+    add x4, x4, #128            // name buf
     mov x0, x25
     mov x1, x26
     adrp x2, .Lds_jk_name@PAGE
@@ -3576,7 +3533,7 @@ _rush_dbg_hook:
     b.le .Ldh_bad_cmd
     mov x27, x0                 // nlen
     add x4, sp, #4096
-    add x4, x4, #384           // val buf
+    add x4, x4, #384            // val buf
     mov x0, x25
     mov x1, x26
     adrp x2, .Lds_jk_value@PAGE

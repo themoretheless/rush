@@ -155,3 +155,62 @@ assert_eq(utf8_valid_bytes(eb, 0, 4), 1)
 assert_eq(utf8_char_count("Привет"), 6)
 assert_eq(utf8_char_count_bytes(eb, 0, 4), 1)
 42
+=== case: div_mod_pow2_literal | mode: jit_aot | expect: 42
+fn q(x: int) -> int { return x / 8 }
+fn r(x: int) -> int { return x % 8 }
+fn dv(x: int, y: int) -> int { return x / y }
+fn rm(x: int, y: int) -> int { return x % y }
+let lo = -9223372036854775807 - 1
+let hi = 9223372036854775807
+mut bad = 0
+for d in irange(-40, 41) {
+  if q(d) != dv(d, 8) || r(d) != rm(d, 8) { bad += 1 }
+  if q(lo + d + 40) != dv(lo + d + 40, 8) || r(lo + d + 40) != rm(lo + d + 40, 8) { bad += 1 }
+  if q(hi - d - 40) != dv(hi - d - 40, 8) || r(hi - d - 40) != rm(hi - d - 40, 8) { bad += 1 }
+}
+if lo / 4611686018427387904 != -2 || lo % 4611686018427387904 != 0 { bad += 1 }
+if -7 / 1 != -7 || -7 % 1 != 0 || -7 / 2 != -3 || -7 % 2 != -1 { bad += 1 }
+42 + bad
+=== case: assign_keeps_the_declared_type | mode: jit_aot | expect: 474420480385894
+struct P { a: float, n: int }
+fn branch(x: int) -> int {
+  mut p = 2.5
+  if x > 100 { p = x }
+  return int(p * 2.0)
+}
+fn straight(x: int) -> int {
+  mut p = 0.5
+  p = x
+  p = p / 2
+  return int(p * 10.0)
+}
+fn many(x: int) -> int {
+  mut a = 1; mut b = 2; mut c = 3; mut d = 4; mut e = 5; mut g = 6; mut h = 7
+  mut q = 0.25
+  if x > 0 { q = a + b + c + d + e + g + h + x }
+  return int(q * 4.0)
+}
+fn field(x: int) -> int {
+  mut s = P { a: 1.5, n: 2 }
+  if x > 100 { s.a = x }
+  s.a += x
+  s.a = s.a * 2
+  return int(s.a) + s.n
+}
+fn skipped(x: int) -> int {
+  mut p = 2.5
+  for i in 0..x { p = i }
+  return int(p * 2.0)
+}
+mut top = 1.5
+if branch(1) > 100 { top = 9 }
+mut h = branch(1)
+h = h * 31 + branch(200)
+h = h * 31 + straight(7)
+h = h * 31 + many(1)
+h = h * 31 + many(0)
+h = h * 31 + field(3)
+h = h * 31 + field(200)
+h = h * 31 + skipped(0)
+h = h * 31 + skipped(4)
+h * 31 + int(top * 2.0)

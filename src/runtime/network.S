@@ -1,7 +1,7 @@
 // Nonblocking TCP for trusted --io applications (Darwin arm64).
 // The caller owns the poll loop, deadlines, limits, and protocol state.
 #include "defs.inc"
-#define SOL_SOCKET 0xffff
+#define SOL_SOCKET 0xFFFF
 #define SO_REUSEADDR 4
 #define SO_ERROR 0x1007
 #define TCP_NODELAY 1
@@ -43,13 +43,13 @@ _rush_io_ip_bytes:
     ldr x2, [x1, #BUF_DATA_OFF]
     mov x1, x0
     stp x1, x2, [sp, #16]
-    mov w0, #2                     // AF_INET
+    mov w0, #2                  // AF_INET
     bl _inet_pton
     cmp w0, #1
     mov x0, #4
     b.eq 2f
     ldp x1, x2, [sp, #16]
-    mov w0, #30                    // AF_INET6
+    mov w0, #30                 // AF_INET6
     bl _inet_pton
     cmp w0, #1
     mov x9, #16
@@ -94,7 +94,7 @@ _rush_io_dial:
     stp x23, x24, [sp, #48]
     mov w19, w2
     rev16 w20, w1
-    stp xzr, xzr, [sp, #64]         // struct addrinfo hints
+    stp xzr, xzr, [sp, #64]     // struct addrinfo hints
     stp xzr, xzr, [sp, #80]
     stp xzr, xzr, [sp, #96]
     mov w10, #AI_NUMERICHOST
@@ -109,18 +109,18 @@ _rush_io_dial:
     add x2, sp, #64
     add x3, sp, #112
     bl _getaddrinfo
-    mov x23, #-65                   // EHOSTUNREACH
+    mov x23, #-65               // EHOSTUNREACH
     cbnz w0, .Laddr_done
     ldr x21, [sp, #112]
 .Laddr_next:
     cbz x21, .Laddr_free
-    ldr w0, [x21, #4]              // ai_family
-    cmp w0, #2                      // AF_INET
+    ldr w0, [x21, #4]           // ai_family
+    cmp w0, #2                  // AF_INET
     b.eq 1f
-    cmp w0, #30                     // AF_INET6
+    cmp w0, #30                 // AF_INET6
     b.ne .Laddr_advance
 1:
-    ldr x24, [x21, #32]            // ai_addr
+    ldr x24, [x21, #32]         // ai_addr
     strh w20, [x24, #2]
     mov w1, #SOCK_STREAM
     mov w2, #IPPROTO_TCP
@@ -270,9 +270,9 @@ _rush_io_socket:
     cmp w9, #4
     b.lo .Lport_bad
     ldrb w10, [sp, #33]
-    cmp w10, #2                     // AF_INET
+    cmp w10, #2                 // AF_INET
     b.eq 1f
-    cmp w10, #30                    // AF_INET6
+    cmp w10, #30                // AF_INET6
     b.ne .Lport_bad
 1:
     ldrh w0, [sp, #34]

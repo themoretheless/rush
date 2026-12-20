@@ -118,7 +118,7 @@
     b.ne 5b
     mov x26, x9                 // minimal step
     tbnz x10, #63, 6f
-    orr x27, x27, x10, lsl #2  // first index in bits 2+
+    orr x27, x27, x10, lsl #2   // first index in bits 2+
     b 7f
 6:
     // No solutions: complement a progression containing every index.

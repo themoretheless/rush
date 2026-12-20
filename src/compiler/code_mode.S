@@ -11,11 +11,6 @@
 .Ls_env_input:      .asciz "RUSH_CODE_INPUT"
 .Ls_cm_prefix:      .asciz "{\"ok\":true,\"result\":\""
 .Ls_cm_suffix:      .asciz "\"}"
-.Ls_cm_esc_q:       .asciz "\\\""
-.Ls_cm_esc_bs:      .asciz "\\\\"
-.Ls_cm_esc_nl:      .asciz "\\n"
-.Ls_cm_esc_cr:      .asciz "\\r"
-.Ls_cm_esc_tab:     .asciz "\\t"
 
 .section __TEXT,__const
 .p2align 3
@@ -143,75 +138,26 @@ _rush_code_mode_input:
 // Prints `{"ok":true,"result":"<json-escaped>"}` to stdout without trailing newline.
 .globl _rush_code_mode_print_str_result
 _rush_code_mode_print_str_result:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-32]!
     mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
+    str x19, [sp, #16]
     mov x19, x0
-
     mov w0, #1
     adrp x1, .Ls_cm_prefix@PAGE
     add x1, x1, .Ls_cm_prefix@PAGEOFF
     bl _rush_write_cstr
-
-    cbz x19, .Lpsr_end
-    ldr x20, [x19, #STR_LEN_OFF]
-    add x21, x19, #STR_DATA_OFF
-    mov x22, #0
-.Lpsr_loop:
-    cmp x22, x20
-    b.hs .Lpsr_end
-    ldrb w9, [x21, x22]
-    cmp w9, #34                 // '"'
-    b.ne 1f
-    adrp x1, .Ls_cm_esc_q@PAGE
-    add x1, x1, .Ls_cm_esc_q@PAGEOFF
-    b .Lpsr_esc
+    cbz x19, 1f
+    mov w0, #1
+    add x1, x19, #STR_DATA_OFF
+    ldr x2, [x19, #STR_LEN_OFF]
+    bl _rush_write_json_str
 1:
-    cmp w9, #92                 // '\\'
-    b.ne 2f
-    adrp x1, .Ls_cm_esc_bs@PAGE
-    add x1, x1, .Ls_cm_esc_bs@PAGEOFF
-    b .Lpsr_esc
-2:
-    cmp w9, #10                 // '\n'
-    b.ne 3f
-    adrp x1, .Ls_cm_esc_nl@PAGE
-    add x1, x1, .Ls_cm_esc_nl@PAGEOFF
-    b .Lpsr_esc
-3:
-    cmp w9, #13                 // '\r'
-    b.ne 4f
-    adrp x1, .Ls_cm_esc_cr@PAGE
-    add x1, x1, .Ls_cm_esc_cr@PAGEOFF
-    b .Lpsr_esc
-4:
-    cmp w9, #9                  // '\t'
-    b.ne 5f
-    adrp x1, .Ls_cm_esc_tab@PAGE
-    add x1, x1, .Ls_cm_esc_tab@PAGEOFF
-    b .Lpsr_esc
-5:
-    mov w0, #1
-    add x1, x21, x22
-    mov x2, #1
-    bl _write
-    b .Lpsr_next
-.Lpsr_esc:
-    mov w0, #1
-    bl _rush_write_cstr
-.Lpsr_next:
-    add x22, x22, #1
-    b .Lpsr_loop
-.Lpsr_end:
     mov w0, #1
     adrp x1, .Ls_cm_suffix@PAGE
     add x1, x1, .Ls_cm_suffix@PAGEOFF
     bl _rush_write_cstr
-
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // Timeout handler for SIGALRM

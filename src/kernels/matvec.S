@@ -980,7 +980,7 @@ Lq4mv_chunk:
     mul x9, x1, x8
     add x4, x4, x9
     add x6, x6, x1, lsl #2
-    movi v22.16b, #0x0f
+    movi v22.16b, #0x0F
     movi v23.16b, #8
 1:
     mov x10, x4

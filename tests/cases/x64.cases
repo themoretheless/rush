@@ -63,3 +63,53 @@ fib(20) + add6(1, 2, 3, 4, 5, 6)
 let a = 41; asm("incq %rax", a)
 === case: arm64_target_sanity | mode: jit | eval: 1 | flags: --target=arm64 | expect: 42
 40 + 2
+=== case: float_add | mode: jit_x64 | eval: 1 | expect: 4 | check_arch: 1
+1.5 + 2.5
+=== case: float_mixed | mode: jit_x64 | eval: 1 | expect: 6.75
+let x = 1.5; 3 + x * 2.5
+=== case: float_negative | mode: jit_x64 | eval: 1 | expect: -2.25
+-(5.5 - 1) / 2
+=== case: float_cmp | mode: jit_x64 | eval: 1 | expect: 1
+let a = 1.25; 1 < a
+=== case: float_branch | mode: jit_x64 | eval: 1 | expect: 42
+mut n = 0; if 1.5 >= 1 { n = 42 }; n
+=== case: typed_float_fn | mode: jit_x64 | eval: 1 | expect: 2.5
+fn twice(a: float) -> float { return a * 2 }
+twice(1.25)
+=== case: inferred_float_inline | mode: jit_x64 | eval: 1 | expect: 3.75
+fn triple(x) { return x * 3 }
+triple(1.25)
+=== case: float_compound | mode: jit_x64 | eval: 1 | expect: 3.5
+mut x: float = 2; x += 1.5; x *= 3; x -= 3.5; x /= 2; x
+=== case: float_reassign | mode: jit_x64 | eval: 1 | expect: 1.5
+mut x = 1.25; x = 3; x / 2
+=== case: float_reassign_under_if | mode: jit_x64 | eval: 1 | expect: 5
+mut x = 2.5; if 1 > 2 { x = 3 }; x * 2
+=== case: float_unordered | mode: jit_x64 | eval: 1 | expect: 1
+let n = 0.0 / 0.0; (n != n) + (n == n) + (n < 0) + (n <= 0) + (n > 0) + (n >= 0)
+=== case: float_arg_promotion | mode: jit_x64 | eval: 1 | expect: 3.5
+fn half(a: float) -> float { return a / 2 }
+half(7)
+=== case: float_pipe | mode: jit_x64 | eval: 1 | expect: 3.5
+fn half(a: float) -> float { return a / 2 }
+7 | half()
+=== case: float_call_nested | mode: jit_x64 | eval: 1 | expect: 4.5
+fn half(a: float) -> float { return a / 2 }
+fn mix(a: float, b: float) -> float { return a + b }
+mix(half(5), 2)
+=== case: reject_float_reassign_on_int | mode: fail_x64
+mut x = 5; x = 1.5; x + 2
+=== case: reject_float_compound_on_int | mode: fail_x64
+mut x = 5; x += 1.5; x
+=== case: float_rounding | mode: jit_x64 | eval: 1 | expect: 0.333333
+1.0 / 3
+=== case: float_zero | mode: jit_x64 | eval: 1 | expect: 0
+-0.0
+=== case: float_int_cast | mode: jit_x64 | eval: 1 | expect: -2
+int(-2.5)
+=== case: float_pipe_cast | mode: jit_x64 | eval: 1 | expect: 1.5
+(3 | float) / 2
+=== case: float_math | mode: jit_x64 | eval: 1 | expect: 5.5
+abs(-4) + sqrt(abs(-2.25))
+=== case: reject_unknown_callee | mode: fail_x64
+missing(3)

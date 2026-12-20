@@ -359,14 +359,14 @@ Lmt_run_common:
 Lmt_run_async_ret:
     bl Lmt_reserve
     cbz x0, Lmt_pop
-    mov x24, x0                     // fence slot*
+    mov x24, x0                 // fence slot*
     mov x0, x25
-    MTL_SEND retain                 // keep commandBuffer alive past autorelease pool pop
-    mov x8, #4                      // kind = 4 (async fence)
-    ldr x9, [x20, #16]              // owner = dev_id
+    MTL_SEND retain             // keep commandBuffer alive past autorelease pool pop
+    mov x8, #4                  // kind = 4 (async fence)
+    ldr x9, [x20, #16]          // owner = dev_id
     stp x8, x9, [x24, #8]
-    str x25, [x24, #24]             // object = MTLCommandBuffer*
-    ldr x27, [x24]                  // return fence_id > 0
+    str x25, [x24, #24]         // object = MTLCommandBuffer*
+    ldr x27, [x24]              // return fence_id > 0
     b Lmt_pop
 5:
     mov x0, x25
@@ -383,9 +383,9 @@ _rush_io_mtl_wait:
     cbz x0, Lmt_invalid
     mov x20, x0
     ldr x8, [x20, #8]
-    cmp x8, #4                      // kind == async fence
+    cmp x8, #4                  // kind == async fence
     b.ne Lmt_invalid
-    ldr x25, [x20, #24]             // MTLCommandBuffer*
+    ldr x25, [x20, #24]         // MTLCommandBuffer*
     stp xzr, xzr, [x20, #0]
     stp xzr, xzr, [x20, #16]
     bl Lcall_objc_autoreleasePoolPush
@@ -408,7 +408,6 @@ _rush_io_mtl_wait:
     bl Lcall_objc_release
     b Lmt_pop
 
-
 // Zero-copy Unified Memory views over MTLResourceStorageModeShared buffers.
 // Returns a RushBuf* whose data pointer points directly to [MTLBuffer contents].
 // (buffer_id) -> RushBuf* (or NULL on invalid handle)
@@ -428,21 +427,21 @@ Lmt_view_common:
     mov x29, sp
     stp x20, x21, [sp, #16]
     str x22, [sp, #32]
-    mov x22, x11                    // elem_size (8 or 1)
+    mov x22, x11                // elem_size (8 or 1)
     bl Lmt_find
     cbz x0, Lmt_view_null
     ldr x8, [x0, #8]
-    cmp x8, #2                      // kind == buffer
+    cmp x8, #2                  // kind == buffer
     b.ne Lmt_view_null
-    ldp x20, x21, [x0, #32]         // x20 = byte_size, x21 = contents ptr
+    ldp x20, x21, [x0, #32]     // x20 = byte_size, x21 = contents ptr
     cbz x21, Lmt_view_null
     mov x0, #BUF_SIZE
     bl _malloc
     cbz x0, Lmt_view_null
-    str x21, [x0, #BUF_DATA_OFF]    // zero-copy unified CPU/GPU pointer!
+    str x21, [x0, #BUF_DATA_OFF] // zero-copy unified CPU/GPU pointer!
     cmp x22, #8
     b.ne 1f
-    lsr x20, x20, #3                // byte_size / 8
+    lsr x20, x20, #3            // byte_size / 8
 1:
     str x20, [x0, #BUF_LEN_OFF]
     str x22, [x0, #BUF_ES_OFF]

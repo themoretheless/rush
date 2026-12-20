@@ -432,10 +432,8 @@ fn resolve_rush_bin() -> str {
         let c4 = dirname_join(self_path, "/rush")
         if is_executable_file(c4) != 0 { return io_realpath(c4) }
     }
-    let local_bin = io_realpath("./build/rush")
-    if is_executable_file(local_bin) != 0 {
-        return local_bin
-    }
+    // The working directory is the project being served, not a trusted install location,
+    // so no binary is ever picked up relative to it.
     return "rush"
 }
 

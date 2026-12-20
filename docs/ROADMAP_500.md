@@ -6,7 +6,7 @@ Curated backlog of 500 high-ROI improvements grouped into **10 thematic groups (
 
 | Group | Focus | Total | Done | Remaining |
 |---|---|---|---|---|
-| **G1** | Standard library & core data structures (`#256`–`#305`) | 50 | 9 | 41 |
+| **G1** | Standard library & core data structures (`#256`–`#305`) | 50 | 18 | 32 |
 | **G2** | Diagnostics, error reporting & CLI UX (`#101`–`#125`, `#451`–`#475`) | 50 | 11 | 39 |
 | **G3** | Language correctness, types & compiler limits (`#001`–`#035`, `#126`–`#140`) | 50 | 6 | 44 |
 | **G4** | Memory safety, concurrency & runtime (`#141`–`#190`) | 50 | 3 | 47 |
@@ -16,20 +16,29 @@ Curated backlog of 500 high-ROI improvements grouped into **10 thematic groups (
 | **G8** | Optimizer, SSA IR, SIMD & codegen (`#036`–`#085`) | 50 | 0 | 50 |
 | **G9** | Package manager, tooling, testing & fuzzing (`#426`–`#450`, `#476`–`#500`) | 50 | 5 | 45 |
 | **G10** | Lifecycle/DI, docs, examples & cross-platform (`#086`–`#100`, `#191`–`#225`) | 50 | 0 | 50 |
-| **Total** | | **500** | **42** | **458** |
+| **Total** | | **500** | **51** | **449** |
 
-## Completed Items (42 / 500)
+## Completed Items (51 / 500)
 
-### G1 — Standard Library & Core Data Structures (`9/50`)
+### G1 — Standard Library & Core Data Structures (`18/50`)
 - [x] `#256` Add shared `BytesBuf` / `StringBuilder` with geometric growth, `buf_copy`, `INT64_MIN` formatting, and LE/BE integer writers in `std/collections.r` (`tests/rush/wave0_checks.r`).
 - [x] `#257` Replace byte-by-byte copy loops in `buf_grow` / `buf_slice` with `buf_copy` in `tools/mcp.r`, `tools/dist.r`, and `tools/std_api.r`.
 - [x] `#258` Add strict RFC 3629 UTF-8 validation, decoding, encoding, char counting, boundary checks, and scalar slicing in `std/collections.r` (`tests/rush/wave0_checks.r`).
+- [x] `#259` Upgrade `Map<K, V>` and `Set<T>` in `std/collections.r` to SwissTable 7-bit H2 control bytes (`0` empty, `2` tombstone, `128..255` tag; `tests/rush/group1_batch2_checks.r`).
 - [x] `#260` Add generic `Option<T>` / `Result<T, E>` combinators (`opt_ok_or`, `res_ok`, `res_err`, `opt_or`, `res_or`, `opt_and`, `res_and`) in `std/result.r` (`tests/rush/group1_stdlib_checks.r`).
 - [x] `#261` Add string utilities (`str_equals`, `str_starts_with`, `str_ends_with`, `str_index_of`, `str_last_index_of`, `str_contains`, `str_trim*`, `str_to_lower_ascii`, `str_to_upper_ascii`, `str_repeat`, `str_parse_int` with `INT64_MIN`/overflow guards) in `std/collections.r`.
 - [x] `#262` Add `BitSet` and fixed-capacity FIFO `RingBuf` in `std/collections.r`.
 - [x] `#263` Add iterative O(N log N) O(1)-space heapsort, `is_sorted`, `lower_bound`, `upper_bound`, `binary_search`, and `dedup_sorted` for `i64_buf`/`f64_buf` in `std/collections.r`.
 - [x] `#264` Add `json_null`, `json_kv_bool`, `json_kv_null`, `json_get_bool`, `json_get_int_or`, `json_get_str_or` in `std/json.r`.
 - [x] `#265` Add `min_i64`, `max_i64`, `abs_i64`, `clamp_i64`, `gcd`, `lcm`, `is_pow2`, `next_pow2`, `inverse_lerp`, `smoothstep`, `approx_eq`, `is_nan`, `is_inf` in `std/math.r` (synced to `docs/stdlib.json`).
+- [x] `#266` Add RFC 4648 `base64_encode`, `base64url_encode`, `base64_decode`, `base64url_decode` in `std/collections.r`.
+- [x] `#267` Add `hex_encode`, `hex_encode_upper`, `hex_decode` in `std/collections.r`.
+- [x] `#268` Add deterministic `SplitMix64` + `Xoshiro256**` PRNG (`Rng`, `rng_seed`, `rng_next_u64`, `rng_range`, `rng_next_f64`, `rng_shuffle_i64`) in `std/collections.r`.
+- [x] `#269` Add POSIX path utilities (`path_is_abs`, `path_join`, `path_dirname`, `path_basename`, `path_extension`, `path_stem`, `path_normalize`) in `std/collections.r`.
+- [x] `#270` Add string formatting/splitting helpers (`str_replace`, `str_split_count`, `str_split_get`, `str_pad_left`, `str_pad_right`, `str_format_hex`) in `std/collections.r`.
+- [x] `#272` Add RFC 4180 CSV field escaper and quote-aware parser (`csv_escape_field`, `csv_field_count`, `csv_get_field`) in `std/collections.r`.
+- [x] `#273` Add CLI flag parsing helpers (`cli_is_flag`, `cli_flag_name`, `cli_flag_val`) in `std/collections.r`.
+- [x] `#274` Add RFC 3986 URL percent-encoding/decoding (`url_encode`, `url_decode`) in `std/collections.r`.
 
 ### G2 — Diagnostics, Error Reporting & CLI UX (`11/50`)
 - [x] `#101` Emit rich `rustc`-style diagnostics (line, column, source snippet, carets, help hint) on normal CLI runs and `-e` invocations, keeping C-ABI (`flags = 0`) silent (`src/compiler/diagnostics.inc`).
@@ -85,9 +94,7 @@ Curated backlog of 500 high-ROI improvements grouped into **10 thematic groups (
 ## Remaining Execution Queue (In Order)
 
 ### Next: G1 Remainder — Stdlib & Data Structures
-- `#259` SwissTable `HashMap` / `HashSet` in `std/collections.r`
-- `#266`–`#270` `std/csv.r`, `std/path.r`, `std/fmt.r`, `std/base64.r`, `std/rand.r` (PCG32/Xoshiro256**)
-- `#272`–`#305` Slice/iterator helpers, regex subset, decimal/bigint, CLI arg parser, structured logging helpers
+- `#275`–`#305` Slice/iterator helpers, regex subset, decimal/bigint, INI/dotenv parser, structured logging helpers
 
 ### G2 Remainder — Diagnostics, Error Reporting & CLI UX
 - `#105` `ModuleBundle` source maps
@@ -118,6 +125,7 @@ Curated backlog of 500 high-ROI improvements grouped into **10 thematic groups (
 ### G8 Remainder — Optimizer, SSA IR, SIMD & Codegen
 - `#036`–`#040` Decompose `jit_compiler.S` (19k LOC), dynamic compiler tables, veneer pools, unified builtin registry
 - `#041`–`#085` Tier-1 SSA IR backend, regalloc, SROA, inlining, LICM, BCE, GVN, DCE, NEON auto-vectorization, incremental cache, Linux/x86_64 parity
+  - Loops without calls already go through an SSA graph with register allocation, LICM, BCE, GVN, DCE and `f64` NEON vectorization (`src/compiler/ir/`, `docs/design/rush-loop-backend.md`). Open: calls and inlining, SROA, spilling, whole functions, x86_64 output.
 
 ### G9 Remainder — Package Manager, Tooling, Testing & Fuzzing
 - `#426`–`#450` Native `--module-map`, Workspaces, toolchain pinning, feature flags, PubGrub resolver, signatures, sparse index, `vendor`

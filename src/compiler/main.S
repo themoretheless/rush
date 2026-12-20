@@ -1,8 +1,8 @@
 // Rush Pure ARM64 ASM CLI Entry Point
 // Usage:
-//   rush-asm --version | --isa
-//   rush-asm [--disasm] [--threads N] -e '<code...>'
-//   rush-asm [--disasm] [--threads N] [--io] [--status] [--check | --emit-asm] <script.r> [-- args...]
+//   rush --version | --isa
+//   rush [--disasm] [--threads N] -e '<code...>'
+//   rush [--disasm] [--threads N] [--io] [--status] [--check | --emit-asm] <script.r> [-- args...]
 
 #include "defs.inc"
 
@@ -34,6 +34,7 @@
 .Ls_cm_ok_pre:      .asciz "{\"ok\":true,\"result\":"
 .Ls_cm_ok_post:     .asciz "}"
 .Ls_flag_target_x64: .asciz "--target=x86_64"
+.Ls_target_prefix: .asciz "--target="
 .Ls_flag_target_arm: .asciz "--target=arm64"
 .Ls_val_json:       .asciz "json"
 .Ls_val_human:      .asciz "human"
@@ -47,7 +48,7 @@
 .Ls_sub_up_lib_rush:  .asciz "../libexec/rush/"
 .Ls_sub_up_libexec:   .asciz "../libexec/"
 .Ls_usage:
-    .asciz "Usage:\n  rush -V | --version\n  rush -h | --help\n  rush --isa\n  rush --explain <CODE>\n  rush <tool> [args...]  (pkg, mcp, doctor, hub, test, bench, ...)\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] [--test] -e '<expr>'\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] [--test] [--io] [--status] [--debug | --debug-json] [--check | --emit-asm] <script.r | -> [-- args...]\n"
+    .asciz "Usage:\n  rush -V | --version\n  rush -h | --help\n  rush --isa\n  rush --target=arm64|--target=x86_64 [--check | --emit-asm] [-e <expr> | <script.r>]\n  rush --explain <CODE>\n  rush <tool> [args...]  (pkg, mcp, doctor, hub, test, bench, ...)\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] [--test] -e '<expr>'\n  rush [--disasm] [--threads N] [--code-mode] [--timeout-ms MS] [--test] [--io] [--status] [--debug | --debug-json] [--check | --emit-asm] <script.r | -> [-- args...]\n"
 .Ls_err_read:       .asciz "rush-asm: failed to read file\n"
 .Ls_err_check:      .asciz "rush-asm: compilation failed\n"
 .Ls_err_eval:       .asciz "rush-asm: compile/runtime error\n"
@@ -182,6 +183,13 @@ _main:
     bic w21, w21, #2048
     b .Larg_next
 2:
+    // Reject unknown targets before positional argument handling.
+    mov x0, x26
+    adrp x1, .Ls_target_prefix@PAGE
+    add x1, x1, .Ls_target_prefix@PAGEOFF
+    mov w2, #9
+    bl _strncmp
+    cbz w0, .Lusage
     mov x0, x26
     adrp x1, .Ls_flag_h@PAGE
     add x1, x1, .Ls_flag_h@PAGEOFF
@@ -306,6 +314,7 @@ _main:
     ldr x0, [x20, w25, uxtw #3]
     bl _atoi
     sxtw x0, w0
+    orr w21, w21, #0x40000000   // CLI-only flag for child execution
     bl _rush_set_timeout_ms
     b .Larg_next
 6:
@@ -367,6 +376,20 @@ _main:
     mov x25, #1                 // need_free_src = 1
 
 .Ldo_eval:
+    tbz w21, #11, .Lnative_eval
+    mov x0, x22
+    mov x1, x24
+    mov w2, w21
+    bl .Lx64_cli
+    mov w26, w0
+    cbz x25, .Lx64_exit
+    mov x0, x22
+    bl _free
+.Lx64_exit:
+    mov w0, w26
+    b .Lexit
+.Lnative_eval:
+    bic w21, w21, #0x40000000
     tbz w21, #4, .Lmaybe_emit
     tbnz w21, #3, .Lusage
     mov x0, x22
@@ -394,12 +417,7 @@ _main:
     mov x0, x22
     mov x1, x24
     orr w2, w21, #32            // CLI may print vectors before releasing the arena
-    tbnz w21, #11, .Lemit_x64
     bl _rush_asm_emit
-    b .Lemit_done
-.Lemit_x64:
-    bl _rush_x64_emit_asm
-.Lemit_done:
     cmp w0, #0
     cset w26, eq
     cbz x25, 2f
@@ -655,7 +673,7 @@ _main:
     bl _stat
     cbnz w0, .Lsub_next_cand
     ldrh w9, [sp, #2052]        // st_mode at offset 4 on Darwin arm64
-    and w9, w9, #0xf000
+    and w9, w9, #0xF000
     cmp w9, #0x8000             // S_IFREG
     b.ne .Lsub_next_cand
 
@@ -681,3 +699,5 @@ _main:
     ldp x29, x30, [sp], #64
 .Lsub_ret:
     ret
+
+#include "x64/cli.inc"

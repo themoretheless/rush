@@ -343,14 +343,15 @@ impl<K, V> Map<K, V> {
         let mask = nc - 1
         mut i = 0
         while i < self.cap {
-            if self.states[i] == 1 {
+            if self.states[i] >= 128 {
                 mut k = self.keys[i]
                 mut val = self.vals[i]
+                let tag = self.states[i]
                 mut idx = hash(k) & mask
-                while ns[idx] == 1 {
+                while ns[idx] >= 128 {
                     idx = (idx + 1) & mask
                 }
-                ns[idx] = 1
+                ns[idx] = tag
                 nk[idx] = k
                 nv[idx] = val
             }
@@ -382,7 +383,9 @@ impl<K, V> Map<K, V> {
             }
         }
         let mask = self.cap - 1
-        mut idx = hash(key) & mask
+        let h = hash(key)
+        let tag = 128 + ((h >> 7) & 127)
+        mut idx = h & mask
         mut first_tomb = -1
         while 1 {
             let st = self.states[idx]
@@ -390,14 +393,14 @@ impl<K, V> Map<K, V> {
                 mut dst = idx
                 if first_tomb >= 0 { dst = first_tomb }
                 if self.states[dst] == 0 { self.used += 1 }
-                self.states[dst] = 1
+                self.states[dst] = tag
                 self.keys[dst] = key
                 self.vals[dst] = val
                 self.len += 1
                 return 1
             }
-            if st == 1 {
-                if eq(self.keys[idx], key) {
+            if st >= 128 {
+                if st == tag && eq(self.keys[idx], key) {
                     self.vals[idx] = val
                     return 0
                 }
@@ -419,12 +422,14 @@ impl<K, V> Map<K, V> {
     /// - `int` — `1` if present, `0` if absent
     fn contains(self, key: K) -> int {
         let mask = self.cap - 1
-        mut idx = hash(key) & mask
+        let h = hash(key)
+        let tag = 128 + ((h >> 7) & 127)
+        mut idx = h & mask
         mut step = 0
         while step < self.cap {
             let st = self.states[idx]
             if st == 0 { return 0 }
-            if st == 1 && eq(self.keys[idx], key) { return 1 }
+            if st == tag && eq(self.keys[idx], key) { return 1 }
             idx = (idx + 1) & mask
             step += 1
         }
@@ -442,12 +447,14 @@ impl<K, V> Map<K, V> {
     /// - `V` — stored value or `fallback`
     fn get_or(self, key: K, mut fallback: V) -> V {
         let mask = self.cap - 1
-        mut idx = hash(key) & mask
+        let h = hash(key)
+        let tag = 128 + ((h >> 7) & 127)
+        mut idx = h & mask
         mut step = 0
         while step < self.cap {
             let st = self.states[idx]
             if st == 0 { return fallback }
-            if st == 1 && eq(self.keys[idx], key) { return self.vals[idx] }
+            if st == tag && eq(self.keys[idx], key) { return self.vals[idx] }
             idx = (idx + 1) & mask
             step += 1
         }
@@ -479,12 +486,14 @@ impl<K, V> Map<K, V> {
     /// - `int` — `1` if removed, `0` if absent
     fn remove(mut self, key: K) -> int {
         let mask = self.cap - 1
-        mut idx = hash(key) & mask
+        let h = hash(key)
+        let tag = 128 + ((h >> 7) & 127)
+        mut idx = h & mask
         mut step = 0
         while step < self.cap {
             let st = self.states[idx]
             if st == 0 { return 0 }
-            if st == 1 && eq(self.keys[idx], key) {
+            if st == tag && eq(self.keys[idx], key) {
                 self.states[idx] = 2
                 self.keys[idx] = self.zero_k
                 self.vals[idx] = self.zero_v
@@ -523,7 +532,7 @@ impl<K, V> Map<K, V> {
         mut oi = 0
         mut i = 0
         while i < self.cap {
-            if self.states[i] == 1 {
+            if self.states[i] >= 128 {
                 out[oi] = self.keys[i]
                 oi += 1
             }
@@ -544,7 +553,7 @@ impl<K, V> Map<K, V> {
         mut oi = 0
         mut i = 0
         while i < self.cap {
-            if self.states[i] == 1 {
+            if self.states[i] >= 128 {
                 out[oi] = self.vals[i]
                 oi += 1
             }
@@ -591,7 +600,7 @@ impl<K, V> Map<K, V> {
     /// - `MapIter<K, V>` — iterator yielding `MapEntry<K, V>` values
     fn iter(self) -> MapIter<K, V> {
         mut i = 0
-        while i < self.cap && self.states[i] != 1 { i += 1 }
+        while i < self.cap && self.states[i] < 128 { i += 1 }
         mut dk = array(1, self.zero_k)
         mut zk = dk[0]
         mut dv = array(1, self.zero_v)
@@ -715,13 +724,14 @@ impl<T> Set<T> {
         let mask = nc - 1
         mut i = 0
         while i < self.cap {
-            if self.states[i] == 1 {
+            if self.states[i] >= 128 {
                 mut k = self.keys[i]
+                let tag = self.states[i]
                 mut idx = hash(k) & mask
-                while ns[idx] == 1 {
+                while ns[idx] >= 128 {
                     idx = (idx + 1) & mask
                 }
-                ns[idx] = 1
+                ns[idx] = tag
                 nk[idx] = k
             }
             i += 1
@@ -750,7 +760,9 @@ impl<T> Set<T> {
             }
         }
         let mask = self.cap - 1
-        mut idx = hash(key) & mask
+        let h = hash(key)
+        let tag = 128 + ((h >> 7) & 127)
+        mut idx = h & mask
         mut first_tomb = -1
         while 1 {
             let st = self.states[idx]
@@ -758,13 +770,13 @@ impl<T> Set<T> {
                 mut dst = idx
                 if first_tomb >= 0 { dst = first_tomb }
                 if self.states[dst] == 0 { self.used += 1 }
-                self.states[dst] = 1
+                self.states[dst] = tag
                 self.keys[dst] = key
                 self.len += 1
                 return 1
             }
-            if st == 1 {
-                if eq(self.keys[idx], key) { return 0 }
+            if st >= 128 {
+                if st == tag && eq(self.keys[idx], key) { return 0 }
             } else {
                 if first_tomb < 0 { first_tomb = idx }
             }
@@ -783,12 +795,14 @@ impl<T> Set<T> {
     /// - `int` — `1` if present, `0` if absent
     fn contains(self, key: T) -> int {
         let mask = self.cap - 1
-        mut idx = hash(key) & mask
+        let h = hash(key)
+        let tag = 128 + ((h >> 7) & 127)
+        mut idx = h & mask
         mut step = 0
         while step < self.cap {
             let st = self.states[idx]
             if st == 0 { return 0 }
-            if st == 1 && eq(self.keys[idx], key) { return 1 }
+            if st == tag && eq(self.keys[idx], key) { return 1 }
             idx = (idx + 1) & mask
             step += 1
         }
@@ -805,12 +819,14 @@ impl<T> Set<T> {
     /// - `int` — `1` if removed, `0` if absent
     fn remove(mut self, key: T) -> int {
         let mask = self.cap - 1
-        mut idx = hash(key) & mask
+        let h = hash(key)
+        let tag = 128 + ((h >> 7) & 127)
+        mut idx = h & mask
         mut step = 0
         while step < self.cap {
             let st = self.states[idx]
             if st == 0 { return 0 }
-            if st == 1 && eq(self.keys[idx], key) {
+            if st == tag && eq(self.keys[idx], key) {
                 self.states[idx] = 2
                 self.keys[idx] = self.zero
                 self.len -= 1
@@ -848,7 +864,7 @@ impl<T> Set<T> {
         mut oi = 0
         mut i = 0
         while i < self.cap {
-            if self.states[i] == 1 {
+            if self.states[i] >= 128 {
                 out[oi] = self.keys[i]
                 oi += 1
             }
@@ -866,7 +882,7 @@ impl<T> Set<T> {
     /// - `SetIter<T>` — iterator positioned at the first occupied slot
     fn iter(self) -> SetIter<T> {
         mut i = 0
-        while i < self.cap && self.states[i] != 1 { i += 1 }
+        while i < self.cap && self.states[i] < 128 { i += 1 }
         mut d = array(1, self.zero)
         mut z = d[0]
         return SetIter<T> {
@@ -1023,7 +1039,7 @@ impl<K, V> MapIter<K, V> {
         mut k = self.keys[self.idx]
         mut v = self.vals[self.idx]
         self.idx += 1
-        while self.idx < self.cap && self.states[self.idx] != 1 { self.idx += 1 }
+        while self.idx < self.cap && self.states[self.idx] < 128 { self.idx += 1 }
         return MapEntry<K, V> { key: k, val: v }
     }
 }
@@ -1074,7 +1090,7 @@ impl<T> SetIter<T> {
         if self.idx >= self.cap { return self.zero }
         mut k = self.keys[self.idx]
         self.idx += 1
-        while self.idx < self.cap && self.states[self.idx] != 1 { self.idx += 1 }
+        while self.idx < self.cap && self.states[self.idx] < 128 { self.idx += 1 }
         return k
     }
 }
@@ -1847,7 +1863,7 @@ pub fn bytes_buf_push_u32_be(mut b: BytesBuf, v: int) -> int {
 }
 
 /// Zero-copy view of the backing byte buffer of `b`.
-pub fn bytes_buf_data(b: BytesBuf) -> u8_buf {
+pub fn bytes_buf_data(b: BytesBuf) -> readonly u8_buf {
     return b.data
 }
 
@@ -2617,5 +2633,781 @@ pub fn f64_binary_search(a: f64_buf, n0: int, target: float) -> int {
     }
     if lo < n && a[lo] == target { return lo }
     return -1
+}
+
+// ===========================================================================
+// RFC 4648 Base64 & Base64URL (#266)
+// ===========================================================================
+
+fn _b64_enc_char(v: int, url_safe: int) -> int {
+    if v < 26 { return 65 + v }
+    if v < 52 { return 71 + v }
+    if v < 62 { return v - 4 }
+    if v == 62 {
+        if url_safe != 0 { return 45 }
+        return 43
+    }
+    if url_safe != 0 { return 95 }
+    return 47
+}
+
+fn _b64_dec_char(c: int, url_safe: int) -> int {
+    if c >= 65 && c <= 90 { return c - 65 }
+    if c >= 97 && c <= 122 { return c - 71 }
+    if c >= 48 && c <= 57 { return c + 4 }
+    if url_safe != 0 {
+        if c == 45 { return 62 }
+        if c == 95 { return 63 }
+        return -1
+    }
+    if c == 43 { return 62 }
+    if c == 47 { return 63 }
+    return -1
+}
+
+fn _base64_encode_impl(src: u8_buf, off: int, n: int, url_safe: int, pad: int) -> str {
+    if off < 0 || n < 0 || off + n > len(src) { return "" }
+    if n == 0 { return "" }
+    let out_cap = ((n + 2) / 3) * 4
+    mut out = u8_buf(out_cap)
+    mut i = off
+    let end = off + n
+    mut op = 0
+    while i + 3 <= end {
+        let b0 = src[i] & 255
+        let b1 = src[i + 1] & 255
+        let b2 = src[i + 2] & 255
+        let trip = (b0 << 16) + (b1 << 8) + b2
+        out[op] = _b64_enc_char((trip >> 18) & 63, url_safe)
+        out[op + 1] = _b64_enc_char((trip >> 12) & 63, url_safe)
+        out[op + 2] = _b64_enc_char((trip >> 6) & 63, url_safe)
+        out[op + 3] = _b64_enc_char(trip & 63, url_safe)
+        i += 3
+        op += 4
+    }
+    let rem = end - i
+    if rem == 1 {
+        let b0 = src[i] & 255
+        out[op] = _b64_enc_char((b0 >> 2) & 63, url_safe)
+        out[op + 1] = _b64_enc_char((b0 & 3) << 4, url_safe)
+        op += 2
+        if pad != 0 {
+            out[op] = 61
+            out[op + 1] = 61
+            op += 2
+        }
+    } else if rem == 2 {
+        let b0 = src[i] & 255
+        let b1 = src[i + 1] & 255
+        out[op] = _b64_enc_char((b0 >> 2) & 63, url_safe)
+        out[op + 1] = _b64_enc_char(((b0 & 3) << 4) + ((b1 >> 4) & 15), url_safe)
+        out[op + 2] = _b64_enc_char((b1 & 15) << 2, url_safe)
+        op += 3
+        if pad != 0 {
+            out[op] = 61
+            op += 1
+        }
+    }
+    return str_from_u8(out, 0, op)
+}
+
+/// Standard RFC 4648 Base64 encoding (`+`, `/`, `=` padding).
+pub fn base64_encode(src: u8_buf, off: int, n: int) -> str {
+    return _base64_encode_impl(src, off, n, 0, 1)
+}
+
+/// RFC 4648 Base64URL encoding (`-`, `_`, unpadded).
+pub fn base64url_encode(src: u8_buf, off: int, n: int) -> str {
+    return _base64_encode_impl(src, off, n, 1, 0)
+}
+
+fn _base64_decode_impl(s: str, mut dst: u8_buf, dst_off: int, url_safe: int) -> int {
+    let n = len(s)
+    if dst_off < 0 || dst_off > len(dst) { return -1 }
+    if n == 0 { return 0 }
+    if url_safe == 0 && (n % 4) != 0 { return -1 }
+    if (n % 4) == 1 { return -1 }
+    mut src = u8_buf(n)
+    u8_write_str(src, 0, s)
+    mut eff = n
+    if eff >= 1 && src[eff - 1] == 61 { eff -= 1 }
+    if eff >= 1 && src[eff - 1] == 61 { eff -= 1 }
+    if (eff % 4) == 1 { return -1 }
+    mut i = 0
+    mut op = dst_off
+    let cap = len(dst)
+    while i + 4 <= eff {
+        let v0 = _b64_dec_char(src[i] & 255, url_safe)
+        let v1 = _b64_dec_char(src[i + 1] & 255, url_safe)
+        let v2 = _b64_dec_char(src[i + 2] & 255, url_safe)
+        let v3 = _b64_dec_char(src[i + 3] & 255, url_safe)
+        if v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0 { return -1 }
+        if op + 3 > cap { return -1 }
+        let trip = (v0 << 18) + (v1 << 12) + (v2 << 6) + v3
+        dst[op] = (trip >> 16) & 255
+        dst[op + 1] = (trip >> 8) & 255
+        dst[op + 2] = trip & 255
+        i += 4
+        op += 3
+    }
+    let rem = eff - i
+    if rem == 2 {
+        let v0 = _b64_dec_char(src[i] & 255, url_safe)
+        let v1 = _b64_dec_char(src[i + 1] & 255, url_safe)
+        if v0 < 0 || v1 < 0 { return -1 }
+        if op + 1 > cap { return -1 }
+        dst[op] = ((v0 << 2) + (v1 >> 4)) & 255
+        op += 1
+    } else if rem == 3 {
+        let v0 = _b64_dec_char(src[i] & 255, url_safe)
+        let v1 = _b64_dec_char(src[i + 1] & 255, url_safe)
+        let v2 = _b64_dec_char(src[i + 2] & 255, url_safe)
+        if v0 < 0 || v1 < 0 || v2 < 0 { return -1 }
+        if op + 2 > cap { return -1 }
+        dst[op] = ((v0 << 2) + (v1 >> 4)) & 255
+        dst[op + 1] = (((v1 & 15) << 4) + (v2 >> 2)) & 255
+        op += 2
+    }
+    return op - dst_off
+}
+
+/// Strict standard RFC 4648 Base64 decoder. Returns decoded byte count or `-1`.
+pub fn base64_decode(s: str, mut dst: u8_buf, dst_off: int) -> int {
+    return _base64_decode_impl(s, dst, dst_off, 0)
+}
+
+/// RFC 4648 Base64URL decoder (accepts padded or unpadded). Returns byte count or `-1`.
+pub fn base64url_decode(s: str, mut dst: u8_buf, dst_off: int) -> int {
+    return _base64_decode_impl(s, dst, dst_off, 1)
+}
+
+// ===========================================================================
+// Hex Codec (#267)
+// ===========================================================================
+
+fn _hex_digit(v: int, upper: int) -> int {
+    let d = v & 15
+    if d < 10 { return 48 + d }
+    if upper != 0 { return 55 + d }
+    return 87 + d
+}
+
+fn _hex_nibble(c: int) -> int {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    return -1
+}
+
+fn _hex_encode_impl(src: u8_buf, off: int, n: int, upper: int) -> str {
+    if off < 0 || n < 0 || off + n > len(src) { return "" }
+    if n == 0 { return "" }
+    mut out = u8_buf(n * 2)
+    mut i = 0
+    while i < n {
+        let b = src[off + i] & 255
+        out[i * 2] = _hex_digit(b >> 4, upper)
+        out[i * 2 + 1] = _hex_digit(b, upper)
+        i += 1
+    }
+    return str_from_u8(out, 0, n * 2)
+}
+
+/// Encodes `src[off..off+n]` as lowercase hexadecimal.
+pub fn hex_encode(src: u8_buf, off: int, n: int) -> str {
+    return _hex_encode_impl(src, off, n, 0)
+}
+
+/// Encodes `src[off..off+n]` as uppercase hexadecimal.
+pub fn hex_encode_upper(src: u8_buf, off: int, n: int) -> str {
+    return _hex_encode_impl(src, off, n, 1)
+}
+
+/// Decodes even-length hexadecimal string `s` (case-insensitive) into `dst[dst_off..]`.
+/// Returns decoded byte count or `-1` on invalid input/overflow.
+pub fn hex_decode(s: str, mut dst: u8_buf, dst_off: int) -> int {
+    let n = len(s)
+    if dst_off < 0 || (n % 2) != 0 { return -1 }
+    let out_n = n / 2
+    if dst_off + out_n > len(dst) { return -1 }
+    if out_n == 0 { return 0 }
+    mut src = u8_buf(n)
+    u8_write_str(src, 0, s)
+    mut i = 0
+    while i < out_n {
+        let hi = _hex_nibble(src[i * 2] & 255)
+        let lo = _hex_nibble(src[i * 2 + 1] & 255)
+        if hi < 0 || lo < 0 { return -1 }
+        dst[dst_off + i] = (hi << 4) + lo
+        i += 1
+    }
+    return out_n
+}
+
+// ===========================================================================
+// Deterministic PRNG: SplitMix64 + Xoshiro256** + Fisher-Yates (#268)
+// ===========================================================================
+
+fn _lshr64(x: int, k: int) -> int {
+    if k <= 0 { return x }
+    if k >= 64 { return 0 }
+    let mask = (1 << (64 - k)) - 1
+    return (x >> k) & mask
+}
+
+fn _rotl64(x: int, k: int) -> int {
+    let l = x << k
+    let r = _lshr64(x, 64 - k)
+    return l ^ r
+}
+
+fn _splitmix64(x0: int) -> int {
+    mut z = x0
+    z = (z ^ _lshr64(z, 30)) * (-4658895280553007687)
+    z = (z ^ _lshr64(z, 27)) * (-7723592293110705685)
+    return z ^ _lshr64(z, 31)
+}
+
+struct Rng {
+    s0: int,
+    s1: int,
+    s2: int,
+    s3: int
+}
+
+/// Seeds a deterministic Xoshiro256** PRNG using 4 SplitMix64 rounds.
+pub fn rng_seed(seed: int) -> Rng {
+    let inc = -7046029254386353131
+    let a = seed + inc
+    let b = a + inc
+    let c = b + inc
+    let d = c + inc
+    return Rng {
+        s0: _splitmix64(a),
+        s1: _splitmix64(b),
+        s2: _splitmix64(c),
+        s3: _splitmix64(d)
+    }
+}
+
+/// Advances `r` and returns a pseudo-random 64-bit integer.
+pub fn rng_next_u64(mut r: Rng) -> int {
+    let res = _rotl64(r.s1 * 5, 7) * 9
+    let t = r.s1 << 17
+    r.s2 = r.s2 ^ r.s0
+    r.s3 = r.s3 ^ r.s1
+    r.s1 = r.s1 ^ r.s2
+    r.s0 = r.s0 ^ r.s3
+    r.s2 = r.s2 ^ t
+    r.s3 = _rotl64(r.s3, 45)
+    return res
+}
+
+/// Returns a pseudo-random integer in `[lo, hi)` (returns `lo` if `hi <= lo`).
+pub fn rng_range(mut r: Rng, lo: int, hi: int) -> int {
+    if hi <= lo { return lo }
+    let span = hi - lo
+    let v = rng_next_u64(r) & 9223372036854775807
+    return lo + (v % span)
+}
+
+/// Returns a uniform pseudo-random float in `[0.0, 1.0)`.
+pub fn rng_next_f64(mut r: Rng) -> float {
+    let bits = _lshr64(rng_next_u64(r), 11)
+    return float(bits) / 9007199254740992.0
+}
+
+/// Shuffles `a[0..n]` in-place using Fisher-Yates.
+pub fn rng_shuffle_i64(mut r: Rng, mut a: i64_buf, n0: int) -> int {
+    mut n = n0
+    if n > len(a) { n = len(a) }
+    if n <= 1 { return 0 }
+    mut i = n - 1
+    while i > 0 {
+        let j = rng_range(r, 0, i + 1)
+        let tmp = a[i]
+        a[i] = a[j]
+        a[j] = tmp
+        i -= 1
+    }
+    return 0
+}
+
+// ===========================================================================
+// POSIX Path Manipulation (#269)
+// ===========================================================================
+
+/// Returns `1` if `p` starts with `'/'`.
+pub fn path_is_abs(p: str) -> int {
+    let n = len(p)
+    if n == 0 { return 0 }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, p)
+    if b[0] == 47 { return 1 }
+    return 0
+}
+
+/// Joins two path segments without duplicating `'/'`.
+pub fn path_join(a: str, b: str) -> str {
+    let na = len(a)
+    let nb = len(b)
+    if nb == 0 { return a }
+    if na == 0 || path_is_abs(b) != 0 { return b }
+    mut ba = u8_buf(na)
+    u8_write_str(ba, 0, a)
+    mut bb = bytes_buf_with_cap(na + nb + 1)
+    bytes_buf_push_str(bb, a)
+    if ba[na - 1] != 47 {
+        bytes_buf_push_u8(bb, 47)
+    }
+    bytes_buf_push_str(bb, b)
+    return bytes_buf_to_str(bb)
+}
+
+/// Returns parent directory of `p` (`"/"` for root, `"."` if no `'/'`).
+pub fn path_dirname(p: str) -> str {
+    let n = len(p)
+    if n == 0 { return "." }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, p)
+    mut end = n
+    while end > 1 && b[end - 1] == 47 { end -= 1 }
+    if end == 1 && b[0] == 47 { return "/" }
+    mut s = end - 1
+    while s >= 0 && b[s] != 47 { s -= 1 }
+    if s < 0 { return "." }
+    while s > 1 && b[s - 1] == 47 { s -= 1 }
+    if s == 0 { return "/" }
+    return str_from_u8(b, 0, s)
+}
+
+/// Returns final path component of `p` (`"/"` for root).
+pub fn path_basename(p: str) -> str {
+    let n = len(p)
+    if n == 0 { return "" }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, p)
+    mut end = n
+    while end > 1 && b[end - 1] == 47 { end -= 1 }
+    if end == 1 && b[0] == 47 { return "/" }
+    mut s = end - 1
+    while s >= 0 && b[s] != 47 { s -= 1 }
+    return str_from_u8(b, s + 1, end - (s + 1))
+}
+
+/// Returns extension after the last `'.'` in the basename (ignoring leading dot).
+pub fn path_extension(p: str) -> str {
+    let base = path_basename(p)
+    let n = len(base)
+    if n <= 1 { return "" }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, base)
+    mut i = n - 1
+    while i > 0 {
+        if b[i] == 46 {
+            if i == n - 1 { return "" }
+            return str_from_u8(b, i + 1, n - (i + 1))
+        }
+        i -= 1
+    }
+    return ""
+}
+
+/// Returns basename without its final `.ext` suffix (preserving leading dot).
+pub fn path_stem(p: str) -> str {
+    let base = path_basename(p)
+    let n = len(base)
+    if n <= 1 { return base }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, base)
+    mut i = n - 1
+    while i > 0 {
+        if b[i] == 46 {
+            return str_from_u8(b, 0, i)
+        }
+        i -= 1
+    }
+    return base
+}
+
+/// Lexically normalizes POSIX path `p` (collapses `//`, strips `.`, resolves `..`).
+pub fn path_normalize(p: str) -> str {
+    let n = len(p)
+    if n == 0 { return "." }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, p)
+    mut is_abs = 0
+    if b[0] == 47 { is_abs = 1 }
+    mut seg_off = i64_buf(n + 1)
+    mut seg_len = i64_buf(n + 1)
+    mut seg_is_dd = u8_buf(n + 1)
+    mut depth = 0
+    mut i = 0
+    while i < n {
+        while i < n && b[i] == 47 { i += 1 }
+        if i >= n { break }
+        let start = i
+        while i < n && b[i] != 47 { i += 1 }
+        let sl = i - start
+        if sl == 1 && b[start] == 46 {
+            // skip "."
+        } else if sl == 2 && b[start] == 46 && b[start + 1] == 46 {
+            if depth > 0 && seg_is_dd[depth - 1] == 0 {
+                depth -= 1
+            } else if is_abs == 0 {
+                seg_off[depth] = start
+                seg_len[depth] = sl
+                seg_is_dd[depth] = 1
+                depth += 1
+            }
+        } else {
+            seg_off[depth] = start
+            seg_len[depth] = sl
+            seg_is_dd[depth] = 0
+            depth += 1
+        }
+    }
+    if depth == 0 {
+        if is_abs != 0 { return "/" }
+        return "."
+    }
+    mut out = bytes_buf_with_cap(n + 2)
+    if is_abs != 0 { bytes_buf_push_u8(out, 47) }
+    mut k = 0
+    while k < depth {
+        if k > 0 { bytes_buf_push_u8(out, 47) }
+        bytes_buf_push_bytes(out, b, seg_off[k], seg_len[k])
+        k += 1
+    }
+    return bytes_buf_to_str(out)
+}
+
+// ===========================================================================
+// String Formatting, Splitting & Padding (#270)
+// ===========================================================================
+
+/// Replaces all non-overlapping occurrences of `from` in `s` with `to`.
+pub fn str_replace(s: str, from: str, to: str) -> str {
+    let ns = len(s)
+    let nf = len(from)
+    if nf == 0 || nf > ns { return s }
+    mut bs = u8_buf(ns)
+    u8_write_str(bs, 0, s)
+    mut out = bytes_buf_with_cap(ns)
+    mut i = 0
+    while i < ns {
+        if i + nf <= ns && u8_eq(bs, i, nf, from) != 0 {
+            bytes_buf_push_str(out, to)
+            i += nf
+        } else {
+            bytes_buf_push_u8(out, bs[i] & 255)
+            i += 1
+        }
+    }
+    return bytes_buf_to_str(out)
+}
+
+/// Counts parts when splitting `s` by `sep` (returns `1` if `sep` is empty).
+pub fn str_split_count(s: str, sep: str) -> int {
+    let ns = len(s)
+    let np = len(sep)
+    if np == 0 || np > ns { return 1 }
+    mut bs = u8_buf(ns)
+    u8_write_str(bs, 0, s)
+    mut cnt = 1
+    mut i = 0
+    while i + np <= ns {
+        if u8_eq(bs, i, np, sep) != 0 {
+            cnt += 1
+            i += np
+        } else {
+            i += 1
+        }
+    }
+    return cnt
+}
+
+/// Returns the 0-based `idx`-th part of `s` split by `sep`, or `""` if out of range.
+pub fn str_split_get(s: str, sep: str, idx: int) -> str {
+    if idx < 0 { return "" }
+    let ns = len(s)
+    let np = len(sep)
+    if np == 0 {
+        if idx == 0 { return s }
+        return ""
+    }
+    mut bs = u8_buf(ns)
+    u8_write_str(bs, 0, s)
+    mut cur = 0
+    mut start = 0
+    mut i = 0
+    while i + np <= ns {
+        if u8_eq(bs, i, np, sep) != 0 {
+            if cur == idx { return str_from_u8(bs, start, i - start) }
+            cur += 1
+            i += np
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    if cur == idx { return str_from_u8(bs, start, ns - start) }
+    return ""
+}
+
+/// Pads `s` on the left with `pad_byte` up to byte length `width`.
+pub fn str_pad_left(s: str, width: int, pad_byte: int) -> str {
+    let n = len(s)
+    if width <= n { return s }
+    mut bb = bytes_buf_with_cap(width)
+    mut i = 0
+    while i < width - n {
+        bytes_buf_push_u8(bb, pad_byte)
+        i += 1
+    }
+    bytes_buf_push_str(bb, s)
+    return bytes_buf_to_str(bb)
+}
+
+/// Pads `s` on the right with `pad_byte` up to byte length `width`.
+pub fn str_pad_right(s: str, width: int, pad_byte: int) -> str {
+    let n = len(s)
+    if width <= n { return s }
+    mut bb = bytes_buf_with_cap(width)
+    bytes_buf_push_str(bb, s)
+    mut i = 0
+    while i < width - n {
+        bytes_buf_push_u8(bb, pad_byte)
+        i += 1
+    }
+    return bytes_buf_to_str(bb)
+}
+
+/// Formats 64-bit integer `v` as lowercase hexadecimal with `"0x"` prefix.
+pub fn str_format_hex(v: int) -> str {
+    if v == 0 { return "0x0" }
+    mut tmp = u8_buf(20)
+    mut x = v
+    mut n = 0
+    while x != 0 {
+        tmp[n] = _hex_digit(x & 15, 0)
+        n += 1
+        x = _lshr64(x, 4)
+    }
+    mut bb = bytes_buf_with_cap(n + 2)
+    bytes_buf_push_str(bb, "0x")
+    mut i = n - 1
+    while i >= 0 {
+        bytes_buf_push_u8(bb, tmp[i] & 255)
+        i -= 1
+    }
+    return bytes_buf_to_str(bb)
+}
+
+// ===========================================================================
+// RFC 4180 CSV Escaper & Line Parser (#272)
+// ===========================================================================
+
+/// Escapes `s` per RFC 4180 (quotes and doubles `"` iff `,`, `"`, LF, or CR present).
+pub fn csv_escape_field(s: str) -> str {
+    let n = len(s)
+    if n == 0 { return "" }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, s)
+    mut need_q = 0
+    mut i = 0
+    while i < n {
+        let c = b[i] & 255
+        if c == 44 || c == 34 || c == 10 || c == 13 { need_q = 1; break }
+        i += 1
+    }
+    if need_q == 0 { return s }
+    mut bb = bytes_buf_with_cap(n + 4)
+    bytes_buf_push_u8(bb, 34)
+    i = 0
+    while i < n {
+        let c = b[i] & 255
+        if c == 34 {
+            bytes_buf_push_u8(bb, 34)
+            bytes_buf_push_u8(bb, 34)
+        } else {
+            bytes_buf_push_u8(bb, c)
+        }
+        i += 1
+    }
+    bytes_buf_push_u8(bb, 34)
+    return bytes_buf_to_str(bb)
+}
+
+/// Counts fields in a single RFC 4180 CSV record line (quote-aware).
+pub fn csv_field_count(line: str) -> int {
+    let n = len(line)
+    if n == 0 { return 1 }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, line)
+    mut cnt = 1
+    mut in_q = 0
+    mut i = 0
+    while i < n {
+        let c = b[i] & 255
+        if in_q != 0 {
+            if c == 34 {
+                if i + 1 < n && (b[i + 1] & 255) == 34 { i += 1 }
+                else { in_q = 0 }
+            }
+        } else {
+            if c == 34 { in_q = 1 }
+            else if c == 44 { cnt += 1 }
+        }
+        i += 1
+    }
+    return cnt
+}
+
+/// Extracts the 0-based `idx`-th field from an RFC 4180 CSV line (unquoting `""` -> `"`).
+pub fn csv_get_field(line: str, idx: int) -> str {
+    if idx < 0 { return "" }
+    let n = len(line)
+    mut b = u8_buf(n + 1)
+    if n > 0 { u8_write_str(b, 0, line) }
+    mut cur = 0
+    mut i = 0
+    while i <= n {
+        mut out = bytes_buf_new()
+        if i < n && (b[i] & 255) == 34 {
+            i += 1
+            while i < n {
+                let c = b[i] & 255
+                if c == 34 {
+                    if i + 1 < n && (b[i + 1] & 255) == 34 {
+                        if cur == idx { bytes_buf_push_u8(out, 34) }
+                        i += 2
+                    } else {
+                        i += 1
+                        break
+                    }
+                } else {
+                    if cur == idx { bytes_buf_push_u8(out, c) }
+                    i += 1
+                }
+            }
+            while i < n && (b[i] & 255) != 44 { i += 1 }
+        } else {
+            while i < n && (b[i] & 255) != 44 {
+                if cur == idx { bytes_buf_push_u8(out, b[i] & 255) }
+                i += 1
+            }
+        }
+        if cur == idx { return bytes_buf_to_str(out) }
+        if i >= n { break }
+        i += 1
+        cur += 1
+    }
+    return ""
+}
+
+// ===========================================================================
+// CLI Flag Helpers (#273)
+// ===========================================================================
+
+/// Returns `1` if `arg` is a short/long CLI flag (`-x`, `--name`, `--k=v`).
+pub fn cli_is_flag(arg: str) -> int {
+    let n = len(arg)
+    if n < 2 { return 0 }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, arg)
+    if b[0] != 45 { return 0 }
+    if n == 2 && b[1] == 45 { return 0 }
+    return 1
+}
+
+/// Extracts flag name (`"--port=8080"` -> `"port"`, `"-v"` -> `"v"`, positional -> `""`).
+pub fn cli_flag_name(arg: str) -> str {
+    if cli_is_flag(arg) == 0 { return "" }
+    let n = len(arg)
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, arg)
+    mut start = 1
+    if n >= 3 && b[1] == 45 { start = 2 }
+    mut end = start
+    while end < n && b[end] != 61 { end += 1 }
+    return str_from_u8(b, start, end - start)
+}
+
+/// Extracts flag inline value (`"--port=8080"` -> `"8080"`, otherwise `""`).
+pub fn cli_flag_val(arg: str) -> str {
+    if cli_is_flag(arg) == 0 { return "" }
+    let n = len(arg)
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, arg)
+    mut i = 0
+    while i < n {
+        if b[i] == 61 {
+            return str_from_u8(b, i + 1, n - (i + 1))
+        }
+        i += 1
+    }
+    return ""
+}
+
+// ===========================================================================
+// RFC 3986 URL Percent-Encoding / Decoding (#274)
+// ===========================================================================
+
+fn _url_is_unreserved(c: int) -> int {
+    if c >= 65 && c <= 90 { return 1 }
+    if c >= 97 && c <= 122 { return 1 }
+    if c >= 48 && c <= 57 { return 1 }
+    if c == 45 || c == 95 || c == 46 || c == 126 { return 1 }
+    return 0
+}
+
+/// Percent-encodes `s` per RFC 3986 using uppercase `%XX` for non-unreserved bytes.
+pub fn url_encode(s: str) -> str {
+    let n = len(s)
+    if n == 0 { return "" }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, s)
+    mut out = bytes_buf_with_cap(n * 2)
+    mut i = 0
+    while i < n {
+        let c = b[i] & 255
+        if _url_is_unreserved(c) != 0 {
+            bytes_buf_push_u8(out, c)
+        } else {
+            bytes_buf_push_u8(out, 37)
+            bytes_buf_push_u8(out, _hex_digit(c >> 4, 1))
+            bytes_buf_push_u8(out, _hex_digit(c, 1))
+        }
+        i += 1
+    }
+    return bytes_buf_to_str(out)
+}
+
+/// Decodes RFC 3986 `%XX` sequences in `s`. Sets `out_ok[0] = 1` on success, `0` on invalid `%`.
+pub fn url_decode(s: str, mut out_ok: i64_buf) -> str {
+    out_ok[0] = 0
+    let n = len(s)
+    if n == 0 { out_ok[0] = 1; return "" }
+    mut b = u8_buf(n)
+    u8_write_str(b, 0, s)
+    mut out = bytes_buf_with_cap(n)
+    mut i = 0
+    while i < n {
+        let c = b[i] & 255
+        if c == 37 {
+            if i + 2 >= n { return "" }
+            let hi = _hex_nibble(b[i + 1] & 255)
+            let lo = _hex_nibble(b[i + 2] & 255)
+            if hi < 0 || lo < 0 { return "" }
+            bytes_buf_push_u8(out, (hi << 4) + lo)
+            i += 3
+        } else {
+            bytes_buf_push_u8(out, c)
+            i += 1
+        }
+    }
+    out_ok[0] = 1
+    return bytes_buf_to_str(out)
 }
 

@@ -12,7 +12,7 @@ Lname_$0:
     .if ($2 == 8) && (($3 >> 28) == 0)
         .error "8-argument io builtin needs a typed final argument"
     .endif
-    .long $1, $2, ($3 | ((1 << (4 * $2)) & 0xffffffff)), $4
+    .long $1, $2, ($3 | ((1 << (4 * $2)) & 0xFFFFFFFF)), $4
 .endm
 // Variant carrying a 16-bit mutating-argument bitmask ($5) that rejects TY_CONST.
 .macro IO_ENTRY_W
@@ -24,7 +24,7 @@ Lname_$0:
     .if ($2 == 8) && (($3 >> 28) == 0)
         .error "8-argument io builtin needs a typed final argument"
     .endif
-    .long $1, ($2 | (($5) << 16)), ($3 | ((1 << (4 * $2)) & 0xffffffff)), $4
+    .long $1, ($2 | (($5) << 16)), ($3 | ((1 << (4 * $2)) & 0xFFFFFFFF)), $4
 .endm
 .section __DATA_CONST,__const
 .p2align 3
@@ -168,6 +168,19 @@ Lname_$0:
 .Lp_io:
     ldr x9, [x19, #COMP_ALLOW_IO]
     cbz x9, .Lp_user_call
+    // IO_ENTRY prepends "io_" to every table name, so any other callee
+    // cannot match and skips the linear scan.
+    ldr w9, [x20, #TOK_LEN_OFF]
+    cmp w9, #3
+    b.lo .Lp_record_io
+    ldr x10, [x20, #TOK_PTR_OFF]
+    ldrh w11, [x10]
+    ldrb w12, [x10, #2]
+    orr w11, w11, w12, lsl #16
+    movz w12, #('i' | ('o' << 8))
+    movk w12, #'_', lsl #16
+    cmp w11, w12
+    b.ne .Lp_record_io
     adrp x21, .Lio_entries@PAGE
     add x21, x21, .Lio_entries@PAGEOFF
 1:

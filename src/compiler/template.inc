@@ -49,13 +49,10 @@
     mov w0, #TOK_RPAREN
     bl .Lexpect
     // ADR x1, .+8; skip over a bounded stream of small layout words.
-    movz w0, #0x1000, lsl #16
-    movk w0, #0x0041
-    bl .Lemit
+    EMIT 0x10000041
     bl .Lcur_word
     mov x22, x0
-    movz w0, #0x1400, lsl #16
-    bl .Lemit
+    EMIT 0x14000000
     mov w0, w21
     mov x1, x22
     mov x2, #0

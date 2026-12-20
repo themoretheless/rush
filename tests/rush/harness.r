@@ -924,6 +924,18 @@ fn run_fail_cmd(ctx: Ctx, c: CaseSpec, mode_flag: str, src: Buf, label: str) {
     return 0
 }
 
+// Source nested far deeper than the compiler's own stack: it must be refused, not overflow.
+fn run_fail_deep(ctx: Ctx, c: CaseSpec) {
+    let depth = 200000
+    mut src = buf_new(depth * 2 + 64)
+    for i in irange(0, depth) { buf_str(src, "(") }
+    buf_str(src, "1")
+    for i in irange(0, depth) { buf_str(src, ")") }
+    run_fail_cmd(ctx, c, "--check", src, "deep --check")
+    run_fail_cmd(ctx, c, "--emit-asm", src, "deep --emit-asm")
+    return 0
+}
+
 fn run_diag(ctx: Ctx, c: CaseSpec) {
     let src = build_source_buf(ctx, c)
     let src_s = buf_to_str(src)
@@ -1097,6 +1109,8 @@ fn dispatch_case(mut ctx: Ctx, c: CaseSpec) {
         run_jit_only(ctx, c)
     } else if str_eq(c.mode, "fail_check") != 0 {
         run_fail_cmd(ctx, c, "--check", build_source_buf(ctx, c), "--check")
+    } else if str_eq(c.mode, "fail_deep") != 0 {
+        run_fail_deep(ctx, c)
     } else if str_eq(c.mode, "fail_emit") != 0 {
         run_fail_cmd(ctx, c, "--emit-asm", build_source_buf(ctx, c), "--emit-asm")
     } else if str_eq(c.mode, "fail_both") != 0 {
@@ -1140,6 +1154,9 @@ fn dispatch_case(mut ctx: Ctx, c: CaseSpec) {
         let ed = read_all(ctx.err_p)
         if rc != 0 { fail_msg(c.name, "--disasm failed", od, ed) }
         check_substrings(c.name, "stdout", od, c.stdout_has, od, ed)
+    } else if str_eq(c.mode, "jit_x64") != 0 {
+        run_jit_only(ctx, c)
+        run_x64(ctx, c)
     } else if str_eq(c.mode, "x64") != 0 {
         run_x64(ctx, c)
     } else if str_eq(c.mode, "fail_x64") != 0 {
@@ -1235,7 +1252,7 @@ mut ctx = Ctx {
     rush: join_path(build_dir, "rush"),
     aot_obj: join_path(build_dir, "obj/aot_main.o"),
     lib_a: join_path(build_dir, "librush_asm.a"),
-    x64_driver: join_path(root_dir, "tests/asm/x64_driver.s"),
+    x64_driver: join_path(root_dir, "src/compiler/x64/driver.s"),
     tmp: tmp_dir,
     script_p: join_path(tmp_dir, "script.r"),
     asm1_p: join_path(tmp_dir, "out1.s"),

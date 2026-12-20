@@ -24,13 +24,13 @@
 1:
     ldr w1, [x20, #FNSPEC_FN_OFF]
     cmp w1, #MAX_FNS
-    b.hs 2f                      // skip embedded thunks
+    b.hs 2f                     // skip embedded thunks
     add x3, x19, #COMP_SPECS_OFF
     sub x3, x20, x3
     add x4, x19, #COMP_MASKS_OFF
     add x4, x4, x3, lsr #1
-    ldr x2, [x4]     // 32-byte spec, 16-byte mask
-    cbnz x2, 2f                  // unary integer specialization only
+    ldr x2, [x4]                // 32-byte spec, 16-byte mask
+    cbnz x2, 2f                 // unary integer specialization only
     add x3, x19, #COMP_FNS_OFF
     add x3, x3, x1, lsl #6
     ldr w4, [x3, #FNDEF_NPARAMS_OFF]
@@ -61,32 +61,32 @@
     add x1, x0, x1, lsl #2
     add x2, x0, x2, lsl #2
     sub x2, x2, #28
-    add x3, x1, #32              // 7 prologue words + register-local argument move
+    add x3, x1, #32             // 7 prologue words + register-local argument move
     add x5, x3, #60
     cmp x5, x2
     b.hi 9f
     ldur w5, [x3, #-4]
-    movz w6, #0xaa00, lsl #16
-    movk w6, #0x03f5             // mov x21, x0
+    movz w6, #0xAA00, lsl #16
+    movk w6, #0x03F5            // mov x21, x0
     cmp w5, w6
     b.ne 9f
-    movz w6, #0xaa15, lsl #16
-    movk w6, #0x03e0             // mov x0, x21
-    mov x7, #0                   // seen base case
-    mov x8, #0                   // enclosing guard exit, if present
+    movz w6, #0xAA15, lsl #16
+    movk w6, #0x03E0            // mov x0, x21
+    mov x7, #0                  // seen base case
+    mov x8, #0                  // enclosing guard exit, if present
     movz w9, #0x5400, lsl #16
-    movk w9, #0x000c             // b.gt
-    movz w10, #0xf100, lsl #16
-    movk w10, #0x001f            // cmp x0, #imm12
+    movk w9, #0x000C            // b.gt
+    movz w10, #0xF100, lsl #16
+    movk w10, #0x001F           // cmp x0, #imm12
 1:
     ldp w11, w12, [x3]
     cmp w11, w6
     b.ne 9f
-    bic w13, w12, #0x3ffc00
+    bic w13, w12, #0x3FFC00
     cmp w13, w10
     b.ne 3f
     ldr w13, [x3, #8]
-    bic w14, w13, #0xffffe0
+    bic w14, w13, #0xFFFFE0
     cmp w14, w9
     b.ne 9f
     sbfx x14, x13, #5, #19
@@ -106,7 +106,7 @@
     lsr x13, x13, #2
     add w13, w13, #1
     movz w15, #0x1400, lsl #16
-    orr w13, w13, w15    // b epilogue
+    orr w13, w13, w15           // b epilogue
     cmp w12, w13
     b.ne 9f
     b 1b
@@ -126,14 +126,14 @@
     b.ne 9f
 4:
     // x3 points at the load in f(n-a). The second call is four words later.
-    movz w9, #0xd100, lsl #16   // sub x0, x0, #imm12
+    movz w9, #0xD100, lsl #16   // sub x0, x0, #imm12
     mov x10, #0
 5:
     add x11, x3, x10, lsl #4
     ldp w12, w13, [x11]
     cmp w12, w6
     b.ne 9f
-    bic w12, w13, #0x3ffc00
+    bic w12, w13, #0x3FFC00
     cmp w12, w9
     b.ne 9f
     ubfx x13, x13, #10, #12
@@ -149,22 +149,22 @@
     cmp w12, w14
     b.ne 9f
     cbnz x10, 6f
-    mov x5, x13                  // a
+    mov x5, x13                 // a
     mov x10, #1
     b 5b
 6:
     ldr w9, [x3, #12]
-    movz w10, #0xf81f, lsl #16
-    movk w10, #0x0fe0            // str x0, [sp, #-16]!
+    movz w10, #0xF81F, lsl #16
+    movk w10, #0x0FE0           // str x0, [sp, #-16]!
     cmp w9, w10
     b.ne 9f
     ldp w9, w10, [x3, #28]
-    movz w11, #0xf841, lsl #16
-    movk w11, #0x07e1            // ldr x1, [sp], #16
+    movz w11, #0xF841, lsl #16
+    movk w11, #0x07E1           // ldr x1, [sp], #16
     cmp w9, w11
     b.ne 9f
-    movz w11, #0x8b00, lsl #16
-    movk w11, #0x0020            // add x0, x1, x0
+    movz w11, #0x8B00, lsl #16
+    movk w11, #0x0020           // add x0, x1, x0
     cmp w10, w11
     b.ne 9f
     ldr w9, [x3, #36]
@@ -183,7 +183,7 @@
     lsr x23, x23, #2
     sub x9, x23, #8
     str x9, [x19, #COMP_FN_LEN]
-    movz w9, #0xd280, lsl #16
+    movz w9, #0xD280, lsl #16
     add w9, w9, #1
     orr w0, w9, w4, lsl #5
     bl .Lemit
@@ -199,9 +199,7 @@
     ldr x9, [x19, #COMP_FN_LEN]
     cmp x9, x23
     b.hs 8f
-    movz w0, #0xd503, lsl #16
-    movk w0, #0x201f
-    bl .Lemit
+    EMIT 0xD503201F
     b 7b
 8:
     ldp x23, x30, [sp], #16

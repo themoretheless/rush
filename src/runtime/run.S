@@ -45,6 +45,26 @@ _rush_io_run:
     cmp x9, x10
     b.lo 1b
     str xzr, [x11]
+    b Lrun_spawn
+
+// Internal CLI commands use a null-terminated argv with inherited stdio.
+// Share the same descriptor isolation, environment and wait-status handling.
+.private_extern _rush_run_argv
+_rush_run_argv:
+    sub sp, sp, #2144
+    stp x29, x30, [sp]
+    mov x29, sp
+    mov x9, #-1
+    stp x9, x9, [sp, #16]
+    add x10, sp, #80
+    mov w11, #257
+3:
+    cbz w11, Lrun_malformed
+    sub w11, w11, #1
+    ldr x9, [x0], #8
+    str x9, [x10], #8
+    cbnz x9, 3b
+Lrun_spawn:
     add x0, sp, #32
     bl _posix_spawnattr_init
     cbnz w0, Lrun_error

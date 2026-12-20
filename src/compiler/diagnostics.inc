@@ -48,7 +48,6 @@
 .Ld_ty_arr:     .asciz "[]"
 .Ld_exp_pre:    .asciz "  = help: "
 .Ld_exp_unk:    .asciz "rush: unknown error code\n"
-.Ld_hex_digits: .asciz "0123456789abcdef"
 
 .Ld_c_e000: .asciz "E000"
 .Ld_m_e000: .asciz "compilation failed"
@@ -57,6 +56,10 @@
 .Ld_c_e001: .asciz "E001"
 .Ld_m_e001: .asciz "unexpected token or syntax error"
 .Ld_h_e001: .asciz "check delimiters, commas, and statement syntax at this position"
+
+.Ld_c_e002: .asciz "E002"
+.Ld_m_e002: .asciz "nesting too deep"
+.Ld_h_e002: .asciz "split the expression, type, or block into smaller named pieces"
 
 .Ld_c_e010: .asciz "E010"
 .Ld_m_e010: .asciz "undefined identifier or symbol"
@@ -111,6 +114,7 @@
 // Table entries: (u64 code, const char *code_str, const char *msg, const char *help)
 .Ldiag_table:
     .quad ERR_SYNTAX,        .Ld_c_e001, .Ld_m_e001, .Ld_h_e001
+    .quad ERR_NESTING,       .Ld_c_e002, .Ld_m_e002, .Ld_h_e002
     .quad ERR_UNDEFINED,     .Ld_c_e010, .Ld_m_e010, .Ld_h_e010
     .quad ERR_USE_AFTER_MOVE,.Ld_c_e011, .Ld_m_e011, .Ld_h_e011
     .quad ERR_IMMUTABLE,     .Ld_c_e012, .Ld_m_e012, .Ld_h_e012
@@ -277,128 +281,15 @@
 .Ldr_ret:
     ret
 
-// Write JSON-escaped slice (x0=ptr, x1=len, capped at 128 bytes) to fd 2.
+#define DIAG_JSON_TEXT_MAX 128
+// Write JSON-escaped slice (x0=ptr, x1=len, capped at DIAG_JSON_TEXT_MAX bytes) to fd 2.
 .Ldiag_write_json_escaped:
-    cbz x0, .Lwje_ret
-    cbz x1, .Lwje_ret
-    stp x29, x30, [sp, #-64]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    sub sp, sp, #800
-    cmp x1, #128
-    mov x19, #128
-    csel x19, x1, x19, ls       // input len (<=128)
-    mov x20, x0                 // input ptr
-    mov x21, sp                 // output buf (max 128 * 6 = 768 bytes <= 800)
-    mov x22, #0                 // out len
-    mov x23, #0                 // i
-    adrp x24, .Ld_hex_digits@PAGE
-    add x24, x24, .Ld_hex_digits@PAGEOFF
-.Lwje_loop:
-    cmp x23, x19
-    b.hs .Lwje_flush
-    ldrb w9, [x20, x23]
-    add x23, x23, #1
-    cmp w9, #34                 // '"'
-    b.eq .Lwje_esc_q
-    cmp w9, #92                 // '\\'
-    b.eq .Lwje_esc_bs
-    cmp w9, #10                 // '\n'
-    b.eq .Lwje_esc_n
-    cmp w9, #13                 // '\r'
-    b.eq .Lwje_esc_r
-    cmp w9, #9                  // '\t'
-    b.eq .Lwje_esc_t
-    cmp w9, #32
-    b.lo .Lwje_esc_ctrl
-    strb w9, [x21, x22]
-    add x22, x22, #1
-    b .Lwje_check_flush
-.Lwje_esc_q:
-    mov w10, #92
-    strb w10, [x21, x22]
-    add x22, x22, #1
-    mov w10, #34
-    strb w10, [x21, x22]
-    add x22, x22, #1
-    b .Lwje_check_flush
-.Lwje_esc_bs:
-    mov w10, #92
-    strb w10, [x21, x22]
-    add x22, x22, #1
-    strb w10, [x21, x22]
-    add x22, x22, #1
-    b .Lwje_check_flush
-.Lwje_esc_n:
-    mov w10, #92
-    strb w10, [x21, x22]
-    add x22, x22, #1
-    mov w10, #110               // 'n'
-    strb w10, [x21, x22]
-    add x22, x22, #1
-    b .Lwje_check_flush
-.Lwje_esc_r:
-    mov w10, #92
-    strb w10, [x21, x22]
-    add x22, x22, #1
-    mov w10, #114               // 'r'
-    strb w10, [x21, x22]
-    add x22, x22, #1
-    b .Lwje_check_flush
-.Lwje_esc_t:
-    mov w10, #92
-    strb w10, [x21, x22]
-    add x22, x22, #1
-    mov w10, #116               // 't'
-    strb w10, [x21, x22]
-    add x22, x22, #1
-    b .Lwje_check_flush
-.Lwje_esc_ctrl:
-    mov w10, #92                // '\\'
-    strb w10, [x21, x22]
-    add x22, x22, #1
-    mov w10, #117               // 'u'
-    strb w10, [x21, x22]
-    add x22, x22, #1
-    mov w10, #48                // '0'
-    strb w10, [x21, x22]
-    add x22, x22, #1
-    strb w10, [x21, x22]
-    add x22, x22, #1
-    lsr w10, w9, #4
-    and w10, w10, #15
-    ldrb w10, [x24, x10]
-    strb w10, [x21, x22]
-    add x22, x22, #1
-    and w10, w9, #15
-    ldrb w10, [x24, x10]
-    strb w10, [x21, x22]
-    add x22, x22, #1
-.Lwje_check_flush:
-    cmp x22, #700
-    b.lo .Lwje_loop
+    cmp x1, #DIAG_JSON_TEXT_MAX
+    mov x2, #DIAG_JSON_TEXT_MAX
+    csel x2, x1, x2, ls
+    mov x1, x0
     mov w0, #2
-    mov x1, x21
-    mov x2, x22
-    bl _rush_write_buf
-    mov x22, #0
-    b .Lwje_loop
-.Lwje_flush:
-    cbz x22, .Lwje_done
-    mov w0, #2
-    mov x1, x21
-    mov x2, x22
-    bl _rush_write_buf
-.Lwje_done:
-    add sp, sp, #800
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
-.Lwje_ret:
-    ret
+    b _rush_write_json_str
 
 // int _rush_explain_code(const char *x0_code) -> 0 found, 1 unknown
 .globl _rush_explain_code
@@ -818,7 +709,7 @@ _rush_explain_code:
     mov x27, x9
     b 2b
 20:
-    and w10, w10, #0xc0
+    and w10, w10, #0xC0
     cmp w10, #0x80
     cinc x26, x26, ne
     b 2b
@@ -1069,11 +960,9 @@ _rush_explain_code:
     add x1, x1, .Ld_pipe@PAGEOFF
     bl _rush_write_cstr
     sub x2, x28, x27            // line_len
-    cbz x2, 60f
     mov w0, #2
     add x1, x20, x27
-    bl _rush_write_buf
-60:
+    bl _rush_write_terminal_text
     mov w0, #2
     adrp x1, .Ld_nl@PAGE
     add x1, x1, .Ld_nl@PAGEOFF

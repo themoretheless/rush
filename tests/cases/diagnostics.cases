@@ -162,3 +162,76 @@ p.xcoort
 struct Pt { xcoord: int, ycoord: int }
 let p = Pt { xcoord: 1, ycoord: 2 }
 p.xcoort
+=== case: d46_E020_len_of_int | mode: fail_check | eval: 1 | stderr_has: error[E020]
+let n = 1094795585
+len(n)
+=== case: d47_E020_index_of_int | mode: fail_check | eval: 1 | stderr_has: error[E020]
+mut a = 1094795585
+a[0]
+=== case: d48_E020_store_into_int | mode: fail_check | eval: 1 | stderr_has: error[E020]
+mut a = 1094795585
+a[0] = 7
+1
+=== case: d49_E020_fill_of_int | mode: fail_check | eval: 1 | stderr_has: error[E020]
+buf_fill(1094795585, 1)
+1
+=== case: d50_E020_recv_of_int | mode: fail_check | eval: 1 | stderr_has: error[E020]
+let x = recv(1094795585)
+1
+=== case: d51_E020_u8_find_in_int | mode: fail_check | eval: 1 | stderr_has: error[E020]
+u8_find(1094795585, 0, 4, "a")
+=== case: d52_E020_str_hash_of_int | mode: fail_check | eval: 1 | stderr_has: error[E020]
+str_hash(1094795585)
+=== case: d53_E020_u8_write_str_into_i64_buf | mode: fail_check | eval: 1 | stderr_has: error[E020]
+mut b = i64_buf(4)
+u8_write_str(b, 0, "abc")
+=== case: d54_E020_buf_field_from_int | mode: fail_check | eval: 1 | stderr_has: error[E020]
+struct H { data: i64_buf, n: int }
+let h = H { data: 1094795585, n: 1 }
+h.data[0]
+=== case: d55_E020_retype_under_if | mode: fail_check | eval: 1 | stderr_has: error[E020]
+fn f(c: int) -> int {
+  mut p = 1094795585
+  if c == 7 { p = i64_buf(4) }
+  return p[0]
+}
+f(1)
+=== case: d56_E022_buf_field_omitted | mode: fail_check | eval: 1 | stderr_has: error[E022]
+struct H { data: i64_buf, n: int }
+let h = H { n: 1 }
+h.data[0]
+=== case: d57_E022_str_field_omitted | mode: fail_check | eval: 1 | stderr_has: error[E022]
+struct H { s: str, n: int }
+let h = H { n: 1 }
+len(h.s)
+=== case: d58_E002_deep_parens | mode: fail_deep | stderr_has: error[E002]
+=== case: d59_E020_float_into_int_var | mode: fail_both | eval: 1 | stderr_has: error[E020] | stderr_has: (line 3,
+fn f(c: int) -> int {
+  mut n = 1
+  if c == 7 { n = 2.5 }
+  return n
+}
+f(1)
+=== case: d60_E020_float_into_int_compound | mode: fail_both | eval: 1 | stderr_has: error[E020] | stderr_has: (line 3,
+fn f(c: int) -> int {
+  mut n = 1
+  n += 2.5
+  return n
+}
+f(1)
+=== case: d61_E020_float_into_int_nested_compound | mode: fail_both | eval: 1 | stderr_has: error[E020] | stderr_has: (line 4,
+fn f(c: int) -> int {
+  mut n = 1
+  mut m = 0.5
+  n += (m = 2.5)
+  return n
+}
+f(1)
+=== case: d62_E020_float_into_int_field | mode: fail_both | eval: 1 | stderr_has: error[E020] | stderr_has: (line 4,
+struct P { a: float, n: int }
+fn f(c: int) -> int {
+  mut s = P { a: 1.5, n: 2 }
+  s.n = 2.5
+  return s.n
+}
+f(1)

@@ -238,10 +238,10 @@ _rush_io_unit8:
     subs x7, x7, #1
     b.ne 4b
 5:
-    movz x6, #0x43ac
-    movk x6, #0xd1d2, lsl #16
-    movk x6, #0x725d, lsl #32
-    movk x6, #0x3c32, lsl #48
+    movz x6, #0x43AC
+    movk x6, #0xD1D2, lsl #16
+    movk x6, #0x725D, lsl #32
+    movk x6, #0x3C32, lsl #48
     fmov d1, x6
     fcmp d0, d1
     b.le Lunit_empty

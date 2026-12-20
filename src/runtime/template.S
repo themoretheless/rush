@@ -230,7 +230,7 @@ Lt_patch:
 1:
     ldr w11, [x10]
     add x13, x0, x11, lsr #16
-    and x11, x11, #0xffff
+    and x11, x11, #0xFFFF
     str x13, [x8, x11]
     add x10, x10, #4
     subs x9, x9, #1

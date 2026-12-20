@@ -5,6 +5,8 @@
 #define SYS_SC_NPROCESSORS_ONLN 58
 #define SYS_CLOCK_MONOTONIC_RAW 4
 #define SYS_O_RDONLY            0
+#define SYS_O_NONBLOCK          4
+#define WRITE_CHUNK_BYTES       512     // stack buffer of the escaping writers
 #define SYS_SEEK_SET            0
 #define SYS_SEEK_END            2
 #define SYS_PROT_RWX            7
@@ -15,7 +17,6 @@
 #define RUSH_DEQUE_CAP          4096
 #define RUSH_DEQUE_MASK         4095
 #define RUSH_GLOBAL_CAP         16384
-#define RUSH_GLOBAL_MASK        16383
 
 // Worker Deque layout (size = 64 + 64 + 4096*16 = 65664 bytes, 64B aligned)
 #define DQ_TOP_OFF              0
@@ -251,6 +252,11 @@
 #define TY_F32_BUF              10
 #define TY_RANGE                11
 #define TY_STRUCT_BASE          16
+// Argument classes in a builtin signature (see .Lemit_checked_gp). They
+// share the nibble space of the value types above and are never a type.
+#define SIG_BUF64               13      // i64_buf or f64_buf
+#define SIG_BUF                 14      // any element buffer
+#define SIG_NUM                 15      // int, or float converted to int
 #define TY_CONST                8192
 #define TY_TASK                 16384
 #define TY_TASK_INT             (TY_TASK | TY_INT)
@@ -298,6 +304,7 @@
 // Compiler Diagnostic Error Codes
 #define ERR_GENERIC             0
 #define ERR_SYNTAX              1
+#define ERR_NESTING             2
 #define ERR_UNDEFINED           10
 #define ERR_USE_AFTER_MOVE      11
 #define ERR_IMMUTABLE           12

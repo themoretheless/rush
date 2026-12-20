@@ -89,15 +89,11 @@
     orr w0, w0, w23, lsl #5
     bl .Lemit
     // str x1, [x0, #0] = 0xF9000001
-    movz w0, #0xF900, lsl #16
-    movk w0, #0x0001
-    bl .Lemit
+    EMIT 0xF9000001
 
     cbnz w25, .Lec_with_payload
     // str xzr, [x0, #8] = 0xF900041F
-    movz w0, #0xF900, lsl #16
-    movk w0, #0x041F
-    bl .Lemit
+    EMIT 0xF900041F
     bl .Lpeek_kind
     cmp w0, #TOK_LPAREN
     b.eq .Lec_reject
@@ -107,9 +103,7 @@
 
 .Lec_with_payload:
     // str x0, [sp, #-16]! = 0xF81F0FE0
-    movz w0, #0xF81F, lsl #16
-    movk w0, #0x0FE0
-    bl .Lemit
+    EMIT 0xF81F0FE0
     mov w0, #TOK_LPAREN
     bl .Lexpect
     cbnz w0, .Lec_err_done
@@ -144,30 +138,20 @@
     cmp w24, #TY_FLOAT
     b.eq .Lec_flt
     // ldr x1, [sp], #16 = 0xF84107E1
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E1
-    bl .Lemit
+    EMIT 0xF84107E1
     // str x0, [x1, #8] = 0xF9000420
-    movz w0, #0xF900, lsl #16
-    movk w0, #0x0420
-    bl .Lemit
+    EMIT 0xF9000420
     b 3f
 .Lec_flt:
     mov w0, w26
     bl .Lcoerce_d0
     // ldr x1, [sp], #16 = 0xF84107E1
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E1
-    bl .Lemit
+    EMIT 0xF84107E1
     // str d0, [x1, #8] = 0xFD000420
-    movz w0, #0xFD00, lsl #16
-    movk w0, #0x0420
-    bl .Lemit
+    EMIT 0xFD000420
 3:
     // mov x0, x1 = 0xAA0103E0
-    movz w0, #0xAA01, lsl #16
-    movk w0, #0x03E0
-    bl .Lemit
+    EMIT 0xAA0103E0
     mov w0, #TOK_RPAREN
     bl .Lexpect
     cbnz w0, .Lec_err_done
@@ -318,12 +302,8 @@
     movk w0, #0x0001
     orr w0, w0, w23, lsl #5
     bl .Lemit
-    movz w0, #0xF900, lsl #16
-    movk w0, #0x0001
-    bl .Lemit
-    movz w0, #0xF900, lsl #16
-    movk w0, #0x041F
-    bl .Lemit
+    EMIT 0xF9000001
+    EMIT 0xF900041F
     bl .Lpeek_kind
     cmp w0, #TOK_LPAREN
     b.eq .Lec_reject
@@ -342,13 +322,9 @@
     movk w0, #0x0001
     orr w0, w0, w23, lsl #5
     bl .Lemit
-    movz w0, #0xF900, lsl #16
-    movk w0, #0x0001
-    bl .Lemit
+    EMIT 0xF9000001
     // str x0, [sp, #-16]!
-    movz w0, #0xF81F, lsl #16
-    movk w0, #0x0FE0
-    bl .Lemit
+    EMIT 0xF81F0FE0
 
     mov w0, #TOK_LPAREN
     bl .Lexpect
@@ -505,26 +481,16 @@
 
     cmp w27, #TY_FLOAT
     b.eq 5f
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E1            // ldr x1, [sp], #16
-    bl .Lemit
-    movz w0, #0xF900, lsl #16
-    movk w0, #0x0420            // str x0, [x1, #8]
-    bl .Lemit
+    EMIT 0xF84107E1             // ldr x1, [sp], #16
+    EMIT 0xF9000420             // str x0, [x1, #8]
     b 6f
 5:
     mov w0, w25
     bl .Lcoerce_d0
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E1
-    bl .Lemit
-    movz w0, #0xFD00, lsl #16
-    movk w0, #0x0420            // str d0, [x1, #8]
-    bl .Lemit
+    EMIT 0xF84107E1
+    EMIT 0xFD000420             // str d0, [x1, #8]
 6:
-    movz w0, #0xAA01, lsl #16
-    movk w0, #0x03E0            // mov x0, x1
-    bl .Lemit
+    EMIT 0xAA0103E0             // mov x0, x1
     add w0, w21, #TY_STRUCT_BASE
     mov w1, #0
     b .Lp_done
@@ -568,6 +534,7 @@
 // w0 = expected_ty, w1 = val_slot, x2 = fail_patches_ptr, x3 = fail_n_ptr, w4 = depth
 // Returns w0 = 0 ok / -1 err, w1 = kind (0=full-variant, 1=irrefutable _/var, 2=nested-refutable), w2 = top_tag (-1 if irref)
 .Lcompile_pattern:
+    RUSH_STACK_GUARD
     stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x20, x21, [sp, #16]
@@ -777,8 +744,7 @@
     mov w0, w21
     mov w1, w20
     bl .Lemit_load_local
-    movz w0, #0xF940, lsl #16   // ldr x0, [x0, #0]
-    bl .Lemit
+    EMIT 0xF9400000             // ldr x0, [x0, #0]
     movz w0, #0xF100, lsl #16
     movk w0, #0x001F
     orr w0, w0, w26, lsl #10    // cmp x0, #tag
@@ -788,9 +754,7 @@
     str x0, [x22, x9, lsl #3]
     add w9, w9, #1
     str w9, [x23]
-    movz w0, #0x5400, lsl #16
-    movk w0, #0x0001            // b.ne #0
-    bl .Lemit
+    EMIT 0x54000001             // b.ne #0
 
     cbz w28, .Lcp_unit
     mov w0, #TOK_LPAREN
@@ -806,14 +770,10 @@
     bl .Lemit_load_local
     cmp w27, #TY_FLOAT
     b.eq 1f
-    movz w0, #0xF940, lsl #16
-    movk w0, #0x0400            // ldr x0, [x0, #8]
-    bl .Lemit
+    EMIT 0xF9400400             // ldr x0, [x0, #8]
     b 2f
 1:
-    movz w0, #0xFD40, lsl #16
-    movk w0, #0x0400            // ldr d0, [x0, #8]
-    bl .Lemit
+    EMIT 0xFD400400             // ldr d0, [x0, #8]
 2:
     mov w0, w28
     mov w1, w27
@@ -939,27 +899,19 @@
     mov w0, w21                 // val_slot
     mov w1, w20                 // expected_ty
     bl .Lemit_load_local        // x0 = dyn fat ptr
-    movz w0, #0xF940, lsl #16
-    movk w0, #0x0402            // ldr x2, [x0, #8]
-    bl .Lemit
+    EMIT 0xF9400402             // ldr x2, [x0, #8]
     bl .Lcur_word
     mov x1, x25
     mov w2, #RELOC_ADR_X1
     bl .Ladd_reloc
-    movz w0, #0x1000, lsl #16
-    movk w0, #0x0001            // adr x1, 0
-    bl .Lemit
-    movz w0, #0xEB01, lsl #16
-    movk w0, #0x005F            // cmp x2, x1
-    bl .Lemit
+    EMIT 0x10000001             // adr x1, 0
+    EMIT 0xEB01005F             // cmp x2, x1
     ldr w9, [x23]
     bl .Lcur_word
     str x0, [x22, x9, lsl #3]
     add w9, w9, #1
     str w9, [x23]
-    movz w0, #0x5400, lsl #16
-    movk w0, #0x0001            // b.ne #0
-    bl .Lemit
+    EMIT 0x54000001             // b.ne #0
 
     // Optional binding identifier after type: `is Type var` or `is Type _`
     bl .Lpeek_kind
@@ -972,8 +924,7 @@
     bl .Lis_wildcard_tok
     cbnz w0, 1f
 
-    movz w0, #0xF940, lsl #16   // ldr x0, [x0, #0]
-    bl .Lemit
+    EMIT 0xF9400000             // ldr x0, [x0, #0]
     mov w0, w26
     mov w1, w20
     bl .Lpropagate_const
@@ -1168,8 +1119,7 @@
     str x0, [x26, x25, lsl #3]
     add w25, w25, #1
     str w25, [sp, #120]
-    movz w0, #0x1400, lsl #16   // b end
-    bl .Lemit
+    EMIT 0x14000000             // b end
 
     // Patch all arm fail branches to next arm start
     bl .Lcur_word
@@ -1323,9 +1273,7 @@
     mov w0, #1
     mov x1, x21
     bl .Lemit_mov64
-    movz w0, #0xEB01, lsl #16
-    movk w0, #0x001F            // cmp x0, x1
-    bl .Lemit
+    EMIT 0xEB01001F             // cmp x0, x1
     movz w22, #0x5400, lsl #16  // b.eq
     b .Lm_ip_emit_hit_imm19
 
@@ -1361,8 +1309,7 @@
     str x10, [x11, x9, lsl #3]
     add w9, w9, #1
     str w9, [sp, #144]
-    movz w0, #0x1400, lsl #16   // b body
-    bl .Lemit
+    EMIT 0x14000000             // b body
     b .Lm_int_pat_after_alt
 
 .Lm_ip_open_start:
@@ -1378,9 +1325,7 @@
     mov w0, #1
     mov x1, x21
     bl .Lemit_mov64
-    movz w0, #0xEB01, lsl #16
-    movk w0, #0x001F            // cmp x0, x1
-    bl .Lemit
+    EMIT 0xEB01001F             // cmp x0, x1
     movz w0, #0x5400, lsl #16
     movk w0, #0x000B            // b.lt
     movz w1, #0x5400, lsl #16
@@ -1407,11 +1352,9 @@
     mov w0, #1
     mov x1, x21
     bl .Lemit_mov64
-    movz w0, #0xEB01, lsl #16
-    movk w0, #0x001F            // cmp x0, x1
-    bl .Lemit
+    EMIT 0xEB01001F             // cmp x0, x1
     movz w22, #0x5400, lsl #16
-    movk w22, #0x000A            // b.ge
+    movk w22, #0x000A           // b.ge
     b .Lm_ip_emit_hit_imm19
 2:
     bl .Lmi_parse_signed_int
@@ -1423,23 +1366,17 @@
     mov w0, #1
     mov x1, x21
     bl .Lemit_mov64
-    movz w0, #0xEB01, lsl #16
-    movk w0, #0x001F            // cmp x0, x1 (lo)
-    bl .Lemit
+    EMIT 0xEB01001F             // cmp x0, x1 (lo)
     bl .Lcur_word
     mov x25, x0                 // next_alt_patch (if scrut < lo)
-    movz w0, #0x5400, lsl #16
-    movk w0, #0x000B            // b.lt next_alt
-    bl .Lemit
+    EMIT 0x5400000B             // b.lt next_alt
     ldr w0, [sp, #112]
     mov w1, #TY_INT
     bl .Lemit_load_local
     mov w0, #1
     mov x1, x23
     bl .Lemit_mov64
-    movz w0, #0xEB01, lsl #16
-    movk w0, #0x001F            // cmp x0, x1 (hi)
-    bl .Lemit
+    EMIT 0xEB01001F             // cmp x0, x1 (hi)
     movz w0, #0x5400, lsl #16
     movk w0, #0x000B            // b.lt
     movz w1, #0x5400, lsl #16
@@ -1490,8 +1427,7 @@
 .Lm_int_pat_done:
     bl .Lcur_word
     mov x25, x0                 // miss_patch (b next_arm)
-    movz w0, #0x1400, lsl #16
-    bl .Lemit
+    EMIT 0x14000000
 
     // Patch all hit branches to body start
     bl .Lcur_word
@@ -1577,8 +1513,7 @@
     str x0, [x27, x26, lsl #3]
     add w26, w26, #1
     str w26, [sp, #120]
-    movz w0, #0x1400, lsl #16
-    bl .Lemit
+    EMIT 0x14000000
 
     // Patch miss_patch to next arm start
     bl .Lcur_word
@@ -1754,8 +1689,7 @@
 70:
     bl .Lcur_word
     mov x21, x0                 // patch_end
-    movz w0, #0x1400, lsl #16   // b end
-    bl .Lemit
+    EMIT 0x14000000             // b end
 
     bl .Lcur_word
     mov x22, x0
@@ -1854,8 +1788,6 @@
     ldp x29, x30, [sp], #240
     ret
 
-
-
 // =========================================================================
 // Postfix Try Operator (`expr?` and `expr | ?`):
 // Unwraps Ok(v) / Some(v) from a DU enum; otherwise early-returns the DU
@@ -1870,7 +1802,7 @@
     stp x22, x23, [sp, #32]
     stp x24, x25, [sp, #48]
 
-    mov w20, w0                     // full enum_ty
+    mov w20, w0                 // full enum_ty
     // Must be inside a function
     ldr x9, [x19, #COMP_IS_FN]
     cbz x9, .Ltry_err
@@ -1881,19 +1813,19 @@
     sub w9, w9, #TY_STRUCT_BASE
     add x2, x19, #COMP_STRUCTS_OFF
     lsl x3, x9, #11
-    add x21, x2, x3                 // StructDef*
+    add x21, x2, x3             // StructDef*
     ldr w9, [x21, #SDEF_IS_ENUM_OFF]
     cbz w9, .Ltry_err
 
     // Find "Ok" or "Some" variant on StructDef*
     ldr w22, [x21, #SDEF_NFIELDS_OFF]
     add x23, x21, #SDEF_FIELDS_OFF
-    mov w24, #0                     // i
+    mov w24, #0                 // i
 .Ltry_find_v:
     cmp w24, w22
     b.hs .Ltry_err
     lsl x3, x24, #5
-    add x25, x23, x3                // StructField*
+    add x25, x23, x3            // StructField*
     ldr w9, [x25, #SFLD_LEN_OFF]
     ldr x10, [x25, #SFLD_PTR_OFF]
     cmp w9, #2
@@ -1925,8 +1857,8 @@
 
 .Ltry_found:
     // x25 = matching StructField* (Ok or Some)
-    ldr w22, [x25, #SFLD_IDX_OFF]   // ok_tag
-    ldr w23, [x25, #SFLD_TY_OFF]    // ok_payload_ty
+    ldr w22, [x25, #SFLD_IDX_OFF] // ok_tag
+    ldr w23, [x25, #SFLD_TY_OFF] // ok_payload_ty
 
     // Record function return type as the enum type
     ldr x9, [x19, #COMP_FN_RET_NPATCH]
@@ -1944,9 +1876,8 @@
     bl .Lemit
     // Emit placeholder: b.eq <ok_label> (0x54000000)
     bl .Lcur_word
-    mov x24, x0                     // beq_word_idx
-    movz w0, #0x5400, lsl #16
-    bl .Lemit
+    mov x24, x0                 // beq_word_idx
+    EMIT 0x54000000
 
     // Early-return path (x0 already holds Err/None DU ptr):
     // Leave open regions / scopes if any
@@ -1965,12 +1896,11 @@
     str x0, [x2, x3, lsl #3]
     add x3, x3, #1
     str x3, [x19, #COMP_FN_RET_NPATCH]
-    movz w0, #0x1400, lsl #16
-    bl .Lemit
+    EMIT 0x14000000
 
     // Patch b.eq target to here (.Lok)
     bl .Lcur_word
-    sub x1, x0, x24                 // delta words
+    sub x1, x0, x24             // delta words
     and w1, w1, #0x7FFFF
     movz w0, #0x5400, lsl #16
     orr w0, w0, w1, lsl #5
@@ -1984,10 +1914,9 @@
     cmp w23, #TY_FLOAT
     b.ne 6f
     // fmov d0, x0 (0x9E670000)
-    movz w0, #0x9E67, lsl #16
-    bl .Lemit
+    EMIT 0x9E670000
 6:
-    mov w0, w23                     // return unwrapped payload type
+    mov w0, w23                 // return unwrapped payload type
     b .Ltry_ret
 
 .Ltry_err:

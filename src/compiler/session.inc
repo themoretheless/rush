@@ -27,18 +27,21 @@ _rush_asm_session_new:
     mov x0, #0
     ret
 
-// w21 = receiver of a buffer operation. Neither kind of session key is a buffer.
-.Lcheck_session_buf:
+// w21 = receiver whose header a buffer builtin reads inline. Element
+// buffers have that header, and outside a session so do arrays; a session
+// key is neither. Anything else would be dereferenced as an address.
+.Lcheck_buf_receiver:
     ldr x1, [x19, #COMP_SESSION]
-    cbz x1, 1f
+    cbnz x1, 2f
+    tbnz w21, #15, 1f
+2:
     bic w1, w21, #TY_CONST
     cmp w1, #TY_F32_BUF
     b.eq 1f
     sub w1, w1, #TY_I64_BUF
     cmp w1, #(TY_U8_BUF - TY_I64_BUF)
     b.ls 1f
-    mov x1, #-1
-    RUSH_REJECT
+    RUSH_ERR ERR_TYPE_MISMATCH
 1:
     ret
 
@@ -97,7 +100,7 @@ _rush_asm_session_new:
 2:
     bl .Ltok_eq
     cbz w0, 3f
-    tbz x23, #63, .Lentry_bad     // duplicate entry name
+    tbz x23, #63, .Lentry_bad   // duplicate entry name
     mov x23, x22
 3:
     add x22, x22, #1

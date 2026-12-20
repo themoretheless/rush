@@ -50,14 +50,14 @@ _rush_io_stream_setup:
     str w0, [sp, #32]
     mov w9, #1
     str w9, [sp, #36]
-    mov w1, #0xffff                 // SOL_SOCKET
-    mov w2, #0x1022                 // SO_NOSIGPIPE
+    mov w1, #0xFFFF             // SOL_SOCKET
+    mov w2, #0x1022             // SO_NOSIGPIPE
     add x3, sp, #36
     mov w4, #4
     bl _setsockopt
     cbnz w0, 1f
     ldr w0, [sp, #32]
-    mov w1, #2                      // F_SETFD
+    mov w1, #2                  // F_SETFD
     mov x9, #1
     sub sp, sp, #16
     str x9, [sp]
@@ -65,12 +65,12 @@ _rush_io_stream_setup:
     add sp, sp, #16
     cbnz w0, 1f
     ldr w0, [sp, #32]
-    mov w1, #3                      // F_GETFL
+    mov w1, #3                  // F_GETFL
     bl _fcntl
     tbnz w0, #31, 1f
-    orr w9, w0, #4                  // O_NONBLOCK
+    orr w9, w0, #4              // O_NONBLOCK
     ldr w0, [sp, #32]
-    mov w1, #4                      // F_SETFL
+    mov w1, #4                  // F_SETFL
     sub sp, sp, #16
     str x9, [sp]
     bl _fcntl
@@ -129,8 +129,8 @@ _rush_io_spawn:
     cmp x12, x2
     b.lo .Lbad_vector
     str xzr, [x11]
-    mov w0, #1                      // AF_UNIX
-    mov w1, #1                      // SOCK_STREAM
+    mov w0, #1                  // AF_UNIX
+    mov w1, #1                  // SOCK_STREAM
     mov w2, #0
     add x3, sp, #32
     bl _socketpair
@@ -139,8 +139,8 @@ _rush_io_spawn:
     b .Lspawn_return
 2:
     ldr w0, [sp, #36]
-    mov w1, #2                      // F_SETFD
-    mov x9, #1                      // FD_CLOEXEC
+    mov w1, #2                  // F_SETFD
+    mov x9, #1                  // FD_CLOEXEC
     sub sp, sp, #16
     str x9, [sp]
     bl _fcntl
@@ -153,7 +153,7 @@ _rush_io_spawn:
     bl _posix_spawnattr_init
     cbnz w0, .Lattr_error
     add x0, sp, #48
-    mov w1, #0x4000                 // POSIX_SPAWN_CLOEXEC_DEFAULT
+    mov w1, #0x4000             // POSIX_SPAWN_CLOEXEC_DEFAULT
     bl _posix_spawnattr_setflags
     cbnz w0, .Lattr_cleanup
     add x0, sp, #56
@@ -172,7 +172,7 @@ _rush_io_spawn:
     add x0, sp, #56
     mov w1, #2
     adr x2, .Ldev_null
-    mov w3, #1                      // O_WRONLY
+    mov w3, #1                  // O_WRONLY
     mov w4, #0
     bl _posix_spawn_file_actions_addopen
     cbnz w0, .Lactions_cleanup
@@ -239,7 +239,7 @@ _rush_io_reap:
 .Lwait:
     ldr w0, [sp, #16]
     add x1, sp, #28
-    ldr w2, [sp, #24]               // WNOHANG then blocking after SIGKILL
+    ldr w2, [sp, #24]           // WNOHANG then blocking after SIGKILL
     bl _waitpid
     cbz w0, .Lrunning
     tbnz w0, #31, .Lwait_error
@@ -247,7 +247,7 @@ _rush_io_reap:
     b .Lwait_done
 .Lwait_error:
     bl _rush_io_errno
-    cmn x0, #4                      // EINTR
+    cmn x0, #4                  // EINTR
     b.eq .Lwait
     b .Lwait_done
 .Lrunning:
@@ -259,7 +259,7 @@ _rush_io_reap:
     bl _kill
     cbz w0, 1f
     bl _rush_io_errno
-    cmn x0, #3                      // ESRCH, raced with normal exit
+    cmn x0, #3                  // ESRCH, raced with normal exit
     b.ne .Lwait_done
 1:
     str wzr, [sp, #24]

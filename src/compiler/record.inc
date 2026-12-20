@@ -192,14 +192,10 @@
 
     cmp w23, #TY_FLOAT
     b.eq 3f
-    movz w0, #0xF81F, lsl #16
-    movk w0, #0x0FE0            // str x0, [sp, #-16]!
-    bl .Lemit
+    EMIT 0xF81F0FE0             // str x0, [sp, #-16]!
     b 4f
 3:
-    movz w0, #0xFC1F, lsl #16
-    movk w0, #0x0FE0            // str d0, [sp, #-16]!
-    bl .Lemit
+    EMIT 0xFC1F0FE0             // str d0, [sp, #-16]!
 4:
     mov w0, #TOK_COMMA
     bl .Lmatch
@@ -229,18 +225,14 @@
     ldr w24, [x24, #SFLD_TY_OFF]
     cmp w24, #TY_FLOAT
     b.eq 5f
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E1            // ldr x1, [sp], #16
-    bl .Lemit
+    EMIT 0xF84107E1             // ldr x1, [sp], #16
     movz w0, #0xF900, lsl #16
     movk w0, #0x0001
     orr w0, w0, w23, lsl #10    // str x1, [x0, #(i*8)]
     bl .Lemit
     b .Lprl_store
 5:
-    movz w0, #0xFC41, lsl #16
-    movk w0, #0x07E0            // ldr d0, [sp], #16
-    bl .Lemit
+    EMIT 0xFC4107E0             // ldr d0, [sp], #16
     movz w0, #0xFD00, lsl #16
     orr w0, w0, w23, lsl #10    // str d0, [x0, #(i*8)]
     bl .Lemit

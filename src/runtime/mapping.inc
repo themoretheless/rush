@@ -32,7 +32,7 @@ _rush_io_map:
     bl _fstat
     cbnz w0, .Lmap_bad
     ldrh w9, [sp, #68]
-    and w9, w9, #0xf000
+    and w9, w9, #0xF000
     cmp w9, #0x8000
     b.ne .Lmap_bad
     ldr x9, [sp, #160]
@@ -111,7 +111,7 @@ _rush_io_mmap:
     bl _fstat
     cbnz w0, .Lmm_close_bad
     ldrh w9, [sp, #68]          // st_mode
-    and w9, w9, #0xf000
+    and w9, w9, #0xF000
     cmp w9, #0x8000
     b.ne .Lmm_close_bad
     ldr x22, [sp, #160]         // st_size

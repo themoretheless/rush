@@ -67,12 +67,8 @@ Lscalar_end_$0:
     cmp w0, #TY_FLOAT
     b.hi .Lp_undef
     bl .Lcoerce_d0
-    movz w0, #0x1e60, lsl #16
-    movk w0, #0x4001             // fmov d1, d0
-    bl .Lemit
-    movz w0, #0xfc41, lsl #16
-    movk w0, #0x07e0             // ldr d0, [sp], #16
-    bl .Lemit
+    EMIT 0x1E604001             // fmov d1, d0
+    EMIT 0xFC4107E0             // ldr d0, [sp], #16
 1:
     mov w0, #TOK_RPAREN
     bl .Lexpect

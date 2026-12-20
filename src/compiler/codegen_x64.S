@@ -1,6 +1,6 @@
 // Rush Unified Compiler — x86_64 Target Code Generator (AT&T .s Emitter)
-// Runs inside the single `rush-asm` binary using the shared `src/lexer.S` frontend.
-// Triggered by: `rush-asm --target=x86_64 --emit-asm [-e '<code...>' | <script.r>]`
+// Runs inside the single `build/rush` binary using the shared `src/compiler/lexer.S` frontend.
+// Triggered by: `build/rush --target=x86_64 --emit-asm [-e '<code...>' | <script.r>]`
 // int _rush_x64_emit_asm(const char *x0_src, size_t x1_len, uint32_t w2_flags) -> 1 ok, 0 err
 
 #include "defs.inc"
@@ -11,7 +11,7 @@
 #define XG_POS                  16
 #define XG_ERR                  24
 #define XG_LBL                  32
-#define XG_IS_FN                40
+#define XG_RETURN_TYPE          40
 #define XG_CUR_LOOP_END         48
 #define XG_NLOCALS              56
 #define XG_LOCALS_OFF           64      // 64 * 24 = 1536B: [0]=hash(8), [8]=slot(4), [12]=mut(4), [16]=sid(8)
@@ -41,7 +41,8 @@
 #define XG_FNS_OFF              7264    // 64 * 32 = 2048B (ends at 9312)
 #define XG_FN_HASH              0
 #define XG_FN_RETSID            8       // i32
-#define XG_FN_NPARAMS           12      // u32
+#define XG_FN_NPARAMS           12      // u16
+#define XG_FN_FLOAT_ARGS        14      // bit per argument
 #define XG_FN_PAR_POS           16
 #define XG_FN_RET_EXPR_POS      24      // 1-based token idx after `return`, 0 if not inlineable
 #define XG_FN_SIZE              32
@@ -55,7 +56,24 @@
 #define XG_LAM_POS              8
 #define XG_LAM_SIZE             32
 #define XG_MAX_LAMBDAS          64
+#define XG_STACK_LIMIT          11392   // lowest sp the recursive parser may reach
+#define XG_ABORT_FP             11400   // driver frame XG_STACK_GUARD unwinds to
+#define XG_ABORT_REGS           11408   // x24..x28 as the driver's caller left them (40 bytes)
+#define XG_OUTPUT_FD            11448   // -1 for check only
 #define XG_SIZE                 16384
+
+// Opens every routine that closes a recursion cycle driven by the source
+// text: .Lx_expr, .Lx_unary, .Lx_stmt, .Lx_skip_type. A new mutually
+// recursive routine needs its own guard. Below XG_STACK_LIMIT the emit is
+// abandoned as an ordinary error instead of faulting.
+.macro XG_STACK_GUARD
+    stp x16, x17, [sp, #-16]!
+    mov x16, sp
+    ldr x17, [x19, #XG_STACK_LIMIT]
+    cmp x16, x17
+    ldp x16, x17, [sp], #16
+    b.lo .Lx_abort
+.endm
 
 .section __TEXT,__cstring,cstring_literals
 .align 2
@@ -184,31 +202,39 @@
 .section __TEXT,__text,regular,pure_instructions
 .align 2
 
+#include "x64/scalars.inc"
+
 .Lx_puts:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     mov x1, x0
-    mov w0, #1
+    ldr w0, [x19, #XG_OUTPUT_FD]
+    tbnz w0, #31, .Lx_wrote
     bl _rush_write_cstr
-    ldp x29, x30, [sp], #16
-    ret
+    b .Lx_write_result
 
 .Lx_puti:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     mov x1, x0
-    mov w0, #1
+    ldr w0, [x19, #XG_OUTPUT_FD]
+    tbnz w0, #31, .Lx_wrote
     bl _rush_write_i64
-    ldp x29, x30, [sp], #16
-    ret
+    b .Lx_write_result
 
 .Lx_putbuf:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     mov x2, x1
     mov x1, x0
-    mov w0, #1
+    ldr w0, [x19, #XG_OUTPUT_FD]
+    tbnz w0, #31, .Lx_wrote
     bl _rush_write_buf
+.Lx_write_result:
+    tbz x0, #63, .Lx_wrote
+    mov x9, #1
+    str x9, [x19, #XG_ERR]
+.Lx_wrote:
     ldp x29, x30, [sp], #16
     ret
 
@@ -241,11 +267,18 @@
     add x0, x1, x0, lsl #5
     ret
 
+// After the first error every caller sees end of input. A mismatch consumes
+// nothing, so a loop waiting for its closing token would otherwise spin.
 .Lx_peek_kind:
+    ldr x0, [x19, #XG_ERR]
+    cbnz x0, 1f
     ldr x0, [x19, #XG_POS]
     ldr x1, [x19, #XG_TOKS]
     add x0, x1, x0, lsl #5
     ldr w0, [x0, #TOK_KIND_OFF]
+    ret
+1:
+    mov w0, #TOK_EOF
     ret
 
 .Lx_peek_next_kind:
@@ -262,12 +295,14 @@
     mov w0, #TOK_EOF
     ret
 
+// The last token is EOF and the cursor never passes it: every reader
+// indexes toks[XG_POS] without a bound of its own.
 .Lx_adv:
     ldr x0, [x19, #XG_POS]
     ldr x1, [x19, #XG_TOK_CNT]
+    add x0, x0, #1
     cmp x0, x1
     b.hs 1f
-    add x0, x0, #1
     str x0, [x19, #XG_POS]
 1:
     ret
@@ -529,22 +564,10 @@
     mov x0, x5
     ret
 
-// Find fn ret_sid by fn hash x0 -> x0 = sid or -1
-.Lx_find_fn_retsid:
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
-    bl .Lx_find_fn_entry
-    cbz x0, 1f
-    ldrsw x0, [x0, #XG_FN_RETSID]
-    ldp x29, x30, [sp], #16
-    ret
-1:
-    mov x0, #-1
-    ldp x29, x30, [sp], #16
-    ret
+#include "x64/calls.inc"
 
 // Try inlining a non-recursive single-return fn call after '(' was consumed.
-// Inputs: x0 = fn_hash, w1 = pipe_mode (1 if arg0 is live in %rax, else 0).
+// Inputs: x0 = FnEntry*, w1 = pipe_mode (1 if arg0 is live in %rax, else 0).
 // Output: w0 = 1 if inlined (result in %rax, XG_LAST_SID updated), 0 if caller should emit normal call.
 .Lx_try_inline_call:
     stp x29, x30, [sp, #-64]!
@@ -552,20 +575,18 @@
     stp x20, x21, [sp, #16]
     stp x22, x23, [sp, #32]
     stp x24, x25, [sp, #48]
-    mov w21, w1                     // pipe_mode
+    mov w21, w1                 // pipe_mode
     ldr x9, [x19, #XG_INLINE_DEPTH]
     cbnz x9, .Lx_ti_no
-    bl .Lx_find_fn_entry
-    cbz x0, .Lx_ti_no
-    mov x20, x0                     // FnEntry*
+    mov x20, x0                 // FnEntry*
     ldr x9, [x20, #XG_FN_RET_EXPR_POS]
     cbz x9, .Lx_ti_no
-    ldr w22, [x20, #XG_FN_NPARAMS]
+    ldrh w22, [x20, #XG_FN_NPARAMS]
     cmp w22, w21
     b.lo .Lx_ti_no
     cmp w22, #4
     b.hi .Lx_ti_no
-    ldr x23, [x19, #XG_NLOCALS]     // old_nlocals
+    ldr x23, [x19, #XG_NLOCALS] // old_nlocals
     uxtw x9, w22
     add x10, x23, x9
     cmp x10, #XG_MAX_LOCALS
@@ -585,10 +606,10 @@
     add x11, x11, #1
     b 1b
 2:
-    mov w24, #0                     // idx
+    mov w24, #0                 // idx
     cbz w21, 3f
     mov w0, w23
-    bl .Lx_emit_store
+    bl .Lx_store_inline_arg
     mov w24, #1
 3:
     bl .Lx_peek_kind
@@ -599,7 +620,7 @@
     cmp w24, w22
     b.hs 41f
     add w0, w23, w24
-    bl .Lx_emit_store
+    bl .Lx_store_inline_arg
 41:
     add w24, w24, #1
     mov w0, #TOK_COMMA
@@ -614,8 +635,8 @@
     str x9, [x19, #XG_ERR]
 51:
     // Save caller pos & loc_start; increment inline depth
-    ldr x24, [x19, #XG_POS]         // caller_pos
-    ldr x25, [x19, #XG_LOC_START]   // old_loc_start
+    ldr x24, [x19, #XG_POS]     // caller_pos
+    ldr x25, [x19, #XG_LOC_START] // old_loc_start
     mov x9, #1
     str x9, [x19, #XG_INLINE_DEPTH]
 
@@ -624,14 +645,14 @@
     str x9, [x19, #XG_POS]
     mov w0, #TOK_LPAREN
     bl .Lx_expect
-    mov w21, #0                     // j
+    mov w21, #0                 // j
 6:
     cmp w21, w22
     b.hs 7f
     mov w0, #TOK_KW_MUT
     bl .Lx_match
     bl .Lx_cur_tok
-    ldr x9, [x0, #TOK_VAL_OFF]      // param hash
+    ldr x9, [x0, #TOK_VAL_OFF]  // param hash
     bl .Lx_adv
     stp x9, xzr, [sp, #-16]!
     mov x0, #-1
@@ -653,7 +674,10 @@
     str w10, [x12, #XG_LOC_SLOT]
     mov w13, #1
     str w13, [x12, #XG_LOC_MUT]
+    cmp x1, #-1
+    b.eq .Lx_inferred_arg
     str x1, [x12, #XG_LOC_SID]
+.Lx_inferred_arg:
     add w21, w21, #1
     mov w0, #TOK_COMMA
     bl .Lx_match
@@ -670,6 +694,11 @@
     str x24, [x19, #XG_POS]
     str xzr, [x19, #XG_INLINE_DEPTH]
     ldrsw x0, [x20, #XG_FN_RETSID]
+    cmp x0, #XG_F64
+    b.ne .Lx_inline_type
+    bl .Lx_promote_result
+    b 8f
+.Lx_inline_type:
     cmp x0, #0
     b.lt 8f
     str x0, [x19, #XG_LAST_SID]
@@ -717,6 +746,7 @@
 
 // Skip type annotation (`fn(...) -> T`, `Ident<...>`, `Ident`), returns x0 = struct_id or -1
 .Lx_skip_type:
+    XG_STACK_GUARD
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     str x20, [sp, #16]
@@ -737,6 +767,19 @@
     b.ne 8b
     bl .Lx_cur_tok
     ldr x20, [x0, #TOK_VAL_OFF]
+    ldr w9, [x0, #TOK_LEN_OFF]
+    cmp w9, #5
+    b.ne .Lx_named_type
+    ldr x0, [x0, #TOK_PTR_OFF]
+    adrp x1, .Lxf_name@PAGE
+    add x1, x1, .Lxf_name@PAGEOFF
+    mov w2, #5
+    bl _memcmp
+    cbnz w0, .Lx_named_type
+    bl .Lx_adv
+    mov x0, #XG_F64
+    b 9f
+.Lx_named_type:
     bl .Lx_adv
     bl .Lx_peek_kind
     cmp w0, #TOK_LT
@@ -798,7 +841,7 @@
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     str x20, [sp, #16]
-    mov w20, #0                     // bracket depth
+    mov w20, #0                 // bracket depth
 1:
     bl .Lx_peek_kind
     cbz w0, 9f
@@ -917,13 +960,33 @@
 .Lx_parse_call_args:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
-    str x20, [sp, #16]
+    stp x20, x21, [sp, #16]
     mov w20, w0
+    mov w21, #0
+    b .Lx_args_loop
+
+// w0 = pipe mode, w1 = bit mask of parameters requiring float promotion.
+.Lx_direct_args:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    mov w20, w0
+    mov w21, w1
+    cbz w20, .Lx_args_loop
+    tbz w21, #0, .Lx_pipe_push
+    bl .Lx_promote_result
+.Lx_pipe_push:
+    x64_text .Lx_push_rax
+.Lx_args_loop:
     bl .Lx_peek_kind
     cmp w0, #TOK_RPAREN
     b.eq 2f
 1:
     bl .Lx_expr
+    lsr w9, w21, w20
+    tbz w9, #0, .Lx_arg_push
+    bl .Lx_promote_result
+.Lx_arg_push:
     adrp x0, .Lx_push_rax@PAGE
     add x0, x0, .Lx_push_rax@PAGEOFF
     bl .Lx_puts
@@ -936,7 +999,8 @@
     bl .Lx_expect
     mov w0, w20
     bl .Lx_pop_args
-    ldr x20, [sp, #16]
+    mov w0, w20
+    ldp x20, x21, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
 
@@ -952,20 +1016,21 @@
     str xzr, [x19, #XG_LOOP_DEPTH]
     mov w0, #TOK_LPAREN
     bl .Lx_expect
-    mov w20, #0                     // param_idx
+    mov w20, #0                 // param_idx
 1:
     bl .Lx_peek_kind
     cmp w0, #TOK_RPAREN
     b.eq 9f
+    cbz w0, 9f                  // truncated list
     mov w0, #TOK_KW_MUT
     bl .Lx_match
-    mov w21, w0                     // is_mut
+    mov w21, w0                 // is_mut
     bl .Lx_cur_tok
     ldr x0, [x0, #TOK_VAL_OFF]
     mov w1, w21
     bl .Lx_add_local
-    mov w21, w0                     // slot
-    mov x22, x1                     // LocalEntry*
+    mov w21, w0                 // slot
+    mov x22, x1                 // LocalEntry*
     bl .Lx_adv
     mov w0, #TOK_COLON
     bl .Lx_match
@@ -1138,7 +1203,7 @@
     add x2, x2, #1
 .Lx_peek_prec_ok:
     cmp x2, x3
-    b.hs 8f                         // EOF after operand -> always safe
+    b.hs 8f                     // EOF after operand -> always safe
     add x5, x4, x2, lsl #5
     ldr w6, [x5, #TOK_KIND_OFF]
     ldr w7, [x5, #TOK_EXTRA_OFF]
@@ -1216,6 +1281,9 @@
     ldr x0, [x5, #TOK_VAL_OFF]
     bl .Lx_find_local
     cbz x0, 9f
+    ldr x9, [x0, #XG_LOC_SID]
+    cmp x9, #XG_F64
+    b.eq 9f
     ldr w0, [x0, #XG_LOC_SLOT]
     bl .Lx_slot_reg_name
     cbz x0, 9f
@@ -1413,8 +1481,15 @@
     str x9, [x19, #XG_LAST_SID]
 
     bl .Lx_peek_kind
+    cmp w0, #TOK_FLOAT
+    b.ne .Lx_check_int
+    mov x9, #XG_F64
+    str x9, [x19, #XG_LAST_SID]
+    b .Lx_literal_bits
+.Lx_check_int:
     cmp w0, #TOK_INT
     b.ne 1f
+.Lx_literal_bits:
     bl .Lx_cur_tok
     ldr x20, [x0, #TOK_VAL_OFF]
     bl .Lx_adv
@@ -1503,7 +1578,7 @@
     cmp w0, #TOK_IDENT
     b.ne .Lx_prim_err
     bl .Lx_cur_tok
-    mov x20, x0                     // ident tok
+    mov x20, x0                 // ident tok
     bl .Lx_adv
     bl .Lx_peek_kind
     cmp w0, #TOK_LBRACE
@@ -1513,7 +1588,7 @@
     cmp x0, #0
     b.lt 40f
     // Struct literal: StructName { field: expr, ... }
-    mov x21, x0                     // sid
+    mov x21, x0                 // sid
     bl .Lx_adv                      // consume '{'
     add x2, x19, #XG_STRUCTS_OFF
     mov x3, #XG_ST_SIZE
@@ -1538,7 +1613,7 @@
     b.eq 404f
     cbz w0, .Lx_prim_err
     bl .Lx_cur_tok
-    mov x22, x0                     // field tok
+    mov x22, x0                 // field tok
     mov w0, #TOK_IDENT
     bl .Lx_expect
     mov w0, #TOK_COLON
@@ -1548,7 +1623,7 @@
     bl .Lx_find_struct_field
     cmp x0, #0
     b.lt .Lx_prim_err
-    lsl x22, x0, #3                 // field byte offset
+    lsl x22, x0, #3             // field byte offset
     bl .Lx_expr
     adrp x0, .Lx_st_fld0@PAGE
     add x0, x0, .Lx_st_fld0@PAGEOFF
@@ -1597,13 +1672,13 @@
     cbnz w0, .Lx_user_call
 
     bl .Lx_cur_tok
-    mov x21, x0                     // str tok
+    mov x21, x0                 // str tok
     mov w0, #TOK_STRING
     bl .Lx_expect
     mov w0, #TOK_COMMA
     bl .Lx_match
     cbz w0, 41f
-    bl .Lx_expr                     // in0 -> %rax
+    bl .Lx_expr                 // in0 -> %rax
 41:
     mov w0, #TOK_RPAREN
     bl .Lx_expect
@@ -1639,24 +1714,8 @@
     str x9, [x19, #XG_LAST_SID]
     b .Lx_prim_done
 50:
-    ldr x0, [x20, #TOK_VAL_OFF]
-    mov w1, #0
-    bl .Lx_try_inline_call
-    cbnz w0, .Lx_prim_done
     mov w0, #0
-    bl .Lx_parse_call_args
-    adrp x0, .Lx_call_pre@PAGE
-    add x0, x0, .Lx_call_pre@PAGEOFF
-    bl .Lx_puts
-    ldr x0, [x20, #TOK_PTR_OFF]
-    ldr w1, [x20, #TOK_LEN_OFF]
-    bl .Lx_putbuf
-    adrp x0, .Lx_nl@PAGE
-    add x0, x0, .Lx_nl@PAGEOFF
-    bl .Lx_puts
-    ldr x0, [x20, #TOK_VAL_OFF]
-    bl .Lx_find_fn_retsid
-    str x0, [x19, #XG_LAST_SID]
+    bl .Lx_named_call
     b .Lx_prim_done
 
 .Lx_prim_err:
@@ -1672,7 +1731,7 @@
     b.ne 7f
     bl .Lx_adv
     bl .Lx_cur_tok
-    mov x20, x0                     // field tok
+    mov x20, x0                 // field tok
     mov w0, #TOK_IDENT
     bl .Lx_expect
     ldr x0, [x19, #XG_LAST_SID]
@@ -1728,12 +1787,20 @@
     ret
 
 .Lx_unary:
+    XG_STACK_GUARD
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     mov w0, #TOK_MINUS
     bl .Lx_match
     cbz w0, 1f
     bl .Lx_unary
+    ldr x9, [x19, #XG_LAST_SID]
+    cmp x9, #XG_F64
+    b.ne .Lx_int_neg
+    x64_text .Lxf_neg
+    ldp x29, x30, [sp], #16
+    ret
+.Lx_int_neg:
     adrp x0, .Lx_neg@PAGE
     add x0, x0, .Lx_neg@PAGEOFF
     bl .Lx_puts
@@ -1788,6 +1855,9 @@
 2:
     mov w20, w0
     bl .Lx_adv
+    ldr x9, [x19, #XG_LAST_SID]
+    cmp x9, #XG_F64
+    b.eq 25f
     cmp w20, #TOK_STAR
     b.ne 25f
     mov w0, #0
@@ -1878,6 +1948,7 @@
     str x9, [x19, #XG_LAST_SID]
     b 1b
 25:
+    ldr x21, [x19, #XG_LAST_SID]
     adrp x0, .Lx_push_rax@PAGE
     add x0, x0, .Lx_push_rax@PAGEOFF
     bl .Lx_puts
@@ -1885,6 +1956,8 @@
     adrp x0, .Lx_pop_rcx@PAGE
     add x0, x0, .Lx_pop_rcx@PAGEOFF
     bl .Lx_puts
+    bl .Lx_scalar_pair
+    cbnz w0, 1b
     mov x9, #-1
     str x9, [x19, #XG_LAST_SID]
     cmp w20, #TOK_STAR
@@ -1923,6 +1996,9 @@
 2:
     mov w20, w0
     bl .Lx_adv
+    ldr x9, [x19, #XG_LAST_SID]
+    cmp x9, #XG_F64
+    b.eq 25f
     mov w0, #1
     bl .Lx_peek_imm32
     cbz w0, 23f
@@ -1971,6 +2047,7 @@
     str x9, [x19, #XG_LAST_SID]
     b 1b
 25:
+    ldr x21, [x19, #XG_LAST_SID]
     adrp x0, .Lx_push_rax@PAGE
     add x0, x0, .Lx_push_rax@PAGEOFF
     bl .Lx_puts
@@ -1978,6 +2055,8 @@
     adrp x0, .Lx_pop_rcx@PAGE
     add x0, x0, .Lx_pop_rcx@PAGEOFF
     bl .Lx_puts
+    bl .Lx_scalar_pair
+    cbnz w0, 1b
     mov x9, #-1
     str x9, [x19, #XG_LAST_SID]
     cmp w20, #TOK_PLUS
@@ -2126,11 +2205,16 @@
     bl .Lx_match
     cbz w0, 9f
     bl .Lx_cur_tok
-    mov x20, x0                     // pipe target ident
+    mov x20, x0                 // pipe target ident
     mov w0, #TOK_IDENT
     bl .Lx_expect
     mov w0, #TOK_LPAREN
-    bl .Lx_expect
+    bl .Lx_match
+    cbnz w0, .Lx_pipe_args
+    mov w0, #2                  // bare scalar conversion
+    bl .Lx_named_call
+    b 1b
+.Lx_pipe_args:
     ldr x0, [x20, #TOK_VAL_OFF]
     bl .Lx_find_local
     cbz x0, 2f
@@ -2150,27 +2234,8 @@
     str x9, [x19, #XG_LAST_SID]
     b 1b
 2:
-    ldr x0, [x20, #TOK_VAL_OFF]
-    mov w1, #1
-    bl .Lx_try_inline_call
-    cbnz w0, 1b
-    adrp x0, .Lx_push_rax@PAGE
-    add x0, x0, .Lx_push_rax@PAGEOFF
-    bl .Lx_puts
-    mov w0, #1                      // arg0 already pushed
-    bl .Lx_parse_call_args
-    adrp x0, .Lx_call_pre@PAGE
-    add x0, x0, .Lx_call_pre@PAGEOFF
-    bl .Lx_puts
-    ldr x0, [x20, #TOK_PTR_OFF]
-    ldr w1, [x20, #TOK_LEN_OFF]
-    bl .Lx_putbuf
-    adrp x0, .Lx_nl@PAGE
-    add x0, x0, .Lx_nl@PAGEOFF
-    bl .Lx_puts
-    ldr x0, [x20, #TOK_VAL_OFF]
-    bl .Lx_find_fn_retsid
-    str x0, [x19, #XG_LAST_SID]
+    mov w0, #1
+    bl .Lx_named_call
     b 1b
 9:
     ldr x20, [sp, #16]
@@ -2202,6 +2267,9 @@
 2:
     mov w20, w0
     bl .Lx_adv
+    ldr x9, [x19, #XG_LAST_SID]
+    cmp x9, #XG_F64
+    b.eq 25f
     mov w0, #3
     bl .Lx_peek_imm32
     cbz w0, 24f
@@ -2232,6 +2300,7 @@
     bl .Lx_puts
     b 26f
 25:
+    ldr x21, [x19, #XG_LAST_SID]
     adrp x0, .Lx_push_rax@PAGE
     add x0, x0, .Lx_push_rax@PAGEOFF
     bl .Lx_puts
@@ -2239,6 +2308,8 @@
     adrp x0, .Lx_pop_rcx@PAGE
     add x0, x0, .Lx_pop_rcx@PAGEOFF
     bl .Lx_puts
+    bl .Lx_scalar_pair
+    cbnz w0, 1b
     adrp x0, .Lx_cmp_pre@PAGE
     add x0, x0, .Lx_cmp_pre@PAGEOFF
     bl .Lx_puts
@@ -2347,9 +2418,9 @@
     cbz w0, 9f
     str xzr, [x19, #XG_BRZ_LBL]
     bl .Lx_next_lbl
-    mov x20, x0                     // false_lbl
+    mov x20, x0                 // false_lbl
     bl .Lx_next_lbl
-    mov x21, x0                     // end_lbl
+    mov x21, x0                 // end_lbl
     adrp x0, .Lx_jz_pre@PAGE
     add x0, x0, .Lx_jz_pre@PAGEOFF
     bl .Lx_puts
@@ -2396,9 +2467,9 @@
     cbz w0, 9f
     str xzr, [x19, #XG_BRZ_LBL]
     bl .Lx_next_lbl
-    mov x20, x0                     // true_lbl
+    mov x20, x0                 // true_lbl
     bl .Lx_next_lbl
-    mov x21, x0                     // end_lbl
+    mov x21, x0                 // end_lbl
     adrp x0, .Lx_jnz_pre@PAGE
     add x0, x0, .Lx_jnz_pre@PAGEOFF
     bl .Lx_puts
@@ -2435,6 +2506,7 @@
     ret
 
 .Lx_expr:
+    XG_STACK_GUARD
     b .Lx_logic_or
 
 // x0 = label_tok or 0, w1 = 0 (while) or 1 (loop)
@@ -2444,15 +2516,15 @@
     stp x20, x21, [sp, #16]
     stp x22, x23, [sp, #32]
     str x24, [sp, #48]
-    mov x22, x0                     // label_tok
-    mov w24, w1                     // is_loop
+    mov x22, x0                 // label_tok
+    mov w24, w1                 // is_loop
     ldr x23, [x19, #XG_LOOP_DEPTH]
     cmp x23, #XG_MAX_LOOPS
     b.hs 9f
     bl .Lx_next_lbl
-    mov x20, x0                     // head_lbl
+    mov x20, x0                 // head_lbl
     bl .Lx_next_lbl
-    mov x21, x0                     // end_lbl
+    mov x21, x0                 // end_lbl
     add x9, x19, #XG_LOOPS_OFF
     add x9, x9, x23, lsl #5
     str x22, [x9, #XG_LP_TOK]
@@ -2512,9 +2584,9 @@
     mov x29, sp
     stp x20, x21, [sp, #16]
     stp x22, x23, [sp, #32]
-    mov w20, w0                     // is_continue
+    mov w20, w0                 // is_continue
     bl .Lx_adv                      // consume 'break' or 'continue'
-    mov x21, #0                     // label_tok
+    mov x21, #0                 // label_tok
     bl .Lx_peek_kind
     cmp w0, #TOK_IDENT
     b.ne 1f
@@ -2685,6 +2757,7 @@
 // Statement Codegen
 // =========================================================================
 .Lx_stmt:
+    XG_STACK_GUARD
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x20, x21, [sp, #16]
@@ -2736,7 +2809,7 @@
     mov x20, x0
     mov w0, #TOK_IDENT
     bl .Lx_expect
-    mov x22, #-1                    // decl_sid
+    mov x22, #-1                // decl_sid
     mov w0, #TOK_COLON
     bl .Lx_match
     cbz w0, 13f
@@ -2746,9 +2819,13 @@
     mov w0, #TOK_EQ
     bl .Lx_expect
     bl .Lx_expr
+    cmp x22, #XG_F64
+    b.ne .Lx_bind_type
+    bl .Lx_promote_result
+.Lx_bind_type:
     ldr x9, [x19, #XG_LAST_SID]
-    cmp x9, #0
-    csel x22, x9, x22, ge
+    cmp x9, #-1
+    csel x22, x9, x22, ne
     ldr x0, [x20, #TOK_VAL_OFF]
     mov w1, w21
     bl .Lx_add_local
@@ -2764,6 +2841,11 @@
     b.ne 3f
     bl .Lx_adv
     bl .Lx_expr
+    ldr x9, [x19, #XG_RETURN_TYPE]
+    cmp x9, #XG_F64
+    b.ne .Lx_return_ready
+    bl .Lx_promote_result
+.Lx_return_ready:
     adrp x0, .Lx_epi@PAGE
     add x0, x0, .Lx_epi@PAGEOFF
     bl .Lx_puts
@@ -2790,9 +2872,9 @@
     b.ne 5f
     bl .Lx_adv
     bl .Lx_next_lbl
-    mov x20, x0                     // else_lbl
+    mov x20, x0                 // else_lbl
     bl .Lx_next_lbl
-    mov x21, x0                     // end_lbl
+    mov x21, x0                 // end_lbl
     mov x0, x20
     bl .Lx_cond_jz
     mov w0, #TOK_LBRACE
@@ -2880,12 +2962,31 @@
     bl .Lx_find_local
     cbz x0, 69f
     ldr w1, [x0, #XG_LOC_MUT]
-    cbz w1, 69f                     // immutable `let` binding!
-    mov x20, x0                     // LocalEntry*
+    cbz w1, 69f                 // immutable `let` binding!
+    mov x20, x0                 // LocalEntry*
     bl .Lx_adv
     bl .Lx_adv
     cmp w21, #TOK_EQ
     b.eq 65f
+    ldr x9, [x20, #XG_LOC_SID]
+    cmp x9, #XG_F64
+    b.ne .Lx_int_update
+    cmp w21, #TOK_PLUS_EQ
+    b.lo 69f
+    cmp w21, #TOK_SLASH_EQ
+    b.hi 69f
+    ldr w0, [x20, #XG_LOC_SLOT]
+    bl .Lx_emit_load
+    x64_text .Lx_push_rax
+    bl .Lx_expr
+    x64_text .Lx_pop_rcx
+    stp x20, x21, [sp, #-16]!
+    sub w20, w21, #(TOK_PLUS_EQ - TOK_PLUS)
+    mov x21, #XG_F64
+    bl .Lx_scalar_pair
+    ldp x20, x21, [sp], #16
+    b 66f
+.Lx_int_update:
     // Register-backed var += / -= fast paths (0 stack ops)
     cmp w21, #TOK_PLUS_EQ
     b.eq 610f
@@ -2895,7 +2996,7 @@
     ldr w0, [x20, #XG_LOC_SLOT]
     bl .Lx_slot_reg_name
     cbz x0, 619f
-    mov x22, x0                     // reg_name
+    mov x22, x0                 // reg_name
     mov w0, #4
     bl .Lx_peek_imm32
     cbz w0, 615f
@@ -2924,6 +3025,9 @@
     b .Lx_stmt_done
 615:
     bl .Lx_expr
+    ldr x9, [x19, #XG_LAST_SID]
+    cmp x9, #XG_F64
+    b.eq 69f
     cmp w21, #TOK_PLUS_EQ
     b.ne 616f
     adrp x0, .Lx_addq_rax@PAGE
@@ -2947,11 +3051,31 @@
     add x0, x0, .Lx_push_rax@PAGEOFF
     bl .Lx_puts
     bl .Lx_expr
+    ldr x9, [x19, #XG_LAST_SID]
+    cmp x9, #XG_F64
+    b.eq 69f
     mov w0, w21
     bl .Lx_emit_compound_op
     b 66f
 65:
     bl .Lx_expr
+    // A number keeps its declared type on every path: an int converts for
+    // a float variable, a float does not fit an int one.
+    ldr x9, [x20, #XG_LOC_SID]
+    cmp x9, #0
+    b.ge 66f
+    cmp x9, #XG_F64
+    b.ne 650f
+    bl .Lx_promote_result
+    ldr x9, [x19, #XG_LAST_SID]
+    cmp x9, #XG_F64
+    b.ne 69f
+    b 66f
+650:
+    ldr x9, [x19, #XG_LAST_SID]
+    cmp x9, #XG_F64
+    b.eq 69f
+    str x9, [x20, #XG_LOC_SID]
 66:
     ldr w0, [x20, #XG_LOC_SLOT]
     bl .Lx_emit_store
@@ -2961,17 +3085,17 @@
     // Look ahead for `ident.field (= | op=) expr`
     ldr x25, [x19, #XG_POS]
     bl .Lx_cur_tok
-    mov x20, x0                     // var tok
-    bl .Lx_adv                      // consume var
+    mov x20, x0                 // var tok
+    bl .Lx_adv                  // consume var
     bl .Lx_adv                      // consume '.'
     bl .Lx_peek_kind
     cmp w0, #TOK_IDENT
     b.ne 679f
     bl .Lx_cur_tok
-    mov x22, x0                     // field tok
-    bl .Lx_adv                      // consume field
+    mov x22, x0                 // field tok
+    bl .Lx_adv                  // consume field
     bl .Lx_peek_kind
-    mov w21, w0                     // op
+    mov w21, w0                 // op
     bl .Lx_is_assign_op
     cbz w0, 679f
 
@@ -2980,14 +3104,14 @@
     cbz x0, 69f
     ldr w1, [x0, #XG_LOC_MUT]
     cbz w1, 69f
-    ldr w23, [x0, #XG_LOC_SLOT]     // var slot
-    ldr x0, [x0, #XG_LOC_SID]       // preferred sid
-    ldr x1, [x22, #TOK_VAL_OFF]     // field hash
+    ldr w23, [x0, #XG_LOC_SLOT] // var slot
+    ldr x0, [x0, #XG_LOC_SID]   // preferred sid
+    ldr x1, [x22, #TOK_VAL_OFF] // field hash
     bl .Lx_resolve_field_offset
     cmp x0, #0
     b.lt 69f
-    mov x24, x0                     // byte offset
-    bl .Lx_adv                      // consume assign op
+    mov x24, x0                 // byte offset
+    bl .Lx_adv                  // consume assign op
     cmp w21, #TOK_EQ
     b.eq 671f
     // Load current field into %rax and push
@@ -3030,7 +3154,7 @@
 68:
     bl .Lx_cur_tok
     mov x20, x0
-    bl .Lx_adv                      // consume label ident
+    bl .Lx_adv                  // consume label ident
     bl .Lx_adv                      // consume ':'
     bl .Lx_peek_kind
     cmp w0, #TOK_KW_WHILE
@@ -3066,30 +3190,47 @@
 // =========================================================================
 .globl _rush_x64_emit_asm
 _rush_x64_emit_asm:
+    mov w3, #1
+.private_extern _rush_x64_emit_fd
+_rush_x64_emit_fd:
+    // Keep the descriptor per invocation. Never redirect process stdout.
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     str x23, [sp, #48]
 
-    mov x20, x0                     // src
-    mov x21, x1                     // len
+    str w3, [sp, #56]
+    mov x20, x0                 // src
+    mov x21, x1                 // len
 
     mov x0, #1
     mov x1, #XG_SIZE
     bl _calloc
     cbz x0, .Lxg_fail_early
     mov x19, x0
+    ldr w9, [sp, #56]
+    str w9, [x19, #XG_OUTPUT_FD]
     mov x9, #-1
     str x9, [x19, #XG_LAST_SID]
 
-    // Reuse shared lexer from src/lexer.S!
+    // Reuse shared lexer from src/compiler/lexer.S!
     mov x0, x20
     mov x1, x21
     add x2, x19, #XG_TOKS
     add x3, x19, #XG_TOK_CNT
     bl _rush_lex
     cbnz w0, .Lxg_clean_state
+
+    // Arm XG_STACK_GUARD: this frame is what .Lx_abort unwinds to.
+    str x29, [x19, #XG_ABORT_FP]
+    mov x9, #XG_ABORT_REGS
+    add x9, x19, x9
+    stp x24, x25, [x9]
+    stp x26, x27, [x9, #16]
+    str x28, [x9, #32]
+    bl _rush_stack_limit
+    str x0, [x19, #XG_STACK_LIMIT]
 
     adrp x0, .Lx_hdr@PAGE
     add x0, x0, .Lx_hdr@PAGEOFF
@@ -3113,7 +3254,7 @@ _rush_x64_emit_asm:
 .Lxg_reg_struct:
     bl .Lx_adv                      // 'struct'
     bl .Lx_cur_tok
-    ldr x20, [x0, #TOK_VAL_OFF]     // struct name hash
+    ldr x20, [x0, #TOK_VAL_OFF] // struct name hash
     mov w0, #TOK_IDENT
     bl .Lx_expect
     bl .Lx_skip_angle
@@ -3125,7 +3266,7 @@ _rush_x64_emit_asm:
     add x22, x19, #XG_STRUCTS_OFF
     mov x9, #XG_ST_SIZE
     mul x9, x21, x9
-    add x22, x22, x9                // Struct entry*
+    add x22, x22, x9            // Struct entry*
     str x20, [x22, #XG_ST_HASH]
     str xzr, [x22, #XG_ST_NFIELDS]
     add x9, x21, #1
@@ -3140,7 +3281,7 @@ _rush_x64_emit_asm:
     b.eq 05f
     cbz w0, 05f
     bl .Lx_cur_tok
-    ldr x20, [x0, #TOK_VAL_OFF]     // field hash
+    ldr x20, [x0, #TOK_VAL_OFF] // field hash
     mov w0, #TOK_IDENT
     bl .Lx_expect
     mov w0, #TOK_COLON
@@ -3182,15 +3323,15 @@ _rush_x64_emit_asm:
 .Lxg_reg_fn:
     bl .Lx_adv                      // 'fn'
     bl .Lx_cur_tok
-    ldr x20, [x0, #TOK_VAL_OFF]     // fn hash
+    ldr x20, [x0, #TOK_VAL_OFF] // fn hash
     mov w0, #TOK_IDENT
     bl .Lx_expect
     ldr x9, [x19, #XG_POS]          // par_pos at '('
-    stp x9, xzr, [sp, #-16]!        // save par_pos
+    stp x9, xzr, [sp, #-16]!    // save par_pos
     mov w0, #TOK_LPAREN
     bl .Lx_expect
-    mov w22, #0                     // nparams
-    mov w23, #1                     // inlineable_params
+    mov w22, #0                 // nparams
+    mov w23, #1                 // inlineable_params
 061:
     bl .Lx_peek_kind
     cmp w0, #TOK_RPAREN
@@ -3207,6 +3348,15 @@ _rush_x64_emit_asm:
     bl .Lx_match
     cbz w0, 0621f
     bl .Lx_skip_type
+    cmp x0, #XG_F64
+    b.ne 0621f
+    // Typed float calls go through the shared argument conversion path.
+    mov w23, #0
+    mov w9, #1
+    lsl w9, w9, w22
+    ldr w10, [sp, #8]
+    orr w10, w10, w9
+    str w10, [sp, #8]
 0621:
     add w22, w22, #1
     mov w0, #TOK_COMMA
@@ -3219,7 +3369,7 @@ _rush_x64_emit_asm:
     b.ls 064f
     mov w23, #0
 064:
-    mov x21, #-1                    // ret_sid
+    mov x21, #-1                // ret_sid
     mov w0, #TOK_ARROW
     bl .Lx_match
     cbz w0, 07f
@@ -3228,9 +3378,9 @@ _rush_x64_emit_asm:
 07:
     // Inspect body for single `{ return <expr> }`
     stp x22, x23, [sp, #-16]!
-    ldr x9, [x19, #XG_POS]          // lbrace_pos
+    ldr x9, [x19, #XG_POS]      // lbrace_pos
     stp x9, xzr, [sp, #-16]!
-    mov x22, #0                     // ret_expr_pos_plus1 (0 = not inlineable)
+    mov x22, #0                 // ret_expr_pos_plus1 (0 = not inlineable)
     cbz w23, 79f
     mov w0, #TOK_LBRACE
     bl .Lx_match
@@ -3239,8 +3389,8 @@ _rush_x64_emit_asm:
     mov w0, #TOK_KW_RETURN
     bl .Lx_match
     cbz w0, 79f
-    ldr x23, [x19, #XG_POS]         // expr_pos
-    mov w9, #0                      // paren depth
+    ldr x23, [x19, #XG_POS]     // expr_pos
+    mov w9, #0                  // paren depth
 71:
     bl .Lx_peek_kind
     cbz w0, 79f
@@ -3260,7 +3410,7 @@ _rush_x64_emit_asm:
     bl .Lx_cur_tok
     ldr x10, [x0, #TOK_VAL_OFF]
     ldp x9, xzr, [sp], #16
-    cmp x10, x20                    // reject direct recursion
+    cmp x10, x20                // reject direct recursion
     b.eq 79f
 72:
     cbnz w9, 74f
@@ -3288,16 +3438,16 @@ _rush_x64_emit_asm:
     ldp x9, xzr, [sp], #16
     b 71b
 77:
-    add x22, x23, #1                // ret_expr_pos + 1
+    add x22, x23, #1            // ret_expr_pos + 1
 79:
-    mov x10, x22                    // ret_expr_pos_plus1
-    ldp x9, xzr, [sp], #16          // restore lbrace_pos
+    mov x10, x22                // ret_expr_pos_plus1
+    ldp x9, xzr, [sp], #16      // restore lbrace_pos
     str x9, [x19, #XG_POS]
     stp x10, xzr, [sp, #-16]!
     bl .Lx_skip_brace
-    ldp x10, xzr, [sp], #16         // ret_expr_pos_plus1
-    ldp x22, x23, [sp], #16         // nparams in w22
-    ldp x11, xzr, [sp], #16         // par_pos in x11
+    ldp x10, xzr, [sp], #16     // ret_expr_pos_plus1
+    ldp x22, x23, [sp], #16     // nparams in w22
+    ldp x11, x14, [sp], #16     // par_pos in x11
     ldr x9, [x19, #XG_NFNS]
     cmp x9, #XG_MAX_FNS
     b.hs .Lxg_fs_loop
@@ -3307,7 +3457,8 @@ _rush_x64_emit_asm:
     add x12, x12, x13
     str x20, [x12, #XG_FN_HASH]
     str w21, [x12, #XG_FN_RETSID]
-    str w22, [x12, #XG_FN_NPARAMS]
+    strh w22, [x12, #XG_FN_NPARAMS]
+    strh w14, [x12, #XG_FN_FLOAT_ARGS]
     str x11, [x12, #XG_FN_PAR_POS]
     str x10, [x12, #XG_FN_RET_EXPR_POS]
     add x9, x9, #1
@@ -3335,7 +3486,7 @@ _rush_x64_emit_asm:
 .Lxg_emit_fn:
     bl .Lx_adv                      // consume 'fn'
     bl .Lx_cur_tok
-    mov x22, x0                     // fn name tok
+    mov x22, x0                 // fn name tok
     mov w0, #TOK_IDENT
     bl .Lx_expect
     adrp x0, .Lx_fn_pre@PAGE
@@ -3348,11 +3499,14 @@ _rush_x64_emit_asm:
     add x0, x0, .Lx_colon_nl@PAGEOFF
     bl .Lx_puts
 
+    mov x9, #-1
+    str x9, [x19, #XG_RETURN_TYPE]
     bl .Lx_parse_fn_params
     mov w0, #TOK_ARROW
     bl .Lx_match
     cbz w0, 2f
     bl .Lx_skip_type
+    str x0, [x19, #XG_RETURN_TYPE]
 2:
     mov w0, #TOK_LBRACE
     bl .Lx_expect
@@ -3376,6 +3530,9 @@ _rush_x64_emit_asm:
 
     // Pass 2: emit _rush_entry (top-level statements)
 .Lxg_main_pass:
+    mov x9, #-1
+    str x9, [x19, #XG_RETURN_TYPE]
+    str x9, [x19, #XG_LAST_SID]
     str xzr, [x19, #XG_POS]
     str xzr, [x19, #XG_NLOCALS]
     str xzr, [x19, #XG_LOC_START]
@@ -3393,6 +3550,15 @@ _rush_x64_emit_asm:
     cbnz x0, .Lxg_main_done
     b .Lxg_main_loop
 .Lxg_main_done:
+    ldr x9, [x19, #XG_LAST_SID]
+    cmp x9, #XG_F64
+    b.ne .Lxg_int_result
+    x64_text .Lxf_return
+    x64_text .Lxf_kind
+    b .Lxg_entry_ret
+.Lxg_int_result:
+    x64_text .Lxi_kind
+.Lxg_entry_ret:
     adrp x0, .Lx_epi@PAGE
     add x0, x0, .Lx_epi@PAGEOFF
     bl .Lx_puts
@@ -3452,10 +3618,22 @@ _rush_x64_emit_asm:
     add x20, x20, #1
     b .Lxg_lam_loop
 
+// Target of XG_STACK_GUARD. The frames between the faulting routine and the
+// driver own nothing: the token array and the X64Gen are released below.
+.Lx_abort:
+    mov x0, #1
+    str x0, [x19, #XG_ERR]
+    mov x9, #XG_ABORT_REGS
+    add x9, x19, x9
+    ldp x24, x25, [x9]
+    ldp x26, x27, [x9, #16]
+    ldr x28, [x9, #32]
+    ldr x29, [x19, #XG_ABORT_FP]
+    mov sp, x29
 .Lxg_finish:
     ldr x0, [x19, #XG_ERR]
     cmp x0, #0
-    cset w22, eq                    // 1 if ok, 0 if err
+    cset w22, eq                // 1 if ok, 0 if err
 
     ldr x0, [x19, #XG_TOKS]
     bl _free

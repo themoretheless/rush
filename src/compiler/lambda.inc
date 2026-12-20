@@ -87,7 +87,7 @@
     str x28, [sp, #80]
 
     // 1. Non-destructive lookahead for `(` [IDENT `:` Type [`,` IDENT `:` Type]] `)` `=>`
-    ldr x20, [x19, #COMP_POS]       // start_pos
+    ldr x20, [x19, #COMP_POS]   // start_pos
     ldr x21, [x19, #COMP_PENDING_GT]
     str x20, [sp, #96]
 
@@ -135,55 +135,55 @@
     str x21, [x19, #COMP_PENDING_GT]
 
     bl .Ladvance                    // consume '('
-    str wzr, [sp, #104]             // nparams = 0
-    str xzr, [sp, #112]             // p0_tok = 0
-    str wzr, [sp, #120]             // p0_ty = 0
-    str wzr, [sp, #124]             // p1_ty = 0
-    str xzr, [sp, #128]             // p1_tok = 0
+    str wzr, [sp, #104]         // nparams = 0
+    str xzr, [sp, #112]         // p0_tok = 0
+    str wzr, [sp, #120]         // p0_ty = 0
+    str wzr, [sp, #124]         // p1_ty = 0
+    str xzr, [sp, #128]         // p1_tok = 0
     bl .Lpeek_kind
     cmp w0, #TOK_RPAREN
     b.eq 2f
 
     bl .Lcur_tok
-    str x0, [sp, #112]              // p0_tok
-    bl .Ladvance                    // consume p0 name
+    str x0, [sp, #112]          // p0_tok
+    bl .Ladvance                // consume p0 name
     bl .Ladvance                    // consume ':'
     bl .Lparse_type
-    str w0, [sp, #120]              // p0_ty
+    str w0, [sp, #120]          // p0_ty
     ldr x9, [x19, #COMP_ERR]
     cbnz x9, .Ltl_err
     mov w9, #1
-    str w9, [sp, #104]              // nparams = 1
+    str w9, [sp, #104]          // nparams = 1
 
     bl .Lpeek_kind
     cmp w0, #TOK_COMMA
     b.ne 2f
     bl .Ladvance                    // consume ','
     bl .Lcur_tok
-    str x0, [sp, #128]              // p1_tok
-    bl .Ladvance                    // consume p1 name
+    str x0, [sp, #128]          // p1_tok
+    bl .Ladvance                // consume p1 name
     bl .Ladvance                    // consume ':'
     bl .Lparse_type
-    str w0, [sp, #124]              // p1_ty
+    str w0, [sp, #124]          // p1_ty
     ldr x9, [x19, #COMP_ERR]
     cbnz x9, .Ltl_err
     mov w9, #2
-    str w9, [sp, #104]              // nparams = 2
+    str w9, [sp, #104]          // nparams = 2
 2:
     bl .Ladvance                    // consume ')'
     bl .Ladvance                    // consume '=>'
 
     ldr x9, [x19, #COMP_POS]
-    str x9, [sp, #136]              // body_start
+    str x9, [sp, #136]          // body_start
 
     // 3. Scan body bounds & collect deduplicated enclosing local captures (up to 8)
-    str wzr, [sp, #156]             // ncaps = 0
-    mov w20, #0                     // depth_paren
-    mov w21, #0                     // depth_brack
-    mov w22, #0                     // depth_brace
-    mov w23, #0                     // prev_kind
-    mov w24, #1                     // is_first
-    mov w25, #0                     // is_block
+    str wzr, [sp, #156]         // ncaps = 0
+    mov w20, #0                 // depth_paren
+    mov w21, #0                 // depth_brack
+    mov w22, #0                 // depth_brace
+    mov w23, #0                 // prev_kind
+    mov w24, #1                 // is_first
+    mov w25, #0                 // is_block
 
     bl .Lpeek_kind
     cmp w0, #TOK_LBRACE
@@ -196,7 +196,7 @@
 
 .Ltl_scan_loop:
     bl .Lpeek_kind
-    mov w26, w0                     // cur_kind
+    mov w26, w0                 // cur_kind
     cbz w26, .Ltl_scan_eof
     cbz w25, .Ltl_scan_expr_chk
 
@@ -281,12 +281,12 @@
     b.eq .Ltl_scan_adv
 
     bl .Lcur_tok
-    mov x27, x0                     // candidate ident tok
-    ldr x1, [sp, #112]              // p0_tok
+    mov x27, x0                 // candidate ident tok
+    ldr x1, [sp, #112]          // p0_tok
     cbz x1, 4f
     bl .Llam_tok_same
     cbnz w0, .Ltl_scan_adv
-    ldr x1, [sp, #128]              // p1_tok
+    ldr x1, [sp, #128]          // p1_tok
     cbz x1, 4f
     mov x0, x27
     bl .Llam_tok_same
@@ -298,14 +298,14 @@
     bl .Lfind_local_in
     cbz x0, .Ltl_scan_adv
     ldr w9, [x0, #LOC_MUT_OFF]
-    tbnz w9, #1, .Ltl_scan_adv      // skip moved locals
-    ldr w28, [x0, #LOC_SLOT_OFF]    // slot
-    ldr w9, [x0, #LOC_TY_OFF]       // ty
+    tbnz w9, #1, .Ltl_scan_adv  // skip moved locals
+    ldr w28, [x0, #LOC_SLOT_OFF] // slot
+    ldr w9, [x0, #LOC_TY_OFF]   // ty
     stp x9, xzr, [sp, #-16]!
 
     // Deduplicate by enclosing slot
-    ldr w10, [sp, #172]             // ncaps (sp shifted by 16 -> 156+16)
-    add x11, sp, #176               // caps[0] (160+16)
+    ldr w10, [sp, #172]         // ncaps (sp shifted by 16 -> 156+16)
+    add x11, sp, #176           // caps[0] (160+16)
     mov w12, #0
 41:
     cmp w12, w10
@@ -313,7 +313,7 @@
     mov x13, #24
     mul x13, x12, x13
     add x14, x11, x13
-    ldr w15, [x14, #8]              // slot
+    ldr w15, [x14, #8]          // slot
     cmp w15, w28
     b.eq 43f
     add w12, w12, #1
@@ -322,17 +322,17 @@
     add sp, sp, #16
     b .Ltl_scan_adv
 42:
-    ldp x9, xzr, [sp], #16          // ty
-    ldr w10, [sp, #156]             // ncaps
+    ldp x9, xzr, [sp], #16      // ty
+    ldr w10, [sp, #156]         // ncaps
     cmp w10, #8
     b.hs .Ltl_scan_adv
     mov x13, #24
     mul x13, x10, x13
     add x14, sp, #160
     add x14, x14, x13
-    str x27, [x14, #0]              // tok
-    str w28, [x14, #8]              // slot
-    str w9, [x14, #12]              // raw_ty
+    str x27, [x14, #0]          // tok
+    str w28, [x14, #8]          // slot
+    str w9, [x14, #12]          // raw_ty
     add w10, w10, #1
     str w10, [sp, #156]
 
@@ -345,22 +345,22 @@
 .Ltl_scan_eof:
     cbnz w25, .Ltl_reject
 .Ltl_scan_done:
-    str w25, [sp, #108]             // is_block
+    str w25, [sp, #108]         // is_block
     ldr x9, [x19, #COMP_POS]
-    str x9, [sp, #144]              // body_end
+    str x9, [sp, #144]          // body_end
 
     // 4. Synthesize anonymous readonly functor StructDef (sid)
     ldr x20, [x19, #COMP_NSTRUCTS]
     cmp x20, #MAX_STRUCTS
     b.hs .Ltl_reject
-    str w20, [sp, #152]             // sid
+    str w20, [sp, #152]         // sid
     add x21, x19, #COMP_STRUCTS_OFF
     lsl x9, x20, #11
-    add x21, x21, x9                // StructDef*
+    add x21, x21, x9            // StructDef*
     str xzr, [x21, #SDEF_HASH_OFF]
     str xzr, [x21, #SDEF_PTR_OFF]
     str wzr, [x21, #SDEF_LEN_OFF]
-    ldr w22, [sp, #156]             // ncaps
+    ldr w22, [sp, #156]         // ncaps
     str w22, [x21, #SDEF_NFIELDS_OFF]
     str wzr, [x21, #SDEF_GEN_ID_OFF]
     str wzr, [x21, #SDEF_IS_ENUM_OFF]
@@ -381,15 +381,15 @@
     mov x9, #24
     mul x9, x23, x9
     add x24, sp, #160
-    add x24, x24, x9                // Cap*
-    ldr w0, [x24, #12]              // raw_ty
+    add x24, x24, x9            // Cap*
+    ldr w0, [x24, #12]          // raw_ty
     mov w1, #TY_CONST
     bl .Lpropagate_const
-    str w0, [x24, #16]              // bind_ty
-    ldr x25, [x24, #0]              // tok
+    str w0, [x24, #16]          // bind_ty
+    ldr x25, [x24, #0]          // tok
     add x26, x21, #SDEF_FIELDS_OFF
     lsl x9, x23, #5
-    add x26, x26, x9                // SFLD*
+    add x26, x26, x9            // SFLD*
     ldr x10, [x25, #TOK_VAL_OFF]
     ldr x11, [x25, #TOK_PTR_OFF]
     ldr w12, [x25, #TOK_LEN_OFF]
@@ -407,15 +407,12 @@
 
     // 5. Emit closure value in enclosing code (`mov x0, #0` if 0 captures, else alloc + store)
     cbnz w22, 52f
-    movz w0, #0xD280, lsl #16       // movz x0, #0 (zero cost!)
-    bl .Lemit
+    EMIT 0xD2800000             // movz x0, #0 (zero cost!)
     b 54f
 52:
     mov w0, w22
     bl .Lemit_struct_alloc
-    movz w0, #0xF81F, lsl #16
-    movk w0, #0x0FE0                // str x0, [sp, #-16]!
-    bl .Lemit
+    EMIT 0xF81F0FE0             // str x0, [sp, #-16]!
     mov w23, #0
 53:
     cmp w23, w22
@@ -424,32 +421,28 @@
     mul x9, x23, x9
     add x24, sp, #160
     add x24, x24, x9
-    ldr w0, [x24, #8]               // slot
-    ldr w25, [x24, #12]             // raw_ty
+    ldr w0, [x24, #8]           // slot
+    ldr w25, [x24, #12]         // raw_ty
     mov w1, w25
     bl .Lemit_load_local
-    movz w0, #0xF940, lsl #16
-    movk w0, #0x03E1                // ldr x1, [sp]
-    bl .Lemit
+    EMIT 0xF94003E1             // ldr x1, [sp]
     cmp w25, #TY_FLOAT
     b.eq 532f
     movz w0, #0xF900, lsl #16
-    movk w0, #0x0020                // str x0, [x1, #(i*8)]
+    movk w0, #0x0020            // str x0, [x1, #(i*8)]
     orr w0, w0, w23, lsl #10
     bl .Lemit
     b 533f
 532:
     movz w0, #0xFD00, lsl #16
-    movk w0, #0x0020                // str d0, [x1, #(i*8)]
+    movk w0, #0x0020            // str d0, [x1, #(i*8)]
     orr w0, w0, w23, lsl #10
     bl .Lemit
 533:
     add w23, w23, #1
     b 53b
 531:
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E0                // ldr x0, [sp], #16
-    bl .Lemit
+    EMIT 0xF84107E0             // ldr x0, [sp], #16
 54:
 
     // 6. Register `call` FnDef on sid & compile its FnSpec immediately
@@ -459,27 +452,27 @@
     ldr x22, [x19, #COMP_NSPECS]
     cmp x22, #MAX_SPECS
     b.hs .Ltl_reject
-    str x20, [sp, #560]             // fn_idx
-    str x22, [sp, #552]             // spec_idx
+    str x20, [sp, #560]         // fn_idx
+    str x22, [sp, #552]         // spec_idx
 
     add x23, x19, #COMP_FNS_OFF
     lsl x9, x20, #6
-    add x23, x23, x9                // FnDef*
+    add x23, x23, x9            // FnDef*
     str xzr, [x23, #FNDEF_HASH_OFF]
     adrp x9, .Ls_lam_call@PAGE
     add x9, x9, .Ls_lam_call@PAGEOFF
     str x9, [x23, #FNDEF_PTR_OFF]
     mov w9, #4
     str w9, [x23, #FNDEF_LEN_OFF]
-    mov w9, #2                      // bit 1 = lambda FnDef
+    mov w9, #2                  // bit 1 = lambda FnDef
     str w9, [x23, #FNDEF_ASYNC_OFF]
     ldr x9, [sp, #96]
     str x9, [x23, #FNDEF_TOK_OFF]
-    ldr w9, [sp, #104]              // nparams (1 or 2)
+    ldr w9, [sp, #104]          // nparams (1 or 2)
     add w9, w9, #1
     str w9, [x23, #FNDEF_NPARAMS_OFF]
     str wzr, [x23, #FNDEF_NTPARAMS_OFF]
-    ldr w10, [sp, #152]             // sid
+    ldr w10, [sp, #152]         // sid
     add w11, w10, #1
     str w11, [x23, #FNDEF_RECV_SID_OFF]
     str xzr, [x23, #FNDEF_TPARAM_TOK_OFF]
@@ -492,7 +485,7 @@
 
     // Save enclosing RushComp state
     ldr x2, [x19, #COMP_IS_FN]
-    ldr x3, [sp, #144]              // body_end (restored into COMP_POS)
+    ldr x3, [sp, #144]          // body_end (restored into COMP_POS)
     stp x2, x3, [sp, #352]
     ldr x2, [x19, #COMP_SCOPE_PTR]
     ldr x3, [x19, #COMP_SCOPE_N]
@@ -534,13 +527,13 @@
     str x2, [sp, #552]
     str xzr, [x19, #COMP_REG_LOCALS]
     bl .Lbegin_embedded
-    str x0, [sp, #544]              // embed_patch
+    str x0, [sp, #544]          // embed_patch
 
     // Initialize FnSpec
     mov x2, #COMP_SPECS_OFF
     add x2, x19, x2
     lsl x3, x22, #5
-    add x24, x2, x3                 // FnSpec*
+    add x24, x2, x3             // FnSpec*
     str w20, [x24, #FNSPEC_FN_OFF]
     str wzr, [x24, #FNSPEC_NEXT_OFF]
     add w9, w22, #1
@@ -557,12 +550,12 @@
     and x10, x9, #0xFFFF
     ldr w12, [sp, #104]
     cbz w12, 6f
-    ldr w11, [sp, #120]             // p0_ty
+    ldr w11, [sp, #120]         // p0_ty
     and x11, x11, #0xFFFF
     orr x10, x10, x11, lsl #16
     cmp w12, #2
     b.ne 6f
-    ldr w11, [sp, #124]             // p1_ty
+    ldr w11, [sp, #124]         // p1_ty
     and x11, x11, #0xFFFF
     orr x10, x10, x11, lsl #32
 6:
@@ -602,15 +595,13 @@
     str xzr, [x19, #COMP_TENV_N]
     str xzr, [x19, #COMP_IS_GENERIC_FN]
     str xzr, [x19, #COMP_PENDING_GT]
-    ldr x2, [sp, #136]              // body_start
+    ldr x2, [sp, #136]          // body_start
     str x2, [x19, #COMP_POS]
 
     bl .Lemit_base_prologue
     bl .Lcur_word
-    str x0, [sp, #568]              // prologue_sub_word
-    movz w0, #0xD100, lsl #16
-    movk w0, #0x43FF                // sub sp, sp, #16 placeholder
-    bl .Lemit
+    str x0, [sp, #568]          // prologue_sub_word
+    EMIT 0xD10043FF             // sub sp, sp, #16 placeholder
 
     // Slot 0: self (temporary 32B dummy RushToken on stack)
     sub sp, sp, #32
@@ -628,9 +619,7 @@
     add w1, w1, #TY_STRUCT_BASE
     bl .Ladd_local
     add sp, sp, #32
-    movz w0, #0xF81F, lsl #16
-    movk w0, #0x83A0                // stur x0, [x29, #-8]
-    bl .Lemit
+    EMIT 0xF81F83A0             // stur x0, [x29, #-8]
 
     // Slot 1: p0 (optional, from x1)
     ldr w9, [sp, #104]
@@ -644,9 +633,7 @@
     mov w1, w0
     ldr x0, [sp, #112]
     bl .Ladd_local
-    movz w0, #0xF81F, lsl #16
-    movk w0, #0x03A1                // stur x1, [x29, #-16]
-    bl .Lemit
+    EMIT 0xF81F03A1             // stur x1, [x29, #-16]
 
     // Slot 2: p1 (optional, from x2)
     ldr w9, [sp, #104]
@@ -658,13 +645,11 @@
     mov w1, w0
     ldr x0, [sp, #128]
     bl .Ladd_local
-    movz w0, #0xF81E, lsl #16
-    movk w0, #0x83A2                // stur x2, [x29, #-24]
-    bl .Lemit
+    EMIT 0xF81E83A2             // stur x2, [x29, #-24]
 61:
 
     // Bind captured locals loaded from `[self, #(i*8)]`
-    ldr w22, [sp, #156]             // ncaps
+    ldr w22, [sp, #156]         // ncaps
     mov w23, #0
 62:
     cmp w23, w22
@@ -675,23 +660,23 @@
     add x25, x25, x9
     mov w0, #0
     mov w1, #TY_INT
-    bl .Lemit_load_local            // x0 = self
-    ldr w26, [x25, #16]             // bind_ty
+    bl .Lemit_load_local        // x0 = self
+    ldr w26, [x25, #16]         // bind_ty
     cmp w26, #TY_FLOAT
     b.eq 621f
-    movz w0, #0xF940, lsl #16       // ldr x0, [x0, #(i*8)]
+    movz w0, #0xF940, lsl #16   // ldr x0, [x0, #(i*8)]
     orr w0, w0, w23, lsl #10
     bl .Lemit
     b 622f
 621:
-    movz w0, #0xFD40, lsl #16       // ldr d0, [x0, #(i*8)]
+    movz w0, #0xFD40, lsl #16   // ldr d0, [x0, #(i*8)]
     orr w0, w0, w23, lsl #10
     bl .Lemit
 622:
     ldr x0, [x25, #0]
     mov w1, w26
     bl .Ladd_local
-    mov w27, w0                     // cap_slot
+    mov w27, w0                 // cap_slot
     ldr x1, [x19, #COMP_SCOPE_PTR]
     lsl x2, x27, #5
     add x1, x1, x2
@@ -704,7 +689,7 @@
 63:
 
     // Compile lambda body
-    ldr w9, [sp, #108]              // is_block
+    ldr w9, [sp, #108]          // is_block
     cbnz w9, 64f
     bl .Lparse_expr
     bl .Lemit_auto_await
@@ -712,7 +697,7 @@
 64:
     bl .Lparse_block
 65:
-    mov w27, w0                     // tail_ty
+    mov w27, w0                 // tail_ty
     ldr x1, [x19, #COMP_FN_RET_NPATCH]
     cbnz x1, 66f
     uxtw x1, w27
@@ -740,8 +725,7 @@
     ldr x1, [x19, #COMP_FN_RET_TY]
     cmp x1, #TY_FLOAT
     b.ne 69f
-    movz w0, #0x9E66, lsl #16       // fmov x0, d0
-    bl .Lemit
+    EMIT 0x9E660000             // fmov x0, d0
 69:
     bl .Lemit_base_epilogue
 
@@ -757,7 +741,7 @@
     movk w0, #0x03FF
     orr w0, w0, w1, lsl #10
     ldr x2, [x19, #COMP_CODE]
-    ldr x26, [sp, #568]             // prologue_sub_word
+    ldr x26, [sp, #568]         // prologue_sub_word
     str w0, [x2, x26, lsl #2]
 
     ldr x27, [x19, #COMP_FN_RET_TY] // final ret_ty
@@ -810,7 +794,7 @@
     bl .Lend_embedded
 
     // 7. Register Fn1<T0, ret_ty> or Fn2<T0, T1, ret_ty> if trait is defined
-    ldr w9, [sp, #104]              // nparams
+    ldr w9, [sp, #104]          // nparams
     cbz w9, 75f
     cmp w9, #1
     b.ne 71f
@@ -852,7 +836,7 @@
     cbnz w0, 74f
     mov w0, w23
     ldr w1, [sp, #152]
-    add w1, w1, #1                  // sid + 1
+    add w1, w1, #1              // sid + 1
     mov x2, x21
     mov x3, #0
     bl .Ladd_trait_impl
@@ -897,11 +881,11 @@
     stp x20, x21, [sp, #16]
     stp x22, x23, [sp, #32]
 
-    mov w20, w0                     // nparams
-    mov x21, x1                     // params_ptr
-    mov w22, w2                     // ret_ty
+    mov w20, w0                 // nparams
+    mov x21, x1                 // params_ptr
+    mov w22, w2                 // ret_ty
     ldr x23, [x19, #COMP_NSTRUCTS]
-    mov x0, #0                      // sid
+    mov x0, #0                  // sid
 1:
     cmp x0, x23
     b.hs 4f
@@ -919,7 +903,7 @@
     mov w5, #0
 2:
     cmp w5, w20
-    b.hs 9f                         // found!
+    b.hs 9f                     // found!
     add x6, x3, #SDEF_DEL_PARAMS_OFF
     ldr w7, [x6, x5, lsl #2]
     ldr w8, [x21, x5, lsl #2]
@@ -993,22 +977,22 @@
     b.hs .Ltcd_no
     add x13, x19, #COMP_STRUCTS_OFF
     lsl x14, x10, #11
-    add x13, x13, x14               // src StructDef*
+    add x13, x13, x14           // src StructDef*
     ldr w2, [x13, #SDEF_METHOD_HEAD_OFF]
     cbz w2, .Ltcd_no
     sub w2, w2, #1
     add x3, x19, #COMP_FNS_OFF
     lsl x14, x2, #6
-    add x3, x3, x14                 // FnDef*
+    add x3, x3, x14             // FnDef*
     ldr w4, [x3, #FNDEF_ASYNC_OFF]
-    tbz w4, #1, .Ltcd_no            // must be lambda FnDef
+    tbz w4, #1, .Ltcd_no        // must be lambda FnDef
     ldr w4, [x3, #FNDEF_HEAD_OFF]
     cbz w4, .Ltcd_no
-    sub x4, x4, #1                  // spec_idx
+    sub x4, x4, #1              // spec_idx
     mov x5, #COMP_SPECS_OFF
     add x5, x19, x5
     lsl x14, x4, #5
-    add x5, x5, x14                 // FnSpec*
+    add x5, x5, x14             // FnSpec*
 
     ldr w6, [x3, #FNDEF_NPARAMS_OFF]
     ldr w7, [x12, #SDEF_DEL_NPARAMS_OFF]
@@ -1025,7 +1009,7 @@
 
     add x6, x19, #COMP_MASKS_OFF
     add x6, x6, x4, lsl #4
-    ldr x6, [x6]                    // mask_lo
+    ldr x6, [x6]                // mask_lo
     mov w2, #0
 1:
     cmp w2, w7
@@ -1048,10 +1032,10 @@
     mov x29, sp
     stp x20, x21, [sp, #16]
     stp x22, x23, [sp, #32]
-    mov w20, w0                     // src_ty
-    mov w21, w1                     // dst_ty
+    mov w20, w0                 // src_ty
+    mov w21, w1                 // dst_ty
     ldr w22, [x13, #SDEF_NFIELDS_OFF] // ncaptures
-    mov x23, x4                     // spec_idx
+    mov x23, x4                 // spec_idx
     cbnz w22, .Ltcdel_alloc
 
     // Zero-alloc non-capturing delegate: tagged pointer (fn_ptr | 1).
@@ -1059,35 +1043,22 @@
     mov x1, x23
     mov w2, #RELOC_ADR_X0
     bl .Ladd_reloc
-    movz w0, #0x1000, lsl #16       // adr x0, 0
-    bl .Lemit
-    movz w0, #0x9100, lsl #16
-    movk w0, #0x0400                // add x0, x0, #1
-    bl .Lemit
+    EMIT 0x10000000             // adr x0, 0
+    EMIT 0x91000400             // add x0, x0, #1
     b .Ltcdel_done
 
 .Ltcdel_alloc:
-    movz w0, #0xF81F, lsl #16
-    movk w0, #0x0FE0                // str x0, [sp, #-16]!
-    bl .Lemit
+    EMIT 0xF81F0FE0             // str x0, [sp, #-16]!
     mov w0, #2
-    bl .Lemit_struct_alloc          // 16B delegate fat obj in x0
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E2                // ldr x2, [sp], #16
-    bl .Lemit
-    movz w0, #0xF900, lsl #16
-    movk w0, #0x0002                // str x2, [x0, #0]
-    bl .Lemit
+    bl .Lemit_struct_alloc      // 16B delegate fat obj in x0
+    EMIT 0xF84107E2             // ldr x2, [sp], #16
+    EMIT 0xF9000002             // str x2, [x0, #0]
     bl .Lcur_word
     mov x1, x23
     mov w2, #RELOC_ADR_X1
     bl .Ladd_reloc
-    movz w0, #0x1000, lsl #16
-    movk w0, #0x0001                // adr x1, 0
-    bl .Lemit
-    movz w0, #0xF900, lsl #16
-    movk w0, #0x0401                // str x1, [x0, #8]
-    bl .Lemit
+    EMIT 0x10000001             // adr x1, 0
+    EMIT 0xF9000401             // str x1, [x0, #8]
 
 .Ltcdel_done:
     bic w0, w21, #TY_CONST
@@ -1111,7 +1082,7 @@
     sub w9, w9, #TY_STRUCT_BASE
     add x2, x19, #COMP_STRUCTS_OFF
     lsl x3, x9, #11
-    add x20, x2, x3                 // del StructDef*
+    add x20, x2, x3             // del StructDef*
     ldr w21, [x20, #SDEF_DEL_NPARAMS_OFF]
     ldr w22, [x20, #SDEF_DEL_RET_OFF]
 
@@ -1120,7 +1091,7 @@
     bl .Lemit_push
 
     ldr x25, [x19, #COMP_EXPECTED_TY]
-    mov w23, #0                     // arg_idx
+    mov w23, #0                 // arg_idx
 1:
     cmp w23, w21
     b.hs 4f
@@ -1130,7 +1101,7 @@
     cbnz w0, .Lcdc_err
 2:
     add x2, x20, #SDEF_DEL_PARAMS_OFF
-    ldr w24, [x2, x23, lsl #2]      // expected param_ty
+    ldr w24, [x2, x23, lsl #2]  // expected param_ty
     uxtw x9, w24
     add x9, x9, #1
     str x9, [x19, #COMP_EXPECTED_TY]
@@ -1171,35 +1142,22 @@
 5:
     cbz w23, 6f
     movz w0, #0xF841, lsl #16
-    movk w0, #0x07E0                // ldr x_{w23}, [sp], #16
+    movk w0, #0x07E0            // ldr x_{w23}, [sp], #16
     orr w0, w0, w23
     bl .Lemit
     sub w23, w23, #1
     b 5b
 6:
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07F0                // ldr x16, [sp], #16
-    bl .Lemit
-    movz w0, #0x3700, lsl #16
-    movk w0, #0x0070                // tbnz w16, #0, +12 (tagged fn_ptr)
-    bl .Lemit
-    movz w0, #0xA940, lsl #16
-    movk w0, #0x4200                // ldp x0, x16, [x16]
-    bl .Lemit
-    movz w0, #0x1400, lsl #16
-    movk w0, #0x0002                // b +8
-    bl .Lemit
-    movz w0, #0xD100, lsl #16
-    movk w0, #0x0610                // sub x16, x16, #1
-    bl .Lemit
-    movz w0, #0xD63F, lsl #16
-    movk w0, #0x0200                // blr x16
-    bl .Lemit
+    EMIT 0xF84107F0             // ldr x16, [sp], #16
+    EMIT 0x37000070             // tbnz w16, #0, +12 (tagged fn_ptr)
+    EMIT 0xA9404200             // ldp x0, x16, [x16]
+    EMIT 0x14000002             // b +8
+    EMIT 0xD1000610             // sub x16, x16, #1
+    EMIT 0xD63F0200             // blr x16
 
     cmp w22, #TY_FLOAT
     b.ne 7f
-    movz w0, #0x9E67, lsl #16       // fmov d0, x0
-    bl .Lemit
+    EMIT 0x9E670000             // fmov d0, x0
 7:
     mov w0, w22
     b .Lcdc_ret

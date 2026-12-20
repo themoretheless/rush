@@ -355,7 +355,7 @@ _rush_io_parse:
     cmp x9, x10
     b.eq 2f
 1:
-    mov x9, #0x7ff8000000000000
+    mov x9, #0x7FF8000000000000
     fmov d0, x9
 2:
     ldp x29, x30, [sp], #32
@@ -409,7 +409,7 @@ _rush_io_ln:
 
 .globl _rush_io_ticks
 _rush_io_ticks:
-    mov w0, #4              // CLOCK_MONOTONIC_RAW, nanoseconds
+    mov w0, #4                  // CLOCK_MONOTONIC_RAW, nanoseconds
     b _clock_gettime_nsec_np
 
 .globl _rush_io_ln32
@@ -477,7 +477,7 @@ _rush_io_compare:
 
 .globl _rush_io_cpu_ns
 _rush_io_cpu_ns:
-    mov w0, #16             // CLOCK_THREAD_CPUTIME_ID
+    mov w0, #16                 // CLOCK_THREAD_CPUTIME_ID
     b _clock_gettime_nsec_np
 
 .text
@@ -668,7 +668,7 @@ _rush_io_listdir:
     ldp x29, x30, [sp], #80
     ret
 7:
-    mov x22, #-34 // ERANGE, retry with more capacity
+    mov x22, #-34               // ERANGE, retry with more capacity
     b 5b
 8:
     bl .Lresult32

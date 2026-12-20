@@ -181,7 +181,7 @@ Lvo_tail:
     movz w11, #0x6556
     movk w11, #0x3263, lsl #16  // "Vec2"
     sub w9, w9, w11
-    tst w9, #0xffffff
+    tst w9, #0xFFFFFF
     b.ne .Lvo_none
     lsr w9, w9, #24
     cmp w9, #2

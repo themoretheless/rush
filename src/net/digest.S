@@ -71,7 +71,7 @@ _rush_io_hmac256:
     ldr x3, [x2, #BUF_DATA_OFF]
     mov x2, x1
     ldr x1, [x0, #BUF_DATA_OFF]
-    mov x0, #2 // kCCHmacAlgSHA256
+    mov x0, #2                  // kCCHmacAlgSHA256
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     bl _CCHmac

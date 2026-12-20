@@ -1,8 +1,7 @@
-// Ahead-of-time output. The two marker encodings below are reserved
-// words, only ever written into a non-executable compiler buffer. Neither
-// absolute process addresses nor source text become assembler input.
-#define AOT_CALL 0x0200
-#define AOT_LITERAL 0x0201
+// Ahead-of-time output. The marker encodings AOT_CALL and AOT_LITERAL
+// (jit_compiler.S) are reserved words, only ever written into a
+// non-executable compiler buffer. Neither absolute process addresses nor
+// source text become assembler input.
 
 .Laot_call:
     mov x1, x0
@@ -198,12 +197,38 @@ Laot_unknown: .asciz "rush-asm: unresolved AOT helper or relocation\n"
     mov x0, x2
     ret
 
+// Instruction words and literal bytes make up nearly all of the output, so
+// they are formatted straight into a stack block and handed to stdio a
+// block at a time. Only the rare symbolic lines go through printf.
+#define AOT_BUF 16384
+
 .macro AOT_PRINT
+    bl .Laot_flush
     adrp x0, $0@PAGE
     add x0, x0, $0@PAGEOFF
     bl _printf
     tbnz w0, #31, .Laot_bad
 .endm
+
+// Pass the pending block on so later printf output keeps its place.
+// x25 is the write cursor, the block ends at the frame pointer. Leaves the
+// variadic slots at the caller's sp untouched.
+.Laot_flush:
+    sub x0, x29, #AOT_BUF
+    subs x2, x25, x0
+    b.eq 1f
+    stp x30, x2, [sp, #-16]!
+    mov x1, #1
+    adrp x3, ___stdoutp@GOTPAGE
+    ldr x3, [x3, ___stdoutp@GOTPAGEOFF]
+    ldr x3, [x3]
+    bl _fwrite
+    ldp x30, x2, [sp], #16
+    sub x25, x29, #AOT_BUF
+    cmp x0, x2
+    b.ne .Laot_bad
+1:
+    ret
 
 // Emit main immediately followed by the used function words. All
 // internal B, BL and ADR displacements are final before entering here.
@@ -212,10 +237,12 @@ Laot_unknown: .asciz "rush-asm: unresolved AOT helper or relocation\n"
     mov x29, sp
     stp x20, x21, [sp, #16]
     stp x22, x23, [sp, #32]
-    stp x24, x25, [sp, #48]
+    stp x24, x25, [sp, #48]     // x25 is the return type, reread below
     stp x26, x27, [sp, #64]
     stp x28, xzr, [sp, #80]
+    sub sp, sp, #AOT_BUF
     sub sp, sp, #32
+    sub x25, x29, #AOT_BUF
     ldr x20, [x19, #COMP_CODE]
     ldr x21, [x19, #COMP_MAIN_LEN]
     mov x22, #0
@@ -233,8 +260,39 @@ Laot_unknown: .asciz "rush-asm: unresolved AOT helper or relocation\n"
     b.eq .Laot_external
     cmp w9, #AOT_LITERAL
     b.eq .Laot_address
-    str x27, [sp]
-    AOT_PRINT Laot_word
+    // ".long 0x%08x\n": 17 bytes
+    sub x9, x29, #17
+    cmp x25, x9
+    b.ls 1f
+    bl .Laot_flush
+1:
+    // One nibble per byte, most significant first in memory.
+    mov w11, w27
+    orr x11, x11, x11, lsl #16
+    and x11, x11, #0x0000FFFF0000FFFF
+    orr x11, x11, x11, lsl #8
+    and x11, x11, #0x00FF00FF00FF00FF
+    orr x11, x11, x11, lsl #4
+    and x11, x11, #0x0F0F0F0F0F0F0F0F
+    rev x11, x11
+    // Nibbles above 9 skip from '9' to 'a'.
+    mov x12, #0x0606060606060606
+    add x12, x11, x12
+    lsr x12, x12, #4
+    and x12, x12, #0x0101010101010101
+    mov w13, #('a' - '9' - 1)
+    mul x12, x12, x13
+    add x11, x11, x12
+    mov x12, #0x3030303030303030
+    add x11, x11, x12
+    movz x10, #0x6c2e                   // ".long 0x"
+    movk x10, #0x6E6F, lsl #16
+    movk x10, #0x2067, lsl #32
+    movk x10, #0x7830, lsl #48
+    stp x10, x11, [x25]
+    mov w12, #'\n'
+    strb w12, [x25, #16]
+    add x25, x25, #17
     b .Laot_next
 .Laot_external:
     and w28, w27, #65535
@@ -282,9 +340,38 @@ Laot_unknown: .asciz "rush-asm: unresolved AOT helper or relocation\n"
     AOT_PRINT Laot_data
     mov x28, #0
 2:
+    // ".byte %u\n": at most 10 bytes
+    sub x9, x29, #10
+    cmp x25, x9
+    b.ls 4f
+    bl .Laot_flush
+4:
     ldrb w9, [x26, x28]
-    str x9, [sp]
-    AOT_PRINT Laot_byte
+    movz w10, #0x622e                   // ".byt"
+    movk w10, #0x7479, lsl #16
+    str w10, [x25], #4
+    mov w10, #0x2065                    // "e "
+    strh w10, [x25], #2
+    cmp w9, #10
+    b.lo 6f
+    mov w11, #10
+    cmp w9, #100
+    b.lo 5f
+    mov w12, #100
+    udiv w13, w9, w12
+    msub w9, w13, w12, w9
+    add w13, w13, #'0'
+    strb w13, [x25], #1
+5:
+    udiv w13, w9, w11
+    msub w9, w13, w11, w9
+    add w13, w13, #'0'
+    strb w13, [x25], #1
+6:
+    add w9, w9, #'0'
+    strb w9, [x25], #1
+    mov w9, #'\n'
+    strb w9, [x25], #1
     add x28, x28, #1
     cmp x28, x27
     b.ls 2b
@@ -297,7 +384,8 @@ Laot_unknown: .asciz "rush-asm: unresolved AOT helper or relocation\n"
     sub x10, x21, x10
     add x9, x9, x10
     lsl x9, x9, #2
-    stp x25, x9, [sp]
+    ldr x10, [x29, #56]
+    stp x10, x9, [sp]
     ldr x10, [x19, #COMP_NEEDS_GROUP]
     mov x11, #3
     sub x11, x11, x10, lsl #1
@@ -311,13 +399,14 @@ Laot_unknown: .asciz "rush-asm: unresolved AOT helper or relocation\n"
     cset w0, eq
     b .Laot_return
 .Laot_bad:
+    bl .Laot_flush
     mov x0, #2
     adrp x1, Laot_unknown@PAGE
     add x1, x1, Laot_unknown@PAGEOFF
     bl _rush_write_cstr
     mov x0, #0
 .Laot_return:
-    add sp, sp, #32
+    mov sp, x29
     ldp x28, xzr, [sp, #80]
     ldp x26, x27, [sp, #64]
     ldp x24, x25, [sp, #48]

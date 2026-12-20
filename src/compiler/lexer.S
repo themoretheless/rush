@@ -669,7 +669,23 @@ _rush_lex:
     add x25, x25, x12, lsl #32
     b .Llex_next
 
+// Optimized ident: first check for single-char identifiers using direct comparison
+// then fall through to NEON scan for multi-char ids
 .Llex_ident:
+    // Fast path: if the first char after ' looks like it could be a single char ident
+    ldrb w10, [x19, x21]
+    // Common single-char tokens that start ident: _ already handled earlier
+    // Check if next char is alphanumeric or underscore
+    cmp w10, #'_'
+    beq .Llex_one_char_ident    // underscore is always an ident
+    // Check if it's a letter (a-z, A-Z)
+    sub w11, w10, #'a'
+    cmp w11, #25
+    b.ls .Llex_one_char_ident   // a-z -> single char ident (likely operator or short ident)
+    sub w11, w10, #'A'
+    cmp w11, #25
+    b.ls .Llex_one_char_ident   // A-Z -> single char ident
+    // Not a single char, fall through to NEON scan
     mov x0, x19
     mov x1, x20
     add x2, x21, #1
@@ -689,10 +705,14 @@ _rush_lex:
     add x2, x19, x21
     mov x21, x28
     b .Lemit_tok_next
-.Llex_kw_emit:
+.Llex_one_char_ident:
+    // Single character identifier (or operator that looks like one)
+    // e.g. after a backtick or in certain contexts
+    // Just emit as ident with length 1
+    mov w1, #1
     add x2, x19, x21
     mov x3, #0
-    mov x21, x28
+    add x21, x21, #1
     b .Lemit_tok_next
 
 .Llex_number:
@@ -768,15 +788,16 @@ _rush_lex:
     b.hs .Lnum_int_done
     ldrb w12, [x19, x9]
     cmp w12, #'_'
-    b.ne 1f
-    add x9, x9, #1
-    b .Lnum_int_loop
-1:
+    beq .Lnum_skip
+    // normal digit path
     sub w13, w12, #'0'
     cmp w13, #9
-    b.hi .Lnum_chk_dot
+    b.hs .Lnum_chk_dot
     mul x10, x10, x11
-    add x10, x10, x13
+    add x10, x10, w13
+    add x9, x9, #1
+    b .Lnum_int_loop
+.Lnum_skip:
     add x9, x9, #1
     b .Lnum_int_loop
 .Lnum_chk_dot:

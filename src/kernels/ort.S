@@ -225,13 +225,13 @@ _rush_io_ort_open:
     add x0, sp, #80
     ORT_TRY CreateSessionOptions, Lort_open_error
     ldr x0, [sp, #80]
-    mov w1, #5     // OrtExecutionProviderDevicePolicy_MAX_EFFICIENCY
+    mov w1, #5                  // OrtExecutionProviderDevicePolicy_MAX_EFFICIENCY
     ORT_TRY SessionOptionsSetEpSelectionPolicy, Lort_open_error
     ldr x0, [sp, #80]
     mov w1, w20
     ORT_TRY SetIntraOpNumThreads, Lort_open_error
     ldr x0, [sp, #80]
-    mov w1, #3     // ORT_ENABLE_LAYOUT
+    mov w1, #3                  // ORT_ENABLE_LAYOUT
     ORT_TRY SetSessionGraphOptimizationLevel, Lort_open_error
     ldr x0, [x22, #8]
     mov x1, x19
@@ -353,7 +353,7 @@ Lort_make_value:
     mov x2, x24
     add x3, sp, #176
     mov x4, #2
-    mov w5, #7                     // ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64
+    mov w5, #7                  // ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64
     add x6, sp, #96
     add x6, x6, x25, lsl #3
     ORT_TRY CreateTensorWithDataAsOrtValue, Lort_run_error
@@ -385,7 +385,7 @@ Lort_make_value:
     add x1, sp, #208
     ORT_TRY GetTensorElementType, Lort_run_error
     ldr w9, [sp, #208]
-    cmp w9, #1                     // ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT
+    cmp w9, #1                  // ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT
     b.ne Lort_run_free
     ldr x0, [sp, #168]
     add x1, sp, #176

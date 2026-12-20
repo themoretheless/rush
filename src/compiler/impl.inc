@@ -509,8 +509,7 @@
     mov x1, x22
     mov w2, #RELOC_BL
     bl .Ladd_reloc
-    movz w0, #0x9400, lsl #16   // bl 0
-    bl .Lemit
+    EMIT 0x94000000             // bl 0
     mov w0, w23
     b .Leoc_done
 .Leoc_bad:
@@ -591,9 +590,7 @@
     movk w0, #0x03E1            // mov x1, x0
 2:
     bl .Lemit
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E0            // ldr x0, [sp], #16
-    bl .Lemit
+    EMIT 0xF84107E0             // ldr x0, [sp], #16
     ldr w5, [sp], #16
     ldp x3, x4, [sp], #16
     mov w0, w23
@@ -622,9 +619,7 @@
     mov w23, w0
     stp x1, x2, [sp, #-16]!
     str w3, [sp, #-16]!
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E1            // ldr x1, [sp], #16 (raw bits of lhs)
-    bl .Lemit
+    EMIT 0xF84107E1             // ldr x1, [sp], #16 (raw bits of lhs)
     ldr w5, [sp], #16
     ldp x3, x4, [sp], #16
     mov w0, w23
@@ -685,9 +680,7 @@
     movk w0, #0x03E1            // mov x1, x0
 2:
     bl .Lemit
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E0            // ldr x0, [sp], #16
-    bl .Lemit
+    EMIT 0xF84107E0             // ldr x0, [sp], #16
     ldr w5, [sp], #16
     ldp x3, x4, [sp], #16
     mov w0, w23
@@ -700,9 +693,7 @@
     b.eq 3f
     RUSH_ERR ERR_TYPE_MISMATCH
 3:
-    movz w0, #0xF100, lsl #16
-    movk w0, #0x001F            // cmp x0, #0
-    bl .Lemit
+    EMIT 0xF100001F             // cmp x0, #0
     cbnz w20, 4f
     movz w0, #0x9A9F, lsl #16
     movk w0, #0x07E0            // cset x0, ne
@@ -769,9 +760,7 @@
     movk w0, #0x03E1            // mov x1, x0
 2:
     bl .Lemit
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E0            // ldr x0, [sp], #16
-    bl .Lemit
+    EMIT 0xF84107E0             // ldr x0, [sp], #16
     ldr w5, [sp], #16
     ldp x3, x4, [sp], #16
     mov w0, w23
@@ -784,9 +773,7 @@
     b.eq 3f
     RUSH_ERR ERR_TYPE_MISMATCH
 3:
-    movz w0, #0xF100, lsl #16
-    movk w0, #0x001F            // cmp x0, #0
-    bl .Lemit
+    EMIT 0xF100001F             // cmp x0, #0
     // Map w20 (0..3) -> inv_cond: 0->0xA, 1->0xC, 2->0xD, 3->0xB
     cmp w20, #0
     b.ne 10f
@@ -849,9 +836,7 @@
     mov x23, x2                 // targs_hi
     mov w24, w3                 // has_targs
 
-    movz w0, #0xF81F, lsl #16
-    movk w0, #0x0FE0            // str x0, [sp, #-16]! (push receiver)
-    bl .Lemit
+    EMIT 0xF81F0FE0             // str x0, [sp, #-16]! (push receiver)
     bl .Ladvance                // consume '['
     bl .Lparse_expr
     bl .Lemit_auto_await
@@ -870,9 +855,7 @@
     movk w0, #0x03E1            // mov x1, x0
 2:
     bl .Lemit
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E0            // ldr x0, [sp], #16 (pop receiver)
-    bl .Lemit
+    EMIT 0xF84107E0             // ldr x0, [sp], #16 (pop receiver)
 
     mov w0, w21
     mov w1, #2
@@ -924,9 +907,7 @@
     mov x23, x2                 // targs_hi
     mov w24, w3                 // has_targs
 
-    movz w0, #0xF81F, lsl #16
-    movk w0, #0x0FE0            // str x0, [sp, #-16]! (push receiver)
-    bl .Lemit
+    EMIT 0xF81F0FE0             // str x0, [sp, #-16]! (push receiver)
     bl .Ladvance                // consume '['
     bl .Lparse_expr
     bl .Lemit_auto_await
@@ -972,12 +953,8 @@
     movk w0, #0x03E2            // mov x2, x0
 4:
     bl .Lemit
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E1            // ldr x1, [sp], #16 (pop idx)
-    bl .Lemit
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E0            // ldr x0, [sp], #16 (pop receiver)
-    bl .Lemit
+    EMIT 0xF84107E1             // ldr x1, [sp], #16 (pop idx)
+    EMIT 0xF84107E0             // ldr x0, [sp], #16 (pop receiver)
 
     mov w0, w21
     mov w1, #3
@@ -1047,18 +1024,11 @@
     b .Lcb_ret_int
 
 .Lcbh_flt:
-    movz w0, #0x9E66, lsl #16   // fmov x0, d0
-    bl .Lemit
-    movz w0, #0xAB00, lsl #16
-    movk w0, #0x001F            // adds xzr, x0, x0 (canonicalize -0.0 == +0.0)
-    bl .Lemit
-    movz w0, #0x9A80, lsl #16
-    movk w0, #0x03E0            // csel x0, xzr, x0, eq
-    bl .Lemit
+    EMIT 0x9E660000             // fmov x0, d0
+    EMIT 0xAB00001F             // adds xzr, x0, x0 (canonicalize -0.0 == +0.0)
+    EMIT 0x9A8003E0             // csel x0, xzr, x0, eq
 .Lcbh_int:
-    movz w0, #0x9AC0, lsl #16
-    movk w0, #0x5FE0            // crc32cx w0, wzr, x0
-    bl .Lemit
+    EMIT 0x9AC05FE0             // crc32cx w0, wzr, x0
     b .Lcb_ret_int
 
 .Lcbh_str:
@@ -1099,12 +1069,8 @@
     cmp w9, #TY_STRUCT_BASE
     b.lo .Lcb_undef
 
-    movz w0, #0xAA00, lsl #16
-    movk w0, #0x03E1            // mov x1, x0 (rhs)
-    bl .Lemit
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E0            // ldr x0, [sp], #16 (lhs)
-    bl .Lemit
+    EMIT 0xAA0003E1             // mov x1, x0 (rhs)
+    EMIT 0xF84107E0             // ldr x0, [sp], #16 (lhs)
     mov w0, w21
     adrp x1, .Ls_op_eq@PAGE
     add x1, x1, .Ls_op_eq@PAGEOFF
@@ -1125,36 +1091,20 @@
     b .Lcb_ret_int
 
 .Lcbe_int:
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E1            // ldr x1, [sp], #16
-    bl .Lemit
-    movz w0, #0xEB00, lsl #16
-    movk w0, #0x003F            // cmp x1, x0
-    bl .Lemit
-    movz w0, #0x9A9F, lsl #16
-    movk w0, #0x17E0            // cset x0, eq
-    bl .Lemit
+    EMIT 0xF84107E1             // ldr x1, [sp], #16
+    EMIT 0xEB00003F             // cmp x1, x0
+    EMIT 0x9A9F17E0             // cset x0, eq
     b .Lcb_ret_int
 
 .Lcbe_flt:
-    movz w0, #0xFC41, lsl #16
-    movk w0, #0x07E1            // ldr d1, [sp], #16
-    bl .Lemit
-    movz w0, #0x1E60, lsl #16
-    movk w0, #0x2020            // fcmp d1, d0
-    bl .Lemit
-    movz w0, #0x9A9F, lsl #16
-    movk w0, #0x17E0            // cset x0, eq
-    bl .Lemit
+    EMIT 0xFC4107E1             // ldr d1, [sp], #16
+    EMIT 0x1E602020             // fcmp d1, d0
+    EMIT 0x9A9F17E0             // cset x0, eq
     b .Lcb_ret_int
 
 .Lcbe_str:
-    movz w0, #0xAA00, lsl #16
-    movk w0, #0x03E1            // mov x1, x0
-    bl .Lemit
-    movz w0, #0xF841, lsl #16
-    movk w0, #0x07E0            // ldr x0, [sp], #16
-    bl .Lemit
+    EMIT 0xAA0003E1             // mov x1, x0
+    EMIT 0xF84107E0             // ldr x0, [sp], #16
     adrp x0, _rush_asm_str_eq@GOTPAGE
     ldr x0, [x0, _rush_asm_str_eq@GOTPAGEOFF]
     bl .Lemit_local_call

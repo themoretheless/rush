@@ -1,0 +1,1471 @@
+// =========================================================================
+// Pipeline Compiler: range_iter(start, end) | map(...) | filter(...) | par_sum()/par_count()/sum()/count()
+// =========================================================================
+#include "periodic.inc"
+
+.Lparse_pipeline_after_range:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+
+    // Only two bare integer literals can be folded at compile time.
+    ldr x20, [x19, #COMP_POS]
+    ldr x21, [x19, #COMP_MAIN_LEN]
+    // Parse start, end and push onto stack
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    mov w0, #TY_INT
+    bl .Lemit_push
+    mov w0, #TOK_COMMA
+    bl .Lexpect
+    bl .Lparse_expr
+    bl .Lemit_auto_await
+    mov w0, #TY_INT
+    bl .Lemit_push
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+
+    // Layout: [0..255]=saved_regs+state+skip_patches+scratch, [256..575]=stages(320B), [576..2623]=locals(2048B), [2624..3135]=caps(512B), [3200..3231]=ct = 3232B
+    sub sp, sp, #3232
+    stp x22, x23, [sp, #0]
+    stp x24, x25, [sp, #16]
+    stp x26, x27, [sp, #32]
+    str x28, [sp, #48]
+
+    ldr x1, [x19, #COMP_POS]
+    sub x1, x1, x20
+    cmp x1, #4                  // start , end )
+    ldr x1, [x19, #COMP_TOKS]
+    add x1, x1, x20, lsl #5
+    csel x1, x1, xzr, eq
+    str x1, [sp, #216]
+    str x21, [sp, #224]
+    str wzr, [sp, #240]         // src_kind = 0 (range_iter)
+    str wzr, [sp, #244]         // dst_ty = 0
+    str xzr, [sp, #248]         // par_tok = 0
+    str wzr, [sp, #252]         // dst_cap_slot = 0
+    str xzr, [sp, #3200]        // ct_tok = 0
+    str wzr, [sp, #3208]        // ct_cap_slot = 0
+    mov x0, #-1
+    str x0, [sp, #3216]         // ct_exit_patch = -1
+    mov x20, #0                 // nstages
+    mov x21, #0                 // par_flag (0=seq, 1=par)
+    mov x22, #0                 // term_kind (0=sum, 1=count)
+    b .Lpipe_stage_loop
+
+.Lparse_pipeline_after_buf:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    sub sp, sp, #3232
+    stp x22, x23, [sp, #0]
+    stp x24, x25, [sp, #16]
+    stp x26, x27, [sp, #32]
+    str x28, [sp, #48]
+
+    str xzr, [sp, #216]
+    str wzr, [sp, #244]
+    str xzr, [sp, #248]
+    str wzr, [sp, #252]
+    str xzr, [sp, #3200]
+    str wzr, [sp, #3208]
+    mov x0, #-1
+    str x0, [sp, #3216]
+
+    bl .Lparse_expr             // w0 = buf ty
+    bic w0, w0, #TY_CONST
+    cmp w0, #TY_I64_BUF
+    b.ne 1f
+    mov w20, #1
+    b 4f
+1:
+    cmp w0, #TY_F64_BUF
+    b.ne 2f
+    mov w20, #2
+    b 4f
+2:
+    cmp w0, #TY_U8_BUF
+    b.ne 3f
+    mov w20, #3
+    b 4f
+3:
+    cmp w0, #TY_F32_BUF
+    b.ne .Lpipe_err
+    mov w20, #4
+4:
+    str w20, [sp, #240]         // src_kind: 1=i64_buf, 2=f64_buf, 3=u8_buf, 4=f32_buf
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+
+    // Push buf, start=0, end=buf.len onto JIT stack
+    mov w0, #TY_INT
+    bl .Lemit_push
+    EMIT 0xD2800000             // mov x0, #0
+    mov w0, #TY_INT
+    bl .Lemit_push
+    EMIT 0xF9400BE1             // ldr x1, [sp, #16] (buf)
+    EMIT 0xF9400420             // ldr x0, [x1, #8] (buf.len)
+    mov w0, #TY_INT
+    bl .Lemit_push
+
+    mov x20, #0                 // nstages
+    mov x21, #0                 // par_flag
+    mov x22, #0                 // term_kind
+    b .Lpipe_stage_loop
+
+// Check if token x0 is one of the 17 lazy pipeline stage identifiers -> w0 = 1/0
+.Lis_pipe_stage_name:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x20, [sp, #16]
+    mov x20, x0
+    adrp x1, .Ls_map@PAGE
+    add x1, x1, .Ls_map@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbnz w0, 1f
+    mov x0, x20
+    adrp x1, .Ls_filter@PAGE
+    add x1, x1, .Ls_filter@PAGEOFF
+    mov w2, #6
+    bl .Ltok_eq
+    cbnz w0, 1f
+    mov x0, x20
+    adrp x1, .Ls_par_sum@PAGE
+    add x1, x1, .Ls_par_sum@PAGEOFF
+    mov w2, #7
+    bl .Ltok_eq
+    cbnz w0, 1f
+    mov x0, x20
+    adrp x1, .Ls_par_count@PAGE
+    add x1, x1, .Ls_par_count@PAGEOFF
+    mov w2, #9
+    bl .Ltok_eq
+    cbnz w0, 1f
+    mov x0, x20
+    adrp x1, .Ls_sum@PAGE
+    add x1, x1, .Ls_sum@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbnz w0, 1f
+    mov x0, x20
+    adrp x1, .Ls_count@PAGE
+    add x1, x1, .Ls_count@PAGEOFF
+    mov w2, #5
+    bl .Ltok_eq
+    cbnz w0, 1f
+    mov x0, x20
+    adrp x1, .Ls_skip@PAGE
+    add x1, x1, .Ls_skip@PAGEOFF
+    mov w2, #4
+    bl .Ltok_eq
+    cbnz w0, 1f
+    mov x0, x20
+    adrp x1, .Ls_take@PAGE
+    add x1, x1, .Ls_take@PAGEOFF
+    mov w2, #4
+    bl .Ltok_eq
+    cbnz w0, 1f
+    mov x0, x20
+    adrp x1, .Ls_any@PAGE
+    add x1, x1, .Ls_any@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbnz w0, 1f
+    mov x0, x20
+    adrp x1, .Ls_first@PAGE
+    add x1, x1, .Ls_first@PAGEOFF
+    mov w2, #5
+    bl .Ltok_eq
+    cbnz w0, 1f
+    mov x0, x20
+    adrp x1, .Ls_min@PAGE
+    add x1, x1, .Ls_min@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbnz w0, 1f
+    mov x0, x20
+    adrp x1, .Ls_max@PAGE
+    add x1, x1, .Ls_max@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbnz w0, 1f
+    mov x0, x20
+    adrp x1, .Ls_all@PAGE
+    add x1, x1, .Ls_all@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbnz w0, 1f
+    mov x0, x20
+    adrp x1, .Ls_par@PAGE
+    add x1, x1, .Ls_par@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbnz w0, 1f
+    mov x0, x20
+    adrp x1, .Ls_cancel@PAGE
+    add x1, x1, .Ls_cancel@PAGEOFF
+    mov w2, #6
+    bl .Ltok_eq
+    cbnz w0, 1f
+    mov x0, x20
+    adrp x1, .Ls_fold@PAGE
+    add x1, x1, .Ls_fold@PAGEOFF
+    mov w2, #4
+    bl .Ltok_eq
+    cbnz w0, 1f
+    mov x0, x20
+    adrp x1, .Ls_collect_into@PAGE
+    add x1, x1, .Ls_collect_into@PAGEOFF
+    mov w2, #12
+    bl .Ltok_eq
+    cbnz w0, 1f
+    mov w0, #0
+    b 2f
+1:
+    mov w0, #1
+2:
+    ldr x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// Compile a lazy pipeline whose source RushAsmRange* is already live in JIT x0.
+// COMP_POS points at the leading TOK_PIPE.
+.Lparse_pipeline_after_range_val:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    sub sp, sp, #3232
+    stp x22, x23, [sp, #0]
+    stp x24, x25, [sp, #16]
+    stp x26, x27, [sp, #32]
+    str x28, [sp, #48]
+
+    str xzr, [sp, #216]
+    str wzr, [sp, #244]
+    str xzr, [sp, #248]
+    str wzr, [sp, #252]
+    str xzr, [sp, #3200]
+    str wzr, [sp, #3208]
+    mov x0, #-1
+    str x0, [sp, #3216]
+    mov w20, #5
+    str w20, [sp, #240]         // src_kind = 5 (Range)
+
+    // Push r, start=0, end=range_len(r) onto JIT stack
+    mov w0, #TY_INT
+    bl .Lemit_push
+    EMIT 0xD2800000             // mov x0, #0
+    mov w0, #TY_INT
+    bl .Lemit_push
+    EMIT 0xF9400BE0             // ldr x0, [sp, #16] (r)
+    adrp x0, _rush_jit_range_len@GOTPAGE
+    ldr x0, [x0, _rush_jit_range_len@GOTPAGEOFF]
+    bl .Lemit_pure_call_abs
+    mov w0, #TY_INT
+    bl .Lemit_push
+
+    mov x20, #0                 // nstages
+    mov x21, #0                 // par_flag
+    mov x22, #0                 // term_kind
+
+.Lpipe_stage_loop:
+    mov w0, #TOK_PIPE
+    bl .Lmatch
+    cbz w0, .Lpipe_err
+
+    bl .Lpeek_kind
+    cmp w0, #TOK_IDENT
+    b.ne .Lpipe_err
+    bl .Lcur_tok
+    mov x23, x0
+    bl .Ladvance
+    mov w0, #TOK_LPAREN
+    bl .Lexpect
+
+    // Check stage name: map, filter, par_sum, par_count, sum, count
+    mov x0, x23
+    adrp x1, .Ls_map@PAGE
+    add x1, x1, .Ls_map@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbz w0, 1f
+    mov w24, #1                 // STG_MAP
+    b .Lpipe_capture_lambda
+1:
+    mov x0, x23
+    adrp x1, .Ls_filter@PAGE
+    add x1, x1, .Ls_filter@PAGEOFF
+    mov w2, #6
+    bl .Ltok_eq
+    cbz w0, 2f
+    mov w24, #2                 // STG_FILTER
+    b .Lpipe_capture_lambda
+2:
+    mov x0, x23
+    adrp x1, .Ls_par_sum@PAGE
+    add x1, x1, .Ls_par_sum@PAGEOFF
+    mov w2, #7
+    bl .Ltok_eq
+    cbz w0, 3f
+    mov x21, #1
+    mov x22, #0
+    b .Lpipe_term
+3:
+    mov x0, x23
+    adrp x1, .Ls_par_count@PAGE
+    add x1, x1, .Ls_par_count@PAGEOFF
+    mov w2, #9
+    bl .Ltok_eq
+    cbz w0, 4f
+    mov x21, #1
+    mov x22, #1
+    b .Lpipe_term
+4:
+    mov x0, x23
+    adrp x1, .Ls_sum@PAGE
+    add x1, x1, .Ls_sum@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbz w0, 5f
+    mov x21, #0
+    mov x22, #0
+    b .Lpipe_term
+5:
+    mov x0, x23
+    adrp x1, .Ls_count@PAGE
+    add x1, x1, .Ls_count@PAGEOFF
+    mov w2, #5
+    bl .Ltok_eq
+    cbz w0, 6f
+    mov x21, #0
+    mov x22, #1
+    b .Lpipe_term
+6:
+    mov x0, x23
+    adrp x1, .Ls_skip@PAGE
+    add x1, x1, .Ls_skip@PAGEOFF
+    mov w2, #4
+    bl .Ltok_eq
+    cbz w0, 7f
+    mov w24, #0                 // 0=skip
+    b .Lpipe_skip_take
+7:
+    mov x0, x23
+    adrp x1, .Ls_take@PAGE
+    add x1, x1, .Ls_take@PAGEOFF
+    mov w2, #4
+    bl .Ltok_eq
+    cbz w0, 9f
+    mov w24, #1                 // 1=take
+    b .Lpipe_skip_take
+9:
+    mov x0, x23
+    adrp x1, .Ls_any@PAGE
+    add x1, x1, .Ls_any@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbz w0, 10f
+    mov x21, #0
+    mov x22, #2                 // 2=any
+    str xzr, [sp, #216]
+    b .Lpipe_term
+10:
+    mov x0, x23
+    adrp x1, .Ls_first@PAGE
+    add x1, x1, .Ls_first@PAGEOFF
+    mov w2, #5
+    bl .Ltok_eq
+    cbz w0, 11f
+    mov x21, #0
+    mov x22, #3                 // 3=first
+    str xzr, [sp, #216]
+    b .Lpipe_term
+11:
+    mov x0, x23
+    adrp x1, .Ls_min@PAGE
+    add x1, x1, .Ls_min@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbz w0, 12f
+    mov x21, #0
+    mov x22, #4                 // 4=min
+    str xzr, [sp, #216]
+    b .Lpipe_term
+12:
+    mov x0, x23
+    adrp x1, .Ls_max@PAGE
+    add x1, x1, .Ls_max@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbz w0, 13f
+    mov x21, #0
+    mov x22, #5                 // 5=max
+    str xzr, [sp, #216]
+    b .Lpipe_term
+13:
+    mov x0, x23
+    adrp x1, .Ls_all@PAGE
+    add x1, x1, .Ls_all@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbz w0, 14f
+    mov x21, #0
+    mov x22, #6                 // 6=all
+    mov w24, #3                 // STG_ALL
+    str xzr, [sp, #216]
+    b .Lpipe_capture_lambda
+14:
+    mov x0, x23
+    adrp x1, .Ls_par@PAGE
+    add x1, x1, .Ls_par@PAGEOFF
+    mov w2, #3
+    bl .Ltok_eq
+    cbz w0, 140f
+    ldr x0, [x19, #COMP_POS]
+    str x0, [sp, #248]          // par_tok
+    str xzr, [sp, #216]
+    mov w27, #1                 // paren depth
+141:
+    cbz w27, .Lpipe_stage_loop
+    bl .Lpeek_kind
+    cbz w0, .Lpipe_err
+    cmp w0, #TOK_LPAREN
+    b.ne 142f
+    add w27, w27, #1
+    b 143f
+142:
+    cmp w0, #TOK_RPAREN
+    b.ne 143f
+    sub w27, w27, #1
+143:
+    bl .Ladvance
+    b 141b
+140:
+    mov x0, x23
+    adrp x1, .Ls_cancel@PAGE
+    add x1, x1, .Ls_cancel@PAGEOFF
+    mov w2, #6
+    bl .Ltok_eq
+    cbz w0, 147f
+    ldr x0, [x19, #COMP_POS]
+    str x0, [sp, #3200]         // ct_tok
+    str xzr, [sp, #216]
+    mov w27, #1
+    b 141b
+147:
+    mov x0, x23
+    adrp x1, .Ls_fold@PAGE
+    add x1, x1, .Ls_fold@PAGEOFF
+    mov w2, #4
+    bl .Ltok_eq
+    cbz w0, 1470f
+    cmp x20, #8
+    b.hs .Lpipe_err
+    bl .Lparse_expr             // init
+    cmp w0, #TY_INT
+    b.eq 1480f
+    cmp w0, #TY_FLOAT
+    b.ne .Lpipe_err
+1480:
+    str w0, [sp, #244]          // init_ty
+    bl .Lemit_push
+    mov w0, #TOK_COMMA
+    bl .Lexpect
+    mov w0, #TOK_LPAREN
+    bl .Lexpect
+    bl .Lcur_tok
+    str x0, [sp, #3224]         // acc_tok
+    mov w0, #TOK_IDENT
+    bl .Lexpect
+    mov w0, #TOK_COMMA
+    bl .Lexpect
+    bl .Lcur_tok
+    mov x25, x0                 // elem_tok
+    mov w0, #TOK_IDENT
+    bl .Lexpect
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    mov w0, #TOK_FAT_ARROW
+    bl .Lexpect
+    ldr x26, [x19, #COMP_POS]
+    mov x2, #STG_SIZE
+    mul x2, x20, x2
+    add x3, sp, #256
+    add x3, x3, x2
+    mov x24, #4                 // STG_FOLD
+    str x24, [x3, #STG_KIND_OFF]
+    ldr x4, [x25, #TOK_PTR_OFF]
+    ldr w5, [x25, #TOK_LEN_OFF]
+    ldr x6, [x25, #TOK_VAL_OFF]
+    str x4, [x3, #STG_PARAM_PTR_OFF]
+    str x5, [x3, #STG_PARAM_LEN_OFF]
+    str x6, [x3, #STG_PARAM_HASH_OFF]
+    str x26, [x3, #STG_BODY_TOK_OFF]
+    add x20, x20, #1
+    mov x21, #0
+    mov x22, #8                 // 8=fold
+    str xzr, [sp, #216]
+    mov w27, #1
+    b 6f
+1470:
+    mov x0, x23
+    adrp x1, .Ls_collect_into@PAGE
+    add x1, x1, .Ls_collect_into@PAGEOFF
+    mov w2, #12
+    bl .Ltok_eq
+    cbz w0, .Lpipe_err
+    bl .Lparse_expr             // dst buf
+    cmp w0, #TY_I64_BUF
+    b.eq 15f
+    cmp w0, #TY_F64_BUF
+    b.eq 15f
+    cmp w0, #TY_F32_BUF
+    b.eq 15f
+    cmp w0, #TY_U8_BUF
+    b.ne .Lpipe_err
+15:
+    str w0, [sp, #244]          // dst_ty
+    mov w0, #TY_INT
+    bl .Lemit_push
+    mov x21, #0
+    mov x22, #7                 // 7=collect_into
+    str xzr, [sp, #216]
+    b .Lpipe_term
+
+.Lpipe_skip_take:
+    cbnz x20, .Lpipe_err        // must appear before map/filter
+    bl .Lparse_expr
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    str xzr, [sp, #216]         // disable literal range folding
+    // Clamp x0 = max(x0, 0): cmp x0, #0; csel x0, x0, xzr, gt
+    EMIT 0xF100001F
+    EMIT 0x9A9FC000
+    // ldr x1, [sp, #0] (end); ldr x2, [sp, #16] (start)
+    EMIT 0xF94003E1
+    EMIT 0xF9400BE2
+    // add x2, x2, x0; cmp x2, x1
+    EMIT 0x8B000042
+    EMIT 0xEB01005F
+    cbnz w24, 8f
+    // skip: csel x2, x2, x1, lt; str x2, [sp, #16]
+    EMIT 0x9A81B042
+    EMIT 0xF9000BE2
+    b .Lpipe_stage_loop
+8:
+    // take: csel x1, x2, x1, lt; str x1, [sp, #0]
+    EMIT 0x9A81B041
+    EMIT 0xF90003E1
+    b .Lpipe_stage_loop
+
+.Lpipe_capture_lambda:
+    cmp x20, #8
+    b.hs .Lpipe_err
+    bl .Lcur_tok
+    mov x25, x0                 // lambda param tok
+    mov w0, #TOK_IDENT
+    bl .Lexpect
+    mov w0, #TOK_FAT_ARROW
+    bl .Lexpect
+    ldr x26, [x19, #COMP_POS]   // body start tok idx
+
+    // Store Stage in [sp, #256..] (offset = x20 * STG_SIZE)
+    mov x2, #STG_SIZE
+    mul x2, x20, x2
+    add x3, sp, #256
+    add x3, x3, x2
+    str x24, [x3, #STG_KIND_OFF]
+    ldr x4, [x25, #TOK_PTR_OFF]
+    ldr w5, [x25, #TOK_LEN_OFF]
+    ldr x6, [x25, #TOK_VAL_OFF]
+    str x4, [x3, #STG_PARAM_PTR_OFF]
+    str x5, [x3, #STG_PARAM_LEN_OFF]
+    str x6, [x3, #STG_PARAM_HASH_OFF]
+    str x26, [x3, #STG_BODY_TOK_OFF]
+    add x20, x20, #1
+
+    // Skip tokens until matching ')' of map(...) / filter(...) / all(...)
+    mov w27, #1                 // paren depth
+6:
+    cbnz w27, 9f
+    cmp w24, #3
+    b.hs .Lpipe_term_after_rparen
+    b .Lpipe_stage_loop
+9:
+    bl .Lpeek_kind
+    cbz w0, .Lpipe_err
+    cmp w0, #TOK_LPAREN
+    b.ne 7f
+    add w27, w27, #1
+    b 8f
+7:
+    cmp w0, #TOK_RPAREN
+    b.ne 8f
+    sub w27, w27, #1
+8:
+    bl .Ladvance
+    b 6b
+
+.Lpipe_term:
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+.Lpipe_term_after_rparen:
+    ldr x2, [x19, #COMP_NSPECS]
+    cmp x2, #MAX_SPECS
+    b.hs .Lpipe_err
+
+    // Save RushComp state at [sp, #64..127], skip_patches at [sp, #128..191], scratch at [sp, #192..255]
+    ldr x2, [x19, #COMP_POS]
+    ldr x3, [x19, #COMP_IS_FN]
+    stp x2, x3, [sp, #64]
+    ldr x2, [x19, #COMP_SCOPE_PTR]
+    ldr x3, [x19, #COMP_SCOPE_N]
+    stp x2, x3, [sp, #80]
+    ldr x2, [x19, #COMP_PARENT_PTR]
+    ldr x3, [x19, #COMP_PARENT_N]
+    stp x2, x3, [sp, #96]
+    ldr x2, [x19, #COMP_CAP_PTR]
+    ldr x3, [x19, #COMP_CAP_N]
+    stp x2, x3, [sp, #112]
+    ldr x2, [x19, #COMP_REG_LOCALS]
+    str x2, [sp, #3136]
+    str xzr, [x19, #COMP_REG_LOCALS]
+    // The stage bodies are compiled into a chunk with its own frame: a
+    // return or break inside one must not be recorded against the
+    // enclosing function or loop, whose patch lists would then send the
+    // branch to an epilogue or loop exit of a different frame.
+    ldr x2, [x19, #COMP_FN_RET_PATCH_PTR]
+    str x2, [sp, #3144]
+    ldr x2, [x19, #COMP_FN_RET_NPATCH]
+    str x2, [sp, #3152]
+    ldr x2, [x19, #COMP_LOOP_PATCH_PTR]
+    str x2, [sp, #3160]
+    ldr x2, [x19, #COMP_LOOP_NPATCH]
+    str x2, [sp, #3168]
+    ldr x2, [x19, #COMP_LOOP_OUTER_MASK]
+    str x2, [sp, #3176]
+    str xzr, [x19, #COMP_FN_RET_PATCH_PTR]
+    str xzr, [x19, #COMP_FN_RET_NPATCH]
+    str xzr, [x19, #COMP_LOOP_PATCH_PTR]
+    str xzr, [x19, #COMP_LOOP_NPATCH]
+    str xzr, [x19, #COMP_LOOP_OUTER_MASK]
+
+    // Setup child scope = [sp, #576..2623], caps = [sp, #2624..3135]
+    ldp x2, x3, [sp, #80]
+    str x2, [x19, #COMP_PARENT_PTR]
+    str x3, [x19, #COMP_PARENT_N]
+    add x2, sp, #576
+    str x2, [x19, #COMP_SCOPE_PTR]
+    str xzr, [x19, #COMP_SCOPE_N]
+    add x2, sp, #2624
+    str x2, [x19, #COMP_CAP_PTR]
+    str xzr, [x19, #COMP_CAP_N]
+    ldr w0, [sp, #240]
+    cbz w0, 1f
+    mov w3, #-1
+    str w3, [x2, #0]            // cap 0: parent_slot = 0xFFFFFFFF (src data ptr)
+    mov x3, #1
+    str x3, [x19, #COMP_CAP_N]
+1:
+    cmp x22, #7
+    b.eq 19f
+    cmp x22, #8
+    b.ne 2f
+19:
+    ldr x3, [x19, #COMP_CAP_N]
+    str w3, [sp, #252]          // dst_cap_slot / init_cap_slot
+    lsl x4, x3, #4
+    add x4, x2, x4
+    mov w5, #-2
+    str w5, [x4, #0]            // parent_slot = 0xFFFFFFFE (dst buf / fold init)
+    add x3, x3, #1
+    str x3, [x19, #COMP_CAP_N]
+2:
+    ldr x0, [sp, #3200]
+    cbz x0, 20f
+    ldr x3, [x19, #COMP_CAP_N]
+    str w3, [sp, #3208]         // ct_cap_slot
+    lsl x4, x3, #4
+    add x4, x2, x4
+    mov w5, #-3
+    str w5, [x4, #0]            // parent_slot = 0xFFFFFFFD (ct ptr)
+    add x3, x3, #1
+    str x3, [x19, #COMP_CAP_N]
+20:
+    bl .Lbegin_embedded
+    str x0, [sp, #208]
+    mov x2, #1
+    str x2, [x19, #COMP_IS_FN]
+
+    // Allocate FnSpec slot for chunk_fn
+    ldr x23, [x19, #COMP_NSPECS]
+    mov x2, #COMP_SPECS_OFF
+    add x2, x19, x2
+    lsl x3, x23, #5
+    add x24, x2, x3
+    mov w2, #-1
+    str w2, [x24, #FNSPEC_FN_OFF]
+    ldr x2, [x19, #COMP_FN_LEN]
+    str x2, [x24, #FNSPEC_CODE_OFF]
+    add x2, x23, #1
+    str x2, [x19, #COMP_NSPECS]
+
+    // Chunk ABI: int64_t chunk_fn(void *x0_env, int64_t x1_start, int64_t x2_end)
+    // Register-allocated loop: x20=env, x21=idx, x22=end, x23=acc (int), slot0=elem, slot1=float_acc
+    EMIT 0xA9BF7BFD             // stp x29, x30, [sp, #-16]!
+    EMIT 0xA9BF53F3             // stp x19, x20, [sp, #-16]!
+    EMIT 0xA9BF5BF5             // stp x21, x22, [sp, #-16]!
+    EMIT 0xA9BF63F7             // stp x23, x24, [sp, #-16]!
+    EMIT 0x910003FD             // mov x29, sp
+    EMIT 0xAA0003F4             // mov x20, x0 (env)
+    EMIT 0xAA0103F5             // mov x21, x1 (idx)
+    EMIT 0xAA0203F6             // mov x22, x2 (end)
+    cmp x22, #6
+    b.eq 1f
+    movz w0, #0xD280, lsl #16
+    movk w0, #0x0017            // mov x23, #0 (acc)
+    b 2f
+1:
+    movz w0, #0xD280, lsl #16
+    movk w0, #0x0037            // mov x23, #1 (all starts true)
+2:
+    bl .Lemit
+    EMIT 0xD2800018             // mov x24, #0 (seen)
+    bl .Lcur_word
+    mov x24, x0                 // sub sp placeholder
+    EMIT 0xD10043FF
+
+    // Reserve slot 0=elem, slot 1=float_acc (0.0)
+    mov x0, #0
+    mov w1, #TY_INT
+    bl .Ladd_local              // slot 0
+    mov x0, #0
+    mov w1, #TY_INT
+    bl .Ladd_local              // slot 1
+    // Zero float_acc slot 1 once before loop: stur xzr, [x29, #-16] = 0xF81F03BF
+    EMIT 0xF81F03BF
+    cmp x22, #8
+    b.ne 18f
+    ldr w1, [sp, #252]          // init_cap_slot
+    movz w0, #0xF940, lsl #16
+    movk w0, #0x0280
+    orr w0, w0, w1, lsl #10     // ldr x0, [x20, #(slot*8)]
+    bl .Lemit
+    EMIT 0xF81F03A0             // stur x0, [x29, #-16]
+18:
+
+    // Loop top: cmp x21, x22; b.ge loop_end
+    bl .Lcur_word
+    mov x25, x0                 // loop_top
+    EMIT 0xEB1602BF             // cmp x21, x22
+    bl .Lcur_word
+    mov x26, x0                 // b.ge loop_end
+    EMIT 0x5400000A
+
+    ldr x0, [sp, #3200]
+    cbz x0, 21f
+    ldr w1, [sp, #3208]
+    movz w0, #0xF940, lsl #16
+    movk w0, #0x0280
+    orr w0, w0, w1, lsl #10     // ldr x0, [x20, #(ct_cap_slot*8)]
+    bl .Lemit
+    adrp x0, _rush_ct_is_cancelled@GOTPAGE
+    ldr x0, [x0, _rush_ct_is_cancelled@GOTPAGEOFF]
+    bl .Lemit_pure_call_abs
+    EMIT 0xB4000040             // cbz x0, +8
+    bl .Lcur_word
+    str x0, [sp, #3216]
+    EMIT 0x14000000             // b loop_end
+21:
+
+    ldr w0, [sp, #240]
+    cbnz w0, 1f
+    // elem (slot 0) = x21: stur x21, [x29, #-8] = 0xF81F83B5
+    EMIT 0xF81F83B5
+    mov w27, #TY_INT            // cur_ty
+    b 4f
+1:
+    // ldr x9, [x20, #0] = 0xF9400289 (env[0] = buf.data or RushAsmRange*)
+    EMIT 0xF9400289
+    ldr w0, [sp, #240]
+    cmp w0, #5
+    b.ne 15f
+    // src_kind == 5: elem = r.start + x21 * r.step
+    EMIT 0xF9400120             // ldr x0, [x9, #0] (start)
+    EMIT 0xF9400921             // ldr x1, [x9, #16] (step)
+    EMIT 0x9B0102A0             // madd x0, x21, x1, x0
+    mov w27, #TY_INT
+    b 3f
+15:
+    cmp w0, #3
+    b.ne 2f
+    // ldrb w0, [x9, x21] = 0x38756920
+    EMIT 0x38756920
+    mov w27, #TY_INT
+    b 3f
+2:
+    cmp w0, #4
+    b.ne 21f
+    // ldr s0, [x9, x21, lsl #2] = 0xBC757920
+    EMIT 0xBC757920
+    // fcvt d0, s0 = 0x1E22C000
+    EMIT 0x1E22C000
+    // stur d0, [x29, #-8] = 0xFC1F83A0
+    EMIT 0xFC1F83A0
+    mov w27, #TY_FLOAT
+    b 4f
+21:
+    // ldr x0, [x9, x21, lsl #3] = 0xF8757920
+    EMIT 0xF8757920
+    ldr w0, [sp, #240]
+    cmp w0, #2
+    mov w0, #TY_INT
+    mov w1, #TY_FLOAT
+    csel w27, w1, w0, eq
+3:
+    // stur x0, [x29, #-8] = 0xF81F83A0
+    EMIT 0xF81F83A0
+4:
+
+    mov x28, #0                 // n_filter_skips
+    mov x0, #-1
+    str x0, [sp, #232]          // early_exit_patch = -1
+
+    // Compile each stage s = 0..x20-1
+    mov w0, #0
+    str w0, [sp, #192]          // stage cursor
+.Lpipe_compile_stage:
+    ldr w0, [sp, #192]
+    cmp w0, w20
+    b.hs .Lpipe_accum
+
+    mov x1, #STG_SIZE
+    mul x2, x0, x1
+    add x3, sp, #256
+    add x2, x3, x2              // Stage*
+
+    // Bind stage param name to slot 0 (with cur_ty = w27)
+    ldr x3, [x19, #COMP_SCOPE_PTR]
+    ldr x4, [x2, #STG_PARAM_HASH_OFF]
+    ldr x5, [x2, #STG_PARAM_PTR_OFF]
+    ldr w6, [x2, #STG_PARAM_LEN_OFF]
+    str x4, [x3, #LOC_HASH_OFF]
+    str x5, [x3, #LOC_PTR_OFF]
+    str w6, [x3, #LOC_LEN_OFF]
+    str w27, [x3, #LOC_TY_OFF]
+
+    ldr x4, [x2, #STG_BODY_TOK_OFF]
+    str x4, [x19, #COMP_POS]
+    ldr x4, [x2, #STG_KIND_OFF]
+    str x4, [sp, #200]
+    cmp x4, #4                  // STG_FOLD
+    b.ne 180f
+    ldr x3, [x19, #COMP_SCOPE_PTR]
+    add x3, x3, #LOC_SIZE
+    ldr x2, [sp, #3224]         // acc_tok
+    ldr x4, [x2, #TOK_VAL_OFF]
+    ldr x5, [x2, #TOK_PTR_OFF]
+    ldr w6, [x2, #TOK_LEN_OFF]
+    ldr w7, [sp, #244]          // init_ty
+    str x4, [x3, #LOC_HASH_OFF]
+    str x5, [x3, #LOC_PTR_OFF]
+    str w6, [x3, #LOC_LEN_OFF]
+    str w7, [x3, #LOC_TY_OFF]
+180:
+
+    bl .Lparse_expr             // w0 = expr_ty
+    mov w3, w0
+    ldr x4, [sp, #200]
+    cmp x4, #1                  // STG_MAP
+    b.ne .Lpipe_stg_not_map
+
+    mov w27, w3                 // update cur_ty
+    mov w0, #0
+    mov w1, w27
+    bl .Lemit_store_local
+    b .Lpipe_next_stg
+
+.Lpipe_stg_not_map:
+    cmp x4, #3                  // STG_ALL
+    b.eq .Lpipe_stg_all
+    cmp x4, #4                  // STG_FOLD
+    b.eq .Lpipe_stg_fold
+    mov w0, w3
+    bl .Lcoerce_bool_x0
+    bl .Lcur_word
+    add x1, sp, #128
+    str x0, [x1, x28, lsl #3]
+    add x28, x28, #1
+    EMIT 0xB4000000             // cbz x0, skip
+    b .Lpipe_next_stg
+
+.Lpipe_stg_all:
+    mov w0, w3
+    bl .Lcoerce_bool_x0
+    EMIT 0xB5000060             // cbnz x0, +12
+    EMIT 0xD2800017             // mov x23, #0
+    bl .Lcur_word
+    str x0, [sp, #232]
+    EMIT 0x14000000             // b loop_end
+    b .Lpipe_next_stg
+
+.Lpipe_stg_fold:
+    ldr w1, [sp, #244]          // init_ty
+    cmp w3, w1
+    b.eq 181f
+    cmp w1, #TY_FLOAT
+    b.ne 182f
+    cbnz w3, 182f
+    EMIT 0x9E620000             // scvtf d0, x0
+    mov w3, #TY_FLOAT
+    b 181f
+182:
+    mov x0, #-1
+    RUSH_REJECT
+    b .Lpipe_next_stg
+181:
+    mov w0, #1
+    mov w1, w3
+    bl .Lemit_store_local
+
+.Lpipe_next_stg:
+    ldr w0, [sp, #192]
+    add w0, w0, #1
+    str w0, [sp, #192]
+    b .Lpipe_compile_stage
+
+.Lpipe_accum:
+    cbnz x22, .Lpipe_not_sum
+    // SUM: acc += elem (TY_INT or TY_FLOAT)
+    cmp w27, #TY_FLOAT
+    b.eq .Lpipe_sum_f64
+    mov w0, #0
+    mov w1, #TY_INT
+    bl .Lemit_load_local        // x0 = elem
+    EMIT 0x8B0002F7             // add x23, x23, x0
+    b .Lpipe_step
+
+.Lpipe_sum_f64:
+    mov w0, #1
+    mov w1, #TY_FLOAT
+    bl .Lemit_load_local        // d0 = float_acc
+    EMIT 0x1E604001             // fmov d1, d0 = 0x1E604001
+    mov w0, #0
+    mov w1, #TY_FLOAT
+    bl .Lemit_load_local        // d0 = elem
+    EMIT 0x1E602820             // fadd d0, d1, d0
+    mov w0, #1
+    mov w1, #TY_FLOAT
+    bl .Lemit_store_local
+    b .Lpipe_step
+
+.Lpipe_not_sum:
+    cmp x22, #1
+    b.ne .Lpipe_not_count
+    EMIT 0x910006F7             // add x23, x23, #1
+    b .Lpipe_step
+
+.Lpipe_not_count:
+    cmp x22, #2
+    b.ne .Lpipe_do_first
+    // ANY: x23 = 1; b loop_end
+    EMIT 0xD2800037             // mov x23, #1
+    bl .Lcur_word
+    str x0, [sp, #232]
+    EMIT 0x14000000             // b loop_end
+    b .Lpipe_step
+
+.Lpipe_do_first:
+    cmp x22, #3
+    b.ne .Lpipe_do_minmax
+    // FIRST: save elem into float_acc (if TY_FLOAT) or x23 (if TY_INT), then b loop_end
+    cmp w27, #TY_FLOAT
+    b.ne 3f
+    mov w0, #0
+    mov w1, #TY_FLOAT
+    bl .Lemit_load_local
+    mov w0, #1
+    mov w1, #TY_FLOAT
+    bl .Lemit_store_local
+    b 4f
+3:
+    mov w0, #0
+    mov w1, #TY_INT
+    bl .Lemit_load_local        // x0 = elem
+    EMIT 0xAA0003F7             // mov x23, x0
+4:
+    bl .Lcur_word
+    str x0, [sp, #232]
+    EMIT 0x14000000             // b loop_end
+    b .Lpipe_step
+
+.Lpipe_do_minmax:
+    cmp x22, #6
+    b.eq .Lpipe_step
+    cmp x22, #8
+    b.eq .Lpipe_step
+    cmp x22, #7
+    b.eq .Lpipe_do_collect_into
+    cmp w27, #TY_FLOAT
+    b.ne .Lpipe_minmax_int
+    mov w0, #1
+    mov w1, #TY_FLOAT
+    bl .Lemit_load_local        // d0 = float_acc
+    EMIT 0x1E604001             // fmov d1, d0
+    mov w0, #0
+    mov w1, #TY_FLOAT
+    bl .Lemit_load_local        // d0 = elem
+    cmp x22, #4
+    b.ne 13f
+    movz w0, #0x1E61, lsl #16
+    movk w0, #0x7802            // fminnm d2, d0, d1
+    b 14f
+13:
+    movz w0, #0x1E61, lsl #16
+    movk w0, #0x6802            // fmaxnm d2, d0, d1
+14:
+    bl .Lemit
+    EMIT 0xF100031F             // cmp x24, #0
+    EMIT 0x1E620C00             // fcsel d0, d0, d2, eq
+    EMIT 0xD2800038             // mov x24, #1
+    mov w0, #1
+    mov w1, #TY_FLOAT
+    bl .Lemit_store_local
+    b .Lpipe_step
+
+.Lpipe_minmax_int:
+    mov w0, #0
+    mov w1, #TY_INT
+    bl .Lemit_load_local        // x0 = elem
+    EMIT 0xEB17001F             // cmp x0, x23
+    cmp x22, #4
+    b.ne 15f
+    movz w0, #0x9A97, lsl #16
+    movk w0, #0xB001            // csel x1, x0, x23, lt
+    b 16f
+15:
+    movz w0, #0x9A97, lsl #16
+    movk w0, #0xC001            // csel x1, x0, x23, gt
+16:
+    bl .Lemit
+    EMIT 0xF100031F             // cmp x24, #0
+    EMIT 0x9A810017             // csel x23, x0, x1, eq
+    EMIT 0xD2800038             // mov x24, #1
+    b .Lpipe_step
+
+.Lpipe_do_collect_into:
+    ldr w0, [sp, #244]          // dst_ty
+    cmp w27, #TY_FLOAT
+    b.ne 17f
+    cmp w0, #TY_F64_BUF
+    b.eq 19f
+    cmp w0, #TY_F32_BUF
+    b.eq 19f
+    b 18f
+17:
+    cmp w0, #TY_I64_BUF
+    b.eq 19f
+    cmp w0, #TY_U8_BUF
+    b.eq 19f
+18:
+    mov x0, #-1
+    RUSH_REJECT
+    b .Lpipe_step
+19:
+    ldr w1, [sp, #252]          // dst_cap_slot
+    movz w0, #0xF940, lsl #16
+    movk w0, #0x0289
+    orr w0, w0, w1, lsl #10     // ldr x9, [x20, #(slot*8)]
+    bl .Lemit
+    EMIT 0xA9402D2A             // ldp x10, x11, [x9, #0]
+    EMIT 0xEB0B02FF             // cmp x23, x11
+    EMIT 0x54000043             // b.lo +8
+    bl .Lcur_word
+    str x0, [sp, #232]
+    EMIT 0x14000000             // b loop_end
+    ldr w1, [sp, #244]
+    cmp w1, #TY_F32_BUF
+    b.eq 205f
+    mov w0, #0
+    mov w1, #TY_INT
+    bl .Lemit_load_local        // x0 = raw 64-bit elem
+    ldr w1, [sp, #244]
+    cmp w1, #TY_U8_BUF
+    b.ne 20f
+    movz w0, #0x3837, lsl #16
+    movk w0, #0x6940            // strb w0, [x10, x23]
+    b 21f
+205:
+    EMIT 0xFC5F83A0             // ldur d0, [x29, #-8]
+    EMIT 0x1E624000             // fcvt s0, d0
+    movz w0, #0xBC37, lsl #16
+    movk w0, #0x7940            // str s0, [x10, x23, lsl #2]
+    b 21f
+20:
+    movz w0, #0xF837, lsl #16
+    movk w0, #0x7940            // str x0, [x10, x23, lsl #3]
+21:
+    bl .Lemit
+    EMIT 0x910006F7             // add x23, x23, #1
+
+.Lpipe_step:
+    bl .Lcur_word
+    mov x1, x0                  // loop_step target
+    mov x9, #0
+1:
+    cmp x9, x28
+    b.hs 2f
+    add x3, sp, #128
+    ldr x0, [x3, x9, lsl #3]
+    stp x1, x9, [sp, #-16]!
+    mov w2, #1                  // imm19
+    bl .Lpatch_word
+    ldp x1, x9, [sp], #16
+    add x9, x9, #1
+    b 1b
+2:
+    // idx += 1 in register x21: add x21, x21, #1
+    EMIT 0x910006B5
+
+    // b loop_top
+    bl .Lcur_word
+    sub x1, x25, x0
+    movz w2, #0x03FF, lsl #16
+    movk w2, #0xFFFF
+    and w1, w1, w2
+    movz w0, #0x1400, lsl #16
+    orr w0, w0, w1
+    bl .Lemit
+
+    // loop_end
+    bl .Lcur_word
+    mov x1, x0
+    mov x0, x26
+    mov w2, #1                  // imm19
+    bl .Lpatch_word
+    ldr x0, [sp, #232]
+    tbnz x0, #63, 5f
+    mov w2, #0                  // imm26
+    bl .Lpatch_word
+5:
+    ldr x0, [sp, #3216]
+    tbnz x0, #63, 50f
+    mov w2, #0                  // imm26
+    bl .Lpatch_word
+50:
+
+    // Return acc in x0 (x23 for int/count/any/all/collect_into, slot 1 for float_acc or fold)
+    cmp x22, #8
+    b.eq 51f
+    cmp x22, #1
+    b.eq .Lpipe_ret_reg
+    cmp x22, #2
+    b.eq .Lpipe_ret_reg
+    cmp x22, #6
+    b.hs .Lpipe_ret_reg
+    cmp w27, #TY_FLOAT
+    b.ne .Lpipe_ret_reg
+51:
+    mov w0, #1
+    mov w1, #TY_INT
+    bl .Lemit_load_local
+    b .Lpipe_chunk_epilogue
+.Lpipe_ret_reg:
+    EMIT 0xAA1703E0             // mov x0, x23
+
+.Lpipe_chunk_epilogue:
+    EMIT 0x910003BF             // mov sp, x29
+    EMIT 0xA8C163F7             // ldp x23, x24, [sp], #16
+    EMIT 0xA8C15BF5             // ldp x21, x22, [sp], #16
+    EMIT 0xA8C153F3             // ldp x19, x20, [sp], #16
+    EMIT 0xA8C17BFD             // ldp x29, x30, [sp], #16
+    EMIT 0xD65F03C0             // ret
+
+    // Patch chunk frame size
+    ldr x1, [x19, #COMP_SCOPE_N]
+    lsl x1, x1, #3
+    add x1, x1, #15
+    and x1, x1, #~15
+    cmp x1, #16
+    b.hs 3f
+    mov x1, #16
+3:
+    movz w0, #0xD100, lsl #16
+    movk w0, #0x03FF
+    orr w0, w0, w1, lsl #10
+    ldr x2, [x19, #COMP_CODE]
+    str w0, [x2, x24, lsl #2]
+
+    ldr x0, [sp, #208]
+    bl .Lend_embedded
+
+    // Save ncaps
+    ldr x25, [x19, #COMP_CAP_N]
+
+    // Restore caller state (preserve caller's pos AFTER terminal ')')
+    ldp x2, x3, [sp, #64]
+    str x2, [x19, #COMP_POS]
+    str x3, [x19, #COMP_IS_FN]
+    ldp x2, x3, [sp, #80]
+    str x2, [x19, #COMP_SCOPE_PTR]
+    str x3, [x19, #COMP_SCOPE_N]
+    ldp x2, x3, [sp, #96]
+    str x2, [x19, #COMP_PARENT_PTR]
+    str x3, [x19, #COMP_PARENT_N]
+    ldp x2, x3, [sp, #112]
+    str x2, [x19, #COMP_CAP_PTR]
+    str x3, [x19, #COMP_CAP_N]
+    ldr x2, [sp, #3136]
+    str x2, [x19, #COMP_REG_LOCALS]
+    ldr x2, [sp, #3144]
+    str x2, [x19, #COMP_FN_RET_PATCH_PTR]
+    ldr x2, [sp, #3152]
+    str x2, [x19, #COMP_FN_RET_NPATCH]
+    ldr x2, [sp, #3160]
+    str x2, [x19, #COMP_LOOP_PATCH_PTR]
+    ldr x2, [sp, #3168]
+    str x2, [x19, #COMP_LOOP_NPATCH]
+    ldr x2, [sp, #3176]
+    str x2, [x19, #COMP_LOOP_OUTER_MASK]
+
+    ldr x0, [sp, #3200]
+    cbz x0, 148f
+    ldr x1, [x19, #COMP_POS]
+    str x1, [sp, #192]
+    str x0, [x19, #COMP_POS]
+    bl .Lparse_expr
+    tbnz w0, #15, .Lpipe_err
+    cmp w0, #TY_STRUCT_BASE
+    b.lt .Lpipe_err
+    mov w0, #TY_INT
+    bl .Lemit_push
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    ldr x1, [sp, #192]
+    str x1, [x19, #COMP_POS]
+148:
+    ldr x0, [sp, #248]
+    cbz x0, 144f
+    cmp x22, #1
+    b.hi 144f
+    ldr x1, [x19, #COMP_POS]
+    str x1, [sp, #192]
+    str x0, [x19, #COMP_POS]
+    bl .Lparse_expr             // threads
+    mov w0, #TY_INT
+    bl .Lemit_push
+    mov w0, #TOK_COMMA
+    bl .Lexpect
+    bl .Lparse_expr             // chunk
+    mov w0, #TY_INT
+    bl .Lemit_push
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    ldr x1, [sp, #192]
+    str x1, [x19, #COMP_POS]
+    EMIT 0xF84107E7             // ldr x7, [sp], #16 (chunk)
+    EMIT 0xF84107E6             // ldr x6, [sp], #16 (threads)
+    mov x21, #1
+144:
+    ldr x0, [sp, #3200]
+    cbz x0, 149f
+    EMIT 0xF84107EA             // ldr x10, [sp], #16 (ct)
+149:
+
+    // In caller: pop end -> x4, start -> x3 (Wait: build env on stack if caps > 0!)
+    // Emit ldr x4, [sp], #16 (end) = 0xF84107E4
+    //      ldr x3, [sp], #16 (start) = 0xF84107E3
+    // If ncaps > 0: allocate stack env (ncaps*8 + 15) & ~15 bytes, populate captured slots, mov x2, sp!
+    // Wait: pop end & start FIRST before touching sp for env!
+    cmp x22, #7
+    b.eq 01f
+    cmp x22, #8
+    b.ne 0f
+01:
+    EMIT 0xF84107E6             // ldr x6, [sp], #16 (dst buf / fold init)
+0:
+    EMIT 0xF84107E4             // ldr x4, [sp], #16 (end)
+    EMIT 0xF84107E3             // ldr x3, [sp], #16 (start)
+    ldr w0, [sp, #240]
+    cbz w0, 1f
+    EMIT 0xF84107E5             // ldr x5, [sp], #16 (src buf or range)
+    ldr w0, [sp, #240]
+    cmp w0, #5
+    b.eq 1f
+    EMIT 0xF94000A5             // ldr x5, [x5, #0] (buf.data)
+1:
+
+    mov x26, #0                 // env stack bytes to free after call
+    mov x28, #-1                // no reduction branch yet
+    cbz x25, .Lpipe_no_env
+    lsl x26, x25, #3
+    add x26, x26, #15
+    and x26, x26, #~15
+    // sub sp, sp, #x26
+    movz w0, #0xD100, lsl #16
+    movk w0, #0x03FF
+    orr w0, w0, w26, lsl #10
+    bl .Lemit
+    mov x20, #0
+4:
+    cmp x20, x25
+    b.hs 5f
+    add x2, sp, #2624
+    lsl x3, x20, #4
+    ldr w4, [x2, x3]            // parent_slot
+    cmn w4, #1
+    b.ne 6f
+    // str x5, [sp, #(i*8)] = 0xF90003E5 | (i << 10)
+    movz w0, #0xF900, lsl #16
+    movk w0, #0x03E5
+    orr w0, w0, w20, lsl #10
+    bl .Lemit
+    b 7f
+6:
+    cmn w4, #2
+    b.ne 8f
+    // str x6, [sp, #(i*8)] = 0xF90003E6 | (i << 10)
+    movz w0, #0xF900, lsl #16
+    movk w0, #0x03E6
+    orr w0, w0, w20, lsl #10
+    bl .Lemit
+    b 7f
+8:
+    cmn w4, #3
+    b.ne 9f
+    // str x10, [sp, #(i*8)] = 0xF90003EA | (i << 10)
+    movz w0, #0xF900, lsl #16
+    movk w0, #0x03EA
+    orr w0, w0, w20, lsl #10
+    bl .Lemit
+    b 7f
+9:
+    mov w0, w4
+    mov w1, #9
+    bl .Lemit_load_local_reg
+    // str x9, [sp, #(i*8)] = 0xF90003E9 | (i << 10)
+    movz w0, #0xF900, lsl #16
+    movk w0, #0x03E9
+    orr w0, w0, w20, lsl #10
+    bl .Lemit
+7:
+    add x20, x20, #1
+    b 4b
+5:
+    // mov x2, sp = 0x910003E2
+    EMIT 0x910003E2
+    b .Lpipe_emit_call
+.Lpipe_no_env:
+    // Reduce a pure periodic range before scheduling any parallel work.
+    add x0, sp, #256
+    ldr x1, [sp, #216]
+    ldr x2, [sp, #224]
+    bl .Lemit_periodic
+    cmn x0, #2
+    b.eq .Lpipe_ret_int         // folded result is already in JIT x0
+    mov x28, x0
+    // mov x2, #0 = 0xD2800002
+    EMIT 0xD2800002
+
+.Lpipe_emit_call:
+    cbz x21, .Lpipe_call_seq
+    // Multi-core: _rush_par_range_exec(x19, adr chunk_fn, x2_env, x3_start, x4_end, x5_kind)
+    // mov x0, x19 = 0xAA1303E0
+    EMIT 0xAA1303E0
+    bl .Lcur_word
+    mov x1, x23
+    mov w2, #RELOC_ADR_X1
+    bl .Ladd_reloc
+    EMIT 0x10000001             // adr x1, chunk
+    // Compute kind -> x5
+    cbz x22, 6f
+    mov w5, #PAR_KIND_COUNT
+    b 7f
+6:
+    cmp w27, #TY_FLOAT
+    mov w5, #PAR_KIND_SUM_I64
+    b.ne 7f
+    mov w5, #PAR_KIND_SUM_F64
+7:
+    movz w0, #0xD280, lsl #16
+    movk w0, #0x0005
+    orr w0, w0, w5, lsl #5
+    bl .Lemit
+    ldr x0, [sp, #248]
+    cbnz x0, 145f
+    adrp x0, _rush_par_range_exec@GOTPAGE
+    ldr x0, [x0, _rush_par_range_exec@GOTPAGEOFF]
+    b 146f
+145:
+    adrp x0, _rush_par_range_exec_cfg@GOTPAGE
+    ldr x0, [x0, _rush_par_range_exec_cfg@GOTPAGEOFF]
+146:
+    bl .Lemit_call_abs
+    b .Lpipe_post_call
+
+.Lpipe_call_seq:
+    // Direct sequential call to chunk_fn(x0_env, x1_start, x2_end)
+    // mov x0, x2; mov x1, x3; mov x2, x4
+    EMIT 0xAA0203E0
+    EMIT 0xAA0303E1
+    EMIT 0xAA0403E2
+    bl .Lcur_word
+    mov x1, x23
+    mov w2, #RELOC_BL
+    bl .Ladd_reloc
+    EMIT 0x94000000             // bl chunk_fn
+
+.Lpipe_post_call:
+    tbnz x28, #63, .Lpipe_release_env
+    bl .Lcur_word
+    mov x1, x0
+    mov x0, x28
+    mov w2, #1
+    bl .Lpatch_word
+.Lpipe_release_env:
+    cbz x26, 8f
+    // add sp, sp, #x26
+    movz w0, #0x9100, lsl #16
+    movk w0, #0x03FF
+    orr w0, w0, w26, lsl #10
+    bl .Lemit
+8:
+    cmp x22, #8
+    b.ne 80f
+    ldr w0, [sp, #244]
+    cmp w0, #TY_FLOAT
+    b.ne .Lpipe_ret_int
+    EMIT 0x9E670000             // fmov d0, x0
+    mov w0, #TY_FLOAT
+    b .Lpipe_done
+80:
+    cmp x22, #1
+    b.eq .Lpipe_ret_int
+    cmp x22, #2
+    b.eq .Lpipe_ret_int
+    cmp x22, #6
+    b.hs .Lpipe_ret_int
+    cmp w27, #TY_FLOAT
+    b.ne .Lpipe_ret_int
+    // fmov d0, x0 = 0x9E670000
+    EMIT 0x9E670000
+    mov w0, #TY_FLOAT
+    b .Lpipe_done
+.Lpipe_ret_int:
+    mov w0, #TY_INT
+    b .Lpipe_done
+
+.Lpipe_err:
+    mov x0, #-1
+    RUSH_REJECT
+    mov w0, #TY_INT
+.Lpipe_done:
+    ldr x28, [sp, #48]
+    ldp x26, x27, [sp, #32]
+    ldp x24, x25, [sp, #16]
+    ldp x22, x23, [sp, #0]
+    add sp, sp, #3232
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret

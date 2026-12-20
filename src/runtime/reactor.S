@@ -353,14 +353,14 @@ _rush_fiber_start_task:
     str xzr, [x19, #FIBER_REGION_OFF]
 
     stp x19, x20, [x19, #(FIBER_CTX_OFF + 0)]
-    str xzr, [x19, #(FIBER_CTX_OFF + 80)]       // x29 = 0
+    str xzr, [x19, #(FIBER_CTX_OFF + 80)] // x29 = 0
     adrp x9, .Lfiber_trampoline@PAGE
     add x9, x9, .Lfiber_trampoline@PAGEOFF
-    str x9, [x19, #(FIBER_CTX_OFF + 88)]       // x30 = trampoline
+    str x9, [x19, #(FIBER_CTX_OFF + 88)] // x30 = trampoline
     movz x10, #(FIBER_STACK_SIZE & 0xFFFF)
     movk x10, #(FIBER_STACK_SIZE >> 16), lsl #16
     add x9, x19, x10
-    str x9, [x19, #(FIBER_CTX_OFF + 96)]       // sp = stack top
+    str x9, [x19, #(FIBER_CTX_OFF + 96)] // sp = stack top
 
     mov x0, x19
     bl .Lfiber_enter
@@ -720,6 +720,7 @@ _rush_reactor_shutdown:
     str x19, [x1, #KEV_UDATA_OFF]
     mov w2, #1
 .Lkcc_call:
+    mov w20, w2                 // changes submitted
     adrp x9, _g_kq_fd@PAGE
     ldr w0, [x9, _g_kq_fd@PAGEOFF]
     mov x3, #0
@@ -728,8 +729,28 @@ _rush_reactor_shutdown:
     bl _kevent
     tbz w0, #31, .Lkcc_done
     bl _rush_io_errno
+    ldr x9, [x19, #TCK_FIBER_OFF]
+    str x0, [x9, #FIBER_IO_RES_OFF]
+    // kevent() stops at the first change it rejects, so the changes before
+    // it are armed with this ticket as udata. Withdraw each one on its own
+    // before the ticket is freed; ENOENT for the rejected one is expected.
+    add x1, sp, #32
+1:
+    mov w9, #EV_DELETE
+    strh w9, [x1, #KEV_FLAGS_OFF]
+    adrp x9, _g_kq_fd@PAGE
+    ldr w0, [x9, _g_kq_fd@PAGEOFF]
+    mov w2, #1
+    mov x3, #0
+    mov w4, #0
+    mov x5, #0
+    bl _kevent
+    add x1, sp, #(32 + KEVENT_SIZE)
+    subs w20, w20, #1
+    b.eq 2f
+    b 1b
+2:
     ldr x20, [x19, #TCK_FIBER_OFF]
-    str x0, [x20, #FIBER_IO_RES_OFF]
     mov x0, x19
     bl _free
     adrp x0, _rush_fiber_resume_job@PAGE
@@ -761,6 +782,12 @@ _rush_io_wait:
     mov x19, x0                 // fd
     mov x20, x1                 // events (1 or 2)
     mov x21, x2                 // timeout_ms
+    // Clamp to INT32_MAX ms for both paths. poll() takes an int, and
+    // kqueue rejects a timer beyond its range only after it has armed the
+    // fd filter that precedes it in the same change list.
+    mov x9, #0x7FFFFFFF
+    cmp x21, x9
+    csel x21, x9, x21, gt
 
     bl _rush_fiber_current
     mov x22, x0
@@ -802,17 +829,13 @@ _rush_io_wait:
     cmp x20, #1
     csel w9, w9, w10, eq
     strh w9, [sp, #52]
-    // Clamp positive 64-bit timeout_ms to INT32_MAX (0x7fffffff)
-    mov x9, #0x7fffffff
-    cmp x21, x9
-    csel x21, x9, x21, gt
     str xzr, [sp, #56]          // deadline_ns (0 if infinite or 0ms)
     cmp x21, #0
     b.le .Liw_poll_loop
     mov w0, #6                  // CLOCK_MONOTONIC
     bl _clock_gettime_nsec_np
     movz x9, #0x4240
-    movk x9, #0x000f, lsl #16   // 1_000_000
+    movk x9, #0x000F, lsl #16   // 1_000_000
     madd x9, x21, x9, x0
     str x9, [sp, #56]
 .Liw_poll_loop:
@@ -835,7 +858,7 @@ _rush_io_wait:
     subs x9, x9, x0
     b.le .Liw_timeout
     movz x10, #0x4240
-    movk x10, #0x000f, lsl #16  // 1_000_000
+    movk x10, #0x000F, lsl #16  // 1_000_000
     udiv x21, x9, x10
     cmp x21, #1
     mov x10, #1
@@ -898,7 +921,10 @@ _rush_io_sleep:
     str x20, [x0, #TCK_FIBER_OFF]
     mov x9, #-1
     str x9, [x0, #TCK_FD_OFF]
-    str x19, [x0, #TCK_TIMEOUT_OFF]
+    mov x9, #0x7FFFFFFF         // kernel timer range, as in _rush_io_wait
+    cmp x19, x9
+    csel x9, x9, x19, gt
+    str x9, [x0, #TCK_TIMEOUT_OFF]
     mov w9, #EVFILT_TIMER
     strh w9, [x0, #TCK_FILTER_OFF]
     strh wzr, [x0, #TCK_HAS_TIMER_OFF]
