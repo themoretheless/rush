@@ -314,7 +314,8 @@ pub fn sasl_scram_client_final(mut sc: ScramClient, server_first_b64: str) -> st
     let s_b64 = sasl_scram_attr(server_first, 115)  // 's'
     let i_str = sasl_scram_attr(server_first, 105)  // 'i'
     let iters = mail_str_parse_uint(i_str)
-    if len(r_full) <= len(sc.client_nonce) || iters < 1 { sc.err = mail_err_auth(); return "" }
+    // The iteration count is chosen by the server: bound the PBKDF2 work it can demand.
+    if len(r_full) <= len(sc.client_nonce) || iters < 1 || iters > 1000000 { sc.err = mail_err_auth(); return "" }
 
     // Security (RFC 5802 §5.1): verify server nonce starts with client nonce
     let cn_len = len(sc.client_nonce)

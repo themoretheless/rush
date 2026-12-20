@@ -190,6 +190,13 @@ fn _al_format_local(
         p = _al_append_str(dst, p, cap, " stacktrace=")
         p = _al_append_slice(dst, p, cap, st_buf, 0, st_len)
     }
+    // One record per line: CR and LF from the message, ids or stack text become spaces.
+    mut li = 0
+    while li < p {
+        let ch = dst[li]
+        if ch == 10 || ch == 13 { dst[li] = 32 }
+        li += 1
+    }
     if p < cap { dst[p] = 10; p += 1 }
     return p
 }

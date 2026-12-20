@@ -310,7 +310,7 @@ fn http_from_factory_v1_proxy(
         cli_h_slots: cli_slots,
         cli_h_count: cli_cnt,
         ctx_meta: i64_buf(32),
-        ctx_path_buf: u8_buf(1536),
+        ctx_path_buf: u8_buf(3072),
         exec_pair: i64_buf(4)
     }
 }
@@ -380,7 +380,7 @@ fn http_from_factory_v2_from_conn(
         cli_h_slots: cli_slots,
         cli_h_count: cli_cnt,
         ctx_meta: i64_buf(32),
-        ctx_path_buf: u8_buf(1536),
+        ctx_path_buf: u8_buf(3072),
         exec_pair: i64_buf(4)
     }
 }
@@ -490,7 +490,7 @@ fn http_from_factory_v3_from_conn(
         cli_h_slots: cli_slots,
         cli_h_count: cli_cnt,
         ctx_meta: i64_buf(32),
-        ctx_path_buf: u8_buf(1536),
+        ctx_path_buf: u8_buf(3072),
         exec_pair: i64_buf(4)
     }
 }
@@ -942,6 +942,15 @@ fn http_init_ctx_meta(mut m: i64_buf, attempt: int, off: int, n: int) -> int {
     m[6] = 0
     m[8] = off
     m[9] = n
+    m[26] = 0
+    // A new request always starts with the client's own origin identity; only a
+    // redirect retry (attempt > 0) keeps the cross-origin target set by the handler.
+    if attempt == 0 {
+        m[21] = 0
+        m[22] = 0
+        m[23] = 0
+        m[24] = 0
+    }
     return 0
 }
 

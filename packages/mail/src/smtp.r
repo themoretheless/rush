@@ -478,7 +478,7 @@ pub fn smtp_send_raw(
     sopts: SmtpSendOptions
 ) -> SmtpSendResult {
     if smtp_env_addr_unsafe(mail_from) != 0 { return smtp_fail_result(mail_err_injection(), 0) }
-    if mail_has_ctl(sopts.dsn_ret) != 0 || mail_has_ctl(sopts.dsn_envid) != 0 || mail_has_ctl(sopts.dsn_notify) != 0 {
+    if mail_has_ctl(sopts.dsn_ret) != 0 || mail_has_ctl(sopts.dsn_envid) != 0 || mail_has_ctl(sopts.dsn_notify) != 0 || mail_has_ctl(sopts.dsn_orcpt) != 0 {
         return smtp_fail_result(mail_err_injection(), 0)
     }
     if (sopts.require_tls != 0 || c.opts.require_tls != 0) && (c.conn.tls <= 0 || (c.caps & smtp_cap_requiretls()) == 0) {

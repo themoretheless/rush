@@ -582,7 +582,26 @@ pub fn msieve_authenticate(mut c: ManageSieveClient, mech: int, user: str, pass:
         mail_buf_clear(l)
         let ln1 = mail_conn_read_line(c.conn, l, 4096)
         if ln1 < 0 { return ln1 }
-        if mail_str_starts_ci(mail_buf_to_str(l), "OK") != 0 { return 0 }
+        // RFC 5802: success counts only together with a verified server signature. RFC 5804
+        // carries it either as a last challenge string or inside `OK (SASL "...")`.
+        if ln1 > 0 && (l.data[0] & 255) == 34 {
+            if sasl_scram_verify_server_final(sc, mail_addr_unquote(mail_buf_to_str(l))) == 0 { return mail_err_security() }
+            let _w2 = mail_conn_write_line(c.conn, imap_quote_str(""))
+            mail_buf_clear(l)
+            let ln2 = mail_conn_read_line(c.conn, l, 4096)
+            if ln2 < 0 { return ln2 }
+            if mail_str_starts_ci(mail_buf_to_str(l), "OK") != 0 { return 0 }
+            return mail_err_auth()
+        }
+        if mail_str_starts_ci(mail_buf_to_str(l), "OK") != 0 {
+            mut sfin = ""
+            if mail_str_starts_ci(mail_buf_to_str(l), "OK (SASL ") != 0 && ln1 > 10 && (l.data[9] & 255) == 34 {
+                let q2 = u8_find_byte(l.data, 10, ln1, 34)
+                if q2 > 10 { sfin = str_from_u8(l.data, 10, q2 - 10) }
+            }
+            if sasl_scram_verify_server_final(sc, sfin) == 0 { return mail_err_security() }
+            return 0
+        }
         return mail_err_auth()
     }
     return mail_err_unsupported()
@@ -607,6 +626,7 @@ pub fn msieve_listscripts(mut c: ManageSieveClient) -> MailStrList {
 }
 
 pub fn msieve_getscript(mut c: ManageSieveClient, name: str, mut out: MailBuf) -> int {
+    if mail_has_ctl(name) != 0 { return mail_err_injection() }
     let _w = mail_conn_write_line(c.conn, mail_cat2("GETSCRIPT ", imap_quote_str(name)))
     mut l = mail_buf_new(256)
     let ln = mail_conn_read_line(c.conn, l, 4096)
@@ -626,6 +646,7 @@ pub fn msieve_getscript(mut c: ManageSieveClient, name: str, mut out: MailBuf) -
 }
 
 pub fn msieve_putscript(mut c: ManageSieveClient, name: str, script: str) -> int {
+    if mail_has_ctl(name) != 0 { return mail_err_injection() }
     mut sb = mail_str_to_buf(script)
     mut cmd = mail_buf_new(len(name) + 32)
     mail_buf_push_str(cmd, "PUTSCRIPT ")
@@ -652,16 +673,19 @@ pub fn msieve_checkscript(mut c: ManageSieveClient, script: str) -> int {
 }
 
 pub fn msieve_setactive(mut c: ManageSieveClient, name: str) -> int {
+    if mail_has_ctl(name) != 0 { return mail_err_injection() }
     let _w = mail_conn_write_line(c.conn, mail_cat2("SETACTIVE ", imap_quote_str(name)))
     return msieve_expect_ok(c)
 }
 
 pub fn msieve_deletescript(mut c: ManageSieveClient, name: str) -> int {
+    if mail_has_ctl(name) != 0 { return mail_err_injection() }
     let _w = mail_conn_write_line(c.conn, mail_cat2("DELETESCRIPT ", imap_quote_str(name)))
     return msieve_expect_ok(c)
 }
 
 pub fn msieve_havespace(mut c: ManageSieveClient, name: str, size: int) -> int {
+    if mail_has_ctl(name) != 0 { return mail_err_injection() }
     mut cmd = mail_buf_new(len(name) + 32)
     mail_buf_push_str(cmd, "HAVESPACE ")
     mail_buf_push_str(cmd, imap_quote_str(name))

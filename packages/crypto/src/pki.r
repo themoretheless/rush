@@ -425,7 +425,8 @@ pub fn crl_parse_pem(pem: str) -> X509Crl {
         }
     }
     if this_upd < 0 || (next_upd > 0 && next_upd < this_upd) { return crl_empty() }
-    mut rev_b = u8_buf(2048); mut rev_p = 0
+    // Sized from the CRL so every revoked serial fits (two hex digits per DER byte).
+    mut rev_b = u8_buf(2 * dn + 16); mut rev_p = 0
     if p < tbs_end {
         let rv = asn1_read_tlv(der, p, tbs_end)
         if rv.ok != 0 && rv.tag == 48 {
@@ -440,6 +441,7 @@ pub fn crl_parse_pem(pem: str) -> X509Crl {
                     mut hb = u8_buf(len(hx) + 2)
                     let hn = u8_write_str(hb, 0, hx)
                     rev_p = x509_append_csv(rev_b, rev_p, hb, 0, hn)
+                    if rev_p < 0 { return crl_empty() }
                 }
                 rp = ent.next_off
             }
@@ -500,10 +502,11 @@ pub fn crl_verify_at(crl: X509Crl, ca_cert: X509Cert, now_unix_secs: int) -> int
 pub fn x509_verify_chain_strict(leaf: X509Cert, ca: X509Cert, crl: X509Crl, host: str, now_unix_secs: int) -> int {
     if now_unix_secs <= 0 { return 0 }
     if x509_verify_chain(leaf, ca, host, now_unix_secs) == 0 { return 0 }
-    if crl.valid != 0 {
-        if crl_verify_at(crl, ca, now_unix_secs) == 0 { return 0 }
-        if crl_is_revoked(crl, leaf.serial_hex) != 0 { return 0 }
-    }
+    // A CRL that did not parse says nothing about revocation: strict mode does not pass on it.
+    // x509_verify_chain is the check for callers that have no CRL.
+    if crl.valid == 0 { return 0 }
+    if crl_verify_at(crl, ca, now_unix_secs) == 0 { return 0 }
+    if crl_is_revoked(crl, leaf.serial_hex) != 0 { return 0 }
     return 1
 }
 

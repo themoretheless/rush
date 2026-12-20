@@ -453,6 +453,17 @@ fn log_buf_slice(mut dst: u8_buf, p: int, cap: int, src: u8_buf, off: int, n: in
     return p + n
 }
 
+// A text record is exactly one line: CR and LF inside the message, service, trace ids,
+// field keys or field values are written as spaces, so logged data cannot start a new record.
+fn log_text_one_line(mut dst: u8_buf, n: int) {
+    mut i = 0
+    while i < n {
+        let ch = dst[i]
+        if ch == 10 || ch == 13 { dst[i] = 32 }
+        i += 1
+    }
+}
+
 fn log_format_text_hdr(l: Logger, level: int, time_ms: int, msg: str, mut dst: u8_buf, cap: int) -> int {
     mut p = 0
     if p + 4 >= cap { return 0 }
@@ -501,6 +512,7 @@ fn log_format_text(l: Logger, e: LogEntry, mut dst: u8_buf, cap: int) -> int {
         }
         i += 1
     }
+    log_text_one_line(dst, p)
     if p < cap { dst[p] = 10; p += 1 }
     return p
 }
@@ -578,6 +590,7 @@ pub fn log_emit(mut l: Logger, level: int, msg: str) -> int {
         log_sink_bytes(l, l.jw.buf, jw_len(l.jw))
     } else {
         mut p = log_format_text_hdr(l, level, now, msg, l.jw.buf, l.jw.cap)
+        log_text_one_line(l.jw.buf, p)
         if p < l.jw.cap { l.jw.buf[p] = 10; p += 1 }
         log_sink_bytes(l, l.jw.buf, p)
     }

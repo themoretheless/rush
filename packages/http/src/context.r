@@ -323,8 +323,8 @@ struct HttpContext {
     method: int,
     raw_path: str,
     ex: HttpExchange,
-    meta: i64_buf, // [0]=attempt, [1]=start_ns, [2]=elapsed_ns, [3]=rc, [4]=sc, [5]=retry_req, [6]=retry_delay_ms, [7]=max_retries, [8]=body_off, [9]=body_len, [10]=has_path_override, [11]=path_len, [12]=async_sc_done, [13..15]=async, [16]=cur_method, [17]=is_tls, [18]=redirect_count, [19]=clear_body
-    path_buf: u8_buf
+    meta: i64_buf, // [0]=attempt, [1]=start_ns, [2]=elapsed_ns, [3]=rc, [4]=sc, [5]=retry_req, [6]=retry_delay_ms, [7]=max_retries, [8]=body_off, [9]=body_len, [10]=has_path_override, [11]=path_len, [12]=async_sc_done, [13..15]=async, [16]=cur_method, [17]=is_tls, [18]=redirect_count, [19]=clear_body, [21..24]=redirect target (cross-origin flag, is_tls, port, host_len), [26..28]=identity of the request the current response answers once a redirect replaced it (1 + is_tls or -1 if not kept, host_len, path_len)
+    path_buf: u8_buf // [0..1024)=path override, [1024..1536)=redirect target host, [1536..2048)=answered request host, [2048..3072)=answered request path
 }
 
 fn http_req_append_custom_line(

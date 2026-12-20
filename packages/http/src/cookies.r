@@ -461,9 +461,19 @@ fn http_cookie_parse_set_locked(
 
 fn http_cookie_collect_resp_locked(mut st: HttpCookieState, mut ctx: HttpContext) -> int {
     let hcnt = ctx.ex.meta[4]
-    let rhost = ctx.host()
-    let rpath = ctx.path()
-    let is_tls = ctx.is_tls()
+    mut rhost = ctx.host()
+    mut rpath = ctx.path()
+    mut is_tls = ctx.is_tls()
+    // A cookie is scoped to the request that received it. If a redirect handler already
+    // switched the context to the redirect target, use the identity it kept aside.
+    let kept = ctx.meta[26]
+    if kept < 0 { return 0 }
+    if kept > 0 {
+        rhost = str_from_u8(ctx.path_buf, 1536, ctx.meta[27])
+        rpath = ""
+        if ctx.meta[28] > 0 { rpath = str_from_u8(ctx.path_buf, 2048, ctx.meta[28]) }
+        is_tls = kept - 1
+    }
     mut i = 0
     while i < hcnt {
         if http_ascii_eq_ci_buf(ctx.ex.resp_buf, ctx.ex.hdr_noff[i], ctx.ex.hdr_nlen[i], st.hdr_buf, "set-cookie") != 0 {
@@ -836,6 +846,8 @@ fn http_parse_redirect_target(
     } else if n >= 8 && u8_eq(buf, 0, 8, "https://") != 0 {
         off = 8; t_tls = 1; def_port = 443
     }
+    // A request made over TLS is never moved to cleartext by a redirect.
+    if cur_tls != 0 && t_tls == 0 { return -1 }
     if off >= 0 {
         mut sl = u8_find_byte(buf, off, n, 47)
         if sl < 0 { sl = n }
@@ -906,8 +918,26 @@ impl HttpHandler for HttpRedirectHandler {
         }
 
         mut rm = i64_buf(8)
-        let kind = http_parse_redirect_target(loc, ctx.host(), ctx.port(), ctx.is_tls(), ctx.path_buf, rm)
+        let sent_host = ctx.host()
+        let sent_path = ctx.path()
+        let sent_tls = ctx.is_tls()
+        let kind = http_parse_redirect_target(loc, sent_host, ctx.port(), sent_tls, ctx.path_buf, rm)
         if kind < 0 { return 0 }
+        // The context now describes the redirect target. Handlers that run after this one
+        // still process the response of the request that was sent, so keep its identity.
+        if ctx.meta[26] == 0 {
+            let shl = len(sent_host)
+            let spl = len(sent_path)
+            if shl > 0 && shl <= 512 && spl <= 1024 && len(ctx.path_buf) >= 3072 {
+                let _wh = u8_write_str(ctx.path_buf, 1536, sent_host)
+                if spl > 0 { let _wp = u8_write_str(ctx.path_buf, 2048, sent_path) }
+                ctx.meta[27] = shl
+                ctx.meta[28] = spl
+                ctx.meta[26] = 1 + sent_tls
+            } else {
+                ctx.meta[26] = -1
+            }
+        }
 
         if st == 301 || st == 302 || st == 303 {
             let m = ctx.method()

@@ -257,8 +257,17 @@ pub fn http_hash_endpoint(host: str, port: int, is_tls: int) -> int {
     let p = nw + 1 + np
     kb[p] = 58
     kb[p + 1] = 48 + (is_tls & 1)
-    let crc = u8_crc32c(kb, 0, p + 2, 0)
-    return (crc << 16) + ((port & 65535))
+    // Pooled connections are matched by this value alone, so a second endpoint with the same
+    // value must be infeasible to construct: 64 bits of SHA-256, not a checksum.
+    mut dg = u8_buf(32)
+    let _dn = sha256_bytes(kb, 0, p + 2, dg, 0)
+    mut h = 0
+    mut i = 0
+    while i < 8 {
+        h = (h << 8) + (dg[i] & 255)
+        i += 1
+    }
+    return h
 }
 
 

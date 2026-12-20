@@ -331,6 +331,10 @@ pub fn rsa_parse_public_der(der: u8_buf, off: int, n: int) -> RsaPublicKey {
     if nx[0] < 0 || mod_n.n <= 0 || exp_e.n <= 0 { return rsa_pub_invalid() }
     let mbytes = rsa_big_byte_len(mod_n)
     if mbytes < 64 { return rsa_pub_invalid() }
+    // A public exponent is small (65537 in practice). One as wide as the modulus would
+    // turn every verification into a full-size exponentiation chosen by the key's sender.
+    let ebits = rsa_big_bitlen(exp_e)
+    if ebits < 2 || ebits > 32 { return rsa_pub_invalid() }
     return RsaPublicKey { n: mod_n, e: exp_e, mod_bytes: mbytes, valid: 1 }
 }
 

@@ -10,6 +10,18 @@ fn maildir_join(a: str, b: str) -> str {
     return mail_cat3(a, "/", b)
 }
 
+// A message file name, host part or subdirectory is a single path component: it must be
+// non-empty and must not contain '/', NUL or "..", so it can never leave its Maildir directory.
+fn maildir_name_unsafe(name: str) -> int {
+    let n = len(name)
+    if n <= 0 { return 1 }
+    mut b = u8_buf(n + 2)
+    let _w = u8_write_str(b, 0, name)
+    if u8_find_byte(b, 0, n, 47) >= 0 || u8_find_byte(b, 0, n, 0) >= 0 { return 1 }
+    if u8_find(b, 0, n, "..") >= 0 { return 1 }
+    return 0
+}
+
 fn maildir_mk_once(path: str) -> int {
     if io_stat(path, 0) >= 0 { return 0 }
     return io_mkdir(path)
@@ -83,6 +95,7 @@ pub fn maildir_deliver(root: str, host: str, raw_msg: u8_buf, off: int, n: int) 
     mail_buf_push(kb, 46) // '.'
     mail_buf_push_str(kb, h)
     let key = mail_buf_to_str(kb)
+    if maildir_name_unsafe(key) != 0 { return "" }
 
     let tmp_path = maildir_join(maildir_join(root, "tmp"), key)
     let new_path = maildir_join(maildir_join(root, "new"), key)
@@ -132,6 +145,7 @@ pub fn maildir_list_new(root: str) -> MailStrList { return maildir_list_subdir(r
 pub fn maildir_list_cur(root: str) -> MailStrList { return maildir_list_subdir(root, "cur") }
 
 pub fn maildir_move_to_cur(root: str, filename: str, flags: str) -> str {
+    if maildir_name_unsafe(filename) != 0 { return "" }
     let base = maildir_strip_info(filename)
     let sorted = maildir_sort_flags(flags)
     let new_name = mail_cat3(base, ":2,", sorted)
@@ -142,6 +156,7 @@ pub fn maildir_move_to_cur(root: str, filename: str, flags: str) -> str {
 }
 
 pub fn maildir_set_flags(root: str, cur_filename: str, new_flags: str) -> str {
+    if maildir_name_unsafe(cur_filename) != 0 { return "" }
     let base = maildir_strip_info(cur_filename)
     let sorted = maildir_sort_flags(new_flags)
     let new_name = mail_cat3(base, ":2,", sorted)
@@ -153,6 +168,7 @@ pub fn maildir_set_flags(root: str, cur_filename: str, new_flags: str) -> str {
 }
 
 pub fn maildir_read(root: str, subdir: str, filename: str, mut out: MailBuf) -> int {
+    if maildir_name_unsafe(subdir) != 0 || maildir_name_unsafe(filename) != 0 { return mail_err_security() }
     let path = maildir_join(maildir_join(root, subdir), filename)
     let sz = io_stat(path, 0)
     if sz < 0 { return mail_err_read() }

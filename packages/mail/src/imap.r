@@ -145,18 +145,21 @@ fn imap_read_line_and_lit(mut conn: MailConn, mut out_line: MailBuf, mut out_lit
         mut open = n - 2
         while open >= 0 && mail_ascii_is_digit(out_line.data[open]) != 0 { open -= 1 }
         if open >= 0 && (out_line.data[open] & 255) == 123 && open + 1 < n - 1 {
-            let lit_len = mail_parse_uint(out_line.data, open + 1, (n - 1) - (open + 1))
-            if lit_len >= 0 && lit_len <= 16777216 {
-                if lit_len > 0 {
-                    let rn = mail_conn_read_exact(conn, out_lit, lit_len)
-                    if rn < 0 { return rn }
-                }
-                // Consume trailing line after literal (e.g., `)` or ` FLAGS (...)`)
-                mut tail = mail_buf_new(64)
-                let _tn = mail_conn_read_line(conn, tail, 8192)
-                mail_buf_push_str(out_line, " ")
-                mail_buf_push_slice(out_line, tail.data, 0, tail.len)
+            let lit_digits = (n - 1) - (open + 1)
+            // An announced literal is either consumed in full or fails the response:
+            // its bytes must never be left in the stream to be read as protocol lines.
+            if lit_digits > 18 { return mail_err_size() }
+            let lit_len = mail_parse_uint(out_line.data, open + 1, lit_digits)
+            if lit_len < 0 || lit_len > 16777216 { return mail_err_size() }
+            if lit_len > 0 {
+                let rn = mail_conn_read_exact(conn, out_lit, lit_len)
+                if rn < 0 { return rn }
             }
+            // Consume trailing line after literal (e.g., `)` or ` FLAGS (...)`)
+            mut tail = mail_buf_new(64)
+            let _tn = mail_conn_read_line(conn, tail, 8192)
+            mail_buf_push_str(out_line, " ")
+            mail_buf_push_slice(out_line, tail.data, 0, tail.len)
         }
     }
     return n
@@ -896,6 +899,7 @@ pub fn imap_uid_move(mut c: ImapClient, uid_set: str, dest: str) -> int {
 
 // APPEND (uses RFC 7888 LITERAL+ `{n+}` when supported and RFC 6855 `UTF8 (~{n})` when UTF8=ACCEPT enabled)
 pub fn imap_append(mut c: ImapClient, mailbox: str, flags: str, mut raw_msg: u8_buf, off: int, n: int) -> int {
+    if mail_has_ctl(mailbox) != 0 || mail_has_ctl(flags) != 0 { return mail_err_injection() }
     let tag = imap_next_tag(c)
     mut use_lit_plus = 0
     if (c.caps & imap_cap_literal_plus()) != 0 { use_lit_plus = 1 }

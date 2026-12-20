@@ -9,6 +9,9 @@ pub fn http_header_handler(name: str, val: str) -> HttpHeaderHandler {
 }
 impl HttpHandler for HttpHeaderHandler {
     fn on_request(mut self, mut ctx: HttpContext) -> int {
+        // Default headers belong to the origin the client was built for: a redirect hop
+        // to another scheme, host or port must not receive them (they may carry credentials).
+        if ctx.meta[21] != 0 { return 0 }
         let _w = ctx.set_header(self.name, self.val)
         return 0
     }

@@ -728,6 +728,10 @@ fn _sentry_worker(c: SentryClient) -> int {
 pub fn sentry_init(dsn_str: str, service: str, release: str, env: str, cap0: int, flush_ms: int) -> SentryClient {
     mut dsn = sentry_parse_dsn(dsn_str)
     if len(dsn_str) == 0 { dsn = sentry_dsn_from_env() }
+    // The exporter transport is cleartext HTTP. An https DSN is never sent over it:
+    // the client stays disabled and every capture is counted as failed.
+    mut dsn_ok = dsn.valid
+    if dsn.scheme == "https" { dsn_ok = 0 }
     mut cap = cap0
     if cap < 8 { cap = 8 }
     if cap > 128 { cap = 128 }
@@ -753,7 +757,7 @@ pub fn sentry_init(dsn_str: str, service: str, release: str, env: str, cap0: int
     let flush_done = atomic_i64(0)
     let worker_done = atomic_i64(0)
     spawn _sentry_worker(SentryClient {
-        dsn_valid: dsn.valid,
+        dsn_valid: dsn_ok,
         dsn_key: dsn.public_key,
         dsn_host: dsn.host,
         dsn_port: dsn.port,
@@ -776,7 +780,7 @@ pub fn sentry_init(dsn_str: str, service: str, release: str, env: str, cap0: int
         worker_done: worker_done,
     })
     return SentryClient {
-        dsn_valid: dsn.valid,
+        dsn_valid: dsn_ok,
         dsn_key: dsn.public_key,
         dsn_host: dsn.host,
         dsn_port: dsn.port,

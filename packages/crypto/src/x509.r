@@ -83,8 +83,12 @@ fn x509_sig_alg_label(oid: str) -> str {
     return oid
 }
 
+// Appends one entry whole or not at all. Returns the new length, or -1 when the entry does
+// not fit: a list cut short could match a name, or miss a serial, that the signed data does
+// not contain, so callers treat -1 as a parse failure.
 fn x509_append_csv(mut dst: u8_buf, pos: int, src: u8_buf, off: int, n: int) -> int {
     mut p = pos
+    if p < 0 || n < 0 || p + 1 + n > len(dst) { return -1 }
     if p > 0 && p < len(dst) {
         dst[p] = 44 // ','
         p += 1
@@ -296,19 +300,23 @@ fn x509_parse_one_ext(der: u8_buf, off: int, xe: int, mut dns_b: u8_buf, mut ip_
             while sp < se {
                 let gn = asn1_read_tlv(der, sp, se)
                 if gn.ok == 0 { break }
+                // A subjectAltName list that cannot be kept whole rejects the certificate (res[5]).
                 if gn.tag == 130 {
                     res[3] = x509_append_csv(dns_b, res[3], der, gn.val_off, gn.val_len)
+                    if res[3] < 0 { res[3] = 0; res[5] = 1; return 0 }
                 } else if gn.tag == 135 {
                     if gn.val_len == 4 {
                         let ips = x509_format_ipv4(der, gn.val_off)
                         mut tmp = u8_buf(len(ips) + 2)
                         let wn = u8_write_str(tmp, 0, ips)
                         res[4] = x509_append_csv(ip_b, res[4], tmp, 0, wn)
+                        if res[4] < 0 { res[4] = 0; res[5] = 1; return 0 }
                     } else if gn.val_len == 16 {
                         let ips = x509_format_ipv6(der, gn.val_off)
                         mut tmp = u8_buf(len(ips) + 2)
                         let wn = u8_write_str(tmp, 0, ips)
                         res[4] = x509_append_csv(ip_b, res[4], tmp, 0, wn)
+                        if res[4] < 0 { res[4] = 0; res[5] = 1; return 0 }
                     }
                 }
                 sp = gn.next_off
@@ -351,7 +359,9 @@ fn x509_parse_one_ext_rfc5280(
                 let lbl = x509_eku_label(asn1_oid_to_str(der, ot.val_off, ot.val_len))
                 mut tb = u8_buf(len(lbl) + 2)
                 let wn = u8_write_str(tb, 0, lbl)
-                lens[0] = x509_append_csv(eku_b, lens[0], tb, 0, wn)
+                let eku_n = x509_append_csv(eku_b, lens[0], tb, 0, wn)
+                if eku_n < 0 { break }
+                lens[0] = eku_n
                 p = ot.next_off
             }
         }
@@ -567,9 +577,11 @@ pub fn x509_parse_der(raw_der: u8_buf, off: int, der_len: int) -> X509Cert {
     pos = spki.next_off
 
     // Optional extensions [3] EXPLICIT
-    mut dns_b = u8_buf(1024)
-    mut ip_b = u8_buf(1024)
-    mut ext_res = i64_buf(6) // [is_ca, path_len, key_usage, dns_p, ip_p, unknown_critical]
+    // Sized from the certificate so every subjectAltName entry fits: a dNSName adds at most
+    // its DER length, an iPAddress at most three text bytes per DER byte.
+    mut dns_b = u8_buf(der_len + 16)
+    mut ip_b = u8_buf(3 * der_len + 16)
+    mut ext_res = i64_buf(6) // [is_ca, path_len, key_usage, dns_p, ip_p, unknown_critical or SAN overflow]
     ext_res[1] = -1
     x509_parse_extensions(der, pos, tbs_end, dns_b, ip_b, ext_res)
     if ext_res[5] != 0 { return x509_empty_cert() } // reject unknown critical extension

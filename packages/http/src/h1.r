@@ -668,6 +668,8 @@ fn http_proxy_connect_tunnel(
     target_port: int,
     timeout_ms: int
 ) -> int {
+    // The target host and proxy credentials are written into the CONNECT request as given.
+    if len(target_host) == 0 || http_has_ctl_or_sp(target_host) != 0 || http_has_ctl(proxy.auth) != 0 { return -105 }
     mut tmo = timeout_ms
     if tmo <= 0 { tmo = 5000 }
     let fd = io_net_dial(proxy.host, proxy.port, tmo)

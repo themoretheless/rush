@@ -517,8 +517,10 @@ fn dkim_verify_hdr_val(
 
     mut rel_b = 0
     if mail_str_eq(sig.canon_body, "relaxed") != 0 { rel_b = 1 }
+    // The body hash always covers the whole body: a signature whose l= leaves trailing
+    // content unsigned does not verify.
     mut bh_calc = u8_buf(32)
-    dkim_compute_body_hash(raw_msg, body_off, body_len, rel_b, sig.body_len, bh_calc)
+    dkim_compute_body_hash(raw_msg, body_off, body_len, rel_b, -1, bh_calc)
     mut bh_want = mail_buf_new(48)
     if mail_b64_decode_str(sig.bh_b64, bh_want) != 32 { return 0 }
     if ct_eq_buf(bh_calc, 0, bh_want.data, 0, 32) == 0 { return 0 }
@@ -527,6 +529,21 @@ fn dkim_verify_hdr_val(
     if mail_str_eq(sig.canon_hdr, "relaxed") != 0 { rel_h = 1 }
     let cleared = dkim_clear_b_tag(sig_raw_val)
     let h_list = dkim_split_h_list(sig.headers)
+    // RFC 6376 §5.4, §6.1.1: From must be signed. A From field the signature does not cover
+    // (an instance added after signing) fails verification instead of riding along.
+    mut h_from = 0
+    mut hi = 0
+    while hi < h_list.count {
+        if mail_str_eq_ci(mail_str_list_get(h_list, hi), "from") != 0 { h_from += 1 }
+        hi += 1
+    }
+    mut m_from = 0
+    mut mi = 0
+    while mi < hdrs.count {
+        if mail_str_eq_ci(mail_headers_name_at(hdrs, mi), "from") != 0 { m_from += 1 }
+        mi += 1
+    }
+    if h_from == 0 || m_from > h_from { return 0 }
     mut sign_in = mail_buf_new(1024)
     dkim_build_signing_input(hdrs, h_list, "DKIM-Signature", cleared, rel_h, sign_in)
 

@@ -2510,8 +2510,10 @@ fn _ab_codegen_exec(code: str, check_only: int, out_log_path: str) -> int {
   _ab_add(sp, dir); _ab_add(sp, "/cg_"); _ab_int(sp, seq); _ab_add(sp, ".r")
   let src_path = _ab_str(sp)
 
+  // The snippet is executed, so its file must be one this process created: exclusive
+  // create (owner-only) fails when a file that could not be removed is already there.
   io_unlink(src_path)
-  let sfd = io_open(src_path, 5)
+  let sfd = io_open(src_path, 2)
   if sfd < 0 { return -2 }
   io_truncate(sfd, 0)
   mut cb = _ab_buf(len(code) + 4)
@@ -2531,7 +2533,7 @@ fn _ab_codegen_exec(code: str, check_only: int, out_log_path: str) -> int {
   _ab_arg(argv, src_path)
 
   io_unlink(out_log_path)
-  let lfd = io_open(out_log_path, 5)
+  let lfd = io_open(out_log_path, 2)
   if lfd < 0 {
     io_unlink(src_path)
     return -3

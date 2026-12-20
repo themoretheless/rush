@@ -588,6 +588,12 @@ fn test_sec_x509_and_der(root_s: u8_buf, leaf_s: u8_buf) -> int {
     if x509_verify_chain_strict(leaf_c, root_c, crl, "api.rush.local", 0) != 0 { return 210 } // now <= 0 rejected
     if x509_verify_chain_strict(leaf_c, root_c, crl, "api.rush.local", 1736000000) != 0 { return 211 } // revoked leaf rejected
 
+    let other_crl = crl_parse_pem(crl_generate_ed25519(root_s, "Root CA", "RushOrg", 1735689600, 1740000000, "0badcafe"))
+    if x509_verify_chain_strict(leaf_c, root_c, other_crl, "api.rush.local", 1736000000) != 1 { return 217 } // not on the list
+    let broken_crl = crl_parse_pem("-----BEGIN X509 CRL-----")
+    if broken_crl.valid != 0 { return 218 }
+    if x509_verify_chain_strict(leaf_c, root_c, broken_crl, "api.rush.local", 1736000000) != 0 { return 219 } // unreadable CRL is not "no CRL"
+
     // 7. Strict ECDSA DER parsing (reject negative integer & non-minimal leading 0x00) + high-S reject
     mut neg_der = hex_to_buf("3006020180020101")
     mut tmp64 = u8_buf(64)
