@@ -1024,6 +1024,10 @@
     b.ne .Linl_no
     add x23, x23, #1
     str x23, [sp]
+    bl .Linl_tok
+    cbz x9, .Linl_no
+    ldr w11, [x9, #TOK_EXTRA_OFF]
+    cbnz w11, .Linl_no          // a line ends behind `return`: it returns nothing
     mov w24, #0                 // tokens of the expression
     mov w25, #0                 // kind of the one before
 6:
