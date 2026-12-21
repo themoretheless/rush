@@ -1,6 +1,6 @@
 // Precedence climbing. eax = minimum binding power. Left operands live
 // on the generated stack, independent of the compiler's recursion stack.
-#define AWAIT_BP 11
+#define AWAIT_BP 12
 Lexpr:
     movl $1,%eax
 Lprec:
@@ -65,10 +65,12 @@ Lpostfix:
     cmpl $TOK_LPAREN,(%r14)
     je LdelegatePostfix
     cmpl $TOK_LBRACKET,(%r14)
-    jne LnextOp
+    jne LoperandDone
     callq LawaitValue
     callq LindexValue
     jmp Lpostfix
+LoperandDone:
+    movq $0,PRODUCT_END(%r13)   // a product in parentheses is a value
 LnextOp:
     movl 4(%r14),%eax
     testl %eax,%eax
@@ -101,6 +103,8 @@ LnextOp:
     callq LawaitValue
     popq %rdx
     popq %rax
+    callq LfuseProduct
+    jnc LnextOp
     callq Lbinary
     jmp LnextOp
 Lshort:
@@ -251,9 +255,22 @@ Lcast:
     jne _rx_reject
     testl %r12d,%r12d
     jz 1f
+    // Out of range saturates and NaN is zero, as fcvtzs has it on ARM64.
+    // The instruction answers both with the least integer.
     BEGIN
+    movq %rax,%rcx
     movq %rax,%xmm0
     cvttsd2siq %xmm0,%rax
+    cmpq $1,%rax
+    jno 6f
+    ucomisd %xmm0,%xmm0
+    jnp 5f
+    xorl %eax,%eax
+    jmp 6f
+5:  sarq $63,%rcx
+    decq %rax
+    subq %rcx,%rax
+6:
     END
     xorl %r12d,%r12d
 1:  retq
@@ -383,7 +400,7 @@ Limm:
     addq $8,%r15
     retq
 Lneg:
-    movl $10,%eax
+    movl $11,%eax
     callq Lprec
     callq LawaitValue
     cmpl $TY_FLOAT,%r12d
@@ -399,7 +416,7 @@ Lneg:
     END
     retq
 Lnot:
-    movl $10,%eax
+    movl $11,%eax
     callq Lprec
     callq LawaitValue
     cmpl $TY_FLOAT,%r12d
@@ -411,7 +428,7 @@ Lnot:
     END
     retq
 Lbang:
-    movl $10,%eax
+    movl $11,%eax
     callq Lprec
     callq LawaitValue
     cmpl $TY_FLOAT,%r12d

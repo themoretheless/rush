@@ -748,6 +748,8 @@ Lmaterialize:
     jmp 1b
 4:  addq $8,%rsp
     movq F_BODY(%rbx),%r14
+    callq LreduceRecurrence
+    pushq %rax
     pushq %rbx
     cmpb $0,F_LAMBDA(%rbx)
     je 1f
@@ -785,6 +787,10 @@ Lmaterialize:
     movq -8(%rbp),%rcx
     movq %rcx,16(%rbp)
     END
+1:  popq %rax                   // the reduced recurrence ends here too
+    testq %rax,%rax
+    jz 1f
+    callq Lbind
 1:  callq Lepilogue
     movq %r15,%rax
     subq CODE(%r13),%rax

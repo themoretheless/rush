@@ -1,3 +1,10 @@
+#define PR_A     0
+#define PR_B     8
+#define PR_STEP  16
+#define PR_FIRST 24
+#define PR_FLAGS 32
+#define PR_END   40
+#define PR_SIZE  48
 // Fuse both sources into one loop. The second private slot is the
 // exclusive upper bound for a range or the evaluated buffer descriptor.
 LbufferPipeline:
@@ -49,6 +56,43 @@ Lpipeline:
     addl $3,NSLOTS(%rbp)
     cmpl $TOK_IDENT,-STEP(%r14)
     je LpipelineBuffer
+    // Literal-bounds compile-time periodic folding (zero loop emitted).
+    cmpl $TOK_LPAREN,(%r14)
+    jne 5f
+    cmpl $TOK_INT,STEP(%r14)
+    jne 5f
+    cmpl $TOK_COMMA,(2*STEP)(%r14)
+    jne 5f
+    cmpl $TOK_INT,(3*STEP)(%r14)
+    jne 5f
+    cmpl $TOK_RPAREN,(4*STEP)(%r14)
+    jne 5f
+    pushq %r14
+    addq $(5*STEP),%r14
+    subq $PR_SIZE,%rsp
+    movq %rsp,%rdi
+    callq LtryPeriodic
+    jc 4f
+    movq %rsp,%rdi
+    movq 48(%rsp),%rax
+    movq (STEP+8)(%rax),%rsi
+    movq (3*STEP+8)(%rax),%rdx
+    callq LperiodReduce
+    jc 4f
+    movq PR_END(%rsp),%r14
+    addq $PR_SIZE,%rsp
+    addq $8,%rsp
+    callq LprEmitMovRcx
+    BEGIN
+    movq %rcx,%rax
+    END
+    xorl %r12d,%r12d
+    popq LIVE(%rbp)
+    popq %rbx
+    retq
+4:  addq $PR_SIZE,%rsp
+    popq %r14
+5:
     REQUIRE(TOK_LPAREN)
     callq Lexpr
     callq LawaitValue
@@ -64,6 +108,19 @@ Lpipeline:
     REQUIRE(TOK_RPAREN)
     leal 1(%rbx),%eax
     callq Lstore
+    // Dynamic-bounds inline O(1) periodic fast path (falls through to serial loop).
+    subq $PR_SIZE,%rsp
+    movq %rsp,%rdi
+    callq LtryPeriodic
+    jc 6f
+    movq %rsp,%rdi
+    callq LemitPeriodicInline
+    addq $PR_SIZE,%rsp
+    pushq %rax                  // done_jmp patch site (saved across LpipelineStart)
+    xorl %eax,%eax              // serial fallback planner (no parallel overhead)
+    xorl %r12d,%r12d
+    jmp LpipelineStartPeriodic
+6:  addq $PR_SIZE,%rsp
     callq LparallelPlan
     xorl %r12d,%r12d
     jmp LpipelineStart
@@ -87,6 +144,8 @@ LpipelineBuffer:
     callq Lstore
     xorl %eax,%eax            // the range partitioner requires scalar bounds
 LpipelineStart:
+    pushq $0                    // no periodic done_jmp patch site
+LpipelineStartPeriodic:
     pushq %r14                // first pipe, before any map or filter
     pushq %rax
     BEGIN
@@ -212,17 +271,19 @@ Lstage:
     movl %ecx,%eax
     pushq %rax
     callq Lstore
+    incl STAGE_DEPTH(%rbp)
     cmpl $TOK_LBRACE,(%r14)
     jne 2f
     pushq %rbx
-    callq Lblock
+    callq LstageBlock
     popq %rbx
     jmp 3f
 2:  callq Lexpr
-3:  REQUIRE(TOK_RPAREN)
+3:  decl STAGE_DEPTH(%rbp)
+    REQUIRE(TOK_RPAREN)
     popq %r8
     popq %rax
-    movq 48(%rsp),%rcx
+    movq 56(%rsp),%rcx
     movq %rcx,LIVE(%rbp)
     testl %eax,%eax
     jz Lstage
@@ -281,7 +342,9 @@ LreduceStore:
     addq $24,%rsp
     popq %r8
     addq $8,%rsp
+    popq %rsi                   // optional periodic done_jmp patch site
     popq LIVE(%rbp)
+    pushq %rsi
     pushq %rdx
     leal 2(%rbx),%eax
     callq Lload
@@ -290,7 +353,12 @@ LreduceStore:
     jz 1f
     movq %r8,%rax
     callq LparallelCall
-1:  popq %rbx
+1:  popq %rax
+    testq %rax,%rax
+    jz 2f
+    callq Lbind
+    xorl %r12d,%r12d
+2:  popq %rbx
     retq
 
 // Exact interned names. Map/filter are 0/1, sum/count are 2/3 and
@@ -317,5 +385,7 @@ LstageKind:
     jne _rx_reject
 3:  retq
 
+#include "stage_returns.inc"
+#include "periodic.inc"
 #include "stage_state.inc"
 #include "parallel.inc"

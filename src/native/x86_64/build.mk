@@ -1,7 +1,8 @@
 XDIR := src/native/x86_64
 BUILD := build/x86_64
 XCC := clang -arch x86_64
-CORE := $(addprefix $(BUILD)/,compiler.o lexer.o runtime.o exec.o emit.o json.o scheduler.o threads.o parallel.o diagnostics.o report.o session.o simd.o channel.o host.o io.o)
+# Ordered LPT-first (largest translation units first) for parallel builds.
+CORE := $(addprefix $(BUILD)/,lexer.o compiler.o io.o report.o scheduler.o runtime.o emit.o diagnostics.o threads.o parallel.o session.o channel.o host.o json.o simd.o exec.o)
 .PHONY: all test test-all clean
 all: $(BUILD)/rush $(BUILD)/aot_main.o $(BUILD)/librush_asm.a $(BUILD)/librush_asm.dylib
 $(BUILD):
@@ -18,7 +19,7 @@ include $(XDIR)/arm64/launch_test.mk
 all: arm64-runtime
 CLI_OBJECTS := $(BUILD)/backend.o $(BUILD)/launch.o $(BUILD)/cross.o $(BUILD)/decode.o $(BUILD)/disasm.o $(BUILD)/tools.o $(BUILD)/debug.o $(BUILD)/timeout.o $(BUILD)/main.o $(BUILD)/print.o $(CORE)
 $(BUILD)/rush: $(CLI_OBJECTS) | arm64-runtime
-	$(XCC) $^ -o $@
+	$(XCC) -Wl,-dead_strip $^ -o $@
 $(BUILD)/librush_asm.a: $(CORE) $(BUILD)/print.o
 	ZERO_AR_DATE=1 libtool -static -o $@ $^
 $(BUILD)/librush_asm.dylib: $(CORE)
@@ -148,7 +149,7 @@ test-alloc: $(BUILD)/bench-arena
 $(BUILD)/short-runtime.o: $(XDIR)/runtime.S | $(BUILD)
 	$(XCC) -Isrc/compiler -MMD -MP -DSHORT_CODE=4096 -DSHORT_FNS=2 -c $< -o $@
 $(BUILD)/rush-small: $(subst $(BUILD)/runtime.o,$(BUILD)/short-runtime.o,$(CLI_OBJECTS))
-	$(XCC) $^ -o $@
+	$(XCC) -Wl,-dead_strip $^ -o $@
 .PHONY: test-code-window test-explain
 test-all: test-code-window test-explain
 test-code-window: $(BUILD)/rush $(BUILD)/rush-small

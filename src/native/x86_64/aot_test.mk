@@ -85,7 +85,7 @@ test-code-mode: $(BUILD)/rush
 	    rc=0; "$<" $$opts -e 'io_argc()' >"$$dir/out" 2>/dev/null || rc=$$?; \
 	    test "$$rc" = 1; test ! -s "$$dir/out"; \
 	done; \
-	rc=0; "$<" --code-mode --timeout-ms 40 -e 'mut i=0; while i<500000000 {i+=1};i' >"$$dir/out" 2>"$$dir/error" || rc=$$?; \
+	rc=0; "$<" --code-mode --timeout-ms 40 -e 'mut i=0; loop {i+=1};i' >"$$dir/out" 2>"$$dir/error" || rc=$$?; \
 	test "$$rc" = 124; test ! -s "$$dir/out"; test "$$(cat "$$dir/error")" = '{"ok":false,"error":"timeout"}'
 
 .PHONY: test-regions test-threads

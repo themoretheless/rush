@@ -121,6 +121,91 @@ Ldivide:
     movq %rdx,%rax
     END
 1:  retq
+// c + a*b and c - a*b round once, as on ARM64. The product has just been
+// emitted and is the whole right operand. eax operator, edx lhs type.
+// CF set leaves the operands to Lbinary.
+LfuseProduct:
+    cmpq %r15,PRODUCT_END(%r13)
+    jne 8f
+    cmpl $TY_FLOAT,%edx
+    jne 8f
+    cmpl $TOK_PLUS,%eax
+    je 1f
+    cmpl $TOK_MINUS,%eax
+    jne 8f
+1:  movq $0,PRODUCT_END(%r13)
+    subq $9,%r15                // mulsd %xmm1,%xmm0 ; movq %xmm0,%rax
+    pushq %rax
+    BEGIN
+    popq %rcx
+    movq %rcx,%xmm2
+    END
+    testl $RX_EMIT,FEATURES(%r13)
+    jnz 2f
+    callq _rx_fma_state
+    cmpl $2,%eax
+    jne 3f
+    callq LfuseInline
+    jmp 7f
+    // The machine that runs the program decides
+2:  movl $REF_FMA,%eax
+    callq Lfixup
+    BEGIN
+    cmpl $2,(%rax)
+    .byte 0x0f,0x85             // jne to the call
+    END
+    callq Lhole
+    popq %rdx
+    pushq %rax
+    pushq %rdx
+    movl %edx,%eax
+    callq LfuseInline
+    callq Ljump
+    popq %rdx
+    xchgq %rax,(%rsp)
+    pushq %rdx
+    callq Lbind
+    callq LfuseSign
+    BEGIN
+    movq 8(%rax),%rax
+    END
+    callq LhostSequence
+    popq %rdx
+    popq %rax
+    pushq %rdx
+    callq Lbind
+    jmp 7f
+3:  callq LfuseSign
+    leaq _rx_fma_call(%rip),%rax
+    callq Limm
+    callq LhostSequence
+7:  popq %rax
+    callq Lpack
+    clc
+    retq
+8:  stc
+    retq
+// The operator is the word above the return address
+LfuseInline:
+    cmpl $TOK_PLUS,8(%rsp)
+    jne 1f
+    BEGIN
+    vfmadd213sd %xmm2,%xmm1,%xmm0
+    END
+    retq
+1:  BEGIN
+    vfnmadd213sd %xmm2,%xmm1,%xmm0
+    END
+    retq
+LfuseSign:
+    cmpl $TOK_PLUS,8(%rsp)
+    je 1f
+    BEGIN
+    movq %xmm0,%rcx
+    btcq $63,%rcx
+    movq %rcx,%xmm0
+    END
+1:  retq
 Lfloating:
     testl %edx,%edx
     jnz 1f
@@ -157,7 +242,9 @@ Lfloating:
     BEGIN
     mulsd %xmm1,%xmm0
     END
-    jmp Lpack
+    callq Lpack
+    movq %r15,PRODUCT_END(%r13)
+    retq
 1:  cmpl $TOK_SLASH,%eax
     jne 1f
     BEGIN

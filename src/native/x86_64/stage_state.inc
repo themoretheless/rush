@@ -124,7 +124,7 @@ LfoldStage:
     addq $8,%rsp
     popq %rax
     callq Lconvert
-    movq 48(%rsp),%rax
+    movq 56(%rsp),%rax
     movq %rax,LIVE(%rbp)
     jmp LreduceStore
 LstageBinding:

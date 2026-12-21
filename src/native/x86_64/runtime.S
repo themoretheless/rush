@@ -265,6 +265,12 @@ LnoModules:
     jnz Loutput
     testl $RX_INSPECT,FEATURES(%r13)
     jnz Linspect
+    testl %r12d,%r12d
+    jnz 6f
+    testl $(1|RX_DEBUG|RX_EMIT|RX_INSPECT|RX_REPEAT_EFFECTS),FEATURES(%r13)
+    jnz 6f
+    callq LtryConstantEval
+6:
     movq CODE(%r13),%rax
     movq MAP_BASE(%r13),%rbx
     movq %rbx,RX_BASE(%rbx)
@@ -567,3 +573,5 @@ _rush_asm_try_constant:
     movq %rdx,(%rsi)
     incl %eax
 1:  retq
+
+#include "const_eval.inc"

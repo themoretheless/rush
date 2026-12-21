@@ -253,6 +253,77 @@ LmatrixDone:
     popq %rbx
     jmp LkernelOk
 
+Lvec4DotMany:
+    testq %rcx,%rcx
+    js LkernelBad
+    jz LkernelOk
+    movabsq $(1<<58),%rax
+    cmpq %rax,%rcx
+    ja LkernelBad
+    cmpq %rcx,(%rdi)
+    jb LkernelBad
+    leaq (,%rcx,4),%rax
+    cmpq %rax,(%rsi)
+    jb LkernelBad
+    cmpq %rax,(%rdx)
+    jb LkernelBad
+    movq BUF_DATA(%rdi),%r8
+    movq BUF_DATA(%rsi),%r9
+    movq BUF_DATA(%rdx),%r10
+    leaq (%r8,%rcx,8),%r11
+    movq %rcx,%rax
+    shlq $5,%rax
+    leaq (%r9,%rax),%rdi
+    cmpq %rdi,%r8
+    jae 1f
+    cmpq %r11,%r9
+    jb LkernelBad
+1:  leaq (%r10,%rax),%rdi
+    cmpq %rdi,%r8
+    jae 2f
+    cmpq %r11,%r10
+    jb LkernelBad
+2:  pushq %rbp
+    movq %r8,%rdi
+    movq %r9,%rsi
+    movq %r10,%rdx
+    callq _rush_simd_vec4_dot_many
+    popq %rbp
+    jmp LkernelOk
+
+Lvec4Dot4:
+    cmpq $4,(%rdi)
+    jb LkernelBad
+    cmpq $16,(%rsi)
+    jb LkernelBad
+    cmpq $16,(%rdx)
+    jb LkernelBad
+    pushq %rbx
+    subq $64,%rsp
+    movq BUF_DATA(%rdi),%rbx
+    movq BUF_DATA(%rsi),%r10
+    movq BUF_DATA(%rdx),%r11
+    leaq 24(%rsp),%rdi
+    movq %r10,%rsi
+    movq %r11,%rdx
+    leaq 32(%r10),%rcx
+    leaq 32(%r11),%r8
+    leaq 64(%r10),%r9
+    leaq 64(%r11),%rax
+    movq %rax,(%rsp)
+    leaq 96(%r10),%rax
+    movq %rax,8(%rsp)
+    leaq 96(%r11),%rax
+    movq %rax,16(%rsp)
+    callq _rush_simd_vec4_dot4
+    movups 24(%rsp),%xmm0
+    movups 40(%rsp),%xmm1
+    movups %xmm0,(%rbx)
+    movups %xmm1,16(%rbx)
+    addq $64,%rsp
+    popq %rbx
+    jmp LkernelOk
+
 // Elementwise operations allow exact in-place updates. Reject shifted
 // aliases rather than overwriting inputs needed by the next iteration.
 .macro CHECK_ALIAS src,dst

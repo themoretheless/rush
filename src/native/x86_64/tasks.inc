@@ -2,6 +2,7 @@
 // number of operands, so realign it temporarily. r13 is the task list.
 LhostCall:
     callq LhostTarget
+LhostSequence:
     BEGIN
     pushq %r9
     pushq %r10

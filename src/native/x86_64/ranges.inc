@@ -20,7 +20,7 @@ LrangeOpen:
     jmp LrangeMake
 LrangeRelative:
     NEXT
-    movl $7,%eax
+    movl $8,%eax
     callq Lprec
     movl $RNG_FROM_END_START,%eax
 LrangeMake:
@@ -70,7 +70,7 @@ LrangeMake:
     NEXT
     orl $RNG_FROM_END_END,%eax
 4:  pushq %rax
-    movl $7,%eax              // stop at the first pipeline stage
+    movl $8,%eax              // stop at the first pipeline stage
     callq Lprec
     testl %r12d,%r12d
     jnz LtypeError

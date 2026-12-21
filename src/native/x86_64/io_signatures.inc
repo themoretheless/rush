@@ -81,6 +81,8 @@
     BUILTIN(symtab_lookup,     LtraceLookup, IO_TRACE,I,5,I,W,I,I,TY_I64_BUF)
 #define D (TY_F64_BUF|IO_READ_ONLY)
     BUILTIN(f64_matmul,    Lf64Matmul,0,I,6,D,D,TY_F64_BUF,I,I)
+    BUILTIN(vec4_dot_many, Lvec4DotMany,0,I,4,TY_F64_BUF,D,D,I,0)
+    BUILTIN(vec4_dot4,     Lvec4Dot4,   0,I,3,TY_F64_BUF,D,D,0,0)
     BUILTIN(f64_filter_gt, LfilterGt, 0,I,3,D,IO_NUMERIC,TY_I64_BUF,0,0)
 #define Z (IO_BUFFER64|IO_READ_ONLY)
     BUILTIN(buf_gather,        LbufGather,  0,I,4,IO_BUFFER64,Z,B,I,0)

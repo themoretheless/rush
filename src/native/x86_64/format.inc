@@ -53,6 +53,7 @@ Lformats:
     GROUP(0xf7,0,IMM32_OP,"test")
     GROUP(0xf7,2,0,"not")
     GROUP(0xf7,3,0,"neg")
+    GROUP(0xf7,5,0,"imul")
     GROUP(0xf7,6,0,"div")
     GROUP(0xf7,7,0,"idiv")
 #define ALU(op,sz) GROUP(op,0,sz,"add") ; GROUP(op,1,sz,"or") ; GROUP(op,2,sz,"adc") ; GROUP(op,3,sz,"sbb") ; GROUP(op,4,sz,"and") ; GROUP(op,5,sz,"sub") ; GROUP(op,6,sz,"xor") ; GROUP(op,7,sz,"cmp")
@@ -66,6 +67,8 @@ Lformats:
     // The 0f map starts at 0x100. Prefixes 66, f2 and f3 select
     // 0x200, 0x300 and 0x400 respectively.
     BIN(0x1af,REV,"imul")
+    BIN(0x69,REV|IMM32_OP,"imul")
+    BIN(0x6b,REV|IMM8_OP,"imul")
     BIN(0x1b6,REV|BYTE_OP,"movzx")
     BIN(0x1b7,REV|WORD_OP,"movzx")
     BIN(0x1b1,0,"cmpxchg")
@@ -100,6 +103,16 @@ Lformats:
     BIN(0x27e,XMM_REG,"movd")
     BIN(0x310,QWORD_OP|XMM_REG|XMM_RM|REV,"movsd")
     BIN(0x311,QWORD_OP|XMM_REG|XMM_RM,"movsd")
+#define SCALAR (QWORD_OP|XMM_REG|XMM_RM|REV)
+    BIN(0x128,PAIR|REV,"movaps")
+    BIN(0x157,PAIR|REV,"xorps")
+    BIN(0x22e,SCALAR,"ucomisd")
+    BIN(0x32a,XMM_REG|REV,"cvtsi2sd")
+    BIN(0x351,SCALAR,"sqrtsd")
+    BIN(0x358,SCALAR,"addsd")
+    BIN(0x359,SCALAR,"mulsd")
+    BIN(0x35c,SCALAR,"subsd")
+    BIN(0x35e,SCALAR,"divsd")
     BIN(0x35a,QWORD_OP|XMM_REG|XMM_RM|REV,"cvtsd2ss")
     BIN(0x35d,QWORD_OP|XMM_REG|XMM_RM|REV,"minsd")
     BIN(0x45a,XMM_REG|XMM_RM|REV,"cvtss2sd")
@@ -126,6 +139,8 @@ Lscale: .ascii "1248"
 Lcl: .asciz "cl"
 Lrip: .asciz "rip"
 Lmovq: .asciz "movq"
+LfusedAdd: .asciz "vfmadd231sd "
+LfusedSub: .asciz "vfnmadd231sd "
 .text
 // rsi = bounded source, rcx = available length, rdi = 128-byte output.
 // Each of two operands contributes at most 44 characters including
@@ -168,6 +183,8 @@ Lformat:
 2:  incq %r12
 3:  xorl %r14d,%r14d
     movzbl (%r12),%eax
+    cmpb $0xc4,%al
+    je Lfused
     andl $0xf0,%eax
     cmpl $0x40,%eax
     jne 4f
@@ -249,6 +266,56 @@ Lunknown:
     popq %r12
     popq %rbx
     retq
+
+// c4 | ~R 1 ~B 00010 | 1 ~vvvv 001 | b9 or bd | 11 reg rm, registers only
+Lfused:
+    movzbl 1(%r12),%r14d
+    movzbl 2(%r12),%ebx
+    movzbl 4(%r12),%r15d
+    movl %r14d,%eax
+    andl $0x5f,%eax
+    cmpl $0x42,%eax
+    jne Lunknown
+    movl %ebx,%eax
+    andl $0x87,%eax
+    cmpl $0x81,%eax
+    jne Lunknown
+    cmpl $0xc0,%r15d
+    jb Lunknown
+    leaq LfusedAdd(%rip),%rsi
+    cmpb $0xb9,3(%r12)
+    je 1f
+    leaq LfusedSub(%rip),%rsi
+    cmpb $0xbd,3(%r12)
+    jne Lunknown
+1:  callq Ltext
+    xorl $0xa0,%r14d
+    movl %r15d,%eax
+    shrl $3,%eax
+    andl $7,%eax
+    movl %r14d,%ecx
+    shrl $4,%ecx
+    andl $8,%ecx
+    orl %ecx,%eax
+    leaq Lxmm(%rip),%rsi
+    callq Lname
+    callq Lcomma
+    movl %ebx,%eax
+    notl %eax
+    shrl $3,%eax
+    andl $15,%eax
+    leaq Lxmm(%rip),%rsi
+    callq Lname
+    callq Lcomma
+    movl %r15d,%eax
+    andl $7,%eax
+    shrl $2,%r14d
+    andl $8,%r14d
+    orl %r14d,%eax
+    leaq Lxmm(%rip),%rsi
+    callq Lname
+    addq $5,%r12
+    jmp Lformatted
 
 Lreg:
     movl %r15d,%eax

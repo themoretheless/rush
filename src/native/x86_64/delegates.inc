@@ -362,10 +362,10 @@ LdelegateFallback:
 LdelegatePostfix:
     leal -TY_STRUCT_BASE(%r12),%edi
     cmpl NSTRUCTS(%r13),%edi
-    jae LnextOp
+    jae LoperandDone
     imull $STRUCT_SIZE,%edi,%edi
     cmpl $TOK_KW_FN,STRUCTS+ST_KIND(%r13,%rdi)
-    jne LnextOp
+    jne LoperandDone
     callq LdelegateCall
     jmp Lpostfix
 

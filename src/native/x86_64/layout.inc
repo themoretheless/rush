@@ -63,7 +63,9 @@
 #define TRACE_FIXUP (SPANS+8)
 #define LOCK_KIND (TRACE_FIXUP+8)
 #define ACTIVE_REGIONS (LOCK_KIND+4)
-#define SHORT_SPANS (ACTIVE_REGIONS+4)
+#define PRODUCT_END (ACTIVE_REGIONS+4)     // output position after a bare a*b
+#define COLLAPSED (PRODUCT_END+8)          // last loop turned into a formula
+#define SHORT_SPANS (COLLAPSED+8)
 #define SHORT_HASH (SHORT_SPANS+SHORT_SOURCE*8)
 #define FIXUP_LIMIT 65536
 #define RX_EMIT 16
@@ -126,7 +128,9 @@
 #define REGION_CALL_MARK (-8*(64+1))
 #define FRESH_BUFFERS (FRAME_DYN_TRANSFER+4)
 #define FRAME_SCRATCH (FRESH_BUFFERS+8)
-#define FRAME_SIZE (FRAME_SCRATCH+8)
+#define STAGE_RETURNS (FRAME_SCRATCH+8)
+#define STAGE_DEPTH (STAGE_RETURNS+8)
+#define FRAME_SIZE (STAGE_DEPTH+8)
 #define LAMBDA_BASE 65536
 #define F_RESULT_TOKEN 32
 #define F_NPARAMS 48
@@ -309,6 +313,7 @@
 #define REF_MATH 0x30000000
 #define REF_PARALLEL (REF_LOW+6)
 #define REF_DIAGNOSTIC (REF_LOW+7)
+#define REF_FMA (REF_LOW+10)
 // Public buffer references point at length. Buffer storage and slice
 // storage share one descriptor. Strings retain their inline encoding.
 // Only lease-enabled programs attach a slot pointer to each descriptor.

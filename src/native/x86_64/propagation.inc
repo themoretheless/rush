@@ -4,6 +4,9 @@
 LtryPayload:
     testl $RX_LOCKED,FEATURES(%r13)
     jnz _rx_reject
+    // A stage yields the value of one element, not that of the function.
+    cmpl $0,STAGE_DEPTH(%rbp)
+    jne _rx_reject
     cmpq $0,REGIONS(%rbp)
     jne _rx_reject
     NEXT

@@ -245,6 +245,8 @@ Lreturn:
     jmp 5f
 4:  callq Lexpr
 5:
+    cmpq $0,STAGE_RETURNS(%rbp)
+    jne LstageReturn
     movl RETTYPE(%rbp),%eax
     cmpl $-1,%eax
     jne 1f
@@ -412,8 +414,26 @@ Llabeled:
     jmp LloopStart
 Lloop:
     xorl %edx,%edx
+    cmpl $TOK_KW_WHILE,(%r14)
+    jne LloopStart
+    testl $RX_DEBUG,FEATURES(%r13)
+    jnz LloopStart
+    cmpq $0,REGIONS(%rbp)
+    jne LloopStart
+    callq LtryInduction
+    testl %eax,%eax
+    jnz Lstatements
+    xorl %edx,%edx
 LloopStart:
-    callq LcountTrips
+    // For LxReplace: relocations, code and token in front of the loop
+    movl FIXUP_COUNT(%r13),%eax
+    pushq %rax
+    pushq %r15
+    pushq %r14
+    testq %rdx,%rdx
+    jz 1f
+    movq $0,(%rsp)              // labelled
+1:  callq LcountTrips
     movl DEPTH(%r13),%ecx
     pushq %rcx
     pushq MOVED(%rbp)
@@ -462,10 +482,131 @@ LloopBody:
     popq LIVE(%rbp)
     popq MOVED(%rbp)
     addq $8,%rsp
-    xorl %eax,%eax
+    popq %rdi
+    popq %rsi
+    popq %rax
+    testq %rdi,%rdi
+    jz 4f
+    cmpl FIXUP_COUNT(%r13),%eax
+    jne 4f
+    callq LxReplace
+4:  xorl %eax,%eax
     callq Lint
     movl $0,DEAD(%rbp)
     jmp Lstatements
+
+// Collapse unlabelled while i < k { i += 1 / i = i + 1 } and descending > k
+// on TY_INT mutable locals to max/min (cmpq + cmovlq/cmovgq).
+// Preserves r14 on mismatch; caller zeroes edx on fallback.
+LtryInduction:
+    cmpl $TOK_IDENT,STEP(%r14)
+    jne 9f
+    movq (STEP+8)(%r14),%rax
+    movq %rax,%r9
+    callq Llookup
+    testl %eax,%eax
+    js 9f
+    btq %rax,MOVED(%rbp)
+    jc 9f
+    movl %eax,%edx
+    shll $4,%edx
+    cmpl $0,SLOTS+MUT(%rbp,%rdx)
+    je 9f
+    cmpl $0,SLOTS+TYPE(%rbp,%rdx)
+    jne 9f
+    movl %eax,%r10d
+    movl (2*STEP)(%r14),%eax
+    cmpl $TOK_LT,%eax
+    je 1f
+    cmpl $TOK_GT,%eax
+    jne 9f
+    movl $1,%r11d
+    jmp 2f
+1:  xorl %r11d,%r11d
+2:  cmpl $TOK_INT,(3*STEP)(%r14)
+    jne 9f
+    movq (3*STEP+8)(%r14),%r8
+    cmpl $TOK_LBRACE,(4*STEP)(%r14)
+    jne 9f
+    leaq (5*STEP)(%r14),%rsi
+    cmpl $TOK_IDENT,(%rsi)
+    jne 9f
+    cmpq %r9,8(%rsi)
+    jne 9f
+    movl STEP(%rsi),%eax
+    cmpl $TOK_EQ,%eax
+    je 4f
+    testl %r11d,%r11d
+    jnz 3f
+    cmpl $TOK_PLUS_EQ,%eax
+    jne 9f
+    jmp 31f
+3:  cmpl $TOK_MINUS_EQ,%eax
+    jne 9f
+31: cmpl $TOK_INT,(2*STEP)(%rsi)
+    jne 9f
+    cmpq $1,(2*STEP+8)(%rsi)
+    jne 9f
+    addq $(3*STEP),%rsi
+    jmp 6f
+4:  cmpl $TOK_IDENT,(2*STEP)(%rsi)
+    jne 9f
+    cmpq %r9,(2*STEP+8)(%rsi)
+    jne 9f
+    movl (3*STEP)(%rsi),%eax
+    testl %r11d,%r11d
+    jnz 5f
+    cmpl $TOK_PLUS,%eax
+    jne 9f
+    jmp 51f
+5:  cmpl $TOK_MINUS,%eax
+    jne 9f
+51: cmpl $TOK_INT,(4*STEP)(%rsi)
+    jne 9f
+    cmpq $1,(4*STEP+8)(%rsi)
+    jne 9f
+    addq $(5*STEP),%rsi
+6:  cmpl $TOK_SEMI,(%rsi)
+    jne 7f
+    addq $STEP,%rsi
+    jmp 6b
+7:  cmpl $TOK_RBRACE,(%rsi)
+    jne 9f
+    leaq STEP(%rsi),%r14
+    pushq %r8
+    pushq %r10
+    pushq %r11
+    movl %r10d,%eax
+    callq Lload
+    movq 16(%rsp),%r8
+    BEGIN
+    .byte 0x48,0xb9
+    .quad 0
+    END
+    movq %r8,-8(%r15)
+    movq (%rsp),%r11
+    testl %r11d,%r11d
+    jnz 8f
+    BEGIN
+    cmpq %rcx,%rax
+    cmovlq %rcx,%rax
+    END
+    jmp 81f
+8:  BEGIN
+    cmpq %rcx,%rax
+    cmovgq %rcx,%rax
+    END
+81: movq 8(%rsp),%rax
+    callq Lstore
+    addq $24,%rsp
+    movq %r14,COLLAPSED(%r13)
+    xorl %eax,%eax
+    callq Lint
+    movl $0,DEAD(%rbp)
+    movl $1,%eax
+    retq
+9:  xorl %eax,%eax
+    retq
 
 // Keep the bound in a private frame slot. A continue jumps to the
 // increment, not the first comparison. Signed overflow ends an inclusive

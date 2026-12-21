@@ -27,6 +27,8 @@ LioLookup:
     je 1f
     cmpl $0x5f343666,(%r8)   // f64_
     je 1f
+    cmpl $0x34636576,(%r8)   // vec4
+    je 1f
     cmpl $0x305f3871,(%r8)   // q8_0
     je 1f
     cmpl $0x305f3471,(%r8)   // q4_0
