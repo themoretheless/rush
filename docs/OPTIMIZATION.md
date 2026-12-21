@@ -335,6 +335,7 @@ x86_64 фактов замеров на Intel в дереве нет - всё с
 
 ### 4.5 Нет FMA-fusion `c + a*b` ни в native, ни в cross codegen
 - Где: native `src/native/x86_64/operators.inc:97-144` (mulsd :131, отдельный addsd :119); cross `src/compiler/x64/scalars.inc:11-14, 69-86`; эталон `src/compiler/jit/arithmetic.inc:352, 492-518` (fmadd/fmsub).
+- Статус: в нативном компиляторе сделано (`LfuseProduct`, `src/native/x86_64/operators.inc`); в cross не делается, причина в `OPTIMIZATION_PLAN.md`, 5.6.
 - Предложение: флаг `last_was_fmul` через Lbinary/Lfloating native и через .Lx_scalar_pair cross; при совпадении эмиттить vfmadd231sd / vfnmadd с CPUID-гейтом, fallback - текущая пара.
 - Выигрыш: Med-High для c+a*b ядер (кейс FMA/CLI `bench/bench_main.S:50-51`). Риск: Low (условия те же, что на ARM). Проверка: `--emit-asm` дифф для `f(2.0,3.0,5.0)`, побитовый тест a*b+c.
 
