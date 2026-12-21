@@ -348,8 +348,10 @@ impl<K, V> Map<K, V> {
                 mut val = self.vals[i]
                 let tag = self.states[i]
                 mut idx = hash(k) & mask
+                mut step = 0
                 while ns[idx] >= 128 {
-                    idx = (idx + 1) & mask
+                    step += 1
+                    idx = (idx + step) & mask
                 }
                 ns[idx] = tag
                 nk[idx] = k
@@ -386,6 +388,7 @@ impl<K, V> Map<K, V> {
         let h = hash(key)
         let tag = 128 + ((h >> 7) & 127)
         mut idx = h & mask
+        mut step = 0
         mut first_tomb = -1
         while 1 {
             let st = self.states[idx]
@@ -407,7 +410,8 @@ impl<K, V> Map<K, V> {
             } else {
                 if first_tomb < 0 { first_tomb = idx }
             }
-            idx = (idx + 1) & mask
+            step += 1
+            idx = (idx + step) & mask
         }
         return 0
     }
@@ -430,8 +434,8 @@ impl<K, V> Map<K, V> {
             let st = self.states[idx]
             if st == 0 { return 0 }
             if st == tag && eq(self.keys[idx], key) { return 1 }
-            idx = (idx + 1) & mask
             step += 1
+            idx = (idx + step) & mask
         }
         return 0
     }
@@ -455,8 +459,8 @@ impl<K, V> Map<K, V> {
             let st = self.states[idx]
             if st == 0 { return fallback }
             if st == tag && eq(self.keys[idx], key) { return self.vals[idx] }
-            idx = (idx + 1) & mask
             step += 1
+            idx = (idx + step) & mask
         }
         return fallback
     }
@@ -500,8 +504,8 @@ impl<K, V> Map<K, V> {
                 self.len -= 1
                 return 1
             }
-            idx = (idx + 1) & mask
             step += 1
+            idx = (idx + step) & mask
         }
         return 0
     }
@@ -728,8 +732,10 @@ impl<T> Set<T> {
                 mut k = self.keys[i]
                 let tag = self.states[i]
                 mut idx = hash(k) & mask
+                mut step = 0
                 while ns[idx] >= 128 {
-                    idx = (idx + 1) & mask
+                    step += 1
+                    idx = (idx + step) & mask
                 }
                 ns[idx] = tag
                 nk[idx] = k
@@ -763,6 +769,7 @@ impl<T> Set<T> {
         let h = hash(key)
         let tag = 128 + ((h >> 7) & 127)
         mut idx = h & mask
+        mut step = 0
         mut first_tomb = -1
         while 1 {
             let st = self.states[idx]
@@ -780,7 +787,8 @@ impl<T> Set<T> {
             } else {
                 if first_tomb < 0 { first_tomb = idx }
             }
-            idx = (idx + 1) & mask
+            step += 1
+            idx = (idx + step) & mask
         }
         return 0
     }
@@ -803,8 +811,8 @@ impl<T> Set<T> {
             let st = self.states[idx]
             if st == 0 { return 0 }
             if st == tag && eq(self.keys[idx], key) { return 1 }
-            idx = (idx + 1) & mask
             step += 1
+            idx = (idx + step) & mask
         }
         return 0
     }
@@ -832,8 +840,8 @@ impl<T> Set<T> {
                 self.len -= 1
                 return 1
             }
-            idx = (idx + 1) & mask
             step += 1
+            idx = (idx + step) & mask
         }
         return 0
     }

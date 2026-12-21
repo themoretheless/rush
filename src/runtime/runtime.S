@@ -42,10 +42,11 @@ _g_arena_head:      .quad 0
 _g_arena_epoch:     .quad 1     // executions the arena has served, plus one
 _g_tlab_key1:       .quad 0     // thread key of the chunk records plus one, 0 until made
 // Overflow (base, used, capacity) must remain adjacent for the serial path.
-_g_arena_prim_used: .quad 0
-_g_arena_ovf_base:  .quad 0
-_g_arena_ovf_used:  .quad 0
-_g_arena_ovf_cap:   .quad 0
+_g_arena_prim_dirty: .quad 0    // monotonic high-water mark of bytes ever used in primary slab
+_g_arena_prim_used:  .quad 0
+_g_arena_ovf_base:   .quad 0
+_g_arena_ovf_used:   .quad 0
+_g_arena_ovf_cap:    .quad 0
 .p2align 4
 _g_empty_buf_zero:  .quad 0, 0
 _g_empty_buf:       .quad _g_empty_buf_zero, 0, 0, 0
@@ -671,6 +672,29 @@ _rush_set_threads:
 _rush_num_threads:
     b .Ldetect_workers
 
+// int64_t _rush_worker_id(void) -> 0..RUSH_MAX_WORKERS-1 on pool worker, -1 otherwise
+.globl _rush_worker_id
+_rush_worker_id:
+    adrp x9, _g_pool_state@PAGE
+    add x9, x9, _g_pool_state@PAGEOFF
+    ldar x10, [x9]
+    cmp x10, #2
+    b.ne 1f
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    adrp x9, _g_worker_key@PAGE
+    ldr x0, [x9, _g_worker_key@PAGEOFF]
+    bl _pthread_getspecific
+    ldp x29, x30, [sp], #16
+    cbz x0, 1f
+    sub x0, x0, #1
+    cmp x0, #RUSH_MAX_WORKERS
+    b.hs 1f
+    ret
+1:
+    mov x0, #-1
+    ret
+
 // void _rush_pool_shutdown(void)
 .globl _rush_pool_shutdown
 _rush_pool_shutdown:
@@ -823,9 +847,9 @@ _rush_pool_help_one:
 // void _rush_group_init(RushTaskGroup *x0)
 .globl _rush_group_init
 _rush_group_init:
-    str wzr, [x0, #GRP_CANCEL_OFF]
-    str wzr, [x0, #GRP_ACTIVE_OFF]
-    str xzr, [x0, #GRP_CLEANUP_HEAD_OFF]
+    stp xzr, xzr, [x0, #0]
+    stp xzr, xzr, [x0, #16]
+    stp xzr, xzr, [x0, #32]
     dmb ish
     ret
 
@@ -885,9 +909,10 @@ _rush_group_free_tasks:
     add x9, x0, #GRP_CLEANUP_HEAD_OFF
     ldar x19, [x9]
     stlr xzr, [x9]
+    stp xzr, xzr, [x0, #GRP_SLAB_CUR_OFF]
 .Lgft_loop:
     cbz x19, .Lgft_done
-    ldr x0, [x19, #TASK_NEXT_OFF]
+    ldr x0, [x19, #0]
     str x0, [sp, #24]
     mov x0, x19
     bl _free
@@ -1017,11 +1042,12 @@ _rush_jit_task_run_body:
 // RushJitTask *_rush_jit_spawn(group x0, fn_ptr x1, a0 x2, a1 x3, a2 x4, a3 x5)
 .globl _rush_jit_spawn
 _rush_jit_spawn:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
     mov x19, x0                 // group
     mov x20, x1                 // fn_ptr
     mov x21, x2
@@ -1029,41 +1055,60 @@ _rush_jit_spawn:
     mov x23, x4
     mov x24, x5
 
+    // Bump-allocate 128B task slot from group-owned 8 KiB slab (63 slots/slab).
+    add x0, x19, #GRP_SLAB_LOCK_OFF
+    bl _os_unfair_lock_lock
+    ldp x9, x10, [x19, #GRP_SLAB_CUR_OFF]
+    cmp x9, x10
+    b.lo .Ljs_slot
     mov x0, #64
-    mov x1, #TASK_SIZE
+    mov x1, #TASK_SLAB_BYTES
     bl _aligned_alloc
-    mov x9, x0                  // task ptr (aligned 64B, 128B)
-    stp xzr, xzr, [x9, #0]
-    stp x19, x20, [x9, #16]     // [16]=group, [24]=fn_ptr
-    stp x21, x22, [x9, #32]     // arg0, arg1
-    stp x23, x24, [x9, #48]     // arg2, arg3
-    stp xzr, xzr, [x9, #64]
-    stp xzr, xzr, [x9, #80]     // TASK_WAITERS_OFF = 0
+    cbz x0, .Ljs_oom
+    ldr x10, [x19, #GRP_CLEANUP_HEAD_OFF]
+    str x10, [x0, #0]
+    str x0, [x19, #GRP_CLEANUP_HEAD_OFF]
+    add x25, x0, #TASK_SLAB_FIRST_OFF
+    add x11, x25, #TASK_SIZE
+    mov x12, #TASK_SLAB_END_OFF
+    add x12, x0, x12
+    stp x11, x12, [x19, #GRP_SLAB_CUR_OFF]
+    b .Ljs_unlock
+.Ljs_slot:
+    mov x25, x9
+    add x11, x9, #TASK_SIZE
+    str x11, [x19, #GRP_SLAB_CUR_OFF]
+.Ljs_unlock:
+    add x0, x19, #GRP_SLAB_LOCK_OFF
+    bl _os_unfair_lock_unlock
 
-    // Lock-free LSE casal push onto group->cleanup_head
-    add x10, x19, #GRP_CLEANUP_HEAD_OFF
-.Ljs_cas:
-    ldar x11, [x10]
-    str x11, [x9, #TASK_NEXT_OFF]
-    mov x12, x11
-    casal x12, x9, [x10]
-    cmp x12, x11
-    b.ne .Ljs_cas
+    stp xzr, xzr, [x25, #0]
+    stp x19, x20, [x25, #16]    // [16]=group, [24]=fn_ptr
+    stp x21, x22, [x25, #32]    // arg0, arg1
+    stp x23, x24, [x25, #48]    // arg2, arg3
+    stp xzr, xzr, [x25, #64]
+    stp xzr, xzr, [x25, #80]    // TASK_WAITERS_OFF = 0
 
-    mov x20, x9                 // save task ptr across calls
     mov x0, x19
     bl _rush_group_begin
 
     adrp x0, .Ljit_task_worker@PAGE
     add x0, x0, .Ljit_task_worker@PAGEOFF
-    mov x1, x20
+    mov x1, x25
     bl _rush_pool_submit
 
-    mov x0, x20
+    mov x0, x25
+    b .Ljs_ret
+.Ljs_oom:
+    add x0, x19, #GRP_SLAB_LOCK_OFF
+    bl _os_unfair_lock_unlock
+    mov x0, #0
+.Ljs_ret:
+    ldr x25, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #80
     ret
 
 // int64_t _rush_jit_await(RushJitTask *x0)
@@ -1288,6 +1333,8 @@ _rush_chan_send:
     ldr x10, [x0, #CH_ENQ_OFF]
     add x15, x0, #CH_LIMIT_OFF
     ldar x15, [x15]
+    cmp x15, x11
+    b.hi 1f                     // limit == cap: ring slot seq enforces capacity without touching CH_DEQ_OFF
     add x16, x0, #CH_DEQ_OFF
     ldar x16, [x16]
     subs x16, x10, x16
@@ -1320,7 +1367,10 @@ _rush_chan_send:
     bl _sched_yield
     ldp x0, x1, [sp, #16]
     ldp x29, x30, [sp], #32
-    b _rush_chan_send
+    add x9, x0, #CH_CLOSED_OFF
+    ldp x11, x12, [x0, #CH_MASK_OFF]
+    ldr w3, [x0, #CH_YIELD_OFF]
+    b .Lcs_loop
 .Lcs_contend:
     channel_pause
     b .Lcs_loop
@@ -1382,7 +1432,10 @@ _rush_chan_recv:
     ldp x0, x1, [sp, #16]
     ldp x29, x30, [sp], #32
     mov x2, #1
-    b _rush_chan_recv
+    add x9, x0, #CH_DEQ_OFF
+    ldp x11, x12, [x0, #CH_MASK_OFF]
+    ldr w3, [x0, #CH_YIELD_OFF]
+    b .Lcr_loop
 .Lcr_contend:
     channel_pause
     b .Lcr_loop
@@ -1519,6 +1572,8 @@ _rush_chan_send_ct:
     ldr x10, [x19, #CH_ENQ_OFF]
     add x15, x19, #CH_LIMIT_OFF
     ldar x15, [x15]
+    cmp x15, x11
+    b.hi .Lcs_ct_slot           // limit == cap: ring slot seq enforces capacity without touching CH_DEQ_OFF
     add x16, x19, #CH_DEQ_OFF
     ldar x16, [x16]
     subs x16, x10, x16
@@ -1546,7 +1601,6 @@ _rush_chan_send_ct:
     cmp w22, w5
     b.lo .Lcs_ct_contend
     bl _sched_yield
-    ldr w22, [x19, #CH_PAUSE_OFF]
     b .Lcs_ct_loop
 .Lcs_ct_contend:
     mov w3, w22
@@ -1597,7 +1651,6 @@ _rush_chan_recv_ct:
     cmp w22, w5
     b.lo .Lcr_ct_contend
     bl _sched_yield
-    ldr w22, [x19, #CH_PAUSE_OFF]
     b .Lcr_ct_loop
 .Lcr_ct_contend:
     mov w3, w22
@@ -1634,19 +1687,24 @@ _rush_chan_free:
 
 // ---------------- Multi-Core Parallel Range Dispatcher ----------------
 
-// ParJob layout (64 bytes): [0]=chunk_fn, [8]=env_ptr, [16]=c_start, [24]=c_end, [32]=result, [40]=group, [48]=&done
+// ParJob layout (64 bytes): [0]=chunk_fn, [8]=env_ptr, [16]=c_start, [24]=c_end, [32]=result, [40]=group, [48]=&done, [56]=claimed
 .Lpar_range_worker:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     mov x20, x0                 // job ptr
     ldr x19, [x20, #40]         // x19 = group (live in chunk_fn!)
+    add x9, x20, #56
+    mov w10, #1
+    swpal w10, w11, [x9]
+    cbnz w11, .Lprw_done_only
     ldr x9, [x20, #0]           // chunk_fn
     ldr x0, [x20, #8]           // env_ptr
     ldr x1, [x20, #16]          // c_start
     ldr x2, [x20, #24]          // c_end
     blr x9
     str x0, [x20, #32]          // store partial result
+.Lprw_done_only:
     mov x0, x19
     bl _rush_group_end
     ldr x9, [x20, #48]
@@ -1760,7 +1818,7 @@ _rush_par_range_exec_cfg:
     stp x12, x16, [x14, #16]    // c_start, c_end
     str xzr, [x14, #32]
     str x19, [x14, #40]         // group
-    str x9, [x14, #48]          // &done
+    stp x9, xzr, [x14, #48]     // [48]=&done, [56]=claimed=0
     mov x12, x16
     add x14, x14, #64
     add x13, x13, #1
@@ -1790,6 +1848,26 @@ _rush_par_range_exec_cfg:
     blr x9
     str x0, [x21, #32]
 
+    // Tail-steal unclaimed remote chunks while workers execute from the front.
+    // Submitted workers still own _rush_group_end and the done increment.
+    sub x23, x26, #1            // help_idx = n_chunks - 1
+.Lpre_help_scan:
+    cbz x23, .Lpre_help_wait_init
+    add x25, x21, x23, lsl #6
+    sub x23, x23, #1
+    add x9, x25, #56
+    mov w10, #1
+    swpal w10, w11, [x9]
+    cbnz w11, .Lpre_help_scan
+    ldr x9, [x25, #0]
+    ldr x0, [x25, #8]
+    ldr x1, [x25, #16]
+    ldr x2, [x25, #24]
+    blr x9
+    str x0, [x25, #32]
+    b .Lpre_help_scan
+
+.Lpre_help_wait_init:
     sub x22, x26, #1            // remote chunks count = n_chunks - 1
     mov w20, #0                 // spin counter
 .Lpre_help_wait:
@@ -2023,9 +2101,36 @@ _rush_asm_exec_unlock:
     add x0, x0, _g_exec_lock@PAGEOFF
     b _os_unfair_lock_unlock
 
+// Zero [x0, x0 + min(end, dirty) - start) in 64B + 16B steps; preserves x0.
+// Clobbers x15, x16. Caller guarantees start, end, dirty are 16B-aligned.
+.macro ARENA_ZERO_PREFIX start, end, dirty
+    cmp \start, \dirty
+    b.hs .Lazp_done_\@
+    cmp \end, \dirty
+    csel x15, \end, \dirty, lo
+    sub x15, x15, \start
+    mov x16, x0
+.Lazp_loop_\@:
+    cmp x15, #64
+    b.lo .Lazp_tail_\@
+    stp xzr, xzr, [x16]
+    stp xzr, xzr, [x16, #16]
+    stp xzr, xzr, [x16, #32]
+    stp xzr, xzr, [x16, #48]
+    add x16, x16, #64
+    sub x15, x15, #64
+    b .Lazp_loop_\@
+.Lazp_tail_\@:
+    cbz x15, .Lazp_done_\@
+    stp xzr, xzr, [x16], #16
+    sub x15, x15, #16
+    b .Lazp_tail_\@
+.Lazp_done_\@:
+.endm
+
 // void *_rush_asm_arena_alloc(size_t x0_bytes)
-// Lock-free bump-pointer fast path in reusable 3 MiB primary slab, falling back
-// to 3 MiB overflow slabs / large blocks freed on _rush_asm_arena_reset.
+// Lock-free bump-pointer fast path in reusable 32 MiB primary slab, falling back
+// to 32 MiB overflow slabs / large blocks freed on _rush_asm_arena_reset.
 // Include the list header within the slab to stay in the same allocation class.
 .globl _rush_asm_arena_alloc
 _rush_asm_arena_alloc:
@@ -2060,6 +2165,9 @@ _rush_asm_arena_alloc:
     adrp x9, _g_arena_primary@PAGE
     add x9, x9, _g_arena_primary@PAGEOFF
     add x0, x9, x11
+    adrp x14, _g_arena_prim_dirty@PAGE
+    ldr x14, [x14, _g_arena_prim_dirty@PAGEOFF]
+    ARENA_ZERO_PREFIX x11, x13, x14
     ret
 .Laa_oob:
     mov x0, #0
@@ -2271,15 +2379,17 @@ _rush_asm_arena_reset:
     add x0, x0, _g_arena_lock@PAGEOFF
     bl _os_unfair_lock_lock
 
-    // Zero used portion of persistent primary slab for next execution
+    // Track high-water dirty mark; bytes below it are zeroed on next allocation.
     adrp x19, _g_arena_prim_used@PAGE
     add x19, x19, _g_arena_prim_used@PAGEOFF
-    ldr x2, [x19]
-    cbz x2, .Lar_free_ovf
-    adrp x0, _g_arena_primary@PAGE
-    add x0, x0, _g_arena_primary@PAGEOFF
-    mov w1, #0
-    bl _memset
+    ldr x9, [x19]
+    cbz x9, .Lar_free_ovf
+    adrp x10, _g_arena_prim_dirty@PAGE
+    add x10, x10, _g_arena_prim_dirty@PAGEOFF
+    ldr x11, [x10]
+    cmp x9, x11
+    csel x11, x9, x11, hi
+    str x11, [x10]
     str xzr, [x19]
 
 .Lar_free_ovf:
@@ -3155,6 +3265,9 @@ _rush_jit_arr_slice_range:
     adrp x10, _g_arena_primary@PAGE
     add x10, x10, _g_arena_primary@PAGEOFF
     add x0, x10, x11
+    adrp x14, _g_arena_prim_dirty@PAGE
+    ldr x14, [x14, _g_arena_prim_dirty@PAGEOFF]
+    ARENA_ZERO_PREFIX x11, x12, x14
     ret
 1:
     adrp x9, _g_arena_ovf_base@PAGE

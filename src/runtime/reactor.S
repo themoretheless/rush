@@ -3,6 +3,9 @@
 #include "defs.inc"
 
 #define TICKET_SIZE             64
+#define TCK_SLAB_BYTES          4096
+#define TCK_SLAB_SLOTS          63
+#define FIBER_WCACHE_MAX        4
 #define TCK_CLAIMED_OFF         0
 #define TCK_REFS_OFF            4
 #define TCK_FIBER_OFF           8
@@ -11,13 +14,19 @@
 #define TCK_FILTER_OFF          32
 #define TCK_HAS_TIMER_OFF       34
 
+// Per-worker fiber stack cache (64B stride to avoid false sharing): [0]=head, [8]=count
+.zerofill __DATA,__bss,_g_fiber_wcache,(RUSH_MAX_WORKERS * 64),6
+
 .section __DATA,__data
 .p2align 3
 _g_fiber_key:       .quad 0
 _g_reactor_thread:  .quad 0
 _g_stack_pool_head: .quad 0
+_g_tck_free_head:   .quad 0
+_g_tck_slab_head:   .quad 0
 _g_fiber_key_ready: .long 0
 _g_stack_pool_mu:   .long 0
+_g_tck_pool_mu:     .long 0
 _g_stack_pool_count:.long 0
 _g_reactor_state:   .long 0     // 0=uninit, 1=initing, 2=ready
 _g_reactor_stop:    .long 0
@@ -105,12 +114,114 @@ _rush_fiber_current:
     stlr wzr, [x9]
     ret
 
+.Lticket_pool_lock:
+    adrp x9, _g_tck_pool_mu@PAGE
+    add x9, x9, _g_tck_pool_mu@PAGEOFF
+1:
+    mov w10, #1
+    swpal w10, w11, [x9]
+    cbz w11, 2f
+    yield
+    b 1b
+2:
+    ret
+
+.Lticket_pool_unlock:
+    adrp x9, _g_tck_pool_mu@PAGE
+    add x9, x9, _g_tck_pool_mu@PAGEOFF
+    stlr wzr, [x9]
+    ret
+
+// Allocate a 64B reactor ticket from 4 KiB slabs (slot 0 = slab link, slots 1..63 = tickets).
+.Lticket_alloc:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    bl .Lticket_pool_lock
+    adrp x9, _g_tck_free_head@PAGE
+    ldr x0, [x9, _g_tck_free_head@PAGEOFF]
+    cbz x0, .Lta_slab
+    ldr x10, [x0]
+    str x10, [x9, _g_tck_free_head@PAGEOFF]
+    mov x19, x0
+    bl .Lticket_pool_unlock
+    mov x0, x19
+    b .Lta_ret
+.Lta_slab:
+    bl .Lticket_pool_unlock
+    mov x0, #TCK_SLAB_BYTES
+    bl _malloc
+    cbz x0, .Lta_ret
+    mov x19, x0                 // slab base
+    add x21, x19, #TICKET_SIZE  // slot 1 (first free)
+    mov x22, x21
+    mov w12, #(TCK_SLAB_SLOTS - 2) // 61 links: 1->2, ..., 61->62
+1:
+    add x13, x22, #TICKET_SIZE
+    str x13, [x22]
+    mov x22, x13
+    subs w12, w12, #1
+    b.ne 1b
+    // x22 = slot 62, slot 63 is returned to caller
+    add x20, x22, #TICKET_SIZE
+    bl .Lticket_pool_lock
+    adrp x9, _g_tck_slab_head@PAGE
+    ldr x12, [x9, _g_tck_slab_head@PAGEOFF]
+    str x12, [x19]
+    str x19, [x9, _g_tck_slab_head@PAGEOFF]
+    adrp x9, _g_tck_free_head@PAGE
+    ldr x12, [x9, _g_tck_free_head@PAGEOFF]
+    str x12, [x22]
+    str x21, [x9, _g_tck_free_head@PAGEOFF]
+    bl .Lticket_pool_unlock
+    mov x0, x20
+.Lta_ret:
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// Return ticket x0 to slab free-list.
+.Lticket_free:
+    cbz x0, 9f
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl .Lticket_pool_lock
+    adrp x9, _g_tck_free_head@PAGE
+    ldr x10, [x9, _g_tck_free_head@PAGEOFF]
+    str x10, [x19]
+    str x19, [x9, _g_tck_free_head@PAGEOFF]
+    bl .Lticket_pool_unlock
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+9:
+    ret
+
 // Fiber *_rush_fiber_alloc(void)
 .globl _rush_fiber_alloc
 _rush_fiber_alloc:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     str x19, [sp, #16]
+    bl _rush_worker_id
+    tbnz x0, #63, .Lfa_global
+    adrp x9, _g_fiber_wcache@PAGE
+    add x9, x9, _g_fiber_wcache@PAGEOFF
+    add x9, x9, x0, lsl #6
+    ldr x0, [x9]
+    cbz x0, .Lfa_global
+    ldr x10, [x0, #FIBER_POOL_NEXT_OFF]
+    str x10, [x9]
+    ldr x11, [x9, #8]
+    sub x11, x11, #1
+    str x11, [x9, #8]
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+.Lfa_global:
     bl .Lstack_pool_lock
     adrp x9, _g_stack_pool_head@PAGE
     ldr x0, [x9, _g_stack_pool_head@PAGEOFF]
@@ -169,6 +280,23 @@ _rush_fiber_free:
     mov x29, sp
     str x19, [sp, #16]
     mov x19, x0
+    bl _rush_worker_id
+    tbnz x0, #63, .Lff_global
+    adrp x9, _g_fiber_wcache@PAGE
+    add x9, x9, _g_fiber_wcache@PAGEOFF
+    add x9, x9, x0, lsl #6
+    ldr x10, [x9, #8]
+    cmp x10, #FIBER_WCACHE_MAX
+    b.hs .Lff_global
+    ldr x11, [x9]
+    str x11, [x19, #FIBER_POOL_NEXT_OFF]
+    str x19, [x9]
+    add x10, x10, #1
+    str x10, [x9, #8]
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+.Lff_global:
     bl .Lstack_pool_lock
     adrp x9, _g_stack_pool_count@PAGE
     ldr w10, [x9, _g_stack_pool_count@PAGEOFF]
@@ -196,9 +324,31 @@ _rush_fiber_free:
 
 .globl _rush_fiber_pool_shutdown
 _rush_fiber_pool_shutdown:
-    stp x29, x30, [sp, #-32]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
-    str x19, [sp, #16]
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    adrp x20, _g_fiber_wcache@PAGE
+    add x20, x20, _g_fiber_wcache@PAGEOFF
+    mov w21, #RUSH_MAX_WORKERS
+6:
+    ldr x19, [x20]
+    str xzr, [x20]
+    str xzr, [x20, #8]
+7:
+    cbz x19, 8f
+    ldr x0, [x19, #FIBER_POOL_NEXT_OFF]
+    str x0, [sp, #40]
+    mov x0, x19
+    movz x1, #(FIBER_STACK_SIZE & 0xFFFF)
+    movk x1, #(FIBER_STACK_SIZE >> 16), lsl #16
+    bl _munmap
+    ldr x19, [sp, #40]
+    b 7b
+8:
+    add x20, x20, #64
+    subs w21, w21, #1
+    b.ne 6b
     bl .Lstack_pool_lock
     adrp x9, _g_stack_pool_head@PAGE
     ldr x19, [x9, _g_stack_pool_head@PAGEOFF]
@@ -209,14 +359,30 @@ _rush_fiber_pool_shutdown:
 1:
     cbz x19, 2f
     ldr x0, [x19, #FIBER_POOL_NEXT_OFF]
-    str x0, [sp, #24]
+    str x0, [sp, #40]
     mov x0, x19
     movz x1, #(FIBER_STACK_SIZE & 0xFFFF)
     movk x1, #(FIBER_STACK_SIZE >> 16), lsl #16
     bl _munmap
-    ldr x19, [sp, #24]
+    ldr x19, [sp, #40]
     b 1b
 2:
+    bl .Lticket_pool_lock
+    adrp x9, _g_tck_slab_head@PAGE
+    ldr x19, [x9, _g_tck_slab_head@PAGEOFF]
+    str xzr, [x9, _g_tck_slab_head@PAGEOFF]
+    adrp x10, _g_tck_free_head@PAGE
+    str xzr, [x10, _g_tck_free_head@PAGEOFF]
+    bl .Lticket_pool_unlock
+4:
+    cbz x19, 5f
+    ldr x0, [x19]
+    str x0, [sp, #40]
+    mov x0, x19
+    bl _free
+    ldr x19, [sp, #40]
+    b 4b
+5:
     adrp x9, _g_fiber_key_ready@PAGE
     add x9, x9, _g_fiber_key_ready@PAGEOFF
     ldar w10, [x9]
@@ -226,8 +392,9 @@ _rush_fiber_pool_shutdown:
     ldr x0, [x9, _g_fiber_key@PAGEOFF]
     bl _pthread_key_delete
 3:
-    ldr x19, [sp, #16]
-    ldp x29, x30, [sp], #32
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // Enter or resume fiber x0 on current OS worker thread; runs post-park commit on worker stack.
@@ -661,7 +828,7 @@ _rush_reactor_shutdown:
     cmp w11, #1
     b.ne .Lrm_ev_next
     mov x0, x19
-    bl _free
+    bl .Lticket_free
 
 .Lrm_ev_next:
     add w22, w22, #1
@@ -752,7 +919,7 @@ _rush_reactor_shutdown:
 2:
     ldr x20, [x19, #TCK_FIBER_OFF]
     mov x0, x19
-    bl _free
+    bl .Lticket_free
     adrp x0, _rush_fiber_resume_job@PAGE
     add x0, x0, _rush_fiber_resume_job@PAGEOFF
     mov x1, x20
@@ -796,8 +963,7 @@ _rush_io_wait:
 
     bl .Lensure_reactor
     cbz x0, .Liw_poll
-    mov x0, #TICKET_SIZE
-    bl _malloc
+    bl .Lticket_alloc
     cbz x0, .Liw_poll
     str wzr, [x0, #TCK_CLAIMED_OFF]
     str x22, [x0, #TCK_FIBER_OFF]
@@ -912,8 +1078,7 @@ _rush_io_sleep:
 .Lis_fiber:
     bl .Lensure_reactor
     cbz x0, .Lis_os
-    mov x0, #TICKET_SIZE
-    bl _malloc
+    bl .Lticket_alloc
     cbz x0, .Lis_os
     str wzr, [x0, #TCK_CLAIMED_OFF]
     mov w9, #1

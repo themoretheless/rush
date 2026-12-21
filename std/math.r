@@ -322,13 +322,7 @@ pub fn matrix(rows: int, cols: int, mut data: f64_buf) -> Matrix {
 /// - `0` — invalid matrix, length mismatch, or buffer aliasing
 pub fn matvec_into(m: Matrix, v: f64_buf, mut out: f64_buf) -> int {
   if !matrix_valid(m) || len(v)!=m.cols || len(out)!=m.rows || out==v || out==m.data {return 0}
-  for i in irange(0,m.rows) {
-    mut sum=0.0
-    let start=i*m.cols
-    for j in irange(0,m.cols) {sum+=m.data[start+j]*v[j]}
-    out[i]=sum
-  }
-  return 1
+  return f64_matmul(m.data,v,out,m.rows,m.cols,1)
 }
 
 /// Allocates and returns the matrix-vector product `m * v`.
@@ -345,13 +339,7 @@ pub fn matvec_into(m: Matrix, v: f64_buf, mut out: f64_buf) -> int {
 pub fn matvec(m: Matrix, v: f64_buf) -> f64_buf {
   if !matrix_valid(m) || len(v)!=m.cols {return f64_buf(0)}
   mut result=f64_buf(m.rows)
-  if len(result)!=m.rows {return f64_buf(0)}
-  for i in irange(0,m.rows) {
-    mut sum=0.0
-    let start=i*m.cols
-    for j in irange(0,m.cols) {sum+=m.data[start+j]*v[j]}
-    result[i]=sum
-  }
+  if len(result)!=m.rows || !matvec_into(m, v, result) {return f64_buf(0)}
   return result
 }
 

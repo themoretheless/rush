@@ -1024,10 +1024,11 @@ pub fn repeat_vec<T>(mut item: T, count: int) -> Vec<T> {
 /// - `Vec<T>` — deduplicated vector
 pub fn distinct<T>(v: Vec<T>) -> Vec<T> {
     mut z = v.get(-1)
-    mut seen = set_new(z)
-    mut out = vec_new(z)
-    mut i = 0
     let n = v.len()
+    if n == 0 { return vec_new(z) }
+    mut seen = set_with_cap(n * 2, z)
+    mut out = vec_with_cap(n, z)
+    mut i = 0
     while i < n {
         mut item = v.get(i)
         if seen.insert(item) != 0 { out.push(item) }
@@ -1049,10 +1050,11 @@ pub fn distinct<T>(v: Vec<T>) -> Vec<T> {
 /// - `Vec<T>` — elements with unique keys
 pub fn distinct_by<T, K, F: Fn1<T, K>>(v: Vec<T>, key_fn: F, mut zero_k: K) -> Vec<T> {
     mut z = v.get(-1)
-    mut seen = set_new(zero_k)
-    mut out = vec_new(z)
-    mut i = 0
     let n = v.len()
+    if n == 0 { return vec_new(z) }
+    mut seen = set_with_cap(n * 2, zero_k)
+    mut out = vec_with_cap(n, z)
+    mut i = 0
     while i < n {
         mut item = v.get(i)
         mut k = key_fn.call(item)
@@ -1074,17 +1076,19 @@ pub fn distinct_by<T, K, F: Fn1<T, K>>(v: Vec<T>, key_fn: F, mut zero_k: K) -> V
 /// - `Vec<T>` — unique union
 pub fn union_vec<T>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
     mut z = a.get(-1)
-    mut seen = set_new(z)
-    mut out = vec_new(z)
-    mut i = 0
     let na = a.len()
+    let nb = b.len()
+    let total = na + nb
+    if total == 0 { return vec_new(z) }
+    mut seen = set_with_cap(total * 2, z)
+    mut out = vec_with_cap(total, z)
+    mut i = 0
     while i < na {
         mut item = a.get(i)
         if seen.insert(item) != 0 { out.push(item) }
         i += 1
     }
     i = 0
-    let nb = b.len()
     while i < nb {
         mut item = b.get(i)
         if seen.insert(item) != 0 { out.push(item) }
@@ -1169,17 +1173,19 @@ pub fn except<T>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
 /// - `Vec<T>` — unique union by key
 pub fn union_by<T, K, F: Fn1<T, K>>(a: Vec<T>, b: Vec<T>, key_fn: F, mut zero_k: K) -> Vec<T> {
     mut z = a.get(-1)
-    mut seen = set_new(zero_k)
-    mut out = vec_new(z)
-    mut i = 0
     let na = a.len()
+    let nb = b.len()
+    let total = na + nb
+    if total == 0 { return vec_new(z) }
+    mut seen = set_with_cap(total * 2, zero_k)
+    mut out = vec_with_cap(total, z)
+    mut i = 0
     while i < na {
         mut item = a.get(i)
         if seen.insert(key_fn.call(item)) != 0 { out.push(item) }
         i += 1
     }
     i = 0
-    let nb = b.len()
     while i < nb {
         mut item = b.get(i)
         if seen.insert(key_fn.call(item)) != 0 { out.push(item) }
