@@ -214,6 +214,114 @@ _rush_simd_vec4_dot_many:
 3:
     ret
 
+// int _rush_asm_vec4_dot_many(RushAsmBuf *x0_out, const RushAsmBuf *x1_a, const RushAsmBuf *x2_b, int64_t x3_n)
+// Returns 1 on success, 0 on invalid buffer/shape/overlap. Allows a == b.
+.globl _rush_asm_vec4_dot_many
+_rush_asm_vec4_dot_many:
+    cbz x0, .Lv4m_bad
+    cbz x1, .Lv4m_bad
+    cbz x2, .Lv4m_bad
+    tbnz x3, #63, .Lv4m_bad
+    ldr x9, [x0, #BUF_ES_OFF]
+    cmp x9, #8
+    b.ne .Lv4m_bad
+    ldr x9, [x1, #BUF_ES_OFF]
+    cmp x9, #8
+    b.ne .Lv4m_bad
+    ldr x9, [x2, #BUF_ES_OFF]
+    cmp x9, #8
+    b.ne .Lv4m_bad
+    cbz x3, .Lv4m_ok
+    lsr x9, x3, #58
+    cbnz x9, .Lv4m_bad
+    ldp x4, x5, [x0, #BUF_DATA_OFF]
+    ldp x6, x7, [x1, #BUF_DATA_OFF]
+    ldp x8, x9, [x2, #BUF_DATA_OFF]
+    cbz x4, .Lv4m_bad
+    cbz x6, .Lv4m_bad
+    cbz x8, .Lv4m_bad
+    cmp x5, x3
+    b.lo .Lv4m_bad
+    lsl x10, x3, #2
+    cmp x7, x10
+    b.lo .Lv4m_bad
+    cmp x9, x10
+    b.lo .Lv4m_bad
+    // Reject overlap between [out, out + n*8) and [a, a + n*32) or [b, b + n*32)
+    add x11, x4, x3, lsl #3
+    add x12, x6, x3, lsl #5
+    cmp x4, x12
+    ccmp x6, x11, #2, lo
+    b.lo .Lv4m_bad
+    add x13, x8, x3, lsl #5
+    cmp x4, x13
+    ccmp x8, x11, #2, lo
+    b.lo .Lv4m_bad
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov x0, x4
+    mov x1, x6
+    mov x2, x8
+    bl _rush_simd_vec4_dot_many
+    ldp x29, x30, [sp], #16
+.Lv4m_ok:
+    mov x0, #1
+    ret
+.Lv4m_bad:
+    mov x0, #0
+    ret
+
+// int _rush_asm_vec4_dot4(RushAsmBuf *x0_out, const RushAsmBuf *x1_a, const RushAsmBuf *x2_b)
+// Returns 1 on success, 0 on invalid buffer/shape. Aliases permitted.
+.globl _rush_asm_vec4_dot4
+_rush_asm_vec4_dot4:
+    cbz x0, .Lv44_bad
+    cbz x1, .Lv44_bad
+    cbz x2, .Lv44_bad
+    ldr x9, [x0, #BUF_ES_OFF]
+    cmp x9, #8
+    b.ne .Lv44_bad
+    ldr x9, [x1, #BUF_ES_OFF]
+    cmp x9, #8
+    b.ne .Lv44_bad
+    ldr x9, [x2, #BUF_ES_OFF]
+    cmp x9, #8
+    b.ne .Lv44_bad
+    ldp x9, x10, [x0, #BUF_DATA_OFF]
+    ldp x11, x12, [x1, #BUF_DATA_OFF]
+    ldp x13, x14, [x2, #BUF_DATA_OFF]
+    cbz x9, .Lv44_bad
+    cbz x11, .Lv44_bad
+    cbz x13, .Lv44_bad
+    cmp x10, #4
+    b.lo .Lv44_bad
+    cmp x12, #16
+    b.lo .Lv44_bad
+    cmp x14, #16
+    b.lo .Lv44_bad
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x9
+    mov x0, x11
+    mov x1, x13
+    add x2, x11, #32
+    add x3, x13, #32
+    add x4, x11, #64
+    add x5, x13, #64
+    add x6, x11, #96
+    add x7, x13, #96
+    bl _rush_simd_vec4_dot4
+    stp d0, d1, [x19]
+    stp d2, d3, [x19, #16]
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    mov x0, #1
+    ret
+.Lv44_bad:
+    mov x0, #0
+    ret
+
 // void _rush_simd_vec4_add(double *out, const double *a, const double *b)
 .globl _rush_simd_vec4_add
 _rush_simd_vec4_add:

@@ -273,6 +273,10 @@ _rush_write_f64:
     mov x20, #1
     fabs d0, d0
 .Lwf_nonneg:
+    fmov x9, d0
+    ubfx x10, x9, #52, #11      // -0.0 still has its sign here
+    cmp x10, #(1023 + 63)
+    b.ge .Lwf_huge
     frintz d1, d0               // integer part
     fcvtzs x9, d1               // integer u64 (fits standard prints)
     fsub d2, d0, d1             // frac [0, 1)
@@ -338,6 +342,81 @@ _rush_write_f64:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
+
+// 2^63 and above: a whole number written out in full. x9 = bits, x10 =
+// exponent, x20 = sign. The value is kept in limbs of nine digits.
+.equ HUGE_LIMBS, 36
+.equ HUGE_TEXT, (HUGE_LIMBS * 4)
+.equ HUGE_FRAME, (HUGE_TEXT + 336)      // 36 * 9 digits and a sign
+.Lwf_huge:
+    sub sp, sp, #HUGE_FRAME
+    mov x11, #0
+1:
+    str wzr, [sp, x11, lsl #2]
+    add x11, x11, #1
+    cmp x11, #HUGE_LIMBS
+    b.lo 1b
+    and x9, x9, #0xFFFFFFFFFFFFF
+    orr x9, x9, #0x10000000000000
+    sub x10, x10, #(1023 + 52)  // value = x9 * 2^x10
+    movz x12, #0xCA00
+    movk x12, #0x3B9A, lsl #16  // 10^9
+    udiv x13, x9, x12
+    msub x14, x13, x12, x9
+    str w14, [sp]
+    str w13, [sp, #4]
+2:
+    // Multiply by up to 2^29 at a time: limb * 2^29 + carry fits a word
+    mov x13, #29
+    cmp x10, x13
+    csel x13, x10, x13, lo
+    sub x10, x10, x13
+    mov x11, #0
+    mov x14, #0                 // carry
+3:
+    ldr w15, [sp, x11, lsl #2]
+    lsl x15, x15, x13
+    add x15, x15, x14
+    udiv x14, x15, x12
+    msub x15, x14, x12, x15
+    str w15, [sp, x11, lsl #2]
+    add x11, x11, #1
+    cmp x11, #HUGE_LIMBS
+    b.lo 3b
+    cbnz x10, 2b
+    // Digits backwards from the end of the frame, then drop leading zeros
+    add x16, sp, #HUGE_FRAME
+    mov x1, x16
+    mov x11, #0
+    mov x12, #10
+4:
+    ldr w9, [sp, x11, lsl #2]
+    mov x13, #9
+5:
+    udiv x14, x9, x12
+    msub x15, x14, x12, x9
+    add w15, w15, #'0'
+    strb w15, [x1, #-1]!
+    mov x9, x14
+    sub x13, x13, #1
+    cbnz x13, 5b
+    add x11, x11, #1
+    cmp x11, #HUGE_LIMBS
+    b.lo 4b
+6:
+    ldrb w9, [x1], #1
+    cmp w9, #'0'
+    b.eq 6b
+    sub x1, x1, #1
+    cbz x20, 7f
+    mov w9, #'-'
+    strb w9, [x1, #-1]!
+7:
+    mov x0, x19
+    sub x2, x16, x1
+    bl _write
+    add sp, sp, #HUGE_FRAME
+    b .Lwf_done
 
 // void _rush_write_hex32(int fd, uint32_t val)
 .globl _rush_write_hex32

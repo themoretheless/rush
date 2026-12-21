@@ -47,6 +47,10 @@ _g_arena_prim_used:  .quad 0
 _g_arena_ovf_base:   .quad 0
 _g_arena_ovf_used:   .quad 0
 _g_arena_ovf_cap:    .quad 0
+_g_arena_ovf_dirty:  .quad 0
+_g_arena_ovf_list:   .quad 0
+_g_arena_ovf_pool:   .quad 0
+_g_arena_ovf_pool_n: .quad 0
 .p2align 4
 _g_empty_buf_zero:  .quad 0, 0
 _g_empty_buf:       .quad _g_empty_buf_zero, 0, 0, 0
@@ -743,6 +747,7 @@ _rush_pool_shutdown:
 
 .Lps_free:
     bl _rush_fiber_pool_shutdown
+    bl _rush_arena_ovf_shutdown
     adrp x9, _g_deques_ptr@PAGE
     ldr x0, [x9, _g_deques_ptr@PAGEOFF]
     bl _free
@@ -2203,31 +2208,57 @@ _rush_asm_arena_alloc:
     cmp x12, x11
     b.hi .Laa_new_ovf
     str x12, [x21]
-    add x20, x9, x10
+    add x0, x9, x10
+    ldr x14, [x20, #24]         // _g_arena_ovf_dirty
+    ARENA_ZERO_PREFIX x10, x12, x14
+    mov x20, x0
     b .Laa_unlock_ret
 
 .Laa_new_ovf:
+    // Flush dirty high-water mark of outgoing active overflow slab (if any).
+    cbz x9, 1f
+    sub x10, x9, #16
+    ldr x11, [x20, #8]          // used
+    ldr x12, [x10, #8]          // slab.dirty
+    cmp x11, x12
+    csel x12, x11, x12, hi
+    str x12, [x10, #8]
+1:
+    // Reuse a cached 32 MiB overflow slab if available, else calloc a fresh one.
+    adrp x21, _g_arena_ovf_pool@PAGE
+    add x21, x21, _g_arena_ovf_pool@PAGEOFF
+    ldr x0, [x21]
+    cbz x0, 2f
+    ldr x10, [x0]
+    str x10, [x21]
+    adrp x22, _g_arena_ovf_pool_n@PAGE
+    add x22, x22, _g_arena_ovf_pool_n@PAGEOFF
+    ldr x10, [x22]
+    sub x10, x10, #1
+    str x10, [x22]
+    ldr x14, [x0, #8]           // cached slab.dirty
+    b 3f
+2:
     mov x0, #1
     mov x1, #ARENA_SLAB_BYTES
     bl _calloc
     cbz x0, .Laa_fail_unlock
-    adrp x9, _g_arena_head@PAGE
-    add x9, x9, _g_arena_head@PAGEOFF
+    str xzr, [x0, #8]           // fresh slab.dirty = 0
+    mov x14, #0
+3:
+    adrp x9, _g_arena_ovf_list@PAGE
+    add x9, x9, _g_arena_ovf_list@PAGEOFF
     ldr x10, [x9]
     str x10, [x0]
     str x0, [x9]
-    add x20, x0, #16            // usable base
-    adrp x9, _g_arena_ovf_base@PAGE
-    add x9, x9, _g_arena_ovf_base@PAGEOFF
-    str x20, [x9]
-    adrp x9, _g_arena_ovf_used@PAGE
-    add x9, x9, _g_arena_ovf_used@PAGEOFF
-    str x19, [x9]
-    adrp x9, _g_arena_ovf_cap@PAGE
-    add x9, x9, _g_arena_ovf_cap@PAGEOFF
+    add x0, x0, #16             // usable base
     mov x11, #ARENA_SLAB_BYTES
     sub x11, x11, #16
-    str x11, [x9]
+    stp x0, x19, [x20]          // base, used
+    stp x11, x14, [x20, #16]    // cap, dirty
+    mov x10, #0
+    ARENA_ZERO_PREFIX x10, x19, x14
+    mov x20, x0
     b .Laa_unlock_ret
 
 .Laa_large:
@@ -2399,13 +2430,46 @@ _rush_asm_arena_reset:
     str x10, [x9, _g_arena_epoch@PAGEOFF]
     adrp x9, _g_arena_ovf_base@PAGE
     add x9, x9, _g_arena_ovf_base@PAGEOFF
+    ldr x10, [x9]
+    cbz x10, 1f
+    sub x11, x10, #16
+    ldr x12, [x9, #8]           // active used
+    ldr x13, [x11, #8]          // slab.dirty
+    cmp x12, x13
+    csel x13, x12, x13, hi
+    str x13, [x11, #8]
+1:
+    stp xzr, xzr, [x9]          // base, used
+    stp xzr, xzr, [x9, #16]     // cap, dirty
+
+    // Cache up to 2 overflow slabs; free any extras.
+    adrp x9, _g_arena_ovf_list@PAGE
+    add x9, x9, _g_arena_ovf_list@PAGEOFF
+    ldr x19, [x9]
     str xzr, [x9]
-    adrp x9, _g_arena_ovf_used@PAGE
-    add x9, x9, _g_arena_ovf_used@PAGEOFF
-    str xzr, [x9]
-    adrp x9, _g_arena_ovf_cap@PAGE
-    add x9, x9, _g_arena_ovf_cap@PAGEOFF
-    str xzr, [x9]
+.Lar_ovf_loop:
+    cbz x19, .Lar_ovf_done
+    ldr x20, [x19]
+    adrp x9, _g_arena_ovf_pool_n@PAGE
+    add x9, x9, _g_arena_ovf_pool_n@PAGEOFF
+    ldr x10, [x9]
+    cmp x10, #2
+    b.hs .Lar_ovf_free
+    add x10, x10, #1
+    str x10, [x9]
+    adrp x9, _g_arena_ovf_pool@PAGE
+    add x9, x9, _g_arena_ovf_pool@PAGEOFF
+    ldr x11, [x9]
+    str x11, [x19]
+    str x19, [x9]
+    mov x19, x20
+    b .Lar_ovf_loop
+.Lar_ovf_free:
+    mov x0, x19
+    bl _free
+    mov x19, x20
+    b .Lar_ovf_loop
+.Lar_ovf_done:
 
     adrp x9, _g_arena_head@PAGE
     add x9, x9, _g_arena_head@PAGEOFF
@@ -2424,6 +2488,37 @@ _rush_asm_arena_reset:
     bl _os_unfair_lock_unlock
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
+    ret
+
+// Free cached overflow slabs (called from _rush_pool_shutdown and __mod_term_func).
+.globl _rush_arena_ovf_shutdown
+_rush_arena_ovf_shutdown:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    adrp x0, _g_arena_lock@PAGE
+    add x0, x0, _g_arena_lock@PAGEOFF
+    bl _os_unfair_lock_lock
+    adrp x9, _g_arena_ovf_pool@PAGE
+    add x9, x9, _g_arena_ovf_pool@PAGEOFF
+    ldr x19, [x9]
+    str xzr, [x9]
+    adrp x9, _g_arena_ovf_pool_n@PAGE
+    add x9, x9, _g_arena_ovf_pool_n@PAGEOFF
+    str xzr, [x9]
+1:
+    cbz x19, 2f
+    ldr x20, [x19]
+    mov x0, x19
+    bl _free
+    mov x19, x20
+    b 1b
+2:
+    adrp x0, _g_arena_lock@PAGE
+    add x0, x0, _g_arena_lock@PAGEOFF
+    bl _os_unfair_lock_unlock
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // JIT programs use x19 as the task group pointer. Only an execution
@@ -3279,6 +3374,8 @@ _rush_jit_arr_slice_range:
     b.hi .Laa_slow
     str x12, [x9, #8]
     add x0, x10, x11
+    ldr x14, [x9, #24]          // _g_arena_ovf_dirty
+    ARENA_ZERO_PREFIX x11, x12, x14
     ret
 
 #include "region.inc"
@@ -3658,3 +3755,7 @@ _rush_asm_u8_write_int:
     .ascii "4041424344454647484950515253545556575859"
     .ascii "6061626364656667686970717273747576777879"
     .ascii "8081828384858687888990919293949596979899"
+
+.section __DATA,__mod_term_func,mod_term_funcs
+.p2align 3
+    .quad _rush_arena_ovf_shutdown
