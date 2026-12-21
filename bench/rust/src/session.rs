@@ -135,6 +135,7 @@ fn independent_sessions_can_run_on_different_threads() {
     });
 }
 
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn invalid_entries_and_group_operations_are_rejected() {
     for source in [
@@ -179,6 +180,7 @@ fn invalid_entries_and_group_operations_are_rejected() {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn session_return_branches_must_all_fit_in_the_patch_table() {
     let source = |n: usize| {

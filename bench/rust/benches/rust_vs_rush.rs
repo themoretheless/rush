@@ -16,7 +16,7 @@ const SUM_FN_D3: &str = "fn f(n) { return range_iter(0, n) | map(x => x * 2 + 1)
 const SUM_FN_D251: &str = "fn f(n) { return range_iter(0, n) | map(x => x * 2 + 1) | filter(y => y % 251 != 0) | sum() }; f(1000000)";
 const PAR_SUM: &str =
     "range_iter(0, 1000000) | map(x => x * 2 + 1) | filter(y => y % 3 != 0) | par_sum()";
-const INC: &str = "fn inc(n) { return n + 1 }; let i = 0; while i < 1000 { i = inc(i) }; i";
+const INC: &str = "fn inc(n) { return n + 1 }; mut i = 0; while i < 1000 { i = inc(i) }; i";
 const FIB: &str = "fn fib(n) { if n <= 1 { return n }; return fib(n-1) + fib(n-2) }; fib(34)";
 const PAR_FIB: &str = "fn par_fib(n) { if n <= 20 { if n <= 1 { return n }; return par_fib(n-1) + par_fib(n-2) }; let t = spawn par_fib(n-1); let b = par_fib(n-2); return await t + b }; par_fib(34)";
 const FMA: &str = include_str!("../fma.r");

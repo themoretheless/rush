@@ -1130,3 +1130,86 @@ outer: for j in 9223372036854775806..=9223372036854775807 {
   continue outer
 }
 count(9223372036854775806, 9223372036854775807) * 20 + n
+=== case: fast_version_deep_index_and_oob | mode: jit_aot | expect: 204
+fn deep(a: i64_buf, n: int, o1: int, o2: int, o3: int) -> int {
+  mut s = 0
+  for i in 0..n {
+    let idx = ((((((i + o1) + o2) + o3) + o1) + o2) + o3) + o1
+    s += a[idx]
+  }
+  return s
+}
+mut a = i64_buf(32)
+for i in 0..32 { a[i] = i + 1 }
+// o1+o2+o3+o1+o2+o3+o1 = 13: in-bounds sum for i=0..4 is a[13..17] = 14+15+16+17 = 62
+// oob for n=25 sums a[13..31] (14+..+32 = 437) and zeros out past 31 -> total 437 -> check 62 + 142
+let inb = deep(a, 4, 1, 2, 3)
+let oob = deep(a, 25, 1, 2, 3)
+if inb == 62 && oob == 437 { 204 } else { 0 }
+=== case: fast_version_step_gt1_and_oob | mode: jit_aot | expect: 42
+fn strided(a: i64_buf, n: int) -> int {
+  mut s = 0
+  mut i = 0
+  while i < n {
+    s += a[i]
+    i += 3
+  }
+  return s
+}
+mut a = i64_buf(10)
+for i in 0..10 { a[i] = i + 1 }
+// in-bounds n=10: indices 0,3,6,9 -> 1+4+7+10 = 22
+// oob n=20: same 22 (12,15,18 out of bounds -> 0)
+if strided(a, 10) == 22 && strided(a, 20) == 22 { 42 } else { 0 }
+=== case: loops_in_public_functions | mode: jit_aot | expect: 515000
+readonly struct P { x: int, y: float, k: int }
+pub fn run(n: int, scale: float) -> int {
+  mut a = array(100, P { x: 1, y: 2.0, k: 3 })
+  mut s = 0
+  for r in 0..n {
+    for i in 0..100 {
+      let e = a[i]
+      s += e.x + int(e.y * scale)
+      a[i] = P { x: e.x + 1, y: e.y, k: e.k ^ i }
+    }
+  }
+  return s
+}
+run(100, 0.5)
+=== case: loops_in_public_functions_are_taken | mode: disasm | stdout_has: 0x927ef631
+// Eight elements a round is something only the loop backend writes
+pub fn scale(mut v: f64_buf, n: int) -> int {
+  for i in 0..n { v[i] = v[i] * 2.0 }
+  return 0
+}
+scale(f64_buf(64), 64)
+=== case: loops_in_task_and_lambda_bodies | mode: jit_aot | expect: 1500499500400
+async fn squares(n: int) -> int { mut s = 0; for i in 0..n { s += i * i & 7 }; return s }
+let t = spawn { mut s = 0; for i in 0..1000 { s += i ^ 3 }; s }
+let f = (n: int) => { mut s = 0; for i in 0..n { s += i % 5 }; return s }
+await(squares(1000)) * 1000000000 + await(t) * 1000 + f.call(200)
+=== case: two_single_floats_at_a_time | mode: jit_aot | expect: 5872427
+fn mix(mut c: f32_buf, a: f32_buf, b: f32_buf, k: float, n: int) -> int { for i in 0..n { c[i] = a[i] * k + b[i] }; return 0 }
+fn shift(mut c: f32_buf, a: f32_buf, n: int) -> int { for i in 0..n { c[i + 1] = a[i] + 1.0 }; return 0 }
+fn back(mut c: f32_buf, a: f32_buf, n: int) -> int { for i in 0..n { c[i] = a[i + 1] * 0.1 }; return 0 }
+mut a = f32_buf(40)
+mut b = f32_buf(40)
+mut c = f32_buf(40)
+for i in 0..40 { a[i] = float(i) * 0.1; b[i] = 0.7 }
+mix(c, a, b, 0.3, 39)
+mut h = 17
+for i in 0..40 { let t = c[i]; h = (h * 31 + int(t * 1048576.0)) % 10000019 }
+shift(c, c, 39)
+for i in 0..40 { let t = c[i]; h = (h * 31 + int(t * 1048576.0)) % 10000019 }
+back(c, c, 37)
+for i in 0..40 { let t = c[i]; h = (h * 31 + int(t * 1048576.0)) % 10000019 }
+h
+=== case: shifts_group_from_the_left | mode: jit_aot | expect: 21200
+fn f(x: int, k: int, m: int) -> int {
+  mut n = 0
+  mut s = 0
+  while (x << (4) >> 15) && n < 5 { n += 1 }
+  for i in 0..5 { s += (x << (4) >> m) + (x << k >> 2) + (x >> 1 << k) + (x << 2 >> k - 1) * 100 }
+  return s * 10 + n
+}
+f(4, 3, 15)

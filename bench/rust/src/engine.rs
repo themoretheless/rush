@@ -21,7 +21,6 @@ unsafe extern "C" {
     fn rush_asm_exec(program: *mut c_void, result: *mut Output) -> i32;
     fn rush_asm_exec_i64_many(program: *mut c_void, out: *mut i64, n: usize) -> i32;
     fn rush_asm_free(program: *mut c_void);
-    fn rush_num_threads() -> u32;
     fn rush_simd_vec4_dot(a: *const f64, b: *const f64) -> f64;
     fn rush_simd_vec4_dot4(
         a0: *const f64,
@@ -34,6 +33,11 @@ unsafe extern "C" {
         b3: *const f64,
     ) -> Dots;
     fn rush_simd_vec4_dot_many(out: *mut f64, a: *const [f64; 4], b: *const [f64; 4], n: usize);
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" {
+    fn rush_num_threads() -> u32;
     fn rush_chan_create(capacity: usize) -> *mut c_void;
     fn rush_chan_send(channel: *mut c_void, value: i64) -> i64;
     fn rush_chan_recv(channel: *mut c_void, value: *mut i64, block: i64) -> i64;
@@ -42,8 +46,17 @@ unsafe extern "C" {
 }
 
 pub fn workers() -> usize {
-    // SAFETY: no arguments or initialization required.
-    unsafe { rush_num_threads() as usize }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: no arguments or initialization required.
+        unsafe { rush_num_threads() as usize }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1)
+    }
 }
 
 pub struct Program(NonNull<c_void>);
@@ -100,6 +113,7 @@ pub fn dot(a: &[f64; 4], b: &[f64; 4]) -> f64 {
     unsafe { rush_simd_vec4_dot(a.as_ptr(), b.as_ptr()) }
 }
 
+#[cfg(target_arch = "aarch64")]
 #[inline(always)]
 pub fn dot_inline(a: &[f64; 4], b: &[f64; 4]) -> f64 {
     use core::arch::aarch64::{vfmaq_f64, vld1q_f64, vmulq_f64, vpaddd_f64};
@@ -111,6 +125,30 @@ pub fn dot_inline(a: &[f64; 4], b: &[f64; 4]) -> f64 {
         let b1 = vld1q_f64(b.as_ptr().add(2));
         let acc = vfmaq_f64(vmulq_f64(a0, b0), a1, b1);
         vpaddd_f64(acc)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub fn dot_inline(a: &[f64; 4], b: &[f64; 4]) -> f64 {
+    #[cfg(target_feature = "fma")]
+    {
+        use core::arch::x86_64::{
+            _mm_add_sd, _mm_cvtsd_f64, _mm_fmadd_pd, _mm_loadu_pd, _mm_mul_pd, _mm_unpackhi_pd,
+        };
+        // SAFETY: both arrays hold four doubles (two 128-bit SSE/FMA lanes each).
+        unsafe {
+            let a0 = _mm_loadu_pd(a.as_ptr());
+            let a1 = _mm_loadu_pd(a.as_ptr().add(2));
+            let b0 = _mm_loadu_pd(b.as_ptr());
+            let b1 = _mm_loadu_pd(b.as_ptr().add(2));
+            let acc = _mm_fmadd_pd(a1, b1, _mm_mul_pd(a0, b0));
+            _mm_cvtsd_f64(_mm_add_sd(acc, _mm_unpackhi_pd(acc, acc)))
+        }
+    }
+    #[cfg(not(target_feature = "fma"))]
+    {
+        a[2].mul_add(b[2], a[0] * b[0]) + a[3].mul_add(b[3], a[1] * b[1])
     }
 }
 
@@ -138,12 +176,15 @@ pub fn dot_many(out: &mut [f64], a: &[[f64; 4]], b: &[[f64; 4]]) {
     unsafe { rush_simd_vec4_dot_many(out.as_mut_ptr(), a.as_ptr(), b.as_ptr(), a.len()) }
 }
 
+#[cfg(target_arch = "aarch64")]
 pub struct Channel(NonNull<c_void>);
 
 // SAFETY: concurrent send, recv and close are the MPMC runtime contract.
 // The scoped threads borrow the channel, so Drop cannot race with them.
+#[cfg(target_arch = "aarch64")]
 unsafe impl Sync for Channel {}
 
+#[cfg(target_arch = "aarch64")]
 impl Channel {
     pub fn new(capacity: usize) -> Self {
         // SAFETY: capacity is a supported positive power of two.
@@ -168,6 +209,7 @@ impl Channel {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 impl Drop for Channel {
     fn drop(&mut self) {
         // SAFETY: the scoped workers have joined.
@@ -178,6 +220,7 @@ impl Drop for Channel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "aarch64")]
     use std::thread;
 
     #[test]
@@ -357,6 +400,33 @@ verify_arena_epoch()
     }
 
     #[test]
+    fn constant_folding_basic_straight_line() {
+        for (src, value) in [
+            ("0", 0),
+            ("let x = 9223372036854775807; x + 1", i64::MIN),
+            ("mut x = 123; while x > 42 { x -= 1 }; x", 42),
+        ] {
+            let p = Program::compile(src);
+            assert_eq!(p.constant_i64(), Some(value), "{src}");
+            assert_eq!(p.run(0), value, "{src}");
+        }
+        #[cfg(target_arch = "x86_64")]
+        for (src, value) in [
+            ("let a = 7; let b = a * 6; b", 42),
+            ("mut x = 0; x += 3; x *= 10; x - 5", 25),
+        ] {
+            let p = Program::compile(src);
+            assert_eq!(p.constant_i64(), Some(value), "{src}");
+            assert_eq!(p.run(0), value, "{src}");
+        }
+        for src in ["let a = i64_buf(8); len(a)", "1.0", crate::FIB] {
+            let p = Program::compile(src);
+            assert_eq!(p.constant_i64(), None, "{src}");
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
     fn static_binding_only_exposes_proven_integer_constants() {
         for (src, value) in [
             ("0", 0),
@@ -385,6 +455,7 @@ verify_arena_epoch()
         assert_eq!(p.prepare_i64(true)(), 8);
     }
 
+    #[cfg(target_arch = "aarch64")]
     #[test]
     fn static_binding_respects_the_instruction_limit() {
         // Two setup words + 20 three-word updates + the final expression.
@@ -413,6 +484,7 @@ verify_arena_epoch()
         }
     }
 
+    #[cfg(target_arch = "aarch64")]
     #[test]
     fn closed_channel_drains_fifo_then_rejects_sends() {
         let ch = Channel::new(2);
@@ -432,6 +504,7 @@ verify_arena_epoch()
         assert_eq!(ch.recv(), None);
     }
 
+    #[cfg(target_arch = "aarch64")]
     #[test]
     fn mpmc_delivers_every_message_exactly_once() {
         const PER_THREAD: i64 = 2048;

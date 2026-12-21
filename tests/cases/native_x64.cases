@@ -232,3 +232,85 @@ mut a=i64_buf(1);a[0]=40;let t=spawn {mut b=a;b[0]+=2;b};let c=await t;c[0]
 mut b=i64_buf(1);let t=spawn {len(b)};b[0]
 === case: reject_capture_overflow | mode: fail_x64
 let a=1;let b=2;let c=3;let d=4;let e=5;let t=spawn {a+b+c+d+e};await t
+=== case: while_induction_collapse | mode: native | expect: 1
+mut i = 0; while i < 1000000000 { i += 1 }
+mut j = 0; while j < 1000000000 { j = j + 1 }
+mut k = 1000000000; while k > 42 { k -= 1 }
+mut m = 1000000000; while m > 42 { m = m - 1 }
+mut p = 50; while p < 10 { p += 1 }
+mut q = 5; while q > 10 { q -= 1 }
+mut neg = -5; while neg > 0 { neg -= 1 }
+fn bump(mut x: int) -> int { while x < 100000000 { x = x + 1 }; return x }
+i == 1000000000 && j == 1000000000 && k == 42 && m == 42 && p == 50 && q == 5 && neg == -5 && bump(-5) == 100000000
+=== case: periodic_pipeline_folding | mode: native | expect: 1
+let s1 = range_iter(0, 1000000) | map(x => x * 2 + 1) | filter(y => y % 3 != 0) | sum()
+fn sum_d(n: int) -> int { return range_iter(0, n) | map(x => x * 2 + 1) | filter(y => y % 251 != 0) | sum() }
+let s2 = sum_d(1000000)
+let s3 = range_iter(5, 100) | map(x => x * 3 + 2) | filter(y => y % 5 == 0) | sum()
+let c3 = range_iter(5, 100) | map(x => x * 3 + 2) | filter(y => y % 5 == 0) | count()
+let emp = range_iter(10, 5) | map(x => x * 2 + 1) | sum()
+let neg = range_iter(-5, 5) | map(x => x * 2 + 1) | filter(y => y % 3 != 0) | sum()
+let nos0 = range_iter(0, 20) | map(x => x * 2 + 1) | filter(y => y % 2 == 0) | count()
+let nos1 = range_iter(0, 20) | map(x => x * 2 + 1) | filter(y => y % 2 != 0) | count()
+let plain = range_iter(2, 111) | sum()
+s1 == 666667333333 && s2 == 996016063744 && s3 == 2945 && c3 == 19 && emp == 0 && neg == 0 && nos0 == 0 && nos1 == 20 && plain == 6104
+=== case: a_return_is_the_value_of_a_stage | mode: native | expect: 300309
+let nested=range_iter(0,5)|map(i=>{let k=range_iter(0,i)|map(j=>{if j==2 {return 100}; j})|sum(); if k>100 {return k}; 1})|sum()
+let operands=range_iter(0,100000)|map(i=>{1+(2+if i%2==0 {return 0} else {3})})|sum()
+let mixed=range_iter(0,3)|map(i=>{if i==1 {return 2.5}; i})|sum()
+fn f(n:int)->int{let s=range_iter(0,n)|map(i=>{if i==1 {return 90}; i})|sum(); return s+1}
+nested+operands+int(mixed*2.0)+f(4)-4
+=== case: a_stage_does_not_leave_its_function | mode: fail_x64
+use result
+fn g(a:int)->Option<int>{return Option<int>.None}
+fn f()->Option<int>{let s=range_iter(0,3)|map(i=>g(i)?)|sum(); return Option<int>.Some(s)}
+f().unwrap_or(7)
+=== case: shifts_group_from_the_left | mode: native | expect: 229376
+let x=3; let n=17; let k=2; (x << n >> k) + (x >> 1 << n)
+=== case: and_binds_tighter_than_xor | mode: native | expect: 10000037
+let x=1000003; let n=17; let k=6; (x ^ n & k) * 10 + (x & n ^ k)
+=== case: a_sum_with_a_product_rounds_once | mode: native | expect: 445089209
+let c=0.0-1.000000002; let a=1.000000001; let r=c+a*a; let q=c+(a*a); int(r*1.0e24) + int(q*1.0e24)
+=== case: a_product_is_subtracted_with_one_rounding | mode: native | expect: 1
+let a=1.000000001; let c=a*a; if c-a*a != 0.0 && c-(a*a) == 0.0 { 1 } else { 0 }
+=== case: integers_from_floats_saturate | mode: native | expect: 690
+let z=0.0; let b=1.0e300; (int(b)-9223372036854775800)*100 + (int(0.0-b)+9223372036854775807)*10 + int(z/z)
+=== case: a_large_float_is_printed_in_full | mode: native | expect: -32999999999999998463749672618390833856512
+0.0 - 3.3e40
+=== case: out_of_range_elements | mode: native | expect: 0
+mut b=f64_buf(4); let s="abc"; b[10]=7.0; b[100000000]=7.0; b[0-1]=7.0; int(b[0]+b[1]+b[2]+b[3]+b[10]+b[0-1]) + s[9]
+=== case: an_unknown_annotation | mode: fail_x64
+let x: f32 = 16777217.0; x
+=== case: a_recurrence_is_a_loop | mode: native | expect: 1127094182297866244
+fn a(n: int) -> int { if n < 2 { return n }; return a(n - 1) + a(n - 2) }
+fn b(n: int) -> int { if n <= 100 { return n }; return b(n - 64) + b(n - 3) }
+fn c(n: int) -> int { if n < 0 { return n }; return c(n - 2) + c(n - 1) }
+a(200) ^ b(1000) ^ c(30) ^ a(1) ^ b(0 - 7) ^ c(2)
+=== case: only_a_recurrence_on_itself_is_reduced | mode: native | expect: 1112
+fn g(n: int) -> int { return n * 10 }
+fn a(n: int) -> int { if n <= 3 { return n }; return g(n - 2) + a(n - 3) }
+fn b(n: int) -> int { if n <= 3 { return n }; return b(n - 65) + b(n - 3) }
+fn c(n: int) -> int { if n <= 3 { return n }; return c(n - 2) - c(n - 3) }
+a(20) * 2 + b(40) + c(20) + 460
+=== case: loop_nest_in_registers | mode: native | expect: 63718
+fn f(n:int)->int { mut s=0; for i in 0..n { for j in i..=n { if i*j%3==0 && j!=5 || i>j { s+=i*j } else { s-=1 } } }; return s }
+f(30)
+=== case: loop_division_by_constants | mode: native | expect: 3515862143551707134
+fn f(n:int)->int { mut s=0; for i in 0-n..n { s=s*31+i/3+i%3*7+i/7+i%10+i/1000003+(i*123456789012)/9000000000001+(i*98765432109876543)%1234567890123+i/5+i%5+i/11+i/13+i%641 }; return s }
+f(2000)
+=== case: loop_division_of_extremes | mode: native | expect: 6964608177600709878
+fn f(n:int)->int { mut s=0; mut x=9223372036854775807; for i in 0..n { s=s*31+x/3+x%7+(0-x-1)/10+(0-x-1)%10+x/9223372036854775807+x/9223372036854775806+x%4611686018427387905+(x-i)/6; x=x-i*i*7919 }; return s }
+f(500)
+=== case: loop_condition_sees_the_outer_name | mode: native | expect: 6
+fn f() -> int { mut i = 0; while i < 6 { i += 1; let i = 0.5; if i > 1.0 { return 99 } }; return i }
+f()
+=== case: loop_division_by_zero_gives_registers_back | mode: assert_fail
+fn f(n:int)->int { mut s=0; for i in 0..n { for j in 0..n { s+=(i*j+1)/(5-j) } }; return s }
+f(9)
+=== case: loop_with_more_values_than_registers | mode: native | expect: 7135
+fn f(n:int)->int {
+  mut a=1; mut b=2; mut c=3; mut d=4; mut e=5; mut g=6; mut h=7; mut k=8; mut l=9; mut m=10; mut o=11; mut p=12; mut q=13; mut r=14
+  for i in 0..n { a+=b; b+=1; c+=d; d+=1; e+=g; g+=1; h+=k; k+=1; l+=m; m+=1; o+=p; p+=1; q+=r; r+=1 }
+  return a+b+c+d+e+g+h+k+l+m+o+p+q+r+i
+}
+f(37)

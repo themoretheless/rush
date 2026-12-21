@@ -1,13 +1,17 @@
 //! Compare the current bench/bench_main.S workloads with optimized native Rust.
-#[cfg(test)]
+#[cfg(all(test, target_arch = "aarch64"))]
 mod bytes;
 mod engine;
 #[cfg(test)]
 mod session;
 
-use engine::{Channel, Program};
+#[cfg(target_arch = "aarch64")]
+use engine::Channel;
+use engine::Program;
 use rayon::prelude::*;
-use std::{hint::black_box, thread};
+use std::hint::black_box;
+#[cfg(target_arch = "aarch64")]
+use std::thread;
 
 const N: i64 = 1_000_000;
 const SUM: &str = "range_iter(0, 1000000) | map(x => x * 2 + 1) | filter(y => y % 3 != 0) | sum()";
@@ -145,6 +149,7 @@ fn compare_batch(suite: &mut Suite) {
 }
 
 // Identical thread lifecycle and payloads on both sides. No mutex around recv.
+#[cfg(target_arch = "aarch64")]
 fn messages(
     send: impl Fn(i64) + Sync,
     recv: impl Fn() -> Option<i64> + Sync,
@@ -176,11 +181,13 @@ fn messages(
     })
 }
 
+#[cfg(target_arch = "aarch64")]
 fn rush_channel() -> (usize, i64) {
     let ch = Channel::new(1024);
     messages(|x| ch.send(x), || ch.recv(), || ch.close())
 }
 
+#[cfg(target_arch = "aarch64")]
 fn rust_channel() -> (usize, i64) {
     let (tx, rx) = crossbeam_channel::bounded(1024);
     messages(move |x| tx.send(x).unwrap(), || rx.recv().ok(), || {})
@@ -300,7 +307,12 @@ fn source_to_output(suite: &mut Suite) {
     let scratch = build.join(format!("bench-fma-{}", std::process::id()));
     std::fs::create_dir(&scratch).unwrap();
     let program = scratch.join("fma");
-    let rush = || stdout(Command::new(build.join("rush-asm")).arg(sources.join("fma.r")));
+    let rush_bin = if cfg!(target_arch = "x86_64") {
+        build.join("x86_64/rush")
+    } else {
+        build.join("rush")
+    };
+    let rush = || stdout(Command::new(&rush_bin).arg(sources.join("fma.r")));
     let rust = || {
         stdout(
             Command::new("rustc")
@@ -410,6 +422,7 @@ fn main() {
         fork.prepare_i64(embed),
         || par_fib(black_box(34)),
     );
+    #[cfg(target_arch = "aarch64")]
     suite.compare(
         "mpmc/100k",
         Wall,

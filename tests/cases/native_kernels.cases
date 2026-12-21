@@ -174,3 +174,8 @@ io_top64(a,m,4,ids,scores,2)==2 && ids[0]==0 && ids[1]==3 && scores[0]==3.0 && s
 === case: rx_top64_two_views | mode: native | flags: --io | expect: 1
 mut b=u8_buf(16);mut ids=u8_as_i64(b,0,1);mut scores=u8_as_f64(b,8,1)
 io_top64(f64_buf[3.0,9.0],u8_buf[1,1],2,ids,scores,1)==1 && b[0]==1 && io_double(u8_le(b,8,8))==9.0
+=== case: rx_vec4_dot_builtins | mode: native | expect: 1
+mut a=f64_buf(20);mut b=f64_buf(20);for i in irange(0,20){a[i]=float(i+1);b[i]=float((i%4)+1)}
+mut out=f64_buf(6);buf_fill(out,99.0)
+mut same=f64_buf(4);mut d4=f64_buf(4);mut ali=f64_buf(16);buf_copy(ali,0,a,0,16)
+vec4_dot_many(out,a,b,0)==1 && vec4_dot_many(out,a,b,5)==1 && out[0]==30.0 && out[1]==70.0 && out[4]==190.0 && out[5]==99.0 && vec4_dot_many(out,a,b,-1)==0 && vec4_dot_many(out,a,b,6)==0 && vec4_dot_many(a[0..5],a,b,5)==0 && vec4_dot_many(same,a,a,4)==1 && same[0]==30.0 && vec4_dot4(d4,a,b)==1 && d4[3]==150.0 && vec4_dot4(ali,ali,b)==1 && ali[0]==30.0 && ali[1]==70.0 && ali[2]==110.0 && ali[3]==150.0 && vec4_dot4(d4,a[0..15],b)==0

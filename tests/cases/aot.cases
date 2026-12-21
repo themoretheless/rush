@@ -214,3 +214,33 @@ h = h * 31 + field(200)
 h = h * 31 + skipped(0)
 h = h * 31 + skipped(4)
 h * 31 + int(top * 2.0)
+=== case: vec4_dot_builtins | mode: jit_aot | flags: --io | det: 1 | no_space: 1 | check: 0 | expect: 1
+mut a = f64_buf(20)
+mut b = f64_buf(20)
+for i in 0..20 {
+  a[i] = float(i + 1)
+  b[i] = float((i % 4) + 1)
+}
+mut out = f64_buf(6)
+buf_fill(out, 99.0)
+let ok0 = vec4_dot_many(out, a, b, 0)
+let ok1 = vec4_dot_many(out, a, b, 1)
+let ok5 = vec4_dot_many(out, a, b, 5)
+let bad_neg = vec4_dot_many(out, a, b, -1)
+let bad_len = vec4_dot_many(out, a, b, 6)
+let bad_alias = vec4_dot_many(a[0..5], a, b, 5)
+mut same = f64_buf(4)
+let ok_same = vec4_dot_many(same, a, a, 4)
+mut d4 = f64_buf(4)
+let ok4 = vec4_dot4(d4, a, b)
+mut ali = f64_buf(16)
+for i in 0..16 { ali[i] = a[i] }
+let ok_ali = vec4_dot4(ali, ali, b)
+let bad4 = vec4_dot4(d4, a[0..15], b)
+mut ok = 1
+if ok0 != 1 || ok1 != 1 || ok5 != 1 || ok_same != 1 || ok4 != 1 || ok_ali != 1 { ok = 0 }
+if bad_neg != 0 || bad_len != 0 || bad_alias != 0 || bad4 != 0 { ok = 0 }
+if out[0] != 30.0 || out[1] != 70.0 || out[2] != 110.0 || out[3] != 150.0 || out[4] != 190.0 || out[5] != 99.0 { ok = 0 }
+if same[0] != 30.0 || d4[0] != 30.0 || d4[1] != 70.0 || d4[2] != 110.0 || d4[3] != 150.0 { ok = 0 }
+if ali[0] != 30.0 || ali[1] != 70.0 || ali[2] != 110.0 || ali[3] != 150.0 { ok = 0 }
+ok

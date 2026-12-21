@@ -178,3 +178,102 @@ let t2 = spawn {
   1
 }
 await(t1) + await(t2) + m.lock(arr => arr[0].x + arr[0].y)
+=== case: a_task_writes_the_containers_it_captured | mode: jit_aot | flags: --threads 4 | expect: 10143
+struct M { x: int, y: float }
+readonly struct R { x: int, y: float }
+mut ints = i64_buf(100)
+mut floats = f64_buf(4)
+mut bytes = u8_buf(4)
+mut refs = array(3, M { x: 1, y: 1.0 })
+mut vals = array(3, R { x: 1, y: 1.0 })
+mut names = array(3, "ab")
+let k = 2
+let t1 = spawn { mut i = 0
+  while i < 100 { ints[i] = i * i; i += 1 }
+  ints[k] += 6
+  ints[99] + ints[k] }
+let t2 = spawn { floats[1] = 2.5; floats[1] *= 2.0; bytes[^1] = 300; int(floats[1]) + bytes[3] }
+let t3 = spawn { let before = 50; refs[1] = M { x: 6, y: 2.0 }; refs[1].x + refs[0].x + before }
+let t4 = spawn { vals[1] = R { x: 6, y: 2.0 }; names[1] = "xyz"; vals[1].x + vals[0].x + len(names[1]) }
+let sums = await(t1) + await(t2) + await(t3) + await(t4)
+mut seen = i64_buf(100)
+let n = range_iter(0, 100) | map(i => { seen[i] = 1; i }) | count()
+sums + n + seen[99] + 115
+=== case: a_task_cannot_assign_a_captured_variable | mode: fail_both | eval: 1
+mut v = 1; let t = spawn { v = 5; v }; await(t)
+=== case: a_task_cannot_keep_region_memory_in_a_capture | mode: fail_both | eval: 1
+struct M { x: int }; mut a = array(2, M { x: 1 }); let t = spawn { region { a[0] = M { x: 9 }; 1 }; a[0].x }; await(t)
+=== case: a_task_keeps_its_captures_apart_from_its_locals | mode: jit_aot | expect: 1041
+let x = 26
+let y = 1000
+let t = spawn {
+  let a = 1
+  let b = 2
+  let c = 3
+  let d = 4
+  let e = 5
+  x + y + a + b + c + d + e
+}
+await(t)
+=== case: a_task_returns_early | mode: jit_aot | expect: 48
+let first = spawn { mut i = 0
+  while i < 10 { if i == 4 { return i }
+    i += 1 }
+  0 }
+let second = spawn { region { return 40 }
+  3 }
+let third = spawn { if 1 > 0 { return 2.0 }
+  7 }
+await(first) + await(second) + int(await(third) * 2.0)
+=== case: a_task_returns_one_type | mode: fail_both | eval: 1
+let t = spawn { if 1 > 0 { return 2 }
+  1.5 }
+await(t)
+=== case: a_return_ends_one_iteration | mode: jit_aot | expect: 5000
+let c = atomic_i64(0)
+par_for(0, 10000, i => { let z = 1 + (2 + if i % 2 == 0 { return 0 } else { 3 })
+  c.add(1) })
+c.load()
+=== case: a_return_is_the_value_of_a_stage | mode: jit_aot | expect: 310269
+let nested = range_iter(0, 5) | map(i => { let k = range_iter(0, i) | map(j => { if j == 2 { return 100 }
+    j }) | sum()
+  if k > 100 { return k }
+  1 }) | sum()
+let operands = range_iter(0, 100000) | map(i => { 1 + (2 + if i % 2 == 0 { return 0 } else { 3 }) }) | sum()
+let parallel = range_iter(1, 40) | filter(i => { if i % 2 == 0 { return 0 }
+  1 }) | map(i => { if i > 20 { return 1000 }
+  i }) | par_sum()
+nested + operands + parallel - 39
+=== case: a_return_ends_the_program | mode: jit_aot | expect: 40
+for i in 0..10 { if i == 4 { return i * 10 } }
+3
+=== case: a_failure_keeps_the_type_of_its_function | mode: jit_aot | expect: 9
+use result
+fn half(a: int) -> Option<int> { if a % 2 == 0 { return Option<int>.Some(a / 2) }
+  return Option<int>.None }
+fn name(a: int) -> Option<str> { let h = half(a)?
+  return Option<str>.Some("half") }
+len(name(4).unwrap_or("none")) + len(name(3).unwrap_or("wrong"))
+=== case: a_failure_is_not_an_integer | mode: fail_both | eval: 1
+use result
+fn half(a: int) -> Option<int> { if a % 2 == 0 { return Option<int>.Some(a / 2) }
+  return Option<int>.None }
+fn f(a: int) -> int { let h = half(a)?
+  h + 1 }
+f(3)
+=== case: a_captured_float_of_a_function | mode: jit_aot | expect: 471
+fn f(x: float) -> float {
+  let y = x * 2.0
+  let t = spawn { x + y }
+  let p = range_iter(0, 4) | map(i => x * float(i) + y) | sum()
+  await(t) * 100.0 + p
+}
+f(1.5)
+=== case: a_captured_float_in_parallel | mode: jit_aot | expect: 78
+fn f(x: float) -> int {
+  let y = x * 2.0
+  let c = atomic_i64(0)
+  par_for(0, 4, i => { c.add(int(x * 10.0 + y * float(i % 2))) })
+  c.load() + 12
+}
+f(1.5)

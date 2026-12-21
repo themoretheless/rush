@@ -49,6 +49,16 @@
 
 .Ls_b5_fma:
     .asciz "fn f(a, b, c) { return c + a * b }; f(2.0, 3.0, 5.0)"
+.Ls_b6_hdr:     .asciz "6. u8_crc32_64k (10,000 x 64 KiB)\n"
+.Ls_b7_hdr:     .asciz "7. f32_kernels_4k (dot 100k, softmax 2k)\n"
+.Ls_b7_dot:     .asciz "   f32_dot (4096):       "
+.Ls_b7_sm:      .asciz "   f32_softmax (4096):   "
+.Ls_b8_hdr:     .asciz "8. compile_use_math (100 compile + exec + free cycles)\n"
+.Ls_b8_src:     .asciz "use math\nlet v = vec3(1.0, 2.0, 3.0); dot3(v, v)"
+.Ls_b9_hdr:     .asciz "9. sha256_64k (1,000 x 64 KiB)\n"
+.Ls_gib_s:      .asciz " GiB/s\n"
+.Ls_mib_s:      .asciz " MiB/s\n"
+.Ls_us_call:    .asciz " us/call\n"
 
 .Ls_leaf: .asciz "   prepared inc (1000):   "
 .Ls_leaf_src: .asciz "fn inc(n) { return n + 1 }; mut i = 0; while i < 1000 { i = inc(i) }; i"
@@ -72,6 +82,19 @@
 .Lf_1e6:    .double 1000000.0
 .Lf_1e3:    .double 1000.0
 .Lf_1e5:    .double 100000.0
+.Lf_crc_num: .double 655360000.0
+.Lf_sha_num: .double 65536000.0
+.Lf_gib_div: .double 1.073741824
+.Lf_mib_div: .double 0.001048576
+.Lf_2e3:    .double 2000.0
+.Lf_1e2:    .double 100.0
+.Lf_1024:   .double 1024.0
+
+.zerofill __DATA,__bss,Lb_bytes64k,65536,4
+.zerofill __DATA,__bss,Lb_sha_out,64,4
+.zerofill __DATA,__bss,Lb_f32_a,16384,4
+.zerofill __DATA,__bss,Lb_f32_b,16384,4
+.zerofill __DATA,__bss,Lb_f32_out,16384,4
 
 .section __TEXT,__text,regular,pure_instructions
 .align 2
@@ -667,9 +690,319 @@ _main:
     add x1, x1, .Ls_bytes_nl@PAGEOFF
     bl _rush_write_cstr
 
+    // =================================================================
+    // 6. u8_crc32_64k (10,000 x 64 KiB)
+    // =================================================================
+    mov w0, #1
+    adrp x1, .Ls_b6_hdr@PAGE
+    add x1, x1, .Ls_b6_hdr@PAGEOFF
+    bl _rush_write_cstr
+
+    adrp x9, Lb_bytes64k@PAGE
+    add x9, x9, Lb_bytes64k@PAGEOFF
+    mov w10, #0
+    mov w11, #65536
+.Lb6_init:
+    strb w10, [x9, x10]
+    add w10, w10, #1
+    cmp w10, w11
+    b.lo .Lb6_init
+
+    sub sp, sp, #32             // [0..23]=u8_buf desc
+    str x9, [sp, #BUF_DATA_OFF]
+    mov x10, #65536
+    str x10, [sp, #BUF_LEN_OFF]
+    mov x10, #1
+    str x10, [sp, #BUF_ES_OFF]
+
+    mov x0, sp
+    mov x1, #0
+    mov x2, #65536
+    mov w3, #0
+    bl _rush_asm_u8_crc32
+    cmn w0, #1
+    b.eq .Lb6_fail
+    mov w24, w0                 // expected CRC32
+
+    bl _rush_now_ns
+    mov x19, x0
+    mov w22, #10000
+.Lb6_loop:
+    mov x0, sp
+    mov x1, #0
+    mov x2, #65536
+    mov w3, #0
+    bl _rush_asm_u8_crc32
+    cmp w0, w24
+    b.ne .Lb6_fail
+    subs w22, w22, #1
+    b.ne .Lb6_loop
+    bl _rush_now_ns
+    sub x23, x0, x19
+    add sp, sp, #32
+
+    mov w0, #1
+    adrp x1, .Ls_dot@PAGE
+    add x1, x1, .Ls_dot@PAGEOFF
+    bl _rush_write_cstr
+    mov x0, x23
+    bl .Lprint_ms
+    mov w0, #1
+    adrp x1, .Ls_nl@PAGE
+    add x1, x1, .Ls_nl@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #1
+    adrp x1, .Ls_mpmc@PAGE
+    add x1, x1, .Ls_mpmc@PAGEOFF
+    bl _rush_write_cstr
+    ucvtf d0, x23
+    adrp x9, .Lf_gib_div@PAGE
+    ldr d1, [x9, .Lf_gib_div@PAGEOFF]
+    fmul d0, d0, d1
+    adrp x9, .Lf_crc_num@PAGE
+    ldr d1, [x9, .Lf_crc_num@PAGEOFF]
+    fdiv d0, d1, d0
+    mov w0, #1
+    bl _rush_write_f64
+    mov w0, #1
+    adrp x1, .Ls_gib_s@PAGE
+    add x1, x1, .Ls_gib_s@PAGEOFF
+    bl _rush_write_cstr
+
+    // =================================================================
+    // 7. f32_kernels_4k (dot 100k, softmax 2k)
+    // =================================================================
+    mov w0, #1
+    adrp x1, .Ls_b7_hdr@PAGE
+    add x1, x1, .Ls_b7_hdr@PAGEOFF
+    bl _rush_write_cstr
+
+    adrp x9, Lb_f32_a@PAGE
+    add x9, x9, Lb_f32_a@PAGEOFF
+    adrp x10, Lb_f32_b@PAGE
+    add x10, x10, Lb_f32_b@PAGEOFF
+    fmov s0, #1.0
+    fmov s1, #0.25
+    mov w11, #4096
+.Lb7_init:
+    str s0, [x9], #4
+    str s1, [x10], #4
+    subs w11, w11, #1
+    b.ne .Lb7_init
+
+    sub sp, sp, #80             // [0]=a, [24]=b, [48]=out
+    adrp x9, Lb_f32_a@PAGE
+    add x9, x9, Lb_f32_a@PAGEOFF
+    str x9, [sp, #BUF_DATA_OFF]
+    mov x10, #4096
+    str x10, [sp, #BUF_LEN_OFF]
+    mov x11, #4
+    str x11, [sp, #BUF_ES_OFF]
+    adrp x9, Lb_f32_b@PAGE
+    add x9, x9, Lb_f32_b@PAGEOFF
+    str x9, [sp, #(24 + BUF_DATA_OFF)]
+    str x10, [sp, #(24 + BUF_LEN_OFF)]
+    str x11, [sp, #(24 + BUF_ES_OFF)]
+    adrp x9, Lb_f32_out@PAGE
+    add x9, x9, Lb_f32_out@PAGEOFF
+    str x9, [sp, #(48 + BUF_DATA_OFF)]
+    str x10, [sp, #(48 + BUF_LEN_OFF)]
+    str x11, [sp, #(48 + BUF_ES_OFF)]
+
+    bl _rush_now_ns
+    mov x19, x0
+    movz w22, #(100000 & 0xFFFF)
+    movk w22, #(100000 >> 16), lsl #16
+.Lb7_dot_loop:
+    mov x0, sp
+    add x1, sp, #24
+    bl _rush_asm_f32_dot
+    adrp x9, .Lf_1024@PAGE
+    ldr d1, [x9, .Lf_1024@PAGEOFF]
+    fcmp d0, d1
+    b.ne .Lb7_fail
+    subs w22, w22, #1
+    b.ne .Lb7_dot_loop
+    bl _rush_now_ns
+    sub x23, x0, x19
+
+    mov w0, #1
+    adrp x1, .Ls_b7_dot@PAGE
+    add x1, x1, .Ls_b7_dot@PAGEOFF
+    bl _rush_write_cstr
+    mov x0, x23
+    bl .Lprint_ms
+    mov w0, #1
+    adrp x1, .Ls_nl@PAGE
+    add x1, x1, .Ls_nl@PAGEOFF
+    bl _rush_write_cstr
+
+    bl _rush_now_ns
+    mov x19, x0
+    mov w22, #2000
+.Lb7_sm_loop:
+    mov x0, sp
+    add x1, sp, #48
+    bl _rush_asm_f32_softmax
+    cmp x0, #1
+    b.ne .Lb7_fail
+    subs w22, w22, #1
+    b.ne .Lb7_sm_loop
+    bl _rush_now_ns
+    sub x23, x0, x19
+    add sp, sp, #80
+
+    mov w0, #1
+    adrp x1, .Ls_b7_sm@PAGE
+    add x1, x1, .Ls_b7_sm@PAGEOFF
+    bl _rush_write_cstr
+    mov x0, x23
+    bl .Lprint_ms
+    mov w0, #1
+    adrp x1, .Ls_nl@PAGE
+    add x1, x1, .Ls_nl@PAGEOFF
+    bl _rush_write_cstr
+
+    // =================================================================
+    // 8. compile_use_math (100 compile + execute + free cycles)
+    // =================================================================
+    mov w0, #1
+    adrp x1, .Ls_b8_hdr@PAGE
+    add x1, x1, .Ls_b8_hdr@PAGEOFF
+    bl _rush_write_cstr
+
+    adrp x20, .Ls_b8_src@PAGE
+    add x20, x20, .Ls_b8_src@PAGEOFF
+    mov x0, x20
+    bl _strlen
+    mov x21, x0
+    sub sp, sp, #RES_SIZE
+    mov w22, #100
+    bl _rush_now_ns
+    mov x19, x0
+.Lb8_loop:
+    mov x0, x20
+    mov x1, x21
+    mov w2, #0
+    mov x3, sp
+    bl _rush_asm_eval
+    cbnz w0, .Lresult_failure
+    ldp x9, x10, [sp, #RES_TY_OFF]
+    cmp x9, #TY_FLOAT
+    movz x11, #0x402C, lsl #48  // 14.0
+    ccmp x10, x11, #0, eq
+    b.ne .Lresult_failure
+    subs w22, w22, #1
+    b.ne .Lb8_loop
+    bl _rush_now_ns
+    sub x23, x0, x19
+    add sp, sp, #RES_SIZE
+
+    mov w0, #1
+    adrp x1, .Ls_jit@PAGE
+    add x1, x1, .Ls_jit@PAGEOFF
+    bl _rush_write_cstr
+    mov x0, x23
+    bl .Lprint_ms
+    mov w0, #1
+    adrp x1, .Ls_nl@PAGE
+    add x1, x1, .Ls_nl@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #1
+    adrp x1, .Ls_mpmc@PAGE
+    add x1, x1, .Ls_mpmc@PAGEOFF
+    bl _rush_write_cstr
+    ucvtf d0, x23
+    adrp x9, .Lf_1e5@PAGE
+    ldr d1, [x9, .Lf_1e5@PAGEOFF]
+    fdiv d0, d0, d1             // 100 cycles -> ns / 1e5 = us/cycle
+    mov w0, #1
+    bl _rush_write_f64
+    mov w0, #1
+    adrp x1, .Ls_us_call@PAGE
+    add x1, x1, .Ls_us_call@PAGEOFF
+    bl _rush_write_cstr
+
+    // =================================================================
+    // 9. sha256_64k (1,000 x 64 KiB)
+    // =================================================================
+    mov w0, #1
+    adrp x1, .Ls_b9_hdr@PAGE
+    add x1, x1, .Ls_b9_hdr@PAGEOFF
+    bl _rush_write_cstr
+
+    sub sp, sp, #48             // [0]=in, [24]=out
+    adrp x9, Lb_bytes64k@PAGE
+    add x9, x9, Lb_bytes64k@PAGEOFF
+    str x9, [sp, #BUF_DATA_OFF]
+    mov x10, #65536
+    str x10, [sp, #BUF_LEN_OFF]
+    mov x11, #1
+    str x11, [sp, #BUF_ES_OFF]
+    adrp x9, Lb_sha_out@PAGE
+    add x9, x9, Lb_sha_out@PAGEOFF
+    str x9, [sp, #(24 + BUF_DATA_OFF)]
+    mov x10, #32
+    str x10, [sp, #(24 + BUF_LEN_OFF)]
+    str x11, [sp, #(24 + BUF_ES_OFF)]
+
+    mov x19, #0                 // _rush_io_sha256 requires x19 == 0 (--io gate)
+    bl _rush_now_ns
+    mov x20, x0
+    mov w22, #1000
+.Lb9_loop:
+    mov x0, sp
+    mov x1, #0
+    mov x2, #65536
+    add x3, sp, #24
+    bl _rush_io_sha256
+    cbnz x0, .Lb9_fail
+    subs w22, w22, #1
+    b.ne .Lb9_loop
+    bl _rush_now_ns
+    sub x23, x0, x20
+    add sp, sp, #48
+
+    mov w0, #1
+    adrp x1, .Ls_dot@PAGE
+    add x1, x1, .Ls_dot@PAGEOFF
+    bl _rush_write_cstr
+    mov x0, x23
+    bl .Lprint_ms
+    mov w0, #1
+    adrp x1, .Ls_nl@PAGE
+    add x1, x1, .Ls_nl@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #1
+    adrp x1, .Ls_mpmc@PAGE
+    add x1, x1, .Ls_mpmc@PAGEOFF
+    bl _rush_write_cstr
+    ucvtf d0, x23
+    adrp x9, .Lf_mib_div@PAGE
+    ldr d1, [x9, .Lf_mib_div@PAGEOFF]
+    fmul d0, d0, d1
+    adrp x9, .Lf_sha_num@PAGE
+    ldr d1, [x9, .Lf_sha_num@PAGEOFF]
+    fdiv d0, d1, d0
+    mov w0, #1
+    bl _rush_write_f64
+    mov w0, #1
+    adrp x1, .Ls_mib_s@PAGE
+    add x1, x1, .Ls_mib_s@PAGEOFF
+    bl _rush_write_cstr
+
     bl _rush_pool_shutdown
     mov w0, #0
     b .Lbench_return
+.Lb6_fail:
+    add sp, sp, #32
+    b .Lbench_failure
+.Lb7_fail:
+    add sp, sp, #80
+    b .Lbench_failure
+.Lb9_fail:
+    add sp, sp, #48
+    b .Lbench_failure
 .Lb1_failure:
     cbz x24, .Lresult_failure
     mov x0, x24
