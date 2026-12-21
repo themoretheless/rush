@@ -928,7 +928,7 @@ pub fn ab_check_new() -> AbCheck {
   return AbCheck { passed: 0, failed: 0, msgs: "" }
 }
 
-fn _ab_check_add(mut c: AbCheck, msg: str) {
+fn _ab_check_add(mut c: AbCheck, msg: str) -> int {
   c.failed += 1
   if len(c.msgs) == 0 {
     c.msgs = msg
@@ -939,6 +939,7 @@ fn _ab_check_add(mut c: AbCheck, msg: str) {
     _ab_add(b, msg)
     c.msgs = _ab_str(b)
   }
+  return 0
 }
 
 /// Records a soft boolean check (`cond != 0`) into report `c`.

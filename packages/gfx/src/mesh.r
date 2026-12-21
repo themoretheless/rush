@@ -331,20 +331,31 @@ pub fn raster3(mut f: Frame3, a: Vec3, b: Vec3, c: Vec3, color: int) -> int {
   let dz1=b.z-c.z
   mut depth=f.depth
   mut pixels=f.color.pixels
+  let cr=color&255
+  let cg=(color>>8)&255
+  let cb=(color>>16)&255
+  let ca=(color>>24)&255
   mut count=0
   for y in irange(ymin,ymax) {
     let dy=float(y)-c.y
+    let uy_dy=uy*dy
+    let vy_dy=vy*dy
     let start=y*width
     for x in irange(xmin,xmax) {
       let dx=float(x)-c.x
-      let u=ux*dx+uy*dy
-      let v=vx*dx+vy*dy
+      let u=ux*dx+uy_dy
+      let v=vx*dx+vy_dy
       if u>= -0.000000000001 && v>= -0.000000000001 && u+v<=1.000000000001 {
         let z=c.z+u*dz0+v*dz1
         let pos=start+x
         if z<depth[pos] {
-          depth[pos]=clamp(z,0,1)
-          u8_put_le(pixels,pos*4,4,color)
+          let zc=if z<0.0 {0.0} else if z>1.0 {1.0} else {z}
+          depth[pos]=zc
+          let off=pos*4
+          pixels[off]=cr
+          pixels[off+1]=cg
+          pixels[off+2]=cb
+          pixels[off+3]=ca
           count+=1
         }
       }
@@ -383,7 +394,24 @@ pub fn shade3(a: Vec3, b: Vec3, c: Vec3, toward: Vec3, ambient: float, color: in
              int(float((color>>16)&255)*k+0.5))
 }
 
-/// Transforms, clips, shades, and rasterizes mesh `m` using caller-supplied `scratch` buffer.
+/// # Triangle Clip Scratch Buffers (`ClipScratch3`)
+///
+/// Reusable pair of 6-vertex scratch polygons for zero-allocation near/far clipping in `draw_mesh3_with_clip`.
+///
+/// ## Fields
+/// - `a: Vec3[]` — first scratch polygon (`len >= 6`)
+/// - `b: Vec3[]` — second scratch polygon (`len >= 6`, distinct from `a`)
+readonly struct ClipScratch3 {pub a: Vec3[], pub b: Vec3[]}
+
+/// Allocates a reusable pair of 6-vertex clip scratch polygons.
+///
+/// ## Returns
+/// - `ClipScratch3` — pair of distinct 6-element polygon buffers
+pub fn clip_scratch3() -> ClipScratch3 {
+  return ClipScratch3{a:clip_vertices3(),b:clip_vertices3()}
+}
+
+/// Transforms, clips, shades, and rasterizes mesh `m` using caller-supplied vertex and clip buffers.
 ///
 /// ## Params
 /// - `f: Frame3` — mutable render target
@@ -393,23 +421,24 @@ pub fn shade3(a: Vec3, b: Vec3, c: Vec3, toward: Vec3, ambient: float, color: in
 /// - `color: int` — opaque base RGBA8 color (`alpha == 255`)
 /// - `light: Light3` — finite directional light
 /// - `scratch: f64_buf` — non-aliasing vertex buffer (`len == len(m.positions)`)
+/// - `clip: ClipScratch3` — pair of distinct scratch polygons (`len >= 6` each)
 ///
 /// ## Returns
 /// - `int` — total pixels drawn
 ///
 /// ## Errors
-/// - `0` — invalid target/camera/transform/mesh/light, non-opaque alpha, or buffer aliasing
-pub fn draw_mesh3_into(mut f: Frame3, camera: Camera3, m: Mesh3, t: Transform3, color: int, light: Light3, mut scratch: f64_buf) -> int {
+/// - `0` — invalid target/camera/transform/mesh/light, non-opaque alpha, short clip buffer, or aliasing
+pub fn draw_mesh3_with_clip(mut f: Frame3, camera: Camera3, m: Mesh3, t: Transform3, color: int, light: Light3, mut scratch: f64_buf, mut clip: ClipScratch3) -> int {
   if !frame_valid(f) || !camera.valid || !t.valid || !mesh_valid(m) || ((color>>24)&255)!=255 {return 0}
   if !finite3(light.toward) || !(light.ambient>=0.0 && light.ambient<=1.0) {return 0}
   if scratch==m.positions || scratch==f.depth || m.positions==f.depth {return 0}
+  if len(clip.a)<6 || len(clip.b)<6 || clip.a==clip.b {return 0}
   let view=camera_transform3(camera)
   let model_view=compose3(view,t)
   if !transform_points3_into(model_view,m.positions,scratch) {return 0}
   let toward=transform_direction3(view,light.toward)
-  mut a=clip_vertices3()
-  mut b=clip_vertices3()
-  if len(a)!=6 || len(b)!=6 {return 0}
+  mut a=clip.a
+  mut b=clip.b
   let half_x=float(f.color.width-1)*0.5
   let half_y=float(f.color.height-1)*0.5
   let focal=float(f.color.height)*0.5*camera.focal
@@ -440,6 +469,27 @@ pub fn draw_mesh3_into(mut f: Frame3, camera: Camera3, m: Mesh3, t: Transform3, 
     }
   }
   return drawn
+}
+
+/// Transforms, clips, shades, and rasterizes mesh `m` using caller-supplied `scratch` buffer.
+///
+/// ## Params
+/// - `f: Frame3` — mutable render target
+/// - `camera: Camera3` — valid perspective camera
+/// - `m: Mesh3` — valid triangle mesh
+/// - `t: Transform3` — model-to-world transform
+/// - `color: int` — opaque base RGBA8 color (`alpha == 255`)
+/// - `light: Light3` — finite directional light
+/// - `scratch: f64_buf` — non-aliasing vertex buffer (`len == len(m.positions)`)
+///
+/// ## Returns
+/// - `int` — total pixels drawn
+///
+/// ## Errors
+/// - `0` — invalid target/camera/transform/mesh/light, non-opaque alpha, or buffer aliasing
+pub fn draw_mesh3_into(mut f: Frame3, camera: Camera3, m: Mesh3, t: Transform3, color: int, light: Light3, mut scratch: f64_buf) -> int {
+  mut clip=clip_scratch3()
+  return draw_mesh3_with_clip(f,camera,m,t,color,light,scratch,clip)
 }
 
 /// Transforms, shades, clips, and rasterizes mesh `m` into `f` using a temporary vertex buffer.

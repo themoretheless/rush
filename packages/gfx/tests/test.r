@@ -98,6 +98,20 @@ fn mesh_checks() -> int {
   ids[0]=0;vertices[0]=log(-1)
   if mesh_valid(tri) || mesh_valid(box3(vec3(1,0,1))) {return 40}
   if draw_mesh3_into(frame,cam,box,near,red,sun,box.positions) {return 41}
+  mut scratch=f64_buf(len(box.positions))
+  mut clip=clip_scratch3()
+  mut short_a=array(5,vec3(0,0,0))
+  mut short_b=array(5,vec3(0,0,0))
+  if draw_mesh3_with_clip(frame,cam,box,near,red,sun,scratch,ClipScratch3{a:short_a,b:clip_vertices3()}) {return 42}
+  if draw_mesh3_with_clip(frame,cam,box,near,red,sun,scratch,ClipScratch3{a:clip_vertices3(),b:short_b}) {return 43}
+  mut ref_frame=frame3(canvas(65,65))
+  clear3(frame,0); clear3(ref_frame,0)
+  let d1=draw_mesh3_into(ref_frame,cam,box,near,red,sun,scratch)
+  let d2=draw_mesh3_with_clip(frame,cam,box,near,red,sun,scratch,clip)
+  if d1!=d2 || d2<=0 {return 45}
+  for i in irange(0,len(frame.color.pixels)) {
+    if frame.color.pixels[i]!=ref_frame.color.pixels[i] {return 46}
+  }
   return 0
 }
 

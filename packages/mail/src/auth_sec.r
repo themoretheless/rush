@@ -668,7 +668,7 @@ pub fn arc_seal_ed25519(
     let off = 0
     let n = raw_msg.len
     mut bo = i64_buf(2)
-    let hdrs = mail_headers_parse(raw_msg.data, off, n, bo)
+    mut hdrs = mail_headers_parse(raw_msg.data, off, n, bo)
     let body_off = off + bo[0]
     mut body_len = n - bo[0]
     if body_len < 0 { body_len = 0 }

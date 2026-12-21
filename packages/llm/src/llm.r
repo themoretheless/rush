@@ -409,8 +409,9 @@ pub fn rope_neox_into(mut x: f64_buf, n_heads: int, head_dim: int, pos: int, bas
      pos<0 || !finite(base) || base<=0.0 {return 0}
   for idx in irange(0,len(x)) {if !finite(x[idx]) {return 0}}
   let half=head_dim/2
+  let inv_step=pow(base,-2.0/float(head_dim))
+  mut angle=float(pos)
   for i in irange(0,half) {
-    let angle=float(pos)/pow(base,float(2*i)/float(head_dim))
     let c=cos(angle)
     let s=sin(angle)
     for h in irange(0,n_heads) {
@@ -420,6 +421,7 @@ pub fn rope_neox_into(mut x: f64_buf, n_heads: int, head_dim: int, pos: int, bas
       x[o+i]=a*c-b*s
       x[o+i+half]=a*s+b*c
     }
+    angle=angle*inv_step
   }
   return 1
 }
@@ -443,8 +445,9 @@ pub fn rope_heads_into(mut x: f64_buf, n_heads: int, head_dim: int, pos: int, ba
      pos<0 || !finite(base) || base<=0.0 {return 0}
   for idx in irange(0,len(x)) {if !finite(x[idx]) {return 0}}
   let half=head_dim/2
+  let inv_step=pow(base,-2.0/float(head_dim))
+  mut angle=float(pos)
   for i in irange(0,half) {
-    let angle=float(pos)/pow(base,float(2*i)/float(head_dim))
     let c=cos(angle)
     let s=sin(angle)
     for h in irange(0,n_heads) {
@@ -454,6 +457,7 @@ pub fn rope_heads_into(mut x: f64_buf, n_heads: int, head_dim: int, pos: int, ba
       x[o+2*i]=a*c-b*s
       x[o+2*i+1]=a*s+b*c
     }
+    angle=angle*inv_step
   }
   return 1
 }
@@ -555,13 +559,121 @@ pub fn sample_token(logits: f64_buf, temperature: float, top_k: int, top_p: floa
   let best=argmax(probs)
   if best<0 {return -1}
   let floor_p=min_p*probs[best]
+  if top_k==1 {let _u=llm_rng_next(rng);return best}
+  if top_k>1 && top_k<n {
+    mut cand=i64_buf(top_k)
+    mut cnt=0
+    for i in irange(0,n) {
+      let pi=probs[i]
+      if pi>=floor_p {
+        if cnt<top_k {
+          cand[cnt]=i;cnt+=1
+          if cnt==top_k {
+            mut start=cnt/2
+            while start {
+              start-=1
+              mut cur=start
+              while cur*2+1<cnt {
+                let l=cur*2+1
+                let r=l+1
+                mut w=l
+                if r<cnt {
+                  let ir=cand[r];let il=cand[l]
+                  if probs[ir]<probs[il] || (probs[ir]==probs[il] && ir>il) {w=r}
+                }
+                let ic=cand[cur];let iw=cand[w]
+                if probs[iw]<probs[ic] || (probs[iw]==probs[ic] && iw>ic) {
+                  cand[cur]=iw;cand[w]=ic;cur=w
+                } else {break}
+              }
+            }
+          }
+        } else {
+          let root=cand[0];let pr=probs[root]
+          if pi>pr || (pi==pr && i<root) {
+            cand[0]=i
+            mut cur=0
+            while cur*2+1<top_k {
+              let l=cur*2+1
+              let r=l+1
+              mut w=l
+              if r<top_k {
+                let ir=cand[r];let il=cand[l]
+                if probs[ir]<probs[il] || (probs[ir]==probs[il] && ir>il) {w=r}
+              }
+              let ic=cand[cur];let iw=cand[w]
+              if probs[iw]<probs[ic] || (probs[iw]==probs[ic] && iw>ic) {
+                cand[cur]=iw;cand[w]=ic;cur=w
+              } else {break}
+            }
+          }
+        }
+      }
+    }
+    if !cnt {cand[0]=best;cnt=1}
+    if cnt>1 {
+      if cnt<top_k {
+        mut start=cnt/2
+        while start {
+          start-=1
+          mut cur=start
+          while cur*2+1<cnt {
+            let l=cur*2+1
+            let r=l+1
+            mut w=l
+            if r<cnt {
+              let ir=cand[r];let il=cand[l]
+              if probs[ir]<probs[il] || (probs[ir]==probs[il] && ir>il) {w=r}
+            }
+            let ic=cand[cur];let iw=cand[w]
+            if probs[iw]<probs[ic] || (probs[iw]==probs[ic] && iw>ic) {
+              cand[cur]=iw;cand[w]=ic;cur=w
+            } else {break}
+          }
+        }
+      }
+      mut end=cnt-1
+      while end>0 {
+        let top=cand[0];cand[0]=cand[end];cand[end]=top
+        mut cur=0
+        while cur*2+1<end {
+          let l=cur*2+1
+          let r=l+1
+          mut w=l
+          if r<end {
+            let ir=cand[r];let il=cand[l]
+            if probs[ir]<probs[il] || (probs[ir]==probs[il] && ir>il) {w=r}
+          }
+          let ic=cand[cur];let iw=cand[w]
+          if probs[iw]<probs[ic] || (probs[iw]==probs[ic] && iw>ic) {
+            cand[cur]=iw;cand[w]=ic;cur=w
+          } else {break}
+        }
+        end-=1
+      }
+    }
+    mut cum=0.0
+    mut keep=1
+    for j in irange(0,cnt) {
+      cum+=probs[cand[j]]
+      keep=j+1
+      if cum>=top_p {break}
+    }
+    let target=llm_rng_next(rng)*cum
+    mut acc=0.0
+    for j in irange(0,keep) {
+      acc+=probs[cand[j]]
+      if acc>target {return cand[j]}
+    }
+    return cand[keep-1]
+  }
   mut cand=i64_buf(n)
   mut cnt=0
   for i in irange(0,n) {
     if probs[i]>=floor_p {cand[cnt]=i;cnt+=1}
   }
   if !cnt {cand[0]=best;cnt=1}
-  // Heap sort descending by probability (tie-break toward lower token ID) using a min-heap
+  // Build max-heap (tie-break toward lower token ID) and extract lazily until top_p
   mut start=cnt/2
   while start {
     start-=1
@@ -572,19 +684,22 @@ pub fn sample_token(logits: f64_buf, temperature: float, top_k: int, top_p: floa
       mut w=l
       if r<cnt {
         let ir=cand[r];let il=cand[l]
-        if probs[ir]<probs[il] || (probs[ir]==probs[il] && ir>il) {w=r}
+        if probs[ir]>probs[il] || (probs[ir]==probs[il] && ir<il) {w=r}
       }
       let ic=cand[cur];let iw=cand[w]
-      if probs[iw]<probs[ic] || (probs[iw]==probs[ic] && iw>ic) {
+      if probs[iw]>probs[ic] || (probs[iw]==probs[ic] && iw<ic) {
         cand[cur]=iw;cand[w]=ic;cur=w
-      } else {
-        break
-      }
+      } else {break}
     }
   }
+  mut cum=0.0
+  mut keep=0
   mut end=cnt-1
-  while end>0 {
+  while keep<cnt {
     let top=cand[0];cand[0]=cand[end];cand[end]=top
+    cum+=probs[top]
+    keep+=1
+    if cum>=top_p || end==0 {break}
     mut cur=0
     while cur*2+1<end {
       let l=cur*2+1
@@ -592,32 +707,23 @@ pub fn sample_token(logits: f64_buf, temperature: float, top_k: int, top_p: floa
       mut w=l
       if r<end {
         let ir=cand[r];let il=cand[l]
-        if probs[ir]<probs[il] || (probs[ir]==probs[il] && ir>il) {w=r}
+        if probs[ir]>probs[il] || (probs[ir]==probs[il] && ir<il) {w=r}
       }
       let ic=cand[cur];let iw=cand[w]
-      if probs[iw]<probs[ic] || (probs[iw]==probs[ic] && iw>ic) {
+      if probs[iw]>probs[ic] || (probs[iw]==probs[ic] && iw<ic) {
         cand[cur]=iw;cand[w]=ic;cur=w
-      } else {
-        break
-      }
+      } else {break}
     }
     end-=1
-  }
-  let k=if top_k>0 && top_k<cnt {top_k} else {cnt}
-  mut cum=0.0
-  mut keep=1
-  for j in irange(0,k) {
-    cum+=probs[cand[j]]
-    keep=j+1
-    if cum>=top_p {break}
   }
   let target=llm_rng_next(rng)*cum
   mut acc=0.0
   for j in irange(0,keep) {
-    acc+=probs[cand[j]]
-    if acc>target {return cand[j]}
+    let idx=cand[cnt-1-j]
+    acc+=probs[idx]
+    if acc>target {return idx}
   }
-  return cand[keep-1]
+  return cand[cnt-keep]
 }
 
 /// Returns the index of the maximum finite element in an `f32_buf`, or `-1` on invalid input.
@@ -654,6 +760,106 @@ pub fn f32_sample_token(logits: readonly f32_buf, temperature: float, top_k: int
   let best=f32_argmax(probs)
   if best<0 {return -1}
   let floor_p=min_p*probs[best]
+  if top_k==1 {let _u=llm_rng_next(rng);return best}
+  if top_k>1 && top_k<n {
+    mut cand=i64_buf(top_k)
+    mut cnt=0
+    for i in 0..n {
+      let pi=probs[i]
+      if pi>=floor_p {
+        if cnt<top_k {
+          cand[cnt]=i;cnt+=1
+          if cnt==top_k {
+            mut start=cnt/2
+            while start {
+              start-=1
+              mut cur=start
+              while cur*2+1<cnt {
+                let l=cur*2+1
+                let r=l+1
+                mut w=l
+                if r<cnt {
+                  let ir=cand[r];let il=cand[l]
+                  if probs[ir]<probs[il] || (probs[ir]==probs[il] && ir>il) {w=r}
+                }
+                let ic=cand[cur];let iw=cand[w]
+                if probs[iw]<probs[ic] || (probs[iw]==probs[ic] && iw>ic) {cand[cur]=iw;cand[w]=ic;cur=w} else {break}
+              }
+            }
+          }
+        } else {
+          let root=cand[0];let pr=probs[root]
+          if pi>pr || (pi==pr && i<root) {
+            cand[0]=i
+            mut cur=0
+            while cur*2+1<top_k {
+              let l=cur*2+1
+              let r=l+1
+              mut w=l
+              if r<top_k {
+                let ir=cand[r];let il=cand[l]
+                if probs[ir]<probs[il] || (probs[ir]==probs[il] && ir>il) {w=r}
+              }
+              let ic=cand[cur];let iw=cand[w]
+              if probs[iw]<probs[ic] || (probs[iw]==probs[ic] && iw>ic) {cand[cur]=iw;cand[w]=ic;cur=w} else {break}
+            }
+          }
+        }
+      }
+    }
+    if !cnt {cand[0]=best;cnt=1}
+    if cnt>1 {
+      if cnt<top_k {
+        mut start=cnt/2
+        while start {
+          start-=1
+          mut cur=start
+          while cur*2+1<cnt {
+            let l=cur*2+1
+            let r=l+1
+            mut w=l
+            if r<cnt {
+              let ir=cand[r];let il=cand[l]
+              if probs[ir]<probs[il] || (probs[ir]==probs[il] && ir>il) {w=r}
+            }
+            let ic=cand[cur];let iw=cand[w]
+            if probs[iw]<probs[ic] || (probs[iw]==probs[ic] && iw>ic) {cand[cur]=iw;cand[w]=ic;cur=w} else {break}
+          }
+        }
+      }
+      mut end=cnt-1
+      while end>0 {
+        let top=cand[0];cand[0]=cand[end];cand[end]=top
+        mut cur=0
+        while cur*2+1<end {
+          let l=cur*2+1
+          let r=l+1
+          mut w=l
+          if r<end {
+            let ir=cand[r];let il=cand[l]
+            if probs[ir]<probs[il] || (probs[ir]==probs[il] && ir>il) {w=r}
+          }
+          let ic=cand[cur];let iw=cand[w]
+          if probs[iw]<probs[ic] || (probs[iw]==probs[ic] && iw>ic) {cand[cur]=iw;cand[w]=ic;cur=w} else {break}
+        }
+        end-=1
+      }
+    }
+    mut cum=0.0
+    mut keep=1
+    for j in 0..cnt {
+      cum+=probs[cand[j]]
+      keep=j+1
+      if cum>=top_p {break}
+    }
+    let target=llm_rng_next(rng)*cum
+    mut acc=0.0
+    for j in 0..keep {
+      acc+=probs[cand[j]]
+      if acc>target {return cand[j]}
+    }
+    return cand[keep-1]
+  }
   mut cand=i64_buf(n)
   mut cnt=0
   for i in 0..n {
@@ -670,15 +876,20 @@ pub fn f32_sample_token(logits: readonly f32_buf, temperature: float, top_k: int
       mut w=l
       if r<cnt {
         let ir=cand[r];let il=cand[l]
-        if probs[ir]<probs[il] || (probs[ir]==probs[il] && ir>il) {w=r}
+        if probs[ir]>probs[il] || (probs[ir]==probs[il] && ir<il) {w=r}
       }
       let ic=cand[cur];let iw=cand[w]
-      if probs[iw]<probs[ic] || (probs[iw]==probs[ic] && iw>ic) {cand[cur]=iw;cand[w]=ic;cur=w} else {break}
+      if probs[iw]>probs[ic] || (probs[iw]==probs[ic] && iw<ic) {cand[cur]=iw;cand[w]=ic;cur=w} else {break}
     }
   }
+  mut cum=0.0
+  mut keep=0
   mut end=cnt-1
-  while end>0 {
+  while keep<cnt {
     let top=cand[0];cand[0]=cand[end];cand[end]=top
+    cum+=probs[top]
+    keep+=1
+    if cum>=top_p || end==0 {break}
     mut cur=0
     while cur*2+1<end {
       let l=cur*2+1
@@ -686,26 +897,19 @@ pub fn f32_sample_token(logits: readonly f32_buf, temperature: float, top_k: int
       mut w=l
       if r<end {
         let ir=cand[r];let il=cand[l]
-        if probs[ir]<probs[il] || (probs[ir]==probs[il] && ir>il) {w=r}
+        if probs[ir]>probs[il] || (probs[ir]==probs[il] && ir<il) {w=r}
       }
       let ic=cand[cur];let iw=cand[w]
-      if probs[iw]<probs[ic] || (probs[iw]==probs[ic] && iw>ic) {cand[cur]=iw;cand[w]=ic;cur=w} else {break}
+      if probs[iw]>probs[ic] || (probs[iw]==probs[ic] && iw<ic) {cand[cur]=iw;cand[w]=ic;cur=w} else {break}
     }
     end-=1
-  }
-  let k=if top_k>0 && top_k<cnt {top_k} else {cnt}
-  mut cum=0.0
-  mut keep=1
-  for j in 0..k {
-    cum+=probs[cand[j]]
-    keep=j+1
-    if cum>=top_p {break}
   }
   let target=llm_rng_next(rng)*cum
   mut acc=0.0
   for j in 0..keep {
-    acc+=probs[cand[j]]
-    if acc>target {return cand[j]}
+    let idx=cand[cnt-1-j]
+    acc+=probs[idx]
+    if acc>target {return idx}
   }
-  return cand[keep-1]
+  return cand[cnt-keep]
 }

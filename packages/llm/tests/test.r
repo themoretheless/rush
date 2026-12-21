@@ -137,12 +137,99 @@ fn llm_into_checks() -> int {
   return 0
 }
 
+fn sample_heap_checks() -> int {
+  mut l64=f64_buf(5)
+  l64[0]=1.0; l64[1]=2.0; l64[2]=2.0; l64[3]=2.0; l64[4]=1.0
+  mut r1=llm_rng(19)
+  mut ref_rng=llm_rng(19)
+  let _u1=llm_rng_next(ref_rng)
+  if sample_token(l64,1.0,1,1.0,0.0,r1)!=1 || r1.state!=ref_rng.state {return 180}
+  if sample_token(l64,1.0,2,0.01,0.0,r1)!=1 {return 181}
+  for step in 0..20 {
+    let t=sample_token(l64,1.0,2,1.0,0.0,r1)
+    if t!=1 && t!=2 {return 182}
+  }
+  if sample_token(l64,1.0,0,0.01,0.0,r1)!=1 {return 183}
+  for step in 0..20 {
+    let t=sample_token(l64,1.0,4,1.0,0.99,r1)
+    if t<1 || t>3 {return 184}
+  }
+  for step in 0..20 {
+    let t=sample_token(l64,1.0,10,1.0,0.99,r1)
+    if t<1 || t>3 {return 185}
+  }
+
+  mut l32=f32_buf(5)
+  l32[0]=1.0; l32[1]=2.0; l32[2]=2.0; l32[3]=2.0; l32[4]=1.0
+  mut r2=llm_rng(19)
+  mut ref_rng2=llm_rng(19)
+  let _u2=llm_rng_next(ref_rng2)
+  if f32_sample_token(l32,1.0,1,1.0,0.0,r2)!=1 || r2.state!=ref_rng2.state {return 186}
+  if f32_sample_token(l32,1.0,2,0.01,0.0,r2)!=1 {return 187}
+  for step in 0..20 {
+    let t=f32_sample_token(l32,1.0,2,1.0,0.0,r2)
+    if t!=1 && t!=2 {return 188}
+  }
+  if f32_sample_token(l32,1.0,0,0.01,0.0,r2)!=1 {return 189}
+  for step in 0..20 {
+    let t=f32_sample_token(l32,1.0,4,1.0,0.99,r2)
+    if t<1 || t>3 {return 190}
+  }
+  for step in 0..20 {
+    let t=f32_sample_token(l32,1.0,10,1.0,0.99,r2)
+    if t<1 || t>3 {return 191}
+  }
+  return 0
+}
+
+fn rope_accuracy_checks() -> int {
+  let n_heads = 4
+  let head_dim = 64
+  let half = head_dim / 2
+  let n = n_heads * head_dim
+  mut rn = f64_buf(n)
+  mut rh = f64_buf(n)
+  mut orig = f64_buf(n)
+  for i in irange(0, n) {
+    let v = float((i * 13 + 5) % 41) * 0.1 - 2.0
+    orig[i] = v
+    rn[i] = v
+    rh[i] = v
+  }
+  if !rope_neox_into(rn, n_heads, head_dim, 0, 10000.0) { return 192 }
+  if !rope_heads_into(rh, n_heads, head_dim, 0, 10000.0) { return 193 }
+  for i in irange(0, n) {
+    if !almost(rn[i], orig[i]) || !almost(rh[i], orig[i]) { return 194 }
+  }
+  if !rope_neox_into(rn, n_heads, head_dim, 17, 10000.0) { return 195 }
+  if !rope_heads_into(rh, n_heads, head_dim, 17, 10000.0) { return 196 }
+  for i in irange(0, half) {
+    let ang = 17.0 / pow(10000.0, float(2 * i) / float(head_dim))
+    let c = cos(ang)
+    let s = sin(ang)
+    for h in irange(0, n_heads) {
+      let o = h * head_dim
+      let na = orig[o + i]; let nb = orig[o + i + half]
+      if !almost(rn[o + i], na * c - nb * s) || !almost(rn[o + i + half], na * s + nb * c) { return 197 }
+      let ha = orig[o + 2 * i]; let hb = orig[o + 2 * i + 1]
+      if !almost(rh[o + 2 * i], ha * c - hb * s) || !almost(rh[o + 2 * i + 1], ha * s + hb * c) { return 198 }
+    }
+  }
+  mut b1 = f64_buf(4); b1[0] = 1.0; b1[1] = 2.0; b1[2] = 3.0; b1[3] = 4.0
+  if !rope_neox_into(b1, 1, 4, 2, 1.0) || !almost(b1[0], cos(2.0) - 3.0 * sin(2.0)) || !almost(b1[1], 2.0 * cos(2.0) - 4.0 * sin(2.0)) { return 199 }
+  return 0
+}
+
 fn run_all() -> int {
   mut rc = check_llm()
   if rc != 0 { return rc }
   rc = cache_checks()
   if rc != 0 { return rc }
   rc = llm_into_checks()
+  if rc != 0 { return rc }
+  rc = sample_heap_checks()
+  if rc != 0 { return rc }
+  rc = rope_accuracy_checks()
   if rc != 0 { return rc }
   return 0
 }

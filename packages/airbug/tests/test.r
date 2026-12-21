@@ -790,6 +790,13 @@ fn run_all() -> int {
     ab_span_end(s, child, 1)
     ab_span_end(s, root, 1)
 
+    mut checks = ab_check_new()
+    if ab_check_ok(checks, "passes", 1) != 1 { return 404 }
+    if ab_check_ok(checks, "fails", 0) != 0 { return 405 }
+    if ab_check_eq(checks, "eq", 1, 2) != 0 { return 406 }
+    if ab_check_approx(checks, "approx", 0.0, 1.0, 0.1) != 0 { return 407 }
+    if checks.passed != 1 || checks.failed != 3 { return 408 }
+
     mut rc = test_group_10_shared_setup()
     if rc != 0 { return rc }
     rc = test_per_test_fixture_lifo_and_fail_cleanup()

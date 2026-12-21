@@ -1521,8 +1521,8 @@ pub fn http3_batch_get_tok(
         paths_buf: paths_buf,
         path_offs: path_offs,
         path_lens: path_lens,
-        out_meta: out_meta,
-        out_bodies: out_bodies,
+        out_meta: out_meta[..],
+        out_bodies: out_bodies[..],
         state: st_arr
     }
     let sync_mu = mutex(ctx)
@@ -1545,7 +1545,15 @@ pub fn http3_batch_get_tok(
             io_sleep(1)
         }
     }
-    return sync_mu.lock(st => st.state[2])
+    // A mutex may keep a private snapshot. Publish only the completed
+    // rows and body bytes while all workers are finished and the lock is held.
+    return sync_mu.lock(st => {
+        mut n = count * 8
+        if n > len(out_meta) { n = len(out_meta) }
+        buf_copy(out_meta, 0, st.out_meta, 0, n)
+        buf_copy(out_bodies, 0, st.out_bodies, 0, st.state[1])
+        st.state[2]
+    })
 }
 
 pub fn http3_close(conn: Http3Conn) -> int {

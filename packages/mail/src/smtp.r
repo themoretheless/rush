@@ -661,7 +661,7 @@ pub fn smtp_send_raw(
     }
 }
 
-pub fn smtp_send(mut c: SmtpClient, msg: MailBuilt) -> SmtpSendResult {
+pub fn smtp_send(mut c: SmtpClient, mut msg: MailBuilt) -> SmtpSendResult {
     if msg.err != 0 { return smtp_fail_result(msg.err, 0) }
     mut sopts = smtp_send_options_default()
     sopts.uses_8bit = msg.uses_8bit

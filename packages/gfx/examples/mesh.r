@@ -35,6 +35,7 @@ let camera=look_at(vec3(11,12,15),vec3(0,-0.45,0),vec3(0,1,0),radians(39),0.25,6
 let sun=light3(vec3(-0.35,1,0.56),0.34)
 let box=box3(vec3(1,1,1))
 mut scratch=f64_buf(len(box.positions))
+mut clip=clip_scratch3()
 let rotation=quat(0,0,0,1)
 for y in irange(0,image.height) {
   let t=float(y)/float(image.height)
@@ -50,7 +51,7 @@ for i in irange(0,17) {
     let level=wave*exp(-0.035*r*r)+0.22*exp(-0.12*r*r)
     let h=0.42+3.7*level
     let t=transform3(vec3(x,h*0.5, z),rotation,vec3(0.65,h,0.65))
-    draw_mesh3_into(frame,camera,box,t,palette(clamp(level,0,1)),sun,scratch)
+    draw_mesh3_with_clip(frame,camera,box,t,palette(clamp(level,0,1)),sun,scratch,clip)
   }
 }
 save_png(resolve_opaque(image),io_arg(0))

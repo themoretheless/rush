@@ -262,10 +262,41 @@ pub fn fill_circle(mut c: Canvas, center: Vec2, radius: float, color: int) -> in
   if !canvas_valid(c) || !(radius>=0.0 && radius<=1000000000000.0) {return 0}
   let low=int(clamp(ceil(center.y-radius),0,c.height))
   let high=int(clamp(floor(center.y+radius)+1.0,0,c.height))
+  let r2=radius*radius
   mut drawn=0
+  let alpha=(color>>24)&255
+  if alpha==255 {
+    mut data=c.pixels
+    let stride=c.width*4
+    mut src_off= -1
+    mut src_len=0
+    for y in irange(low,high) {
+      let d=float(y)-center.y
+      let sq=r2-d*d
+      if sq>=0.0 {
+        let half=sqrt(sq)
+        let x0=int(clamp(ceil(center.x-half),0,c.width))
+        let x1=int(clamp(floor(center.x+half)+1.0,0,c.width))
+        let span=x1-x0
+        if span>0 {
+          let row_off=y*stride+x0*4
+          if src_len>=span {
+            buf_copy(data,row_off,data,src_off,span*4)
+          } else {
+            if src_len>0 {buf_copy(data,row_off,data,src_off,src_len*4)}
+            for x in irange(src_len,span) {u8_put_le(data,row_off+x*4,4,color)}
+            src_off=row_off
+            src_len=span
+          }
+          drawn=1
+        }
+      }
+    }
+    return drawn
+  }
   for y in irange(low,high) {
     let d=float(y)-center.y
-    let sq=radius*radius-d*d
+    let sq=r2-d*d
     if sq>=0.0 {
       let half=sqrt(sq)
       let x0=int(clamp(ceil(center.x-half),0,c.width))

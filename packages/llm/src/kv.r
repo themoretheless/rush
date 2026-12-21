@@ -537,7 +537,7 @@ pub fn kv_f32_push(mut c: KVCacheF32, key: readonly f32_buf, value: readonly f32
   return 1
 }
 
-/// Computes single-pass online-softmax grouped-query attention in `f32_buf` (no score buffer).
+/// Computes single-pass online-softmax grouped-query attention in `f32_buf` (0 heap allocations).
 pub fn kv_f32_attention_into(c: KVCacheF32, query: readonly f32_buf, n_heads: int, mut out: f32_buf) -> int {
   let d=c.head_dim
   let kv_heads=c.heads
@@ -545,49 +545,35 @@ pub fn kv_f32_attention_into(c: KVCacheF32, query: readonly f32_buf, n_heads: in
   let gqa=n_heads/kv_heads
   let kv_stride=kv_heads*d
   let scale=1.0/sqrt(float(d))
-  mut ms=f32_buf(gqa)
-  mut ls=f32_buf(gqa)
   for kv_h in 0..kv_heads {
     let q_base=kv_h*gqa
-    for g in 0..gqa {
-      let h=q_base+g
-      mut out_h=out[h*d..(h+1)*d]
-      buf_copy(out_h,0,c.values,kv_h*d,d)
-    }
-    let k0=c.keys[kv_h*d..kv_h*d+d]
+    let kv_off0=kv_h*d
+    let k0=c.keys[kv_off0..kv_off0+d]
     for g in 0..gqa {
       let h=q_base+g
       let q_h=query[h*d..(h+1)*d]
-      ms[g]=f32_dot(q_h,k0)*scale
-      ls[g]=1.0
-    }
-    for t in 1..c.used {
-      let off=t*kv_stride+kv_h*d
-      let kt=c.keys[off..off+d]
-      let vt=c.values[off..off+d]
-      for g in 0..gqa {
-        let h=q_base+g
-        let q_h=query[h*d..(h+1)*d]
-        mut out_h=out[h*d..(h+1)*d]
+      mut out_h=out[h*d..(h+1)*d]
+      buf_copy(out_h,0,c.values,kv_off0,d)
+      mut m=f32_dot(q_h,k0)*scale
+      mut l=1.0
+      for t in 1..c.used {
+        let off=t*kv_stride+kv_off0
+        let kt=c.keys[off..off+d]
+        let vt=c.values[off..off+d]
         let sc=f32_dot(q_h,kt)*scale
-        let m=ms[g]
         if sc>m {
           let rescale=exp(m-sc)
           for i in 0..d {out_h[i]=out_h[i]*rescale}
-          ls[g]=ls[g]*rescale+1.0
-          ms[g]=sc
+          l=l*rescale+1.0
+          m=sc
           f32_axpy(out_h,vt,1.0)
         } else {
           let w=exp(sc-m)
-          ls[g]=ls[g]+w
+          l=l+w
           f32_axpy(out_h,vt,w)
         }
       }
-    }
-    for g in 0..gqa {
-      let h=q_base+g
-      mut out_h=out[h*d..(h+1)*d]
-      let inv_l=1.0/ls[g]
+      let inv_l=1.0/l
       for i in 0..d {out_h[i]=out_h[i]*inv_l}
     }
   }
