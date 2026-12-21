@@ -425,6 +425,9 @@
 
 // Emit local int/ptr load into x<w1_reg> (w1 in 0..30, w0 = slot). Clobbers x9 only if slot > 30.
 .Lemit_load_local_reg:
+    mov w2, #TY_INT
+// The same for a local of type w2: a float is never in a register
+.Lemit_load_typed_reg:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x20, x21, [sp, #16]
@@ -432,6 +435,9 @@
     and w21, w1, #0x1F
     ldr x9, [x19, #COMP_REG_LOCALS]
     cbz x9, 0f
+    bic w2, w2, #TY_CONST
+    cmp w2, #TY_FLOAT
+    b.eq 0f
     cmp w20, #6
     b.hs 0f
     add w2, w20, #21

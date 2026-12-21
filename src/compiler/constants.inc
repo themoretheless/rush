@@ -104,6 +104,8 @@
     b.ne 8f
     mvn x4, x4
     lsr x4, x4, #3
+    cmp x4, #32
+    b.hs 8f
     mov x5, #1
     lsl x5, x5, x4
     tbnz w3, #22, 61f

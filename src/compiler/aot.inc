@@ -50,6 +50,8 @@ Laot_names:
     AOT_HELPER asm_f64_filter_gt
     AOT_HELPER asm_f64_scatter_add
     AOT_HELPER asm_f64_matmul
+    AOT_HELPER asm_vec4_dot_many
+    AOT_HELPER asm_vec4_dot4
     AOT_HELPER asm_f32_dot
     AOT_HELPER asm_f32_matmul
     AOT_HELPER asm_f32_matvec

@@ -5,18 +5,24 @@
 // one is kept out of line for the case the proof fails. Both are written
 // from the same blocks with the same registers.
 //
-// Plain arithmetic on f64 elements additionally gets a loop that handles
-// two elements at a time. It always leaves the last few iterations to the
+// Plain arithmetic on f64 elements, or on f32 elements, additionally gets a
+// loop that handles two elements at a time. Arithmetic is double in either
+// case: f32 elements are widened on the way in and rounded on the way out,
+// as in the loop it replaces. It always leaves the last few iterations to the
 // fast version, which therefore sets every register the code behind the
 // loop relies on.
 // =========================================================================
 
 #define FAST_SPAN_BITS          40      // an index range longer than this is left alone
 #define FAST_MAX_COEF           0xFFFF
-#define FAST_DEPTH              6       // operations between an index and the loop variable
+#define FAST_DEPTH              12      // operations between an index and the loop variable
 #define VECTOR_MAX_PAIRS        6       // run-time overlap tests
 #define VECTOR_SHIFT            2       // log2 of the elements in one round of the vector loop
 #define VECTOR_MIN              (2 << VECTOR_SHIFT)
+// L_FAST
+#define FAST_VERSION            0       // bit: a version without bounds checks
+#define FAST_VECTOR             1       // bit: and one for two elements at a time
+#define FAST_F32                2       // bit: whose elements are f32
 
 // "ls" when node \node (an address) is computed inside loop \loop
 .macro IN_LOOP node, loop
@@ -336,7 +342,7 @@
     b 1b
 3:
     cbz w22, 5f
-    cmp w22, #16
+    cmp w22, #32
     b.hi 5f
     bl .Liv_free_count
     mov w22, w0
@@ -540,7 +546,7 @@
     ret
 
 // Two elements at a time? One block, the loop variable as its only state,
-// f64 elements next to each other and nothing but arithmetic on them.
+// elements of one kind next to each other and nothing but arithmetic on them.
 .Liv_vectorizable:
     IR_ENTER
     ldrh w9, [x21, #L_HEAD]
@@ -566,6 +572,7 @@
 2:
     mov w20, #0
     mov w22, #0                 // stores
+    mov w24, #0                 // element kind + 1
     bl .Liv_free_count
     mov w25, w0                 // registers left for pointers
 3:
@@ -598,7 +605,13 @@
     ldrb w9, [x23, #N_AUX]
     ldrb w10, [x23, #N_FLAGS]
     cmp w9, #EK_F64
+    ccmp w9, #EK_F32, #4, ne
     b.ne 9f
+    add w9, w9, #1
+    cmp w24, #0
+    ccmp w24, w9, #4, ne
+    b.ne 9f
+    mov w24, w9
     tbz w10, #3, 9f             // NF_INRANGE
     ldrh w0, [x23, #N_C]
     mov w1, #FAST_DEPTH
@@ -613,10 +626,20 @@
     bl .Liv_overlaps
     cmp w0, #VECTOR_MAX_PAIRS
     b.hi 9f
-    mov w9, #3
+    mov w9, #(1 << FAST_VERSION | 1 << FAST_VECTOR)
+    mov w10, #(1 << FAST_VERSION | 1 << FAST_VECTOR | 1 << FAST_F32)
+    cmp w24, #(EK_F32 + 1)
+    csel w9, w10, w9, eq
     strh w9, [x21, #L_FAST]
 9:
     IR_LEAVE
+
+// w0 = log2 of the element size of vector loop x21. Leaf.
+.Liv_scale:
+    ldrh w0, [x21, #L_FAST]
+    ubfx w0, w0, #FAST_F32, #1
+    eor w0, w0, #3              // 3 or 2
+    ret
 
 // Every two accesses that could meet, one of them a write: count them, or
 // with w0 = 1 write the test that sends them to the fast version when they
@@ -625,6 +648,8 @@
 .Liv_overlaps:
     IR_ENTER
     mov w25, w0
+    bl .Liv_scale
+    mov w24, w0
     mov w22, #0                 // pairs
     mov w20, #0                 // earlier
 1:
@@ -673,15 +698,21 @@
     orr w0, w0, w9, lsl #5
     orr w0, w0, w10, lsl #16
     OUT
-    WORD w0, 0x8B000E10         // add x16, x16, index of the later, lsl #3
+    WORD w0, 0x8B000210         // add x16, x16, index of the later, lsl #scale
+    orr w0, w0, w24, lsl #10
     orr w0, w0, w11, lsl #16
     OUT
-    WORD w0, 0xCB000E10         // sub x16, x16, index of the earlier, lsl #3
+    WORD w0, 0xCB000210         // sub x16, x16, index of the earlier, lsl #scale
+    orr w0, w0, w24, lsl #10
     orr w0, w0, w14, lsl #16
     OUT
     WORD w0, 0xD1000610         // sub x16, x16, #1
     OUT
-    WORD w0, 0xF1003E1F         // cmp x16, #15
+    mov w9, #2
+    lsl w9, w9, w24
+    sub w9, w9, #1
+    WORD w0, 0xF100021F         // cmp x16, #(two elements - 1)
+    orr w0, w0, w9, lsl #10
     OUT
     mov w0, #3                  // lo
     mov w1, #0
@@ -795,7 +826,7 @@
 5:
     bl .Liv_ranges
     ldrh w9, [x21, #L_FAST]
-    tbz w9, #1, 6f
+    tbz w9, #FAST_VECTOR, 6f
     mov x0, x24
     mov w1, w22
     bl .Liv_vector_entry
@@ -811,7 +842,7 @@
     b 7b
 8:
     ldrh w9, [x21, #L_FAST]
-    tbz w9, #1, 9f
+    tbz w9, #FAST_VECTOR, 9f
     bl .Liv_vector_loop
 9:
     add sp, sp, #16
@@ -947,12 +978,18 @@
     IR_NODE x10, x10
     ldrb w9, [x9, #N_REG]
     ldrb w10, [x10, #N_REG]
-    WORD w0, 0x8B000C00         // add pointer, data, first index, lsl #3
+    bl .Liv_scale
+    mov w11, w0
+    WORD w0, 0x8B000000         // add pointer, data, first index, lsl #scale
+    orr w0, w0, w11, lsl #10
     orr w0, w0, w23
     orr w0, w0, w9, lsl #5
     orr w0, w0, w10, lsl #16
     OUT
-    WORD w0, 0x8B110C00         // add pointer, pointer, x17, lsl #3
+    bl .Liv_scale
+    mov w11, w0
+    WORD w0, 0x8B110000         // add pointer, pointer, x17, lsl #scale
+    orr w0, w0, w11, lsl #10
     orr w0, w0, w23
     orr w0, w0, w23, lsl #5
     OUT
@@ -964,7 +1001,10 @@
     orr w0, w0, w25
     orr w0, w0, w25, lsl #5
     OUT
-    WORD w0, 0xCB110FF1         // neg x17, x17, lsl #3
+    bl .Liv_scale
+    mov w9, w0
+    WORD w0, 0xCB1103F1         // neg x17, x17, lsl #scale
+    orr w0, w0, w9, lsl #10
     OUT
     IR_LEAVE
 
@@ -1013,12 +1053,17 @@
     b.eq 4b                     // an index: the pointers replace it
     bl .Lie_room
     IR_NODE x0, x20
+    ldrh w1, [x21, #L_FAST]
     bl .Liv_vector_node
     b 4b
 5:
     mov w20, #0
     sub w23, w23, #1
-    WORD w0, 0x91004231         // add x17, x17, #16; adds in the last copy
+    bl .Liv_scale
+    mov w10, #2
+    lsl w10, w10, w0
+    WORD w0, 0x91000231         // add x17, x17, #(two elements); adds in the last copy
+    orr w0, w0, w10, lsl #10
     cmp w23, #0
     cset w9, eq
     orr w0, w0, w9, lsl #29
@@ -1031,7 +1076,7 @@
     OUT
     IR_LEAVE
 
-// Node x0 on two elements
+// Node x0 on two elements of a loop with L_FAST = w1
 .p2align 2
 .Liv_words:
     .long 0x4E60D400, 0x4EE0D400, 0x6E60DC00, 0x6E60FC00 // fadd, fsub, fmul, fdiv
@@ -1041,11 +1086,13 @@
     IR_ENTER
     mov x20, x0
     mov x21, x0
+    str x1, [sp, #-16]!
     bl .Lia_regs
     ubfx w22, w0, #5, #5        // operands
     ubfx w23, w0, #16, #5
     ubfx w24, w0, #10, #5
     mov w25, w1                 // result
+    ldr x21, [sp], #16          // L_FAST
     ldrb w9, [x20, #N_OP]
     cmp w9, #IR_LOAD
     ccmp w9, #IR_STORE, #4, ne
@@ -1078,17 +1125,36 @@
     bl .Liv_vector_move
     b 9f
 3:
-    ldrb w10, [x20, #N_PREF]
-    WORD w0, 0x3CF16800         // ldr q, [pointer, x17]
+    ldrb w23, [x20, #N_PREF]
     cmp w9, #IR_LOAD
-    b.eq 4f
-    WORD w0, 0x3CB16800         // str q, [pointer, x17]
+    b.ne 5f
+    WORD w0, 0x3CF16800         // ldr q, [pointer, x17]
+    tbz w21, #FAST_F32, 4f
+    WORD w0, 0xFC716800         // ldr d, [pointer, x17]
+4:
+    orr w0, w0, w25
+    orr w0, w0, w23, lsl #5
+    OUT
+    tbz w21, #FAST_F32, 9f
+    WORD w0, 0x0E617800         // fcvtl v.2d, v.2s
+    orr w0, w0, w25
+    orr w0, w0, w25, lsl #5
+    OUT
+    b 9f
+5:
     ldrh w9, [x20, #N_D]
     IR_NODE x9, x9
     ldrb w25, [x9, #N_REG]
-4:
+    WORD w0, 0x3CB16800         // str q, [pointer, x17]
+    tbz w21, #FAST_F32, 6f
+    WORD w0, 0x0E61681F         // fcvtn v31.2s, v.2d
+    orr w0, w0, w25, lsl #5
+    OUT
+    mov w25, #31
+    WORD w0, 0xFC316800         // str d, [pointer, x17]
+6:
     orr w0, w0, w25
-    orr w0, w0, w10, lsl #5
+    orr w0, w0, w23, lsl #5
     OUT
 9:
     IR_LEAVE

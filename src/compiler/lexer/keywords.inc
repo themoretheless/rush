@@ -44,8 +44,22 @@
     mov w0, #TOK_IDENT
     ret
 
+.macro kw_first mask
+    and w10, w9, #0xFF
+    sub w10, w10, #'a'
+    cmp w10, #25
+    b.hi .Lkw_ident
+    movz w11, #((\mask) & 0xFFFF)
+    .if ((\mask) >> 16) != 0
+        movk w11, #((\mask) >> 16), lsl #16
+    .endif
+    lsr w11, w11, w10
+    tbz w11, #0, .Lkw_ident
+.endm
+
 .Lkw_2:
     ldrh w9, [x0]
+    kw_first 0x121
     KW_2(TOK_KW_FN,'f','n')
     KW_2(TOK_KW_IF,'i','f')
     KW_2(TOK_KW_IN,'i','n')
@@ -59,6 +73,7 @@
     ldrh w9, [x0]
     ldrb w10, [x0, #2]
     orr w9, w9, w10, lsl #16
+    kw_first 0x1828
     KW_3(TOK_KW_LET,'l','e','t')
     KW_3(TOK_KW_MUT,'m','u','t')
     KW_3(TOK_KW_FOR,'f','o','r')
@@ -69,6 +84,7 @@
 
 .Lkw_4:
     ldr w9, [x0]
+    kw_first 0x80910
     KW_4(TOK_KW_ELSE,'e','l','s','e')
     KW_4(TOK_KW_TRUE,'t','r','u','e')
     KW_4(TOK_KW_ENUM,'e','n','u','m')
@@ -83,6 +99,7 @@
     ldr w9, [x0]
     ldrb w10, [x0, #4]
     orr x9, x9, x10, lsl #32
+    kw_first 0x4C1023
     KW_5(TOK_KW_ASYNC,'a','s','y','n','c')
     KW_5(TOK_KW_AWAIT,'a','w','a','i','t')
     KW_5(TOK_KW_SPAWN,'s','p','a','w','n')
@@ -100,6 +117,7 @@
     ldr w9, [x0]
     ldrh w10, [x0, #4]
     orr x9, x9, x10, lsl #32
+    kw_first 0x60000
     KW_6(TOK_KW_RETURN,'r','e','t','u','r','n')
     KW_6(TOK_KW_STRUCT,'s','t','r','u','c','t')
     KW_6(TOK_KW_REGION,'r','e','g','i','o','n')
@@ -109,6 +127,7 @@
 
 .Lkw_8:
     ldr x9, [x0]
+    kw_first 0x20004
     KW_8(TOK_KW_READONLY,'r','e','a','d','o','n','l','y')
     KW_8(TOK_KW_CONTINUE,'c','o','n','t','i','n','u','e')
     mov w0, #TOK_IDENT

@@ -90,7 +90,7 @@
     str x20, [sp, #8]
     bl .Lemit_push
     bl .Ladvance
-    bl .Lparse_pipe
+    bl .Lparse_add              // left to right: a << b >> c is (a << b) >> c
     bl .Lemit_auto_await
     mov w21, w0
     ldp x2, x20, [sp], #16

@@ -227,9 +227,13 @@
     str x2, [x19, #COMP_POS]
     mov x2, #1
     str x2, [x19, #COMP_IS_FN]
+    // Not in tasks, and not in lambdas, which are the functions without a name:
+    // bit 1 marks them too, but a public function carries the same bit.
     ldr w9, [x23, #FNDEF_ASYNC_OFF]
-    tst w9, #3
-    cset x9, eq
+    ldr x10, [x23, #FNDEF_HASH_OFF]
+    tst w9, #1
+    ccmp x10, #0, #4, eq
+    cset x9, ne
     ldr x10, [x19, #COMP_DEBUG]
     tbz x10, #8, 91f
     mov x9, #0

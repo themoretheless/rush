@@ -46,12 +46,14 @@
 01:
     ldr x9, [x19, #COMP_MODULES]
     ldr x10, [x19, #COMP_IS_GENERIC_FN]
-    orr x9, x9, x10
-    cbz x9, 3f
-1:
+    orr x11, x9, x10
     ldr x9, [x19, #COMP_FN_RET_NPATCH]
     cbz x9, 3f
     ldr w9, [x19, #COMP_FN_RET_TY]
+    cbnz x11, 2f
+    eor w10, w0, w9
+    tst w10, #~TY_CONST         // a script may mix `let` and `mut` containers
+    b.eq 3f
 2:
     cmp w0, w9
     b.eq 3f

@@ -360,6 +360,8 @@
 .Ls_f64_filter_gt:  .asciz "f64_filter_gt"
 .Ls_f64_scatter_add: .asciz "f64_scatter_add"
 .Ls_f64_matmul:     .asciz "f64_matmul"
+.Ls_vec4_dot_many:  .asciz "vec4_dot_many"
+.Ls_vec4_dot4:      .asciz "vec4_dot4"
 .Ls_f32_dot:        .asciz "f32_dot"
 .Ls_f32_matmul:     .asciz "f32_matmul"
 .Ls_f32_matvec:     .asciz "f32_matvec"

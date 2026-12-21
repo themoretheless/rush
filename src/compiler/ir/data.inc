@@ -58,7 +58,10 @@
 #define IR_SAVED                1936    // 1 = the nest borrows x21..x26 and gives them back
 #define IR_NARGS                1944    // parameters + 1 while a called function is written out in place
 #define IR_INLINED              1952    // functions written out in place in this attempt
-#define IR_NOINLINE             1960    // 1 = this attempt leaves every call a call
+#define IR_ATTEMPT              1960    // ATTEMPT_* flags of this attempt
+#define ATTEMPT_NOINLINE        1       // every call stays a call
+#define ATTEMPT_BORROW          2       // x21..x26 join the pool of a nest outside a function
+#define IR_SHORT                1968    // 1 = the attempt ran out of integer registers
 #define IR_CUR                  2048    // u16[80]: value of every slot at this point
 #define IR_CALLS                2304    // u16[IR_MAX_CALLS]: the calls of the nest
 #define IR_ARGS                 3328    // LocalEntry[4] of those parameters; LOC_SLOT_OFF = the argument's node
@@ -173,7 +176,7 @@
 #define L_LAST                  4       // u16
 #define L_VARIES                6       // u16 1 when a test in the loop can change
 #define L_NODE0                 8       // u16 first node created inside
-#define L_FAST                  10      // u16 1 = has a fast version, 3 = and a vector loop
+#define L_FAST                  10      // u16 FAST_* bits (ir/versions.inc)
 #define L_IND                   12      // u16 phi of the loop variable
 #define L_END                   14      // u16 its limit, 0 = L_ENDIMM
 #define L_STEP                  16      // u16

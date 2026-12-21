@@ -37,9 +37,9 @@
     cmp w3, #(TY_U8_BUF - TY_I64_BUF)
     b.hi .Lpe_err
 1:
-    tbnz w23, #15, .Lpe_idx_slow
+    tbnz w23, #15, .Lpe_idx_ref
     cmp w23, #TY_STRUCT_BASE
-    b.hs .Lpe_idx_slow
+    b.hs .Lpe_idx_ref
     // The inline store writes through its receiver as a buffer header.
     cmp w23, #TY_F32_BUF
     b.eq 2f
@@ -49,7 +49,7 @@
     RUSH_ERR ERR_TYPE_MISMATCH
     b .Lpe_err
 2:
-    cbnz w2, .Lpe_idx_slow
+    cbnz w2, .Lpe_idx_captured
 
     // Fast Path A1/A2: buf[ident] op rhs OR buf[imm16] op rhs (rhs has no assign ops)
     mov w0, #2
@@ -158,6 +158,18 @@
     mov w1, #1
     bl .Lemit_load_local_reg    // x1 = buf
     b .Lpe_idx_have_x1_x2
+
+.Lpe_idx_ref:
+    cbz w2, .Lpe_idx_slow
+.Lpe_idx_captured:
+    // A task or pipeline body: the number is a place in the captured values
+    // at x20, not a slot of this frame. Region values are never captured.
+    str xzr, [x19, #COMP_LVAL_RDEPTH]
+    movz w0, #0xF940, lsl #16
+    movk w0, #0x0280            // ldr x0, [x20, #(capture * 8)]
+    orr w0, w0, w22, lsl #10
+    bl .Lemit
+    b .Lpe_idx_loaded
 
 .Lpe_idx_slow:
     ldr x1, [x19, #COMP_SCOPE_PTR]
@@ -452,7 +464,7 @@
     ldr x1, [x19, #COMP_SCOPE_PTR]
     ldr x2, [x19, #COMP_SCOPE_N]
     bl .Lfind_local_in
-    cbz x0, .Lpe_err
+    cbz x0, .Lpe_captured
     ldr w22, [x0, #LOC_SLOT_OFF] // slot
     ldr w23, [x0, #LOC_TY_OFF]  // var_ty
     ldr w9, [x0, #LOC_MUT_OFF]
@@ -773,6 +785,13 @@
     mov w0, w23
     b .Lpe_ret
 
+.Lpe_captured:
+    // A task or pipeline body holds copies of what it captured: elements and
+    // fields can be written through them, the variable itself cannot.
+    mov x0, x20
+    bl .Lresolve_local
+    cmn w1, #1
+    b.eq .Lpe_err
 .Lpe_imm_err:
     mov x0, #-1
     RUSH_ERR ERR_IMMUTABLE

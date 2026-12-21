@@ -298,36 +298,10 @@
     b .Lipb_loop
 
 .Lipb_shift:
-    cbnz w21, 1f
-    bl .Lpeek_kind
-    cmp w0, #TOK_INT
-    b.ne 1f
-    bl .Lcur_tok
-    ldr x26, [x0, #TOK_VAL_OFF]
-    cmp x26, #63
-    b.hi 1f
-    mov w0, #1
-    bl .Lpeek_at
-    cbz x0, 2f
-    ldr w9, [x0, #TOK_KIND_OFF]
-    cmp w9, #TOK_PLUS
-    b.lo 11f
-    cmp w9, #TOK_PERCENT
-    b.ls 1f
-11:
-    IS_ONE_OF w9, TOK_PIPE, TOK_DOT, TOK_LPAREN, TOK_LBRACKET, TOK_QUESTION
-    b.eq 1f
-2:
-    bl .Ladvance
-    mov x0, x26
-    bl .Lir_const
-    b 3f
-1:
-    mov w0, #7
+    mov w0, #8                  // left to right, as in .Lparse_shift
     bl .Lirp_binary
     bl .Lirp_value
     bl .Lir_to_int
-3:
     mov w26, w0
     mov w0, w20
     mov w1, w21
@@ -1055,8 +1029,8 @@
     mov x21, x2
     mov w22, w3
     str x4, [sp, #16]
-    ldr x9, [x28, #IR_NOINLINE]
-    cbnz x9, .Linl_no
+    ldr x9, [x28, #IR_ATTEMPT]
+    tbnz x9, #0, .Linl_no       // ATTEMPT_NOINLINE
     add x9, x19, #COMP_FNS_OFF
     add x9, x9, x0, lsl #6
     ldr x10, [x9, #FNDEF_HASH_OFF]

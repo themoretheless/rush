@@ -28,6 +28,7 @@
 #include "jit/builtins.inc"
 #include "jit/calls.inc"
 #include "jit/assertions.inc"
+#include "jit/returns.inc"
 #include "jit/tasks.inc"
 #include "jit/pipelines.inc"
 #include "jit/parallel_loops.inc"

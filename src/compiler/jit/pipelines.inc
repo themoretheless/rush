@@ -3,6 +3,8 @@
 // =========================================================================
 #include "periodic.inc"
 
+#define PIPE_RETS               3232
+
 .Lparse_pipeline_after_range:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
@@ -25,8 +27,9 @@
     mov w0, #TOK_RPAREN
     bl .Lexpect
 
-    // Layout: [0..255]=saved_regs+state+skip_patches+scratch, [256..575]=stages(320B), [576..2623]=locals(2048B), [2624..3135]=caps(512B), [3200..3231]=ct = 3232B
-    sub sp, sp, #3232
+    // Layout: [0..255]=saved_regs+state+skip_patches+scratch, [256..575]=stages(320B), [576..2623]=locals(2048B), [2624..3135]=caps(512B), [3200..3231]=ct, [PIPE_RETS..]=the returns of a stage
+    sub sp, sp, #PIPE_RETS
+    sub sp, sp, #RETS_SIZE
     stp x22, x23, [sp, #0]
     stp x24, x25, [sp, #16]
     stp x26, x27, [sp, #32]
@@ -57,7 +60,8 @@
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x20, x21, [sp, #16]
-    sub sp, sp, #3232
+    sub sp, sp, #PIPE_RETS
+    sub sp, sp, #RETS_SIZE
     stp x22, x23, [sp, #0]
     stp x24, x25, [sp, #16]
     stp x26, x27, [sp, #32]
@@ -235,7 +239,8 @@
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x20, x21, [sp, #16]
-    sub sp, sp, #3232
+    sub sp, sp, #PIPE_RETS
+    sub sp, sp, #RETS_SIZE
     stp x22, x23, [sp, #0]
     stp x24, x25, [sp, #16]
     stp x26, x27, [sp, #32]
@@ -635,18 +640,14 @@
     // return or break inside one must not be recorded against the
     // enclosing function or loop, whose patch lists would then send the
     // branch to an epilogue or loop exit of a different frame.
-    ldr x2, [x19, #COMP_FN_RET_PATCH_PTR]
-    str x2, [sp, #3144]
-    ldr x2, [x19, #COMP_FN_RET_NPATCH]
-    str x2, [sp, #3152]
+    add x0, sp, #PIPE_RETS
+    bl .Lopen_returns
     ldr x2, [x19, #COMP_LOOP_PATCH_PTR]
     str x2, [sp, #3160]
     ldr x2, [x19, #COMP_LOOP_NPATCH]
     str x2, [sp, #3168]
     ldr x2, [x19, #COMP_LOOP_OUTER_MASK]
     str x2, [sp, #3176]
-    str xzr, [x19, #COMP_FN_RET_PATCH_PTR]
-    str xzr, [x19, #COMP_FN_RET_NPATCH]
     str xzr, [x19, #COMP_LOOP_PATCH_PTR]
     str xzr, [x19, #COMP_LOOP_NPATCH]
     str xzr, [x19, #COMP_LOOP_OUTER_MASK]
@@ -874,8 +875,23 @@
     str w7, [x3, #LOC_TY_OFF]
 180:
 
+    // A return in a stage is the value of the stage for this element
+    bl .Lreset_returns
+    bl .Lpeek_kind
+    str w0, [sp, #3144]
+    str xzr, [x19, #COMP_BLOCK_END]
     bl .Lparse_body_expr             // w0 = expr_ty
-    mov w3, w0
+    ldr w9, [sp, #3144]
+    cmp w9, #TOK_LBRACE
+    ldr x1, [x19, #COMP_BLOCK_END]
+    csel x1, x1, xzr, eq
+    cmp x1, #-1
+    cset x1, eq
+    bl .Lsettle_returns
+    str w0, [sp, #3144]
+    add x0, sp, #PIPE_RETS
+    bl .Lland_returns_inside
+    ldr w3, [sp, #3144]
     ldr x4, [sp, #200]
     cmp x4, #1                  // STG_MAP
     b.ne .Lpipe_stg_not_map
@@ -1182,20 +1198,9 @@
     EMIT 0xA8C17BFD             // ldp x29, x30, [sp], #16
     EMIT 0xD65F03C0             // ret
 
-    // Patch chunk frame size
-    ldr x1, [x19, #COMP_SCOPE_N]
-    lsl x1, x1, #3
-    add x1, x1, #15
-    and x1, x1, #~15
-    cmp x1, #16
-    b.hs 3f
-    mov x1, #16
-3:
-    movz w0, #0xD100, lsl #16
-    movk w0, #0x03FF
-    orr w0, w0, w1, lsl #10
-    ldr x2, [x19, #COMP_CODE]
-    str w0, [x2, x24, lsl #2]
+    mov x0, x24
+    ldr x1, [sp, #(PIPE_RETS + RETS_SP_WORD)]
+    bl .Lpatch_frame
 
     ldr x0, [sp, #208]
     bl .Lend_embedded
@@ -1218,10 +1223,8 @@
     str x3, [x19, #COMP_CAP_N]
     ldr x2, [sp, #3136]
     str x2, [x19, #COMP_REG_LOCALS]
-    ldr x2, [sp, #3144]
-    str x2, [x19, #COMP_FN_RET_PATCH_PTR]
-    ldr x2, [sp, #3152]
-    str x2, [x19, #COMP_FN_RET_NPATCH]
+    add x0, sp, #PIPE_RETS
+    bl .Lclose_returns
     ldr x2, [sp, #3160]
     str x2, [x19, #COMP_LOOP_PATCH_PTR]
     ldr x2, [sp, #3168]
@@ -1341,9 +1344,10 @@
     bl .Lemit
     b 7f
 9:
-    mov w0, w4
+    add x2, x2, x3
+    ldp w0, w2, [x2]            // slot and type in the parent
     mov w1, #9
-    bl .Lemit_load_local_reg
+    bl .Lemit_load_typed_reg
     // str x9, [sp, #(i*8)] = 0xF90003E9 | (i << 10)
     movz w0, #0xF900, lsl #16
     movk w0, #0x03E9
@@ -1465,7 +1469,8 @@
     ldp x26, x27, [sp, #32]
     ldp x24, x25, [sp, #16]
     ldp x22, x23, [sp, #0]
-    add sp, sp, #3232
+    add sp, sp, #PIPE_RETS
+    add sp, sp, #RETS_SIZE
     ldp x20, x21, [sp, #16]
     ldp x29, x30, [sp], #32
     ret

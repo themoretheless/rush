@@ -1,3 +1,6 @@
+#define PAR_RETS                2752    // the returns of the body
+#define PAR_FRAME               (PAR_RETS + RETS_SIZE)
+
 // =========================================================================
 // par_for(start, end, i => { ... })
 // =========================================================================
@@ -18,7 +21,7 @@
     bl .Lexpect
 
     // [0..127]=saved_regs+state, [128..2175]=locals, [2176..2687]=caps
-    sub sp, sp, #2816
+    sub sp, sp, #PAR_FRAME
     stp x22, x23, [sp, #0]
     stp x24, x25, [sp, #16]
     stp x26, x27, [sp, #32]
@@ -86,6 +89,8 @@
     str x2, [x19, #COMP_PAR_BORROW_RO]
     str xzr, [x19, #COMP_SCOPE_DEPTH]
     str xzr, [x19, #COMP_LOOP_SCOPE_DEPTH]
+    add x0, sp, #PAR_RETS
+    bl .Lopen_returns
     bl .Lbegin_embedded
     str x0, [sp, #120]
     mov x2, #1
@@ -148,6 +153,8 @@
 1:
     bl .Lparse_body_expr
 2:
+    add x0, sp, #PAR_RETS
+    bl .Lland_returns_inside    // the iteration is over
     // i += 1
     mov w0, #0
     mov w1, #TY_INT
@@ -175,22 +182,14 @@
     EMIT 0xD2800000
     bl .Lemit_base_epilogue
 
-    ldr x1, [x19, #COMP_SCOPE_N]
-    lsl x1, x1, #3
-    add x1, x1, #15
-    and x1, x1, #~15
-    cmp x1, #16
-    b.hs 3f
-    mov x1, #16
-3:
-    movz w0, #0xD100, lsl #16
-    movk w0, #0x03FF
-    orr w0, w0, w1, lsl #10
-    ldr x2, [x19, #COMP_CODE]
-    str w0, [x2, x22, lsl #2]
+    mov x0, x22
+    ldr x1, [sp, #(PAR_RETS + RETS_SP_WORD)]
+    bl .Lpatch_frame
 
     ldr x0, [sp, #120]
     bl .Lend_embedded
+    add x0, sp, #PAR_RETS
+    bl .Lclose_returns
 
     ldr x25, [x19, #COMP_CAP_N]
 
@@ -261,10 +260,10 @@
     b.hs 6f
     add x2, sp, #2176
     lsl x3, x20, #4
-    ldr w4, [x2, x3]
-    mov w0, w4
+    add x2, x2, x3
+    ldp w0, w2, [x2]            // slot and type in the parent
     mov w1, #9
-    bl .Lemit_load_local_reg
+    bl .Lemit_load_typed_reg
     movz w0, #0xF900, lsl #16
     movk w0, #0x03E9
     orr w0, w0, w20, lsl #10
@@ -300,7 +299,7 @@
     ldp x26, x27, [sp, #32]
     ldp x24, x25, [sp, #16]
     ldp x22, x23, [sp, #0]
-    add sp, sp, #2816
+    add sp, sp, #PAR_FRAME
     mov w0, #TY_INT
     ldp x20, x21, [sp, #16]
     ldp x29, x30, [sp], #32
@@ -312,7 +311,7 @@
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x20, x21, [sp, #16]
-    sub sp, sp, #2816
+    sub sp, sp, #PAR_FRAME
     stp x22, x23, [sp, #0]
     stp x24, x25, [sp, #16]
     stp x26, x27, [sp, #32]
@@ -431,6 +430,8 @@
     str x2, [x19, #COMP_PAR_BORROW_RO]
     str xzr, [x19, #COMP_SCOPE_DEPTH]
     str xzr, [x19, #COMP_LOOP_SCOPE_DEPTH]
+    add x0, sp, #PAR_RETS
+    bl .Lopen_returns
     bl .Lbegin_embedded
     str x0, [sp, #120]
     mov x2, #1
@@ -476,25 +477,18 @@
 1:
     bl .Lparse_body_expr
 2:
+    bl .Lland_returns
     EMIT 0xD2800000
     bl .Lemit_base_epilogue
 
-    ldr x1, [x19, #COMP_SCOPE_N]
-    lsl x1, x1, #3
-    add x1, x1, #15
-    and x1, x1, #~15
-    cmp x1, #16
-    b.hs 3f
-    mov x1, #16
-3:
-    movz w0, #0xD100, lsl #16
-    movk w0, #0x03FF
-    orr w0, w0, w1, lsl #10
-    ldr x2, [x19, #COMP_CODE]
-    str w0, [x2, x24, lsl #2]
+    mov x0, x24
+    mov x1, #0
+    bl .Lpatch_frame
 
     ldr x0, [sp, #120]
     bl .Lend_embedded
+    add x0, sp, #PAR_RETS
+    bl .Lclose_returns
 
     ldr x25, [x19, #COMP_CAP_N]
 
@@ -576,10 +570,10 @@
     b.hs 6f
     add x2, sp, #2176
     lsl x3, x20, #4
-    ldr w4, [x2, x3]
-    mov w0, w4
+    add x2, x2, x3
+    ldp w0, w2, [x2]            // slot and type in the parent
     mov w1, #9
-    bl .Lemit_load_local_reg
+    bl .Lemit_load_typed_reg
     movz w0, #0xF900, lsl #16
     movk w0, #0x03E9
     orr w0, w0, w20, lsl #10
@@ -611,7 +605,7 @@
     ldp x26, x27, [sp, #32]
     ldp x24, x25, [sp, #16]
     ldp x22, x23, [sp, #0]
-    add sp, sp, #2816
+    add sp, sp, #PAR_FRAME
     mov w0, #TY_INT
     ldp x20, x21, [sp, #16]
     ldp x29, x30, [sp], #32

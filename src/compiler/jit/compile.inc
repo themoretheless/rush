@@ -166,6 +166,11 @@ _rush_asm_compile:
     str xzr, [x19, #COMP_LOOP_KEEP]
     str xzr, [x19, #COMP_SHADOW_SEQ]
 
+    // The returns of the main program
+    sub sp, sp, #RETS_SIZE
+    mov x0, sp
+    bl .Lopen_returns
+
     // From here on the parser recurses on its input: arm RUSH_STACK_GUARD.
     // x29 is this frame, which is all .Lcmp_jit_err needs besides x19.
     str x29, [x19, #COMP_ABORT_FP]
@@ -227,6 +232,14 @@ _rush_asm_compile:
     b .Lcmp_stmt_loop
 
 .Lcmp_main_end:
+    mov w0, w25
+    ldr x1, [x19, #COMP_FLOW_EXIT]
+    bl .Lsettle_returns
+    mov w25, w0
+    bl .Lland_returns
+    str xzr, [x19, #COMP_FN_RET_PATCH_PTR]
+    ldr x0, [x19, #COMP_ERR]
+    cbnz x0, .Lcmp_jit_err
     // Numeric expressions retain the ordinary result ABI. In the CLI, a
     // vector must be formatted while its storage is still valid.
     tbz w22, #5, 8f
@@ -269,20 +282,9 @@ _rush_asm_compile:
     // Main epilogue
     bl .Lemit_base_epilogue
 
-    // Patch main frame size
-    ldr x1, [x19, #COMP_SCOPE_N]
-    lsl x1, x1, #3
-    add x1, x1, #15
-    and x1, x1, #~15
-    cmp x1, #16
-    b.hs 2f
-    mov x1, #16
-2:
-    movz w0, #0xD100, lsl #16
-    movk w0, #0x03FF
-    orr w0, w0, w1, lsl #10
-    ldr x2, [x19, #COMP_CODE]
-    str w0, [x2, x24, lsl #2]
+    mov x0, x24
+    mov x1, #0
+    bl .Lpatch_frame
 
     ldr x0, [x19, #COMP_SESSION]
     cbz x0, 1f
@@ -571,6 +573,7 @@ _rush_asm_compile:
 .Lcmp_fail_early:
     mov x0, #0
 .Lcmp_ret:
+    mov sp, x29
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]

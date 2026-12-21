@@ -35,7 +35,11 @@
 .Lxb_int:   .asciz "int"
 .Lxb_abs:   .asciz "abs"
 .Lxb_sqrt:  .asciz "sqrt"
-.Lxb_trunc: .asciz "    movq %rax, %xmm0\n    cvttsd2siq %xmm0, %rax\n"
+// Out of range saturates and NaN is zero, as fcvtzs has it on ARM64
+.Lxb_trunc:
+    .ascii "    movq %rax, %rcx\n    movq %rax, %xmm0\n    cvttsd2siq %xmm0, %rax\n"
+    .ascii "    cmpq $1, %rax\n    jno 6f\n    ucomisd %xmm0, %xmm0\n    jnp 5f\n"
+    .asciz "    xorl %eax, %eax\n    jmp 6f\n5:  sarq $63, %rcx\n    decq %rax\n    subq %rcx, %rax\n6:\n"
 .Lxb_iabs:  .asciz "    cqto\n    xorq %rdx, %rax\n    subq %rdx, %rax\n"
 .Lxb_fabs:  .asciz "    btrq $63, %rax\n"
 .Lxb_root:  .asciz "    sqrtsd %xmm0, %xmm0\n"

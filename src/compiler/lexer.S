@@ -463,9 +463,48 @@ _rush_lex:
     b .Llex_next
 
 .Llex_ident:
+    add x28, x21, #1
+    cmp x28, x20
+    b.hs .Llex_ident1
+    ldrb w10, [x19, x28]
+    sub w11, w10, #'a'
+    cmp w11, #25
+    b.ls .Llex_ident_long
+    sub w11, w10, #'A'
+    cmp w11, #25
+    b.ls .Llex_ident_long
+    sub w11, w10, #'0'
+    cmp w11, #9
+    b.ls .Llex_ident_long
+    cmp w10, #'_'
+    b.eq .Llex_ident_long
+.Llex_ident1:
+#ifdef RUSH_CROSS_X64
+    add x0, x19, x21
+    mov x1, #1
+    bl _rush_crc32_hash
+    mov x3, x0
+#else
+    // Inline exact _rush_crc32_hash for 1-byte identifier (never a keyword)
+    mvn w10, wzr
+    movz x11, #0x79B9
+    movk x11, #0x9E37, lsl #16
+    eor x11, x11, #1
+    crc32cx w10, w10, x11
+    ldrb w12, [x19, x21]
+    crc32cb w10, w10, w12
+    mvn w3, w10
+    orr x3, x3, x3, lsl #32
+#endif
+    mov w0, #TOK_IDENT
+    mov x1, #1
+    add x2, x19, x21
+    mov x21, x28
+    b .Lemit_tok_next
+.Llex_ident_long:
     mov x0, x19
     mov x1, x20
-    add x2, x21, #1
+    add x2, x21, #2
     bl _rush_simd_scan_ident
     mov x28, x0                 // end
     add x0, x19, x21            // ptr

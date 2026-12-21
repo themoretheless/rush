@@ -383,13 +383,17 @@
 1:
     ret
 
+#define SPAWN_RETS              2752
+#define SPAWN_FRAME             (SPAWN_RETS + RETS_SIZE)
+
 .Lspawn_block:
     ldr x2, [x19, #COMP_NSPECS]
     cmp x2, #MAX_SPECS
     b.hs .Lspawn_err
     // Compile anonymous block thunk receiving up to 4 captured parent locals in x0..x3
     // [0..127]=saved_state, [128..2175]=locals, [2176..2687]=caps
-    sub sp, sp, #2816
+    // [2752..]=the returns of the body
+    sub sp, sp, #SPAWN_FRAME
     ldr x2, [x19, #COMP_IS_FN]
     ldr x3, [x19, #COMP_SCOPE_PTR]
     stp x2, x3, [sp, #0]
@@ -400,11 +404,7 @@
     ldr x3, [x19, #COMP_CAP_PTR]
     stp x2, x3, [sp, #32]
     ldr x2, [x19, #COMP_CAP_N]
-    ldr x3, [x19, #COMP_FN_RET_TY]
-    stp x2, x3, [sp, #48]
-    ldr x2, [x19, #COMP_FN_RET_PATCH_PTR]
-    ldr x3, [x19, #COMP_FN_RET_NPATCH]
-    stp x2, x3, [sp, #64]
+    str x2, [sp, #48]
     ldr x2, [x19, #COMP_LOOP_PATCH_PTR]
     ldr x3, [x19, #COMP_LOOP_NPATCH]
     stp x2, x3, [sp, #80]
@@ -435,8 +435,6 @@
     add x2, sp, #2176
     str x2, [x19, #COMP_CAP_PTR]
     str xzr, [x19, #COMP_CAP_N]
-    str xzr, [x19, #COMP_FN_RET_PATCH_PTR]
-    str xzr, [x19, #COMP_FN_RET_NPATCH]
     str xzr, [x19, #COMP_LOOP_PATCH_PTR]
     str xzr, [x19, #COMP_LOOP_NPATCH]
     str xzr, [x19, #COMP_LOOP_OUTER_MASK]
@@ -445,6 +443,8 @@
     str xzr, [x19, #COMP_PAR_BORROW_RO]
     str xzr, [x19, #COMP_SCOPE_DEPTH]
     str xzr, [x19, #COMP_LOOP_SCOPE_DEPTH]
+    add x0, sp, #SPAWN_RETS
+    bl .Lopen_returns
     bl .Lbegin_embedded
     str x0, [sp, #104]
     mov x2, #1
@@ -465,18 +465,22 @@
 
     // Emit thunk prologue:
     bl .Lemit_base_prologue
-    // sub sp, sp, #32; stp x0, x1, [sp, #0]; stp x2, x3, [sp, #16]; mov x20, sp
-    EMIT 0xD10083FF
-    EMIT 0xA90007E0
-    EMIT 0xA9010FE2
-    EMIT 0x910003F4
-
     bl .Lcur_word
     mov x24, x0                 // sub sp, sp, #16 placeholder
     EMIT 0xD10043FF
+    // The captures lie below the locals
+    EMIT 0xD10083FF             // sub sp, sp, #32
+    EMIT 0xA90007E0             // stp x0, x1, [sp]
+    EMIT 0xA9010FE2             // stp x2, x3, [sp, #16]
+    EMIT 0x910003F4             // mov x20, sp
 
     bl .Lparse_body
-    mov w25, w0                 // tail_ty
+    ldr x1, [x19, #COMP_BLOCK_END]
+    cmp x1, #-1
+    cset x1, eq
+    bl .Lsettle_returns
+    mov w25, w0                 // type of the body
+    bl .Lland_returns
     cmp w25, #TY_FLOAT
     b.ne 1f
     EMIT 0x9E660000             // fmov x0, d0
@@ -484,20 +488,9 @@
     // Epilogue
     bl .Lemit_base_epilogue
 
-    // Patch thunk frame size
-    ldr x1, [x19, #COMP_SCOPE_N]
-    lsl x1, x1, #3
-    add x1, x1, #15
-    and x1, x1, #~15
-    cmp x1, #16
-    b.hs 2f
-    mov x1, #16
-2:
-    movz w0, #0xD100, lsl #16
-    movk w0, #0x03FF
-    orr w0, w0, w1, lsl #10
-    ldr x2, [x19, #COMP_CODE]
-    str w0, [x2, x24, lsl #2]
+    mov x0, x24
+    mov x1, #0
+    bl .Lpatch_frame
 
     ldr x0, [sp, #104]
     bl .Lend_embedded
@@ -515,12 +508,10 @@
     ldp x2, x3, [sp, #32]
     str x2, [x19, #COMP_PARENT_N]
     str x3, [x19, #COMP_CAP_PTR]
-    ldp x2, x3, [sp, #48]
+    ldr x2, [sp, #48]
     str x2, [x19, #COMP_CAP_N]
-    str x3, [x19, #COMP_FN_RET_TY]
-    ldp x2, x3, [sp, #64]
-    str x2, [x19, #COMP_FN_RET_PATCH_PTR]
-    str x3, [x19, #COMP_FN_RET_NPATCH]
+    add x0, sp, #SPAWN_RETS
+    bl .Lclose_returns
     ldp x2, x3, [sp, #80]
     str x2, [x19, #COMP_LOOP_PATCH_PTR]
     str x3, [x19, #COMP_LOOP_NPATCH]
@@ -594,10 +585,10 @@
     b.hs 5f
     add x2, sp, #2176
     lsl x3, x20, #4
-    ldr w4, [x2, x3]            // parent_slot
-    mov w0, w4
+    add x2, x2, x3
+    ldp w0, w2, [x2]            // slot and type in the parent
     add w1, w20, #2
-    bl .Lemit_load_local_reg
+    bl .Lemit_load_typed_reg
     add x20, x20, #1
     b 4b
 5:
@@ -622,19 +613,19 @@
     ldr x0, [x0, _rush_jit_spawn@GOTPAGEOFF]
     bl .Lemit_call_abs
 
-    add sp, sp, #2816
+    add sp, sp, #SPAWN_FRAME
     tbnz w25, #14, .Lspawn_err
     orr w0, w25, #TY_TASK
     b .Lspawn_done
 
 .Lspawn_blk_reg_err:
-    add sp, sp, #2816
+    add sp, sp, #SPAWN_FRAME
     mov x0, #-1
     RUSH_ERR ERR_REGION_ESCAPE
     mov w0, #TY_INT
     b .Lspawn_done
 .Lspawn_blk_err:
-    add sp, sp, #2816
+    add sp, sp, #SPAWN_FRAME
 .Lspawn_conc_err:
     mov x0, #-1
     RUSH_ERR ERR_CONCURRENCY

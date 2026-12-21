@@ -84,10 +84,7 @@
     orr x9, x9, x11
     cbnz x9, .Lil_leave
     ldr x9, [x19, #COMP_IS_FN]
-    ldr x10, [x19, #COMP_REG_LOCALS]
-    cbz x9, 55f
-    cbz x10, .Lil_leave
-    b 6f
+    cbnz x9, 6f
 55:
     // A program that ends with the loop returns whatever the loop left in x0
     mov w20, #0
@@ -176,20 +173,30 @@
     mov sp, x9
     ldr x9, [x28, #IR_POS_END]
     str x9, [x19, #COMP_POS]
+    ldr x0, [x28, #IR_ATTEMPT]
+    ldr x9, [x28, #IR_SHORT]
+    ldr x10, [x19, #COMP_REG_LOCALS]
+    cbz x9, 1f
+    cbnz x10, 1f                // a function has them in the pool already
+    tbnz w0, #1, 1f
+    orr w0, w0, #ATTEMPT_BORROW
+    b .Lil_again
+1:
     ldr x9, [x28, #IR_INLINED]
     cbz x9, .Lil_leave
     // A function written out in place may be what did not fit: once more,
     // with every call left a call
-    mov w0, #1
+    mov w0, #ATTEMPT_NOINLINE
     b .Lil_again
 
 // Empty graph with an entry block, cursor back at the loop. The caller's
-// frame is where .Lir_bail returns to. w0 = 1: calls stay calls.
+// frame is where .Lir_bail returns to. w0 = ATTEMPT_* flags.
 .Lil_start:
     add x28, x19, #COMP_IR_OFF
     add x27, x28, #IR_NODES
     str xzr, [x28, #IR_INLINED]
-    str x0, [x28, #IR_NOINLINE]
+    str x0, [x28, #IR_ATTEMPT]
+    str xzr, [x28, #IR_SHORT]
     mov x9, sp
     str x9, [x28, #IR_SP]
     stp x29, x30, [sp, #-16]!

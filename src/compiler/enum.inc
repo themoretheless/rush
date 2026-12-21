@@ -1802,6 +1802,51 @@
     ldp x29, x30, [sp], #240
     ret
 
+// Can a failure of the enum type w0 stand for one of type w1? The types are
+// the same, or instances of one generic enum whose variants agree in every
+// payload but that of the success, variant w2. -> w0 = 1 if so
+.Lsame_failure:
+    eor w9, w0, w1
+    tst w9, #~TY_CONST
+    b.eq 8f
+    bic w9, w0, #TY_CONST
+    bic w10, w1, #TY_CONST
+    cmp w9, #TY_STRUCT_BASE
+    ccmp w10, #TY_STRUCT_BASE, #0, hs
+    b.lo 9f
+    cmp w10, #(TY_STRUCT_BASE + MAX_STRUCTS)
+    b.hs 9f
+    sub w9, w9, #TY_STRUCT_BASE
+    sub w10, w10, #TY_STRUCT_BASE
+    add x11, x19, #COMP_STRUCTS_OFF
+    add x9, x11, x9, lsl #11
+    add x10, x11, x10, lsl #11
+    ldr w11, [x9, #SDEF_GEN_ID_OFF]
+    ldr w12, [x10, #SDEF_GEN_ID_OFF]
+    cbz w11, 9f
+    cmp w11, w12
+    b.ne 9f
+    ldr w11, [x9, #SDEF_NFIELDS_OFF]
+    add x9, x9, #(SDEF_FIELDS_OFF + SFLD_TY_OFF)
+    add x10, x10, #(SDEF_FIELDS_OFF + SFLD_TY_OFF)
+    mov w12, #0
+1:
+    cmp w12, w11
+    b.hs 8f
+    ldr w13, [x9], #32
+    ldr w14, [x10], #32
+    cmp w12, w2
+    add w12, w12, #1
+    b.eq 1b
+    cmp w13, w14
+    b.eq 1b
+9:
+    mov w0, #0
+    ret
+8:
+    mov w0, #1
+    ret
+
 // =========================================================================
 // Postfix Try Operator (`expr?` and `expr | ?`):
 // Unwraps Ok(v) / Some(v) from a DU enum; otherwise early-returns the DU
@@ -1874,10 +1919,21 @@
     ldr w22, [x25, #SFLD_IDX_OFF] // ok_tag
     ldr w23, [x25, #SFLD_TY_OFF] // ok_payload_ty
 
-    // Record function return type as the enum type
+    // The body returns this value unchanged when it is a failure
+    ldr x1, [x19, #COMP_DECL_RET]
+    sub w1, w1, #1
+    ldr x9, [x19, #COMP_DECL_RET]
+    cbnz x9, 2f
+    ldr w1, [x19, #COMP_FN_RET_TY]
     ldr x9, [x19, #COMP_FN_RET_NPATCH]
-    cbnz x9, 3f
+    cbnz x9, 2f
     str x20, [x19, #COMP_FN_RET_TY]
+    b 3f
+2:
+    mov w0, w20
+    mov w2, w24
+    bl .Lsame_failure
+    cbz w0, .Ltry_err
 3:
     // Emit: ldr x9, [x0, #0] (0xF9400009)
     movz w0, #0x0009

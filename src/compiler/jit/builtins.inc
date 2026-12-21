@@ -1206,12 +1206,35 @@
     b .Lp_gp_checked
 32:
     TOK_EQ_X20 .Ls_f64_matmul, 10
-    cbz w0, 321f
+    cbz w0, 3201f
+    ldr x9, [x19, #COMP_SESSION]
+    cbnz x9, 1f
+    mov x9, #1
+    str x9, [x19, #COMP_NEEDS_GROUP]
+1:
     mov w0, #6
     orr w0, w0, #(4 << 16)
     adrp x1, _rush_asm_f64_matmul@GOTPAGE
     ldr x1, [x1, _rush_asm_f64_matmul@GOTPAGEOFF]
     LOAD_SIG SIG6(TY_F64_BUF, TY_F64_BUF, TY_F64_BUF, SIG_NUM, SIG_NUM, SIG_NUM)
+    b .Lp_gp_checked
+3201:
+    TOK_EQ_X20 .Ls_vec4_dot_many, 13
+    cbz w0, 3202f
+    mov w0, #4
+    orr w0, w0, #(1 << 16)
+    adrp x1, _rush_asm_vec4_dot_many@GOTPAGE
+    ldr x1, [x1, _rush_asm_vec4_dot_many@GOTPAGEOFF]
+    LOAD_SIG SIG4(TY_F64_BUF, TY_F64_BUF, TY_F64_BUF, SIG_NUM)
+    b .Lp_gp_checked
+3202:
+    TOK_EQ_X20 .Ls_vec4_dot4, 9
+    cbz w0, 321f
+    mov w0, #3
+    orr w0, w0, #(1 << 16)
+    adrp x1, _rush_asm_vec4_dot4@GOTPAGE
+    ldr x1, [x1, _rush_asm_vec4_dot4@GOTPAGEOFF]
+    LOAD_SIG SIG3(TY_F64_BUF, TY_F64_BUF, TY_F64_BUF)
     b .Lp_gp_checked
 321:
     TOK_EQ_X20 .Ls_f32_dot, 7

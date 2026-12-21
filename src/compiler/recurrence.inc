@@ -2,7 +2,7 @@
 // resolved branches, not names: two syntactically alike calls can dispatch
 // to different functions or different specializations of the same function.
 //
-//   if n <= k { return n }
+//   if n <= k { return n }           or  if n < k { return n }
 //   return f(n-a) + f(n-b)
 //
 // An optional 'if n <= cutoff' may enclose the two statements or just the
@@ -87,7 +87,10 @@
     b.ne 3f
     ldr w13, [x3, #8]
     bic w14, w13, #0xFFFFE0
-    cmp w14, w9
+    sub w15, w9, #2             // b.ge: written with '<'
+    cmp w14, w15
+    cset x16, eq
+    ccmp w14, w9, #4, ne
     b.ne 9f
     sbfx x14, x13, #5, #19
     add x14, x3, x14, lsl #2
@@ -99,6 +102,8 @@
     cbnz x7, 9f
     mov x7, #1
     ubfx x4, x12, #10, #12
+    subs x4, x4, x16
+    b.lt 9f
     ldp w11, w12, [x3], #8
     cmp w11, w6
     b.ne 9f

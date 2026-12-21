@@ -278,7 +278,11 @@
 26:
     // Outside a function x21..x26 belong to whatever surrounds the loop. A
     // nest with calls borrows them: nothing else outlasts a call for free.
+    // One that ran out of registers does the same.
     ldr x9, [x28, #IR_NCALLS]
+    ldr x10, [x28, #IR_ATTEMPT]
+    and x10, x10, #ATTEMPT_BORROW
+    orr x9, x9, x10
     cbz x9, 3f
     orr x20, x20, #0x07E00000
     mov x9, #1
@@ -334,7 +338,7 @@
     mov w0, w22
     bl .Lir_free_regs
     mov x23, x0
-    cbz x23, .Lir_bail
+    cbz x23, 35f
     // 1. the register of the phi it flows into, through up to four joins
     ldrh w9, [x21, #N_HINT]
     mov w10, #4
@@ -433,6 +437,11 @@
     strh w20, [x9, x24, lsl #1]
     mov w0, w24
     IR_LEAVE
+35:
+    cmp w22, #IR_T_INT
+    cset w9, eq
+    str x9, [x28, #IR_SHORT]
+    b .Lir_bail
 
 // The scan
 .Lir_allocate:
