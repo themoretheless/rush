@@ -1988,8 +1988,10 @@
     // Push struct pointer onto [sp, #-16]! so nested calls cannot clobber it
     EMIT 0xF81F0FE0
 
-    // Compiler stack scratch: [0..31]=inferred[8], [32]=saved TENV_PTR, [40]=saved TENV_N, [48]=saved PENDING_GT
+    // Compiler stack scratch: [0..31]=inferred[8], [32]=saved TENV_PTR,
+    // [40]=saved TENV_N, [48]=saved PENDING_GT, [56]=initialized fields
     sub sp, sp, #64
+    str wzr, [sp, #56]
     mov x0, #-1
     stp x0, x0, [sp, #0]
     stp x0, x0, [sp, #16]
@@ -2010,6 +2012,11 @@
     b.lt .Lpgli_err
     mov w24, w0                 // field_idx
     mov x25, x1                 // field_ty_tok_pos
+    mov w9, #1
+    lsl w9, w9, w24
+    ldr w10, [sp, #56]
+    orr w10, w10, w9
+    str w10, [sp, #56]
     mov w0, #TOK_COLON
     bl .Lmatch
     cbz w0, .Lpgli_shorthand
@@ -2104,7 +2111,6 @@
     b .Lpgli_loop
 
 .Lpgli_done:
-    bl .Ladvance                // consume '}'
     // Verify all type params were inferred and pack into (x1, x2)
     ldr w3, [x22, #GSDEF_NTPARAMS_OFF]
     mov x1, #0
@@ -2134,16 +2140,17 @@
     cmp x0, #0
     b.lt .Lpgli_err_parsed
     mov x21, x0
+    ldr w27, [sp, #56]
     add sp, sp, #64
-    EMIT 0xF84107E0             // ldr x0, [sp], #16
-    add w0, w21, #TY_STRUCT_BASE
-    mov w1, #0
-    b .Lp_done
+    add x22, x19, #COMP_STRUCTS_OFF
+    add x22, x22, x21, lsl #11
+    b .Lpsl_done                // apply the same checks as explicit literals
 
 .Lpgli_err_reject:
     mov x0, #-1
     RUSH_REJECT
 .Lpgli_err_parsed:
+    bl .Ladvance                // consume '}'
     add sp, sp, #64
     EMIT 0xF84107E0
     b .Lp_undef_parsed

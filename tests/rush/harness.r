@@ -23,6 +23,7 @@ struct Ctx {
     aot_obj: str,
     lib_a: str,
     x64_driver: str,
+    x64_print: str,
     tmp: str,
     script_p: str,
     asm1_p: str,
@@ -1071,6 +1072,7 @@ fn run_x64(ctx: Ctx, c: CaseSpec) {
     buf_cstr(cl, "x86_64")
     buf_cstr(cl, ctx.asm1_p)
     buf_cstr(cl, ctx.x64_driver)
+    buf_cstr(cl, ctx.x64_print)
     buf_cstr(cl, "-o")
     buf_cstr(cl, ctx.exe_p)
     let rc_c = run_proc(cl, ctx.out_p, ctx.err_p)
@@ -1252,6 +1254,7 @@ mut ctx = Ctx {
     rush: join_path(build_dir, "rush"),
     aot_obj: join_path(build_dir, "obj/aot_main.o"),
     lib_a: join_path(build_dir, "librush_asm.a"),
+    x64_print: join_path(root_dir, "src/native/x86_64/print.s"),
     x64_driver: join_path(root_dir, "src/compiler/x64/driver.s"),
     tmp: tmp_dir,
     script_p: join_path(tmp_dir, "script.r"),

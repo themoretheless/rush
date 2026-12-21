@@ -773,6 +773,17 @@
     RUSH_REJECT
     b .Lfor_done
 
+// Compare the current x0 against the saved upper bound (slot w22).
+.Lfor_range_cmp:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov w0, w22
+    mov w1, #1
+    bl .Lemit_load_local_reg
+    EMIT 0xEB01001F             // cmp x0, x1
+    ldp x29, x30, [sp], #16
+    ret
+
 .Lfor_range:
     cmp w24, #TY_INT
     b.ne .Lfor_err
@@ -804,10 +815,7 @@
     mov w0, w21
     mov w1, #TY_INT
     bl .Lemit_load_local
-    mov w0, w22
-    mov w1, #1
-    bl .Lemit_load_local_reg
-    EMIT 0xEB01001F             // cmp x0, x1
+    bl .Lfor_range_cmp
     bl .Lcur_word
     lsl x1, x0, #1
     orr x1, x1, #1
@@ -838,29 +846,31 @@
     mov w0, w21
     mov w1, #TY_INT
     bl .Lemit_load_local
+    // Inclusive ranges repeat if i < end, even at INT64_MAX. The
+    // increment and store preserve NZCV until the single back branch.
+    cbz w26, 32f
+    bl .Lfor_range_cmp
+32:
     EMIT 0x91000400             // add x0, x0, #1
     mov w0, w21
     mov w1, #TY_INT
     bl .Lemit_store_local
-    mov w0, w22
-    mov w1, #1
-    bl .Lemit_load_local_reg
-    EMIT 0xEB01001F             // cmp x0, x1
-    movz w0, #0x5400, lsl #16
-    movk w0, #0x000B            // b.lt
-    movz w1, #0x5400, lsl #16
-    movk w1, #0x000D            // b.le
-    cbnz w26, 32f
-    b 33f
-32:
-    mov w0, w1
+    cbnz w26, 33f
+    bl .Lfor_range_cmp
 33:
-    bl .Lemit
+    EMIT 0x5400000B             // b.lt loop_top
     bl .Lcur_word
     sub x0, x0, #1
     mov x1, x23
     mov w2, #1
     bl .Lpatch_word
+    cbz w26, .Lfor_patch_exits
+    // On natural exit only, saturate the observable next value at MAX.
+    EMIT 0xF1000409             // subs x9, x0, #1
+    EMIT 0x9A806120             // csel x0, x9, x0, vs
+    mov w0, w21
+    mov w1, #TY_INT
+    bl .Lemit_store_local
     b .Lfor_patch_exits
 
 // Zero-alloc open-ended range loop: for i in start.. { ... }

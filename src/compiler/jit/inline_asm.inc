@@ -102,6 +102,23 @@
     mov w0, #0
     ret
 
+#ifdef RUSH_CROSS_X64
+// Four-byte instruction, byte count, up to eleven bytes of spelling.
+.const
+.p2align 4
+.Lasm_aliases:
+.macro unary_entry word, n, name
+    .long \word
+    .byte \n
+    .ascii "\name"
+    .balign 16
+.endm
+#define UNARY(op,name,n,word) unary_entry word,n,name
+#include "../inline_unary.inc"
+#undef UNARY
+.Lasm_alias_end:
+.text
+#endif
 .Lasm_emit_str_arm64:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
@@ -162,6 +179,28 @@
     sub x24, x23, x22           // stmt len
     cbz x24, .Lasm64_loop
 
+#ifdef RUSH_CROSS_X64
+    // Keep the five unary spellings accepted by earlier x86 hosts.
+    // Never pass the program string to an external assembler.
+    adrp x25, .Lasm_aliases@PAGE
+    add x25, x25, .Lasm_aliases@PAGEOFF
+.Lasm_alias_next:
+    mov x0, x22
+    mov x1, x24
+    add x2, x25, #5
+    ldrb w3, [x25, #4]
+    bl .Lasm_eq
+    cbz w0, .Lasm_alias_miss
+    ldr w0, [x25]
+    bl .Lemit
+    b .Lasm64_loop
+.Lasm_alias_miss:
+    add x25, x25, #16
+    adrp x9, .Lasm_alias_end@PAGE
+    add x9, x9, .Lasm_alias_end@PAGEOFF
+    cmp x25, x9
+    b.lo .Lasm_alias_next
+#endif
     // Check `.word <val>`
     mov x0, x22
     mov x1, x24

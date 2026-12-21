@@ -1,228 +1,24 @@
 #include "defs.inc"
-
 .section __TEXT,__text,regular,pure_instructions
 .p2align 2
+#include "lexer/keywords.inc"
 
-// static uint32_t classify_keyword(const char *x0_s, size_t x1_len) -> w0 = kind
-// Leaf, zero-memcmp, exact-width loads; preserves x1..x8, x19..x28.
-.Lkw_lookup:
-    cmp x1, #2
-    b.eq .Lkw_2
-    cmp x1, #3
-    b.eq .Lkw_3
-    cmp x1, #4
-    b.eq .Lkw_4
-    cmp x1, #5
-    b.eq .Lkw_5
-    cmp x1, #6
-    b.eq .Lkw_6
-    cmp x1, #8
-    b.eq .Lkw_8
-    mov w0, #TOK_IDENT
-    ret
+// Shared token layout for punctuation, identifiers, numbers, strings and EOF.
+// x25 packs saw_nl in bit zero and the one-based line in the high word.
+.macro store_token
+    add x9, x22, x23, lsl #5
+    str w0, [x9, #TOK_KIND_OFF]
+    str w1, [x9, #TOK_LEN_OFF]
+    str x2, [x9, #TOK_PTR_OFF]
+    str x3, [x9, #TOK_VAL_OFF]
+    str x25, [x9, #TOK_EXTRA_OFF]
+    bic x25, x25, #1
+    add x23, x23, #1
+.endm
 
-.Lkw_2:
-    ldrh w9, [x0]
-    movz w10, #('f' | ('n' << 8))
-    cmp w9, w10
-    mov w0, #TOK_KW_FN
-    b.eq 9f
-    movz w10, #('i' | ('f' << 8))
-    cmp w9, w10
-    mov w0, #TOK_KW_IF
-    b.eq 9f
-    movz w10, #('i' | ('n' << 8))
-    cmp w9, w10
-    mov w0, #TOK_KW_IN
-    b.eq 9f
-    movz w10, #('a' | ('s' << 8))
-    cmp w9, w10
-    mov w0, #TOK_KW_AS
-    b.eq 9f
-    movz w10, #('i' | ('s' << 8))
-    cmp w9, w10
-    mov w0, #TOK_KW_IS
-    b.eq 9f
-    mov w0, #TOK_IDENT
-9:
-    ret
-
-.Lkw_3:
-    ldrh w9, [x0]
-    ldrb w10, [x0, #2]
-    orr w9, w9, w10, lsl #16
-    movz w10, #('l' | ('e' << 8))
-    movk w10, #'t', lsl #16
-    cmp w9, w10
-    mov w0, #TOK_KW_LET
-    b.eq 9f
-    movz w10, #('m' | ('u' << 8))
-    movk w10, #'t', lsl #16
-    cmp w9, w10
-    mov w0, #TOK_KW_MUT
-    b.eq 9f
-    movz w10, #('f' | ('o' << 8))
-    movk w10, #'r', lsl #16
-    cmp w9, w10
-    mov w0, #TOK_KW_FOR
-    b.eq 9f
-    movz w10, #('d' | ('y' << 8))
-    movk w10, #'n', lsl #16
-    cmp w9, w10
-    mov w0, #TOK_KW_DYN
-    b.eq 9f
-    mov w0, #TOK_IDENT
-9:
-    ret
-
-.Lkw_4:
-    ldr w9, [x0]
-    movz w10, #('e' | ('l' << 8))
-    movk w10, #('s' | ('e' << 8)), lsl #16
-    cmp w9, w10
-    mov w0, #TOK_KW_ELSE
-    b.eq 9f
-    movz w10, #('t' | ('r' << 8))
-    movk w10, #('u' | ('e' << 8)), lsl #16
-    cmp w9, w10
-    mov w0, #TOK_KW_TRUE
-    b.eq 9f
-    movz w10, #('e' | ('n' << 8))
-    movk w10, #('u' | ('m' << 8)), lsl #16
-    cmp w9, w10
-    mov w0, #TOK_KW_ENUM
-    b.eq 9f
-    movz w10, #('i' | ('m' << 8))
-    movk w10, #('p' | ('l' << 8)), lsl #16
-    cmp w9, w10
-    mov w0, #TOK_KW_IMPL
-    b.eq 9f
-    movz w10, #('t' | ('y' << 8))
-    movk w10, #('p' | ('e' << 8)), lsl #16
-    cmp w9, w10
-    mov w0, #TOK_KW_TYPE
-    b.eq 9f
-    movz w10, #('l' | ('o' << 8))
-    movk w10, #('o' | ('p' << 8)), lsl #16
-    cmp w9, w10
-    mov w0, #TOK_KW_LOOP
-    b.eq 9f
-    mov w0, #TOK_IDENT
-9:
-    ret
-
-.Lkw_5:
-    ldr w9, [x0]
-    ldrb w10, [x0, #4]
-    orr x9, x9, x10, lsl #32
-    movz x10, #('a' | ('s' << 8))
-    movk x10, #('y' | ('n' << 8)), lsl #16
-    movk x10, #'c', lsl #32
-    cmp x9, x10
-    mov w0, #TOK_KW_ASYNC
-    b.eq 9f
-    movz x10, #('a' | ('w' << 8))
-    movk x10, #('a' << 0 | ('i' << 8)), lsl #16
-    movk x10, #'t', lsl #32
-    cmp x9, x10
-    mov w0, #TOK_KW_AWAIT
-    b.eq 9f
-    movz x10, #('s' | ('p' << 8))
-    movk x10, #('a' | ('w' << 8)), lsl #16
-    movk x10, #'n', lsl #32
-    cmp x9, x10
-    mov w0, #TOK_KW_SPAWN
-    b.eq 9f
-    movz x10, #('w' | ('h' << 8))
-    movk x10, #('i' | ('l' << 8)), lsl #16
-    movk x10, #'e', lsl #32
-    cmp x9, x10
-    mov w0, #TOK_KW_WHILE
-    b.eq 9f
-    movz x10, #('b' | ('r' << 8))
-    movk x10, #('e' | ('a' << 8)), lsl #16
-    movk x10, #'k', lsl #32
-    cmp x9, x10
-    mov w0, #TOK_KW_BREAK
-    b.eq 9f
-    movz x10, #('f' | ('a' << 8))
-    movk x10, #('l' | ('s' << 8)), lsl #16
-    movk x10, #'e', lsl #32
-    cmp x9, x10
-    mov w0, #TOK_KW_FALSE
-    b.eq 9f
-    movz x10, #('m' | ('a' << 8))
-    movk x10, #('t' | ('c' << 8)), lsl #16
-    movk x10, #'h', lsl #32
-    cmp x9, x10
-    mov w0, #TOK_KW_MATCH
-    b.eq 9f
-    movz x10, #('s' | ('c' << 8))
-    movk x10, #('o' | ('p' << 8)), lsl #16
-    movk x10, #'e', lsl #32
-    cmp x9, x10
-    mov w0, #TOK_KW_SCOPE
-    b.eq 9f
-    movz x10, #('t' | ('r' << 8))
-    movk x10, #('a' | ('i' << 8)), lsl #16
-    movk x10, #'t', lsl #32
-    cmp x9, x10
-    mov w0, #TOK_KW_TRAIT
-    b.eq 9f
-    mov w0, #TOK_IDENT
-9:
-    ret
-
-.Lkw_6:
-    ldr w9, [x0]
-    ldrh w10, [x0, #4]
-    orr x9, x9, x10, lsl #32
-    movz x10, #('r' | ('e' << 8))
-    movk x10, #('t' | ('u' << 8)), lsl #16
-    movk x10, #('r' | ('n' << 8)), lsl #32
-    cmp x9, x10
-    mov w0, #TOK_KW_RETURN
-    b.eq 9f
-    movz x10, #('s' | ('t' << 8))
-    movk x10, #('r' | ('u' << 8)), lsl #16
-    movk x10, #('c' | ('t' << 8)), lsl #32
-    cmp x9, x10
-    mov w0, #TOK_KW_STRUCT
-    b.eq 9f
-    movz x10, #('r' | ('e' << 8))
-    movk x10, #('g' | ('i' << 8)), lsl #16
-    movk x10, #('o' | ('n' << 8)), lsl #32
-    cmp x9, x10
-    mov w0, #TOK_KW_REGION
-    b.eq 9f
-    mov w0, #TOK_IDENT
-9:
-    ret
-
-.Lkw_8:
-    ldr x9, [x0]
-    movz x10, #('r' | ('e' << 8))
-    movk x10, #('a' | ('d' << 8)), lsl #16
-    movk x10, #('o' | ('n' << 8)), lsl #32
-    movk x10, #('l' | ('y' << 8)), lsl #48
-    cmp x9, x10
-    mov w0, #TOK_KW_READONLY
-    b.eq 9f
-    movz x10, #('c' | ('o' << 8))
-    movk x10, #('n' | ('t' << 8)), lsl #16
-    movk x10, #('i' | ('n' << 8)), lsl #32
-    movk x10, #('u' | ('e' << 8)), lsl #48
-    cmp x9, x10
-    mov w0, #TOK_KW_CONTINUE
-    b.eq 9f
-    mov w0, #TOK_IDENT
-9:
-    ret
-
-// int _rush_lex(const char *x0_src, size_t x1_len, RushToken **x2_out_toks, size_t *x3_out_cnt)
-// Registers across loop:
-// x19=src, x20=len, x21=pos, x22=toks_buf, x23=tok_cnt, x24=tok_cap,
-// x25=saw_nl, x26=out_toks_ptr, x27=out_cnt_ptr
+// int _rush_lex(src, len, out_tokens, out_count)
+// x19 source, x20 length, x21 cursor, x22 tokens, x23 count, x24 capacity,
+// x26 and x27 output pointers. SIMD scanning belongs to kernels/simd.S.
 .globl _rush_lex
 _rush_lex:
     stp x29, x30, [sp, #-112]!
@@ -237,6 +33,9 @@ _rush_lex:
     mov x20, x1                 // len
     mov x21, #0                 // pos
     mov x23, #0                 // count
+    // Token lengths and source lines must fit the public 32-bit fields.
+    lsr x9, x20, #32
+    cbnz x9, .Llex_err
     lsr x24, x20, #2
     add x24, x24, #64           // proportional initial cap (min 64)
     mov x25, #1
@@ -374,7 +173,7 @@ _rush_lex:
     cmp w10, #9
     b.ls .Llex_number
 
-    // String literal "..."
+    // String literal "\""
     cmp w9, #'"'
     b.eq .Llex_string
 
@@ -448,6 +247,7 @@ _rush_lex:
 .Lemit_or:
     mov w0, #TOK_OR
     b .Lemit_punct2
+
 .Lp_plus:
     cmp w9, #'+'
     b.ne .Lp_minus
@@ -652,14 +452,7 @@ _rush_lex:
     add x21, x10, #1            // advance past closing quote
     cmp x23, x24
     b.hs 1f
-    add x9, x22, x23, lsl #5
-    str w0, [x9, #TOK_KIND_OFF]
-    str w1, [x9, #TOK_LEN_OFF]
-    str x2, [x9, #TOK_PTR_OFF]
-    str x3, [x9, #TOK_VAL_OFF]
-    str x25, [x9, #TOK_EXTRA_OFF]
-    bic x25, x25, #1
-    add x23, x23, #1
+    store_token
     add x25, x25, x12, lsl #32
     b .Llex_next
 1:
@@ -775,8 +568,7 @@ _rush_lex:
     sub w13, w12, #'0'
     cmp w13, #9
     b.hi .Lnum_chk_dot
-    mul x10, x10, x11
-    add x10, x10, x13
+    madd x10, x10, x11, x13
     add x9, x9, #1
     b .Lnum_int_loop
 .Lnum_chk_dot:
@@ -887,82 +679,37 @@ _rush_lex:
     mov x21, x9
     b .Lemit_tok_next
 
-// Inline zero-spill token emit fast path -> jumps to .Llex_next
+// No spills on ordinary tokens. All growth goes through one cold path.
 .Lemit_tok_next:
     cmp x23, x24
     b.hs .Lemit_grow_next
-    add x9, x22, x23, lsl #5
-    str w0, [x9, #TOK_KIND_OFF]
-    str w1, [x9, #TOK_LEN_OFF]
-    str x2, [x9, #TOK_PTR_OFF]
-    str x3, [x9, #TOK_VAL_OFF]
-    str x25, [x9, #TOK_EXTRA_OFF]
-    bic x25, x25, #1
-    add x23, x23, #1
+    store_token
     b .Llex_next
 .Lemit_grow_next:
-    str w0, [sp, #96]
-    str w1, [sp, #100]
-    str x2, [sp, #104]
-    mov x28, x3
-    lsl x24, x24, #1
-    mov x0, x22
-    lsl x1, x24, #5
-    bl _realloc
-    cbz x0, .Llex_err_free
-    mov x22, x0
-    ldr w0, [sp, #96]
-    ldr w1, [sp, #100]
-    ldr x2, [sp, #104]
-    mov x3, x28
-    add x9, x22, x23, lsl #5
-    str w0, [x9, #TOK_KIND_OFF]
-    str w1, [x9, #TOK_LEN_OFF]
-    str x2, [x9, #TOK_PTR_OFF]
-    str x3, [x9, #TOK_VAL_OFF]
-    str x25, [x9, #TOK_EXTRA_OFF]
-    bic x25, x25, #1
-    add x23, x23, #1
+    bl .Lemit_tok
     b .Llex_next
 
-// static void emit_tok(w0=kind, w1=len, x2=ptr, x3=val_or_hash) using x22..x25 (for EOF / str overflow)
 .Lemit_tok:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x28, [sp, #32]
-    mov w19, w0
-    mov w20, w1
-    mov x21, x2
-    mov x28, x3
-
     cmp x23, x24
     b.lo .Let_write
-    lsl x24, x24, #1
+    // Doubling capacity and multiplying by TOK_SIZE must not wrap.
+    lsr x9, x24, #58
+    cbnz x9, .Llex_err_free
+    stp x0, x1, [sp, #-48]!
+    stp x2, x3, [sp, #16]
+    str x30, [sp, #32]
     mov x0, x22
-    lsl x1, x24, #5
+    lsl x1, x24, #6
     bl _realloc
-    cbnz x0, 9f
-    // The previous allocation survives realloc failure. Abort before
-    // the next token can use the inflated capacity on that allocation.
-    ldp x21, x28, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
-    b .Llex_err_free
-9:
-    mov x22, x0
+    mov x9, x0
+    ldr x30, [sp, #32]
+    ldp x2, x3, [sp, #16]
+    ldp x0, x1, [sp], #48
+    cbz x9, .Llex_err_free
+    mov x22, x9
+    lsl x24, x24, #1
 .Let_write:
-    add x9, x22, x23, lsl #5
-    str w19, [x9, #TOK_KIND_OFF]
-    str w20, [x9, #TOK_LEN_OFF]
-    str x21, [x9, #TOK_PTR_OFF]
-    str x28, [x9, #TOK_VAL_OFF]
-    str x25, [x9, #TOK_EXTRA_OFF] // writes saw_nl (lo32) + line (hi32)
-    bic x25, x25, #1            // consume saw_nl, preserve cur_line
-    add x23, x23, #1
-    ldp x21, x28, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    store_token
     ret
 
 .Llex_err_free:

@@ -242,3 +242,13 @@ impl Producer for IntP { type Item = int
  fn produce(self) -> int { return self.x } }
 fn bad<P: Producer>(p: P) -> P::Missing { return p.produce() }
 bad(IntP { x: 1 })
+=== case: reject_missing_dyn_field | mode: fail_both | eval: 1
+trait Reader { fn read(self) -> int }
+struct Service { source: dyn Reader }
+let service = Service {}
+service.source.read()
+=== case: reject_missing_dyn_field_inferred | mode: fail_both | eval: 1
+trait Reader { fn read(self) -> int }
+struct Service<T> { source: dyn Reader, value: T }
+let service = Service { value: 1 }
+service.source.read()

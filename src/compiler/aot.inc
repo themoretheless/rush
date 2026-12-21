@@ -160,7 +160,7 @@ Laot_call: .asciz "bl _rush_%s\n"
 Laot_ref:  .asciz "adrp x0, Lrush_str%u@PAGE\nadd x0,x0,Lrush_str%u@PAGEOFF\n"
 Laot_data: .asciz ".section __TEXT,__const\n.p2align 3\nLrush_str%u:\n.quad %llu\n"
 Laot_byte: .asciz ".byte %u\n"
-Laot_desc: .asciz ".section __DATA_CONST,__const\n.p2align 3\n.globl _rush_aot_program\n_rush_aot_program:\n.quad Lrush_entry,%u,%u,0,%u,0,%u\n"
+Laot_desc: .asciz ".section __DATA_CONST,__const\n.p2align 3\n.globl _rush_aot_program\n_rush_aot_program:\n.quad Lrush_entry,%u,%u,0,%u,%u,0,0\n"
 Laot_unknown: .asciz "rush-asm: unresolved AOT helper or relocation\n"
 
 .text
@@ -393,8 +393,12 @@ Laot_unknown: .asciz "rush-asm: unresolved AOT helper or relocation\n"
     ldr x10, [x19, #COMP_NEEDS_GROUP]
     mov x11, #3
     sub x11, x11, x10, lsl #1
+    // AOT modes never use the constant-result slot. Store CLI flags
+    // there, leaving a complete null symbol-table pair in the descriptor.
     ldr x12, [x19, #COMP_AOT]
-    and x12, x12, #4
+    and x12, x12, #12           // --status and the AOT format marker
+    ldr x13, [x19, #COMP_CODE_MODE]
+    orr x12, x12, x13, lsl #12
     stp x11, x12, [sp, #16]
     AOT_PRINT Laot_desc
     mov x0, #0

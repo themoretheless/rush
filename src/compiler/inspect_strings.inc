@@ -1,0 +1,13 @@
+// Shared CLI module inspection JSON fragments.
+.Ls_insp_0:         .asciz "{\"structs\":["
+.Ls_insp_1:         .asciz "{\"name\":\""
+.Ls_insp_2:         .asciz "\",\"fields\":["
+.Ls_insp_3:         .asciz "],\"functions\":["
+.Ls_insp_4:         .asciz "\",\"async\":"
+.Ls_insp_true:      .asciz "true}"
+.Ls_insp_false:     .asciz "false}"
+.Ls_insp_end:       .asciz "]}\n"
+.Ls_insp_qcomma:    .asciz "\",\""
+.Ls_insp_quote:     .asciz "\""
+.Ls_insp_comma:     .asciz ","
+.Ls_insp_rbr:       .asciz "]}"

@@ -47,9 +47,11 @@ _rush_stack_limit:
     ldp x29, x30, [sp], #32
     ret
 
+#ifndef RUSH_AOT_ONLY
 .globl _rush_asm_compile
 _rush_asm_compile:
     mov w3, #0
+#endif
 .Lcompile:
     stp x29, x30, [sp, #-80]!
     mov x29, sp
@@ -355,6 +357,7 @@ _rush_asm_compile:
     bl .Lreduce_recurrences
     ldr x9, [x19, #COMP_ERR]
     cbnz x9, .Lcmp_jit_err
+#ifndef RUSH_AOT_ONLY
     ldr x9, [x19, #COMP_AOT]
     cbnz x9, .Lcmp_assembly
     // Switch W^X to RX & flush I-cache
@@ -508,7 +511,7 @@ _rush_asm_compile:
     bl .Lcomp_release
     mov x0, x23
     b .Lcmp_ret
-
+#endif
 .Lcmp_assembly:
     bl .Laot_output
     mov x23, x0

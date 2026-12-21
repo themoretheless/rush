@@ -145,3 +145,36 @@ let t7 = spawn { work(7, n) }
 let t8 = spawn { work(8, n) }
 let r = await t1 + await t2 + await t3 + await t4 + await t5 + await t6 + await t7 + await t8
 r + work(9, n)
+=== case: readonly_struct_array_spawn_mut_rejected | mode: fail_both | eval: 1
+readonly struct P { x: int, y: int }; mut a = array(2, P { x: 1, y: 2 }); scope { let t1 = spawn { a[0] = P { x: 10, y: 20 }; 1 }; let t2 = spawn { a[0].x }; await(t1) + await(t2) }
+=== case: readonly_struct_array_par_for_mut_rejected | mode: fail_both | eval: 1
+readonly struct P { x: int, y: int }; mut a = array(2, P { x: 1, y: 2 }); par_for(0, 2, i => { a[i] = P { x: i, y: i } })
+=== case: readonly_struct_array_mutex_writers | mode: jit_aot | flags: --threads 4 | expect: 3005
+readonly struct P { x: int, y: int }
+mut a = array(2, P { x: 1, y: 2 })
+let m = mutex(a)
+let t1 = spawn {
+  mut i = 0
+  while i < 500 {
+    m.lock(arr => {
+      let cur = arr[0]
+      arr[0] = P { x: cur.x + 1, y: cur.y + 2 }
+      0
+    })
+    i += 1
+  }
+  1
+}
+let t2 = spawn {
+  mut i = 0
+  while i < 500 {
+    m.lock(arr => {
+      let cur = arr[0]
+      arr[0] = P { x: cur.x + 1, y: cur.y + 2 }
+      0
+    })
+    i += 1
+  }
+  1
+}
+await(t1) + await(t2) + m.lock(arr => arr[0].x + arr[0].y)

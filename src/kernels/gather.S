@@ -40,7 +40,7 @@ _rush_io_gather8:
     // High 32 bits optionally give the first logical row ID.
     tbnz x3, #63, Lg_bad
     lsr x9, x3, #32
-    fmov d1, x9
+    fmov d4, x9
     mov w3, w3
     cbz x3, Lg_bad
     tbnz x3, #31, Lg_bad
@@ -63,7 +63,7 @@ _rush_io_gather8:
 Lg_row:
     cbz x4, Lg_done
     ldr x14, [x2], #8
-    fmov x12, d1
+    fmov x12, d4
     sub x14, x14, x12
     cmp x14, x10
     b.hs Lg_bad
@@ -113,16 +113,70 @@ Lg_tiny:
     strh w17, [x13, x14]
     b Lg_next
 Lg_wide:
+    cmp x14, #64
+    b.hs Lg_wide_blocks
+    cmp x14, #32
+    b.hi Lg_wide_medium
+    // First and last vectors cover 17..32 bytes without passing the span end.
     sub x14, x14, #16
-    mov x17, #0
-1:
-    ldr q0, [x15, x17]
-    str q0, [x13, x17]
-    add x17, x17, #16
-    cmp x17, x14
-    b.lo 1b
+    ldr q0, [x15]
+    str q0, [x13]
     ldr q0, [x15, x14]
     str q0, [x13, x14]
+    // Duplicate the epilogue so this hot path falls through.
+    mov x13, x16
+    subs x11, x11, #1
+    b.ne Lg_item
+    b Lg_row
+Lg_wide_medium:
+    // Four overlapping vectors cover 33..63 bytes.
+    sub x17, x14, #32
+    sub x14, x14, #16
+    ldr q0, [x15]
+    str q0, [x13]
+    ldr q0, [x15, #16]
+    str q0, [x13, #16]
+    ldr q0, [x15, x17]
+    str q0, [x13, x17]
+    ldr q0, [x15, x14]
+    str q0, [x13, x14]
+    b Lg_next
+    // Keep the 64-byte copy loop on a fetch boundary.
+    .p2align 4
+Lg_wide_blocks:
+2:
+    ldp q0, q1, [x15], #32
+    ldp q2, q3, [x15], #32
+    stp q0, q1, [x13], #32
+    stp q2, q3, [x13], #32
+    sub x14, x14, #64
+    cmp x14, #64
+    b.hs 2b
+    cbz x14, Lg_next
+    cmp x14, #32
+    b.hi Lg_wide_block_medium
+    cmp x14, #16
+    b.ls Lg_wide_block_tail
+    ldr q0, [x15]
+    str q0, [x13]
+Lg_wide_block_tail:
+    // End at the span boundary, overlapping only bytes already copied.
+    sub x17, x14, #16
+    ldr q0, [x15, x17]
+    str q0, [x13, x17]
+    b Lg_next
+Lg_wide_block_medium:
+    sub x17, x14, #32
+    sub x14, x14, #16
+    ldr q0, [x15]
+    str q0, [x13]
+    ldr q0, [x15, #16]
+    str q0, [x13, #16]
+    ldr q0, [x15, x17]
+    str q0, [x13, x17]
+    ldr q0, [x15, x14]
+    str q0, [x13, x14]
+    b Lg_next
 Lg_next:
     mov x13, x16
     subs x11, x11, #1
@@ -193,6 +247,8 @@ Lconcat_one:
     add x12, x2, x12
     add x14, x0, x1
     mov x1, x13
+    cmp x11, #16
+    b.hi Lconcat_wide
     cmp x11, #8
     b.hs Lconcat_long
     tbz x11, #2, Lconcat_short
@@ -204,15 +260,45 @@ Lconcat_one:
     b Lconcat_next
 Lconcat_long:
     sub x11, x11, #8
-    mov x13, #0
+    ldr x15, [x12]
+    ldr x16, [x12, x11]
+    str x15, [x14]
+    str x16, [x14, x11]
+    b Lconcat_next
+Lconcat_wide:
+    cmp x11, #32
+    b.hi Lconcat_blocks
+    sub x11, x11, #16
+    ldr q0, [x12]
+    ldr q1, [x12, x11]
+    str q0, [x14]
+    str q1, [x14, x11]
+    b Lconcat_next
+Lconcat_blocks:
+    cmp x11, #64
+    b.lo Lconcat_vectors
 1:
-    ldr x15, [x12, x13]
-    str x15, [x14, x13]
-    add x13, x13, #8
-    cmp x13, x11
-    b.lo 1b
-    ldr x15, [x12, x11]
-    str x15, [x14, x11]
+    ldp q0, q1, [x12], #32
+    ldp q2, q3, [x12], #32
+    stp q0, q1, [x14], #32
+    stp q2, q3, [x14], #32
+    sub x11, x11, #64
+    cmp x11, #64
+    b.hs 1b
+    cbz x11, Lconcat_next
+Lconcat_vectors:
+    cmp x11, #16
+    b.ls Lconcat_tail
+    ldr q0, [x12], #16
+    str q0, [x14], #16
+    sub x11, x11, #16
+    b Lconcat_vectors
+Lconcat_tail:
+    // Overlap only bytes already copied; the final access ends at the span boundary.
+    add x12, x12, x11
+    add x14, x14, x11
+    ldr q0, [x12, #-16]
+    str q0, [x14, #-16]
     b Lconcat_next
 Lconcat_short:
     cbz x11, Lconcat_next

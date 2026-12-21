@@ -71,7 +71,9 @@
 #include "constants.inc"
 #include "session.inc"
 
+#ifndef RUSH_AOT_ONLY
 #include "jit/execution.inc"
+#endif
 #include "jit/cache.inc"
 #include "jit/debug.inc"
 #include "jit/inline_asm.inc"

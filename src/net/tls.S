@@ -62,6 +62,7 @@
     HOST_SYMBOL SSL_select_next_proto
     HOST_SYMBOL SSL_get0_alpn_selected
     HOST_SYMBOL ERR_clear_error
+    HOST_SYMBOL ERR_peek_last_error
     HOST_SYMBOL BIO_new_mem_buf
     HOST_SYMBOL BIO_free
     HOST_SYMBOL PEM_read_bio_X509
@@ -259,6 +260,51 @@ _rush_alpn_intern:
     mov x0, #0
     ret
 
+// For contexts only, the auxiliary word is zero before first use, -2
+// while configuring and -1 after failure. Positive values freeze the
+// configuration and count outstanding SSL_new calls above a base of one.
+// No table lock spans an OpenSSL call. w3 = 0 for configure, 1 for start.
+.Ltls_context_acquire:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl .Ltls_lock
+    bl .Ltls_get
+    cbz x0, 4f
+    cmp x1, #4
+    b.hs 3f
+    ldr x9, [x2, #24]
+    cbnz w3, 1f
+    cbnz x9, 3f
+    mov x9, #-2
+    b 2f
+1:  tbnz x9, #63, 3f
+    cmp x9, #0
+    cinc x9, x9, eq
+    add x9, x9, #1
+2:  str x9, [x2, #24]
+    b 4f
+3:  mov x0, #0
+4:  bl .Ltls_unlock
+    ldp x29, x30, [sp], #16
+    ret
+
+// x0 = result (preserved), x1 = slot. A failed setter may already have
+// installed part of a chain. Permit only disposal of that context.
+.Ltls_context_release:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl .Ltls_lock
+    ldr x9, [x1, #24]
+    tbnz x9, #63, 1f
+    sub x9, x9, #1
+    b 2f
+1:  cmp x0, #0
+    csetm x9, ne
+2:  str x9, [x1, #24]
+    bl .Ltls_unlock
+    ldp x29, x30, [sp], #16
+    ret
+
 // Validate nonempty NUL-terminated strings from Rush.
 .Ltls_cstr:
     cbz x0, .Ltls_null
@@ -393,12 +439,14 @@ _rush_io_tls_start:
     mov x22, #0
     lsr x9, x20, #31
     cbnz x9, .Lstart_error
-    bl .Ltls_get
+    mov w3, #1
+    bl .Ltls_context_acquire
     cbz x0, .Lstart_error
-    cmp x1, #4
-    b.hs .Lstart_error
+    str x2, [sp, #48]
     mov x19, x1
     bl Lcall_SSL_new
+    ldr x1, [sp, #48]
+    bl .Ltls_context_release
     cbz x0, .Lstart_error
     mov x22, x0
     mov w1, w20
@@ -565,10 +613,15 @@ _rush_io_tls_free:
     cbz x0, .Lfree_bad
     mov x19, x0                 // ssl_or_ctx
     mov x20, x1                 // kind
-    ldr x15, [x2, #24]          // fd_or_aux
+    cmp x20, #4
+    b.eq 2f
+    ldr x15, [x2, #24]
+    add x15, x15, #1
+    cmp x15, #2                 // idle states -1, 0, 1
+    b.hi .Lfree_bad
+2:
     stp xzr, xzr, [x2]
     stp xzr, xzr, [x2, #16]
-    str x15, [sp, #32]
     bl .Ltls_unlock
     cmp x20, #4
     b.ne 1f
@@ -609,25 +662,40 @@ _rush_io_tls_alpn:
     mov x20, x0                 // cstr
 
     mov x0, x19
-    bl .Ltls_get
-    cbz x0, .Lalpn_bad
-    mov x19, x0                 // ssl_or_ctx
-    mov x22, x1                 // kind
+    mov w3, #0
+    bl .Ltls_context_acquire
+    cbz x0, .Lalpn_try_ssl
+    mov x19, x0                 // ctx
     mov x23, x2                 // entry*
-
-    cmp x22, #4
-    b.eq .Lalpn_ssl
     mov x0, x20
     mov x1, x21
     bl _rush_alpn_intern
-    cbz x0, .Lalpn_bad
+    cbz x0, .Lalpn_ctx_bad
     mov x2, x0
     mov x0, x19
     adrp x1, .Ltls_alpn_cb@PAGE
     add x1, x1, .Ltls_alpn_cb@PAGEOFF
     bl Lcall_SSL_CTX_set_alpn_select_cb
     mov x0, #0
+    mov x1, x23
+    bl .Ltls_context_release
     b .Lalpn_done
+
+.Lalpn_ctx_bad:
+    // ALPN interning failed before mutating SSL_CTX; restore idle state 0.
+    mov x0, #0
+    mov x1, x23
+    bl .Ltls_context_release
+    b .Lalpn_bad
+
+.Lalpn_try_ssl:
+    mov x0, x19
+    bl .Ltls_get
+    cbz x0, .Lalpn_bad
+    cmp x1, #4
+    b.ne .Lalpn_bad
+    mov x19, x0                 // ssl
+    b .Lalpn_ssl
 
 .Lalpn_ssl:
     add x0, sp, #64
@@ -844,6 +912,32 @@ _rush_io_tls_net:
     ldr x0, [x0, #BUF_DATA_OFF]
     ret
 
+// Read a single certificate. Only PEM_R_NO_START_LINE is normal EOF.
+// Returning -22 on any other parse error prevents accepting a valid
+// prefix of a malformed CA bundle or identity chain.
+.Ltls_next_certificate:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x0, [sp, #16]
+    bl Lcall_ERR_clear_error
+    ldr x0, [sp, #16]
+    mov x1, #0
+    adr x2, .Ltls_null
+    mov x3, #0
+    bl Lcall_PEM_read_bio_X509
+    cbnz x0, 1f
+    bl Lcall_ERR_peek_last_error
+    mov w9, #108
+    movk w9, #(9 << 7), lsl #16  // OpenSSL 3 ERR_PACK(ERR_LIB_PEM,0,108)
+    cmp w0, w9
+    b.ne 2f
+    bl Lcall_ERR_clear_error
+    mov x0, #0
+1:  ldp x29, x30, [sp], #32
+    ret
+2:  mov x0, #-22
+    b 1b
+
 // .Ltls_load_pem_certs_to_store(x0=ctx, x1=ptr, x2=len) -> 0 or -22
 .Ltls_load_pem_certs_to_store:
     stp x29, x30, [sp, #-64]!
@@ -864,10 +958,8 @@ _rush_io_tls_net:
     mov w22, #0                 // count
 .Lpcs_loop:
     mov x0, x20
-    mov x1, #0
-    adr x2, .Ltls_null
-    mov x3, #0
-    bl Lcall_PEM_read_bio_X509
+    bl .Ltls_next_certificate
+    tbnz x0, #63, .Lpcs_free_bio
     cbz x0, .Lpcs_end
     mov x19, x0                 // x509
     mov x0, x21
@@ -876,11 +968,11 @@ _rush_io_tls_net:
     mov w23, w0
     mov x0, x19
     bl Lcall_X509_free
-    cbz w23, .Lpcs_loop
+    cmp w23, #1
+    b.ne .Lpcs_free_bio
     add w22, w22, #1
     b .Lpcs_loop
 .Lpcs_end:
-    bl Lcall_ERR_clear_error
     mov x0, x20
     bl Lcall_BIO_free
     cbz w22, .Lpcs_err
@@ -914,10 +1006,8 @@ _rush_io_tls_net:
     cbz x0, .Lpid_err
     mov x20, x0                 // cert_bio
     // Leaf certificate
-    mov x1, #0
-    adr x2, .Ltls_null
-    mov x3, #0
-    bl Lcall_PEM_read_bio_X509
+    bl .Ltls_next_certificate
+    tbnz x0, #63, .Lpid_free_cbio
     cbz x0, .Lpid_free_cbio
     mov x23, x0
     mov x0, x19
@@ -931,10 +1021,8 @@ _rush_io_tls_net:
     // Extra chain certificates
 .Lpid_chain:
     mov x0, x20
-    mov x1, #0
-    adr x2, .Ltls_null
-    mov x3, #0
-    bl Lcall_PEM_read_bio_X509
+    bl .Ltls_next_certificate
+    tbnz x0, #63, .Lpid_free_cbio
     cbz x0, .Lpid_chain_done
     mov x23, x0
     mov x0, x19
@@ -947,7 +1035,6 @@ _rush_io_tls_net:
     bl Lcall_X509_free
     b .Lpid_free_cbio
 .Lpid_chain_done:
-    bl Lcall_ERR_clear_error
     mov x0, x20
     bl Lcall_BIO_free
     // Private key
@@ -1095,7 +1182,7 @@ _rush_io_tls_make_mem:
 // io_tls_set_identity(ctx_handle, cert_buf, cert_len, key_buf, key_len) -> 0 or -22
 .globl _rush_io_tls_set_identity
 _rush_io_tls_set_identity:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -1105,27 +1192,32 @@ _rush_io_tls_set_identity:
     mov x21, x2
     mov x22, x3
     mov x23, x4
-    mov x0, x19
-    bl .Ltls_get
+    mov w3, #0
+    bl .Ltls_context_acquire
     cbz x0, .Lsi_err
-    cmp x1, #4
-    b.hs .Lsi_err
+    str x2, [sp, #64]
     mov x24, x0                 // ctx
     mov x0, x20
     mov x1, x21
     bl .Ltls_buf_slice
-    cbz x0, .Lsi_err
+    cbz x0, .Lsi_bad
     mov x20, x0                 // cert_ptr
     mov x0, x22
     mov x1, x23
     bl .Ltls_buf_slice
-    cbz x0, .Lsi_err
+    cbz x0, .Lsi_bad
     mov x3, x0                  // key_ptr
     mov x0, x24
     mov x1, x20
     mov x2, x21
     mov x4, x23
     bl .Ltls_load_pem_identity
+    b .Lsi_release
+.Lsi_bad:
+    mov x0, #-22
+.Lsi_release:
+    ldr x1, [sp, #64]
+    bl .Ltls_context_release
     b .Lsi_done
 .Lsi_err:
     mov x0, #-22
@@ -1133,33 +1225,33 @@ _rush_io_tls_set_identity:
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #80
     ret
 
 // io_tls_set_client_ca(ctx_handle, ca_buf, ca_len, require_client_cert) -> 0 or -22
 .globl _rush_io_tls_set_client_ca
 _rush_io_tls_set_client_ca:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     mov x19, x1                 // ca_buf
     mov x20, x2                 // ca_len
     mov x21, x3                 // require
-    bl .Ltls_get
+    mov w3, #0
+    bl .Ltls_context_acquire
     cbz x0, .Lsc_err
-    cmp x1, #4
-    b.hs .Lsc_err
+    str x2, [sp, #48]
     mov x22, x0                 // ctx
     mov x0, x19
     mov x1, x20
     bl .Ltls_buf_slice
-    cbz x0, .Lsc_err
+    cbz x0, .Lsc_bad
     mov x1, x0
     mov x0, x22
     mov x2, x20
     bl .Ltls_load_pem_certs_to_store
-    cbnz x0, .Lsc_err
+    cbnz x0, .Lsc_release
     mov x0, x22
     mov w9, #1                  // SSL_VERIFY_PEER
     mov w10, #3                 // SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT
@@ -1168,13 +1260,19 @@ _rush_io_tls_set_client_ca:
     mov x2, #0
     bl Lcall_SSL_CTX_set_verify
     mov x0, #0
+    b .Lsc_release
+.Lsc_bad:
+    mov x0, #-22
+.Lsc_release:
+    ldr x1, [sp, #48]
+    bl .Ltls_context_release
     b .Lsc_done
 .Lsc_err:
     mov x0, #-22
 .Lsc_done:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #64
     ret
 
 // io_tls_peer_cert(session_handle, out_der_buf, max_len) -> der_len, 0 if none, -106 if small, -22 bad

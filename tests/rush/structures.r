@@ -864,6 +864,21 @@ fn llm_accel_views_and_matvec() -> int {
   iv[1] = 987654321
   assert_eq(u8_as_i64(raw, 16, 2)[1], 987654321)
 
+  // Distinct descriptors may still overlap. Reject before clearing the
+  // output, but allow a destination immediately after the active input.
+  mut mat_raw = u8_buf(96)
+  mut left = u8_as_f64(mat_raw, 0, 4)
+  mut right = u8_as_f64(mat_raw, 32, 4)
+  mut shifted = u8_as_f64(mat_raw, 24, 4)
+  mut adjacent = u8_as_f64(mat_raw, 64, 4)
+  buf_fill(left, 1.0)
+  buf_fill(right, 2.0)
+  assert_eq(f64_matmul(left, right, shifted, 2, 2, 2), 0)
+  assert_eq(left[3], 1.0)
+  assert_eq(right[0], 2.0)
+  assert_eq(f64_matmul(left, right, adjacent, 2, 2, 2), 1)
+  assert_eq(adjacent[3], 4.0)
+
   // Small f32_matvec + overlap rejection
   let w = f32_buf[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
   let x = f32_buf[1.0, 0.5, -1.0]
@@ -977,6 +992,7 @@ fn llm_accel_ops_and_quant() -> int {
   assert_eq(dst_a[4], 6.0)
 
   mut rp0 = f32_buf[1.0, 0.0, 0.0, 1.0]
+  assert_eq(f32_rope(rp0, 4294967296, 4294967296, 0, 10000.0, 0), 0)
   assert_eq(f32_rope(rp0, 1, 4, 0, 10000.0, 0), 1)
   assert(abs(rp0[0] - 1.0) < 0.0001 && abs(rp0[3] - 1.0) < 0.0001)
   mut rp1 = f32_buf[1.0, 0.0, 0.0, 1.0]

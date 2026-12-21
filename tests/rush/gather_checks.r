@@ -30,6 +30,29 @@ fn check_gather() -> int {
   if io_gather8(raw,slots,ids,1,1,out,x,y)!= -22 {return 20}
   slots[0]= -1
   if io_gather8(raw,slots,ids,0,1,out,x,y)!= -22 {return 6}
+  mut bigraw=u8_buf(16640)
+  mut bigout=u8_buf(16651)
+  mut bigslots=i64_buf(258)
+  mut bigids=i64_buf(256)
+  mut bigx=i64_buf(256)
+  mut bigy=i64_buf(256)
+  for i in irange(0,16640) {bigraw[i]=(i*73+19)&255}
+  buf_fill(bigout,90)
+  bigslots[0]=1;bigslots[1]=0
+  for i in irange(0,256) {bigslots[i+2]=((i*65)<<32)+65;bigids[i]=i;bigx[i]= -1;bigy[i]= -1}
+  if io_gather8(bigraw,bigslots,bigids,0,256,bigout,bigx,bigy)!=16640 {return 33}
+  for i in irange(0,256) {
+    if bigx[i]!=i*65 || bigy[i]!=65 || io_compare(bigout,i*65,bigraw,i*65,65)!=0 {return 34}
+  }
+  bigslots[257]=(16640<<32)+1
+  buf_fill(bigout,90)
+  for i in irange(0,256) {bigx[i]= -1;bigy[i]= -1}
+  if io_gather8(bigraw,bigslots,bigids,0,256,bigout,bigx,bigy)!= -22 {return 35}
+  for i in irange(0,255) {
+    if bigx[i]!=i*65 || bigy[i]!=65 || io_compare(bigout,i*65,bigraw,i*65,65)!=0 {return 36}
+  }
+  if bigx[255]!= -1 || bigy[255]!= -1 {return 37}
+  for i in irange(16575,16651) {if bigout[i]!=90 {return 38}}
   for n in irange(1,65) {
     if io_ramp64(ids,0,65,2,4,n)!=65 {return 7}
     for k in irange(0,65) {if ids[k]!=2+4*(k%n) {return 8}}
@@ -45,6 +68,24 @@ fn check_gather() -> int {
     if io_compare(out,pos,raw,j,j)!=0 {return 12}
     pos+=j
   }
+  mut large=u8_buf(1040)
+  mut copied=u8_buf(1040)
+  mut span=i64_buf(1)
+  for j in irange(0,len(large)) {large[j]=(j*73+19)&255}
+  for n in irange(0,1025) {
+    let src_off=n&15
+    let dst_off=15-src_off
+    buf_fill(copied,90)
+    span[0]=(src_off<<32)+n
+    if io_concat8(copied,dst_off,large,span)!=dst_off+n {return 21}
+    if io_compare(copied,dst_off,large,src_off,n)!=0 {return 22}
+    for j in irange(0,dst_off) {if copied[j]!=90 {return 23}}
+    for j in irange(dst_off+n,len(copied)) {if copied[j]!=90 {return 24}}
+  }
+  span[0]=(16<<32)+1025
+  if io_concat8(copied,0,large,span)!= -22 {return 25}
+  span[0]=1025
+  if io_concat8(copied,16,large,span)!= -22 {return 26}
   mut b=u8_buf(161)
   mut needle=u8_buf(3)
   needle[0]=97;needle[1]=57;needle[2]=95

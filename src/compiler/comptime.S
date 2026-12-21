@@ -41,14 +41,15 @@
 .Lct_p_P:         .asciz "P"
 .Lct_p_R:         .asciz "R"
 .Lct_p_B:         .asciz "B"
+#include "comptime_builders.inc"
 .Lct_body_db:
-    .asciz "pub fn ${T}_builder(seed: $T) -> $T { return $T { comptime for f in @fields(T) { ${f.name}: seed.${f.name}, } } }\ncomptime for f in @fields(T) {\n  pub fn ${T}_with_${f.name}(mut b: $T, v: ${f.type}) -> $T { b.${f.name} = v; return b }\n}\npub fn ${T}_build(mut b: $T) -> $T { return b }\n"
+    .asciz CT_BUILDER
 .Lct_body_db_as:
-    .asciz "pub fn ${P}_builder(seed: $T) -> $T { return $T { comptime for f in @fields(T) { ${f.name}: seed.${f.name}, } } }\ncomptime for f in @fields(T) {\n  pub fn ${P}_with_${f.name}(mut b: $T, v: ${f.type}) -> $T { b.${f.name} = v; return b }\n}\npub fn ${P}_build(mut b: $T) -> $T { return b }\n"
+    .asciz CT_BUILDER_AS
 .Lct_body_db_with:
-    .asciz "pub fn ${P}_from(seed: $T) -> $T { return $T { comptime for f in @fields(T) { ${f.name}: seed.${f.name}, } } }\ncomptime for f in @fields(T) {\n  pub fn ${P}_with_${f.name}(mut b: $T, v: ${f.type}) -> $T { b.${f.name} = v; return b }\n}\npub fn ${P}_build(mut b: $T) -> $R { return $B(b) }\n"
+    .asciz CT_BUILDER_WITH
 .Lct_body_db_def:
-    .asciz "pub fn ${P}_builder() -> $T { return $T { comptime for f in @fields(T) { ${f.name}: @default(f.type), } } }\ncomptime for f in @fields(T) {\n  pub fn ${P}_with_${f.name}(mut b: $T, v: ${f.type}) -> $T { b.${f.name} = v; return b }\n}\npub fn ${P}_build(mut b: $T) -> $T { return b }\n"
+    .asciz CT_BUILDER_DEF
 
 // Macro descriptor layout (192 bytes each, up to 128 macros = 24576 bytes):
 #define CT_M_NAME_PTR   0

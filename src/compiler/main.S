@@ -31,8 +31,6 @@
 .Ls_flag_code_mode: .asciz "--code-mode"
 .Ls_flag_timeout_ms: .asciz "--timeout-ms"
 .Ls_flag_test:       .asciz "--test"
-.Ls_cm_ok_pre:      .asciz "{\"ok\":true,\"result\":"
-.Ls_cm_ok_post:     .asciz "}"
 .Ls_flag_target_x64: .asciz "--target=x86_64"
 .Ls_target_prefix: .asciz "--target="
 .Ls_flag_target_arm: .asciz "--target=arm64"
@@ -52,7 +50,6 @@
 .Ls_err_read:       .asciz "rush-asm: failed to read file\n"
 .Ls_err_check:      .asciz "rush-asm: compilation failed\n"
 .Ls_err_eval:       .asciz "rush-asm: compile/runtime error\n"
-.Ls_nl:             .asciz "\n"
 
 .section __TEXT,__text,regular,pure_instructions
 .align 2
@@ -448,66 +445,16 @@ _main:
 1:
     cbnz w26, .Lerr_eval_sp
 
-    tbz w21, #2, .Lprint_result
-    ldr x26, [sp, #RES_VAL_OFF]
+    mov x0, sp
+    mov w1, w21
+    bl .Lcli_result
+    mov w26, w0
     add sp, sp, #RES_SIZE
-    tbz w21, #8, 11f
+    tbz w21, #8, 1f
     bl _rush_dbg_finish
-11:
-    bl _rush_pool_shutdown
-    cmp x26, #255
-    mov w0, #1
-    csel w0, w26, w0, ls
-    b .Lexit
-.Lprint_result:
-    ldr x0, [sp, #RES_TY_OFF]
-    cmp x0, #TY_CLI_PRINTED
-    b.eq .Lprt_nl
-    tbnz w21, #12, .Lprt_cm_scalar
-    cmp x0, #TY_FLOAT
-    b.ne .Lprt_int
-    ldr d0, [sp, #RES_VAL_OFF]
-    mov w0, #1
-    bl _rush_write_f64
-    b .Lprt_nl
-.Lprt_int:
-    ldr x1, [sp, #RES_VAL_OFF]
-    mov w0, #1
-    bl _rush_write_i64
-    b .Lprt_nl
-.Lprt_cm_scalar:
-    mov w0, #1
-    adrp x1, .Ls_cm_ok_pre@PAGE
-    add x1, x1, .Ls_cm_ok_pre@PAGEOFF
-    bl _rush_write_cstr
-    ldr x0, [sp, #RES_TY_OFF]
-    cmp x0, #TY_FLOAT
-    b.ne 1f
-    ldr d0, [sp, #RES_VAL_OFF]
-    mov w0, #1
-    bl _rush_write_f64
-    b 2f
 1:
-    ldr x1, [sp, #RES_VAL_OFF]
-    mov w0, #1
-    bl _rush_write_i64
-2:
-    mov w0, #1
-    adrp x1, .Ls_cm_ok_post@PAGE
-    add x1, x1, .Ls_cm_ok_post@PAGEOFF
-    bl _rush_write_cstr
-.Lprt_nl:
-    mov w0, #1
-    adrp x1, .Ls_nl@PAGE
-    add x1, x1, .Ls_nl@PAGEOFF
-    bl _rush_write_cstr
-    add sp, sp, #RES_SIZE
-
-    tbz w21, #8, 12f
-    bl _rush_dbg_finish
-12:
     bl _rush_pool_shutdown
-    mov w0, #0
+    mov w0, w26
     b .Lexit
 
 .Lerr_read:
@@ -555,6 +502,8 @@ _main:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
+
+#include "cli_result.inc"
 
 // Try dispatching `rush <tool> [args...]` to `libexec/<tool>` relative to `realpath(rush)`.
 // Lookup order (relative to `<exe_dir>/`):

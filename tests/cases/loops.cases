@@ -1111,3 +1111,22 @@ fn probe() -> int {
     return r + w.n
 }
 probe()
+=== case: inclusive_int64_max_continue | mode: jit_aot | expect: 42
+// Reject a third iteration explicitly to keep a wraparound regression finite.
+fn count(a: int, b: int) -> int {
+  mut n = 0
+  for i in a..=b {
+    n += 1
+    if n > 2 { break }
+    continue
+  }
+  if i != b { return 0 }
+  return n
+}
+mut n = 0
+outer: for j in 9223372036854775806..=9223372036854775807 {
+  n += 1
+  if n > 2 { break outer }
+  continue outer
+}
+count(9223372036854775806, 9223372036854775807) * 20 + n

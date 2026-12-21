@@ -188,6 +188,7 @@ _rush_asm_session_new:
     ldp x29, x30, [sp], #64
     ret
 
+#ifndef RUSH_AOT_ONLY
 // Called only once, after final relocations, RX and I-cache invalidation.
 // x19 = compiler, x23 = session. JIT code preserves both callee-saved regs.
 .Lsession_init:
@@ -262,3 +263,4 @@ _rush_asm_session_free:
     b _rush_asm_free
 1:
     ret
+#endif

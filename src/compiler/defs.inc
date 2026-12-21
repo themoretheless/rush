@@ -24,12 +24,18 @@
 #define DQ_BUF_OFF              128
 #define DQ_SIZE                 65664
 
-// Structured Task Group layout (size = 128 bytes)
+// Structured Task Group layout (size = 64 bytes)
 #define GRP_CANCEL_OFF          0
 #define GRP_ACTIVE_OFF          4
-#define GRP_CLEANUP_HEAD_OFF    8
+#define GRP_CLEANUP_HEAD_OFF    8       // linked list of task slabs (slab[0] = next)
 #define GRP_PREV_OFF            16
+#define GRP_SLAB_CUR_OFF        24      // next free RushJitTask* in active slab
+#define GRP_SLAB_END_OFF        32      // end of active slab
+#define GRP_SLAB_LOCK_OFF       40      // os_unfair_lock (4 bytes)
 #define GRP_SIZE                64
+#define TASK_SLAB_BYTES         8192    // 64B header + 63 * 128B task slots
+#define TASK_SLAB_FIRST_OFF     64
+#define TASK_SLAB_END_OFF       (64 + 63 * TASK_SIZE) // 8128
 
 // Async JIT Task layout (size = 128 bytes, 64B aligned)
 #define TASK_DONE_OFF           0

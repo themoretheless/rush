@@ -3,7 +3,7 @@
 // HTTP/3 (OpenSSL QUIC + QPACK + ALPN h3) in JIT and AOT.
 //
 // Usage:
-//   build/rush --io --threads 4 tests/rush/test_http23.r -- <build_dir>
+//   build/rush --io --threads 4 tests/rush/test_http23.r -- <build_dir> [x86_64 [clang_path]]
 
 struct Buf { data: u8_buf, len: int, cap: int }
 
@@ -166,9 +166,15 @@ fn compile_aot(build: str, tmp: str, name: str, src_p: str) -> str {
     buf_cstr(ce, rush); buf_cstr(ce, "--io"); buf_cstr(ce, "--threads"); buf_cstr(ce, "2")
     buf_cstr(ce, "--emit-asm"); buf_cstr(ce, src_p)
     assert(run_cap(ce, asm_p, err_p) == 0, str_cat2(name, " emit-asm failed"))
+    let x64 = io_argc() > 1 && str_eq(io_arg(1), "x86_64") != 0
+    let arch = if x64 { "x86_64" } else { "arm64" }
+    let entry = if x64 { "aot_main.o" } else { "obj/aot_main.o" }
+    // Rosetta can run the universal xcrun wrapper as x86_64 even if its
+    // backing tools require arm64. Accept a resolved toolchain path.
+    let compiler = if io_argc() > 2 { io_arg(2) } else { "/usr/bin/clang" }
     mut cl = buf_new(256)
-    buf_cstr(cl, "/usr/bin/clang"); buf_cstr(cl, "-arch"); buf_cstr(cl, "arm64"); buf_cstr(cl, "-Wl,-dead_strip")
-    buf_cstr(cl, asm_p); buf_cstr(cl, join_path(build, "obj/aot_main.o")); buf_cstr(cl, join_path(build, "librush_asm.a"))
+    buf_cstr(cl, compiler); buf_cstr(cl, "-arch"); buf_cstr(cl, arch); buf_cstr(cl, "-Wl,-dead_strip")
+    buf_cstr(cl, asm_p); buf_cstr(cl, join_path(build, entry)); buf_cstr(cl, join_path(build, "librush_asm.a"))
     buf_cstr(cl, "-o"); buf_cstr(cl, exe_p)
     assert(run_cap(cl, out_p, err_p) == 0, str_cat2(name, " clang failed"))
     return exe_p

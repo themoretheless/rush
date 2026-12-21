@@ -749,10 +749,13 @@
 // Close loop x23 = header: w0 = edges that repeat it, w1 = edges that leave.
 // [sp] of the caller holds the edges that never entered, then IR_BRK, IR_CONT.
 .Lirp_close:
+    mov w2, #0
+.Lirp_close_range:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x20, x21, [sp, #16]
     mov w20, w1
+    mov w21, w2                 // repair an inclusive range's natural exit
     cbz w0, 1f
     add x9, x28, #IR_EDGES
     ldr x9, [x9, w0, uxtw #3]
@@ -763,6 +766,12 @@
 1:
     mov w1, w23
     bl .Lir_loop_end
+    cbz w21, 2f
+    cbz w20, 2f
+    mov w0, w20
+    bl .Lips_for_exit
+    mov w20, w0
+2:
     ldr x0, [sp, #32]
     mov w1, w20
     bl .Lir_cat
@@ -831,7 +840,7 @@
     b .Lips_done
 
 // for name in a .. b { }, a ..= b, a .., irange(a, b), range_iter(a, b)
-// [sp, #24] = condition code, 0 when the range has no end
+// w21 = condition code, 0 when the range has no end
 .Lips_for:
     sub sp, sp, #32
     bl .Ladvance
@@ -903,11 +912,55 @@
     mov w21, #0
     str xzr, [sp, #16]
 6:
+    mov w20, #0
+    cmp w21, #CC_LE
+    b.ne 7f
+    // Keep the normal latch if end + 1 cannot overflow.
+    IR_NODE x9, x24
+    ldrb w10, [x9, #N_OP]
+    cmp w10, #IR_CONST
+    b.ne 61f
+    ldr x10, [x9, #N_IMM]
+    mov x11, #0x7fffffffffffffff
+    cmp x10, x11
+    b.ne 7f
+61:
+    // Rotate the increment to the top. The back edge tests i < end
+    // and still compares the induction step (needed by loop versioning).
+    // start - 1 is private and wraps back to start in the first step.
+    mov w20, #1
+    mov w21, #CC_LT
+    mov x0, #-1
+    bl .Lips_for_step
+7:
     ldp x0, x1, [sp], #16
     bl .Lir_loop_begin
     mov w23, w0
-    bl .Lirp_body
+    cbz w20, 8f
     mov x0, #1
+    bl .Lips_for_step
+8:
+    bl .Lirp_body
+    cbnz w20, 9f
+    mov x0, #1
+    bl .Lips_for_step
+9:
+    cbz w21, 10f
+    bl .Lips_for_test
+    b 11f
+10:
+    bl .Lir_jmp
+    mov w1, #0
+11:
+    mov w2, w20
+    bl .Lirp_close_range
+    add sp, sp, #32
+    b .Lips_done
+
+// Add the constant x0 to the range index, slot w22.
+.Lips_for_step:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
     bl .Lir_const
     mov w2, w0
     add x9, x28, #IR_CUR
@@ -916,17 +969,33 @@
     bl .Lir_int
     mov w1, w0
     mov w0, w22
+    ldp x29, x30, [sp], #16
+    b .Lir_write
+
+// Saturate the exposed next index at MAX on the natural exit edge w0.
+// Breaks and empty ranges join later, retaining their own index.
+.Lips_for_exit:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl .Lir_open
+    mov x0, #1
+    bl .Lips_for_step
+    mov x0, #0x7fffffffffffffff
+    bl .Lir_const
+    mov w2, w0
+    mov w1, w24
+    mov w0, #CC_EQ
+    bl .Lir_icmp
+    mov w1, w24
+    add x9, x28, #IR_CUR
+    ldrh w2, [x9, x22, lsl #1]
+    mov w3, #IR_T_INT
+    bl .Lir_select
+    mov w1, w0
+    mov w0, w22
     bl .Lir_write
-    cbz w21, 7f
-    bl .Lips_for_test
-    b 8f
-7:
-    bl .Lir_jmp
-    mov w1, #0
-8:
-    bl .Lirp_close
-    add sp, sp, #32
-    b .Lips_done
+    ldp x29, x30, [sp], #16
+    b .Lir_jmp
 
 // First bound of precedence w0 goes straight into the variable w22
 .Lips_bound:

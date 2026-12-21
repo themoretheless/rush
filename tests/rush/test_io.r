@@ -423,15 +423,20 @@ let out_p = join_path(tmp, "out.txt")
 let err_p = join_path(tmp, "err.txt")
 
 fn test_tls_mem_mtls_and_info(rush: str, tmp: str, out_p: str, err_p: str) {
-    // Generate Ed25519 CA + server + client PEM certs via packages/crypto (pure Rush)
-    let gen_src = join_path(tmp, "gen_mtls.r")
+    // io_run accepts an executable path. A bare name silently skipped
+    // this test even on machines with OpenSSL installed.
+    let openssl = if io_stat("/opt/homebrew/opt/openssl@3/bin/openssl",1) >= 0 {
+        "/opt/homebrew/opt/openssl@3/bin/openssl"
+    } else if io_stat("/usr/local/opt/openssl@3/bin/openssl",1) >= 0 {
+        "/usr/local/opt/openssl@3/bin/openssl"
+    } else { "/usr/bin/openssl" }
+    let probe = io_tls_make(2, "", "")
+    if probe == -2 { return 0 }
+    assert(probe > 0 && io_tls_free(probe) == 0, "tls_mem OpenSSL init")
     let ca_cert_p = join_path(tmp, "ca.crt")
-    let srv_cert_p = join_path(tmp, "srv.crt")
     let srv_key_p = join_path(tmp, "srv.key")
-    let cli_cert_p = join_path(tmp, "cli.crt")
-    let cli_key_p = join_path(tmp, "cli.key")
     mut args = buf_new(256)
-    buf_cstr(args, "openssl"); buf_cstr(args, "req"); buf_cstr(args, "-x509")
+    buf_cstr(args, openssl); buf_cstr(args, "req"); buf_cstr(args, "-x509")
     buf_cstr(args, "-newkey"); buf_cstr(args, "ed25519"); buf_cstr(args, "-nodes")
     buf_cstr(args, "-keyout"); buf_cstr(args, srv_key_p)
     buf_cstr(args, "-out"); buf_cstr(args, ca_cert_p)
@@ -442,7 +447,7 @@ fn test_tls_mem_mtls_and_info(rush: str, tmp: str, out_p: str, err_p: str) {
     let efd = io_open(err_p, 5); io_truncate(efd, 0)
     let rc = io_run(args.data, args.len, ofd, efd)
     io_close(ofd); io_close(efd)
-    if rc != 0 { return 0 }
+    assert(rc == 0, "tls_mem generate certificate")
 
     let ca_b = read_all(ca_cert_p)
     let key_b = read_all(srv_key_p)
@@ -469,9 +474,23 @@ fn test_tls_mem_mtls_and_info(rush: str, tmp: str, out_p: str, err_p: str) {
     let sfd = io_net_accept(lis, 2000)
     assert(cfd >= 0 && sfd >= 0, "tls_mem accept")
 
+    // A valid first certificate must not mask a malformed second block.
+    mut bad = buf_new(ca_b.len + 128)
+    buf_str(bad, buf_to_str(ca_b))
+    buf_line(bad, "-----BEGIN CERTIFICATE-----")
+    buf_line(bad, "!!")
+    buf_line(bad, "-----END CERTIFICATE-----")
+    assert(io_tls_make_mem(1, bad.data, bad.len, u8_buf(0), 0) == -22, "reject incomplete CA bundle")
+    assert(io_tls_make_mem(0, bad.data, bad.len, key_b.data, key_b.len) == -22, "reject incomplete identity chain")
+    let invalid = io_tls_make_mem(0, ca_b.data, ca_b.len, key_b.data, key_b.len)
+    assert(invalid > 0 && io_tls_set_client_ca(invalid, bad.data, bad.len, 1) == -22, "reject partial client CA update")
+    assert(io_tls_alpn(invalid, "h2") == -22, "reject alpn on failed context")
+    assert(io_tls_start(invalid, sfd, "") == -22 && io_tls_free(invalid) == 0, "discard partial client CA context")
+
     let st = io_tls_start(sctx, sfd, "")
     let ct = io_tls_start(cctx, cfd, "127.0.0.1")
     assert(st > 0 && ct > 0, "tls_mem start")
+    assert(io_tls_alpn(sctx, "h2") == -22, "reject alpn after tls start")
 
     mut dummy = u8_buf(16)
     mut s_done = 0
@@ -519,7 +538,6 @@ fn test_tls_mem_mtls_and_info(rush: str, tmp: str, out_p: str, err_p: str) {
     io_tls_free(ct2); io_tls_free(st2); io_close(cfd2); io_close(sfd2)
     io_tls_free(cctx_nocert); io_tls_free(cctx); io_tls_free(sctx); io_close(lis)
     io_unlink(ca_cert_p); io_unlink(srv_key_p)
-    let _u1 = gen_src; let _u2 = srv_cert_p; let _u3 = cli_cert_p; let _u4 = cli_key_p
     return 0
 }
 

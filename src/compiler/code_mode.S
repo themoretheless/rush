@@ -29,6 +29,10 @@
 _rush_cm_copy_bytes:
     cbz x0, .Lcm_ret_empty
     cbz x1, .Lcm_ret_empty
+    // Bound host-controlled lengths before adding the header, terminator
+    // and allocator alignment. A widened x86_64 string also fits < 2^25 bytes.
+    lsr x2, x1, #25
+    cbnz x2, .Lcm_ret_empty
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x0, x1, [sp, #16]
@@ -55,7 +59,7 @@ _rush_cm_copy_bytes:
 _rush_asm_u8_to_str:
     b _rush_io_string
 
-// void rush_code_mode_set_handler(const char *(*fn)(const char*, size_t, const char*, size_t, size_t*))
+// void rush_code_mode_set_handler(RushCodeModeHandler fn)
 .globl _rush_code_mode_set_handler
 _rush_code_mode_set_handler:
     adrp x8, .Lcm_handler@PAGE
@@ -75,7 +79,8 @@ _rush_code_mode_call_tool:
     ldr x8, [x8, .Lcm_handler@PAGEOFF]
     cbz x8, .Lct_no_handler
 
-    // Call host callback: fn(name_ptr, name_len, args_ptr, args_len, &out_len)
+    // Public callbacks receive the four byte-span arguments in x0..x3.
+    // The legacy ABI also consumes x4 and writes the raw result length.
     cbz x19, 1f
     ldr x1, [x19, #STR_LEN_OFF]
     add x0, x19, #STR_DATA_OFF
@@ -94,10 +99,17 @@ _rush_code_mode_call_tool:
     add x2, x2, .Lcm_empty_str@PAGEOFF
     mov x3, #0
 4:
-    str xzr, [sp, #32]          // out_len = 0
+    mov x9, #-1
+    str x9, [sp, #32]          // untouched means a length-prefixed result
     add x4, sp, #32
     blr x8
     ldr x1, [sp, #32]
+    cbz x0, .Lct_copy
+    cmn x1, #1
+    b.ne .Lct_copy
+    ldr x1, [x0, #STR_LEN_OFF]
+    add x0, x0, #STR_DATA_OFF
+.Lct_copy:
     bl _rush_cm_copy_bytes
     b .Lct_done
 

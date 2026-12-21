@@ -927,9 +927,8 @@
     EMIT 0xF84107E0
     b .Lp_undef
 .Lpsl_done:
-    // A field left out is zero. For a buffer, string, channel, array or
-    // task that zero would be dereferenced on first use, so such a field
-    // must be given a value.
+    // A field left out is zero. Handles and dyn receivers dereference their
+    // value on first use, so require an initializer before emitting the record.
     ldr w23, [x22, #SDEF_NFIELDS_OFF]
     add x4, x22, #SDEF_FIELDS_OFF
     mov w24, #0
@@ -942,6 +941,16 @@
     tst w9, #(TY_ARRAY | TY_TASK)
     b.ne .Lpsl_missing
     bic w9, w9, #TY_CONST
+    sub w10, w9, #TY_STRUCT_BASE
+    ldr x11, [x19, #COMP_NSTRUCTS]
+    cmp x10, x11
+    b.hs 4f
+    add x11, x19, #COMP_STRUCTS_OFF
+    add x11, x11, x10, lsl #11
+    ldr w10, [x11, #SDEF_IS_DYN_OFF]
+    cbnz w10, .Lpsl_missing
+    b 2f
+4:
     sub w10, w9, #TY_ATOMIC_I64
     cmp w10, #(TY_RANGE - TY_ATOMIC_I64)
     b.hi 2f

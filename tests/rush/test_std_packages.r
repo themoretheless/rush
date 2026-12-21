@@ -3,7 +3,7 @@
 // workspace packages, and check builds for all 8 sub-packages.
 //
 // Usage:
-//   build/rush --io --threads 8 tests/rush/test_std_packages.r -- <build_dir> [--aot]
+//   build/rush --io --threads 8 tests/rush/test_std_packages.r -- <build_dir> [--aot | --aot-x86_64]
 
 struct Buf { data: u8_buf, len: int, cap: int }
 struct StrList { pool: Buf, offs: i64_buf, lens: i64_buf, count: int, cap: int }
@@ -332,9 +332,13 @@ fn test_one_pkg(root: str, build: str, tmp: str, subdir: str, do_aot: int, cert:
             return 1
         }
         mut cl = env_cwd(work_a)
-        buf_cstr(cl, "/usr/bin/clang"); buf_cstr(cl, "-arch"); buf_cstr(cl, "arm64")
+        let x64 = do_aot == 2
+        let arch = if x64 { "x86_64" } else { "arm64" }
+        let entry = if x64 { "aot_main.o" } else { "obj/aot_main.o" }
+        let compiler = if x64 { io_env("RUSH_TEST_CLANG") } else { "/usr/bin/clang" }
+        buf_cstr(cl, compiler); buf_cstr(cl, "-arch"); buf_cstr(cl, arch)
         buf_cstr(cl, asm_p)
-        buf_cstr(cl, join_path(build, "obj/aot_main.o"))
+        buf_cstr(cl, join_path(build, entry))
         buf_cstr(cl, join_path(build, "librush_asm.a"))
         buf_cstr(cl, "-o"); buf_cstr(cl, exe_p)
         if run_cap(cl, out_a, err_a) != 0 {
@@ -393,7 +397,9 @@ mut build_arg = "build"
 mut do_aot = 0
 for i in irange(0, io_argc()) {
     let a = io_arg(i)
-    if str_eq(a, "--aot") != 0 { do_aot = 1 } else { build_arg = a }
+    if str_eq(a, "--aot") != 0 { do_aot = 1 }
+    else if str_eq(a, "--aot-x86_64") != 0 { do_aot = 2 }
+    else { build_arg = a }
 }
 
 let src_real = io_realpath(io_source())
