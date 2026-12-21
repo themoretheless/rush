@@ -296,6 +296,172 @@
     ldp x26, xzr, [sp], #16
     IR_LEAVE
 
+// A literal whose address reaches nothing but its own field writes and null
+// checks is memory nobody can read: what was read from it, .Lir_get answered
+// with the value written. The allocation, the writes and the checks go, and
+// what they kept alive is marked again. Runs behind .Lir_mark, which tells
+// which readers count.
+.Lir_unescaped:
+    IR_ENTER
+    mov w24, #0                 // something went
+    mov w20, #0
+1:
+    add w20, w20, #1
+    ldr x9, [x28, #IR_NNODES]
+    cmp x20, x9
+    b.hs 6f
+    IR_NODE x22, x20
+    ldrb w9, [x22, #N_OP]
+    ldrb w10, [x22, #N_FLAGS]
+    ldr x11, [x22, #N_IMM]
+    cmp w9, #IR_CALL
+    b.ne 1b
+    tbz w10, #0, 1b             // NF_LIVE
+    tbz x11, #63, 1b            // IR_CALL_NEW
+    mov w0, w20
+    bl .Lir_captured
+    cbnz w0, 1b
+    mov w23, #0
+2:
+    add w23, w23, #1
+    ldr x9, [x28, #IR_NNODES]
+    cmp x23, x9
+    b.hs 3f
+    IR_NODE x0, x23
+    ldrb w9, [x0, #N_OP]
+    ldrh w10, [x0, #N_A]
+    cmp w9, #IR_PUT
+    ccmp w9, #IR_NULLCHK, #4, ne
+    ccmp w10, w20, #0, eq
+    b.ne 2b
+    bl .Lir_drop
+    b 2b
+3:
+    mov x0, x22
+    bl .Lir_drop
+    // It is not one of the calls a value may have to outlast
+    ldr x9, [x28, #IR_NCALLS]
+    add x10, x28, #IR_CALLS
+    mov x11, #0
+    mov x12, #0
+4:
+    cmp x11, x9
+    b.hs 5f
+    ldrh w13, [x10, x11, lsl #1]
+    add x11, x11, #1
+    cmp w13, w20
+    b.eq 4b
+    strh w13, [x10, x12, lsl #1]
+    add x12, x12, #1
+    b 4b
+5:
+    str x12, [x28, #IR_NCALLS]
+    mov w24, #1
+    b 1b
+6:
+    cbz w24, 7f
+    bl .Lir_mark
+7:
+    IR_LEAVE
+
+// Node x0 does nothing from now on: an unused zero. Leaf.
+.Lir_drop:
+    mov w9, #IR_CONST
+    str w9, [x0, #N_OP]         // IR_T_INT, no aux, no flags
+    str xzr, [x0, #N_A]
+    str xzr, [x0, #N_IMM]
+    ret
+
+// Does a live node, the end of a block or a variable behind the nest see
+// the address of structure w0, other than to write a field of it or to
+// check it? -> w0 = 1 when one does
+.Lir_captured:
+    IR_ENTER
+    mov w21, w0
+    mov w22, #1
+1:
+    ldr x9, [x28, #IR_NNODES]
+    cmp x22, x9
+    b.hs 5f
+    IR_NODE x23, x22
+    add w22, w22, #1
+    ldrb w9, [x23, #N_FLAGS]
+    tbz w9, #0, 1b              // NF_LIVE
+    ldrb w9, [x23, #N_OP]
+    cmp w9, #IR_NULLCHK
+    b.eq 1b
+    cmp w9, #IR_PHI
+    b.eq 3f
+    cmp w9, #IR_PUT
+    b.ne 2f
+    ldrh w10, [x23, #N_B]       // stored somewhere as a value
+    cmp w10, w21
+    b.eq 9f
+    b 1b
+2:
+    mov x0, x23
+    bl .Lir_operands
+    bl .Lir_among
+    b.eq 9f
+    b 1b
+3:
+    ldrb w10, [x23, #N_AUX]
+    ldr x9, [x23, #N_IMM]
+    add x11, x28, #IR_PHIOPS
+    add x11, x11, x9, lsl #1
+4:
+    ldrh w12, [x11], #2
+    cmp w12, w21
+    b.eq 9f
+    subs w10, w10, #1
+    b.ne 4b
+    b 1b
+5:
+    mov w22, #1
+6:
+    ldr x9, [x28, #IR_NBLOCKS]
+    cmp x22, x9
+    b.hs 7f
+    IR_BLOCK x0, x22
+    add w22, w22, #1
+    ldrb w9, [x0, #B_DEAD]
+    cbnz w9, 6b
+    bl .Lir_exit_operands
+    bl .Lir_among
+    b.eq 9f
+    b 6b
+7:
+    ldr x22, [x28, #IR_LIVEOUT]
+    add x23, x28, #IR_CUR
+8:
+    cbz x22, 10f
+    ldrh w9, [x23], #2
+    tst x22, #1
+    lsr x22, x22, #1
+    b.eq 8b
+    cmp w9, w21
+    b.ne 8b
+9:
+    mov w0, #1
+    IR_LEAVE
+10:
+    mov w0, #0
+    IR_LEAVE
+
+// Z set when w21 is one of the values packed in x0. Leaf, uses x9, x10.
+.Lir_among:
+    mov w9, #4
+1:
+    and w10, w0, #0xFFFF
+    cmp w10, w21
+    b.eq 2f
+    lsr x0, x0, #16
+    subs w9, w9, #1
+    b.ne 1b
+    cmp w21, #0                 // no node is number zero
+2:
+    ret
+
 // x0 = value -> w0 = N:immr:imms in place for a logical instruction,
 // w1 = 1 when encodable. One run of ones, possibly wrapping around.
 .Lir_logical_imm:

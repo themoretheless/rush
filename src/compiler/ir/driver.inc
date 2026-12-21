@@ -150,6 +150,7 @@
     bl .Lir_find_liveout
     bl .Lir_simplify
     bl .Lir_mark
+    bl .Lir_unescaped
     bl .Lir_select_insns
     bl .Lir_mark
     bl .Lir_place
@@ -465,8 +466,19 @@
 3:
     cbz x20, 4f
     ldr w0, [x26], #4
-    bl .Lemit
     sub x20, x20, #1
+    lsr w9, w0, #16
+    ldr x10, [x19, #COMP_AOT]
+    cmp w9, #AOT_CALL
+    ccmp x10, #0, #4, eq
+    b.ne 31f
+    bl .Lemit
+    b 3b
+31:
+    // No instruction looks like this word: .Lia_helper left it
+    adrp x0, _rush_jit_struct_alloc@GOTPAGE
+    ldr x0, [x0, _rush_jit_struct_alloc@GOTPAGEOFF]
+    bl .Laot_call
     b 3b
 4:
     ldr x9, [x28, #IR_TRAP]

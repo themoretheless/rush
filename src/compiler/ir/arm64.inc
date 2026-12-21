@@ -13,6 +13,8 @@
 #define STUB_ZERO_INT           0
 #define STUB_ZERO_FP            1
 #define STUB_EDGE               2
+#define STUB_FILL_INT           3       // register = result | data << 5
+#define STUB_FILL_FP            4
 #define FIX_SLOW                0x4000  // block number: the copy in the original version
 #define MOVE_CONST              0x100   // the source of a move is its immediate
 
@@ -409,6 +411,26 @@
 1:
     ret
 
+// Call the routine of the runtime at x0, the way the first pass does: by
+// its address, or ahead of time as a word that .Lir_commit hands to the
+// table of names, which has room for it only once the nest is certain
+.Lia_helper:
+    ldr x9, [x19, #COMP_AOT]
+    cbnz x9, 1f
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov x1, x0
+    mov w0, #16
+    bl .Lia_const
+    WORD w0, 0xD63F0200         // blr x16
+    OUT
+    ldp x29, x30, [sp], #16
+    ret
+1:
+    movz w0, #AOT_CALL, lsl #16 // + which routine: only one so far
+    OUT
+    ret
+
 // Does node x22 hold a value the call at position w24 would lose: live on
 // both sides of it, in a register a callee is free to use? -> w0 = the
 // register, + 32 for a float one, or -1. Leaf, uses x9..x12.
@@ -502,11 +524,21 @@
     add w20, w20, #1
     b 6b
 8:
-    ldr w1, [x21, #N_IMM]
+    ldr x1, [x21, #N_IMM]
+    tbz x1, #63, 81f
+    mov w0, #0xD2800000         // mov x0, #fields
+    orr w0, w0, w1, lsl #5
+    OUT
+    adrp x0, _rush_jit_struct_alloc@GOTPAGE
+    ldr x0, [x0, _rush_jit_struct_alloc@GOTPAGEOFF]
+    bl .Lia_helper
+    b 82f
+81:
     orr w1, w1, #FIX_CALL
     bl .Lia_fix
     movz w0, #0x9400, lsl #16   // bl
     OUT
+82:
     ldrb w9, [x21, #N_REG]
     ldrb w10, [x21, #N_TY]
     cmp w9, #31
@@ -901,6 +933,12 @@
     movk w10, #0xE400           // movi dd, #0
     cmp w22, #STUB_ZERO_INT
     csel w0, w9, w10, eq
+    cmp w22, #STUB_FILL_INT
+    b.lo 2f
+    WORD w9, 0xF85F8000         // ldur xd, [xn, #-8]
+    orr w10, w9, #0x04000000    // ldur dd, [xn, #-8]
+    csel w0, w9, w10, eq
+2:
     orr w0, w0, w25
     OUT
     add x9, x28, #IR_OUT
@@ -1247,6 +1285,7 @@
 .p2align 2
 .Lie_accesses:
     .long 0xF8207800, 0xFC207800, 0xBC207800, 0x38206800
+    .long 0, 0xF8207800, 0xFC207800
 
 // Z set when access x21 has to test its index
 .Lie_checked:
@@ -1281,6 +1320,13 @@
     add w1, w1, w9
     ldrb w2, [x21, #N_TY]
     mov w3, w22
+    cmp w23, #EK_REF
+    b.lo 11f
+    add w2, w2, #STUB_FILL_INT  // an array answers with its initial element
+    ldr w9, [sp]
+    and w9, w9, #0x3E0
+    orr w3, w3, w9
+11:
     bl .Lia_stub
     ldr w0, [sp, #4]
     OUT

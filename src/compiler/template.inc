@@ -27,6 +27,9 @@
     tbz w0, #15, .Lp_undef
     and w21, w0, #32767
     bic w21, w21, #TY_CONST
+    mov w0, w21
+    bl .Larr_words
+    cbnz w0, .Lp_undef
     mov w0, #TOK_RPAREN
     bl .Lexpect
     adrp x0, _rush_io_instance@GOTPAGE
@@ -46,6 +49,8 @@
     cmp w0, #TY_STRUCT_BASE
     b.lo .Lp_undef
     mov w21, w0
+    bl .Larr_words              // the runtime fills an array of references
+    cbnz w0, .Lp_undef
     mov w0, #TOK_RPAREN
     bl .Lexpect
     // ADR x1, .+8; skip over a bounded stream of small layout words.

@@ -703,6 +703,19 @@
     bic w9, w24, #TY_CONST
     cmp w9, #TY_U8_BUF
     b.eq 24f
+    tbz w24, #15, 221f
+    and w0, w24, #0x7FFF
+    bl .Larr_words
+    cbz w0, 221f
+    // The loop variable is a structure of its own: the body may store
+    // into the array
+    mov w1, #0
+    bl .Larr_emit_address
+    and w0, w24, #0x7FFF
+    bl .Larr_words
+    bl .Larr_emit_copy
+    b 251f
+221:
     movz w0, #0xF862, lsl #16
     movk w0, #0x7820            // ldr x0, [x1, x2, lsl #3]
     b 25f
@@ -723,6 +736,7 @@
     movk w0, #0x6820            // ldrb w0, [x1, x2]
 25:
     bl .Lemit
+251:
     mov w0, w27
     mov w1, w25
     bl .Lemit_store_local

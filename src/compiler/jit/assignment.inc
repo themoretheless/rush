@@ -397,6 +397,12 @@
     cmp w23, #TY_F32_BUF
     b.eq 315f
     tbz w23, #15, 301f
+    and w0, w23, #32767
+    bl .Larr_words
+    cbz w0, 300f
+    bl .Larr_emit_store
+    b 33f
+300:
     and w9, w23, #32767
     bic w9, w9, #TY_CONST
     cmp w9, #TY_FLOAT

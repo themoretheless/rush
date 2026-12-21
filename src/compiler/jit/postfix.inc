@@ -444,6 +444,9 @@
     EMIT 0xA9400C21
 .Lpf_idx_chk:
     tbz w20, #15, 1f
+    and w0, w20, #32767
+    bl .Larr_words
+    cbnz w0, .Lpf_idx_value
     and w9, w20, #32767
     bic w9, w9, #TY_CONST
     cmp w9, #TY_FLOAT
@@ -516,6 +519,20 @@
     EMIT 0x38626820
     mov w20, #TY_INT
     b .Lpf_loop
+// An array that holds its structures: the element is found where it lies
+.Lpf_idx_value:
+    bl .Larr_emit_read
+    bl .Larr_field_follows
+    b.ne 1f
+    and w0, w20, #32767
+    bl .Larr_words
+    bl .Larr_emit_copy
+1:
+    and w0, w20, #32767
+    ldr w1, [sp, #40]
+    bl .Lpropagate_const
+    mov w20, w0
+    b .Lpf_loop
 .Lpf_field_err:
     ldr x0, [x19, #COMP_ERR]
     cbnz x0, 1f
@@ -569,8 +586,18 @@
     mov w21, #0
     b .Lpf_loop
 2:
+    and w0, w20, #32767
+    bl .Larr_words
+    cbz w0, 21f
+    mov w1, #2
+    bl .Larr_emit_count
+    adrp x0, _rush_jit_varray_slice@GOTPAGE
+    ldr x0, [x0, _rush_jit_varray_slice@GOTPAGEOFF]
+    b 22f
+21:
     adrp x0, _rush_jit_arr_slice_range@GOTPAGE
     ldr x0, [x0, _rush_jit_arr_slice_range@GOTPAGEOFF]
+22:
     bl .Lemit_local_call
     ldr w9, [sp, #40]
     orr w20, w20, w9

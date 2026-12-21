@@ -659,8 +659,13 @@
     b .Lipp_done
 4:
     bl .Lirp_index
+    mov w22, w3
+    cmp w1, #EK_VAL
+    b.eq 5f
     bl .Lir_load
-    mov w22, w1
+    b .Lipp_done
+5:
+    bl .Lir_element
     b .Lipp_done
 
 .Lipp_ident:
@@ -670,9 +675,105 @@
     ldr w9, [x0, #TOK_KIND_OFF]
     cmp w9, #TOK_LPAREN
     b.eq .Lipp_call
+    cmp w9, #TOK_LBRACE
+    b.eq .Lipp_brace
+.Lipp_var:
     bl .Lirp_name
     mov w22, w1
     b .Lipp_done
+
+// 'name {' opens a literal when the name is a structure's, whatever else
+// it names: the first pass decides the same way
+.Lipp_brace:
+    ldr x9, [x28, #IR_NARGS]
+    cbnz x9, .Lir_bail
+    mov x0, x20
+    bl .Lfind_struct
+    tbz x0, #63, .Lipp_new
+    mov x0, x20
+    bl .Lfind_gstruct
+    tbz x0, #63, .Lir_bail
+    b .Lipp_var
+
+// name { field: value, .. } with w0 = the structure's number. The memory
+// comes first and zeroed, then the fields in the order they are written; a
+// field named twice keeps the later value. Only an int given to a float
+// field converts. A base value, a field given by a local's name alone and a
+// literal in a prepared session are left to the first pass.
+.Lipp_new:
+    mov w21, w0
+    ldr x9, [x19, #COMP_SESSION]
+    cbnz x9, .Lir_bail
+    add x9, x19, #COMP_STRUCTS_OFF
+    add x24, x9, x21, lsl #11
+    ldr w9, [x24, #SDEF_IS_ENUM_OFF]
+    cbnz w9, .Lir_bail
+    bl .Ladvance
+    bl .Ladvance
+    bl .Lpeek_kind
+    cmp w0, #TOK_DOTDOT
+    b.eq .Lir_bail
+    ldr w0, [x24, #SDEF_NFIELDS_OFF]
+    bl .Lir_new
+    mov w23, w0
+1:
+    bl .Lpeek_kind
+    cmp w0, #TOK_RBRACE
+    b.eq 3f
+    bl .Lcur_tok
+    mov x20, x0
+    mov w0, #TOK_IDENT
+    bl .Lirp_expect
+    mov x0, x21
+    mov x1, x20
+    bl .Lfind_struct_field
+    tbnz x0, #63, .Lir_bail
+    mov w24, w0
+    bic w25, w1, #TY_CONST
+    mov w0, #TOK_COLON
+    bl .Lirp_expect
+    bl .Lirp_expr
+    bl .Lirp_value
+    cmp w1, w25
+    b.eq 2f
+    cmp w25, #TY_FLOAT
+    b.ne .Lir_bail
+    bl .Lir_to_float
+2:
+    mov w3, w0
+    mov w0, w23
+    mov w2, w24
+    bl .Lir_put
+    mov w0, #TOK_COMMA
+    bl .Lmatch
+    b 1b
+3:
+    bl .Ladvance
+    mov w0, w23
+    add w22, w21, #TY_STRUCT_BASE
+    b .Lipp_done
+
+// w0 = number of fields -> w0 = a new structure. It is a call that reads
+// and writes nothing the nest can see.
+.Lir_new:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ldr x9, [x28, #IR_NCALLS]
+    cmp x9, #IR_MAX_CALLS
+    b.hs .Lir_bail
+    mov w2, w0
+    orr x2, x2, #IR_CALL_NEW
+    mov w0, #IR_CALL
+    mov x1, #0
+    bl .Lir_node
+    bl .Lir_pin
+    ldr x10, [x28, #IR_NCALLS]
+    add x11, x28, #IR_CALLS
+    strh w0, [x11, x10, lsl #1]
+    add x10, x10, #1
+    str x10, [x28, #IR_NCALLS]
+    ldp x29, x30, [sp], #16
+    ret
 
 // A function of the program, else one of the scalar builtins. A local of
 // that name wins over both.
@@ -1177,8 +1278,31 @@
     add sp, sp, #48
     IR_LEAVE
 
-// w1 = buffer type -> w1 = EK_*; gives up on other types
+// w1 = buffer or array type -> w1 = EK_*, w3 = type of an element; gives
+// up on other types
 .Lir_elem_kind:
+    tbz w1, #15, 2f
+    tbnz w1, #14, .Lir_bail
+    and w3, w1, #0x7FFF
+    bic w3, w3, #TY_CONST
+    mov w13, w0
+    mov x14, x30
+    mov w0, w3
+    bl .Larr_words
+    mov x30, x14
+    cmp w0, #0
+    mov w0, w13
+    mov w1, #EK_VAL
+    b.ne 3f
+    cmp w3, #TY_FLOAT
+    mov w1, #EK_REF
+    cinc w1, w1, eq
+3:
+    ret
+2:
+    cmp w1, #TY_F64_BUF
+    ccmp w1, #TY_F32_BUF, #4, ne
+    cset w3, eq                 // TY_INT or TY_FLOAT
     cmp w1, #TY_F32_BUF
     mov w9, #EK_F32
     b.eq 1f
@@ -1202,15 +1326,17 @@
     b .Lir_gvn
 
 // w0 = buffer, w1 = its type, '[ index ]' at the cursor, consumed
-// -> w0 = buffer, w1 = EK_*, w2 = index
+// -> w0 = buffer, w1 = EK_*, w2 = index, w3 = type of an element
 .Lirp_index:
     IR_ENTER
     mov w21, w0
     cmp w1, #TY_STR
     mov w22, #EK_STR
+    mov w24, #TY_INT
     b.eq 1f
     bl .Lir_elem_kind
     mov w22, w1
+    mov w24, w3
 1:
     bl .Ladvance
     bl .Lirp_expr
@@ -1222,6 +1348,7 @@
     mov w0, w21
     mov w1, w22
     mov w2, w23
+    mov w3, w24
     IR_LEAVE
 
 // w0 = structure, w1 = its type, '.field' at the cursor, consumed
@@ -1299,6 +1426,131 @@
     mov w1, #0
     b 1b
 
+// Where element w1 of the array w0 lies; w2 = words of an element. Out of
+// range it is the element x3 in front of the data: -1, the one the array
+// was made with, to read, -2 to write.
+.Lir_slot:
+    IR_ENTER
+    mov w20, w0
+    mov w21, w1
+    mov w22, w2
+    mov x23, x3
+    mov w1, #BUF_LEN_OFF
+    bl .Lir_header
+    mov w1, w0
+    bfi x1, x21, #16, #16
+    mov w0, #IR_ICMP
+    orr w0, w0, #(CC_HI << 16)  // unsigned: a negative index is out of range
+    mov x2, #0
+    bl .Lir_gvn
+    mov w24, w0
+    mov x0, x23
+    bl .Lir_const
+    mov w2, w0
+    mov w0, w24
+    mov w1, w21
+    mov w3, #IR_T_INT
+    bl .Lir_select
+    mov w24, w0
+    lsl x0, x22, #3
+    bl .Lir_const
+    mov w2, w0
+    mov w1, w24
+    mov w0, #IR_MUL
+    bl .Lir_int
+    mov w24, w0
+    mov w0, w20
+    mov w1, #BUF_DATA_OFF
+    bl .Lir_header
+    mov w1, w0
+    mov w2, w24
+    mov w0, #IR_ADD
+    bl .Lir_int
+    IR_LEAVE
+
+// w0 = structure type, w1 = field number -> w1 = type of the field. Leaf.
+.Lir_field_type:
+    sub w9, w0, #TY_STRUCT_BASE
+    add x10, x19, #COMP_STRUCTS_OFF
+    add x10, x10, x9, lsl #11
+    add x10, x10, x1, lsl #5
+    ldr w1, [x10, #(SDEF_FIELDS_OFF + SFLD_TY_OFF)]
+    bic w1, w1, #TY_CONST
+    ret
+
+// Read of an element kept in the array itself: a structure of its own that
+// holds what the element holds now. Unless its address goes somewhere it is
+// never made (.Lir_unescaped), and the fields nobody asks for are not read.
+// w0 = array, w2 = index, w3 = type of an element -> w0 = node
+.Lir_element:
+    IR_ENTER
+    mov w21, w2
+    mov w22, w3
+    mov w20, w0
+    mov w0, w3
+    bl .Larr_words
+    mov w23, w0
+    mov w0, w20
+    mov w1, w21
+    mov w2, w23
+    mov x3, #-1
+    bl .Lir_slot
+    mov w24, w0
+    mov w0, w23
+    bl .Lir_new
+    mov w25, w0
+    mov w20, #0
+1:
+    mov w0, w22
+    mov w1, w20
+    bl .Lir_field_type
+    mov w0, w24
+    mov w2, w20
+    bl .Lir_get
+    mov w3, w0
+    mov w0, w25
+    mov w2, w20
+    bl .Lir_put
+    add w20, w20, #1
+    cmp w20, w23
+    b.lo 1b
+    mov w0, w25
+    IR_LEAVE
+
+// Store into such an element: the words of the structure w4, one by one.
+// w0 = array, w2 = index, w3 = type of an element
+.Lir_set_element:
+    IR_ENTER
+    mov w21, w2
+    mov w22, w3
+    mov w25, w4
+    mov w20, w0
+    mov w0, w3
+    bl .Larr_words
+    mov w23, w0
+    mov w0, w20
+    mov w1, w21
+    mov w2, w23
+    mov x3, #-2
+    bl .Lir_slot
+    mov w24, w0
+    mov w20, #0
+1:
+    mov w0, w22
+    mov w1, w20
+    bl .Lir_field_type
+    mov w0, w25
+    mov w2, w20
+    bl .Lir_get
+    mov w3, w0
+    mov w0, w24
+    mov w2, w20
+    bl .Lir_put
+    add w20, w20, #1
+    cmp w20, w23
+    b.lo 1b
+    IR_LEAVE
+
 // Node w0 (address x11) happens in the current block
 .Lir_pin:
     ldr x1, [x28, #IR_CURBLK]
@@ -1336,8 +1588,9 @@
     mov w0, w22
     IR_LEAVE
 
-// Element read; zero when the index is out of range. w0 = buffer,
-// w1 = EK_*, w2 = index -> w0 = node, w1 = TY_*
+// Element read; out of range it is zero, in an array the initial element.
+// w0 = buffer, w1 = EK_*, w2 = index -> w0 = node, w1 = TY_INT or TY_FLOAT,
+// the register class
 .Lir_load:
     IR_ENTER
     mov w20, w1
@@ -1351,7 +1604,8 @@
 2:
     sub w9, w20, #EK_F64
     cmp w9, #(EK_F32 - EK_F64)
-    cset w21, ls                // float result
+    ccmp w20, #EK_FREF, #4, hi
+    cset w21, eq                // float result
     mov w0, #IR_LOAD
     orr w0, w0, w21, lsl #8
     orr w0, w0, w20, lsl #16
@@ -1466,9 +1720,35 @@
 2:
     ldrh w10, [x9, #N_A]
     cmp w10, w20
-    b.ne 3f
+    b.ne 21f
     ldrh w0, [x9, #N_B]         // the value just written
     b 4f
+21:
+    // Two literals are two structures: a write to one leaves the other
+    IR_NODE x11, x10
+    IR_NODE x12, x20
+    ldrb w13, [x11, #N_OP]
+    ldrb w14, [x12, #N_OP]
+    ldr x11, [x11, #N_IMM]
+    ldr x12, [x12, #N_IMM]
+    // ... and neither is an element of an array, whose address alone is
+    // a sum or the start of the data
+    cmp w13, #IR_ADD
+    ccmp w13, #IR_HDR, #4, ne
+    cset w15, eq
+    cmp w14, #IR_ADD
+    ccmp w14, #IR_HDR, #4, ne
+    cset w16, eq
+    cmp w15, w16
+    b.ne 22f
+    cmp w13, #IR_CALL
+    ccmp w14, #IR_CALL, #0, eq
+    b.ne 3f
+    and x11, x11, x12
+    tbz x11, #63, 3f            // IR_CALL_NEW
+22:
+    ldrh w24, [x9, #N_IMM]
+    b 1b
 3:
     cmp w21, #TY_FLOAT
     cset w9, eq

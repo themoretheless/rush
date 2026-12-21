@@ -227,6 +227,7 @@
     mov w23, w1
     mov w24, w2
     mov w22, w0
+    mov w20, w3                 // type of an element; TY_FLOAT = they are floats
     bl .Lpeek_kind
     mov w21, w0
     bl .Lis_assign_tok
@@ -234,11 +235,27 @@
     bl .Ladvance
     bl .Lirp_expr
     bl .Lirp_value
+    cmp w20, #TY_FLOAT
+    b.ls 0f
+    // A string, a range or a structure is stored as it is, and only by '='
+    cmp w1, w20
+    b.ne .Lir_bail
+    cmp w21, #TOK_EQ
+    b.ne .Lir_bail
+    cmp w23, #EK_VAL
+    b.ne 3f
+    mov w4, w0
+    mov w0, w22
+    mov w2, w24
+    mov w3, w20
+    bl .Lir_set_element
+    b .Lips_done
+0:
     cmp w1, #TY_FLOAT
     b.hi .Lir_bail
-    sub w9, w23, #EK_F64
-    cmp w9, #(EK_F32 - EK_F64)
-    cset w20, ls                // elements are floats
+    cmp w23, #EK_REF
+    ccmp w1, #TY_INT, #4, eq
+    b.ne .Lir_bail              // an int[] takes nothing but an int
     cmp w21, #TOK_EQ
     b.ne 2f
     cbnz w20, 1f
@@ -604,21 +621,22 @@
 // -> x0 = slots assigned in it, w1 = memory written: 1 elements, 2 fields
 .Lirp_scan:
     IR_ENTER
-    sub sp, sp, #16
+    sub sp, sp, #32
     ldr x21, [x19, #COMP_POS]
     ldr x22, [x19, #COMP_TOK_CNT]
     ldr x9, [x19, #COMP_TOKS]
     add x23, x9, x21, lsl #5
     mov x24, #0                 // slots
-    mov w25, #0                 // brace depth
-    str xzr, [sp]
+    mov w25, #0                 // brace depth of the body
+    stp xzr, xzr, [sp]
+    str xzr, [sp, #16]          // brace depth of a literal in the header
 1:
     add x9, x21, #1
     cmp x9, x22
     b.hs .Lir_bail
     ldr w9, [x23, #TOK_KIND_OFF]
     cmp w9, #TOK_LBRACE
-    cinc w25, w25, eq
+    b.eq 8f
     cmp w9, #TOK_RBRACE
     b.eq 4f
     cmp w9, #TOK_RBRACKET
@@ -647,7 +665,7 @@
     orr x24, x24, x9
     b 5f
 3:
-    mov w9, #1
+    mov w9, #3                  // an element may be a structure kept in the array
 31:
     str x9, [sp, #8]
     ldr w0, [x23, #TOK_SIZE]
@@ -658,12 +676,49 @@
     str x9, [sp]
     b 5f
 4:
+    cbz w25, 41f
     sub w25, w25, #1
     cbz w25, 6f
+    b 5f
+41:
+    ldr x9, [sp, #16]
+    cbz x9, .Lir_bail
+    sub x9, x9, #1
+    str x9, [sp, #16]
 5:
     add x21, x21, #1
     add x23, x23, #TOK_SIZE
     b 1b
+8:
+    // The brace behind a structure's name opens a literal, which writes
+    // fields; in the header it is not the body
+    ldur w9, [x23, #-TOK_SIZE]
+    cmp w9, #TOK_IDENT
+    b.ne 82f
+    sub x0, x23, #TOK_SIZE
+    bl .Lfind_struct
+    tbz x0, #63, 81f
+    sub x0, x23, #TOK_SIZE
+    bl .Lfind_gstruct
+    tbnz x0, #63, 82f
+81:
+    ldr x9, [sp]
+    orr x9, x9, #2
+    str x9, [sp]
+    cbnz w25, 83f
+    b 84f
+82:
+    ldr x9, [sp, #16]
+    cbnz w25, 83f
+    cbz x9, 83f
+84:
+    ldr x9, [sp, #16]
+    add x9, x9, #1
+    str x9, [sp, #16]
+    b 5b
+83:
+    add w25, w25, #1
+    b 5b
 7:
     // A function of the program may write whatever it can reach
     mov x0, x23
@@ -676,7 +731,7 @@
 6:
     mov x0, x24
     ldr x1, [sp]
-    add sp, sp, #16
+    add sp, sp, #32
     IR_LEAVE
 
 // Loop body, then everything that leads back to the condition, in one block

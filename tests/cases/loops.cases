@@ -830,3 +830,284 @@ fn fma(y: float, a: float, x: float) -> float { return y + a * x }
 fn f(mut y: f64_buf, x: f64_buf, a: float, n: int) -> int { for i in 0..n { y[i] = fma(y[i], a, x[i]) }; return 0 }
 mut y = f64_buf(4)
 f(y, f64_buf(4), 2.0, 4)
+=== case: arrays_of_numbers | mode: jit_aot | expect: 34424434
+// An int[] takes ints only, a float[] converts one; a read out of range
+// gives the element the array was made with, a write there does nothing
+fn ints(n: int) -> int {
+    mut a = array(n, 5)
+    mut f = array(n, 0.5)
+    mut s = 0
+    for i in 0 - 2..n + 2 {
+        a[i] += i * 3
+        a[i + 1] = a[i] ^ a[i - 1]
+        f[i] = f[i - 1] * 1.5 + i
+        f[i + 1] += 2
+        s = s * 5 + a[i] + int(f[i] * 8.0) + a[n] + int(f[0 - 1])
+    }
+    return s
+}
+ints(6)
+=== case: arrays_share_their_first_structure | mode: jit_aot | expect: 8467
+// Every element starts as the same structure: a write through one name is
+// read through all the others until an element is replaced
+struct V { x: int, y: float, k: int }
+fn alias(n: int) -> int {
+    mut av = array(n, V { x: 0, y: 0.0, k: 0 })
+    mut s = 0
+    for i in 0..n {
+        mut p = av[i]
+        p.x = p.x + i + 1
+        s += av[(i + 3) % n].x
+        if i == 2 { av[1] = V { x: 100, y: 1.0, k: 1 } }
+        let q = av[1]
+        s = s * 3 + q.x + av[n + 5].x
+    }
+    return s
+}
+alias(6)
+=== case: arrays_of_structures_and_strings | mode: jit_aot | expect: 97184
+struct V { x: int, y: float, k: int }
+struct W { p: V, n: int }
+fn nested(n: int) -> int {
+    mut aw = array(n, W { p: V { x: 1, y: 2.0, k: 3 }, n: 4 })
+    mut s = 0
+    for i in 0..n + 2 {
+        aw[i] = W { n: i, p: V { k: i * 2, x: aw[i - 1].p.x + 1, y: 0.5 } }
+        s += aw[i].p.x + aw[i + 1].n + aw[i].p.k
+    }
+    return s
+}
+fn strs(n: int) -> int {
+    mut a = array(n, "ab")
+    mut s = 0
+    for i in 0..n + 3 {
+        if i % 3 == 1 { a[i] = "wxyz" }
+        s = s * 7 + len(a[i]) + a[i][0]
+    }
+    return s
+}
+nested(6) * 1000 + strs(7) % 1000
+=== case: structure_literals | mode: jit_aot | expect: 2211010
+// Fields in any order, one left out, one given twice, an int for a float
+struct V { x: int, y: float, k: int }
+readonly struct R { a: float, b: float }
+fn sv(v: V) -> int { return v.x * 2 + v.k }
+fn args(n: int) -> int {
+    mut s = 0
+    for i in 0..n { s += sv(V { k: i, x: s & 15, y: 1 }) + V { x: i, x: 5 }.x + V { k: 2 }.x + int(V { y: i }.y) }
+    return s
+}
+fn ro(n: int) -> int {
+    mut ar = array(n, R { a: 1.0, b: 2.0 })
+    mut t = 0.0
+    mut i = 0
+    while i < n * 3 {
+        let p = ar[i % n]
+        ar[(i + 1) % n] = R { a: p.a + p.b * 0.5, b: p.b - 0.25 }
+        t = t + p.a
+        i += 1
+    }
+    return int(t * 16.0)
+}
+args(9) * 10000 + ro(5)
+=== case: a_literal_in_a_loop_header | mode: jit_aot | expect: 1241403
+// The braces of a literal in the header are not the body
+struct V { x: int, y: float, k: int }
+fn f(x: int) -> int {
+    mut c = 17
+    mut n = 0
+    for t in (V { y: 1.0, k: 3, x: 1 }.k)..6 {
+        c *= x
+        n += 1
+    }
+    mut i = 0
+    while i < V { x: n + 4 }.x {
+        c += i
+        i += 1
+    }
+    return c * 100 + n
+}
+f(9)
+=== case: literals_outside_a_function | mode: jit_aot | expect: 279
+struct V { x: int, y: float, k: int }
+mut top = array(4, V { x: 1, y: 1.0, k: 1 })
+mut r = 0
+for i in 0..9 { top[i & 3] = V { x: top[(i + 1) & 3].x + i, y: 0.5, k: i }; r += top[i & 3].x * top[2].k }
+r
+=== case: loops_with_literals_are_taken | mode: disasm | stdout_has: 0xa9bf5bf5
+struct V { x: int, y: float, k: int }
+mut top = array(4, V { x: 1, y: 1.0, k: 1 })
+mut r = 0
+for i in 0..9 { top[i & 3] = V { x: top[(i + 1) & 3].x + i, y: 0.5, k: i }; r += top[i & 3].x * top[2].k }
+r
+=== case: loops_with_arrays_are_taken | mode: disasm | stdout_has: 0xf85f8002
+// A read that may be out of range fetches the array's first value in a stub
+fn sum(n: int) -> int {
+    mut a = array(n, 5)
+    mut s = 0
+    for i in 0..n { s += a[i * 2] }
+    return s
+}
+sum(6)
+=== case: structures_nothing_else_can_see | mode: jit_aot | expect: 7669964
+// A structure nothing else can see needs no memory; one that is stored,
+// passed on, read after another path replaced it or kept behind the loop does
+struct V { x: int, y: float, k: int }
+struct W { p: V, n: int }
+fn sv(v: V) -> int { return v.x * 2 + v.k }
+fn temps(n: int) -> int {
+    mut keep = array(3, V { x: 0, y: 0.0, k: 0 })
+    mut last = V { x: 1, y: 1.0, k: 1 }
+    mut s = 0
+    for i in 0..n {
+        let a = V { x: i, y: 0.5, k: i * 2 }
+        let b = V { x: a.k + 1, y: a.y * 4.0, k: a.x }
+        mut c = V { x: b.x }
+        c.k = a.x + b.k
+        c.x ^= 5
+        if i % 3 == 0 { c = V { x: 100, k: i } }
+        let w = W { n: i, p: V { x: i + 7, y: 0.25, k: 3 } }
+        mut d = V { x: 2, k: i }
+        if i % 4 == 1 { keep[i % 3] = d }
+        mut e = V { x: i * 3, y: 2.0, k: 1 }
+        if i == n - 2 { last = e }
+        s = s * 3 + a.x + b.x + int(b.y) + c.x + c.k + w.p.x + w.n + sv(V { x: i, k: s & 7 }) + V { k: 9 }.x
+    }
+    return s + keep[0].k + keep[1].k * 10 + keep[2].x + last.x
+}
+temps(11)
+=== case: arrays_that_hold_their_structures | mode: jit_aot | expect: 7879195164374524701
+readonly struct P { x: int, y: float, k: int }
+readonly struct Q { p: P, n: int }
+readonly struct One { v: int }
+struct M { x: int }
+fn sum(a: P[]) -> int {
+    mut s = 0
+    for e in a { s = s * 3 + e.x + e.k + int(e.y) }
+    return s
+}
+fn get(a: P[], i: int) -> P { return a[i] }
+fn px(p: P) -> int { return p.x * 7 + p.k }
+pub fn pget(a: P[], i: int) -> int { return a[i].x + a[i].k * 2 + int(a[i].y) }
+fn main() -> int {
+    mut a = array(5, P { x: 1, y: 2.5, k: 3 })
+    mut t = 0
+    a[0] = P { x: 10, y: 1.0, k: 20 }
+    a[4] = P { x: 40, y: 4.0, k: 44 }
+    a[7] = P { x: 99, y: 9.0, k: 99 }
+    a[-1] = P { x: 98, y: 9.0, k: 98 }
+    t = t * 31 + sum(a)
+    t = t * 31 + a[9].x + a[-3].k + a[2].x
+    let keep = a[0]
+    a[0] = P { x: 11, y: 1.5, k: 21 }
+    t = t * 31 + keep.x + a[0].x + int(keep.y * 2.0)
+    let g = get(a, 4)
+    t = t * 31 + px(g) + px(a[1]) + px(get(a, 50))
+    mut b = array(3, a[4])
+    b[1] = a[0]
+    t = t * 31 + sum(b) + pget(b, 1) + pget(b, 5)
+    let n = array_copy(a, 1, b, 0, 3)
+    t = t * 31 + n + sum(a)
+    let s = a[1..4]
+    t = t * 31 + len(s) + sum(s) + s[9].x
+    mut q = array(4, Q { p: P { x: 5, y: 0.5, k: 6 }, n: 7 })
+    q[2] = Q { p: a[0], n: 8 }
+    mut i = 0
+    while i < 6 {
+        t = t * 7 + q[i].p.x + q[i].n
+        i += 1
+    }
+    mut o = array(4, One { v: 3 })
+    o[1] = One { v: 9 }
+    i = 0
+    while i < 5 {
+        t = t * 5 + o[i].v
+        i += 1
+    }
+    mut m = array(3, M { x: 4 })
+    m[1] = M { x: 6 }
+    mut mm = m[0]
+    mm.x = 50
+    t = t * 5 + m[2].x + m[1].x
+    i = 0
+    while i < 5 {
+        let e = a[i]
+        a[i] = P { x: e.x + i, y: e.y * 2.0, k: e.k - e.x }
+        if i == 2 { a[i + 1] = e }
+        i += 1
+    }
+    t = t * 31 + sum(a)
+    i = 0
+    while i < 4 {
+        let u = a[i]
+        a[i] = a[i + 1]
+        a[i + 1] = u
+        i += 1
+    }
+    t = t * 31 + sum(a) + len(a)
+    return t
+}
+main()
+=== case: containers_of_readonly_structures | mode: jit_aot | expect: 3514080295405499744
+use collections
+readonly struct P { x: int, y: float, k: int }
+readonly struct W<T> { v: T, n: int }
+struct Box { items: P[], n: int }
+fn total(v: Vec<P>) -> int {
+    mut s = 0
+    mut i = 0
+    while i < v.len() {
+        let e = v.get(i)
+        s = s * 3 + e.x + e.k
+        i += 1
+    }
+    return s
+}
+fn main() -> int {
+    mut v = vec_new(P { x: 0, y: 0.0, k: 0 })
+    mut i = 0
+    while i < 40 {
+        v.push(P { x: i, y: float(i) * 0.5, k: i * i })
+        i += 1
+    }
+    mut t = total(v)
+    mut w = array(3, W<int> { v: 4, n: 5 })
+    w[1] = W<int> { v: 6, n: 7 }
+    t = t * 31 + w[0].v + w[1].v + w[1].n + w[5].n
+    mut b = Box { items: array(4, P { x: 1, y: 1.0, k: 1 }), n: 4 }
+    b.items[2] = P { x: 7, y: 7.0, k: 7 }
+    for e in b.items { t = t * 3 + e.x }
+    return t
+}
+main()
+=== case: copies_of_a_readonly_structure_are_not_the_same_object | mode: jit_aot | expect: 100952237
+// Copies of a readonly structure differ only for `==`, which finds two
+// copies different; a mutable structure stays one object in every slot
+readonly struct P { x: int, y: float }
+struct M { x: int }
+readonly struct Q { p: P, n: int }
+fn probe() -> int {
+    mut a = array(3, P { x: 1, y: 2.0 })
+    mut m = array(3, M { x: 4 })
+    mut r = 0
+    if a[0] == a[1] { r += 1 }
+    if m[0] == m[1] { r += 10 }
+    mut one = m[2]
+    one.x = 9
+    r = r * 100 + m[0].x
+    let w = Q { n: 3 }
+    mut q = array(2, Q { p: P { x: 5, y: 0.5 }, n: 1 })
+    q[1] = Q { p: a[2], n: 2 }
+    r = r * 100 + q[1].p.x + q[0].p.x * 10 + q[7].n
+    mut i = 0
+    while i < 3 {
+        let e = a[i]
+        a[i] = P { x: e.x + i, y: e.y }
+        a[i + 5] = e
+        a[i - 9] = e
+        r = r * 10 + a[i].x + a[i + 7].x
+        i += 1
+    }
+    return r + w.n
+}
+probe()

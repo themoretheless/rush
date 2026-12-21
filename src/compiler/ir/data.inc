@@ -1,9 +1,10 @@
 // =========================================================================
 // Loop backend. The single-pass generator compiles a loop first; if every
-// construct in it is a scalar or buffer operation or a plain call of a
-// function of the program, the same tokens are read again into an SSA graph
-// and the loop is replaced by code with values kept in registers. Anything
-// else leaves the first version untouched.
+// construct in it is a scalar, buffer, array or structure operation, a
+// structure literal or a plain call of a function of the program, the same
+// tokens are read again into an SSA graph and the loop is replaced by code
+// with values kept in registers. Anything else leaves the first version
+// untouched.
 //
 //   graph.inc     nodes, folding, value numbering
 //   blocks.inc    blocks, edges, phis, loops
@@ -210,6 +211,7 @@
 #define IR_NULLCHK              28      // A pointer, imm next check
 #define IR_DIVCHK               29      // A = divisor
 #define IR_CALL                 30      // A..D = arguments, aux = how many, imm = specialization
+#define IR_CALL_NEW             0x8000000000000000  // in imm: allocate a structure of imm fields instead
 #define IR_FADD                 31
 #define IR_FSUB                 32
 #define IR_FMUL_                33
@@ -239,6 +241,9 @@
 #define EK_F32                  2
 #define EK_U8                   3
 #define EK_STR                  4       // bytes behind an inline length, only read
+#define EK_REF                  5       // word of a T[]; out of range reads the word in front of the data
+#define EK_FREF                 6       // the same for float[]
+#define EK_VAL                  7       // structure kept in a T[] itself; never the kind of a node
 
 #define IR_JUMP                 0x1000  // expression result is control flow: IR_JT / IR_JF
 
@@ -246,6 +251,7 @@
 // for floats including the unordered case.
 #define CC_EQ                   0
 #define CC_NE                   1
+#define CC_HI                   8
 #define CC_MI                   4
 #define CC_LS                   9
 #define CC_GE                   10

@@ -107,6 +107,10 @@ Laot_names:
     AOT_HELPER io_template
     AOT_HELPER jit_array_alloc
     AOT_HELPER jit_array_copy
+    AOT_HELPER jit_varray_alloc
+    AOT_HELPER jit_varray_copy
+    AOT_HELPER jit_varray_slice
+    AOT_HELPER jit_struct_copy
     AOT_HELPER jit_atomic_alloc
     AOT_HELPER jit_await
     AOT_HELPER jit_buf_alloc
