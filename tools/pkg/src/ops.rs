@@ -490,12 +490,12 @@ pub fn init_project_with_kind(
     let (entry_rel, body) = if is_bin {
         (
             "src/main.r",
-            "fn main() -> int {\n    return 0i\n}\n\nmain()\n",
+            "fn main() -> int {\n    return 0\n}\n\nmain()\n",
         )
     } else {
         (
             "src/lib.r",
-            "fn main() -> int {\n    return 0i\n}\n\nexport main\n",
+            "fn main() -> int {\n    return 0\n}\n\nexport main\n",
         )
     };
     let tail_sections = if is_bin {

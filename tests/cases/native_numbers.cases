@@ -1,0 +1,20 @@
+=== case: radix_separators | mode: native | expect: 42
+0B1_0 + 0x_2_8
+=== case: hex_case_mix | mode: native | expect: 255
+0Xf_F
+=== case: decimal_wrap | mode: native | expect: 42
+18_446_744_073_709_551_658
+=== case: hex_wrap | mode: native | expect: -1
+0x1_ffff_ffff_ffff_ffff
+=== case: decimal_exponent | mode: native | expect: 12.345
+1_2_3.4_5E-1
+=== case: tuple_and_range | mode: native | expect: 13
+let a=(7,2); mut v=a.0; for i in 1..=3 {v+=i}; v
+=== case: empty_binary | mode: fail_x64
+0b
+=== case: empty_hex | mode: fail_x64
+0x___
+=== case: invalid_binary_digit | mode: fail_x64
+0b2
+=== case: incomplete_exponent | mode: fail_x64
+1.2e+

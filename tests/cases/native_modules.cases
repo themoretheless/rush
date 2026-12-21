@@ -1,0 +1,868 @@
+=== case: modules_all | mode: native | expect: 42
+use math; use collections; use json; use result; use linq
+gcd(42,24)+sum_int(range_vec(1,8))
+=== case: modules_shebang | mode: native | expect: 42
+#!/usr/bin/env rush
+// Leading comment
+use /* module */ math; /* trailing */ use math
+gcd(/* inline */ 84,126)
+=== case: modules_linq_deps | mode: native | expect: 42
+use linq
+first(range_vec(42,2)).unwrap_or(0)
+=== case: modules_linq_pipe | mode: native | expect: 42
+use linq
+sum_int(range_vec(1,9) | skip(2) | reverse())
+=== case: modules_json_generator | mode: native | expect: 42
+use json
+mut b=json_obj()
+json_field_int(b,"a",42)
+json_get_int(json_build(b),"a")
+=== case: modules_result_or | mode: native | expect: 42
+use result
+opt_ok_or(Option.Some(42),0).unwrap_or(1)
+=== case: modules_result_error | mode: native | expect: 42
+use result
+opt_ok_or(Option<int>.None,42).unwrap_err_or(1)
+=== case: modules_result_panic | mode: assert_fail
+use result
+Option<int>.None.unwrap()
+=== case: modules_vec_grow | mode: native | expect: 28
+use collections
+mut v=vec_new(0)
+for i in 0..12 {v.push(i)}
+v.pop()+v.get(6)+v.len()
+=== case: modules_vec_float | mode: native | expect: 42.5
+use collections
+mut v=vec_new(0.5)
+v.push(42.5)
+v.get(0)
+=== case: modules_vec_str | mode: native | expect: 3
+use collections
+mut v=vec_new("x")
+v.push("abc")
+len(v.get(0))
+=== case: modules_deque | mode: native | expect: 42
+use collections
+mut d=deque_new(0)
+d.push_back(42)
+d.pop_front()
+=== case: modules_heap | mode: native | expect: 42
+use collections
+mut h=heap_new(0)
+h.push(42)
+h.pop()
+=== case: modules_public_field | mode: native | expect: 42
+use collections
+let n=MapEntry<int,int>{ key:4, val:2 }
+n.key*10+n.val
+=== case: modules_str_repeat | mode: native | expect: 42
+use collections
+len(str_repeat("xy",21))
+=== case: modules_tensor | mode: native | expect: 4
+use math
+mut m=f64_buf(4)
+m[2]=42.0
+let t=tensor2(m,2,2)
+t.count
+=== case: modules_pipe | mode: native | expect: 42
+use math
+mut h=pipe_queue(2,0)
+pipe_push(h,42.0)
+mut b=f64_buf(1)
+pipe_pop_into(h,b,0)
+int(b[0])
+=== case: modules_cancel | mode: native | expect: 0
+use math
+mut t=cancel_token(42)
+cancel_check(t)
+=== case: modules_vec_wrong_type | mode: fail_x64
+use collections
+mut v=vec_new(0)
+v.push(42)
+v.push(2.5)
+v.len()
+=== case: modules_vec_readonly | mode: fail_x64
+use collections
+mut v=vec_new(0)
+let t=v
+t.push(42)
+t.len()
+=== case: modules_private_field | mode: fail_x64
+use collections
+vec_new(0).cap
+=== case: modules_private_function | mode: fail_x64
+use json
+_json_hex_digit(3)
+=== case: modules_private_literal | mode: fail_x64
+use math
+CancelBuilder{budget:1,timeout:0}
+=== case: modules_testable_gate | mode: fail_x64
+testable use math
+42
+=== case: modules_unknown_suffix | mode: fail_x64
+use collections2
+42
+=== case: modules_no_separator | mode: fail_x64
+use math use json
+42
+=== case: modules_missing_name | mode: fail_x64
+use /* name omitted */
+=== case: modules_unclosed_comment | mode: fail_x64
+42 /* missing terminator
+=== case: modules_unclosed_quote | mode: fail_x64
+len("abc\")
+=== case: modules_testable_field | mode: native | flags: --test | expect: 4
+testable use collections
+use math
+vec_new(0).cap
+=== case: modules_testable_function | mode: native | flags: --test | expect: 51
+testable use json
+_json_hex_digit(3)
+=== case: modules_testable_explicit | mode: fail_x64 | flags: --test
+testable use math
+use collections
+vec_new(0).cap
+=== case: modules_testable_dependency | mode: fail_x64 | flags: --test
+testable use linq
+vec_new(0).cap
+=== case: modules_map_rehash | mode: native | expect: 42
+use collections
+mut m=map_new(0,0)
+for i in 0..128 {m.insert(i,i*2)}
+m.get(21)
+=== case: modules_map_str | mode: native | expect: 42
+use collections
+mut m=map_new("",0)
+m.insert("hello",42)
+m.get("he"+"llo")
+=== case: modules_set | mode: native | expect: 1
+use collections
+mut s=set_new(0)
+for i in 0..128 {s.insert(i)}
+s.contains(42)
+=== case: modules_set_signed_zero | mode: native | expect: 1
+use collections
+mut s=set_new(0.0)
+s.insert(-0.0)
+s.contains(0.0)
+=== case: modules_crc_scalar | mode: native | expect: 3712195341
+hash(42)
+=== case: modules_crc_bytes | mode: native | expect: 1
+mut b=u8_buf(9)
+u8_write_str(b,2,"hello")
+let h=str_hash("hello")
+eq(h,-4346039813985549360) && eq(u8_hash(b,2,5),h)
+=== case: modules_crc_oob | mode: native | expect: 0
+let b=u8_buf(2)
+u8_hash(b,1,2) + u8_hash(b,-1,1) + u8_hash(b,1,-1)
+=== case: modules_crc_types | mode: fail_x64
+str_hash(42)
+=== case: modules_eq_types | mode: fail_x64
+eq(1,1.0)
+=== case: modules_user_nominal | mode: native | expect: 42
+readonly struct Wrap<T>{v:T}
+pub fn get<T>(w:Wrap<T>)->T {return w.v}
+get(Wrap<Wrap<int>>{v:Wrap<int>{v:42}}).v
+=== case: modules_user_pair | mode: native | expect: 42
+struct Pair<K,V>{k:K,v:V}
+let p=Pair<str,int>{k:"xx",v:40}
+p.v+len(p.k)
+=== case: modules_user_arity | mode: fail_x64
+struct Wrap<T>{v:T}
+Wrap<int,int>{v:42}.v
+=== case: modules_user_redeclare_enum | mode: fail_x64
+struct Wrap<T>{v:T}
+enum Wrap{V(int)}
+42
+=== case: modules_user_redeclare_struct | mode: fail_x64
+struct Wrap<T>{v:T}
+struct Wrap{v:int}
+42
+=== case: modules_user_impl | mode: native | expect: 42
+struct Wrap<T>{v:T}
+impl<T> Wrap<T>{
+    fn get(self)->T{return self.v}
+    fn put(mut self,v:T)->T{self.v=v;return self.v}
+}
+mut a=Wrap<int>{v:0}
+a.put(40)
+let b=Wrap<str>{v:"xy"}
+a.get()+len(b.get())
+=== case: modules_impl_visibility | mode: native | expect: 42
+struct Counter{pub n:int}
+impl Counter{
+    priv fn hidden(self)->int{return self.n}
+    fn read(self)->int{return self.hidden()}
+}
+Counter{n:42}.read()
+=== case: modules_impl_private | mode: fail_x64 | flags: --test
+struct Counter{pub n:int}
+impl Counter{priv fn hidden(self)->int{return self.n}}
+Counter{n:42}.hidden()
+=== case: modules_impl_test_gate | mode: fail_x64
+struct Counter{pub n:int}
+impl Counter{pub(test) fn check(self)->int{return self.n}}
+Counter{n:42}.check()
+=== case: modules_impl_test | mode: native | flags: --test | expect: 42
+struct Counter{pub n:int}
+impl Counter{pub(test) async fn check(self)->int{return self.n}}
+let c=Counter{n:41}
+1+await c.check()
+=== case: modules_impl_testable | mode: native | flags: --test | expect: 42
+testable use math
+testable Secret
+struct Secret{pub n:int}
+impl Secret{priv fn hidden(self)->int{return self.n}}
+let q=pipe_queue(2,0)
+Secret{n:40}.hidden()+q.cap
+=== case: modules_impl_unknown | mode: fail_x64 | flags: --test
+testable Absent
+42
+=== case: modules_impl_generic_private | mode: fail_x64
+struct Wrap<T>{v:T}
+impl<T> Wrap<T>{priv fn get(self)->T{return self.v}}
+Wrap<int>{v:42}.get()
+=== case: modules_impl_generic_testable | mode: native | flags: --test | expect: 42
+testable Wrap
+struct Wrap<T>{v:T}
+impl<T> Wrap<T>{priv fn get(self)->T{return self.v}}
+Wrap<int>{v:42}.get()
+=== case: modules_await_project | mode: native | expect: 42
+readonly struct Answer{x:int}
+async fn get()->Answer{return Answer{x:42}}
+await get().x
+=== case: modules_eq_nominal | mode: fail_x64
+struct Item{x:int}
+let i=Item{x:1}
+eq(i,i)
+=== case: modules_nominal_ops | mode: native | expect: -2
+struct N {x:int}
+impl N {
+ fn op_add(self,r:N)->N{return N{x:self.x+r.x}}
+ fn op_sub(self,r:N)->N{return N{x:self.x-r.x}}
+ fn op_mul(self,r:int)->N{return N{x:self.x*r}}
+ fn op_rmul(self,r:int)->N{return N{x:self.x*r}}
+ fn op_div(self,r:int)->N{return N{x:self.x/r}}
+ fn op_rem(self,r:int)->N{return N{x:self.x%r}}
+ fn op_neg(self)->N{return N{x:-self.x}}
+}
+let a=N{x:5}
+mut b=3*a + a*4
+b -= N{x:3}
+b /= 2
+b %= 13
+b.x+(-a).x
+=== case: modules_vector_two | mode: native | expect: 42
+use math
+let a=vec2(2,7)
+(3*a + a*3).y
+=== case: modules_vector_three | mode: native | expect: 42
+use math
+let a=vec3(4,8,90)
+(a/2-vec3(1,2,3)).z
+=== case: modules_vector_four | mode: native | expect: 42
+use math
+let a=vec4(1,2,3,-14)
+(-a*3).w
+=== case: modules_vector_mixed | mode: fail_x64
+use math
+(vec3(1,2,3)+vec2(4,5)).x
+=== case: modules_vector_product | mode: fail_x64
+use math
+(vec2(1,2)*vec2(1,2)).x
+=== case: modules_nominal_private | mode: fail_x64
+struct A{x:int}
+impl A{priv fn op_add(self,r:A)->A{return A{x:self.x+r.x}}}
+(A{x:2}+A{x:5}).x
+=== case: modules_nominal_untyped | mode: fail_x64
+struct A{x:int}
+let a=A{x:2}
+(a+a).x
+=== case: modules_nominal_generic | mode: native | expect: 42
+struct N<T>{v:T}
+impl<T> N<T>{fn op_add(self,r:N<T>)->N<T>{return N<T>{v:self.v+r.v}}}
+let n=N<int>{v:21}
+(n+n).v
+=== case: modules_index_order | mode: native | expect: 42
+use collections
+fn next(mut counter:i64_buf)->int{counter[0]+=1;return counter[0]-1}
+mut values=vec_new(0)
+values.push(1)
+mut counter=i64_buf(1)
+values[next(counter)]=next(counter)+39
+values[0]+counter[0]
+=== case: modules_index_generic | mode: native | expect: 42
+struct Slot<T>{v:T}
+impl<T> Slot<T>{fn op_index(self,k:int)->T{return self.v}}
+let s=Slot<int>{v:42}
+s[3]
+=== case: modules_index_readonly | mode: fail_x64
+use collections
+let v=vec_new(0)
+v[0]=9
+v.len()
+=== case: modules_index_compound | mode: fail_x64
+use collections
+mut v=vec_new(0)
+v.push(9)
+v[0]+=3
+v[0]
+=== case: modules_index_mutable_get | mode: fail_x64
+struct Slot{v:int}
+impl Slot{fn op_index(mut self,k:int)->int{self.v=k;return k}}
+let s=Slot{v:1}
+s[42]
+=== case: modules_index_private_get | mode: fail_x64
+struct Slot{v:int}
+impl Slot{priv fn op_index(self,k:int)->int{return k}}
+let s=Slot{v:1}
+s[42]
+=== case: modules_index_private_set | mode: fail_x64
+struct Slot{v:int}
+impl Slot{priv fn op_index_set(mut self,k:int,v:int)->int{self.v=v;return v}}
+mut s=Slot{v:1}
+s[1]=42
+s.v
+=== case: modules_index_move | mode: fail_x64
+struct Item{v:int}
+struct Box{item:Item}
+impl Box{fn op_index_set(mut self,k:int,mut item:Item)->int{self.item=item;return 0}}
+mut b=Box{item:Item{v:0}}
+mut item=Item{v:42}
+b[1]=item
+item.v
+=== case: modules_index_projection | mode: fail_x64
+struct Item{v:int}
+struct Box{item:Item}
+impl Box{fn op_index(self,k:int){return self.item}}
+let b=Box{item:Item{v:0}}
+mut item=b[1]
+item.v=42
+item.v
+=== case: modules_eq_normalize | mode: native | expect: 10
+struct Slot{v:int}
+impl Slot{fn op_eq(self,r:Slot)->int{return 3}}
+let a=Slot{v:1}
+let b=Slot{v:2}
+(a==b)*10+(a!=b)
+=== case: modules_cmp_signed | mode: native | expect: 15
+struct Slot{v:int}
+impl Slot{fn op_cmp(self,r:Slot)->int{return self.v-r.v}}
+let a=Slot{v:1}
+let b=Slot{v:5}
+(a<b)+2*(a<=a)+4*(b>a)+8*(b>=b)
+=== case: modules_cmp_wrong_return | mode: fail_x64
+struct Slot{v:int}
+impl Slot{fn op_cmp(self,r:Slot)->float{return 0.5}}
+let a=Slot{v:1}
+a<a
+=== case: modules_eq_wrong_return | mode: fail_x64
+struct Slot{v:int}
+impl Slot{fn op_eq(self,r:Slot)->str{return "bad"}}
+let a=Slot{v:1}
+a==a
+=== case: modules_hash_wrong_return | mode: fail_x64
+struct Slot{v:int}
+impl Slot{fn op_hash(self)->float{return 0.5}}
+let a=Slot{v:1}
+hash(a)
+=== case: alias_legacy_num | mode: native | expect: 18
+fn legacy(x:num) {return x*2.0};legacy(9)
+=== case: alias_binary64_promotion | mode: native | expect: 2.5
+fn half(x:number)->num{return x/2}
+half(5)
+=== case: alias_array | mode: native | expect: 42.5
+fn first(v:num[])->f64{return v[0]}
+first(array(2,42.5))
+=== case: alias_struct | mode: native | expect: 2.5
+struct S{n:num,b:bool}
+let a=S{n:5,b:2}
+a.n/a.b
+=== case: alias_integer_sign | mode: native | expect: -21
+fn half(x:bool)->i64{return x/2}
+half(-43)
+=== case: alias_param_shadows_primitive | mode: native | expect: 3
+fn identity<num>(x:num)->num{return x}
+len(identity("abc"))
+=== case: alias_ordinary_names | mode: native | expect: 42
+fn num(x:int){return x+2}
+let bool=40
+num(bool)
+=== case: alias_no_integer_narrowing | mode: fail_x64
+fn f(x:i64)->bool{return x}
+f(2.5)
+=== case: alias_no_cast | mode: fail_x64
+num(42)
+=== case: alias_exact_name | mode: fail_x64
+let n:numbered=42
+n
+=== case: trait_dyn_default_mut | mode: native | expect: 42
+trait Counter {
+    fn add(mut self, n: int) -> int
+    fn inc(mut self) -> int { return self.add(1) }
+}
+struct Cell { value: int }
+impl Counter for Cell {
+    fn add(mut self, n: int) -> int { self.value += n; return self.value }
+}
+mut c: dyn Counter = Cell { value: 41 }
+c.inc()
+=== case: trait_dyn_readonly_copy | mode: native | expect: 42
+trait Read { fn value(self) -> int }
+readonly struct Cell { n: int }
+impl Read for Cell { fn value(self) -> int { return self.n } }
+let a = dyn Read(Cell { n: 21 })
+let b = a
+a.value() + b.value()
+=== case: trait_dyn_explicit_arg | mode: native | expect: 42
+trait Read { fn value(self) -> int }
+readonly struct Cell { n: int }
+impl Read for Cell { fn value(self) -> int { return self.n } }
+fn read<T>(x: T) -> int { return x.value() }
+read<dyn Read>(Cell { n: 42 })
+=== case: trait_dyn_readonly_projection | mode: fail_x64
+trait Counter { fn inc(mut self) -> int }
+struct Cell { n: int }
+impl Counter for Cell { fn inc(mut self) -> int { self.n += 1; return self.n } }
+struct Service { c: dyn Counter }
+let s = Service { c: Cell { n: 0 } }
+s.c.inc()
+=== case: trait_dyn_moved_source | mode: fail_x64
+trait Read { fn value(self) -> int }
+struct Cell { n: int }
+impl Read for Cell { fn value(self) -> int { return self.n } }
+mut x = Cell { n: 21 }
+let d = dyn Read(x)
+x.n + d.value()
+=== case: trait_dyn_wrong_interface | mode: fail_x64
+trait Read { fn value(self) -> int }
+trait Write { fn set(mut self, n: int) -> int }
+struct Cell { n: int }
+impl Read for Cell { fn value(self) -> int { return self.n } }
+fn pass<T>(x: T, w: dyn Write) -> int { return 0 }
+let r: dyn Read = Cell { n: 41 }
+pass(1, r)
+=== case: trait_duplicate_impl | mode: fail_x64
+trait Mark {}
+struct Cell {}
+impl Mark for Cell {}
+impl Mark for Cell {}
+0
+=== case: trait_missing_second_bound | mode: fail_x64
+trait One {}
+trait Two {}
+struct Cell {}
+impl One for Cell {}
+fn require<T: One + Two>(x: T) -> int { return 0 }
+require(Cell {})
+=== case: trait_mismatch_receiver | mode: fail_x64
+trait Read { fn value(self) -> int }
+struct Cell { n: int }
+impl Read for Cell { fn value(mut self) -> int { return self.n } }
+0
+=== case: trait_mismatch_return | mode: fail_x64
+trait Read { fn value(self) -> int }
+struct Cell { n: float }
+impl Read for Cell { fn value(self) -> float { return self.n } }
+0
+=== case: trait_mismatch_task | mode: fail_x64
+trait Read { fn value(self, n: int) -> int }
+struct Cell {}
+impl Read for Cell { fn value(self, n: Task<int>) -> int { return await n } }
+0
+=== case: trait_missing_brace | mode: fail_x64
+trait Read { fn value(self) -> int
+=== case: trait_missing_projection | mode: fail_x64
+trait Read { type Item }
+fn value<T: Read>(x: T) -> T:: { return 1 }
+0
+=== case: task_no_promote_argument | mode: fail_x64
+async fn produce() -> int { return 42 }
+fn consume(x: Task<float>) -> float { return await x }
+consume(produce())
+=== case: task_no_promote_explicit | mode: fail_x64
+async fn produce() -> int { return 42 }
+fn consume<T>(x: Task<T>) -> T { return await x }
+consume<float>(produce())
+=== case: task_no_dyn_coercion | mode: fail_x64
+trait Read { fn value(self) -> int }
+readonly struct Cell { n: int }
+impl Read for Cell { fn value(self) -> int { return self.n } }
+async fn produce() -> Cell { return Cell { n: 42 } }
+fn consume(x: Task<dyn Read>) -> int { let r = await x; return r.value() }
+consume(produce())
+=== case: trait_dyn_bound | mode: native | expect: 42
+trait Read { fn value(self) -> int }
+readonly struct Cell { n: int }
+impl Read for Cell { fn value(self) -> int { return self.n } }
+fn read<T: Read>(x: T) -> int { return x.value() }
+let d: dyn Read = Cell { n: 42 }
+read(d)
+=== case: delegate_return_capture | mode: native | expect: 42
+fn bind(k: int) -> fn(int) -> int { return (n: int) => k + n }
+let a = bind(10)
+let b = bind(20)
+a(5) + b(7)
+=== case: delegate_repeat_capture | mode: native | expect: 42
+mut x = 19
+let add: fn(int) -> int = (n: int) => x + x + n
+x = 11
+add(4)
+=== case: delegate_late_binding | mode: native | expect: 42
+fn apply(cb: fn() -> int) -> int { return cb() }
+let first = apply(() => 20)
+let factor = 11
+first + apply(() => 2 * factor)
+=== case: delegate_wrong_argument | mode: fail_x64
+let f: fn(int) -> int = (n: int) => n
+f(1.5)
+=== case: delegate_wrong_signature | mode: fail_x64
+fn apply(cb: fn(float) -> float) -> float { return cb(1.0) }
+apply((x: int) => float(x))
+=== case: delegate_wrong_result | mode: fail_x64
+let f: fn(int) -> int = (n: int) => float(n)
+f(1)
+=== case: delegate_forged | mode: fail_x64
+let f: fn() -> int = 1
+f()
+=== case: delegate_missing_field | mode: fail_x64
+struct Button { click: fn(int) -> int }
+let b = Button {}
+b.click(42)
+=== case: delegate_borrowed_capture | mode: fail_x64
+fn bind(b: i64_buf) -> fn() -> int { return () => b[0] }
+let cb = bind(i64_buf[42])
+cb()
+=== case: delegate_borrowed_field | mode: fail_x64
+struct Cell { n: int }
+fn bind(c: Cell) -> fn() -> int { return () => c.n }
+let cb = bind(Cell { n: 42 })
+cb()
+=== case: delegate_arity | mode: fail_x64
+let cb: fn(int, int) -> int = (a: int, b: int) => a + b
+cb(42)
+=== case: delegate_wrong_reassignment | mode: fail_x64
+mut cb: fn() -> int = () => 42
+cb = (x: int) => x
+cb()
+=== case: trait_generic_nominal | mode: native | expect: 42
+readonly struct Source { value: int }
+trait Map<A, B> { fn apply(self, a: A) -> B }
+struct Read {}
+impl Map<Source, int> for Read {
+    fn apply(self, a: Source) -> int { return a.value }
+}
+fn run<T, F: Map<T, int>>(f: F, x: T) -> int { return f.apply(x) }
+run(Read {}, Source { value: 42 })
+=== case: trait_generic_multiple | mode: native | expect: 42
+trait Sum<A, B, C, D> { fn combine(self, a: A, b: B, c: C) -> D }
+readonly struct Add {}
+impl Sum<int, str, int, float> for Add {
+    fn combine(self, a: int, b: str, c: int) -> float { return float(a + len(b) + c) }
+}
+fn run<T: Sum<int, str, int, float>>(f: T) -> float { return f.combine(30, "ok", 10) }
+run(Add {})
+=== case: trait_wrong_generic_position | mode: fail_x64
+trait Compare<A, B> { fn cmp(self, a: A, b: B) -> int }
+struct Pair {}
+impl Compare<int, str> for Pair { fn cmp(self, a: int, b: str) -> int { return a - len(b) } }
+fn requires<T: Compare<str, int>>(f: T) -> int { return 1 }
+requires(Pair {})
+=== case: trait_wrong_generic_count | mode: fail_x64
+trait Compare<A, B> {}
+struct Pair {}
+impl Compare<int> for Pair {}
+1
+=== case: trait_too_many_arguments | mode: fail_x64
+trait Filter<A, B, C, D, E> {}
+1
+=== case: rx_comptime_nested_arguments | mode: native | expect: 42
+comptime fn value(X,Y){ ($X) + ($Y) }
+fn plus(a:int,b:int)->int{return a+b}
+value!(plus(10,11),plus(20,1))
+=== case: rx_comptime_scalar_size | mode: native | expect: 42
+comptime fn info(T){ @size_of(T)*5+len(@name(T)) }
+info!(Ab)
+=== case: rx_comptime_splice_member | mode: native | expect: 42
+comptime fn val(X) { $X.value }
+struct C { value:int }
+let c=C{value:42}
+val!(c)
+=== case: rx_comptime_struct_fields | mode: native | expect: 42
+struct Pair {pub left:int, right:int}
+comptime fn sum(T) {
+  fn ${T}_sum(v:$T)->int {
+    mut n=0
+    comptime for f in @fields(T){ n+=v.${f.name}+@size_of(T) }
+    return n
+  }
+}
+sum!(Pair)
+Pair_sum(Pair{left:4,right:6})
+=== case: rx_comptime_quoted_trivia | mode: native | expect: 42
+comptime fn increment(X){ len("}") + $X /* } */ }
+increment!(41)
+=== case: rx_comptime_comment_ignored | mode: native | expect: 42
+// comptime fn bad( {
+/* derive_builder!(Unknown) */
+let s="derive_builder!(X)"
+if len(s)>0 {42} else {0}
+=== case: rx_comptime_eight_args | mode: native | expect: 42
+comptime fn add(A,B,C,D,E,F,G,H){ $A+$B+$C+$D+$E+$F+$G+$H }
+add!(1,2,3,4,5,6,7,14)
+=== case: rx_comptime_default | mode: native | expect: 42
+struct Info {name:str, rate:f64, count:int}
+derive_builder_default!(Info,info)
+let v=info_builder() | info_with_count(42) | info_build()
+v.count+int(v.rate)+len(v.name)
+=== case: rx_comptime_std_isolation | mode: native | expect: 42
+use json
+comptime fn _gen_json_field(X){ $X }
+_gen_json_field!(42)
+=== case: rx_comptime_bad_arity | mode: fail_x64
+comptime fn identity(X){$X}
+identity!(42,0)
+=== case: rx_comptime_duplicate | mode: fail_x64
+comptime fn value(X,X){$X}
+value!(42,0)
+=== case: rx_comptime_many_params | mode: fail_x64
+comptime fn value(A,B,C,D,E,F,G,H,I){$A}
+value!(1,2,3,4,5,6,7,8,9)
+=== case: rx_comptime_invalid_parameter | mode: fail_x64
+comptime fn value(a:int){$a}
+value!(42)
+=== case: rx_comptime_mismatched_delimiter | mode: fail_x64
+comptime fn value(X){42}
+value!([1,2})
+=== case: rx_comptime_incomplete | mode: fail_x64
+comptime fn value(X){ $X
+=== case: rx_comptime_missing_type | mode: fail_x64
+derive_builder_default!(Missing,missing)
+42
+=== case: rx_comptime_capability | mode: fail_x64
+comptime fn result(){ io_argc() }
+result!()
+=== case: rx_comptime_interpolation | mode: native | expect: 42
+comptime fn label(T) { "$T:@size_of(T):$X" }
+len(label!(int))+34
+=== case: iterator_direct_break_continue | mode: native | expect: 42
+struct Counter { n: int, stop: int }
+impl Counter {
+    fn has_next(self) -> int { return self.n < self.stop }
+    fn next(mut self) -> int { self.n += 1; return self.n }
+}
+mut sum = 0
+for n in Counter { n: 0, stop: 12 } {
+    if n == 3 { continue }
+    if n == 10 { break }
+    sum += n
+}
+sum
+=== case: iterator_nested_vec | mode: native | expect: 42
+use collections
+mut v = vec_new(0)
+v.push(2)
+v.push(5)
+mut sum = 0
+for x in v { for y in v { sum += x * y - x / 2 - y / 2 } }
+sum + 5
+=== case: iterator_empty | mode: native | expect: 42
+use collections
+mut v = vec_new(0)
+for x in v { return 0 }
+42
+=== case: iterator_const_receiver | mode: fail_x64
+struct Counter { n: int }
+impl Counter {
+    fn has_next(self) -> int { return self.n > 0 }
+    fn next(mut self) -> int { self.n -= 1; return self.n }
+}
+let c = Counter { n: 2 }
+for n in c { }
+1
+=== case: iterator_bad_predicate | mode: fail_x64
+struct Counter { n: int }
+impl Counter {
+    fn has_next(self) -> float { return 0.0 }
+    fn next(mut self) -> int { self.n -= 1; return self.n }
+}
+for n in Counter { n: 2 } { }
+1
+=== case: iterator_missing_next | mode: fail_x64
+struct Counter {}
+impl Counter { fn has_next(self) -> int { return 0 } }
+for n in Counter {} { }
+1
+=== case: linq_fn1_fn2 | mode: native | expect: 42
+use linq
+readonly struct Pair { label: str, value: int }
+mut pairs = vec_new(Pair { label: "", value: 0 })
+pairs.push(Pair { label: "left", value: 19 })
+pairs.push(Pair { label: "right", value: 23 })
+pairs.push(Pair { label: "left", value: 7 })
+let unique = pairs | distinct_by((p: Pair) => p.label, "")
+unique | aggregate(0, (acc: int, p: Pair) => acc + p.value)
+=== case: linq_fnmany | mode: native | expect: 42
+use linq
+struct Expand {}
+impl FnMany<int, int> for Expand {
+    fn expand(self, x: int) -> Vec<int> {
+        mut v = vec_new(0)
+        v.push(x)
+        v.push(x * 6)
+        return v
+    }
+}
+range_vec(1, 3) | select_many(Expand {}, 0) | sum_int()
+=== case: linq_fn1_wrong_arg | mode: fail_x64
+use linq
+where_vec(range_vec(1, 5), (x: float) => x > 3).len()
+=== case: linq_fn1_wrong_result | mode: fail_x64
+use linq
+where_vec(range_vec(1, 5), (x: int) => float(x)).len()
+=== case: linq_fn2_wrong_arg | mode: fail_x64
+use linq
+aggregate(range_vec(1, 6), 0, (acc: int, x: float) => acc + int(x))
+=== case: linq_fnmany_wrong_element | mode: fail_x64
+use linq
+struct Expand {}
+impl FnMany<int, int> for Expand {
+    fn expand(self, x: int) -> Vec<float> { return vec_new(0.0) }
+}
+1
+=== case: trait_invalid_task_key | mode: fail_x64
+trait Accept<T> {}
+struct Sink {}
+impl Accept<Task<int>> for Sink {}
+1
+=== case: trait_invalid_array_key | mode: fail_x64
+trait Accept<T> {}
+struct Sink {}
+impl Accept<int[]> for Sink {}
+1
+=== case: trait_invalid_inferred_array_key | mode: fail_x64
+trait Accept<T> {}
+struct Sink {}
+impl Accept<int> for Sink {}
+fn accept<T, F: Accept<T>>(x: T, f: F) -> int { return 1 }
+accept(array(2, 0), Sink {})
+=== case: delegate_user_trait_name | mode: fail_x64
+trait Fn1<T, U> { fn call(self, x: T) -> U }
+fn run<F: Fn1<int, int>>(f: F) -> int { return f.call(42) }
+run((x: int) => x)
+=== case: math_scalar_catalog | mode: native | expect: 46
+use math
+let tr = sin(0)+cos(0)+tan(0)+asin(0)+acos(1)+atan(0)+atan2(0,1)+hypot(3,4)
+let ex = exp(0)+exp2(4)+expm1(0)+log(1)+log2(4)+log10(100)+log1p(0)+pow(2,3)
+let oth = fmod(9,8)+cbrt(8)+sinh(0)+cosh(0)+tanh(0)+floor(1.5)+ceil(1.5)+round(1.5)+trunc(2.5)+erf(0)
+int(round(tr+ex+oth))
+=== case: math_bad_arity | mode: fail_x64
+use math
+fmod(8)
+=== case: impl_close_with_channel | mode: native | expect: 42
+struct Counter { n: int }
+impl Counter { fn close(mut self) -> int { self.n += 1; return self.n } }
+mut counter=Counter { n: 41 }
+let ch=chan(1)
+ch.send(counter.close())
+ch.close()
+ch.recv()
+=== case: close_bad_receiver | mode: fail_x64
+let n=42
+n.close()
+=== case: trait_dyn_generic_owner | mode: native | expect: 42
+trait Counter { fn inc(mut self) -> int }
+struct Cell { n: int }
+impl Counter for Cell { fn inc(mut self) -> int { self.n += 1; return self.n } }
+struct Service { c: dyn Counter }
+fn wrap<T: Counter>(x: T) -> Service { return Service{ c: x } }
+mut s=wrap(Cell{ n: 41 })
+s.c.inc()
+=== case: trait_dyn_generic_cached_readonly | mode: fail_x64
+trait Counter { fn inc(mut self) -> int }
+struct Cell { n: int }
+impl Counter for Cell { fn inc(mut self) -> int { self.n += 1; return self.n } }
+struct Service { c: dyn Counter }
+fn wrap<T: Counter>(x: T) -> Service { return Service{ c: x } }
+mut a=wrap(Cell{ n: 41 })
+let cell=Cell{ n: 10 }
+mut b=wrap(cell)
+a.c.inc() + b.c.inc()
+=== case: hash_i64_numeric | mode: native | expect: 1
+hash_i64(42.5) == 3712195341 && hash_i64(42) == hash_i64(42.5)
+=== case: hash_i64_reject_reference | mode: fail_x64
+hash_i64("42")
+=== case: delegate_nested_capture | mode: native | expect: 42
+fn apply(f: fn() -> int) -> int { return f() }
+let x=atomic_i64(1)
+apply(() => apply(() => { x.add(41); x.load() }))
+=== case: delegate_nested_snapshot | mode: native | expect: 42
+fn apply(f: fn() -> int) -> int { return f() }
+mut x=40
+let fun: fn() -> int = () => { let y=2; apply(() => x+y) }
+x=7
+fun()
+=== case: delegate_nested_borrowed_buffer | mode: fail_x64
+fn apply(f: fn() -> int) -> int { return f() }
+mut x=i64_buf(1)
+apply(() => apply(() => x[0]))
+=== case: lock_compound_writeback | mode: native | expect: 42
+mut total=1
+let m=mutex(41)
+m.lock(x => {total=x; total+=1; 0})
+total
+=== case: lock_nested_writeback | mode: native | expect: 42
+mut total=1
+let m=mutex(41)
+let nested=mutex(2.0)
+m.lock(x => {nested.lock(y => {total+=x; 0}); 0})
+total
+=== case: lock_reject_readonly_writeback | mode: fail_x64
+let total=1
+let m=mutex(41)
+m.lock(x => {total=x; 0})
+total
+=== case: lock_reject_buffer_writeback | mode: fail_x64
+mut buf=u8_buf(1)
+let m=mutex(u8_buf(1))
+m.lock(x => {buf=x; 0})
+buf[0]
+=== case: lock_vec_growth | mode: native | expect: 42
+use collections
+mut a=vec_new("")
+let m=mutex(a)
+mut y=""
+m.lock(v => { for i in 0..6 { v.push("hi") }; y=v.get(5); 0 })
+len(y)+40
+=== case: region_fresh_local_buffer | mode: native | expect: 42
+struct Box { data: u8_buf }
+fn grow(mut b: Box) { mut a=u8_buf(4); a[0]=42; b.data=a; return 0 }
+fn proxy(mut b: Box) { return grow(b) }
+region { mut b=Box{ data:u8_buf(0) }; proxy(b); b.data[0] }
+=== case: region_fresh_buffer_escape | mode: assert_fail
+struct Box { data: u8_buf }
+fn grow(mut b: Box) { mut a=u8_buf(4); a[0]=42; b.data=a; return 0 }
+mut b=Box{ data:u8_buf(0) }
+region { grow(b); b.data[0] }
+=== case: region_reassigned_buffer_escape | mode: fail_x64
+struct Box { data: u8_buf }
+fn grow(mut b: Box, mut src: u8_buf) { mut a=u8_buf(4); a=src; b.data=a; return 0 }
+mut b=Box{ data:u8_buf(0) }
+region { grow(b,u8_buf(1)); b.data[0] }
+=== case: contextual_abs_sqrt | mode: native | expect: 42
+let abs=4
+let sqrt=2
+abs(-32)+abs+int(sqrt(16.0))+sqrt
+=== case: delegate_vec_snapshot | mode: native | expect: 42
+use collections
+mut v=vec_new(0)
+v.push(42)
+let cb: fn() -> int = () => v.get(0)
+v.set(0,1)
+cb()
+=== case: delegate_vec_mutable_element | mode: fail_x64
+use collections
+struct Cell { n: int }
+mut v=vec_new(Cell{ n: 42 })
+let cb: fn() -> int = () => v.get(0).n
+cb()

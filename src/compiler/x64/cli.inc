@@ -14,6 +14,7 @@
 .section __TEXT,__const
 .Lxc_driver:
     .incbin "src/compiler/x64/driver.s"
+    .incbin "src/native/x86_64/print.s"
 .Lxc_end:
 .text
 .p2align 2

@@ -1,0 +1,162 @@
+=== case: lambda_scoped | mode: native | expect: 42
+let k=40
+let f=(x:int)=>x+k
+f.call(2)
+=== case: lambda_snapshot | mode: native | expect: 42
+mut k=39
+let f=(x:int,y:float)=>float(k+x)+y
+k=101
+int(f.call(1,2))
+=== case: lambda_empty | mode: native | expect: 42
+let f=()=>42
+f.call()
+=== case: lambda_nested_arg | mode: native | expect: 42
+let f=(x:int)=>x+1
+let g=(x:int)=>{if x>0 {return 2*x};return 0}
+g.call(f.call(20))
+=== case: lambda_same_capture | mode: native | expect: 42
+let k=20
+let g=(x:int)=>k+k+x
+g.call(2)
+=== case: lambda_readonly_buffer | mode: native | expect: 42
+mut b=i64_buf[21,42]
+let g=(x:int)=>b[x]
+g.call(1)
+=== case: lambda_mismatch | mode: fail_x64
+let f=(a:int)=>a
+f.call(1.5)
+=== case: lambda_wrong_name | mode: fail_x64
+let f=(a:int)=>a
+f.calling(1)
+=== case: lambda_wrong_arity | mode: fail_x64
+let f=(a:int)=>a
+f.call(1,2)
+=== case: lambda_param_reused | mode: fail_x64
+let f=(a:int,a:int)=>a
+f.call(1,2)
+=== case: lambda_unbound | mode: fail_x64
+let f=(a:int)=>k+a
+let k=42
+f.call(1)
+=== case: lambda_handle_escape | mode: fail_x64
+fn invalid(){ let f=(a:int)=>a; return f }
+invalid()
+=== case: lambda_spawn_escape | mode: fail_x64
+let f=(a:int)=>a
+let t=spawn { f.call(42) }
+await t
+=== case: lambda_const_capture | mode: fail_x64
+mut b=i64_buf(2)
+let g=(x:int)=>{b[0]=x;0}
+g.call(1)
+=== case: scope_wait | mode: native | expect: 42
+let n=atomic_i64(0)
+scope {spawn {n.add(20)};scope {spawn {n.add(22)};0};0}
+n.load()
+=== case: scope_cancel | mode: assert_fail
+scope { spawn { 1/0 }; 42 }
+=== case: scope_group_isolation | mode: native | expect: 42
+let c=chan(2)
+let t=spawn { recv(c) }
+scope { spawn { send(c,42) };0 }
+await t
+=== case: scope_continue | mode: native | expect: 42
+let n=atomic_i64(0)
+for i in 0..42 { scope { spawn { n.add(1) }; continue; 0 } }
+n.load()
+=== case: each_synchronized | mode: native | expect: 49995000
+let n=atomic_i64(0)
+par_for(0,10000,i=>{n.add(i)})
+n.load()
+=== case: each_no_work | mode: native | expect: 0
+let n=atomic_i64(0)
+par_for(4,-2,i=>{n.add(i)})
+n.load()
+=== case: each_borrow | mode: native | expect: 4999
+mut x=i64_buf[1,0]
+let n=atomic_i64(0)
+par_for(-1,9998,i=>{n.add(x[i%2])})
+n.load()
+=== case: each_mutate | mode: fail_x64
+mut x=i64_buf(4)
+par_for(0,4,i=>{x[i]=i})
+0
+=== case: each_fault | mode: assert_fail
+par_for(0,10000,i=>{1/(i-4234)})
+=== case: chunks_tail | mode: native | expect: 42
+mut x=i64_buf(3002)
+let add=20
+par_chunks_mut(x,3,c=>{c[0]+=len(c)+add})
+x[3000]+x[2997]-3
+=== case: chunks_packed | mode: native | expect: 42
+mut x=u8_buf(48)
+mut y=u8_as_f32(x,4,11)
+par_chunks_mut(y,4,c=>{c[0]=14.0})
+int(y[0]+y[4]+y[8])
+=== case: chunks_invalid | mode: native | expect: 0
+mut x=i64_buf(4)
+par_chunks_mut(x,0,c=>{c[0]=9})
+par_chunks_mut(x,-1,c=>{c[0]=9})
+x[0]
+=== case: chunks_readonly | mode: fail_x64
+let b=i64_buf(4)
+par_chunks_mut(b,2,c=>{c[0]=9})
+=== case: chunks_alias | mode: fail_x64
+mut b=i64_buf(4)
+par_chunks_mut(b,2,c=>{c[0]=b[3]})
+=== case: lock_scalar | mode: native | expect: 42
+let m=mutex(30)
+m.lock(x=>{x+=12;0})
+m.lock(x=>x)
+=== case: lock_f64 | mode: native | expect: 42
+let m=mutex(39.5)
+m.lock(x=>{x+=2.5;0})
+m.lock(x=>x)
+=== case: lock_large_parallel | mode: native | expect: 10000
+let m=mutex(0)
+par_for(0,10000,i=>{m.lock(x=>{x+=1;0})})
+m.lock(x=>x)
+=== case: lock_reject_move | mode: fail_x64
+mut a=i64_buf(8)
+let m=mutex(a)
+a[0]
+=== case: lock_reject_escape | mode: fail_x64
+mut a=i64_buf(8)
+let m=mutex(a)
+let leak=m.lock(x=>x)
+len(leak)
+=== case: lock_reject_nested | mode: fail_x64
+let m=mutex(42)
+m.lock(x=>m.lock(y=>y))
+=== case: lock_fault | mode: assert_fail
+let m=mutex(1)
+m.lock(x=>x/0)
+=== case: lock_fault_shared | mode: assert_fail
+let m=mutex(1)
+par_for(0,4096,i=>{m.lock(x=>{x+=1;x/(x-512)})})
+=== case: lock_reject_aggregate | mode: fail_x64
+let m=mutex((1,2))
+m.lock(x=>x.0)
+=== case: await_chain | mode: native | expect: 42
+let t=spawn { 42 }
+t | await
+=== case: await_non_task | mode: fail_x64
+42 | await
+=== case: capture_then_send | mode: fail_x64
+mut b=i64_buf(1)
+let f=()=>b[0]
+let t=spawn { b[0]=42;0 }
+f.call()+await t
+=== case: capture_then_move | mode: fail_x64
+mut b=i64_buf(1)
+let f=()=>b[0]
+mut owner=b
+owner[0]+f.call()
+=== case: borrow_until_join | mode: native | expect: 42
+mut b=i64_buf[42]
+par_for(0,4,i=>{b[0]})
+let t=spawn { b[0] }
+await t
+=== case: chunks_borrow_width | mode: fail_x64
+mut b=i64_buf(8)
+par_chunks_mut(b,if 1 {let t=spawn {b[0]=42;0};1}else{1},c=>{c[0]=1})

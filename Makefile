@@ -1,10 +1,16 @@
+ifeq ($(MAKELEVEL),0)
 ifeq (,$(filter -j%,$(MAKEFLAGS)))
 ifeq (,$(filter clean,$(MAKECMDGOALS)))
 JOBS ?= $(shell sysctl -n hw.ncpu 2>/dev/null || echo 4)
 MAKEFLAGS += -j$(JOBS)
 endif
 endif
+endif
 
+ARCH ?= $(shell uname -m)
+ifeq ($(ARCH),x86_64)
+include src/native/x86_64/build.mk
+else ifeq ($(ARCH),arm64)
 CC      := clang
 ASFLAGS := -arch arm64 -mcpu=native -Isrc/compiler -Isrc/runtime -Isrc/kernels -MMD -MP
 LDFLAGS := -arch arm64
@@ -56,7 +62,7 @@ $(OBJ)/%.o: %.S | dirs
 
 $(OBJ)/jit_compiler.o: $(wildcard std/*.r)
 
-$(OBJ)/main.o: src/compiler/main.S src/compiler/x64/driver.s VERSION | dirs
+$(OBJ)/main.o: src/compiler/main.S src/compiler/x64/driver.s src/native/x86_64/print.s VERSION | dirs
 	$(CC) $(ASFLAGS) -DRUSH_VERSION='"$(shell cat VERSION)"' -c $< -o $@
 
 $(OBJ)/test_main.o: tests/asm/test_main.S | dirs
@@ -235,4 +241,21 @@ test-rush-pkg:
 test-packages: $(BUILD)/rush $(LIBEXEC)/pkg
 	$(BUILD)/rush --io --threads 8 tests/rush/test_std_packages.r -- $(BUILD)
 
-test-all: test test-std test-aot test-x64 test-generics test-traits test-impl-ops test-enum test-tuple test-record test-loops test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-io test-metal test-rush-pkg test-packages test-async test-http test-rust
+.PHONY: test-callback test-lexer
+test-callback test-lexer: %: $(BUILD)/%
+	$<
+
+$(BUILD)/test-callback $(BUILD)/test-lexer: $(BUILD)/test-%: tests/asm/%_arm64.S $(BUILD)/librush_asm.a src/compiler/defs.inc
+	$(CC) $(LDFLAGS) $< $(BUILD)/librush_asm.a -o $@
+
+test-all: test-callback test-lexer test test-std test-aot test-x64 test-generics test-traits test-impl-ops test-enum test-tuple test-record test-loops test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-io test-metal test-rush-pkg test-packages test-async test-http test-rust
+
+else
+$(error Unsupported ARCH=$(ARCH))
+endif
+
+.PHONY: native-x64 test-native-x64
+native-x64:
+	$(MAKE) ARCH=x86_64 all
+test-native-x64:
+	$(MAKE) ARCH=x86_64 test-all

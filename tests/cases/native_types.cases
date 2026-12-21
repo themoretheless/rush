@@ -1,0 +1,110 @@
+=== case: task_named_borrow | mode: native | expect: 42
+fn wait<T>(x: Task<T>) -> T { return await x }
+let t=spawn {21}
+wait(t) + wait<int>(t)
+=== case: task_all_repeated | mode: native | expect: 42
+let first=spawn {20}
+let second=spawn {22.0}
+task_all(first,second,first) + (first | await) + int(second | await)
+=== case: task_empty_set | mode: native | expect: 0
+task_race()+task_all()
+=== case: task_race_joined | mode: native | expect: 42
+let t=spawn {42}
+task_all(t)
+task_race(t,t)
+=== case: task_implicit_math | mode: native | expect: 42
+async fn get(x:int)->int {return x}
+get(2) + get(8) * get(5)
+=== case: task_nonconvertible | mode: fail_x64
+fn f(x:Task<float>)->int {return int(await x)}
+let t=spawn {42}
+f(t)
+=== case: task_nested_reject | mode: fail_x64
+async fn one()->int {return 1}
+spawn {one()}
+=== case: task_mixed_race | mode: fail_x64
+task_race(spawn {42},spawn {42.0})
+=== case: bound_forward_nominal | mode: native | expect: 42
+struct Envelope {item: Payload<int>}
+struct Payload<T> {value:T}
+Envelope{item:Payload{value:42}}.item.value
+=== case: explicit_argument_key | mode: native | expect: 42
+struct Row<K,V,T> {k:K,v:V,extra:T}
+fn row<T>(n:T)->Row<int,int,T> {return Row {k:1,v:2,extra:n}}
+int(row<float>(21).extra)+row<int>(21).extra
+=== case: independent_generic_name | mode: fail_x64
+struct One<T> {v:T}
+struct Two<T> {v:T}
+fn read<T>(x:One<T>)->T {return x.v}
+read(Two{v:42})
+=== case: reflect_type_array | mode: native | expect: 1
+let buf=array(2,42)
+type_name(buf)=="readonly array[int]" && type_name(array(2,42))=="array[int]"
+=== case: reflect_nominal | mode: native | expect: 1
+struct Pair<A,B> {first:A,second:B}
+let p=Pair{first:3,second:4.5}
+type_name(p)=="readonly Pair" && field_name<Pair<int,float>>(1)=="second" && field_count<Pair<int,float>>()==2
+=== case: reflect_field_end | mode: fail_x64
+struct X {a:int}
+field_name<X>(1)
+=== case: reflect_field_variable | mode: fail_x64
+struct X {a:int}
+let i=0
+field_name<X>(i)
+=== case: template_snapshot | mode: native | flags: --io | expect: 42
+struct Seed {n:int}
+mut original=Seed{n:42}
+mut snapshot=io_template(original)
+original.n=2
+snapshot[0]=Seed{n:3}
+mut first=io_instance(snapshot)
+first.n=4
+io_instance(snapshot).n
+=== case: template_gate | mode: fail_x64
+struct Seed {n:int}
+io_template(Seed{n:42})
+=== case: template_string | mode: fail_x64 | flags: --io
+struct Seed {s:str}
+io_template(Seed{s:"text"})
+=== case: result_retype_error | mode: fail_x64
+use result
+fn value()->Result<int,str>{return Result<int,str>.Err("x")}
+fn pass()->Result<int,int>{let x=value()?;return Result<int,int>.Ok(x)}
+pass()
+=== case: try_no_outer_enum | mode: fail_x64
+use result
+fn pass()->int {return Option<int>.Some(1)?}
+pass()
+=== case: try_incorrect_layout | mode: fail_x64
+enum Option<T>{Some(T),None}
+fn pass(v:Option<int>)->Option<int>{return Option<int>.Some(v?)}
+pass(Option<int>.Some(1))
+=== case: try_early_return | mode: native | expect: 42
+use result
+fn read()->Option<int>{return Option<int>.None}
+fn pass()->Option<int>{return Option<int>.Some(41+read()?)}
+pass().unwrap_or(42)
+=== case: downcast_non_witness | mode: fail_x64
+trait Size {fn size(self)->int}
+struct A {n:int}
+struct B {n:int}
+impl Size for A {fn size(self)->int{return self.n}}
+dyn Size(A{n:1}) is B
+=== case: downcast_no_mut | mode: fail_x64
+trait Size {fn size(self)->int}
+struct A {n:int}
+impl Size for A {fn size(self)->int{return self.n}}
+let obj=dyn Size(A{n:1})
+mut a=obj as A
+a.n=42
+=== case: template_array_instance_isolated | mode: native | flags: --io | expect: 42
+struct Seed {n:int}
+let src=array(1,Seed{n:42})
+mut t=io_instance(src)
+t.n=2
+src[0].n
+=== case: template_readonly_projection | mode: fail_x64 | flags: --io
+struct Seed {n:int}
+let src=Seed{n:42}
+mut t=io_template(src)
+t[0]=Seed{n:1}

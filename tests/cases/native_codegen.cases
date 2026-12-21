@@ -1,0 +1,182 @@
+=== case: string_empty | mode: native | expect: 1
+"" == "" && "" != "a" && "ab" != "abc" && "" + "" == ""
+=== case: string_concat_order | mode: native | expect: 1
+let a = "Пр" + "ив"
+"_" + a + "ет" == "_Привет" && a == "Прив"
+=== case: string_concat_type | mode: fail_x64
+"ab" + 2
+=== case: string_compare_type | mode: fail_x64
+1 == "a"
+=== case: string_no_relational | mode: fail_x64
+"abc" < "def"
+=== case: defaults_nested | mode: native | expect: 42
+fn mul(x:int,k:int=2)->int {return x*k}
+fn plus(x:int=mul(5,4),y:int=mul(11))->int {return x+y}
+plus()
+=== case: defaults_override | mode: native | expect: 42
+fn f(x:int, y:int=3, z:int=1)->int {return x*y+z}
+f(4)+f(4,2)+f(2,5,10)
+=== case: defaults_text | mode: native | expect: 4
+fn f(x:str="a"+"b")->int {return len(x)}
+f()+f("cd")
+=== case: defaults_in_method | mode: native | expect: 42
+struct Box { v:int }
+impl Box {fn inc(self, by:int = 2)->int {return self.v+by}}
+let b=Box{v:40}
+b.inc()
+=== case: defaults_async_pipeline | mode: native | expect: 42
+async fn f(x:int,y:int=3)->int {return x+y}
+fn g(x:int,y:int=2)->int {return x*y}
+await f(19) + (10 | g)
+=== case: defaults_no_capture | mode: fail_x64
+fn f(x:int=secret)->int {return x}
+let secret=42
+f()
+=== case: defaults_recursive | mode: fail_x64
+fn f(x:int=f())->int {return x}
+f()
+=== case: defaults_required | mode: fail_x64
+fn f(x:int,y:int=42)->int {return x+y}
+f()
+=== case: defaults_trailing | mode: fail_x64
+fn f(x:int=42,y:int)->int {return x+y}
+f(22,20)
+=== case: defaults_mismatch | mode: fail_x64
+fn f(x:int=1.5)->int {return x}
+f()
+=== case: defaults_delimiter | mode: fail_x64
+fn f(x:int=(1+2])->int {return x}
+f()
+=== case: defaults_missing | mode: fail_x64
+fn f(x:int=) {return x}
+f()
+=== case: constant_slot_last_short_and_first_wide | mode: native | expect: 42
+mut a=i64_buf(17);a[15]=40;a[16]=2;a[15]+a[16]
+=== case: constant_slot_slice_bounds | mode: native | expect: 42
+mut a=i64_buf[1,2,40];let b=a[1..];let c=a[3..];b[0]+b[1]+b[2]+c[0]
+=== case: constant_slot_no_write_outside | mode: native | expect: 42
+mut a=u8_buf(0);a[0]=11;a[15]+=1;mut b=u8_buf(1);b[0]=298;b[1]=1;a[0]+a[15]+b[0]+b[1]
+=== case: constant_slot_float | mode: native | expect: 42
+mut a=f32_buf(16);mut b=f64_buf(1);a[15]=40.5;b[0]=1.5;int(a[15]+b[0])
+=== case: range_immutable | mode: native | expect: 1
+fn total(r:Range)->int {mut a=0 for v in r {a+=v} return a}
+let r:Range=0..10
+let rev=r.step(2).rev()
+let res=spawn total(rev)
+r.start==0 && r.end==10 && r.step==1 && rev.start==8 && rev.end==0 && rev.step == -2 && len(rev)==5 && rev.contains(2) && !rev.contains(3) && (await res)==20
+=== case: range_array_value | mode: native | expect: 42
+struct Item { span: Range }
+mut a=array(2,0..5)
+a[1]=3..=7
+let b=Item{span:a[1].rev()}
+b.span.start*a[0].len()+b.span.start
+=== case: range_empty | mode: native | expect: 1
+(1..1).is_empty() && (0..10).step(0).is_empty() && (5..1).rev().is_empty() && (1..2).step(-1).len()==0 && (1..=1).contains(1)
+=== case: range_open | mode: native | expect: 1
+(..3).contains(-15) && !(..3).contains(3) && (..=3).contains(3) && (10..).step(2).contains(12) && !(10..).step(2).contains(11)
+=== case: range_closed_clip | mode: native | expect: 1
+let s="abcdef"
+s[(-3..10).step(2)]=="bdf" && s[(-3..10).step(2).rev()]=="fdb" && s[(10..13).rev()]=="" && s[(1..=4).rev()]=="edcb"
+=== case: range_closed_extreme | mode: native | expect: 1
+let r=(-9223372036854775807..=9223372036854775807).step(9223372036854775807)
+r.len()==3 && r.contains(0) && "abc"[r]=="a" && "abc"[r.rev()]=="a"
+=== case: range_deferred_slice | mode: native | expect: 1
+let s="abcdef"
+let mid=1..^1
+s[mid]=="bcde" && s[(..).step(2).rev()]=="eca" && s[(..).rev().step(2)]=="fdb" && s[(^4..^1).rev()]=="edc"
+=== case: range_copy_and_borrow | mode: native | expect: 42
+mut b=i64_buf[1,2,3,4]
+let r=1..3
+mut v=b[r]
+v[0]=40
+mut c=b[(..).rev()]
+c[0]=2
+b[1]+c[0]+b[3]-4
+=== case: range_region_types | mode: native | expect: 1
+region {
+  mut a=array(3,42)
+  a[2]=17
+  let c=a[(..).rev()]
+  let f=f32_buf[2.0,3.5,4.0]
+  let r=f[(0..3).rev()]
+  c[0]==17 && c[99]==42 && r[0]==4.0 && r[1]==3.5
+}
+=== case: range_parallel_partition | mode: native | expect: 25000000
+(1..10001).step(2).rev() | par_sum()
+=== case: range_open_break | mode: native | expect: 18
+mut n=0
+for i in (0..).step(3) {if i>10 {break} n+=i}
+n
+=== case: integer_range_pattern | mode: native | expect: 42
+fn f(n:int)->int {return match n {..-3=>1, -2 | 0..=3=>5, 10.. => 7, k=>k*4,}}
+f(-4)+f(-2)+f(3)+f(10)+f(6)
+=== case: range_match_nonexhaustive | mode: fail_x64
+match 3 { 0..10=>42, }
+=== case: range_match_unreachable | mode: fail_x64
+match 3 { _=>1, 3=>2, }
+=== case: range_invalid_bound | mode: fail_x64
+(0..3.0).len()
+=== case: range_immutable_index | mode: fail_x64
+mut r=0..4
+r[0]=3
+0
+=== case: range_invalid_step | mode: fail_x64
+(0..3).step(0.5).len()
+=== case: range_incomplete_inclusive | mode: fail_x64
+(1..=).len()
+=== case: buffer_identity | mode: native | expect: 1
+fn same(mut x:f64_buf,y:f64_buf)->int {return x==y}
+mut a=f64_buf(2)
+same(a,a) && a!=a[..] && a!=f64_buf(2)
+=== case: buffer_mixed_identity | mode: fail_x64
+f64_buf(1)==i64_buf(1)
+=== case: buffer_order_reject | mode: fail_x64
+f64_buf(1)<f64_buf(1)
+=== case: columnar_double_gather | mode: native | expect: 42
+mut d=i64_buf(1)
+let src=i64_buf[21,42]
+let idx=i64_buf[1,0]
+let sel=i64_buf[0]
+assert_eq(buf_gather2(d,src,idx,sel,1),1)
+assert_eq(buf_gather2(d,src,idx,i64_buf[-1],1),-1)
+assert_eq(buf_gather2(d,src,i64_buf[2],sel,1),-1)
+d[0]
+=== case: columnar_join | mode: native | expect: 42
+mut a=i64_buf(1)
+mut b=f64_buf(1)
+mut c=i64_buf(1)
+let idx=i64_buf[1,0]
+assert_eq(buf_gather_join3(a,b,c,idx,f64_buf[1.5,2.0],i64_buf[40],idx,i64_buf[1]),1)
+assert_eq(buf_gather_join3(a,b,c,idx,f64_buf[1.5,2.0],i64_buf[40],idx,c),-1)
+a[0]+int(b[0])+c[0]
+=== case: columnar_scatter | mode: native | expect: 42.5
+mut a=f64_buf(1)
+assert_eq(f64_scatter_add(a,i64_buf[0,0,0],f64_buf[40.0,2.0,0.5],3),3)
+assert_eq(f64_scatter_add(a,i64_buf[-1],f64_buf[0.0],1),-1)
+a[0]
+=== case: columnar_hash_bounds | mode: native | expect: 1
+let h=str_hash("a")
+let rows=i64_buf[0,0]
+let hashes=i64_buf[h,h]
+let sizes=i64_buf[1]
+let data=u8_buf[97]
+u8_ht_lookup(rows,hashes,data,i64_buf[0],sizes,"a",1)==0 && u8_ht_lookup(rows,hashes,data,i64_buf[-1],sizes,"a",1)== -1 && u8_ht_lookup(rows,hashes,data,i64_buf[0],sizes,"b",1)== -1
+=== case: columnar_readonly | mode: fail_x64
+let a=i64_buf(1)
+buf_gather2(a,a,a,a,1)
+=== case: range_fold_phase | mode: native | expect: 42
+let r=(0..10).step(2).rev()
+r | skip(1) | take(3) | fold(30,(a,x)=>a+x)
+=== case: range_filter_window | mode: native | expect: 42
+(0..100) | filter(x=>x%2==0) | skip(2) | map(v=>v*3+3) | take(2) | fold(6,(a,v)=>a+v)
+=== case: range_minmax | mode: native | expect: 42
+let r=(-5..0)
+(r | max()) + ((40..45) | filter(n=>n>42) | min()) + (r | take(0) | max())
+=== case: range_minfloat | mode: native | expect: -2.5
+(1..4) | map(x=>0.5-float(x)) | min()
+=== case: range_fold_empty | mode: native | expect: 42
+(0..10) | skip(20) | fold(42,(acc,n)=>acc-n)
+=== case: range_fold_duplicate | mode: fail_x64
+(0..2) | fold(0,(n,n)=>n+n)
+=== case: range_skip_type | mode: fail_x64
+(0..2) | skip(1.5) | sum()

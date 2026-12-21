@@ -1,0 +1,210 @@
+=== case: rx_array_empty_init | mode: native | expect: 42
+let a=array(0,42);len(a)+a[0]
+=== case: rx_array_invalid_length | mode: native | expect: 42
+let x=array(-1,20);let y=array(33554433,22);len(x)+len(y)+x[0]+y[-1]
+=== case: rx_array_extreme_indexes | mode: native | expect: 42
+mut x=array(2,10);x[0]=1;x[1]=1;x[2]=0;x[-1]+=5
+x[-1]+x[2]+x[9223372036854775807]+x[0-9223372036854775807-1]+x[0]+x[1]
+=== case: rx_array_typed_fields | mode: native | expect: 42
+struct V { n:int }
+struct Batch { vs:V[] }
+fn make(n:int)->V[]{return array(n,V{n:20})}
+fn read(v:V[],i:int)->int{return v[i].n}
+mut b=Batch{vs:make(2)};b.vs[0]=V{n:22};read(b.vs,0)+read(b.vs,2)
+=== case: rx_array_generic_signature | mode: native | expect: 42
+fn first<T>(xs:T[])->T{return xs[0]}
+fn repeat<T>(n:int,x:T)->T[]{return array(n,x)}
+let x:int[]=repeat(2,30);first(x)+int(first(array(1,12.0)))
+=== case: rx_array_conflict | mode: fail_check
+fn f<T>(x:T[],y:T[])->int{return len(x)+len(y)}
+f(array(1,0),array(2,1.5))
+=== case: rx_array_wrong_item | mode: fail_check
+mut x:int[]=array(1,7);x[0]=1.5;x[0]
+=== case: rx_array_disallow_buffer | mode: fail_check
+let x=array(2,u8_buf(1));len(x)
+=== case: rx_array_disallow_nested | mode: fail_check
+let x=array(2,array(2,3));len(x)
+=== case: rx_array_copy_overlap | mode: native | expect: 123
+mut a=array(4,1);a[1]=2;a[2]=3;array_copy(a,1,a,0,3);a[1]*100+a[2]*10+a[3]
+=== case: rx_array_copy_keeps_default | mode: native | expect: 42
+let a=array(2,10);mut b=array(2,20)
+array_copy(b,0,a,0,2)+b[0]+b[1]+b[-1]
+=== case: rx_array_copy_bounds | mode: native | expect: 1
+mut a=array(1,42)
+array_copy(a,1,a,1,0)==0 && array_copy(a,-1,a,0,1)==-1 && array_copy(a,0,a,0,-1)==-1 && array_copy(a,0,a,1,1)==-1 && a[0]==42
+=== case: rx_array_copy_readonly | mode: fail_check
+let dst=array(1,2);let src=array(1,3);array_copy(dst,0,src,0,1)
+=== case: rx_array_copy_type | mode: fail_check
+mut dst=array(1,2.5);let src=array(1,3);array_copy(dst,0,src,0,1)
+=== case: rx_array_copy_alias | mode: fail_check
+struct V{x:int} let src=array(1,V{x:2});mut dst=array(1,V{x:3})
+array_copy(dst,0,src,0,1);mut p=dst[0];p.x=42;src[0].x
+=== case: rx_array_copy_shareable | mode: native | expect: 42
+readonly struct V{x:int} let src=array(1,V{x:42});mut dst=array(1,V{x:3})
+array_copy(dst,0,src,0,1);dst[0].x
+=== case: rx_str_eq_arrays | mode: native | expect: 1
+mut a=array(2,"abc");a[1]="";str_eq(a[-1],a[0]) && str_eq(a[1],"") && !str_eq(a[0],"ab") && !str_eq("abc","abcX")
+=== case: rx_str_eq_user_name | mode: native | expect: 42
+fn str_equals(x:int)->int{return x+1};str_equals(41)
+=== case: rx_str_eq_types | mode: fail_check
+str_eq("hello",u8_buf(5))
+=== case: rx_field_override_effect | mode: native | expect: 42
+struct V{x:int} fn inc(mut a:i64_buf)->int{a[0]+=1;return 0}
+mut a=i64_buf(1);let p=V{x:inc(a),x:41};a[0]+p.x
+=== case: rx_empty_buffers | mode: native | expect: 0
+len(i64_buf[])+len(f64_buf[])+len(f32_buf[])+len(u8_buf[])
+=== case: rx_buffer_literal_order | mode: native | expect: 123
+fn inc(mut b:i64_buf)->int{b[0]+=1;return b[0]}
+mut b=i64_buf[0];let a=i64_buf[inc(b),inc(b),inc(b),];100*a[0]+10*a[1]+a[2]
+=== case: rx_buffer_literal_nested | mode: native | expect: 42
+let a=i64_buf[10,20,12];i64_buf[a[0]+a[1],i64_buf[a[2]][0],][0]+a[2]
+=== case: rx_buffer_float_widen | mode: native | expect: 42.5
+let a=f64_buf[10,2.5,3e1];a[0]+a[1]+a[2]
+=== case: rx_buffer_f32_round | mode: native | expect: 1
+mut a=f32_buf[16777217,0.0];a[1]=16777217;a[0]==16777216.0 && a[1]==a[0]
+=== case: rx_buffer_u8_round | mode: native | expect: 1
+mut b=u8_buf[256,-1,0x123];b[0]=0x123;b[0]==35 && b[1]==255 && b[2]==35
+=== case: rx_buffer_integer_only | mode: fail_check
+len(i64_buf[1,2.5])
+=== case: rx_buffer_u8_integer_only | mode: fail_check
+len(u8_buf[3.0])
+=== case: rx_buffer_numeric_only | mode: fail_check
+len(f64_buf["1"])
+=== case: rx_buffer_handle_rejected | mode: fail_check
+len(f32_buf[f32_buf[1]])
+=== case: rx_buffer_double_comma | mode: fail_check
+len(i64_buf[1,,2])
+=== case: rx_buffer_requires_comma | mode: fail_check
+len(f64_buf[1 2])
+=== case: rx_buffer_missing_close | mode: fail_check
+len(u8_buf[1,2)
+=== case: rx_buffer_readonly | mode: fail_check
+let a=i64_buf[1,2];a[0]=3;a[0]
+=== case: rx_shorthand_spread | mode: native | expect: 42
+readonly struct Pair{x:int,y:float}
+let x=10;let y=1;let p=Pair{x,y};let q=Pair{..p,y:31};p.x+int(p.y+q.y)
+=== case: rx_mutable_spread | mode: native | expect: 42
+struct Pair{x:int,y:int} mut p=Pair{x:20};let y=22;let q=Pair{..p,y,};q.x+q.y
+=== case: rx_readonly_member | mode: native | expect: 42
+struct V{pub readonly id:int,readonly secret:int,pub value:int,pub:int}
+mut v=V{id:10,secret:12};v.value=18;v.pub=2;v.id+v.secret+v.value+v.pub
+=== case: rx_protect_readonly_member | mode: fail_check
+struct V{readonly id:int} mut v=V{id:1};v.id+=1;v.id
+=== case: rx_missing_buffer_member | mode: fail_check
+struct V{items:i64_buf} let v=V{};1
+=== case: rx_missing_array_member | mode: fail_check
+struct V{items:int[]} let v=V{};1
+=== case: rx_missing_string_member | mode: fail_check
+struct V{name:str} let v=V{};1
+=== case: rx_shorthand_moves | mode: fail_check
+struct V{b:i64_buf} mut b=i64_buf[1];let v=V{b};len(b)
+=== case: rx_spread_moves | mode: fail_check
+struct V{x:int} mut v=V{x:1};let q=V{..v};v.x+q.x
+=== case: rx_spread_wrong_shape | mode: fail_check
+struct V{x:int} struct W{x:int} mut v=V{x:2};W{..v}.x
+=== case: rx_spread_string | mode: fail_check
+struct V{name:str} let s="rush";V{..s}.name[0]
+=== case: rx_string_projection | mode: fail_check
+mut a=array(1,"abc");mut s=a[-1];s[0]=9;s[0]
+=== case: rx_string_nested_projection | mode: fail_check
+mut a=array(1,"abc");a[0][0]=9;a[0][0]
+=== case: rx_string_as_buffer | mode: fail_check
+mut a=array(1,"abc");mut s=a[0];buf_copy(s,0,u8_buf[1],0,1)
+=== case: rx_string_write_parameter | mode: fail_check
+fn write<T>(mut a:T)->int{a[0]=9;return 1}
+mut a=array(1,"abc");write(a[0])
+=== case: rx_mutate_array_strings | mode: native | expect: 1
+mut a:str[]=array(1,"abc");a[0]="xyz";str_eq(a[0],"xyz") && str_eq(a[1],"abc")
+=== case: rx_storable_await | mode: native | expect: 42
+fn run()->int{return 21}
+struct V{x:int} V{x:spawn run()}.x+i64_buf[spawn run()][0]
+=== case: rx_array_await | mode: native | expect: 42
+fn idx()->int{return 2}
+fn value()->int{return 20}
+mut a=array(spawn idx(),spawn value());a[spawn idx()]=1
+a[spawn idx()]+a[0]+len(a)
+=== case: rx_anonymous_await | mode: native | expect: 42
+fn run()->int{return 14}
+let a=(spawn run(),spawn run());let b={x:spawn run()};a.0+a.1+b.x
+=== case: rx_str_eq_await | mode: native | expect: 1
+fn text()->str{return "abc"}
+str_eq(spawn text(),spawn text())
+=== case: rx_string_compound_assign | mode: fail_check
+mut a=array(1,"abc");a[0]+="a";len(a[0])
+=== case: rx_string_compound_oob | mode: fail_check
+mut a=array(1,"abc");a[-1]+="a";len(a[0])
+=== case: rx_for_array_live | mode: native | expect: 42
+mut a=array(2,1);mut s=0;for e in a{a[1]=41;s+=e};s
+=== case: rx_for_array_empty | mode: native | expect: 42
+mut s=42;for e in array(0,21){s+=e};s
+=== case: rx_for_nested | mode: native | expect: 42
+mut s=0
+outer: for e in i64_buf[20,22]{
+    for x in f64_buf[0.0,1.0,2.0]{
+        if x==0.0 {continue}
+        s+=e
+        continue outer
+    }
+}
+s
+=== case: rx_for_readonly | mode: fail_check
+mut a=array(2,21);for e in a{e+=1};a[0]
+=== case: rx_for_not_definite | mode: fail_check
+let a=array(0,1);for e in a{1};e
+=== case: rx_for_strings | mode: native | expect: 42
+mut s=0;for e in array(14,"abc"){s+=len(e)};s
+=== case: rx_for_struct_alias | mode: fail_check
+struct P{x:int}
+mut a=array(2,P{x:21});for e in a{e.x+=1};a[0].x
+=== case: rx_record_no_order | mode: fail_check
+struct P{x:int} P{x:1}<P{x:2}
+=== case: rx_array_record_identity | mode: native | expect: 1
+readonly struct V{x:int,y:float}
+struct W{x:int}
+let a=array(1,V{x:1,y:1.0});let b=array(2,W{x:1})
+a[0]!=a[0] && b[0]==b[1]
+=== case: rx_readonly_buffer_sum | mode: native | expect: 42
+async fn total(v:i64_buf)->int {return buf_iter(v)|sum()}
+mut v=i64_buf[1,20,22]
+let r=v[1..3]
+let t=spawn total(r)
+await t
+=== case: rx_byte_pipeline | mode: native | expect: 42
+let b=u8_buf[1,10,11]
+buf_iter(b)|filter(x=>x>2)|map(x=>x*2)|sum()
+=== case: rx_buffer_view_sum | mode: native | expect: 42
+mut bytes=u8_buf(12)
+mut v=u8_as_f32(bytes,0,3)
+v[1]=21.5
+v[2]=20.5
+buf_iter(v)|sum()
+=== case: rx_buffer_f64_sum | mode: native | expect: 42
+let b=f64_buf[20.5,21.5]
+int(buf_iter(b)|sum())+buf_iter(i64_buf(0))|count()
+=== case: rx_buffer_invalid_source | mode: fail_x64
+buf_iter("test")|sum()
+=== case: rx_buffer_bad_stage | mode: fail_x64
+buf_iter(i64_buf(2))|map(x=>x)
+=== case: rx_inferred_scalar_field | mode: native | expect: 42
+struct Cell<T>{item:T}
+fn add<T>(mut c:Cell<T>,x:T)->T{c.item=c.item+x;return c.item}
+mut c=Cell{item:19}
+let f=Cell{item:20.5}
+add(c,3)+int(f.item)
+=== case: rx_inferred_readonly | mode: fail_x64
+readonly struct Cell<T>{item:T}
+mut c=Cell{item:19}
+c.item=42
+c.item
+=== case: rx_inferred_bad_field | mode: fail_x64
+struct Cell<T>{item:T}
+let c=Cell{missing:19}
+c.item
+=== case: rx_buffer_move_in_stage | mode: fail_x64
+mut a=i64_buf(4)
+buf_iter(a)|map(x=>{let t=spawn {a[0]=3;0};x})|sum()
+=== case: rx_buffer_borrow_ends | mode: native | expect: 42
+mut a=i64_buf[21]
+let n=buf_iter(a)|sum()
+let t=spawn {a[0]}
+n+await t

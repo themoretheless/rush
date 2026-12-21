@@ -1,0 +1,102 @@
+=== case: rx_assertions | mode: native | expect: 42
+assert(2+2==4)
+assert_eq(1+2,3)
+assert_eq(1.5*2.0,3.0)
+assert_eq(3,3.0)
+assert_eq("a"+"b","ab")
+assert(0.5)+41
+=== case: rx_assert_lazy_message | mode: native | expect: 42
+fn mark(mut b:i64_buf)->str{b[0]=1;return "failed"}
+mut b=i64_buf[42];assert(1,mark(b));b[0]
+=== case: rx_assert_once | mode: native | expect: 42
+fn advance(mut a:i64_buf)->int{a[0]+=1;return a[0]}
+mut a=i64_buf[40];assert_eq(advance(a)+1,advance(a));a[0]
+=== case: rx_assert_false | mode: assert_fail
+let x=1
+assert(x == 2)
+=== case: rx_assert_message | mode: assert_fail
+assert(0,"custom "+"boom")
+=== case: rx_assert_unequal | mode: assert_fail
+assert_eq("abc","xyz")
+=== case: rx_assert_nan | mode: assert_fail
+assert_eq(0.0/0.0,0.0/0.0)
+=== case: rx_assert_unlike | mode: fail_check
+assert_eq(1,"1")
+=== case: rx_assert_message_type | mode: fail_check
+assert(1,0)
+=== case: rx_assert_no_record | mode: fail_check
+struct P{x:int} assert_eq(P{x:1},P{x:1})
+=== case: rx_assert_no_third_arg | mode: fail_check
+assert_eq(1,2,3)
+=== case: rx_dbg_value | mode: native | expect: 55
+dbg(2 + 3)*10+int(dbg(1.5))+len(dbg("hi"))+len(dbg(f32_buf[1.0, 2.0]))
+=== case: rx_dbg_named | mode: native | expect: 42
+fn dbg_value(x:int)->int{return x+1}
+fn assert_equal(x:int)->int{return x+1}
+assert_equal(dbg_value(40))
+=== case: rx_dbg_readonly | mode: fail_check
+let a=i64_buf[1];mut b=dbg(a);b[0]=2;b[0]
+=== case: rx_dbg_array | mode: fail_check
+dbg(array(2,1));1
+=== case: rx_dbg_struct | mode: fail_check
+struct S{x:int} dbg(S{x:42});1
+=== case: rx_dbg_task | mode: native | expect: 42
+fn run()->int{return 21}
+assert_eq(spawn run(),21);dbg(spawn run())*2
+=== case: rx_trace_frames | mode: native | expect: 42
+fn leaf(mut p:i64_buf)->int {return capture_pcs(p,1,64)}
+fn outer(mut p:i64_buf)->int {return leaf(p)}
+mut p=i64_buf(4)
+let n=outer(p)
+assert_eq(n,3)
+assert_eq(p[0],0)
+mut out=u8_buf(128)
+mut line=i64_buf(1)
+assert_eq(symtab_lookup(p[2],out,1,64,line),5)
+assert_eq(str_from_u8(out,1,5),"outer")
+assert_eq(line[0],2)
+assert_eq(symtab_lookup(p[1],out,126,8,line),2)
+assert_eq(str_from_u8(out,126,2),"le")
+assert_eq(line[0],1)
+let k=symbolicate_pcs(p,1,n,out,1,127)
+assert_eq(k,58)
+assert_eq(str_from_u8(out,1,18),"  at leaf (line 1)")
+assert_eq(out[19],10)
+assert_eq(str_from_u8(out,20,19),"  at outer (line 2)")
+assert_eq(out[39],10)
+assert_eq(str_from_u8(out,40,18),"  at main (line 1)")
+assert_eq(out[58],10)
+42
+=== case: rx_trace_offsets | mode: native | expect: 42
+mut p=i64_buf(3)
+assert_eq(capture_pcs(p,-1,4),0)
+assert_eq(capture_pcs(p,3,1),0)
+assert_eq(capture_pcs(p,0,-1),0)
+assert_eq(capture_pcs(p,2,64),1)
+p[0]=-1
+p[1]=9223372036854775807
+mut line=i64_buf[17]
+mut out=u8_buf(20)
+out[1]=23
+assert_eq(symtab_lookup(p[0],out,0,20,line),0)
+assert_eq(symtab_lookup(p[1],out,0,20,line),0)
+assert_eq(line[0],17)
+assert_eq(symbolicate_pcs(p,0,3,out,-1,20),0)
+assert_eq(symbolicate_pcs(p,0,3,out,1,-1),0)
+assert_eq(symbolicate_pcs(p,0,3,out,1,18),0)
+assert_eq(out[1],23)
+assert_eq(symbolicate_pcs(p,0,3,out,1,9223372036854775807),19)
+assert_eq(out[19],10)
+42
+=== case: rx_trace_worker | mode: native | expect: 42
+fn collect(depth:int,mut p:i64_buf)->int {
+    if depth>0 {return collect(depth-1,p)}
+    return capture_pcs(p,1,128)
+}
+fn worker()->int {mut p=i64_buf(70);return collect(65,p)}
+let t=spawn worker()
+let n=await t
+n-22
+=== case: rx_trace_readonly | mode: fail_check
+let p=i64_buf(4)
+capture_pcs(p,0,4)

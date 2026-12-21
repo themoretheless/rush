@@ -1,0 +1,176 @@
+=== case: f32_dot_shorter | mode: native | expect: 1
+let a=f32_buf[1.0,2.0,3.0];let b=f32_buf[4.0,5.0];f32_dot(a,b)==14.0 && f32_dot(b,a)==14.0 && f32_dot(a,f32_buf(0))==0.0
+=== case: f32_dot_lanes | mode: native | expect: 1
+mut a=f32_buf(31);mut b=f32_buf(31);for i in irange(0,31){a[i]=float(i+1)};buf_fill(b,2.0);f32_dot(a,b)==992.0
+=== case: f32_dot_type | mode: fail_check
+f32_dot(f64_buf(1),f32_buf(1))
+=== case: f32_matmul_rect | mode: native | expect: 1
+let a=f32_buf[1.0,2.0,3.0,4.0,5.0,6.0];let b=f32_buf[1.0,2.0,3.0,4.0,5.0,6.0];mut c=f32_buf(5);buf_fill(c,42.0);f32_matmul(a,b,c,2,3,2)==1 && c[0]==22.0 && c[1]==28.0 && c[2]==49.0 && c[3]==64.0 && c[4]==42.0 && len(u8_buf(1))==1
+=== case: f32_matmul_alias | mode: native | expect: 1
+mut a=f32_buf[1.0,2.0];mut b=f32_buf[4.0,5.0];f32_matmul(a,b,a,1,2,1)==0 && f32_matmul(a,b,b,1,2,1)==0 && a[0]==1.0 && b[0]==4.0
+=== case: f32_matmul_dimension | mode: native | expect: 1
+let a=f32_buf[1.0,2.0];mut c=f32_buf[42.0];f32_matmul(a,a,c,1,3,1)==0 && f32_matmul(a,a,c,1,2,0)==0 && f32_matmul(a,a,c,1,-1,1)==0 && f32_matmul(a,a,c,2,1,1)==0 && c[0]==42.0
+=== case: f32_matmul_overflow | mode: native | expect: 1
+let a=f32_buf(4);mut c=f32_buf[42.0];f32_matmul(a,a,c,4294967296,1,4294967296)==0 && f32_matmul(a,a,c,1,9223372036854775807,1)==0 && c[0]==42.0
+=== case: f32_matmul_const | mode: fail_check
+let a=f32_buf(1);f32_matmul(a,a,a,1,1,1)
+=== case: f32_matmul_bad_last | mode: fail_check
+let a=f32_buf(1);mut b=f32_buf(1);f32_matmul(a,a,b,1,1,"x")
+=== case: f32_matvec_rows | mode: native | expect: 1
+mut a=f32_buf(65);for i in irange(0,65){a[i]=float(i)};mut b=f32_buf(13);buf_fill(b,1.0);mut c=f32_buf(5);f32_matvec(a,b,c,5,13)==1 && c[0]==78.0 && c[4]==754.0 && f32_matvec(a,b,c,6,13)==0 && f32_matvec(a,b,b,5,13)==0
+=== case: f32_axpy_inplace | mode: native | expect: 1
+mut a=f32_buf[1.0,2.0,4.0];let b=f32_buf[3.0];f32_axpy(a,b,0.5)==1 && a[0]==2.5 && a[1]==2.0 && f32_axpy(a,a,-0.5)==1 && a[0]==1.25 && a[2]==2.0
+=== case: f32_axpy_const | mode: fail_check
+let a=f32_buf(1);f32_axpy(a,a,1.0)
+=== case: f32_rms_shape | mode: native | expect: 1
+mut x=f32_buf(13);buf_fill(x,2.0);mut w=f32_buf(13);buf_fill(w,3.0);mut c=f32_buf(12);f32_rms_norm(x,w,0.0,c)==0 && f32_rms_norm(x,w,0.0,x)==1 && x[0]==3.0 && x[12]==3.0
+=== case: f32_softmax_stable | mode: native | expect: 1
+mut x=f32_buf[10000.0,10000.0];f32_softmax(x,x)==1 && x[0]==0.5 && x[1]==0.5 && f32_softmax(x,f32_buf(1))==0
+=== case: f32_swiglu_value | mode: native | expect: 1
+mut x=f32_buf[0.0,1.0];mut y=f32_buf[100.0,2.0];f32_swiglu(x,y,y)==1 && y[0]==0.0 && y[1]>1.462 && y[1]<1.463
+=== case: f32_rope_layout | mode: native | expect: 1
+mut x=f32_buf[1.0,0.0,0.0,1.0];mut y=f32_buf[1.0,0.0,0.0,1.0];f32_rope(x,1,4,1,10000.0,0)==1 && f32_rope(y,1,4,1,10000.0,1)==1 && x[1]>0.84 && x[1]<0.85 && y[2]==x[1] && y[1]==x[2] && x[2]<0.0
+=== case: f32_rope_shape | mode: native | expect: 1
+mut x=f32_buf[1.0,2.0];f32_rope(x,1,1,0,10000.0,0)==0 && f32_rope(x,2,2,0,10000.0,1)==0 && f32_rope(x,1,2,0,0.0,0)==0 && x[0]==1.0
+=== case: q8_matvec_blocks | mode: native | expect: 1
+mut w=u8_buf(68);u8_put_le(w,0,2,0x3c00);w[2]=255;u8_put_le(w,34,2,0xc000);w[67]=7;mut x=f32_buf(64);buf_fill(x,1.0);mut y=f32_buf(1);q8_0_matvec(w,x,y,1,64)==1 && y[0]==-15.0
+=== case: q4_matvec_nibbles | mode: native | expect: 1
+mut w=u8_buf(18);buf_fill(w,136);u8_put_le(w,0,2,0x3800);w[2]=0xa7;mut x=f32_buf(32);x[0]=4.0;x[16]=5.0;mut y=f32_buf(1);q4_0_matvec(w,x,y,1,32)==1 && y[0]==3.0
+=== case: q8_matvec_tiny_scale | mode: native | expect: 1
+mut w=u8_buf(34);w[0]=1;w[2]=1;mut x=f32_buf(32);x[0]=16777216.0;mut y=f32_buf(1);q8_0_matvec(w,x,y,1,32)==1 && y[0]==1.0
+=== case: q4_q8_shape | mode: native | expect: 1
+let w=u8_buf(33);let x=f32_buf(32);mut y=f32_buf[55.0];q4_0_matvec(w,x,y,1,31)==0 && q8_0_matvec(w,x,y,1,32)==0 && q4_0_matvec(w,x,y,2,32)==0 && y[0]==55.0
+=== case: f32_matmul_slices | mode: native | expect: 1
+mut a=f32_buf[1.0,2.0,3.0,4.0];f32_matmul(a[0..2],a[2..4],a[1..2],1,2,1)==0 && a[1]==2.0 && f32_matmul(a[0..2],a[0..2],a[2..3],1,2,1)==1 && a[2]==5.0 && a[3]==4.0
+=== case: f32_axpy_shifted | mode: native | expect: 1
+mut a=f32_buf[1.0,2.0,3.0,4.0];f32_axpy(a[0..3],a[1..4],1.0)==0 && f32_axpy(a[1..4],a[0..3],1.0)==0 && a[0]==1.0 && a[3]==4.0
+=== case: f32_norm_shifted | mode: native | expect: 1
+mut a=f32_buf[1.0,2.0,3.0,4.0];f32_swiglu(a[0..2],a[0..2],a[1..3])==0 && f32_softmax(a[1..3],a[0..2])==0 && f32_rms_norm(a[1..3],a[0..2],0.0,a[0..2])==0 && a[1]==2.0
+=== case: f32_rope_overflow | mode: native | expect: 1
+mut x=f32_buf[1.0,2.0];f32_rope(x,4294967296,4294967296,0,10000.0,0)==0 && x[0]==1.0
+=== case: f32_matvec_group_rounding | mode: native | expect: 1
+mut a=f32_buf(80);mut x=f32_buf(16);mut out=f32_buf(5);buf_fill(x,1.0);for j in irange(0,5) {a[16*j]=16777216.0;a[16*j+4]=-16777216.0;a[16*j+8]=1.0};f32_matvec(a,x,out,5,16)==1 && out[0]==1.0 && out[4]==0.0
+=== case: f32_views_matmul_left | mode: native | expect: 1
+mut b=u8_buf(8);mut a=u8_as_f32(b,0,2);mut out=u8_as_f32(b,4,1)
+a[0]=1.0;a[1]=2.0
+f32_matmul(a,f32_buf[3.0,4.0],out,1,2,1)==0 && a[0]==1.0 && a[1]==2.0
+=== case: f32_views_matmul_right | mode: native | expect: 1
+mut b=u8_buf(12);mut a=u8_as_f32(b,4,2);mut out=u8_as_f32(b,0,2)
+a[0]=1.0;a[1]=2.0
+f32_matmul(f32_buf[3.0],a,out,1,1,2)==0 && out[0]==0.0 && a[0]==1.0
+=== case: f32_views_matvec_same | mode: native | expect: 1
+mut b=u8_buf(8);mut x=u8_as_f32(b,0,2);mut out=u8_as_f32(b,0,1);x[0]=7.0
+f32_matvec(f32_buf[2.0,4.0],x,out,1,2)==0 && x[0]==7.0
+=== case: f32_views_unaligned | mode: native | expect: 1
+mut b=u8_buf(8);mut x=u8_as_f32(b,0,1);mut out=u8_as_f32(b,3,1);x[0]=2.0
+f32_matmul(x,x,out,1,1,1)==0 && x[0]==2.0 && b[6]==0
+=== case: f32_views_slice_alias | mode: native | expect: 1
+mut b=u8_buf(20);mut x=u8_as_f32(b,0,5);mut out=u8_as_f32(b[4..],4,1);x[2]=7.0
+f32_matvec(x[1..4],f32_buf[1.0,2.0,3.0],out,1,3)==0 && x[2]==7.0
+=== case: f32_views_adjacent | mode: native | expect: 1
+mut b=u8_buf(12);mut x=u8_as_f32(b,0,3);mut out=u8_as_f32(b,8,1)
+x[0]=2.0;x[1]=3.0
+f32_matmul(x,x,out,1,2,1)==1 && x[2]==13.0 && x[1]==3.0
+=== case: q8_view_overlap | mode: native | expect: 1
+mut raw=u8_buf(38);mut x=f32_buf(32);mut out=u8_as_f32(raw,33,1);raw[33]=17
+q8_0_matvec(raw,x,out,1,32)==0 && raw[33]==17
+=== case: q4_view_adjacent | mode: native | expect: 1
+mut raw=u8_buf(22);mut x=f32_buf(32);mut out=u8_as_f32(raw,18,1)
+u8_put_le(raw,0,2,0x3c00);raw[2]=0x99;x[0]=7.0
+q4_0_matvec(raw,x,out,1,32)==1 && out[0]==7.0 && raw[2]==0x99
+=== case: f32_views_inplace | mode: native | expect: 1
+mut b=u8_buf(8);mut a=u8_as_f32(b,0,2);mut out=u8_as_f32(b,0,2);buf_fill(a,2.0)
+f32_axpy(out,a,0.5)==1 && a[0]==3.0 && f32_softmax(a,out)==1 && a[0]==0.5 && a[1]==0.5
+=== case: f32_views_shifted | mode: native | expect: 1
+mut b=u8_buf(12);mut a=u8_as_f32(b,0,2);mut out=u8_as_f32(b,4,2);buf_fill(a,1.0)
+f32_axpy(out,a,1.0)==0 && f32_swiglu(a,a,out)==0 && f32_softmax(out,a)==0 && f32_rms_norm(out,a,0.0,out)==0 && a[1]==1.0 && out[1]==0.0
+=== case: f32_views_reject_keeps_bits | mode: native | expect: 1
+mut b=u8_buf(8);u8_put_le(b,0,4,0x7f800001);u8_put_le(b,4,4,0xff800025)
+mut a=u8_as_f32(b,0,1);mut y=u8_as_f32(b,0,2)
+f32_matmul(a,a,y,1,1,1)==0 && u8_le(b,0,4)==0x7f800001 && u8_le(b,4,4)==0xff800025
+=== case: f32_views_commit_keeps_tail | mode: native | expect: 1
+mut b=u8_buf(8);u8_put_le(b,4,4,0x7f800035);mut y=u8_as_f32(b,0,2)
+f32_matmul(f32_buf[2.0],f32_buf[3.0],y,1,1,1)==1 && y[0]==6.0 && u8_le(b,4,4)==0x7f800035
+=== case: f32_views_commit_signed_zero | mode: native | expect: 1
+mut b=u8_buf(8);u8_put_le(b,4,4,0x80000000);mut y=u8_as_f32(b,0,2)
+buf_fill(y,0.0)==2 && u8_le(b,4,4)==0 && buf_fill(y,-0.0)==2 && u8_le(b,0,4)==0x80000000
+=== case: rx_f64_matmul_odd | mode: native | expect: 1
+let a=f64_buf[1,2,3,4,5,6];let b=f64_buf[1,2,3,4,5,6,7,8,9];mut y=f64_buf(7);y[6]=71.0
+f64_matmul(a,b,y,2,3,3)==1 && y[0]==30.0 && y[2]==42.0 && y[4]==81.0 && y[6]==71.0
+=== case: rx_f64_matmul_overflow | mode: native | expect: 1
+mut a=f64_buf[42.0];mut b=f64_buf(2)
+!f64_matmul(a,a,b,4294967296,4294967296,1) && !f64_matmul(a,a,b,0,1,1) && !f64_matmul(a,a,a,1,1,1) && a[0]==42.0
+=== case: rx_f64_matmul_view | mode: native | expect: 1
+mut bytes=u8_buf(64);mut a=u8_as_f64(bytes,0,4);mut b=u8_as_f64(bytes,32,4);mut y=u8_as_f64(bytes,24,4)
+buf_fill(a,1.0);buf_fill(b,2.0)
+!f64_matmul(a,b,y,2,2,2) && a[3]==1.0 && b[0]==2.0
+=== case: rx_f64_matmul_readonly | mode: fail_check
+let a=f64_buf(4);f64_matmul(a,a,a,2,2,2)
+=== case: rx_filter_gt_capacity | mode: native | expect: 1
+let a=f64_buf[0.5,1.0,1.5,2.0];mut ids=i64_buf(4)
+f64_filter_gt(a,1.0,ids)==2 && ids[0]==2 && ids[1]==3 && f64_filter_gt(a,0.0,i64_buf(3))== -1
+=== case: rx_gather_in_place | mode: native | expect: 1
+let a=i64_buf[1,41];mut ids=i64_buf[1,0]
+buf_gather(ids,a,ids,2)==2 && ids[0]==41 && ids[1]==1
+=== case: rx_gather_f64 | mode: native | expect: 1
+let a=f64_buf[1.5,2.25];let ids=i64_buf[1,0];mut out=f64_buf(2)
+buf_gather(out,a,ids,2)==2 && out[0]==2.25 && out[1]==1.5
+=== case: rx_gather_invalid | mode: native | expect: 1
+mut a=i64_buf[1,2];mut b=i64_buf(1);let ids=i64_buf[-1]
+buf_gather(b,a,ids,1)== -1 && buf_gather(b,a,ids,-1)== -1 && buf_gather(a,a,ids,0)== -1 && buf_gather(b,a,ids,2)== -1
+=== case: rx_gather_mismatched_width | mode: fail_check
+buf_gather(u8_buf(1),i64_buf(1),i64_buf(1),0)
+=== case: rx_gather_readonly | mode: fail_check
+let a=i64_buf(1);buf_gather(a,i64_buf(1),i64_buf(1),1)
+=== case: rx_ramp64_period | mode: native | flags: --io | expect: 1
+mut a=i64_buf(4)
+io_ramp64(a,0,4,9223372036854775807,1,2)==4 && a[1]== -9223372036854775807-1 && a[1]==a[3] && io_ramp64(a,4,0,0,1,-1)== -22
+=== case: rx_gather8_views | mode: native | flags: --io | expect: 1
+mut b=u8_buf(32);mut x=u8_as_i64(b,0,2);mut y=u8_as_i64(b,16,2)
+let raw=u8_buf[20,22];let spans=i64_buf[1,0,1,4294967297];let ids=i64_buf[1,0];mut out=u8_buf(2)
+(40+io_gather8(raw,spans,ids,0,2,out,x,y))==42 && b[8]==1 && b[16]==1 && b[24]==1 && out[0]==22 && out[1]==20
+=== case: rx_gather8_bad_row | mode: native | flags: --io | expect: -22
+io_gather8(u8_buf(1),i64_buf[1,0,1],i64_buf[-1],0,1,u8_buf(1),i64_buf(1),i64_buf(1))
+=== case: rx_gather8_short_table | mode: native | flags: --io | expect: -22
+io_gather8(u8_buf(1),i64_buf[2147483647,0],i64_buf[0],0,1,u8_buf(1),i64_buf(1),i64_buf(1))
+=== case: rx_gather8_gate | mode: fail_check
+io_gather8(u8_buf(1),i64_buf(2),i64_buf(1),0,1,u8_buf(1),i64_buf(1),i64_buf(1))
+=== case: rx_gather8_final_readonly | mode: fail_check | flags: --io
+let a=i64_buf(1);io_gather8(u8_buf(1),i64_buf(2),i64_buf(1),0,1,u8_buf(1),i64_buf(1),a)
+=== case: rx_gather8_arg_count | mode: fail_check | flags: --io
+io_gather8(u8_buf(1),i64_buf(2),i64_buf(1),0,1,u8_buf(1),i64_buf(1))
+=== case: rx_gather8_invalidated | mode: assert_fail | flags: --io
+io_region(2);mut data=u8_buf(1);io_region(0)
+io_gather8(data,i64_buf[1,0,1],i64_buf[0],0,1,u8_buf(1),i64_buf(1),i64_buf(io_reset(2)+1))
+=== case: rx_concat8_limit | mode: native | flags: --io | expect: 1
+mut a=u8_buf(1);let b=u8_buf[42]
+io_concat8(a,0,b,i64_buf[1])==1 && a[0]==42 && io_concat8(a,0,b,i64_buf[-1])== -22 && io_concat8(a,1,b,i64_buf[1])== -22
+=== case: rx_token8_words8 | mode: native | flags: --io | expect: 1
+let b=u8_buf[65,11,97,57,13,0];mut keys=i64_buf(3)
+io_token8(b,0,6,u8_buf[97,57]) && io_words8(b,0,6,keys)==3 && keys[0]==353 && keys[1]==90425 && keys[2]==256
+=== case: rx_doti8_bounds | mode: native | flags: --io | expect: 1
+let a=u8_buf[128,127]
+io_doti8(a,-1,a,0,1)==0 && io_doti8(a,0,a,0,-1)==0 && io_doti8(a,0,a,2,1)==0 && io_doti8(a,0,a,0,2)==32513
+=== case: rx_unit8_nan | mode: native | flags: --io | expect: 1
+mut a=u8_buf(8);mut b=u8_buf[77,88];u8_put_le(a,0,4,2143289344);u8_put_le(a,4,4,1065353216)
+io_unit8(a,0,b,0,2)==0.0 && b[0]==0 && b[1]==0
+=== case: rx_normalize32_tail | mode: native | flags: --io | expect: 1
+let a=f64_buf[3.0,4.0];mut b=u8_buf(10);buf_fill(b,77)
+io_normalize32(a,b,1,2)==2 && b[0]==77 && b[9]==77 && u8_le(b,1,4)==io_bits32(0.6) && u8_le(b,5,4)==io_bits32(0.8)
+=== case: rx_sparse_tile8_gate | mode: fail_check
+io_sparse_tile8(u8_buf(8),0,1,u8_buf(4),0,1,4)
+=== case: rx_sparse_tile8_bounds | mode: native | flags: --io | expect: 1
+mut input=u8_buf(8);mut out=u8_buf(4);u8_put_le(input,0,4,4)
+io_sparse_tile8(input,0,1,out,0,1,4)== -1.0 && io_sparse_tile8(input,0,1,out,0,1,-4)== -1.0 && io_scatter32(input,0,1,out,0,1)== -22
+=== case: rx_matvec8_extreme | mode: native | flags: --io | expect: 1
+mut a=u8_buf(4);buf_fill(a,128);mut matrix=u8_buf(16);mut out=f64_buf(2);let scales=f64_buf[2.0]
+io_tile8(a,0,matrix,0,4,4)==0 && io_matvec8(a,0,matrix,4,1,4,scales,out)==0 && out[0]==131072.0
+=== case: rx_matvec8_extreme_args | mode: native | flags: --io | expect: 1
+let a=u8_buf(4);let b=u8_buf(16);let w=f64_buf(1);mut y=f64_buf(2)
+io_matvec8(a,0,b,4,1,131072,w,y)== -22 && io_matvec8(a,0,b,9223372036854775807,1,4,w,y)== -22 && io_matvec8(a,0,b,4,1,4,w,f64_buf(1))== -22
+=== case: rx_top64_nan_tie | mode: native | flags: --io | expect: 1
+let a=f64_buf[3.0,io_double(9221120237041090560),3.0,5.0];let m=u8_buf[1,1,1,1];mut ids=i64_buf(2);mut scores=f64_buf(2)
+io_top64(a,m,4,ids,scores,2)==2 && ids[0]==0 && ids[1]==3 && scores[0]==3.0 && scores[1]==5.0
+=== case: rx_top64_two_views | mode: native | flags: --io | expect: 1
+mut b=u8_buf(16);mut ids=u8_as_i64(b,0,1);mut scores=u8_as_f64(b,8,1)
+io_top64(f64_buf[3.0,9.0],u8_buf[1,1],2,ids,scores,1)==1 && b[0]==1 && io_double(u8_le(b,8,8))==9.0

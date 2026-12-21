@@ -16,6 +16,14 @@ impl Buffer {
     }
 }
 
+fn word_table(data: &mut [i64]) -> Buffer {
+    Buffer {
+        data: data.as_mut_ptr().cast(),
+        len: data.len() as i64,
+        element_size: 8,
+    }
+}
+
 #[repr(C)]
 struct Literal {
     len: i64,
@@ -23,6 +31,18 @@ struct Literal {
 }
 
 unsafe extern "C" {
+    fn rush_io_concat8(dst: *mut Buffer, off: i64, src: *const Buffer, spans: *const Buffer)
+    -> i64;
+    fn rush_io_gather8(
+        raw: *const Buffer,
+        spans: *const Buffer,
+        ids: *const Buffer,
+        start: i64,
+        count: i64,
+        out: *mut Buffer,
+        x: *mut Buffer,
+        y: *mut Buffer,
+    ) -> i64;
     fn rush_crc32_hash(s: *const u8, len: usize) -> u64;
     fn rush_asm_str_hash(s: *const Literal) -> u64;
     fn rush_asm_u8_hash(b: *const Buffer, off: i64, len: i64) -> u64;
@@ -45,6 +65,331 @@ unsafe extern "C" {
         counts: *mut Buffer,
         state: *mut Buffer,
     ) -> i64;
+}
+
+#[test]
+fn concat8_stays_inside_guarded_spans() {
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn getpagesize() -> i32;
+        fn mmap(
+            addr: *mut c_void,
+            len: usize,
+            prot: i32,
+            flags: i32,
+            fd: i32,
+            off: i64,
+        ) -> *mut c_void;
+        fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
+        fn munmap(addr: *mut c_void, len: usize) -> i32;
+    }
+    struct Mapping(*mut c_void, usize);
+    impl Drop for Mapping {
+        fn drop(&mut self) {
+            // SAFETY: this mapping is exclusively owned and all views are gone.
+            unsafe { assert_eq!(munmap(self.0, self.1), 0) };
+        }
+    }
+    // SAFETY: page-aligned mappings own five pages; only pages 1 and 3 are writable.
+    unsafe {
+        let page = getpagesize() as usize;
+        let raw = mmap(std::ptr::null_mut(), page * 5, 0, 0x1002, -1, 0);
+        assert_ne!(raw as usize, usize::MAX);
+        let _mapping = Mapping(raw, page * 5);
+        let src = raw.cast::<u8>().add(page);
+        let dst = raw.cast::<u8>().add(page * 3);
+        assert_eq!(mprotect(src.cast(), page, 3), 0);
+        assert_eq!(mprotect(dst.cast(), page, 3), 0);
+        let input = std::slice::from_raw_parts_mut(src, page);
+        let output = std::slice::from_raw_parts_mut(dst, page);
+        for (i, byte) in input.iter_mut().enumerate() {
+            *byte = (i * 73 + 19) as u8;
+        }
+        for n in (0..=257).chain([511, 512, 513, 4095, 4096, page - 1, page]) {
+            for at_end in [false, true] {
+                output.fill(0x5a);
+                let off = if at_end { page - n } else { 0 };
+                let source = Buffer {
+                    data: src.add(off),
+                    len: n as i64,
+                    element_size: 1,
+                };
+                let mut target = Buffer {
+                    data: dst.add(off),
+                    len: n as i64,
+                    element_size: 1,
+                };
+                let mut descriptors = [n as u64];
+                let spans = Buffer {
+                    data: descriptors.as_mut_ptr().cast(),
+                    len: 1,
+                    element_size: 8,
+                };
+                assert_eq!(rush_io_concat8(&mut target, 0, &source, &spans), n as i64);
+                assert_eq!(&output[off..off + n], &input[off..off + n]);
+                assert!(
+                    output[..off]
+                        .iter()
+                        .chain(&output[off + n..])
+                        .all(|&b| b == 0x5a)
+                );
+                if n != 0 {
+                    output.fill(0x5a);
+                    target.len -= 1;
+                    assert_eq!(rush_io_concat8(&mut target, 0, &source, &spans), -22);
+                    assert!(output.iter().all(|&b| b == 0x5a));
+                    target.len += 1;
+                    let short = Buffer {
+                        len: n as i64 - 1,
+                        ..source
+                    };
+                    assert_eq!(rush_io_concat8(&mut target, 0, &short, &spans), -22);
+                    assert!(output.iter().all(|&b| b == 0x5a));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn concat8_preserves_prefix_before_invalid_descriptor() {
+    let mut input = [1u8, 2, 3, 4];
+    let mut output = [0x5a; 8];
+    let source = Buffer::new(&mut input);
+    let mut target = Buffer::new(&mut output);
+    let mut descriptors = [2u64, (3 << 32) | 2];
+    let mut spans = Buffer {
+        data: descriptors.as_mut_ptr().cast(),
+        len: 2,
+        element_size: 8,
+    };
+    // SAFETY: distinct buffers and two readable descriptors; the second span is invalid.
+    unsafe {
+        assert_eq!(rush_io_concat8(&mut target, 1, &source, &spans), -22);
+        assert_eq!(output, [0x5a, 1, 2, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a]);
+        assert_eq!(rush_io_concat8(&mut target, -1, &source, &spans), -22);
+        assert_eq!(rush_io_concat8(&mut target, 0, &target, &spans), -22);
+        spans.len = 0;
+        assert_eq!(rush_io_concat8(&mut target, 8, &source, &spans), 8);
+    }
+}
+
+#[test]
+#[ignore = "manual throughput measurement"]
+fn concat8_throughput() {
+    use std::hint::black_box;
+    unsafe extern "C" {
+        fn clock_gettime_nsec_np(clock: i32) -> u64;
+    }
+    for n in [8usize, 16, 17, 32, 63, 64, 65, 128, 129, 1024, 16384] {
+        let mut input: Vec<_> = (0..n + 16).map(|i| (i * 73 + 19) as u8).collect();
+        let mut output = vec![0x5a; n + 16];
+        let source = Buffer::new(&mut input);
+        let mut target = Buffer::new(&mut output);
+        let mut descriptors = [(3u64 << 32) | n as u64];
+        let spans = Buffer {
+            data: descriptors.as_mut_ptr().cast(),
+            len: 1,
+            element_size: 8,
+        };
+        let repeats = (256 * 1024 * 1024 / n).clamp(10_000, 2_000_000);
+        for round in 0..9 {
+            output.fill(0x5a);
+            // SAFETY: 16 is Darwin CLOCK_THREAD_CPUTIME_ID, excluding preemption time.
+            let start = unsafe { clock_gettime_nsec_np(16) };
+            for _ in 0..repeats {
+                // SAFETY: unaligned source and destination spans both fit their exclusive buffers.
+                let end = unsafe {
+                    rush_io_concat8(
+                        black_box(&mut target),
+                        5,
+                        black_box(&source),
+                        black_box(&spans),
+                    )
+                };
+                assert_eq!(end, (n + 5) as i64);
+                black_box(&output);
+            }
+            // SAFETY: the same thread CPU clock is sampled after the batch.
+            let ns = (unsafe { clock_gettime_nsec_np(16) } - start) as f64 / repeats as f64;
+            assert_eq!(&output[5..5 + n], &input[3..3 + n]);
+            assert!(
+                output[..5]
+                    .iter()
+                    .chain(&output[5 + n..])
+                    .all(|&b| b == 0x5a)
+            );
+            if round != 0 {
+                println!("concat8 n={n} round={round} ns={ns:.3}");
+            }
+        }
+    }
+}
+
+#[test]
+fn gather8_stays_inside_guarded_spans() {
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn getpagesize() -> i32;
+        fn mmap(
+            addr: *mut c_void,
+            len: usize,
+            prot: i32,
+            flags: i32,
+            fd: i32,
+            off: i64,
+        ) -> *mut c_void;
+        fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
+        fn munmap(addr: *mut c_void, len: usize) -> i32;
+    }
+    struct Mapping(*mut c_void, usize);
+    impl Drop for Mapping {
+        fn drop(&mut self) {
+            // SAFETY: this mapping is exclusively owned and all views are gone.
+            unsafe { assert_eq!(munmap(self.0, self.1), 0) };
+        }
+    }
+    // SAFETY: page-aligned mappings own five pages; only pages 1 and 3 are accessible.
+    unsafe {
+        let page = getpagesize() as usize;
+        let raw = mmap(std::ptr::null_mut(), page * 5, 0, 0x1002, -1, 0);
+        assert_ne!(raw as usize, usize::MAX);
+        let _mapping = Mapping(raw, page * 5);
+        let src = raw.cast::<u8>().add(page);
+        let dst = raw.cast::<u8>().add(page * 3);
+        assert_eq!(mprotect(src.cast(), page, 3), 0);
+        assert_eq!(mprotect(dst.cast(), page, 3), 0);
+        let input = std::slice::from_raw_parts_mut(src, page);
+        let output = std::slice::from_raw_parts_mut(dst, page);
+        for (i, byte) in input.iter_mut().enumerate() {
+            *byte = (i * 73 + 19) as u8;
+        }
+        for n in (0..=257).chain([511, 512, 513, 4095, 4096, page - 1, page]) {
+            for source_at_end in [false, true] {
+                output.fill(0x5a);
+                let source_off = if source_at_end { page - n } else { 0 };
+                let source = Buffer {
+                    data: src,
+                    len: page as i64,
+                    element_size: 1,
+                };
+                let target_off = if n == 0 { 0 } else { page - n };
+                let mut target = Buffer {
+                    data: dst.add(target_off),
+                    len: if n == 0 { page as i64 } else { n as i64 },
+                    element_size: 1,
+                };
+                let mut descriptors = [1i64, 0, ((source_off as i64) << 32) | n as i64];
+                let spans = word_table(&mut descriptors);
+                let mut ids = [0i64];
+                let ids = word_table(&mut ids);
+                let mut offsets = [-1i64];
+                let mut lengths = [-1i64];
+                let (mut x, mut y) = (word_table(&mut offsets), word_table(&mut lengths));
+                assert_eq!(
+                    rush_io_gather8(&source, &spans, &ids, 0, 1, &mut target, &mut x, &mut y),
+                    n as i64
+                );
+                assert_eq!(offsets, [0]);
+                assert_eq!(lengths, [n as i64]);
+                assert_eq!(
+                    &output[target_off..target_off + n],
+                    &input[source_off..source_off + n],
+                    "n={n} source_off={source_off} target_off={target_off}"
+                );
+                assert!(
+                    output[..target_off]
+                        .iter()
+                        .chain(&output[target_off + n..])
+                        .all(|&b| b == 0x5a)
+                );
+                if n != 0 {
+                    output.fill(0x5a);
+                    offsets[0] = -1;
+                    lengths[0] = -1;
+                    target.len -= 1;
+                    assert_eq!(
+                        rush_io_gather8(&source, &spans, &ids, 0, 1, &mut target, &mut x, &mut y),
+                        -22
+                    );
+                    assert!(output.iter().all(|&b| b == 0x5a));
+                    assert_eq!(offsets, [-1]);
+                    assert_eq!(lengths, [-1]);
+                    target.len += 1;
+                    descriptors[2] = ((source_off as i64) << 32) | (n + 1) as i64;
+                    let spans = word_table(&mut descriptors);
+                    assert_eq!(
+                        rush_io_gather8(&source, &spans, &ids, 0, 1, &mut target, &mut x, &mut y),
+                        -22
+                    );
+                    assert!(output.iter().all(|&b| b == 0x5a));
+                    assert_eq!(offsets, [-1]);
+                    assert_eq!(lengths, [-1]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "manual throughput measurement"]
+fn gather8_throughput() {
+    use std::hint::black_box;
+    unsafe extern "C" {
+        fn clock_gettime_nsec_np(clock: i32) -> u64;
+    }
+    const ROWS: usize = 256;
+    for n in [8usize, 16, 17, 32, 63, 64, 65, 128, 129, 1024, 16384] {
+        let mut input: Vec<_> = (0..ROWS * n).map(|i| (i * 73 + 19) as u8).collect();
+        let mut output = vec![0x5a; ROWS * n];
+        let source = Buffer::new(&mut input);
+        let mut target = Buffer::new(&mut output);
+        let mut descriptors = Vec::with_capacity(ROWS + 2);
+        descriptors.extend([1i64, 0]);
+        descriptors.extend((0..ROWS).map(|i| (((i * n) as i64) << 32) | n as i64));
+        let mut ids: Vec<_> = (0..ROWS as i64).collect();
+        let mut offsets = vec![0; ROWS];
+        let mut lengths = vec![0; ROWS];
+        let spans = word_table(&mut descriptors);
+        let ids = word_table(&mut ids);
+        let (mut x, mut y) = (word_table(&mut offsets), word_table(&mut lengths));
+        let repeats = (64 * 1024 * 1024 / (ROWS * n)).clamp(100, 200_000);
+        for round in 0..9 {
+            output.fill(0x5a);
+            // SAFETY: 16 is Darwin CLOCK_THREAD_CPUTIME_ID, excluding preemption time.
+            let start = unsafe { clock_gettime_nsec_np(16) };
+            for _ in 0..repeats {
+                // SAFETY: all buffers are distinct, live, and large enough for every descriptor.
+                let end = unsafe {
+                    rush_io_gather8(
+                        black_box(&source),
+                        black_box(&spans),
+                        black_box(&ids),
+                        0,
+                        ROWS as i64,
+                        black_box(&mut target),
+                        black_box(&mut x),
+                        black_box(&mut y),
+                    )
+                };
+                assert_eq!(end, (ROWS * n) as i64);
+                black_box(&output);
+            }
+            // SAFETY: the same thread CPU clock is sampled after the batch.
+            let ns = (unsafe { clock_gettime_nsec_np(16) } - start) as f64 / repeats as f64;
+            assert_eq!(output, input);
+            for i in 0..ROWS {
+                assert_eq!(offsets[i], (i * n) as i64);
+                assert_eq!(lengths[i], n as i64);
+            }
+            if round != 0 {
+                println!(
+                    "gather8 rows={ROWS} n={n} ns={ns:.3} per_row={:.3}",
+                    ns / ROWS as f64
+                );
+            }
+        }
+    }
 }
 
 // Bitwise CRC32C reference, including the engine's length prefix and final mix.
@@ -285,14 +630,6 @@ fn record_counts_match_a_bytewise_scan() {
     println!(
         "{num} differential record scans passed, including multi-block carries, sparse, repeated, truncated and empty records"
     );
-}
-
-fn word_table(data: &mut [i64]) -> Buffer {
-    Buffer {
-        data: data.as_mut_ptr().cast(),
-        len: data.len() as i64,
-        element_size: 8,
-    }
 }
 
 #[test]

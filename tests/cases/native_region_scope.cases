@@ -1,0 +1,215 @@
+=== case: region_closed_name | mode: fail_x64
+region {mut ephemeral=0;ephemeral}
+ephemeral=42
+ephemeral
+=== case: region_inner_closed_name | mode: fail_x64
+region {
+    region {mut ephemeral=0;ephemeral}
+    ephemeral=42
+    ephemeral
+}
+=== case: region_outer_move | mode: fail_x64
+mut b=i64_buf(1)
+region {let owned=b;owned[0]}
+b[0]
+=== case: region_nested_outer_move | mode: fail_x64
+mut b=i64_buf(1)
+region {region {let owned=b;owned[0]}}
+b[0]
+=== case: region_prior_move | mode: fail_x64
+mut b=i64_buf(1)
+let owned=b
+region {mut scratch=i64_buf(1);scratch[0]}
+b[0]
+=== case: region_moved_slot_reused | mode: native | expect: 42
+region {mut scratch=i64_buf(1);let owned=scratch;owned[0]}
+let n=1
+region {mut scratch=i64_buf(1);scratch[0]=41;scratch[0]+n}
+=== case: region_nested_parent_alive | mode: native | expect: 42
+region {
+    mut outer=i64_buf(1)
+    outer[0]=21
+    region {mut inner=i64_buf(1);inner[0]=7;inner[0]}
+    outer[0]*2
+}
+=== case: region_redeclare_name | mode: native | expect: 42
+region {mut b=i64_buf(1);b[0]=9;b[0]}
+let b=42
+b
+=== case: region_disjoint_scopes | mode: native | expect: 42
+// 33 sequential scopes each use two of the 64 frame slots.
+region {let n=1;n};region {let n=2;n};region {let n=3;n}
+region {let n=4;n};region {let n=5;n};region {let n=6;n}
+region {let n=7;n};region {let n=8;n};region {let n=9;n}
+region {let n=10;n};region {let n=11;n};region {let n=12;n}
+region {let n=13;n};region {let n=14;n};region {let n=15;n}
+region {let n=16;n};region {let n=17;n};region {let n=18;n}
+region {let n=19;n};region {let n=20;n};region {let n=21;n}
+region {let n=22;n};region {let n=23;n};region {let n=24;n}
+region {let n=25;n};region {let n=26;n};region {let n=27;n}
+region {let n=28;n};region {let n=29;n};region {let n=30;n}
+region {let n=31;n};region {let n=32;n};region {let n=33;n}
+42
+=== case: region_helper_repeat | mode: native | expect: 42
+fn first(b: u8_buf)->int { return b[0] }
+mut outer=u8_buf(1)
+outer[0]=20
+mut total=first(outer)
+region {mut b=u8_buf(1); b[0]=22; total+=first(b); buf_fill(b,0)}
+total
+=== case: lock_helper_capture | mode: native | expect: 42
+struct Acc { sum: int }
+fn add(mut st: Acc, b: i64_buf)->int { st.sum+=b[0]; return st.sum }
+mut st=Acc{sum:20}
+mut data=i64_buf(1)
+data[0]=2
+let m=mutex(data)
+let n=m.lock(b=>add(st,b))
+n + st.sum - 2
+=== case: lock_copy_readonly | mode: native | expect: 42
+fn set(slot: Mutex<u8_buf>, src: u8_buf)->int { return slot.lock(d=>buf_copy(d,0,src,0,1)) }
+mut data=u8_buf(1)
+let m=mutex(data)
+mut src=u8_buf(1)
+src[0]=42
+set(m,src)
+m.lock(b=>b[0])
+=== case: region_call_reference_result | mode: fail_x64
+fn get(mut b: i64_buf)->i64_buf { return b }
+region {mut b=i64_buf(1); let v=get(b); len(v)}
+=== case: region_call_escape_warm | mode: fail_x64
+struct Box { data: i64_buf }
+fn save(mut box: Box, mut b: i64_buf)->int { box.data=b; return 0 }
+mut box=Box{data:i64_buf(1)}
+mut a=i64_buf(1)
+save(box,a)
+region {mut b=i64_buf(1); save(box,b)}
+=== case: lock_helper_escape_warm | mode: fail_x64
+struct Box { data: i64_buf }
+fn save(mut box: Box, mut b: i64_buf)->int { box.data=b; return 0 }
+mut box=Box{data:i64_buf(1)}
+mut a=i64_buf(1)
+save(box,a)
+mut data=i64_buf(1)
+let m=mutex(data)
+m.lock(b=>save(box,b))
+=== case: lock_capture_alias | mode: fail_x64
+struct Acc { n: int }
+fn both(mut a: Acc,mut b: Acc)->int { a.n=2; b.n=3; return a.n }
+mut s=Acc{n:7}
+let m=mutex(1)
+m.lock(b=>both(s,s))
+=== case: lock_nested_call | mode: fail_x64
+fn another()->int { let o=mutex(1); return o.lock(b=>b) }
+let m=mutex(1)
+m.lock(b=>another())
+=== case: region_helper_spawn | mode: fail_x64
+fn run()->int { return 42 }
+fn fire()->int { let t=spawn run(); return await t }
+region {fire()}
+=== case: rx_scratch_loop | mode: native | expect: 42
+// Lifetime traffic exceeds the full arena while the live set stays at 64 KiB.
+fn step(mut out:i64_buf, value:int)->int {
+    mut b=i64_buf(8192)
+    if b[0]!=0 || b[8191]!=0 { return -1 }
+    b[0]=value
+    b[8191]=2
+    out[0]=b[0]+b[8191]
+    return 1
+}
+mut out=i64_buf(1)
+mut count=0
+for i in irange(0,16384) {count+=step(out,40)}
+if count==16384 {out[0]} else {0}
+=== case: rx_scratch_keep_result | mode: native | expect: 42
+fn build(n:int)->i64_buf {mut b=i64_buf(1);b[0]=n;return b}
+fn read(n:int)->int {mut b=i64_buf(1);b[0]=n;return b[0]}
+let keep=build(41)
+read(0)
+keep[0]+read(1)
+=== case: rx_scratch_keep_owner | mode: native | expect: 42
+struct Box { data: i64_buf }
+fn save(mut box: Box)->int {
+    mut b=i64_buf(1)
+    b[0]=41
+    box.data=b
+    return 1
+}
+fn tmp()->int {mut b=i64_buf(1);b[0]=12;return 1}
+mut box=Box{data:i64_buf(0)}
+save(box)
+tmp()+box.data[0]
+=== case: rx_scratch_keep_callback | mode: native | expect: 42
+struct Cache { cb: fn() -> int }
+fn save(mut cache: Cache)->int {
+    mut b=i64_buf(1)
+    b[0]=41
+    let view=b[0]
+    let cb: fn() -> int = () => view
+    cache.cb=cb
+    return 1
+}
+fn tmp()->int {mut b=i64_buf(1);b[0]=12;return 1}
+let empty: fn() -> int = () => 0
+mut c=Cache{cb:empty}
+save(c)
+tmp()+c.cb()
+=== case: lock_record_private_slice | mode: native | expect: 42
+struct Store { data:i64_buf }
+mut a=i64_buf(2)
+mut v=a[0..1]
+let m=mutex(Store{data:a})
+m.lock(x=>{x.data[0]=42;0})
+m.lock(x=>x.data[0])+v[0]
+=== case: lock_nullable_chain | mode: native | expect: 42
+struct Link { n:int, next:Link }
+let m=mutex(Link{n:2,next:Link{n:40}})
+m.lock(a=>a.n+a.next.n)
+=== case: lock_nested_copy_out | mode: native | expect: 42
+struct Inner { n:int }
+struct Outer { value:Inner }
+let m=mutex(Outer{value:Inner{n:37}})
+mut seen=i64_buf(1)
+m.lock(a=>{seen[0]=a.value.n;0})
+seen[0]+5
+=== case: lock_same_type_alias | mode: assert_fail
+let m=mutex(1)
+let n=m
+m.lock(a=>n.lock(b=>b))
+=== case: lock_same_type_independent | mode: native | expect: 42
+let m=mutex(1)
+let n=mutex(42)
+m.lock(a=>n.lock(b=>b))
+=== case: lock_reverse_order | mode: fail_x64
+let m=mutex(1)
+let n=mutex(42.0)
+m.lock(a=>n.lock(b=>b))
+n.lock(b=>m.lock(a=>a))
+=== case: lock_invalid_payload | mode: fail_x64
+fn f(s:Mutex<str>)->int {return 0}
+0
+=== case: loop_discard_mixed_assignments | mode: native | expect: 42
+mut path="a"
+mut n=0
+for i in 0..2 {if i==0 {path="x"} else {n=2}}
+len(path)+n+39
+=== case: region_local_reference_rebind | mode: native | expect: 42
+region {
+    mut path="a"
+    mut n=0
+    if 1 {if 0 {n=1} else {path="hi"}}
+    len(path)+n+40
+}
+=== case: region_constructor_binding | mode: native | expect: 42
+fn scratch()->i64_buf {return i64_buf(2)}
+region {mut b=scratch();b[0]=41;b[0]+1}
+=== case: region_local_reference_outer_rebind | mode: fail_x64
+mut b=i64_buf(1)
+region {b=i64_buf(1);0}
+b[0]
+=== case: lock_helper_same_name | mode: native | expect: 42
+fn f(m:Mutex<int>)->int{return m.lock(x=>x)}
+let m=mutex(0);let n=mutex(42);m.lock(a=>f(n))
+=== case: lock_typed_array | mode: native | expect: 42
+fn f(m:Mutex<int[]>)->int{return m.lock(a=>a[0])}
+mut a=array(2,42);let m=mutex(a);f(m)

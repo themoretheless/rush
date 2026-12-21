@@ -1,0 +1,191 @@
+=== case: fill_u8 | mode: native | expect: 1
+mut b=u8_buf(9);buf_fill(b,-1)==9 && b[0]==255 && b[8]==255 && buf_fill(b,258.7)==9 && b[8]==2
+=== case: fill_integer | mode: native | expect: 1
+mut b=i64_buf(17);buf_fill(b,-3.7)==17 && b[0]==-3 && b[16]==-3
+=== case: fill_floats | mode: native | expect: 1
+mut f=f32_buf(17);mut g=f64_buf(3);buf_fill(f,16777217)==17 && f[16]==16777216.0 && buf_fill(g,1.125)==3 && g[2]==1.125
+=== case: fill_readonly | mode: fail_check
+let b=u8_buf(3);buf_fill(b,2)
+=== case: fill_reference | mode: fail_check
+mut b=i64_buf(3);buf_fill(b,b)
+=== case: copy_memmove | mode: native | expect: 1
+mut b=u8_buf(8);u8_write_str(b,0,"abcdef");buf_copy(b,1,b,0,6)==6 && u8_eq(b,0,7,"aabcdef") && buf_copy(b,0,b,1,6)==6 && u8_eq(b,0,6,"abcdef")
+=== case: copy_readonly_source | mode: native | expect: 1
+mut a=i64_buf(2);buf_fill(a,42);let b=a;mut c=i64_buf(2);buf_copy(c,0,b,0,2)==2 && c[1]==42
+=== case: copy_readonly_dest | mode: fail_check
+let b=i64_buf(2);buf_copy(b,0,i64_buf(2),0,2)
+=== case: copy_size | mode: native | expect: 1
+mut b=i64_buf(2);mut d=f64_buf(2);d[0]=1.0;buf_copy(b,0,d,0,2)==2 && b[0]==4607182418800017408 && buf_copy(b,0,f32_buf(1),0,1)==-1
+=== case: copy_bounds | mode: native | expect: 1
+mut b=u8_buf(3);buf_fill(b,42);buf_copy(b,0,b,3,0)==0 && buf_copy(b,2,b,0,2)==-1 && buf_copy(b,-1,b,0,1)==-1 && buf_copy(b,0,b,-1,0)==-1 && buf_copy(b,0,b,0,-1)==-1 && b[2]==42
+=== case: str_from_bytes_no_io | mode: native | expect: 1
+mut b=u8_buf(3);b[2]=42;let s=str_from_u8(b,1,2);b[2]=0;len(s)==2 && s[0]==0 && s[1]==42 && len(str_from_u8(b,2,2))==0
+=== case: serial_gate | mode: fail_check
+io_serial()
+=== case: serial_fresh | mode: native | flags: --io | expect: 1
+let a=io_serial();let b=io_serial();a>0 && b>a
+=== case: listdir_readonly | mode: fail_check | flags: --io
+let b=u8_buf(8);io_listdir(".",b)
+=== case: listdir_gate | mode: fail_check
+io_listdir(".",u8_buf(3))
+=== case: stat_gate | mode: fail_check
+io_stat(".",1)
+=== case: stat_guard | mode: native | flags: --io | expect: 1
+io_stat(".",4)==-22 && io_stat(".",-1)==-22 && io_stat("",0)==-22 && (io_stat(".",1)&61440)==16384
+=== case: parse_buffered | mode: native | flags: --io | expect: 1
+mut b=u8_buf(16385);buf_fill(b,48);b[16384]=55;io_parse(io_string(b,0,16385))==7.0 && io_parse(io_string(b,1,16384))==7.0 && io_parse(io_string(b,2,16383))==7.0
+=== case: find_bounds | mode: native | expect: 1
+mut b=u8_buf(12);u8_write_str(b,0,"abaabaabaabc");u8_find(b,0,12,"aabc")==8 && u8_find(b,-8,100,"abc")==9 && u8_find(b,0,11,"abc")==-1 && u8_find(b,12,13,"")==12 && u8_find(b,13,15,"")==-1
+=== case: find_byte_bounds | mode: native | expect: 1
+mut b=u8_buf(18);b[17]=255;u8_find_byte(b,0,17,255)==-1 && u8_find_byte(b,-2,100,-1)==17 && u8_find_byte(b,8,7,0)==-1 && u8_find(b,2,2,"x")==-1
+=== case: find_bad_type | mode: fail_check
+u8_find(i64_buf(5),0,5,"")
+=== case: clock_monotonic | mode: native | expect: 1
+let t=clock_ns();t>0 && clock_ns()>=t
+=== case: short32_precision | mode: native | flags: --io | expect: 1
+mut b=u8_buf(36);io_short32(b,4,1.10000001)==10 && u8_eq(b,4,10,"1.10000001") && b[14]==0 && io_short32(b,5,0.0)==-22
+=== case: ip_bytes_gate | mode: fail_check
+io_ip_bytes("::1",u8_buf(16))
+=== case: ip_bytes_readonly | mode: fail_check | flags: --io
+let b=u8_buf(16);io_ip_bytes("::1",b)
+=== case: numeric_addresses | mode: native | flags: --io | expect: 1
+mut b=u8_buf(16);io_ip_bytes("::ffff:127.0.0.1",b)==16 && b[10]==255 && b[15]==1 && io_ip_bytes("127.0.0.5",b)==4 && b[3]==5 && b[15]==1 && io_ip_bytes("host",b)==-22 && b[3]==5 && io_ip_bytes("::1",u8_buf(15))==-22
+=== case: ip_embedded_nul | mode: native | flags: --io | expect: 1
+mut a=u8_buf(5);u8_write_str(a,0,"::1");a[4]=50;io_ip_bytes(str_from_u8(a,0,5),u8_buf(16))==-22
+=== case: poll_ranges | mode: native | flags: --io | expect: 1
+mut b=u8_buf(8);io_poll(b,0,0)==0 && io_poll(b,1,-1)==-22 && io_poll(b,-1,0)==-22 && io_poll(b,2,0)==-22 && io_poll(b,0,2147483648)==-22
+=== case: poll_readonly | mode: fail_check | flags: --io
+let b=u8_buf(8);io_poll(b,1,0)
+=== case: child_bounds | mode: native | flags: --io | expect: 1
+mut a=u8_buf(16);u8_write_str(a,0,"/bin/cat");io_spawn(a,9,2)==-22 && io_run(a,8,-1,-1)==-22 && io_run(a,9,-2,-1)==-22 && io_reap(-1,1)==-22 && io_reap(0,1)==-22 && io_reap(2147483648,1)==-22
+=== case: spawn_without_capability | mode: fail_check
+io_spawn(u8_buf(1),1,1)
+=== case: digest_sha_gate | mode: fail_check
+io_sha256(u8_buf(1),0,1,u8_buf(32))
+=== case: digest_hmac_gate | mode: fail_check
+io_hmac256(u8_buf(1),1,u8_buf(1),1,u8_buf(32))
+=== case: digest_sha_readonly | mode: fail_check | flags: --io
+let dst=u8_buf(32);io_sha256(u8_buf(1),0,1,dst)
+=== case: digest_hmac_readonly | mode: fail_check | flags: --io
+let dst=u8_buf(32);io_hmac256(u8_buf(1),1,u8_buf(1),1,dst)
+=== case: digest_bad_type | mode: fail_check | flags: --io
+io_sha256(i64_buf(1),0,1,u8_buf(32))
+=== case: digest_bad_arity | mode: fail_check | flags: --io
+io_hmac256(u8_buf(1),1,u8_buf(1),1)
+=== case: digest_sha_bounds | mode: native | flags: --io | expect: 1
+mut b=u8_buf(32);buf_fill(b,23);let src=u8_buf(4)
+io_sha256(b,0,1,b)==-22 && io_sha256(src,-1,2,b)==-22 && io_sha256(src,1,4,b)==-22 && io_sha256(src,0,-1,b)==-22 && io_sha256(src,0,4,b[1..])==-22 && b[0]==23 && b[31]==23
+=== case: digest_hmac_bounds | mode: native | flags: --io | expect: 1
+mut b=u8_buf(32);buf_fill(b,23);let src=u8_buf(4)
+io_hmac256(b,1,src,1,b)==-22 && io_hmac256(src,1,b,1,b)==-22 && io_hmac256(src,-1,src,1,b)==-22 && io_hmac256(src,4,src,5,b)==-22 && io_hmac256(src,4,src,4,b[1..])==-22 && b[0]==23 && b[31]==23
+=== case: digest_empty | mode: native | flags: --io | expect: 1
+let key=u8_buf[107,101,121];let b=u8_buf(1);mut dst=u8_buf(32)
+let sha=u8_buf[227,176,196,66,152,252,28,20,154,251,244,200,153,111,185,36,39,174,65,228,100,155,147,76,164,149,153,27,120,82,184,85]
+let mac=u8_buf[93,93,19,149,99,201,91,89,103,185,189,154,140,155,35,58,157,237,180,80,114,121,76,210,50,220,27,116,131,38,7,208]
+io_sha256(b,1,0,dst)==0 && io_compare(dst,0,sha,0,32)==0 && io_hmac256(key,3,b,0,dst)==0 && io_compare(dst,0,mac,0,32)==0
+=== case: digest_offset_abc | mode: native | flags: --io | expect: 1
+let key=u8_buf[107,101,121];let b=u8_buf[33,97,98,99,33];mut dst=u8_buf(34);buf_fill(dst,42)
+let sha=u8_buf[186,120,22,191,143,1,207,234,65,65,64,222,93,174,34,35,176,3,97,163,150,23,122,156,180,16,255,97,242,0,21,173]
+let mac=u8_buf[156,25,110,50,220,1,117,248,111,75,28,184,146,137,214,97,157,230,190,230,153,228,195,120,230,131,9,237,151,161,166,171]
+io_sha256(b,1,3,dst[1..])==0 && io_compare(dst,1,sha,0,32)==0 && io_hmac256(key,3,b[1..],3,dst[1..])==0 && io_compare(dst,1,mac,0,32)==0 && dst[0]==42 && dst[33]==42
+=== case: digest_chunk_boundary | mode: native | flags: --io | expect: 1
+let key=u8_buf[107,101,121];mut b=u8_buf(1025);buf_fill(b,65);mut dst=u8_buf(32)
+let sha=u8_buf[62,134,235,120,93,219,132,105,221,32,220,195,109,91,130,168,243,2,111,24,150,44,29,179,206,101,245,205,236,34,123,218]
+let mac=u8_buf[50,22,156,27,174,253,46,36,108,35,176,211,4,205,53,240,133,45,131,192,120,226,25,202,204,97,132,42,2,135,159,150]
+io_sha256(b,0,1025,dst)==0 && io_compare(dst,0,sha,0,32)==0 && io_hmac256(key,3,b,1025,dst)==0 && io_compare(dst,0,mac,0,32)==0
+=== case: digest_before_spawn | mode: native | flags: --io | expect: 1
+fn one()->int{return 1}
+mut dst=u8_buf(32);dst[0]=13
+let rc=io_sha256(u8_buf(1),0,1,dst)
+let t=spawn one();let n=await t
+rc==-22 && dst[0]==13 && n==1 && io_hmac256(u8_buf(1),0,u8_buf(1),0,dst)==-22
+=== case: digest_matrix_group | mode: native | flags: --io | expect: 1
+let x=f32_buf[2.0];mut y=f32_buf(1);mut d=u8_buf(32)
+f32_matmul(x,x,y,1,1,1)==1 && io_sha256(u8_buf(1),0,1,d)==-22
+=== case: digest_channel_group | mode: native | flags: --io | expect: -22
+let c=chan(2);close(c);io_sha256(u8_buf(1),0,1,u8_buf(32))
+=== case: digest_parallel_group | mode: native | flags: --io | expect: -22
+let x=range_iter(0,10001) | map(x=>x*1.5) | par_sum()
+io_sha256(u8_buf(1),0,1,u8_buf(32))
+=== case: digest_parallel_captures | mode: native | flags: --io | expect: -22
+mut dst=u8_buf(32);let n=range_iter(0,10) | map(i=>i*2) | par_count()
+io_sha256(u8_buf(0),0,0,dst)
+=== case: digest_plain_range | mode: native | flags: --io | expect: 0
+let n=range_iter(0,10) | par_count()
+io_sha256(u8_buf(0),0,0,u8_buf(32))
+=== case: digest_large_key | mode: native | flags: --io | expect: 1
+mut key=u8_buf(16385);buf_fill(key,17);mut b=u8_buf(65537);buf_fill(b,92);mut out=u8_buf(32)
+let want=u8_buf[167,253,168,172,117,82,234,46,244,247,19,184,158,222,147,43,28,183,126,102,33,47,1,243,219,184,15,88,117,180,69,80]
+io_hmac256(key,len(key),b,len(b),out)==0 && io_compare(out,0,want,0,32)==0 && key[16384]==17 && b[65536]==92
+=== case: zstd_capability | mode: fail_check
+io_zstd(2,u8_buf(1),0,1,u8_buf(64))
+=== case: zstd_readonly_output | mode: fail_check | flags: --io
+let d=u8_buf(64);io_zstd(2,u8_buf(1),0,1,d)
+=== case: zstd_bad_type | mode: fail_check | flags: --io
+io_zstd(1,i64_buf(1),0,1,u8_buf(64))
+=== case: zstd_guards | mode: native | flags: --io | expect: 1
+mut b=u8_buf(8);mut d=u8_buf(64);buf_fill(d,19)
+io_zstd(-1,b,0,8,d)==-22 && io_zstd(22,b,0,8,d)==-22 && io_zstd(2,b,-1,1,d)==-22 && io_zstd(0,b,1,8,d)==-22 && io_zstd(2,b,0,-1,d)==-22 && io_zstd(2,b,0,1,b)==-22 && d[0]==19 && d[63]==19
+=== case: zstd_group_reject | mode: native | flags: --io | expect: -22
+let c=chan(2);close(c);io_zstd(2,u8_buf(1),0,1,u8_buf(64))
+=== case: zstd_empty_frame | mode: native | flags: --io | expect: 1
+let b=u8_buf(0);mut d=u8_buf(64);mut z=u8_buf(0)
+let n=io_zstd(2,b,0,0,d)
+n==-2 || (n>0 && io_zstd(0,d,0,n,z)==0 && io_zstd(21,d,0,n,z)==0 && io_zstd(1,d,0,n,z)==0)
+=== case: zstd_offset_frame | mode: native | flags: --io | expect: 1
+mut b=u8_buf(2000);mut d=u8_buf(256);mut z=u8_buf(2000)
+u8_write_str(b,1,"hello");z[1999]=77
+let n=io_zstd(2,b,1,1999,d[1..])
+n==-2 || (n>0 && n<100 && io_zstd(0,d,1,n,z)==1999 && io_zstd(21,d,1,n,z)>=1999 && io_zstd(1,d,1,n,z)==1999 && io_compare(b,1,z,0,1999)==0 && z[1999]==77 && io_zstd(1,d,1,n,u8_buf(1))==-22)
+=== case: zstd_large_frame | mode: native | flags: --io | expect: 1
+mut b=u8_buf(32769);buf_fill(b,65);b[32768]=97;mut d=u8_buf(1024);mut z=u8_buf(32769)
+let n=io_zstd(20,b,0,32769,d)
+n==-2 || (n>0 && io_zstd(1,d,0,n,z)==32769 && io_compare(b,0,z,0,32769)==0 && b[32768]==97)
+=== case: zstd_invalid_frame | mode: native | flags: --io | expect: 1
+let bad=u8_buf(13);mut d=u8_buf(64);buf_fill(d,17)
+let n=io_zstd(1,bad,0,13,d)
+n==-2 || (n==-22 && io_zstd(0,bad,0,13,d)==-22 && io_zstd(21,bad,0,13,d)==-22 && d[0]==17 && d[63]==17)
+=== case: raw_gate | mode: fail_check
+io_tokens(u8_buf(1),0,i64_buf(1))
+=== case: raw_const | mode: fail_check | flags: --io
+let t=i64_buf(2);io_tokens(u8_buf(1),0,t)
+=== case: raw_short | mode: native | flags: --io | expect: 1
+mut b=u8_buf(5);u8_write_str(b,0,"a + b");mut t=i64_buf(2);buf_fill(t,42);io_tokens(b,5,t)==4 && t[0]==42 && t[1]==42 && io_tokens(b,6,t)==-1 && io_tokens(b,-1,t)==-1
+=== case: raw_words | mode: native | flags: --io | expect: 1
+let b=u8_buf[97,10,43,32,98];mut t=i64_buf(4);io_tokens(b,5,t)==4 && t[0]==259 && t[1]==(2<<32)+424 && t[2]==(4<<32)+259 && t[3]==(5<<32)
+=== case: raw_string | mode: native | flags: --io | expect: 1
+let b=u8_buf[34,97,92,34,98,34,10];mut t=i64_buf(2);io_tokens(b,7,t)==2 && t[0]==(1<<32)+1028 && t[1]==(7<<32)+128
+=== case: raw_comments | mode: native | flags: --io | expect: 1
+let b=u8_buf[35,33,97,10,47,42,10,42,47,102,110];mut t=i64_buf(2);io_tokens(b,11,t)==2 && t[0]==(9<<32)+650 && t[1]==(11<<32)
+=== case: raw_errors | mode: native | flags: --io | expect: 1
+mut t=i64_buf(8);t[0]=19;io_tokens(u8_buf[97,0,98],3,t)==-1 && io_tokens(u8_buf[47,42],2,t)==-1 && io_tokens(u8_buf[34,92],2,t)==-1 && io_tokens(u8_buf[48,120,95],3,t)==-1 && t[0]==19
+=== case: raw_large | mode: native | flags: --io | expect: 1
+mut b=u8_buf(16385);buf_fill(b,97);mut t=i64_buf(2);io_tokens(b,16385,t)==2 && t[0]==16385*256+3 && t[1]==(16385<<32)
+=== case: raw_keywords | mode: native | flags: --io | expect: 1
+mut b=u8_buf(80);let n=u8_write_str(b,0,"readonly int u8_buf as trait dyn type is ?");mut t=i64_buf(10);io_tokens(b,n,t)==10 && (t[0]&127)==16 && (t[1]&127)==3 && (t[2]&127)==3 && (t[3]&127)==84 && (t[4]&127)==71 && (t[5]&127)==72 && (t[6]&127)==73 && (t[7]&127)==85 && (t[8]&127)==69
+=== case: raw_numbers | mode: native | flags: --io | expect: 1
+mut b=u8_buf(80);let n=u8_write_str(b,0,"0b10 0xFF 1.2e-3 2..=4 1e+");mut t=i64_buf(10);io_tokens(b,n,t)==10 && (t[0]&127)==1 && (t[1]&127)==1 && (t[2]&127)==2 && (t[3]&127)==1 && (t[4]&127)==77 && (t[5]&127)==1 && (t[6]&127)==1 && (t[7]&127)==3 && (t[8]&127)==40
+=== case: tls_permission | mode: fail_check
+io_tls_make(2,"","")
+=== case: tls_mem_permission | mode: fail_check
+io_tls_make_mem(1,u8_buf(1),1,u8_buf(0),0)
+=== case: tls_peer_readonly | mode: fail_check | flags: --io
+let out=u8_buf(10);io_tls_peer_cert(1,out,10)
+=== case: tls_net_readonly | mode: fail_check | flags: --io
+let out=u8_buf(10);io_tls_net(1,1,out,0,1,10)
+=== case: tls_arg_type | mode: fail_check | flags: --io
+io_tls_step(1,1,i64_buf(10),0,1)
+=== case: tls_handles | mode: native | flags: --io | expect: 1
+mut b=u8_buf(2)
+io_tls_make(4,"","")== -22 && io_tls_make_mem(-1,b,0,b,0)== -22 && io_tls_start(0,0,"")== -22 && io_tls_free(-1)== -22 && io_tls_step(-1,1,b,0,1)== -22 && io_tls_net(-1,1,b,0,1,0)== -22 && io_tls_alpn(0,"h2")== -22 && io_tls_set_identity(0,b,1,b,1)== -22 && io_tls_set_client_ca(0,b,1,1)== -22 && io_tls_peer_cert(0,b,2)== -22 && len(io_tls_info(0,0))==0 && len(io_tls_proto(-1))==0
+=== case: tls_generation | mode: native | flags: --io | expect: 1
+let c=io_tls_make(2,"","")
+mut a=u8_buf(4)
+c== -2 || (c>0 && io_tls_step(c,1,a,1,4)== -22 && io_tls_step(c,1,a,0,1)== -22 && io_tls_net(c,2,a,0,0,0)== -22 && io_tls_peer_cert(c,a,2)== -22 && io_tls_start(c,-1,"localhost")== -22 && io_tls_free(c)==0 && io_tls_free(c)== -22 && io_tls_alpn(c,"h2")== -22)
+=== case: tls_invalid_pem | mode: native | flags: --io | expect: 1
+let a=u8_buf[1,2,3]
+let c=io_tls_make_mem(2,a,0,a,0)
+c== -2 || (c>0 && io_tls_make_mem(1,a,4,a,0)== -22 && io_tls_make_mem(0,a,3,a,3)== -22 && io_tls_set_client_ca(c,a,-1,1)== -22 && io_tls_set_identity(c,a,1,a,2)== -22 && io_tls_free(c)==0)
+=== case: tls_alpn_length | mode: native | flags: --io | expect: 1
+let c=io_tls_make(2,"","")
+c== -2 || (c>0 && io_tls_alpn(c,"")== -22 && io_tls_alpn(c,"1234567890123456789012345678901")== -22 && io_tls_alpn(c,"h2")==0 && io_tls_alpn(c,"h2")==0 && io_tls_free(c)==0)

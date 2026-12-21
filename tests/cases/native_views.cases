@@ -1,0 +1,199 @@
+=== case: chained_mut_slice | mode: native | expect: 82
+mut a=i64_buf[10,20,30,40,50]
+mut b=a[1..5][1..^1]
+b[0]=42
+a[2]+b[^1]
+=== case: index_from_end | mode: native | expect: 42
+mut a=i64_buf[10,20,30]
+a[^1]=42
+a[2]
+=== case: slice_saturate | mode: native | expect: 4
+let a=i64_buf[1,2]
+len(a[-5..100])+len(a[1..0])+len(a[..=9223372036854775807])
+=== case: slice_readonly | mode: fail_x64
+let a=i64_buf[1,2]
+mut b=a[..]
+b[0]=42
+0
+=== case: slice_init | mode: native | expect: 19
+mut a=array(4,7)
+a[2]=5
+let s=a[2..]
+s[0]+s[-1]+s[2]
+=== case: slice_str | mode: native | expect: 1
+let s="abcdef"
+s[1..^1]=="bcde"
+=== case: byte_alias | mode: native | expect: 42
+mut a=u8_buf(16)
+mut b=u8_as_i64(a,0,2)
+b[1]=42
+a[8]
+=== case: view_dot | mode: native | expect: 16
+mut a=u8_buf(16)
+mut b=u8_as_f32(a,0,4)
+b[1]=1.5
+b[1]+=2.5
+f32_dot(b,b)
+=== case: view_fill | mode: native | expect: 5
+mut a=u8_buf(16)
+mut b=u8_as_f32(a,0,4)
+mut c=b[1..]
+buf_fill(c,5.0)
+b[1]+b[0]
+=== case: view_iter | mode: native | expect: 7
+mut a=u8_buf(16)
+mut b=u8_as_f32(a,0,4)
+b[0]=2.0
+b[2]=5.0
+mut t=0
+for f in b { t+=int(f) }
+t
+=== case: view_unaligned | mode: native | expect: 77
+mut a=u8_buf(20)
+mut b=u8_as_i64(a,2,2)
+mut c=b[1..]
+c[0]=77
+b[1]
+=== case: view_roundtrip | mode: native | expect: 5.25
+mut a=u8_buf(16)
+mut b=u8_as_f64(a,0,2)
+b[0]=5.25
+u8_as_f64(a,0,2)[0]
+=== case: view_bounds | mode: native | expect: 0
+mut a=u8_buf(16)
+len(u8_as_i64(a,1,2))+len(u8_as_f32(a,-1,1))+len(u8_as_f64(a,0,-1))
+=== case: view_readonly | mode: fail_x64
+let a=u8_buf(16)
+mut b=u8_as_f64(a,0,2)
+b[0]=42.0
+0
+=== case: parallel_float | mode: native | expect: 75007500
+range_iter(0,10001) | map(x=>x*1.5) | par_sum()
+=== case: parallel_capture | mode: native | expect: 74985000
+let k=3
+range_iter(0,10000) | filter(x=>x%2==0) | map(x=>x*k) | filter(x=>x>3) | par_sum()
+=== case: parallel_count | mode: native | expect: 9997
+range_iter(-5,10000) | filter(x=>x>2) | par_count()
+=== case: parallel_divzero | mode: assert_fail
+range_iter(0,10000) | map(x=>1/(x-4321)) | par_sum()
+=== case: parallel_empty | mode: native | expect: 0
+range_iter(9,-1) | par_count()
+=== case: parallel_call | mode: native | expect: 100000000
+fn odd(x:int)->int { return 2*x+1 }
+range_iter(0,10000) | map(x=>odd(x)) | par_sum()
+=== case: region_clean | mode: native | expect: 42
+mut n=0
+for i in 0..42 {
+  n+=region {
+    mut v=i64_buf(8)
+    v[0]+=1
+    v[0]
+  }
+}
+n
+=== case: lease_reuse | mode: native | flags: --io | expect: 42
+io_region(2)
+mut a=u8_buf(16)
+a[0]=21
+io_region(0)
+io_reset(2)
+io_region(2)
+mut b=u8_buf(16)
+b[0]+=42
+b[0]
+=== case: lease_stale | mode: assert_fail | flags: --io
+io_region(2)
+mut a=u8_buf(16)
+a[0]=21
+io_region(0)
+io_reset(2)
+io_region(2)
+mut b=u8_buf(16)
+b[0]=42
+a[0]
+=== case: lease_release_zero | mode: native | flags: --io | expect: 1
+io_region(1)
+let rc=io_release(0)
+rc == -22 && io_region(0) == 1
+=== case: lease_slice_reset | mode: assert_fail | flags: --io
+io_region(2)
+mut a=i64_buf[1,2,3]
+io_region(0)
+mut slice=a[1..]
+io_reset(2)
+slice[1]
+=== case: lease_view_release | mode: assert_fail | flags: --io
+let id=io_lease(1,1)
+io_region(id)
+mut a=u8_buf(32)
+mut b=u8_as_f32(a,0,8)
+mut c=b[1..][1..]
+io_region(0)
+io_release(id)
+c[0]=42.0
+0
+=== case: lease_ordinary_alias | mode: native | flags: --io | expect: 42
+mut a=i64_buf[1,2,3]
+io_region(2)
+mut b=a[1..]
+b[1]=42
+io_region(0)
+io_reset(2)
+a[2]
+=== case: lease_live_index | mode: assert_fail | flags: --io
+io_region(2)
+mut a=u8_buf(16)
+a[io_rewind(2)]
+=== case: lease_live_store | mode: assert_fail | flags: --io
+io_region(2)
+mut a=u8_buf(16)
+a[0]=io_rewind(2)
+0
+=== case: lease_live_compound | mode: assert_fail | flags: --io
+io_region(2)
+mut a=i64_buf[1,2]
+a[0]+=io_rewind(2)
+0
+=== case: lease_live_intrinsic | mode: assert_fail | flags: --io
+io_region(2)
+mut a=u8_buf(16)
+buf_fill(a,io_rewind(2))
+=== case: lease_live_iter | mode: assert_fail | flags: --io
+io_region(2)
+mut a=i64_buf[1,2,3]
+for i in a { io_rewind(2) }
+0
+=== case: lease_live_literal | mode: assert_fail | flags: --io
+io_region(2)
+let a=i64_buf[1,io_rewind(2)]
+0
+=== case: lease_live_array | mode: assert_fail | flags: --io
+io_region(2)
+let a=array(4,io_rewind(2))
+0
+=== case: lease_live_bound | mode: assert_fail | flags: --io
+io_region(2)
+mut a=u8_buf(16)
+let b=u8_as_f32(a,io_rewind(2),4)
+0
+=== case: lease_live_upper | mode: assert_fail | flags: --io
+io_region(2)
+mut a=u8_buf(16)
+let b=a[0..io_rewind(2)]
+0
+=== case: lease_layout | mode: native | flags: --io | expect: 400
+io_region(2)
+mut a=i64_buf[1,2,3,4,5,6,7,8]
+let x=array(16,42)
+let s=a[1..]
+mut b=u8_buf(16)
+let c=u8_as_f32(b,0,4)
+io_used(2)
+=== case: lease_view_write | mode: native | flags: --io | expect: 42
+io_region(2)
+mut a=u8_buf(24)
+mut b=u8_as_f32(a,4,5)
+mut c=b[1..3]
+c[0]=20.0
+c[0]+=22.0
+b[1]

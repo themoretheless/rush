@@ -1,0 +1,104 @@
+=== case: io_disabled_read | mode: fail_check
+io_read(0,u8_buf(8),0,8)
+=== case: io_disabled_open | mode: fail_check
+io_open(".",4)
+=== case: io_disabled_argc | mode: fail_check
+io_argc()
+=== case: io_arity | mode: fail_check | flags: --io
+io_argc(1)
+=== case: io_type_read | mode: fail_check | flags: --io
+io_read(0,i64_buf(8),0,8)
+=== case: io_type_close | mode: fail_check | flags: --io
+io_close(1.0)
+=== case: io_type_format | mode: fail_check | flags: --io
+io_format(u8_buf(32),0,5)
+=== case: io_negative_offset | mode: native | flags: --io | expect: -22
+io_write(1,u8_buf(32),-1,3)
+=== case: io_read_past_end | mode: native | flags: --io | expect: -22
+io_read(0,u8_buf(32),25,8)
+=== case: io_open_nul | mode: native | flags: --io | expect: -22
+io_open(io_string(u8_buf(4),0,2),0)
+=== case: io_oversized_fd | mode: native | flags: --io | expect: -22
+io_close(4294967296)
+=== case: io_mode_guard | mode: native | flags: --io | expect: -22
+io_open(".",7)
+=== case: io_realpath_ok | mode: native | flags: --io | expect: 1
+len(io_realpath(".")) > 0 && io_realpath(".")[0]==47
+=== case: io_realpath_missing | mode: native | flags: --io | expect: 0
+len(io_realpath(""))
+=== case: io_byte_order | mode: native | flags: --io | expect: -1
+mut a=u8_buf(4);mut b=u8_buf(5);a[3]=127;b[4]=255;io_compare(a,0,b,1,4)
+=== case: io_byte_order_oob | mode: native | flags: --io | expect: -2
+io_compare(u8_buf(4),1,u8_buf(4),0,4)
+=== case: io_span_to_string | mode: native | flags: --io | expect: 1
+mut b=u8_buf(8);u8_write_str(b,2,"abc");let s=io_string(b,2,3);b[2]=0;len(s)==3 && s[0]==97 && s[2]==99
+=== case: io_span_to_string_oob | mode: native | flags: --io | expect: 0
+len(io_string(u8_buf(8),-1,1))
+=== case: io_bits_roundtrip | mode: native | flags: --io | expect: 1
+io_bits(io_parse("2.5"))==io_bits(2.5) && io_double(io_bits(2.5))==2.5
+=== case: io_mulhi_umod | mode: native | flags: --io | expect: 3
+io_mulhi(-1,-1) + io_umod(-1,10)
+=== case: io_math | mode: native | flags: --io | expect: 1
+io_ln(1.0)==0.0 && int(io_asin(1.0)*10000.0)==15707 && io_bits32(io_ln1p32(1.0))==1060205080
+=== case: io_format | mode: native | flags: --io | expect: 1
+mut b=u8_buf(33);io_format(b,1,42.5)==4 && u8_eq(b,1,4,"42.5")
+=== case: io_shortest | mode: native | flags: --io | expect: 1
+mut b=u8_buf(32);io_shortest(b,0,0.1)==3 && u8_eq(b,0,3,"0.1")
+=== case: io_short32 | mode: native | flags: --io | expect: 1
+mut b=u8_buf(32);io_short32(b,0,io_float32(io_bits32(0.1)))==3 && u8_eq(b,0,3,"0.1")
+=== case: io_shortest_oob | mode: native | flags: --io | expect: -22
+io_shortest(u8_buf(32),1,1.0)
+=== case: io_random_guard | mode: native | flags: --io | expect: 1
+mut b=u8_buf(33);b[0]=91;io_random(b,1,32)==0 && b[0]==91 && io_random(b,2,32)==-22
+=== case: io_clocks | mode: native | flags: --io | expect: 1
+io_ticks()>0 && io_cpu_ns()>0 && io_now_ms()>0
+=== case: bytes_ungated | mode: native | expect: 1
+mut b=u8_buf(12);u8_write_str(b,3,"123456789")==9 && u8_crc32c(b,3,9,0)==3808858755 && u8_crc32(b,3,9,0)==3421780262
+=== case: bytes_le | mode: native | expect: 1
+mut b=u8_buf(8);u8_put_le(b,1,4,-1)==5 && u8_le(b,1,4)==4294967295 && u8_put_le(b,1,8,1)==-1 && u8_le(b,0,3)==-1
+=== case: bytes_decimal | mode: native | expect: 1
+mut b=u8_buf(8);u8_write_int(b,1,-42)==3 && u8_eq(b,1,3,"-42") && u8_write_int(b,7,10)==-1
+=== case: io_dot32_group_and_tail | mode: native | flags: --io | expect: 17
+mut b=u8_buf(68);for i in irange(0,17) {u8_put_le(b,i*4,4,io_bits32(1.0))};int(io_dot32(b,0,0,17))
+=== case: io_dot32x_checked | mode: native | flags: --io | expect: 1
+mut a=u8_buf(4);mut b=u8_buf(6);u8_put_le(a,0,4,io_bits32(2.5));u8_put_le(b,1,4,io_bits32(-2.0));io_dot32x(a,0,b,1,1)==-5.0 && io_dot32x(a,0,b,1,-1)==0.0 && io_dot32(a,0,1,1)==0.0
+=== case: io_doti8_checked | mode: native | flags: --io | expect: 1
+mut a=u8_buf(4);mut b=u8_buf(8);a[1]=255;a[2]=128;b[3]=2;b[4]=3;io_doti8(a,1,b,3,2)==-386 && io_doti8(a,1,b,3,4)==0
+=== case: io_neumaier | mode: native | flags: --io | expect: 1
+mut b=f64_buf(3); b[0]=1e16; b[1]=1.0; b[2]=-1e16; io_neumaier(b,0,3)==1.0 && io_neumaier(b,0,4)==0.0
+=== case: io_read_const | mode: fail_check | flags: --io
+let b=u8_buf(32);io_read(0,b,0,1)
+=== case: io_random_const | mode: fail_check | flags: --io
+let b=u8_buf(32);io_random(b,0,32)
+=== case: io_readonly_allowed | mode: native | flags: --io | expect: 1
+let b=u8_buf(32);len(io_string(b,1,1))==1 && io_compare(b,0,b,1,2)==0
+=== case: bytes_write_const | mode: fail_check
+let b=u8_buf(32);u8_write_str(b,0,"oops")
+=== case: irange_control | mode: native | expect: 12
+mut s=0;for i in irange(-1,8) { if i<1 {continue}; if i==4 {break}; for j in irange(0,2) {s+=i} };s
+=== case: irange_arity | mode: fail_check
+for i in irange(0,3,2) { i }
+=== case: io_mask64_disabled | mode: fail_check
+io_mask64(i64_buf(4),0,4,0,2,i64_buf(1))
+=== case: io_compact64_disabled | mode: fail_check
+io_compact64(i64_buf(4),0,4,i64_buf(1),i64_buf(4))
+=== case: io_mask64_const | mode: fail_check | flags: --io
+let b=i64_buf(1);io_mask64(i64_buf(4),0,4,0,2,b)
+=== case: io_compact64_const | mode: fail_check | flags: --io
+let c=i64_buf(4);io_compact64(i64_buf(4),0,4,i64_buf(1),c)
+=== case: io_mask64_wrong_type | mode: fail_check | flags: --io
+io_mask64(i64_buf(4),0,4,0,2,1)
+=== case: io_compact64_wrong_type | mode: fail_check | flags: --io
+io_compact64(i64_buf(4),0,4,u8_buf(8),i64_buf(4))
+=== case: io_mask64_tail | mode: native | flags: --io | expect: 1
+let a=i64_buf(67);mut b=i64_buf(3);buf_fill(b,-1);io_mask64(a,2,65,0,2,b)==65 && b[0]==-1 && b[1]==1 && b[2]==-1
+=== case: io_mask64_bad_spans | mode: native | flags: --io | expect: 1
+mut a=i64_buf(65);mut b=i64_buf(1);b[0]=9;io_mask64(a,0,65,0,1,b)==-22 && io_mask64(a,-1,1,0,2,b)==-22 && io_mask64(a,0,0,0,7,b)==-22 && io_mask64(a,0,2,0,4294967298,b)==-22 && io_mask64(a,0,1,0,2,a)==-22 && b[0]==9
+=== case: io_mask64_unordered | mode: native | flags: --io | expect: 1
+mut a=i64_buf(3);mut b=i64_buf(1);a[0]=io_bits(-0.0);a[1]=9223372036854775807;a[2]=io_bits(1.0);io_mask64(a,0,3,0,10,b)==1 && b[0]==1 && io_mask64(a,0,3,0,13,b)==2 && b[0]==6 && io_mask64(a,0,3,0,14,b)==2 && b[0]==5
+=== case: io_compact64_short_prefix | mode: native | flags: --io | expect: 1
+mut a=i64_buf(6);mut b=i64_buf(1);mut c=i64_buf(2);a[1]=3;a[4]=7;b[0]=25;io_compact64(a,1,5,b,c)==-34 && c[0]==3 && c[1]==7
+=== case: io_compact64_invalid | mode: native | flags: --io | expect: 1
+mut a=i64_buf(65);mut b=i64_buf(1);io_compact64(a,0,1,b,a)==-22 && io_compact64(a,0,1,b,b)==-22 && io_compact64(a,0,65,b,i64_buf(1))==-22 && io_compact64(a,65,0,b,i64_buf(0))==0
+=== case: io_bitmap64_view | mode: native | flags: --io | expect: 1
+mut a=i64_buf(3);a[1]=42;mut bytes=u8_buf(32);mut b=u8_as_i64(bytes,0,1);mut c=u8_as_i64(bytes,8,3);io_mask64(a,0,3,42,2,b)==1 && bytes[0]==2 && io_compact64(a,0,3,b,c)==1 && bytes[8]==42

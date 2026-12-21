@@ -1,0 +1,234 @@
+=== case: divide_zero | mode: assert_fail
+mut n=4; n/(n-4)
+=== case: recursion_guard | mode: assert_fail
+fn recurse(x:int)->int { return recurse(x+1) }
+recurse(0)
+=== case: branch_short_circuit | mode: native | expect: 1
+(1 || (1/0)) + (0 && (1/0))
+=== case: float_overloads | mode: native | expect: 24
+fn any(a,b){return a*3+b}
+any(1,2)+any(2.5,3)+any(2,2.5)
+=== case: range_sum | mode: native | expect: 51
+mut s=0; for i in 0..=10 { if i == 4 { continue }; s+=i }; s
+=== case: inclusive_max | mode: native | expect: 2
+mut s=0; for i in 9223372036854775806..=9223372036854775807 {s+=1}; s
+=== case: buffer_bounds | mode: native | expect: 7
+mut b=i64_buf(3); b[1]=7; b[3]=9; b[-1]=9; b[1]+b[3]+b[-1]
+=== case: reference_alias | mode: native | expect: 3.5
+fn write(mut a:f64_buf) {a[0]=3.5}
+mut x=f64_buf(1); write(x); x[0]
+=== case: nested_fields | mode: native | expect: 6.5
+struct A { f:float }
+struct B { a:A, v:int }
+mut b=B{a:A{f:2.5},v:1}; b.v+=3; b.a.f+b.v
+=== case: bytes | mode: native | expect: 149
+mut x=u8_buf(1); x[0]=300; let s="hi"; x[0]+s[1]
+=== case: oversized_buffer | mode: assert_fail
+let a=i64_buf(9223372036854775807); len(a)
+=== case: malformed | mode: fail_x64
+fn truncated(x: int) { return x
+=== case: bad_syntax | mode: fail_x64
+let x = 5 +
+=== case: spawned_result_reused | mode: native | expect: 13
+fn next(x:int)->int {return x+1}
+let a=spawn next(3); let b=spawn next(4); await a + await b + a
+=== case: task_fault_drain | mode: assert_fail
+fn bad(n:int) {return n/0}; let child=spawn bad(3); 0
+=== case: array_mutation | mode: native | expect: 12
+struct Cell { value:int }
+mut a=array(3,Cell{value:9}); a[1]=Cell{value:3}; a[0].value+a[1].value
+=== case: concurrent_arenas | mode: native | expect: 0
+struct Cell {value:int}
+fn verify(seed:int) -> int {
+  mut rows=array(4096,Cell{value:0})
+  for i in 0..4096 {rows[i]=Cell{value:i+seed}}
+  for i in 0..4096 {if rows[i].value!=i+seed {return 1}}
+  return 0
+}
+let a=spawn {verify(1)}
+let b=spawn {verify(2)}
+let c=spawn {verify(3)}
+verify(4)+await a+await b+await c
+=== case: pipeline_float | mode: native | expect: 25
+range_iter(0,5) | map(x => x * 2.5) | sum()
+=== case: channel_limits_fifo | mode: native | expect: 133
+let ch = chan(5)
+if ch.chan_cap()!=8 || ch.chan_limit()!=8 || ch.chan_len()!=0 {return 1}
+if !ch.chan_set_limit(2) || ch.chan_limit()!=2 || ch.chan_set_limit(9) || ch.chan_set_limit(0) {return 2}
+ch.send(11); ch.send(22)
+if ch.chan_len()!=2 || ch.recv()!=11 || ch.chan_len()!=1 || ch.try_recv()!=22 || ch.try_recv()!= -1 {return 3}
+ch.close()
+133
+=== case: channel_handoff | mode: native | expect: 499500
+fn producer(c:chan)->int {
+  for i in 0..1000 { send(c,i) }
+  close(c)
+  return 0
+}
+let c=chan(8)
+let t=spawn producer(c)
+mut total=0
+for i in 0..1000 { total+=recv(c) }
+total + await t
+=== case: atomic_workers | mode: native | expect: 20000
+fn add_many(a:atomic_i64) -> int {
+  for i in 0..10000 {atomic_add(a,1)}
+  return 0
+}
+let a=atomic_i64(0)
+let t=spawn add_many(a)
+let u=spawn add_many(a)
+await t + await u + atomic_load(a)
+=== case: atomic_exchange | mode: native | expect: 8
+let a=atomic_i64(5)
+if !atomic_cas(a,5,12) || atomic_cas(a,1,2) {return 0}
+atomic_sub(a,4)
+atomic_swap(a,20)
+=== case: unary_asm | mode: native | expect: 42
+asm("negq %rax", asm("decq %rax", -41))
+=== case: negative_zero_short | mode: native | expect: 0
+-0.0 && (1/0)
+=== case: mixed_reference_branch | mode: fail_x64
+fn f(n){if n {1} else {i64_buf(1)}};len(f(1))
+=== case: channel_missing_separator | mode: fail_x64
+let c=chan(2); send(c 1)
+=== case: channel_extra_separator | mode: fail_x64
+let c=chan(2); close(c,)
+=== case: parent_cancels_receiver | mode: assert_fail
+fn take(c:chan){return recv(c)}
+let c=chan(2); let t=spawn take(c); 1/0
+=== case: worker_cancels_receiver | mode: assert_fail
+fn fail(n:int){return 1/n}
+let c=chan(2); let t=spawn fail(0); recv(c)
+=== case: worker_cancels_sender | mode: assert_fail
+fn fail(n:int){return 1/n}
+let c=chan(2); send(c,1); send(c,2); let t=spawn fail(0); send(c,3)
+=== case: refuse_reference_return | mode: fail_x64
+return i64_buf(1); 1
+=== case: float_if_expression | mode: native | expect: 5.5
+let v=if 1 {float(2)} else {3.1}; v+3.5
+=== case: mixed_if_expression_rejected | mode: fail_x64
+let v=if 1 {2} else {3.1}; v+3.5
+=== case: readonly_return_and_rebind | mode: native | expect: 17
+fn view(x:i64_buf) -> readonly i64_buf {return x}
+mut a=i64_buf(3)
+a[2]=11
+let ro=a
+mut b:readonly i64_buf=view(ro)
+let n=len(b)
+b=i64_buf(3)
+n+ro[2]+len(b)
+=== case: readonly_named_transfer_and_reinit | mode: native | expect: 12
+struct Holder {items:i64_buf}
+mut a=i64_buf(2)
+a[0]=5
+let x=Holder{items:a}
+a=i64_buf(3)
+a[0]=7
+x.items[0]+a[0]
+=== case: readonly_shareable_aggregate | mode: native | expect: 6
+readonly struct P { x:int }
+mut p=P{x:3}; let q=p; p.x+q.x
+=== case: readonly_move_in_one_branch | mode: fail_x64
+mut a=i64_buf(2); if 0 {let x=a} else {a[0]=1}; a[0]
+=== case: readonly_move_loop_outer | mode: fail_x64
+mut a=i64_buf(2); for i in 0..2 { let x=a }; 0
+=== case: readonly_tuple_move | mode: fail_x64
+mut a=i64_buf(2); let x=(a,1); a[0]
+=== case: readonly_record_move | mode: fail_x64
+mut a=i64_buf(2); let x={a:a}; a[0]
+=== case: readonly_alias_write | mode: fail_x64
+let a=i64_buf(2); mut b=a; b[0]=2; 0
+=== case: readonly_field_write | mode: fail_x64
+struct P{x:int}; let xs=array(3,P{x:1}); mut y=xs[0]; y.x+=1; 0
+=== case: readonly_mut_parameter | mode: fail_x64
+fn touch(mut b:i64_buf){b[0]=7}; let a=i64_buf(2); touch(a); 0
+=== case: readonly_mut_return | mode: fail_x64
+fn leak(b:i64_buf)->i64_buf{return b}; len(leak(i64_buf(2)))
+=== case: readonly_scalar_annotation | mode: fail_x64
+let n:readonly int=2; n
+=== case: async_transfer_and_return | mode: native | expect: 10
+async fn bump(mut b:i64_buf)->i64_buf{b[0]+=3;return b}
+mut a=i64_buf(1)
+a[0]=7
+mut out=await (a | bump())
+out[0]
+=== case: async_share_readonly | mode: native | expect: 6
+async fn size(a:i64_buf)->int{return len(a)}
+let a=i64_buf(3); let p=size(a); let q=size(a); await p + await q
+=== case: async_use_after_move | mode: fail_x64
+async fn size(a:i64_buf)->int{return len(a)}
+mut a=i64_buf(3); let p=size(a); a[0]
+=== case: async_projection | mode: fail_x64
+struct Holder {items:i64_buf}
+async fn size(mut a:i64_buf)->int{return len(a)}
+mut a=Holder{items:i64_buf(3)}; let p=size(a.items); 0
+=== case: async_pipe_transfer | mode: native | expect: 4
+async fn bump(mut b:i64_buf)->i64_buf {b[0]+=4;return b}
+mut a=i64_buf(2)
+mut b=await (a | bump)
+b[0]
+=== case: async_pipe_moved | mode: fail_x64
+async fn size(a:i64_buf)->int{return len(a)}
+mut a=i64_buf(3); let p=a | size; a[0]
+=== case: async_nested_argument | mode: native | expect: 8
+async fn next(n:int)->int{return n+1}
+fn twice(n:int)->int{return n*2}
+twice(next(3))
+=== case: readonly_if_join | mode: native | expect: 3
+let a=i64_buf(3); mut b=i64_buf(4); let x=if 1 {a} else {b}; len(x)
+=== case: recursive_inferred_handle | mode: fail_x64
+fn f(n){if n>0 {let sum=f(n-1)+1};return i64_buf(1)}
+len(f(1))
+=== case: recursive_typed_handle | mode: native | expect: 3
+fn f(n)->i64_buf{if n>0 {return f(n-1)};return i64_buf(3)}
+len(f(1))
+=== case: std_vectors | mode: native | expect: 37
+use math
+vec2(3,4).length()+vec3(1,2,3).dot(vec3(4,5,6))
+=== case: std_geometry | mode: native | expect: 1
+use math
+rotate2(vec2(1,0),radians(90)).y
+=== case: std_scalar | mode: native | expect: 42
+use math
+gcd(54,24)+lcm(12,18)
+=== case: math_gate | mode: fail_x64
+hypot(1,2)
+=== case: unsupported_import | mode: fail_x64
+use absent
+42
+=== case: generic_tuple_specialize | mode: native | expect: 11.5
+fn swap<A,B>(p:(A,B))->(B,A){let (a,b)=p;return (b,a)}
+let x=swap((7,"abc"));let y=swap((1.5,3));x.1+len(x.0)+y.1
+=== case: generic_conflict | mode: fail_x64
+fn same<T>(a:T,b:T)->T {return a}; same(1,2.5)
+=== case: generic_parameter_duplicate | mode: fail_x64
+fn same<T,T>(a:T)->T{return a}; same(1)
+=== case: generic_unbound | mode: fail_x64
+fn f<T>(a:int)->int{return a};f(1)
+=== case: unused_bad_typed_function | mode: fail_x64
+fn bad(x:int)->int{return 1.5};0
+=== case: no_else_true | mode: native | expect: 42
+if 1 {42}
+=== case: no_else_false | mode: native | expect: 0
+if 0 {42}
+=== case: no_cross_expression_transfer | mode: fail_x64
+mut i=0; while i<2 { i+=1; let a=1+if i {continue} else {2} };i
+=== case: capture_two_scalars | mode: native | expect: 42
+let x=6;let y=7;let t=spawn {mut s=0;for i in 0..x {s+=y};s};await t
+=== case: capture_channel | mode: native | expect: 42
+let c=chan(2);let t=spawn {send(c,42);0};recv(c)+await t
+=== case: capture_readonly | mode: native | expect: 6
+let b=i64_buf(3);let t=spawn {len(b)};len(b)+await t
+=== case: capture_scalar_snapshot | mode: native | expect: 5
+mut n=2;let t=spawn {n+1};n+await t
+=== case: reject_mutable_capture | mode: fail_x64
+mut n=2;let t=spawn {n+=1;n};await t
+=== case: capture_nested | mode: native | expect: 42
+let x=40;let t=spawn {let a=spawn {x+1};await a+1};await t
+=== case: capture_transfer | mode: native | expect: 42
+mut a=i64_buf(1);a[0]=40;let t=spawn {mut b=a;b[0]+=2;b};let c=await t;c[0]
+=== case: reject_moved_capture | mode: fail_x64
+mut b=i64_buf(1);let t=spawn {len(b)};b[0]
+=== case: reject_capture_overflow | mode: fail_x64
+let a=1;let b=2;let c=3;let d=4;let e=5;let t=spawn {a+b+c+d+e};await t
