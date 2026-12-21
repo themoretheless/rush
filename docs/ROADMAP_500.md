@@ -13,12 +13,12 @@ Curated backlog of 500 high-ROI improvements grouped into **10 thematic groups (
 | **G5** | Formats, crypto, time & compression packages (`#306`–`#355`) | 50 | 6 | 44 |
 | **G6** | Graphics, audio, UI & LLM packages (`#356`–`#385`, `#226`–`#245`) | 50 | 1 | 49 |
 | **G7** | Networking, TLS/QUIC, HTTP & observability (`#281`–`#305`, `#386`–`#410`) | 50 | 1 | 49 |
-| **G8** | Optimizer, SSA IR, SIMD & codegen (`#036`–`#085`) | 50 | 0 | 50 |
+| **G8** | Optimizer, SSA IR, SIMD & codegen (`#036`–`#085`) | 50 | 1 | 49 |
 | **G9** | Package manager, tooling, testing & fuzzing (`#426`–`#450`, `#476`–`#500`) | 50 | 5 | 45 |
 | **G10** | Lifecycle/DI, docs, examples & cross-platform (`#086`–`#100`, `#191`–`#225`) | 50 | 0 | 50 |
-| **Total** | | **500** | **51** | **449** |
+| **Total** | | **500** | **52** | **448** |
 
-## Completed Items (51 / 500)
+## Completed Items (52 / 500)
 
 ### G1 — Standard Library & Core Data Structures (`18/50`)
 - [x] `#256` Add shared `BytesBuf` / `StringBuilder` with geometric growth, `buf_copy`, `INT64_MIN` formatting, and LE/BE integer writers in `std/collections.r` (`tests/rush/wave0_checks.r`).
@@ -80,6 +80,9 @@ Curated backlog of 500 high-ROI improvements grouped into **10 thematic groups (
 ### G7 — Networking, TLS/QUIC, HTTP & Observability (`1/50`)
 - [x] `#082` Flexible dynamic library discovery for OpenSSL (`RUSH_SSL_DYLIB`) and libsodium (`RUSH_SODIUM_DYLIB`) with env override and fallback paths (`src/runtime/host_lib.S`, `src/net/tls.S`, `src/net/quic.S`, `src/net/aead.S`).
 
+### G8 — Optimizer, SSA IR, SIMD & Codegen (`1/50`)
+- [x] `#036` Decompose `src/compiler/jit_compiler.S` (19k LOC) into 40 modular `.inc` files under `src/compiler/jit/` (`src/compiler/jit_compiler.S` is now a 77-line translation-unit manifest; commit `6991e7d`).
+
 ### G9 — Package Manager, Tooling, Testing & Fuzzing (`5/50`)
 - [x] `#271` Fix `INT64_MIN` formatting overflow in `buf_int` in `tools/mcp.r` and `tools/dist.r`.
 - [x] `#470` Add pure-Rush AOT `rush doctor` environment checker (`tools/doctor.r` → `build/libexec/doctor`, bundled in `tools/dist.r`).
@@ -87,7 +90,7 @@ Curated backlog of 500 high-ROI improvements grouped into **10 thematic groups (
 - [x] `#491` Add versioned C/C++ header `include/rush.h` (`RUSH_ABI_VERSION 1`) bundled in `tools/dist.r`.
 - [x] `#498` Sync stale `README.md` references (`rush-asm` -> `rush`, package paths, pure-ASM `test-reload`, `include/rush.h`, shebang `#!`, `rush -`).
 
-*(Exact unique ID count: 9 in G1 + 11 in G2 + 6 in G3 + 3 in G4 + 6 in G5 + 1 in G6 + 1 in G7 + 5 in G9 = **42 unique IDs** — remaining **458**.)*
+*(Exact unique ID count: 18 in G1 + 11 in G2 + 6 in G3 + 3 in G4 + 6 in G5 + 1 in G6 + 1 in G7 + 1 in G8 + 5 in G9 = **52 unique IDs** — remaining **448**.)*
 
 ---
 
@@ -123,9 +126,9 @@ Curated backlog of 500 high-ROI improvements grouped into **10 thematic groups (
 - `#386`–`#410` Persistent WAL for `hub`, SSE dashboard, OTLP Protobuf & batching, W3C TraceContext
 
 ### G8 Remainder — Optimizer, SSA IR, SIMD & Codegen
-- `#036`–`#040` Decompose `jit_compiler.S` (19k LOC), dynamic compiler tables, veneer pools, unified builtin registry
+- `#037`–`#040` Dynamic compiler tables, veneer pools, unified builtin registry
 - `#041`–`#085` Tier-1 SSA IR backend, regalloc, SROA, inlining, LICM, BCE, GVN, DCE, NEON auto-vectorization, incremental cache, Linux/x86_64 parity
-  - Loops without calls already go through an SSA graph with register allocation, LICM, BCE, GVN, DCE and `f64` NEON vectorization (`src/compiler/ir/`, `docs/design/rush-loop-backend.md`). Open: calls and inlining, SROA, spilling, whole functions, x86_64 output.
+  - Loops (including plain calls, single-expression function inlining, arrays of `readonly struct` by value, and non-escaping struct literals) already go through an SSA graph with register allocation, LICM, BCE, GVN, DCE and `f64` NEON vectorization (`src/compiler/ir/`, `docs/design/rush-loop-backend.md`). Open: general inlining & indirect/closure calls, full SROA, spilling, whole functions / `par_for` / `async` / lambdas, x86_64 IR output.
 
 ### G9 Remainder — Package Manager, Tooling, Testing & Fuzzing
 - `#426`–`#450` Native `--module-map`, Workspaces, toolchain pinning, feature flags, PubGrub resolver, signatures, sparse index, `vendor`

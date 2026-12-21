@@ -1,23 +1,42 @@
-# `rush` — 100% Pure ARM64 Assembly Native Engine for Rush
+# Rush для macOS ARM64 и x86_64
 
-Полностью автономный нативный движок Rush на чистом ARM64 assembly (`.S`) для Apple Silicon без единого `.c`-файла и без зависимости от Rust. Единственная системная библиотека при линковке — `/usr/lib/libSystem.B.dylib`.
+Движок, JIT и системные модули x86_64 написаны на Assembly. CLI напрямую линкуется только с `libSystem`. На Apple M4 Max под Rosetta проверены [294 общих сценария](docs/audit/rush/x86_64-parity.tsv) в JIT, в AOT и при компиляции для ARM64. [Отчёт о кросс-компиляции и скорости](docs/audit/rush/x86_64-cross.md) описывает проверки, ограничения Metal и замеры буферов. [Системный отчёт](docs/audit/rush/x86_64-systems.md) содержит предыдущие результаты по отладчику, дизассемблеру, пакетам и планировщику.
+
+```sh
+make ARCH=x86_64 all
+build/x86_64/rush -e 'fn twice(n) { return n * 2 }; twice(21)'
+build/x86_64/rush -e 'use math; vec2(3,4).length()'
+build/x86_64/rush --threads 4 -e 'range_iter(0,10000) | map(x=>2*x+1) | par_sum()'
+make ARCH=x86_64 test-all
+make ARCH=x86_64 test-parity-exec
+build/x86_64/rush --disasm --check -e '40 + 2'
+build/x86_64/rush --target=arm64 --emit-asm -e 'let t=spawn {42};await t' > answer.s
+clang -arch arm64 answer.s build/x86_64/arm64/aot_main.o build/x86_64/arm64/librush_asm.a -o answer
+make ARCH=x86_64 test-cross-parity  # на Apple Silicon
+make ARCH=x86_64 bench-native
+make ARCH=x86_64 bench-single
+```
+
+Для `--target=arm64 --check` и `--target=arm64 --emit-asm` достаточно исполняемого файла x86_64. Для немедленного запуска нужны системный Clang, файлы из `build/x86_64/arm64/` и возможность исполнения ARM64. При обновлении AOT пересоберите `aot_main.o` вместе с библиотекой.
 
 [Версии, пакеты и ветки Git](docs/PACKAGES.md) · [План развития](docs/PLAN.md) · [Руководство по стандартным модулям](docs/STDLIB.md) · [Сигнатуры JSON](docs/stdlib.json)
 
-[Запуск программ x86_64 на Apple Silicon и текущие ограничения](docs/audit/rush/targets.md)
+[Нативные сборки, аудит модулей, замеры и ограничения x86_64](docs/audit/rush/targets.md)
 
-## Проекты и пакеты
+## Проекты и пакеты на обеих архитектурах
 
-Первая версия Rush — `0.1.0`. Пакетный менеджер `rush pkg` находится в [tools/pkg](tools/pkg/Cargo.toml) и собирается через `make pkg` (`build/libexec/pkg`). Нужна macOS arm64 с Clang. Для зависимостей из репозиториев используется системный Git.
+Пакетный менеджер [rush pkg](tools/pkg/Cargo.toml) собирается отдельно через Cargo. Нужны Clang, системный Git для зависимостей из репозиториев и Rust с целевой архитектурой сборки. На Apple Silicon для сборки Intel-версии через rustup установите `rustup target add x86_64-apple-darwin`. Для ARM64 используйте `ARCH=arm64` и каталог `build`.
 
 ```sh
-make all
-export PATH="$PWD/build:$PATH"
+make ARCH=x86_64 all pkg hub
+export PATH="$PWD/build/x86_64:$PATH"
 rush --version
-rush new scene
+rush new --bin scene
 cd scene
-rush run
-rush test --locked
+rush pkg sync
+rush pkg sync --offline --frozen
+rush pkg check --offline
+rush run --offline
 ```
 
 Добавить библиотеку прямо из репозитория можно через `rush add "$URL" --branch preview`. Для двух веток задайте разные имена через `--as`. В [руководстве](docs/PACKAGES.md) есть пример, где обе версии работают в одной программе. `Rush.toml` хранит требования проекта, `Rush.lock` фиксирует версии, коммиты и SHA-256.
@@ -71,10 +90,10 @@ make test-std test-pkg
 
 ### Память при повторном вызове JIT
 
-Основная область на 3 МиБ размещена в секции нулевых данных Mach-O.
+Основная область на 32 МиБ размещена в секции нулевых данных Mach-O.
 Страницы загружаются по мере обращения. При завершении исполнения
 очищается занятая часть, при выгрузке библиотеки освобождается вся область.
-Для дополнительных блоков по 3 МиБ и крупных выделений память возвращается
+Для дополнительных блоков по 32 МиБ и крупных выделений память возвращается
 после каждого исполнения. Подготовленные сессии владеют своими областями.
 
 Тест `make test-reload` (чистый ARM64 ASM `tests/asm/reload_main.S`) проверяет очистку буферов и фактическую выгрузку
@@ -93,7 +112,7 @@ make test-std test-pkg
 
 ```sh
 make all      # собирает build/rush, build/librush_asm.dylib и build/libexec/mcp
-make test     # прогоняет 12/12 наборов тестов (tests/asm/test_main.S) и 13 .r-проверок
+make test     # прогоняет 12/12 наборов тестов (tests/asm/test_main.S) и 16 .r-проверок
 make bench    # прогоняет 5 нативных бенчмарков (bench/bench_main.S)
 make test-reload  # дополнительная проверка выгрузки dylib (чистый ARM64 ASM)
 make test-io test-aot test-std
