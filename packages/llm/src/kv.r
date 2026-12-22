@@ -285,6 +285,23 @@ pub fn kv_step_into(mut c: KVCache, query: f64_buf, key: f64_buf, value: f64_buf
   return 0
 }
 
+/// Appends `(key, value)` and runs attention unless `ct` (`CancelToken`) is cancelled.
+/// Returns `1` on success, `0` on failure or cancellation (restoring cache length).
+pub fn kv_step_into_ct(mut c: KVCache, query: f64_buf, key: f64_buf, value: f64_buf, mut out: f64_buf, ct: CancelToken) -> int {
+  if cancel_check(ct) != 0 { return 0 }
+  let previous = c.length
+  if !kv_push(c, key, value) { return 0 }
+  if kv_attention_into(c, query, out) {
+    if cancel_check(ct) != 0 {
+      kv_truncate(c, previous)
+      return 0
+    }
+    return 1
+  }
+  kv_truncate(c, previous)
+  return 0
+}
+
 /// Evicts `drop_tokens` oldest non-sink tokens starting at `sink_tokens`, shifting later keys and values left.
 ///
 /// ## Params

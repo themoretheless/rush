@@ -166,6 +166,8 @@ pub enum BundleError {
         /// Colliding identifier.
         name: String,
     },
+    /// Parallel hash verification worker thread panicked unexpectedly.
+    VerificationWorkerPanicked,
 }
 
 impl fmt::Display for BundleError {
@@ -200,6 +202,9 @@ impl fmt::Display for BundleError {
                 f,
                 "submodule '{name}' in {package}:{module} collides with an external dependency alias"
             ),
+            Self::VerificationWorkerPanicked => {
+                write!(f, "hash verification worker thread panicked")
+            }
         }
     }
 }
@@ -316,7 +321,10 @@ impl ModuleBundle {
                     }
                     handles
                         .into_iter()
-                        .map(|h| h.join().expect("hash verification thread panicked"))
+                        .map(|h| match h.join() {
+                            Ok(res) => res,
+                            Err(_) => Some(BundleError::VerificationWorkerPanicked),
+                        })
                         .collect()
                 });
                 if let Some(err) = failures.into_iter().flatten().next() {
@@ -342,7 +350,12 @@ impl ModuleBundle {
             let files_ref = if is_root {
                 root_files
             } else {
-                loaded_trees.get(pkg_key).expect("loaded above")
+                loaded_trees
+                    .get(pkg_key)
+                    .ok_or_else(|| BundleError::MissingPackageSources {
+                        package: resolved.id.clone(),
+                        version: resolved.version.clone(),
+                    })?
             };
 
             if !files_ref.contains_key(&resolved.entry) {
@@ -437,7 +450,12 @@ impl ModuleBundle {
             let owned_ext_files = if is_root {
                 None
             } else {
-                Some(loaded_trees.remove(pkg_key).expect("loaded above"))
+                Some(loaded_trees.remove(pkg_key).ok_or_else(|| {
+                    BundleError::MissingPackageSources {
+                        package: resolved.id.clone(),
+                        version: resolved.version.clone(),
+                    }
+                })?)
             };
             let sub_maps = &sub_maps_by_pkg[pkg_key];
 
@@ -549,7 +567,10 @@ impl ModuleBundle {
 
         Ok(Self {
             root_package: graph.root_id.clone(),
-            root_entry: root_entry.expect("root package is always in ResolvedGraph"),
+            root_entry: root_entry.ok_or_else(|| BundleError::MissingEntrypoint {
+                package: graph.root_id.clone(),
+                entry: String::new(),
+            })?,
             packages,
             modules,
         })
@@ -1266,5 +1287,12 @@ mod tests {
         let m_pos = emitted.find("src/m_third.r").unwrap();
         let l_pos = emitted.find("src/lib.r").unwrap();
         assert!(z_pos < a_pos && a_pos < m_pos && m_pos < l_pos);
+    }
+
+    #[test]
+    fn verification_worker_panicked_error_display_and_trait() {
+        let err = BundleError::VerificationWorkerPanicked;
+        assert!(err.to_string().contains("panicked"));
+        let _: &dyn std::error::Error = &err;
     }
 }

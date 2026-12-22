@@ -797,10 +797,11 @@ fn http_client_send_inner(
             if lease_rc == 2 {
                 http_close_conn(ex.lease_tmp[0], ex.lease_tmp[1])
             } else if lease_rc == -1 {
-                if clock_ns() >= wait_deadline || clock_ns() >= total_deadline {
+                let wnow = clock_ns()
+                if wnow >= wait_deadline || wnow >= total_deadline {
                     ex.meta[1] = -109
                     ex.meta[7] = attempts
-                    ex.meta[8] = clock_ns() - t_start
+                    ex.meta[8] = wnow - t_start
                     return -109
                 }
                 io_sleep(1)
@@ -933,10 +934,11 @@ fn http_client_send_inner(
             }
 
             let can_retry = http_can_retry_method(c, method) != 0 && err != -106 && err != -105 && attempt_idx < c.cfg.max_retries
-            if can_retry == 0 || clock_ns() >= total_deadline {
+            let rnow = clock_ns()
+            if can_retry == 0 || rnow >= total_deadline {
                 ex.meta[1] = err
                 ex.meta[7] = attempts
-                ex.meta[8] = clock_ns() - t_start
+                ex.meta[8] = rnow - t_start
                 return err
             }
 
@@ -953,11 +955,12 @@ fn http_client_send_inner(
             }
 
             http_record_metric(c.factory, 7)
-            let rem_ms = (total_deadline - clock_ns()) / 1000000
+            let rem_now = clock_ns()
+            let rem_ms = (total_deadline - rem_now) / 1000000
             if rem_ms <= 0 {
                 ex.meta[1] = err
                 ex.meta[7] = attempts
-                ex.meta[8] = clock_ns() - t_start
+                ex.meta[8] = rem_now - t_start
                 return err
             }
 

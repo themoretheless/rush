@@ -120,6 +120,26 @@ fn cache_checks() -> int {
   mut bad_pv=matrix(3,2,f64_buf(6))
   bad_pv.data[5]=log(-1)
   if kv_prefill_into(ref_kv,pq,pk,bad_pv,po) || ref_kv.length!=3 {return 177}
+  mut ct_kv = kv_cache(2, 2, 2, 1)
+  mut ct_out = f64_buf(4)
+  mut ct_ref_kv = kv_cache(2, 2, 2, 1)
+  mut ct_ref_out = f64_buf(4)
+  let ct_ok = cancel_token(0)
+  if !kv_step_into(ct_ref_kv, q, k, v, ct_ref_out) { return 200 }
+  if !kv_step_into_ct(ct_kv, q, k, v, ct_out, ct_ok) || ct_kv.length != 1 { return 201 }
+  for d in irange(0, 4) {
+    if !almost(ct_out[d], ct_ref_out[d]) { return 202 }
+  }
+  mut ct_dead = cancel_token(0)
+  cancel_trigger(ct_dead)
+  if kv_step_into_ct(ct_kv, q, k, v, ct_out, ct_dead) || ct_kv.length != 1 { return 203 }
+  mut ct_root = cancel_token(0)
+  let ct_ch = cancel_child(ct_root, 0)
+  cancel_trigger(ct_root)
+  if kv_step_into_ct(ct_kv, q, k, v, ct_out, ct_ch) || ct_kv.length != 1 { return 204 }
+  if kv_step_into_ct(ct_kv, f64_buf(6), k, v, ct_out, ct_ok) || ct_kv.length != 1 { return 205 }
+  if !kv_step_into_ct(ct_kv, q, k, v, ct_out, ct_ok) || ct_kv.length != 2 { return 206 }
+  if kv_step_into_ct(ct_kv, q, k, v, ct_out, ct_ok) || ct_kv.length != 2 { return 207 }
   return 0
 }
 

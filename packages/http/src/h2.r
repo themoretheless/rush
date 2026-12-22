@@ -14,6 +14,8 @@
 struct Http2State {
     meta: i64_buf,
     stream_meta: i64_buf,
+    sid_map: i64_buf,
+    sid_mask: int,
     body_arena: u8_buf,
     hdr_arena: u8_buf,
     hdr_spans: i64_buf,
@@ -738,14 +740,41 @@ fn h2_wire_read_exact(conn: Http2Conn, mut buf: u8_buf, off: int, need: int, mut
     return got
 }
 
-fn h2_find_slot_by_sid_locked(st: Http2State, max_streams: int, sid: int) -> int {
-    mut i = 0
-    while i < max_streams {
-        let sm = i * 8
-        if st.stream_meta[sm] == 1 && st.stream_meta[sm + 1] == sid {
-            return i
+fn h2_sid_map_put_locked(mut st: Http2State, max_streams: int, sid: int, slot: int) -> int {
+    let cap = st.sid_mask + 1
+    mut idx = (sid >> 1) & st.sid_mask
+    mut steps = 0
+    while steps < cap {
+        let k = st.sid_map[idx * 2]
+        let old_slot = st.sid_map[idx * 2 + 1]
+        if k == 0 || k == sid || old_slot < 0 || old_slot >= max_streams || st.stream_meta[old_slot * 8] != 1 {
+            st.sid_map[idx * 2] = sid
+            st.sid_map[idx * 2 + 1] = slot
+            return 0
         }
-        i += 1
+        idx = (idx + 1) & st.sid_mask
+        steps += 1
+    }
+    return -1
+}
+
+fn h2_find_slot_by_sid_locked(st: Http2State, max_streams: int, sid: int) -> int {
+    if sid <= 0 { return -1 }
+    let cap = st.sid_mask + 1
+    mut idx = (sid >> 1) & st.sid_mask
+    mut steps = 0
+    while steps < cap {
+        let k = st.sid_map[idx * 2]
+        if k == 0 { return -1 }
+        if k == sid {
+            let slot = st.sid_map[idx * 2 + 1]
+            if slot >= 0 && slot < max_streams && st.stream_meta[slot * 8] == 1 && st.stream_meta[slot * 8 + 1] == sid {
+                return slot
+            }
+            return -1
+        }
+        idx = (idx + 1) & st.sid_mask
+        steps += 1
     }
     return -1
 }
@@ -1103,6 +1132,8 @@ fn h2_conn_invalid(host: str, port: int, is_tls: int) -> Http2Conn {
     mut st = Http2State {
         meta: i64_buf(16),
         stream_meta: i64_buf(8),
+        sid_map: i64_buf(8),
+        sid_mask: 3,
         body_arena: u8_buf(1),
         hdr_arena: u8_buf(1),
         hdr_spans: i64_buf(4),
@@ -1188,9 +1219,13 @@ fn http2_finish_handshake_conn(
     let qcap = ms * 2 + 4
     mut dq = i64_buf(qcap + 4)
     dq[2] = qcap
+    mut scap = 4
+    while scap < ms * 2 { scap = scap * 2 }
     mut st = Http2State {
         meta: m,
         stream_meta: i64_buf(ms * 8),
+        sid_map: i64_buf(scap * 2),
+        sid_mask: scap - 1,
         body_arena: u8_buf(ms * rc),
         hdr_arena: u8_buf(ms * mh * 128),
         hdr_spans: i64_buf(ms * mh * 4),
@@ -1389,6 +1424,7 @@ fn h2_submit_headers_locked(
                     st.meta[2] = sid + 2
                     st.stream_meta[sm] = 1
                     st.stream_meta[sm + 1] = sid
+                    h2_sid_map_put_locked(st, ms, sid, i)
                     st.stream_meta[sm + 2] = 0
                     st.stream_meta[sm + 3] = 0
                     st.stream_meta[sm + 4] = 0
