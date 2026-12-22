@@ -1,0 +1,53 @@
+=== case: tensor_dense | mode: jit_aot | expect: 42
+use math
+mut d=f64_buf(6)
+for i in 0..6 {d[i]=float(i+1)}
+let t=tensor2(d,2,3)
+int(tensor_iter(t) | map(x => x*2.0) | sum())
+=== case: tensor_sliced_reverse | mode: jit_aot | expect: 1
+use math
+mut d=f64_buf(12)
+for i in 0..12 {d[i]=float(i+1)}
+mut t=tensor2(d,3,4)
+let s=reverse_axis(swap_axes(slice_axis(t,1,1,4),0,1),1)
+mut out=f64_buf(7)
+out[6]=45.0
+let n=tensor_iter(s) | skip(1) | take(2) | collect_into(out)
+n==2 && out[0]==6.0 && out[1]==2.0 && out[6]==45.0
+=== case: tensor_count_strided | mode: jit_aot | expect: 6
+use math
+mut d=f64_buf(12)
+for i in 0..12 {d[i]=float(i+1)}
+mut t=tensor3(d,2,3,2)
+let s=swap_axes(t,0,2)
+tensor_iter(s) | filter(x => x>=7.0) | count()
+=== case: tensor_bad_views | mode: jit_aot | expect: 0
+use math
+mut d=f64_buf(12)
+mut t=tensor2(d,3,4)
+t.stride[1]= -9223372036854775807
+let a=tensor_iter(t) | count()
+t.stride[1]=1
+t.shape[1]=9223372036854775807
+let b=tensor_iter(t) | count()
+t.shape[1]=0
+let c=tensor_iter(t) | count()
+a+b+c+(tensor_iter(invalid_tensor()) | count())
+=== case: tensor_high_rank | mode: jit_aot | expect: 45
+use math
+mut d=f64_buf(9)
+for i in 0..9 {d[i]=float(i+1)}
+mut dims=i64_buf(8)
+for i in 0..8 {dims[i]=1}
+dims[0]=3
+dims[7]=3
+let t=tensor(d,dims)
+int(tensor_iter(t) | par_sum())
+=== case: tensor_reject_plain | mode: fail_both
+use math
+mut a=f64_buf(2)
+tensor_iter(a) | sum()
+=== case: tensor_reject_impostor | mode: fail_both
+readonly struct Tensor {pub data:f64_buf, pub shape:i64_buf, pub stride:i64_buf, pub offset:int, pub count:int}
+let t=Tensor{data:f64_buf(1),shape:i64_buf(1),stride:i64_buf(1),offset:0,count:1}
+tensor_iter(t) | sum()

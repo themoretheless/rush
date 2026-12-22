@@ -305,6 +305,12 @@ fn test_one_pkg(root: str, build: str, tmp: str, subdir: str, do_aot: int, cert:
         copy_file(key, wk)
         buf_cstr(cj, "--"); buf_cstr(cj, wc); buf_cstr(cj, wk)
     }
+    if str_eq(name, "airbug") != 0 {
+        buf_cstr(cj, "--")
+        buf_cstr(cj, "--check-events")
+        buf_cstr(cj, rush_bin)
+        buf_cstr(cj, combined)
+    }
     let rc_j = run_cap(cj, out_j, err_j)
     if rc_j != 0 || str_eq(str_trim_buf(read_all(out_j)), "0") == 0 {
         print_err(str_cat2(name, " JIT"), out_j, err_j)
@@ -348,6 +354,11 @@ fn test_one_pkg(root: str, build: str, tmp: str, subdir: str, do_aot: int, cert:
             copy_file(cert, wc2)
             copy_file(key, wk2)
             buf_cstr(ca, wc2); buf_cstr(ca, wk2)
+        }
+        if str_eq(name, "airbug") != 0 {
+            buf_cstr(ca, "--check-events")
+            buf_cstr(ca, rush_bin)
+            buf_cstr(ca, exe_p)
         }
         let rc_a = run_cap(ca, out_a, err_a)
         if rc_a != 0 || str_eq(str_trim_buf(read_all(out_a)), "0") == 0 {

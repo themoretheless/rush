@@ -1,0 +1,8 @@
+=== case: lex_float_at_limit | mode: jit_aot | expect: 42
+int(42.000000000000000000000000000000000000000000000000000000000000)
+=== case: lex_float_over_limit | mode: fail_both
+42.0000000000000000000000000000000000000000000000000000000000000
+=== case: lex_float_over_limit_with_separators | mode: fail_both
+1.0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0e0
+=== case: lex_radices_and_fraction | mode: jit_aot | expect: 42
+0B1_0 + 0x1_E + int(1.0e+1)

@@ -1,7 +1,6 @@
-# Compares the tables that both compilers keep for themselves: keywords, and the
-# arity, result and parameters of the io_* builtins. Reads, in this order,
-#   src/compiler/lexer/keywords.inc  src/native/x86_64/lexer_scan.inc
-#   src/compiler/io_builtins.inc     src/native/x86_64/*_signatures.inc
+# Every public keyword and operator must be spelled exactly once. The
+# companion lexer_checks.r checks actual token IDs, spans and longest matches.
+# Compare io_* arity, result and parameter types between the two compilers.
 function hex(s,    i, v) {
     if (s in kind) s = kind[s]
     if (s !~ /^0x/) return s + 0
@@ -20,14 +19,23 @@ function type(s,    ro, k) {
 }
 BEGIN { kind["TY_INT"] = 0; kind["TY_FLOAT"] = 1; kind["TY_I64_BUF"] = 5; kind["TY_F64_BUF"] = 6; kind["TY_U8_BUF"] = 7; kind["TY_STR"] = 8 }
 /^ *\/\// { next }
-FILENAME ~ /keywords.inc$/ && /^ +KW_[0-9]\(/ {
-    match($0, /TOK_KW_[A-Z]+/); t = substr($0, RSTART, RLENGTH)
-    s = $0; w = ""
+FILENAME ~ /defs.inc$/ && /^#define TOK_KW_/ { keywords[$2] = tolower(substr($2, 8)); next }
+FILENAME ~ /defs.inc$/ && /^#define TOK_LPAREN / { punctuation = 1 }
+FILENAME ~ /defs.inc$/ && punctuation && /^#define TOK_/ && $2 != "TOK_NEWLINE" { operators[$2] = 1 }
+FILENAME ~ /words.inc$/ && /^LEX_GROUP/ { group = substr($1, 11, 1) }
+FILENAME ~ /words.inc$/ && /^ +LEX_WORD\(/ {
+    split($0, f, ","); t = f[2]; s = $0; w = ""
     while (match(s, /'[a-z]'/)) { w = w substr(s, RSTART + 1, 1); s = substr(s, RSTART + RLENGTH) }
-    armkw[w] = t
+    if (!(t in keywords) || keywords[t] != w || word[t]++ || group != length(w) || f[1] !~ ("\\(" group "$")) {
+        print "Invalid keyword:", $0; bad = 1
+    }
 }
-FILENAME ~ /lexer_scan.inc$/ && /KEY\(.*TOK_KW_/ {
-    split($0, q, "\""); match($0, /TOK_KW_[A-Z]+/); x64kw[q[2]] = substr($0, RSTART, RLENGTH)
+FILENAME ~ /operators.inc$/ && /^ +LEX_/ {
+    s = $0
+    while (match(s, /TOK_[A-Z_]+/)) {
+        t = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+        if (!(t in operators) || op[t]++) { print "Invalid operator:", $0; bad = 1 }
+    }
 }
 FILENAME ~ /io_builtins.inc$/ && /^ +IO_ENTRY/ {
     s = $0; sub(/^ +IO_ENTRY(_W)? +/, "", s); gsub(/ /, "", s); n = split(s, f, ",")
@@ -52,10 +60,10 @@ FILENAME ~ /_signatures.inc$/ && /^ +(IO|BUILTIN[68]?|BYTES|MTL)\(/ {
     x64[f[1]] = out
 }
 END {
-    for (w in armkw) { nk++; if (armkw[w] != x64kw[w]) differ("keyword " w, armkw[w], x64kw[w]) }
-    for (w in x64kw) if (!(w in armkw)) differ("keyword " w, "-", x64kw[w])
+    for (t in keywords) { nk++; if (!(t in word)) { print "Missing keyword:", t; bad = 1 } }
+    for (t in operators) { no++; if (!(t in op)) { print "Missing operator:", t; bad = 1 } }
     for (n in arm) if (n in x64) { ni++; if (arm[n] != x64[n]) differ(n, arm[n], x64[n]) }
-    if (nk < 25 || ni < 60) { print "tables: read only " nk + 0 " keywords and " ni + 0 " builtins"; bad = 1 }
-    if (!bad) print "Tables agree: " nk " keywords, " ni " io builtins"
+    if (nk < 29 || no < 46 || ni < 60) { print "tables: read only " nk + 0 " keywords, " no + 0 " operators and " ni + 0 " builtins"; bad = 1 }
+    if (!bad) print "Tables agree: " nk " keywords, " no " operators, " ni " io builtins"
     exit bad
 }

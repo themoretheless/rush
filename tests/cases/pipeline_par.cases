@@ -1,0 +1,174 @@
+=== prefix: log
+fn mark(mut log:i64_buf,digit:int,v:int)->int {log[0]=log[0]*10+digit;return v}
+mut log=i64_buf(1)
+=== prefix: cancel_log
+use math
+fn mark(mut log:i64_buf,digit:int,v:int)->int {log[0]=log[0]*10+digit;return v}
+fn token(mut log:i64_buf,digit:int)->CancelToken {log[0]=log[0]*10+digit;return cancel_token(0)}
+mut log=i64_buf(1)
+=== case: par_effects_collect | mode: jit_aot | prefix: log | expect: 1
+mut dst=i64_buf[8,8,8]
+let n=buf_iter(i64_buf[2,4]) | par(mark(log,1,2),mark(log,2,32)) | map(x=>x+1) | collect_into(dst)
+n==2 && log[0]==12 && dst[0]==3 && dst[1]==5 && dst[2]==8
+=== case: par_effects_fold | mode: jit_aot | prefix: log | expect: 1
+let v=buf_iter(i64_buf[2,4]) | par(mark(log,1,1),mark(log,2,2)) | fold(mark(log,3,10),(a,x)=>a+x)
+v==16 && log[0]==123
+=== case: par_cancel_first | mode: jit_aot | prefix: cancel_log | expect: 1
+let v=range_iter(0,20) | cancel(token(log,1)) | par(mark(log,2,1),mark(log,3,1)) | skip(3) | take(6) | first()
+log[0]==123 && v==3
+=== case: par_cancel_count | mode: jit_aot | prefix: cancel_log | expect: 1
+let v=range_iter(0,20) | par(mark(log,1,2),mark(log,2,1)) | cancel(token(log,3)) | skip(3) | take(6) | count()
+v==6 && log[0]==123
+=== case: par_cancel_collect | mode: jit_aot | prefix: cancel_log | expect: 1
+let ct=cancel_timeout(0)
+mut dst=i64_buf[8,9]
+let n=buf_iter(i64_buf[2,4]) | cancel(ct) | par(mark(log,1,2),mark(log,2,8)) | collect_into(dst)
+log[0]==12 && n==0 && dst[0]==8 && dst[1]==9
+=== case: par_cancel_fold | mode: jit_aot | prefix: cancel_log | expect: 1
+let ct=cancel_timeout(0)
+let n=range_iter(0,9) | par(mark(log,1,3),mark(log,2,1)) | cancel(ct) | fold(42,(a,x)=>a+x)
+log[0]==12 && n==42
+=== case: par_dynamic_bounds | mode: jit_aot | prefix: log | expect: 1
+let v=range_iter(1,10000) | par(mark(log,1,2),mark(log,2,64)) | skip(mark(log,3,2)) | take(mark(log,4,1000)) | sum()
+v==502500 && log[0]==1234
+=== case: par_saturating_bounds | mode: jit_aot | expect: 1
+let n=9223372036854775807
+let skipped=range_iter(1,5) | par(1,1) | skip(n) | first()
+let kept=range_iter(1,5) | par(1,1) | take(n) | first()
+let empty=buf_iter(i64_buf[4,5,6]) | skip(1) | par(1,1) | skip(n) | first()
+let suffix=buf_iter(i64_buf[4,5,6]) | par(1,1) | skip(1) | take(n) | count()
+skipped==0 && kept==1 && empty==0 && suffix==2
+=== case: par_empty_and_early_exit | mode: jit_aot | prefix: log | expect: 1
+let empty=range_iter(0,0) | par(mark(log,1,0),mark(log,2,0)) | count()
+let early=range_iter(0,5) | par(mark(log,3,1),mark(log,4,1)) | any()
+log[0]==1234 && early && empty==0
+=== case: par_serial_terminals | mode: jit_aot | expect: 1
+let some=range_iter(0,5) | any()
+let fst=range_iter(10,20) | par(2,1) | first()
+let lo=range_iter(10,20) | par(2,1) | min()
+let hi=range_iter(10,20) | par(2,1) | max()
+some && fst==10 && lo==10 && hi==19
+=== case: par_replaced_cancel | mode: jit_aot | prefix: cancel_log | expect: 1
+let ct=cancel_timeout(0)
+let active=range_iter(1,10) | cancel(ct) | par(mark(log,1,1),mark(log,2,1)) | cancel(token(log,3)) | skip(1) | first()
+let stopped=range_iter(1,10) | cancel(token(log,4)) | cancel(ct) | par(mark(log,5,1),mark(log,6,1)) | sum()
+log[0]==123456 && active==2 && stopped==0
+=== case: par_nested_and_stack_balance | mode: jit_aot | expect: 42
+mut n=0
+for j in 0..7 {
+    n+=range_iter(0,4) | par((range_iter(0,1)|count()),1) | sum()
+}
+n
+=== case: par_argument_return | mode: jit_aot | expect: 87
+fn run(a:int)->int {
+    return range_iter(1,10) | par(1,if a {return 42}else{1}) | sum()
+}
+run(0)+run(1)
+=== case: par_argument_local_loop | mode: jit_aot | expect: 40
+mut v=0
+for x in 0..7 {
+    v+=range_iter(1,5) | par(1,if x==2 {for j in 0..5 {break};1}else{1}) | sum()
+    if x==3 {break}
+}
+v
+=== case: cancel_skip_without_par | mode: jit_aot | prefix: cancel_log | expect: 1
+let ct=cancel_token(0)
+let n=range_iter(1,10) | cancel(ct) | skip(2) | take(2) | fold(1,(a,x)=>a+x)
+n==8
+=== case: par_cancel_parent_depth | mode: jit_aot | expect: 1
+use math
+mut ct=cancel_token(0)
+for i in 0..31 {ct=cancel_child(ct,0)}
+let active=range_iter(1,10) | par(1,1) | cancel(ct) | sum()
+let deep=cancel_child(ct,0)
+let stopped=range_iter(1,10) | cancel(deep) | par(1,1) | sum()
+active==45 && stopped==0
+=== case: par_cancel_missing_parent | mode: jit_aot | flags: --test | expect: 0
+use math
+testable CancelToken
+let ct=CancelToken{has_parent:1}
+range_iter(1,10) | cancel(ct) | par(2,1) | sum()
+=== case: par_cancel_cycle | mode: jit_aot | flags: --test | expect: 0
+use math
+testable CancelToken
+fn link(mut ct:CancelToken)->int {ct.has_parent=1;ct.parent=ct;return 0}
+mut ct=cancel_token(0)
+let _=link(ct)
+range_iter(1,10) | par(2,1) | cancel(ct) | sum()
+=== case: par_cancel_wrong_type | mode: fail_both
+struct Other {value:int}
+let ct=Other{value:0}
+range_iter(0,5) | par(1,1) | cancel(ct) | first()
+=== case: par_cancel_forged_type | mode: fail_both
+struct CancelToken {cancelled:int,budget_bytes:int,used_bytes:int,parent:CancelToken,has_parent:int,deadline_ns:int}
+let ct=CancelToken{cancelled:0}
+range_iter(0,5) | cancel(ct) | par(1,1) | count()
+=== case: par_cancel_parent_type | mode: fail_both | flags: --test
+use math
+testable CancelToken
+let ct=CancelToken{has_parent:1,parent:42}
+range_iter(0,5) | par(1,1) | cancel(ct) | sum()
+=== case: par_unknown_collect | mode: fail_both
+mut dst=i64_buf(2)
+range_iter(0,5) | par(nonexistent) | collect_into(dst)
+=== case: par_unknown_chunk | mode: fail_both
+range_iter(0,5) | par(2,unknown_chunk) | first()
+=== case: par_empty | mode: fail_both
+range_iter(0,5) | par() | max()
+=== case: par_missing_chunk | mode: fail_both
+range_iter(0,5) | par(1) | min()
+=== case: par_trailing_comma | mode: fail_both
+range_iter(0,5) | par(1,) | sum()
+=== case: par_missing_threads | mode: fail_both
+range_iter(0,5) | par(,2) | count()
+=== case: par_extra_arg | mode: fail_both
+range_iter(0,5) | par(1,2,3) | all(x=>x>0)
+=== case: par_bad_expr | mode: fail_both
+range_iter(0,5) | par(1,2+) | fold(0,(a,x)=>a+x)
+=== case: par_missing_comma | mode: fail_both
+range_iter(0,5) | par(1 2) | any()
+=== case: par_threads_float | mode: fail_both
+range_iter(0,5) | par(1.5,8) | sum()
+=== case: par_chunk_float | mode: fail_both
+range_iter(0,5) | par(2,0.5) | par_count()
+=== case: par_collect_float | mode: fail_both
+mut dst=i64_buf(1)
+buf_iter(i64_buf[1]) | par(1,2.5) | collect_into(dst)
+=== case: par_chunk_buffer | mode: fail_both
+range_iter(0,5) | par(1,i64_buf(2)) | par_sum()
+=== case: par_repeated | mode: fail_both
+range_iter(0,5) | par(1,2) | par(2,3) | sum()
+=== case: par_invalid_overwritten | mode: fail_both
+range_iter(0,5) | par(bad) | par(2,3) | count()
+=== case: par_float_start | mode: fail_both
+range_iter(1.5,10) | par(1,1) | sum()
+=== case: par_float_end | mode: fail_both
+range_iter(0,5.5) | par(1,1) | count()
+=== case: par_float_skip | mode: fail_both
+range_iter(0,10) | skip(1.5) | par(1,1) | sum()
+=== case: par_float_take | mode: fail_both
+range_iter(0,10) | par(1,1) | take(1.5) | sum()
+=== case: par_escape_threads | mode: fail_both
+mut v=0
+outer: for x in 0..7 {v+=range_iter(1,5) | par(if x==2 {break outer}else{1},1) | sum()}
+v
+=== case: par_escape_chunk | mode: fail_both
+mut v=0
+for x in 0..7 {v+=range_iter(1,5) | par(1,if x==2 {continue}else{1}) | sum()}
+v
+=== case: par_escape_skip | mode: fail_both
+mut v=0
+for x in 0..7 {v+=range_iter(1,5) | par(1,1) | skip(if x==2 {break}else{1}) | sum()}
+v
+=== case: par_escape_take | mode: fail_both
+mut v=0
+for x in 0..7 {v+=range_iter(1,5) | take(if x==2 {continue}else{1}) | sum()}
+v
+=== case: par_escape_end | mode: fail_both
+mut v=0
+for x in 0..7 {v+=range_iter(1,if x==2 {continue}else{5}) | sum()}
+v
+=== case: par_escape_fold | mode: fail_both
+mut v=0
+for x in 0..7 {v+=range_iter(1,5) | par(1,1) | fold(if x==2 {break}else{1},(a,x)=>a+x)}
+v

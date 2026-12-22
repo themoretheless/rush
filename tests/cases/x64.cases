@@ -251,3 +251,12 @@ fn f(c: int) -> int {
   return q
 }
 f(1)
+=== case: public_constant_call | mode: jit_x64 | expect: 42
+pub fn http_err_read() -> int { return -103 }
+if 1 { http_err_read() + 145 } else { 0 }
+=== case: pub_is_contextual | mode: jit_x64 | expect: 42
+let pub = 40
+pub + 2
+=== case: unknown_visibility | mode: fail_x64
+pux fn value() -> int { return 42 }
+value()

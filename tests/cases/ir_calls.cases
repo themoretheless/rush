@@ -1,0 +1,164 @@
+=== case: inline_five | mode: jit_aot | expect: 770602
+fn digit(a: int, b: int, c: int, d: int, e: int) -> int {
+  return a + b * 3 + c * 5 + d * 7 + e * 11
+}
+fn f(n: int) -> int {
+  mut s = 0
+  for i in 0..n { s += digit(1, i, 2, s & 7, i * 9 + 1) }
+  return s
+}
+f(123)
+=== case: inline_six_widen_float | mode: jit_aot | expect: 589539
+fn point(a: int, b: int, c: int, d: int, x: float, y: float) -> float {
+  return x * 0.5 + y * 1.25 + float(a + b + c + d)
+}
+fn f(n: int) -> int {
+  mut s = 0.0
+  for i in 0..n {
+    s += point(i, 2, 3, 4, i * 5 + 1, float(i) + 0.25)
+  }
+  return int(s * 16.0)
+}
+f(123)
+=== case: seven_mixed_registers | mode: jit_aot | expect: 495083
+fn mix(a: int, b: float, c: int, d: float, e: float, f: int, g: float) -> float {
+  mut k = a + c * 3 + f * 7
+  return float(k) + b * 2.0 - d + e * 4.0 + g * 8.0
+}
+fn run(n: int) -> int {
+  mut s = 0.0
+  for i in 0..n {
+    s += mix(1, float(i), i, 1.75, float(i) + 0.5, i ^ 13, 3.25)
+  }
+  return int(s * 4.0)
+}
+run(123)
+=== case: inline_eight_widen_last | mode: jit_aot | expect: 128074
+fn weight(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: float) -> int {
+  return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + int(h * 8.5)
+}
+fn run(n: int) -> int {
+  mut s = 0
+  for i in 0..n {
+    s += weight(1, 2, 3, 4, 5, i + 6, 7, i + 2)
+  }
+  return s
+}
+run(123)
+=== case: eight_nested_calls | mode: jit_aot | expect: 5411139
+fn mix(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int) -> int {
+  mut k = a + b * 2 + c * 3 + d * 4
+  return k + e * 5 + f * 6 + g * 7 + h * 8
+}
+fn run(n: int) -> int {
+  mut s = 0
+  for i in 0..n {
+    mut t = s & 63
+    s += mix(i, 2, i, 4, i + 5, t, 7, mix(1, i, t, 4, t + 1, i + 3, t, i * 9))
+  }
+  return s
+}
+run(123)
+=== case: eight_reordered_live_phis | mode: jit_aot | expect: 6287783
+fn mix(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int) -> int {
+  mut k = a + b * 2 + c * 3 + d * 4
+  return k + e * 5 + f * 6 + g * 7 + h * 8
+}
+fn run(n: int) -> int {
+  mut a = n + 1
+  mut b = n + 2
+  mut c = n + 3
+  mut d = n + 4
+  mut e = n + 5
+  mut f = n + 6
+  mut g = n + 7
+  mut h = n + 8
+  mut s = 0
+  for i in 0..n {
+    s += mix(h, g, f, e, d, c, b, a)
+    a += b & 3
+    b += c & 7
+    c += d & 15
+    d += e & 31
+    e += f & 63
+    f += g & 127
+    g += h & 255
+    h += i
+  }
+  return s
+}
+run(123)
+=== case: eight_mutate_last_buffer | mode: jit_aot | expect: 25938804
+fn poke(a: int, b: int, c: int, d: int, e: int, f: int, g: int, mut dst: i64_buf) {
+  dst[0] += a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7
+}
+fn run(mut buf: i64_buf, n: int) -> int {
+  mut s = 0
+  for i in 0..n {
+    mut before = buf[0]
+    poke(i, 2, 3, 4, s & 1, n, i * 3, buf)
+    s += before + buf[0]
+  }
+  return s
+}
+mut buf = i64_buf(1)
+run(buf, 123) + buf[0] * 3
+=== case: eight_structure_escapes_through_last_argument | mode: jit_aot | expect: 101598
+struct Pair { x: int, y: int }
+fn read(a: int, b: int, c: int, d: int, e: int, f: int, g: int, p: Pair) -> int {
+  mut k = a + b + c + d + e + f + g
+  return k + p.x * 3 + p.y * 5
+}
+fn run(n: int) -> int {
+  mut s = 0
+  for i in 0..n {
+    mut pair = Pair { x: i, y: i * 2 + 1 }
+    s += read(1, 2, 3, 4, 5, 6, 7, pair)
+  }
+  return s
+}
+run(123)
+=== case: literal_call_instruction | mode: disasm | stdout_has: 0x92800cc0
+pub fn http_err_read() -> int { return -103 }
+fn test(x: int) -> int { if x < 6 { return http_err_read() } return x }
+test(3)
+=== case: literal_call_widths | mode: jit_aot | det: 1 | expect: 241
+pub fn err() -> int { return -103 }
+fn small() { return 53; }
+fn wide() -> int { return 0x123456789abcdef }
+fn floor() -> int { return -9223372036854775808; }
+fn zero() -> int { return 0 }
+fn mix(a: int, b: int, c: int) -> int { return a + b * 2 + c * 3 }
+mix(err(), small(), zero()) + (wide() & 255) + (floor() >> 63)
+=== case: literal_call_expressions | mode: jit_aot | expect: 47
+fn a() -> int { return -103 + 10 }
+fn b() -> int { return 5 * 10 }
+fn c(x: int = 80) -> int { return x + 3 }
+fn d() -> float { return 1.75 }
+a() + b() + c() + int(d() * 4.0)
+=== case: literal_call_recursive | mode: jit_aot | expect: -89
+fn stop() -> int { return -103 }
+fn dormant() -> int { if 0 { return dormant() }; return stop() }
+fn repeat(n: int) -> int { if n == 0 { return dormant() }; return repeat(n - 1) + 2 }
+repeat(7)
+=== case: literal_call_method_name | mode: jit_aot | expect: 42
+fn value() -> int { return -103 }
+struct Cell { v: int }
+impl Cell { fn value(self) -> int { return self.v } }
+let c = Cell { v: 145 }
+c.value() + value()
+=== case: literal_call_tasks | mode: jit_aot | expect: -9
+async fn delay() -> int { return -103 }
+fn action() -> int { return 47 }
+let a = delay()
+let b = spawn action()
+await(a) + await(b) + action()
+=== case: literal_call_side_effect | mode: assert_fail | stderr_has: assertion failed
+fn must_run() -> int { assert(false); return -103 }
+must_run()
+=== case: literal_call_invalid_body | mode: fail_both | stderr_has: E010
+fn err() -> int { return -103; unknown() }
+err()
+=== case: literal_call_wrong_arity | mode: fail_both
+fn err() -> int { return -103 }
+err(7)

@@ -352,8 +352,8 @@ fn test_stepping_breakpoints_bt_list(bin: str) {
     assert_has(out, "[rush-dbg] stopped (entry) at <main>:10", "step")
     assert_has(out, "[rush-dbg] stopped (step) at inner:2", "step")
     assert_has(out, "#0 inner (line 2)", "step")
-    assert_has(out, "#1 outer (", "step")
-    assert_has(out, "#2 <main> (", "step")
+    assert_has(out, "#1 outer (line 7)", "step")
+    assert_has(out, "#2 <main> (line 11)", "step")
     assert_has(out, "a: int = 5", "step")
     assert_has(out, "[rush-dbg] stopped (breakpoint) at inner:3", "step")
     assert_has(out, "b = 10", "step")
@@ -361,6 +361,20 @@ fn test_stepping_breakpoints_bt_list(bin: str) {
     assert_has(out, "[rush-dbg] breakpoint set at line 8", "step")
     assert_has(out, "[rush-dbg] stopped (breakpoint) at outer:8", "step")
     assert(str_eq(last_token(out), "21") != 0, "expected final output 21")
+    mut requests = buf_new(128)
+    buf_line(requests, make_json_cmd_line("break", 2))
+    buf_line(requests, make_json_cmd("continue"))
+    buf_line(requests, make_json_cmd("backtrace"))
+    buf_line(requests, make_json_cmd("continue"))
+    let trace = run_batch(bin, "--debug-json", "-e", buf_to_str(code), buf_to_str(requests))
+    mut frames = buf_new(128)
+    buf_str(frames, quoted("outer")); buf_byte(frames, 44)
+    buf_str(frames, quoted("line")); buf_str(frames, ":7}")
+    assert_has(trace, buf_to_str(frames), "outer call site")
+    frames.len = 0
+    buf_str(frames, quoted("<main>")); buf_byte(frames, 44)
+    buf_str(frames, quoted("line")); buf_str(frames, ":11}")
+    assert_has(trace, buf_to_str(frames), "main call site")
     return 0
 }
 

@@ -154,7 +154,9 @@ bench-insn: $(BUILD)/rush
 	for f in bench/insn/*.r; do "$(RUSH)" --io "$$f" >/dev/null; n=$$(count "$(RUSH)" --io "$$f"); awk -v f="$$f" -v n="$$n" -v b="$$base" 'BEGIN { sub(".*/", "", f); printf "%-12s %9.1f M\n", f, (n - b) / 1000000 }'; done
 
 bench: $(BUILD)/rush $(LIBEXEC)/bench
-	./$(BUILD)/rush bench
+	$(BUILD)/rush bench
+
+include bench/samples.mk
 
 clean:
 	rm -rf $(BUILD)
@@ -216,6 +218,7 @@ dist: all $(OBJ)/aot_main.o $(BUILD)/librush_asm.a $(LIBEXEC)/pkg $(LIBEXEC)/hub
 .PHONY: test-std test-loops test-generics test-enum test-tuple test-record test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-traits test-impl-ops test-async test-http test-x64
 test-const: all
 	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/const.cases
+
 test-region: all
 	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/region.cases
 test-concurrency-mut: all
@@ -246,6 +249,7 @@ test-record: all
 
 test-loops: all
 	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/loops.cases
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/ir_calls.cases
 
 # The loop backend against itself with five registers instead of sixteen, where
 # nearly every nest has to keep values on the stack, and against the plain
@@ -267,6 +271,7 @@ test-loop-registers: all $(LOOP_VARIANTS)
 	cp $(BUILD)/librush_asm.a $(BUILD)/loops-few/
 	cp $(OBJ)/aot_main.o $(BUILD)/loops-few/obj/
 	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD)/loops-few tests/cases/loops.cases
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD)/loops-few tests/cases/ir_calls.cases
 	$(BUILD)/rush --io tests/rush/fuzz_loops.r -- $(BUILD)/loops-few $(FUZZ_PROGRAMS) $(FUZZ_SEED) $(BUILD)/loops-off/rush $(BUILD)/rush $(BUILD)/loops-few/rush
 
 # Waiting must not cost a core: these waits took billions of instructions when
@@ -290,7 +295,13 @@ test-x64: all
 	@! $(BUILD)/rush --target=x86 --emit-asm -e 1 >/dev/null
 	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/x64.cases
 
-test-std: all $(LIBEXEC)/pkg $(LIBEXEC)/cabi
+.PHONY: test-pipelines
+test-pipelines: all
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/tensor_pipeline.cases
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/pipeline_par.cases
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/parallel_config.cases
+
+test-std: all $(LIBEXEC)/pkg $(LIBEXEC)/cabi test-pipelines
 	$(BUILD)/rush --io tools/std_api.r -- --check
 	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/std_diag.cases
 	$(BUILD)/rush --io --threads 4 tests/rush/test_std.r -- $(BUILD)
@@ -324,8 +335,9 @@ $(PARSERS:%=test-parsers-%): test-parsers-%: $(BUILD)/rush $(LIBEXEC)/pkg
 test-callback: $(BUILD)/test-callback
 	$(BUILD)/test-callback
 
-test-lexer: $(BUILD)/test-lexer
+test-lexer: $(BUILD)/test-lexer all
 	$(BUILD)/test-lexer
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/lexer.cases
 
 $(BUILD)/test-callback: tests/asm/callback_arm64.S $(BUILD)/librush_asm.a src/compiler/defs.inc
 	$(CC) $(LDFLAGS) $< $(BUILD)/librush_asm.a -o $@
@@ -347,3 +359,27 @@ native-x64:
 	$(MAKE) ARCH=x86_64 all
 test-native-x64:
 	$(MAKE) ARCH=x86_64 test-all
+
+# Optional format probe only. No Linux sysroot or target execution required.
+ELF_LD ?= ld.lld
+ELF_NM ?= llvm-nm
+.PHONY: test-elf-kernels
+test-elf-kernels:
+	@set -eu; d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; \
+	for arch in aarch64 x86_64; do \
+	    assemble() { clang -target "$$arch-unknown-linux-gnu" -Isrc/compiler -c "$$@"; }; \
+	    if test "$$arch" = aarch64; then \
+	        assemble src/kernels/gather.S -o "$$d/gather.o"; \
+	        assemble -include defs.inc -x assembler-with-cpp src/kernels/records.inc -o "$$d/records.o"; \
+	        set -- "$$d/gather.o" "$$d/records.o"; \
+	    else \
+	        assemble src/native/x86_64/packed.S -o "$$d/packed.o"; \
+	        set -- "$$d/packed.o"; \
+	    fi; \
+	    $(ELF_LD) -shared -z noexecstack --no-undefined "$$@" -o "$$d/$$arch.so"; \
+	    $(ELF_NM) -D --defined-only "$$d/$$arch.so" >"$$d/symbols"; \
+	    for name in io_concat8 io_gather8 io_ramp64 io_token8 io_words8 asm_u8_count_records; do \
+	        grep -q " T rush_$$name$$" "$$d/symbols" || exit 1; \
+	    done; \
+	    file "$$d/$$arch.so"; \
+	done

@@ -79,6 +79,19 @@
 .Ls_s11_struct:
     .asciz "struct Item { id: int, score: float, arr: i64_buf }\nfn make_item(n: int, base_s: float) -> Item {\n  mut a = i64_buf(n)\n  for i in irange(0, n) { a[i] = (i << 2) ^ (i & 3) }\n  return Item { id: n, score: base_s * 2.0, arr: a }\n}\nfn sum_item(it: Item) -> int {\n  mut acc: int = (it.id >> 1) + int(it.score)\n  for i in irange(0, it.id) { acc += it.arr[i] }\n  return acc\n}\nmut zero_trip: int = 0\nfor z in irange(5, 5) { zero_trip += 1 }\nfor z in irange(10, 5) { zero_trip += 1 }\nmut brk_s: int = 0\nfor b in irange(0, 10) { if b == 4 { break }; brk_s += b }\nmut nest_s: int = 0\nfor o in irange(0, 3) { for ii in irange(0, 2) { nest_s += o + ii } }\nmut wings = i64_buf(4); wings[0] = 0; wings[1] = 1; wings[2] = 0; wings[3] = 1\nmut cnts = i64_buf(2)\nfor k in irange(0, 4) { cnts[wings[k]] += 1 }\nmut tots = f64_buf(3); tots[0] = 1.5; tots[1] = 2.5; tots[2] = 3.0\nmut fsums = f64_buf(2)\nfor k in irange(0, 3) { let u: int = k % 2; fsums[u] += tots[k] }\nmut oob = i64_buf(2); oob[0] = 11; oob[99] = 55; oob[-1] = 66\nlet m: int = 3; let pm: int = 2; let pv: int = 6; let mv: int = 4\nmut bp = i64_buf(2); bp[0] = 4; bp[1] = 5\nlet s04_ok = (zero_trip == 0 && brk_s == 6 && nest_s == 9 && cnts[0] == 2 && cnts[1] == 2 && int(fsums[0] * 2.0) == 9 && int(fsums[1] * 2.0) == 5 && oob[0] == 11 && oob[1] == 0 && oob[99] == 0 && (pv & pm) == 2 && (pv & pm + 1) == 2 && bp[0] == mv && bp[1] != mv && bp[0] == m + 1)\nlet x = make_item(6, 3.5)\nif s04_ok { sum_item(x) } else { -1 }"
 
+// Keep early and late more than 1 MiB apart. The cold arm also exercises
+// a long conditional branch sharing the islands with both spawn addresses.
+.Ls_s6_far_thunks:
+    .ascii "fn early(n: int) -> int { return n * 3 }; "
+    .ascii "fn pad(n: int) -> int { mut x = n; if n < 0 { mut b = i64_buf(1); "
+    .rept 16384
+    .ascii "b[x]=b[x]+n;"
+    .endr
+    .ascii " }; return x }; "
+    .ascii "fn last(n: int) -> int { let a = spawn early(n); return await a }; "
+    .ascii "fn late(n: int) -> int { return n * 7 }; "
+    .asciz "let r = early(1) + pad(2) + last(3); let b = spawn late(4); r + await b"
+
 .Ls_reloc_limit:
     .ascii "fn f(n) { return n }; "
     .rept MAX_RELOCS+1
@@ -667,6 +680,15 @@ _main:
     movz x1, #0x1, lsl #16
     movk x1, #0xDA31
     cmp x0, x1
+    b.ne .Lt6_fail
+
+    adrp x0, .Ls_s6_far_thunks@PAGE
+    add x0, x0, .Ls_s6_far_thunks@PAGEOFF
+    mov x1, sp
+    bl .Leval_cstr
+    cbnz w0, .Lt6_fail
+    ldr x0, [sp, #RES_VAL_OFF]
+    cmp x0, #42
     b.ne .Lt6_fail
 
     adrp x0, .Ls_s6_race@PAGE

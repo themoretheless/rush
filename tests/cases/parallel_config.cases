@@ -1,0 +1,37 @@
+=== case: par_cfg_dynamic_sum | mode: jit_aot | expect: 99990000
+let workers=2
+let chunk=128
+range_iter(0,10000) | par(workers+2,chunk*2) | map(x=>x*2) | sum()
+=== case: par_cfg_scalar_count | mode: jit_aot | expect: 3334
+let stride=3
+range_iter(-1,10000) | filter(x=>x%stride==0) | par(2,1) | count()
+=== case: par_cfg_descriptor | mode: jit_aot | expect: 25000000
+(1..10001).step(2).rev() | par(3,256) | sum()
+=== case: par_cfg_fractional | mode: jit_aot | expect: 2998500
+int(range_iter(1,2000) | par(3,11) | map(x=>x*1.5) | par_sum())
+=== case: par_cfg_auto | mode: jit_aot | expect: 10001
+range_iter(-1,10000) | par(0,-1) | par_count()
+=== case: par_cfg_inline | mode: jit_aot | expect: 49995000
+range_iter(0,10000) | par(1,1) | sum()
+=== case: par_cfg_empty | mode: jit_aot | expect: 0
+range_iter(4,-10) | par(2,1) | count()
+=== case: par_cfg_extreme_bounds | mode: jit_aot | expect: 10000
+range_iter(0,10000) | par(9223372036854775807,9223372036854775807) | count()
+=== case: par_cfg_outer_call | mode: jit_aot | expect: 4950
+fn block_size(x:int)->int {return x+1}
+range_iter(0,100) | par(2,block_size(2)) | sum()
+=== case: par_cfg_scope | mode: jit_aot | expect: 135
+mut unused=i64_buf(2)
+let factor=3
+range_iter(1,10) | map(x=>x*factor) | par(2,3) | sum()
+=== case: par_cfg_evaluated_once | mode: jit_aot | expect: 1
+fn mark(mut log:i64_buf,digit:int,v:int)->int {log[0]=log[0]*10+digit;return v}
+mut log=i64_buf(1)
+let n=range_iter(1,1000) | par(mark(log,1,2),mark(log,2,1)) | sum()
+n==499500 && log[0]==12
+=== case: par_cfg_bad_chunk | mode: fail_both
+range_iter(0,10) | par(2,1+0.5) | count()
+=== case: par_cfg_bad_scope | mode: fail_both
+range_iter(0,10) | map(i=>i*2) | par(1,i) | sum()
+=== case: par_cfg_nested_repeat | mode: fail_both
+range_iter(0,10) | par(2,3) | filter(i=>i>0) | par(4,1) | count()
