@@ -303,6 +303,7 @@ asm_jit_compile: 1.64 us/cycle (compile+exec+free)
 - Где: `src/kernels/grams.inc:120-126` (перезагрузка перекрывающегося width-3 ключа на каждое окно в generic/mask пути; fast path есть только для width-2 :88-114), common-prefix побайтово :178-186; `src/kernels/records.inc:361-368` (подсчёт разделителей пустого needle - байтовый цикл в отличие от NEON dense/sparse путей :43-176, :223-320); `src/kernels/simd.S:1258-1269` (4 раздельные SoA загрузки на probe) + линейный probe :1320-1324 + скалярное равенство 8 байт :1281-1289 (NEON `u8_eq` есть в `simd.S:320-387`).
 - Предложение: sliding u32 load для width-3 grams; word-at-a-time prefix compare (<= 15 байт - 2 загрузки); переиспользовать NEON scan в стиле `u8_find_byte` для пустого needle; quadratic probing в ht_lookup.
 - Выигрыш: Low-Med. Риск: Low. Бенчи: `u8_gram_add` width-3/mask на большой колонке; count_records с пустым needle на 64 MiB; ht_lookup miss-heavy.
+- Проверено в этом проходе (2026-12-22): подсчёт пустого needle в `u8_count_records` идёт NEON-блоками по 64 и 16 байт со скалярным хвостом; на 64 MiB медиана `17.665 → 1.002 ms` (17.6×), а общий счётчик инструкций бенча упал с `23.421` до `3.357 млрд`. Остались sliding-u32 для width-3, word-at-a-time сравнение общих префиксов и quadratic probing в hash-lookup.
 
 ### 3.14 ORT runner пересоздаёт values и переспрашивает shape на каждый inference
 - Где: `src/kernels/ort.S:350-363` (CreateTensorWithDataAsOrtValue на вход на прогон), :373-414 (запросы type/shape/dims на прогон), :435-448 (release всех values на прогон).
