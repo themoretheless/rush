@@ -19,4 +19,6 @@ test-io: $(BUILD)/rush
 	'let n=io_pread(fd,large,0,16385,3); let c=io_close(fd)' \
 	'short && dir && io_listdir(io_arg(1),u8_buf(5))==-34 && w==16385 && n==w && large[16384]==42 && c==0'); \
 	test "$$($(BUILD)/rush --io -e "$$src" -- "$$dir/data" "$$dir")" = 1
-	@ulimit -n 64 && test "$$($(BUILD)/rush --io -e 'mut v=u8_buf(13);u8_write_str(v,0,"/dev/null/no");mut n=0;for i in irange(0,128) {if io_spawn(v,13,1)==-20 {n+=1}};n')" = 128
+# A failed start must not keep descriptors: the 65th would report -24. The
+# missing program is -20, or -2 from posix_spawnp of macOS 15.
+	@ulimit -n 64 && test "$$($(BUILD)/rush --io -e 'mut v=u8_buf(13);u8_write_str(v,0,"/dev/null/no");mut n=0;for i in irange(0,128) {let r=io_spawn(v,13,1);if r==-20 || r==-2 {n+=1}};n')" = 128
