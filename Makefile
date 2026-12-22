@@ -12,10 +12,11 @@ ifeq ($(ARCH),x86_64)
 include src/native/x86_64/build.mk
 else ifeq ($(ARCH),arm64)
 CC      := clang
-ASFLAGS := -arch arm64 -mcpu=native -Isrc/compiler -Isrc/runtime -Isrc/kernels -MMD -MP
+MCPU    ?= native
+ASFLAGS := -arch arm64 -mcpu=$(MCPU) -Isrc/compiler -Isrc/runtime -Isrc/kernels -MMD -MP
 LDFLAGS := -arch arm64
 
-BUILD   := build
+BUILD   ?= build
 OBJ     := $(BUILD)/obj
 LIBEXEC := $(BUILD)/libexec
 
@@ -81,7 +82,8 @@ $(BUILD)/librush_asm.a: $(LIB_OBJS) Makefile
 
 $(BUILD)/librush_asm.dylib: $(LIB_OBJS)
 	$(CC) $(LDFLAGS) -dynamiclib \
-		-Wl,-install_name,$(abspath $(BUILD)/librush_asm.dylib) \
+		-Wl,-install_name,@rpath/librush_asm.dylib \
+		-Wl,-exported_symbol,_rush_abi_version \
 		-Wl,-exported_symbol,_rush_asm_compile \
 		-Wl,-exported_symbol,_rush_asm_exec \
 		-Wl,-exported_symbol,_rush_asm_free \
@@ -140,11 +142,34 @@ test: $(BUILD)/rush $(LIBEXEC)/test
 test-reload: $(BUILD)/rush $(LIBEXEC)/reload $(BUILD)/librush_asm.dylib
 	$(BUILD)/rush reload $(BUILD)/librush_asm.dylib
 
+# Instructions retired by each kernel, start-up subtracted. Unlike time this
+# hardly depends on the load of the machine; it does not show cache misses.
+# Any other build can be measured with `make bench-insn RUSH=path/to/rush`.
+.PHONY: bench-insn
+bench-insn: RUSH ?= $(BUILD)/rush
+bench-insn: $(BUILD)/rush
+	@set -eu; count() { for i in 1 2 3; do /usr/bin/time -l "$$@" 2>&1 >/dev/null | awk '/instructions retired/ { print $$1 }'; done | sort -n | head -1; }; \
+	base=$$(count "$(RUSH)" -e 1); \
+	for f in bench/insn/*.r; do "$(RUSH)" "$$f" >/dev/null; n=$$(count "$(RUSH)" "$$f"); awk -v f="$$f" -v n="$$n" -v b="$$base" 'BEGIN { sub(".*/", "", f); printf "%-12s %9.1f M\n", f, (n - b) / 1000000 }'; done
+
 bench: $(BUILD)/rush $(LIBEXEC)/bench
 	./$(BUILD)/rush bench
 
 clean:
 	rm -rf $(BUILD)
+
+.PHONY: determinism-check
+determinism-check:
+	@set -eu; \
+	d1=$$(mktemp -d /tmp/rush_det1.XXXXXX); \
+	d2=$$(mktemp -d /tmp/rush_det2.XXXXXX); \
+	trap 'rm -rf "$$d1" "$$d2"' EXIT; \
+	$(MAKE) --no-print-directory ARCH=arm64 MCPU=apple-m1 BUILD="$$d1" "$$d1/librush_asm.a"; \
+	$(MAKE) --no-print-directory ARCH=arm64 MCPU=apple-m1 BUILD="$$d2" "$$d2/librush_asm.a"; \
+	h1=$$(shasum -a 256 "$$d1/librush_asm.a" | awk '{print $$1}'); \
+	h2=$$(shasum -a 256 "$$d2/librush_asm.a" | awk '{print $$1}'); \
+	echo "det1=$$h1"; echo "det2=$$h2"; \
+	test "$$h1" = "$$h2"
 
 # Rust is only needed for this comparison, never for the engine or make bench.
 RUST_BENCH = --locked --manifest-path bench/rust/Cargo.toml --target-dir $(BUILD)/rust
@@ -168,6 +193,11 @@ test-aot: all
 test-io: $(BUILD)/rush
 	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/io_snippets.cases
 	$(BUILD)/rush --io tests/rush/test_io.r -- $(BUILD)/rush
+	@test "$$($(BUILD)/rush --io tests/rush/bitmap_checks.r)" = 1337
+	@test "$$($(BUILD)/rush --io tests/rush/gather_checks.r)" = 1337
+	@test "$$($(BUILD)/rush --io tests/rush/scatter_checks.r)" = 1337
+	@test "$$($(BUILD)/rush --io tests/rush/template_checks.r)" = 1337
+	@test "$$($(BUILD)/rush --io tests/rush/vector_checks.r)" = 1337
 
 .PHONY: dist
 dist: all $(OBJ)/aot_main.o $(BUILD)/librush_asm.a $(LIBEXEC)/pkg $(LIBEXEC)/hub
@@ -232,23 +262,37 @@ test-std: all $(LIBEXEC)/pkg $(LIBEXEC)/cabi
 pkg: $(LIBEXEC)/pkg
 
 $(LIBEXEC)/pkg: tools/pkg/Cargo.toml $(wildcard tools/pkg/src/*.rs) $(wildcard tools/pkg/src/*/*.rs) | dirs
-	cargo build --release --locked --manifest-path tools/pkg/Cargo.toml
-	cp tools/pkg/target/release/pkg $(LIBEXEC)/pkg
+	cargo build --release --locked --manifest-path tools/pkg/Cargo.toml --target-dir $(BUILD)/pkg-target
+	cp $(BUILD)/pkg-target/release/pkg $(LIBEXEC)/pkg
 
 test-rush-pkg:
-	cargo test --locked --manifest-path tools/pkg/Cargo.toml
+	cargo test --locked --manifest-path tools/pkg/Cargo.toml --target-dir $(BUILD)/pkg-target
 
 test-packages: $(BUILD)/rush $(LIBEXEC)/pkg
 	$(BUILD)/rush --io --threads 8 tests/rush/test_std_packages.r -- $(BUILD)
 
 .PHONY: test-callback test-lexer
-test-callback test-lexer: %: $(BUILD)/%
-	$<
+test-callback: $(BUILD)/test-callback
+	$(BUILD)/test-callback
 
-$(BUILD)/test-callback $(BUILD)/test-lexer: $(BUILD)/test-%: tests/asm/%_arm64.S $(BUILD)/librush_asm.a src/compiler/defs.inc
+test-lexer: $(BUILD)/test-lexer
+	$(BUILD)/test-lexer
+
+$(BUILD)/test-callback: tests/asm/callback_arm64.S $(BUILD)/librush_asm.a src/compiler/defs.inc
 	$(CC) $(LDFLAGS) $< $(BUILD)/librush_asm.a -o $@
 
-test-all: test-callback test-lexer test test-std test-aot test-x64 test-generics test-traits test-impl-ops test-enum test-tuple test-record test-loops test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-io test-metal test-rush-pkg test-packages test-async test-http test-rust
+$(BUILD)/test-lexer: tests/asm/lexer_arm64.S $(BUILD)/librush_asm.a src/compiler/defs.inc
+	$(CC) $(LDFLAGS) $< $(BUILD)/librush_asm.a -o $@
+
+.PHONY: test-c-abi test-ci test-all
+test-c-abi: $(BUILD)/librush_asm.a include/rush.h tests/c/abi_smoke.c
+	$(CC) -arch $(ARCH) -std=c11 -Wall -Wextra -Werror -pedantic -Iinclude tests/c/abi_smoke.c $(BUILD)/librush_asm.a -o $(BUILD)/test-c-abi
+	$(BUILD)/test-c-abi
+	c++ -arch $(ARCH) -std=c++17 -Wall -Wextra -Werror -Iinclude -x c++ -fsyntax-only include/rush.h
+
+include src/native/x86_64/shared_test.mk
+test-ci: test-explain test-tables test-comptime-scan test-listed test-callback test-lexer test-c-abi test test-std test-aot test-x64 test-generics test-traits test-impl-ops test-enum test-tuple test-record test-loops test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-io test-rush-pkg test-packages test-rust
+test-all: test-ci test-metal test-async test-http
 
 else
 $(error Unsupported ARCH=$(ARCH))

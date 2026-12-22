@@ -22,15 +22,21 @@ jobs:
       - name: Add x86_64 Rust target
         run: rustup target add x86_64-apple-darwin
 
-      - name: Build and test ARM64
+      - name: Build and test ARM64 (headless CI)
         run: |
           make -j4 ARCH=arm64 all
-          make -j4 ARCH=arm64 test-all
+          make -j4 ARCH=arm64 test-ci
+
+      - name: Run ARM64 async and HTTP tests
+        run: make ARCH=arm64 test-async test-http
 
       - name: ARM64 reload and benchmark gate
         run: |
           make ARCH=arm64 test-reload
           make ARCH=arm64 bench
+
+      - name: ARM64 build determinism check
+        run: make ARCH=arm64 determinism-check
 
       - name: Build and test native x86_64
         run: make -j4 ARCH=x86_64 test-all
