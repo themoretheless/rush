@@ -164,6 +164,9 @@ LreadView:
     END
     retq
 LwriteView:
+    callq LstoreView
+    jmp Lstatements
+LstoreView:
     BEGIN
     popq %rdi
     testq %rdi,%rdi
@@ -175,7 +178,7 @@ LwriteView:
 1:  movq %rax,(%rdi)
 2:
     END
-    jmp Lstatements
+    retq
 
 // Revalidate after all arguments have run. Each writable typed buffer
 // contributes one bit for the post-call packed-view writeback.

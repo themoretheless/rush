@@ -119,7 +119,17 @@ _rx_compile:
 6:  cmpl $TY_FLOAT,%r12d
     ja _rx_reject
 7:
-    callq Lepilogue
+    // The JIT payload is a literal for constant programs. For statically
+    // bounded arena programs store the exact rounded reservation instead.
+    movl FEATURES(%r13),%eax
+    andl $(RX_LOCAL|3),%eax
+    cmpl $(RX_LOCAL|2),%eax
+    jne 8f
+    movl LOCAL_BYTES(%rbp),%eax
+    addl $(ARENA_DATA+ZERO_BLOCK-1),%eax
+    andl $-ZERO_BLOCK,%eax
+    movq %rax,LITERAL(%r13)
+8:  callq Lepilogue
     movl (%rsp),%eax
     callq LcheckBodies
     callq LdelegateSeal

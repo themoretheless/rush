@@ -1,4 +1,5 @@
 #include "std_layout.inc"
+#include "tensor_pipeline.inc"
 // rbx = descriptor. Record private fields when indexing the embedded
 // declaration. A source declaration is always local to the caller.
 LstdNoteField:
@@ -65,6 +66,12 @@ LstdBuiltin:
     cmpb $0,8(%rdx)
     je LbufferPipeline
 3:
+    movabsq $0x695f726f736e6574,%rax      // tensor_iter
+    cmpq %rax,(%rdx)
+    jne 4f
+    cmpl $0x00726574,8(%rdx)
+    je LbufferPipeline
+4:
     cmpl $0x7165,(%rdx)                   // eq
     je LstdEq
     cmpl $0x68736168,(%rdx)               // hash

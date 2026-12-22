@@ -225,6 +225,12 @@ LxLoadFloat:
     jmp LxOp
 3:  retq
 
+// Both allocation and spilling count pinned arguments as live. The
+// emission pass may have a smaller pool than the counting pass.
+#define X_USAGE(free, scratch, temps, pins) \
+    notl free ; movl temps,scratch ; orl pins,scratch ; \
+    andl scratch,free ; popcntl free,free
+
 // A temporary -> eax = number. The state counts how many are needed.
 LxTemp:
     movl X_IFREE(%rbx),%ecx
@@ -234,15 +240,11 @@ LxTemp:
     btl %eax,%ecx
     jc 3f
 2:  bsfl %ecx,%eax
-    jz Lx_bail
+    jz LxPressure
 3:
     btrl %eax,%ecx
     movl %ecx,X_IFREE(%rbx)
-    notl %ecx
-    movl X_ITEMPS(%rbx),%edx
-    orl X_PINS(%rbx),%edx
-    andl %edx,%ecx
-    popcntl %ecx,%ecx
+    X_USAGE(%ecx,%edx,X_ITEMPS(%rbx),X_PINS(%rbx))
     cmpl X_IUSED(%rbx),%ecx
     jbe 1f
     movl %ecx,X_IUSED(%rbx)
@@ -255,15 +257,11 @@ LxTempFloat:
     btl %eax,%ecx
     jc 3f
 2:  bsfl %ecx,%eax
-    jz Lx_bail
+    jz LxPressure
 3:
     btrl %eax,%ecx
     movl %ecx,X_FFREE(%rbx)
-    notl %ecx
-    movl X_FTEMPS(%rbx),%edx
-    orl X_PINS_FLOAT(%rbx),%edx
-    andl %edx,%ecx
-    popcntl %ecx,%ecx
+    X_USAGE(%ecx,%edx,X_FTEMPS(%rbx),X_PINS_FLOAT(%rbx))
     cmpl X_FUSED(%rbx),%ecx
     jbe 1f
     movl %ecx,X_FUSED(%rbx)
@@ -290,6 +288,42 @@ LxFree:
     retq
 1:  btsl %edx,X_FFREE(%rbx)
 2:  retq
+
+// Hold a temporary across a nested right operand. Keep two registers
+// for evaluation and a noncommuting result. Pinned arguments have been
+// removed from X_ITEMPS/X_FTEMPS, so they can never be evicted here.
+LxSaveLeft:
+    movl %r12d,%ecx
+    callq LxIsTemp
+    jnc 9f
+    movl X_IFREE(%rbx,%rcx,4),%r8d
+    X_USAGE(%r8d,%edi,X_ITEMPS(%rbx,%rcx,4),X_PINS(%rbx,%rcx,4))
+    movl $(X_INTS-2),%edi
+    testl %ecx,%ecx
+    jz 1f
+    movl $(X_FLOATS-2),%edi
+1:  cmpl %edi,%r8d
+    jb 9f
+    // Locals, including hidden range limits, grow from slot zero.
+    // Expressions cannot declare locals. Saved operands grow downwards
+    // in their own nesting order and never change the generated rsp.
+    movl X_SPILL_TOP(%rbx),%edi
+    cmpl NSLOTS(%rbp),%edi
+    jbe Lx_bail
+    decl %edi
+    movl %edi,X_SPILL_TOP(%rbx)
+    btsl %edx,X_IFREE(%rbx,%rcx,4)
+    movl %edx,%esi
+    movl %edi,%edx
+    movl $OP_STORE,%r8d
+    testl %ecx,%ecx
+    jz 2f
+    movl $OP_FSTORE,%r8d
+2:  movl $K_MEM,%eax
+    callq LxOp
+    movl $K_SAVED,%eax
+9:  retq
+#undef X_USAGE
 
 // eax = value: count one more use
 LxTouch:

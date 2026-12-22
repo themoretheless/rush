@@ -374,6 +374,19 @@ LstoreFixedSlot:
 
 Llength:
     REQUIRE(TOK_LPAREN)
+    testl $RX_CHUNK,FEATURES(%r13)
+    jz 1f
+    cmpl $TOK_IDENT,(%r14)
+    jne 1f
+    cmpl $TOK_RPAREN,STEP(%r14)
+    jne 1f
+    movq 8(%r14),%rax
+    callq LlookupValue
+    testl %eax,%eax
+    js 1f
+    cmpl $0,SLOTS+TYPE(%rbp,%rdx)
+    js LbatchLength
+1:
     callq Lgroup
     cmpl $TY_RANGE,%r12d
     je LrangeLength

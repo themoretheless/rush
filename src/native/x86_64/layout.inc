@@ -13,6 +13,9 @@
 #define SIZE 8
 #define RESULT 16
 #define LIMIT 24
+// Immutable JIT header, distinct from the compiler context above.
+// A constant owns the literal slot, a local arena owns its byte bound.
+#define RX_PAYLOAD 24
 #define SOURCE 32
 #define TOKENS 40
 #define UNWIND 48
@@ -184,6 +187,7 @@
 #define TK_PAR_FOR 123
 #define TK_CHUNKS 124
 #define PAR_EACH 2
+#define PAR_USE_ARENA 128
 #define RX_CHUNK 65536
 #define TK_ARRAY 103
 #define ARRAY_BASE 256
@@ -315,6 +319,7 @@
 #define REF_PARALLEL (REF_LOW+6)
 #define REF_DIAGNOSTIC (REF_LOW+7)
 #define REF_FMA (REF_LOW+10)
+#define REF_CANCEL_CHECK (REF_LOW+11)
 // Public buffer references point at length. Buffer storage and slice
 // storage share one descriptor. Strings retain their inline encoding.
 // Only lease-enabled programs attach a slot pointer to each descriptor.
@@ -328,6 +333,7 @@
 #define RX_LOCAL 512
 #define RX_REGION 1024
 #define RX_TASKS 2048
+#define ZERO_BLOCK 128
 #define LOCAL_SIZE 1024
 #define LOCAL_EXTENT 8192
 #define RX_EXTENDED 8388608

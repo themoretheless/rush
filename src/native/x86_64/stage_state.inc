@@ -98,7 +98,24 @@ LwindowAdvance:
     jmp Lstore
 
 LfoldStage:
+    // The initializer belongs to the caller, not to the worker. Permit
+    // its synchronous helpers while forbidding task transfer or escape.
+    testl $PIPE_CONTROLS,64(%rsp)
+    jz 1f
+    testl $RX_CHUNK,FEATURES(%r13)
+    jz 1f
+    movl FEATURES(%r13),%eax
+    andl $(RX_CHUNK|RX_LOCKED),%eax
+    pushq %rax
+    andl $~RX_CHUNK,FEATURES(%r13)
+    orl $RX_LOCKED,FEATURES(%r13)
     callq Lexpr
+    popq %rax
+    andl $~(RX_CHUNK|RX_LOCKED),FEATURES(%r13)
+    orl %eax,FEATURES(%r13)
+    jmp 2f
+1:  callq Lexpr
+2:
     cmpl $TY_FLOAT,%r12d
     ja _rx_reject
     leal 2(%rbx),%eax
@@ -124,7 +141,7 @@ LfoldStage:
     addq $8,%rsp
     popq %rax
     callq Lconvert
-    movq 56(%rsp),%rax
+    movq 64(%rsp),%rax
     movq %rax,LIVE(%rbp)
     jmp LreduceStore
 LstageBinding:

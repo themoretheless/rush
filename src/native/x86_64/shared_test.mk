@@ -7,13 +7,14 @@ test-explain: $(BUILD)/rush
 	done; \
 	rc=0; "$<" --explain E999 >/dev/null 2>&1 || rc=$$?; test "$$rc" = 1
 
-# Both compilers keep these tables for themselves
+# Static table coverage and an independent check of the public token stream.
 .PHONY: test-tables test-same-helpers test-comptime-scan test-listed
 test-same-helpers:
 	@awk -f tests/same_helpers.awk tools/*.r tests/rush/*.r
 
-test-tables:
-	@awk -f tests/tables.awk src/compiler/lexer/keywords.inc src/native/x86_64/lexer_scan.inc src/compiler/io_builtins.inc src/native/x86_64/io_signatures.inc src/native/x86_64/metal_signatures.inc
+test-tables: $(BUILD)/rush
+	@awk -f tests/tables.awk src/compiler/defs.inc src/compiler/lexer/words.inc src/compiler/lexer/operators.inc src/compiler/io_builtins.inc src/native/x86_64/io_signatures.inc src/native/x86_64/metal_signatures.inc
+	@test "$$("$<" --io tests/rush/lexer_checks.r)" = 75
 
 # Room for the expansion is only reserved when the word is found in the source,
 # sixteen bytes at a time: try it at every place within a block.
@@ -31,7 +32,7 @@ test-kernels: $(BUILD)/rush
 
 # Public functions no test reaches. The limit only goes down: a new function
 # comes with a test, or takes the place of one that got its own.
-COVERAGE_LIMIT := 383
+COVERAGE_LIMIT := 0
 .PHONY: test-coverage
 test-coverage: $(BUILD)/rush
 	@"$<" --io tools/coverage.r -- $(COVERAGE_LIMIT) $(wildcard packages/*/src/*.r) $(STD_SOURCES) -- \
@@ -52,7 +53,7 @@ test-listed:
 	@set -eu; for f in tests/rush/*_checks.r; do grep -q "$$f" Makefile tests/metal.mk src/native/x86_64/shared_test.mk || { echo "$$f is not run by the Makefile"; exit 1; }; done
 
 # Test both implementations through the same public header and packed data.
-ABI_TESTS := $(addprefix $(BUILD)/abi-,abi_smoke gather_alias packed)
+ABI_TESTS := $(addprefix $(BUILD)/abi-,abi_smoke exec_threads gather_alias packed)
 $(BUILD)/abi-%: tests/c/%.c include/rush.h $(BUILD)/librush_asm.a
 	$(CC) -arch $(ARCH) -std=c11 -Wall -Wextra -Werror -pedantic -Iinclude $< $(BUILD)/librush_asm.a -o $@
 

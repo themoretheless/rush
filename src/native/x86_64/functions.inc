@@ -549,8 +549,13 @@ Ldispatch:
     jz 1f
     callq LscratchCall
     jmp LpopArgs
-1:
-    callq LemitCall
+1:  cmpw $0,F_COUNT(%rbx)
+    jne 2f
+    cmpl $0,(%rsp)               // direct call, no receiver or pipeline
+    jne 2f
+    callq LemitLiteralCall
+    jmp LpopArgs
+2:  callq LemitCall
 LpopArgs:
     callq LdropArgs
     popq %rax
@@ -587,6 +592,53 @@ LdropArgs:
     movl $TY_INT,F_RETURN(%rbx)
     xorl %r12d,%r12d
 1:  retq
+
+// Fold only the selected, fully checked function. SCRATCH_SAFE excludes
+// provisional recursive entries, lambdas and region or mutex specializations.
+LemitLiteralCall:
+    testl $RX_DEBUG,FEATURES(%r13)
+    jnz LemitCall
+    testl $SCRATCH_SAFE,F_SCRATCH(%rbx)
+    jz LemitCall
+    cmpl $TY_INT,F_RETURN(%rbx)
+    jne LemitCall
+    cmpl $0,F_OWNER(%rbx)
+    jne LemitCall
+    cmpq $0,F_TPARAMS(%rbx)
+    jne LemitCall
+    cmpb $0,F_VIRTUAL(%rbx)
+    jne LemitCall
+
+    // LsignatureBody bounded the braces. Require exactly { return [-] INT [;] }.
+    movq F_BODY(%rbx),%rdx
+    movq F_END(%rbx),%rsi
+    movq %rsi,%rcx
+    subq %rdx,%rcx
+    cmpq $(4*STEP),%rcx
+    jb LemitCall
+    cmpq $(6*STEP),%rcx
+    ja LemitCall
+    cmpl $TOK_KW_RETURN,STEP(%rdx)
+    jne LemitCall
+    cmpl $TOK_SEMI,(-2*STEP)(%rsi)
+    jne 1f
+    subq $STEP,%rcx
+1:  cmpl $TOK_MINUS,(2*STEP)(%rdx)
+    je 2f
+    cmpq $(4*STEP),%rcx
+    jne LemitCall
+    cmpl $TOK_INT,(2*STEP)(%rdx)
+    jne LemitCall
+    movq (2*STEP+8)(%rdx),%rax
+    jmp Limm
+2:  cmpq $(5*STEP),%rcx
+    jne LemitCall
+    cmpl $TOK_INT,(3*STEP)(%rdx)
+    jne LemitCall
+    movq (3*STEP+8)(%rdx),%rax
+    negq %rax
+    jmp Limm
+
 LemitCall:
     testl $SCRATCH_SAFE,F_SCRATCH(%rbx)
     jnz 1f

@@ -15,6 +15,7 @@ Ltool: .asciz "leaq _rx_call_tool(%rip),%rax"
 Lparallel: .asciz "leaq _rx_parallel(%rip),%rax"
 Ldiagnostic: .asciz "leaq _rx_diagnostic(%rip),%rax"
 LwaitMany: .asciz "leaq _rx_wait_many(%rip),%rax"
+LcancelCheck: .asciz "leaq _rx_ct_is_cancelled(%rip),%rax"
 Lfma: .asciz "leaq _rx_fma(%rip),%rax"
 LleaseBuffer: .asciz "leaq _rx_lease_buffer(%rip),%rax"
 LbuiltinName: .asciz "movq _rx_builtin_%s(%%rip),%%rax\n"
@@ -22,7 +23,7 @@ LbuiltinName: .asciz "movq _rx_builtin_%s(%%rip),%%rax\n"
 .p2align 2
 Lfixed:
     .long Llow-Lfixed,Lhigh-Lfixed,Lspawn-Lfixed
-    .long Lwait-Lfixed,Lchannel-Lfixed,Ltool-Lfixed,Lparallel-Lfixed,Ldiagnostic-Lfixed,LleaseBuffer-Lfixed,LwaitMany-Lfixed,Lfma-Lfixed
+    .long Lwait-Lfixed,Lchannel-Lfixed,Ltool-Lfixed,Lparallel-Lfixed,Ldiagnostic-Lfixed,LleaseBuffer-Lfixed,LwaitMany-Lfixed,Lfma-Lfixed,LcancelCheck-Lfixed
 Lhex: .ascii "0123456789abcdef"
 
 .text
@@ -68,7 +69,7 @@ Lnext:
     cmpl $REF_IO,%esi
     jae Lbuiltin
     subl $REF_LOW,%esi
-    cmpl $(REF_FMA-REF_LOW),%esi
+    cmpl $(REF_CANCEL_CHECK-REF_LOW),%esi
     ja Lfail
     leaq Lfixed(%rip),%rdi
     movslq (%rdi,%rsi,4),%rax

@@ -1,5 +1,14 @@
 // rax = interned name. Resolve the newest live slot, or -1.
 Llookup:
+    callq LlookupValue
+    testl %eax,%eax
+    js 1f
+    // A temporary batch has no first-class value. Only reads of its
+    // length and elements may resolve it. This also excludes captures.
+    cmpl $0,SLOTS+TYPE(%rbp,%rdx)
+    js _rx_reject
+1:  retq
+LlookupValue:
     movl NSLOTS(%rbp),%ecx
 1:  decl %ecx
     js 2f
@@ -68,7 +77,9 @@ Lload:
     xchgl %eax,%r12d
     callq LmakeReadonly
     xchgl %eax,%r12d
-1:  BEGIN
+1:
+LloadSlot:
+    BEGIN
     .byte 0x48,0x8b,0x85
     END
     jmp Lslot

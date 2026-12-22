@@ -1,6 +1,5 @@
 // SSE2 is part of the x86_64 ABI. A new local arena starts on a
 // 16-byte boundary and both arena extents are whole blocks.
-#define ZERO_BLOCK 128
 #if (ARENA_DATA % 8) || (ARENA_DATA > LOCAL_SIZE) || (LOCAL_SIZE % ZERO_BLOCK) || (LOCAL_EXTENT % ZERO_BLOCK)
 #error Native stack arenas need a cell-aligned header and whole zeroing blocks
 #endif
@@ -23,16 +22,28 @@
 99:
 .endm
 
+.macro LOCAL_ARENA_BYTES
+    // AOT word 24 is a status flag (0 or 1), not a JIT size.
+    movl RX_PAYLOAD(%rbx),%edi
+    leal -ZERO_BLOCK(%rdi),%eax
+    cmpl $(LOCAL_EXTENT-ZERO_BLOCK),%eax
+    ja 91f
+    testl $(ZERO_BLOCK-1),%edi
+    jz 92f
+91: movl $(LOCAL_SIZE),%edi
+    testl $(RX_EXTENDED),FEATURES(%rbx)
+    jz 92f
+    movl $(LOCAL_EXTENT),%edi
+92:
+.endm
+
 // Both execution paths pin the program in rbx and the calling thread's
 // stack floor in r13. Never query it again while acquiring the arena.
 .macro ACQUIRE_ARENA floor
     testl $RX_LOCAL,FEATURES(%rbx)
     jz 96f
-    movl $LOCAL_SIZE,%edi
-    testl $RX_EXTENDED,FEATURES(%rbx)
-    jz 95f
-    movl $LOCAL_EXTENT,%edi
-95: movq %rsp,%rcx
+    LOCAL_ARENA_BYTES
+    movq %rsp,%rcx
     subq %rdi,%rcx
     cmpq \floor,%rcx
     jb 96f
@@ -59,11 +70,8 @@
 .macro RELEASE_ARENA reg
     cmpq %rsp,\reg
     jne 96f
-    testl $RX_EXTENDED,FEATURES(%rbx)
-    jz 95f
-    addq $LOCAL_EXTENT,%rsp
-    jmp 97f
-95: addq $LOCAL_SIZE,%rsp
+    LOCAL_ARENA_BYTES
+    addq %rdi,%rsp
     jmp 97f
 96: movq \reg,%rdi
     movl $(ARENA_SIZE),%esi

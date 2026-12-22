@@ -129,6 +129,9 @@ test-alloc: $(BUILD)/bench-arena
 	check_allocations 'let r=(0..84).step(2).rev();len(r)' 0; \
 	check_allocations '(0..84).step(2) | count()' 0; \
 	check_allocations '$(SCALAR_EXPR)' 0; \
+	check_allocations 'mut a=i64_buf(14);a[13]=a[13]+42;a[13]' 0; \
+	check_allocations 'mut a=i64_buf(15);a[14]=a[14]+42;a[14]' 0; \
+	check_allocations 'mut a=i64_buf(4);mut b=i64_buf(7);a[3]=21;b[6]=21;a[3]+b[6]' 0; \
 	check_allocations '$(BUFFER_EXPR)' 0; \
 	check_allocations 'let n=16;mut a=i64_buf(n);a[1]=a[1]+42;a[1]' 8; \
 	check_allocations 'mut a=i64_buf(111);a[110]=42;a[110]' 0; \

@@ -281,7 +281,7 @@ LnoModules:
     movl FEATURES(%r13),%eax
     movl %eax,FEATURES(%rbx)
     movq LITERAL(%r13),%rax
-    movq %rax,24(%rbx)
+    movq %rax,RX_PAYLOAD(%rbx)
     movq COMPILE_INIT(%r13),%rax
     movq %rax,RX_INIT(%rbx)
     movq COMPILE_QUERY(%r13),%rax
@@ -467,7 +467,7 @@ _rush_asm_exec_i64_many:
     jnz 3f
     jmp 1f
 LbatchConstant:
-    movq 24(%rdi),%rax
+    movq RX_PAYLOAD(%rdi),%rax
     movq %rsi,%rdi
     movq %rdx,%rcx
 1:  cmpq $1,%rcx
@@ -569,7 +569,7 @@ _rush_asm_try_constant:
     jz 1f
     testl $1,FEATURES(%rdi)
     jz 1f
-    movq 24(%rdi),%rdx
+    movq RX_PAYLOAD(%rdi),%rdx
     movq %rdx,(%rsi)
     incl %eax
 1:  retq

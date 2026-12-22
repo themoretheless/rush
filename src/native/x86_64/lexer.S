@@ -25,29 +25,7 @@ _rx_lex:
     movq %r14,8(%rsp)
     leaq (-4*STEP)(%rbx),%r15
     xorl %r12d,%r12d
-    cmpw $0x2123,(%rbx)       // Unix shebang, only at byte zero
-    je Lcomment
-    jmp Lscan
-Lspace:
-    cmpb $10,%al
-    je 1f
-    cmpb $32,%al
-    je 2f
-    cmpb $9,%al
-    je 2f
-    cmpb $13,%al
-    je 2f
-    // Internal module boundaries are only valid on the embedded tape.
-    // A testable import opens just that module, never its dependencies.
-    cmpq $0,STD_TOKENS(%r13)
-    je LlexError
-    cmpb $2,%al
-    ja LlexError
-    leal 3(%rax),%r12d
-    jmp 2f
-1:  callq Lnewline
-2:  incq %rbx
-    jmp Lscan
+    jmp LscanStart
 Lnewline:
     incl 32(%rsp)
     cmpl $4,%r12d
@@ -67,26 +45,6 @@ Lnewline:
     movl $TOK_SEMI,(%r14)
     addq $STEP,%r14
 3:  retq
-LblockComment:
-    addq $2,%rbx
-1:  cmpb $0,(%rbx)
-    je LlexError
-    cmpw $0x2f2a,(%rbx)
-    je 2f
-    cmpb $10,(%rbx)
-    jne 3f
-    callq Lnewline
-3:  incq %rbx
-    jmp 1b
-2:  addq $2,%rbx
-    jmp Lscan
-Lcomment:
-    incq %rbx
-    cmpb $10,(%rbx)
-    je Lscan
-    cmpb $0,(%rbx)
-    jne Lcomment
-    jmp Lend
 LlexDone:
     xorl %eax,%eax
     leave
@@ -287,54 +245,13 @@ Lintern:
     movq %r10,%rbx
     movl $TOK_IDENT,%eax
     jmp Ltoken
-// Literal data uses the same widened cells as runtime strings. One
-// readonly copy serves all calls and threads for the program lifetime.
-LscanString:
-    incq %rbx
-    movq POOL_END(%r13),%rdi
-    movq %rdi,8(%r14)
-    leaq 8(%rdi),%rdx
-    movq LIMIT(%r13),%rsi
-1:  cmpq %rsi,%rdx
-    jae LlexError
-    movzbl (%rbx),%eax
-    incq %rbx
-    testb %al,%al
-    jz LlexError
-    cmpb $34,%al
-    je 2f
-    cmpb $92,%al
-    jne 3f
-    // As on ARM64, an escaped quote stays inside the raw byte span.
-    movq %rax,(%rdx)
-    addq $8,%rdx
-    cmpq %rsi,%rdx
-    jae LlexError
-    movzbl (%rbx),%eax
-    testb %al,%al
-    jz LlexError
-    incq %rbx
-3:  cmpb $10,%al
-    jne 4f
-    incl 24(%rsp)
-4:  movq %rax,(%rdx)
-    addq $8,%rdx
-    jmp 1b
-2:  leaq 8(%rdx),%rax
-    movq %rax,POOL_END(%r13)
-    subq %rdi,%rdx
-    shrq $3,%rdx
-    decq %rdx
-    movq %rdx,(%rdi)
-    movl $TK_STRING,%eax
-    jmp Ltoken
 Linteger:
     movq %rax,8(%r14)
     movq %rcx,%rbx
     movl $TOK_INT,%eax
     jmp LnumberEnd
 
-Lfloat:
+LconvertFloat:
     // Keep user source intact for dbg/assert. Unused position entries
     // provide eight bytes per remaining source byte, including this token.
     // Embedded modules need no spans and may still compact in place.
@@ -348,7 +265,7 @@ Lfloat:
     addq SPANS(%r13),%rdi
 3:  movq %rdi,%r10
 1:  lodsb
-    cmpb $95,%al
+    cmpb $(LEX_SEPARATOR),%al
     je 2f
     stosb
 2:  cmpq %rcx,%rsi

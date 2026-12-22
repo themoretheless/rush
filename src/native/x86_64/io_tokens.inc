@@ -35,57 +35,7 @@ LrawPass:
     xorl %r14d,%r14d
     movq $0,16(%rbp)
     movq %r15,%rbx
-    cmpw $0x2123,(%rbx)
-    je Lcomment
-    jmp Lscan
-Lspace:
-    cmpb $10,%al
-    jne 1f
-    movq $128,16(%rbp)
-    jmp 2f
-1:  cmpb $32,%al
-    je 2f
-    cmpb $9,%al
-    je 2f
-    cmpb $13,%al
-    jne LlexError
-2:  incq %rbx
-    jmp Lscan
-Lcomment:
-    incq %rbx
-    cmpq %r12,%rbx
-    jae Lend
-    cmpb $10,(%rbx)
-    jne Lcomment
-    jmp Lscan
-LblockComment:
-    addq $2,%rbx
-1:  cmpq %r12,%rbx
-    jae LlexError
-    cmpw $0x2f2a,(%rbx)
-    je 3f
-    cmpb $10,(%rbx)
-    jne 2f
-    movq $128,16(%rbp)
-2:  incq %rbx
-    jmp 1b
-3:  addq $2,%rbx
-    jmp Lscan
-LscanString:
-    incq %rbx
-    movq %rbx,8(%rbp)
-1:  cmpq %r12,%rbx
-    jae LlexError
-    cmpb $34,(%rbx)
-    je 3f
-    cmpb $92,(%rbx)
-    jne 2f
-    incq %rbx
-2:  incq %rbx
-    jmp 1b
-3:  incq %rbx
-    movl $TOK_STRING,%eax
-    jmp LrawEmit
+    jmp LscanStart
 Lmatched:
     movzbl (%r8),%eax
     movq %rsi,%rbx
@@ -99,13 +49,6 @@ Lintern:
 Linteger:
     movl $TOK_INT,%eax
     movq %rcx,%rbx
-    jmp LrawEmit
-Lfloat:
-    movq %rcx,%rbx
-    subq 8(%rbp),%rcx
-    cmpq $63,%rcx
-    ja LlexError
-    movl $TOK_FLOAT,%eax
     jmp LrawEmit
 Lend:
     cmpq %r12,%rbx              // an interior NUL outside trivia is invalid

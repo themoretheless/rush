@@ -22,6 +22,11 @@
 #define K_MEM 2                 // frame slot
 #define K_FLAGS 3               // condition code of a comparison just emitted
 #define K_JUMP 4                // jumps when true << 32 | jumps when false
+#define K_SAVED 5               // pending left operand, becomes K_MEM after RHS
+
+#define X_INTS 11
+#define X_FLOATS 14
+#define X_FRAME_SLOTS 64        // Lprologue reserves 512 bytes
 
 // Condition codes are those of jcc and setcc. Equality of floats takes two.
 #define CC_FEQ 16
@@ -81,6 +86,7 @@
 #define X_CALLS (X_ARGS + ARG_LIMIT*ARG_SIZE)   // 1 = a function was written out
 #define X_FUSED_CODE (X_CALLS + 4)       // 1 = the code needs FMA3
 #define X_FIXUPS (X_CALLS + 8)           // relocations in front of the loop
+#define X_SPILL_TOP (X_FIXUPS + 4)       // first saved slot, -1 before retry
 #define X_REFS (X_CALLS + 16)            // slots whose references are checked
 #define X_END (X_CALLS + 24)
 #define X_SIZE ((X_END + 15) & -16)

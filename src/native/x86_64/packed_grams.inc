@@ -1,8 +1,7 @@
 // Index one record per call, following kernels/grams.inc. The state table
 // contains either just last-end markers or three planes of equal length
 // (markers, union masks and packed representative offset/prefix pairs).
-.globl _rush_asm_u8_gram_add
-_rush_asm_u8_gram_add:
+RUSH_ENTRY(rush_asm_u8_gram_add)
     CHECK(%rdi,1,LbyteError)
     CHECK(%r9,8,LbyteError)
     CHECK(8(%rsp),8,LbyteError)

@@ -2,8 +2,7 @@
 // conversion between layouts. The C ABI uses packed bytes, while the JIT
 // represents both buffer and string bytes in the low byte of 8-byte slots.
 .p2align 4
-.globl _rush_asm_u8_count_records
-_rush_asm_u8_count_records:
+RUSH_ENTRY(rush_asm_u8_count_records)
     CHECK(%rdi,1,LrecordsZero)
     cmpq BUF_LEN_OFF(%rdi),%rsi
     cmovgq BUF_LEN_OFF(%rdi),%rsi
@@ -11,8 +10,7 @@ _rush_asm_u8_count_records:
     movl $1,%r9d
     jmp LrecordsBegin
 
-.private_extern _rx_count_records
-_rx_count_records:
+RUSH_LOCAL_ENTRY(rx_count_records)
     cmpq (%rdi),%rsi
     cmovgq (%rdi),%rsi
     movq BUF_DATA(%rdi),%rdi

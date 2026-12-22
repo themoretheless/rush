@@ -1,8 +1,8 @@
 // Packed CRC32C uses the same reflected steps as the JIT's checksum.inc.
 // A cold CPUID selects the SSE4.2 path, with the nibble table on older
 // CPUs. Concurrent first calls can only store the same aligned word.
-.zerofill __DATA,__bss,LpackedCrcMode,4,2
-.const
+RUSH_ZERO_WORD(LpackedCrcMode)
+RUSH_CONST
 .p2align 4
 LpackedNibbles:
 #include "checksum_table.inc"
@@ -42,8 +42,7 @@ LpackedCrcWord:
     .endr
     retq
 
-.globl _rush_asm_u8_hash
-_rush_asm_u8_hash:
+RUSH_ENTRY(rush_asm_u8_hash)
     CHECK(%rdi,1,LpackedZero)
     SPAN(%rdi,%rsi,%rdx,%rax,LpackedZero)
     addq BUF_DATA_OFF(%rdi),%rsi
@@ -51,15 +50,13 @@ _rush_asm_u8_hash:
     movq %rdx,%rsi
     jmp LpackedHash
 
-.globl _rush_asm_str_hash
-_rush_asm_str_hash:
+RUSH_ENTRY(rush_asm_str_hash)
     testq %rdi,%rdi
     jle LpackedZero
     movq STR_LEN_OFF(%rdi),%rsi
     addq $STR_DATA_OFF,%rdi
 
-.globl _rush_crc32_hash
-_rush_crc32_hash:
+RUSH_ENTRY(rush_crc32_hash)
     testq %rsi,%rsi
     js LpackedZero
     jz LpackedHash

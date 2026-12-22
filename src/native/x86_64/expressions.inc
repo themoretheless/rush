@@ -354,10 +354,12 @@ Lident:
     jmp Lcall
 1:  movq 8(%r14),%rax
     NEXT
-    callq Llookup
+    callq LlookupValue
     testl %eax,%eax
     js 2f
     movl SLOTS+TYPE(%rbp,%rdx),%ecx
+    testl %ecx,%ecx
+    js LbatchIndex
     cmpl $LAMBDA_BASE,%ecx
     jae LlambdaCall
     callq Lload

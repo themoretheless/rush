@@ -25,6 +25,10 @@ LxNext:
     pushq %rdi
     pushq %rcx
     callq LxValue
+    cmpl $0,X_SPILL_TOP(%rbx)
+    js 1f
+    callq LxSaveLeft
+1:
     popq %rcx
     pushq %rax
     pushq %rdx
@@ -36,6 +40,12 @@ LxNext:
     popq %r12
     popq %rdx
     popq %rax
+    cmpl $K_SAVED,%eax
+    jne 1f
+    // No recursive parsing until this binary operation consumes the slot.
+    incl X_SPILL_TOP(%rbx)
+    movl $K_MEM,%eax
+1:
     callq LxSetLeft
     popq %rax
     movl %eax,X_OP(%rbx)

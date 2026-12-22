@@ -104,6 +104,10 @@ LhostTarget:
     incl %edx
     cmpq %rcx,%rax
     je LrefFixed
+    leaq _rx_ct_is_cancelled(%rip),%rcx
+    movl $REF_CANCEL_CHECK,%edx
+    cmpq %rcx,%rax
+    je LrefFixed
     movl $REF_IO,%edx
     leaq _rx_io_table(%rip),%rcx
 1:  cmpq $0,(%rcx)

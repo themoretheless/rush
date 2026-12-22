@@ -1,3 +1,4 @@
+#include "object_format.inc"
 #include "layout.inc"
 
 // Packed RushAsmBuf descriptors belong to the caller. Unlike native
@@ -88,18 +89,15 @@ LcheckOverlap:
 #define SPAN(buf,off,n,tmp,fail) movq BUF_LEN_OFF(buf),tmp ; subq off,tmp ; jb fail ; cmpq n,tmp ; jb fail
 #define DISJOINT(a,b,fail) movq a,%r10 ; movq b,%r11 ; callq LcheckOverlap ; jc fail
 
-.globl _rush_io_ramp64
-_rush_io_ramp64:
+RUSH_ENTRY(rush_io_ramp64)
     CHECK(%rdi,8,Linvalid)
     jmp Lramp64
-.globl _rush_io_concat8
-_rush_io_concat8:
+RUSH_ENTRY(rush_io_concat8)
     CHECK(%rdi,1,Linvalid)
     CHECK(%rdx,1,Linvalid)
     CHECK(%rcx,8,Linvalid)
     jmp Lconcat8
-.globl _rush_io_gather8
-_rush_io_gather8:
+RUSH_ENTRY(rush_io_gather8)
     CHECK(%rdi,1,Linvalid)
     CHECK(%rsi,8,Linvalid)
     CHECK(%rdx,8,Linvalid)
@@ -107,13 +105,11 @@ _rush_io_gather8:
     CHECK(8(%rsp),8,Linvalid)
     CHECK(16(%rsp),8,Linvalid)
     jmp Lgather8
-.globl _rush_io_token8
-_rush_io_token8:
+RUSH_ENTRY(rush_io_token8)
     CHECK(%rdi,1,Linvalid)
     CHECK(%rcx,1,Linvalid)
     jmp Ltoken8
-.globl _rush_io_words8
-_rush_io_words8:
+RUSH_ENTRY(rush_io_words8)
     CHECK(%rdi,1,Linvalid)
     CHECK(%rcx,8,Linvalid)
     jmp Lwords8

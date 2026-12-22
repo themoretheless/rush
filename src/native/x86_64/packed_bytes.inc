@@ -2,8 +2,7 @@ LpackedZero:
     xorl %eax,%eax
     retq
 
-.globl _rush_asm_u8_eq
-_rush_asm_u8_eq:
+RUSH_ENTRY(rush_asm_u8_eq)
     CHECK(%rdi,1,LpackedZero)
     testq %rcx,%rcx
     jle LpackedZero
@@ -26,8 +25,7 @@ _rush_asm_u8_eq:
     movzbl %al,%eax
     retq
 
-.globl _rush_asm_u8_write_str
-_rush_asm_u8_write_str:
+RUSH_ENTRY(rush_asm_u8_write_str)
     CHECK(%rdi,1,LbyteError)
     testq %rdx,%rdx
     jle LbyteError
@@ -56,8 +54,7 @@ _rush_asm_u8_write_str:
 
 // Format into the leaf red zone before checking capacity. Division by
 // ten uses the high product with ceil(2^67/10), including INT64_MIN.
-.globl _rush_asm_u8_write_int
-_rush_asm_u8_write_int:
+RUSH_ENTRY(rush_asm_u8_write_int)
     CHECK(%rdi,1,LbyteError)
     movq BUF_LEN_OFF(%rdi),%r8
     subq %rsi,%r8

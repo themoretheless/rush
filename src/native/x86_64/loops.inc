@@ -3,7 +3,6 @@
 #include "loops_expr.inc"
 
 #define X_NEXT_IS(kind) cmpl $kind,(%r14) ; jne Lx_bail ; NEXT
-#define X_INTS 11
 LxIntOrder: .byte 6,7,8,3,10,9,11,12,14,15,13
 #define X_INT_MASK 0xffc8       // all but rax, rcx, rdx, rsp and rbp
 #define X_FLOAT_MASK 0xfffc     // all but xmm0 and xmm1
@@ -24,6 +23,8 @@ LxReplace:
     pushq %r12
     subq $X_SIZE,%rsp
     movq %rsp,%rbx
+    movl $-1,%r9d
+LxAttempt:
     movq %rdi,%r8
     movl %eax,%edx
     movq %rbx,%rdi
@@ -33,6 +34,7 @@ LxReplace:
     movq %rsp,X_SP(%rbx)
     movq %r8,X_TOKEN(%rbx)
     movl %edx,X_FIXUPS(%rbx)
+    movl %r9d,X_SPILL_TOP(%rbx)
     movq %rsi,X_CODE(%rbx)
     movq %r15,X_CODE_END(%rbx)
     movq %r14,X_TOKEN_END(%rbx)
@@ -128,6 +130,24 @@ Lx_bail:
     popq %r12
     popq %rbx
 9:  retq
+
+// Only a shortage of temporaries merits another attempt. Discard the
+// speculative code and restart both passes with a clean register map.
+// The first version is still intact if the bounded retry also fails.
+LxPressure:
+    cmpl $0,X_SPILL_TOP(%rbx)
+    jns Lx_bail
+    movq X_SP(%rbx),%rsp
+    callq LxReset
+    movq X_TOKEN(%rbx),%rdi
+    movq X_CODE(%rbx),%rsi
+    movl X_FIXUPS(%rbx),%eax
+    movq X_TOKEN_END(%rbx),%r14
+    movq X_CODE_END(%rbx),%r15
+    movq X_SIZE(%rbx),%r12
+    movl $X_FRAME_SLOTS,%r9d
+    jmp LxAttempt
+
 // Ahead of time both versions stay: a test for FMA3, the new code, a jump
 // past the first version, the first version. rdi and rsi = start and end of
 // the first one, r15 = end of the new one.

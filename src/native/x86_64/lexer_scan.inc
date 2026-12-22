@@ -1,19 +1,31 @@
+#include "lexer/literals.inc"
 // Shared lexical rules for the JIT and the public token stream. The
 // compiler also recognizes intrinsic names and contextual tuple paths.
 // RAW_TOKENS stops at lexical spans, before interning or module loading.
-#define KEY(word,kind) OP(word,kind,0)
-#define OP(word,kind,bp) .byte kind,bp,8f-7f ; 7: .ascii word ; 8:
+// Table rows are kind, binding power, length, bytes. Only the parser
+// treats "type" as an identifier and uses the private readonly token.
 .const
 Lkeywords:
-    KEY("enum",TOK_KW_ENUM)
-    KEY("match",TOK_KW_MATCH)
-    KEY("as",TOK_KW_AS)
-    KEY("is",TOK_KW_IS)
+#define LEX_GROUP(n)
+#define LEX_END()
 #ifdef RAW_TOKENS
-    KEY("readonly",TOK_KW_READONLY)
-    KEY("type",TOK_KW_TYPE)
+#define LEX_WORD(n,k,...) .byte k,0,n,__VA_ARGS__
 #else
-    KEY("readonly",TK_READONLY)
+.macro lex_word size,kind,chars:vararg
+    .if \kind == TOK_KW_READONLY
+        .byte TK_READONLY,0,\size,\chars
+    .elseif \kind != TOK_KW_TYPE
+        .byte \kind,0,\size,\chars
+    .endif
+.endm
+#define LEX_WORD(n,k,...) lex_word n,k,__VA_ARGS__
+#endif
+#include "lexer/words.inc"
+#undef LEX_WORD
+#undef LEX_END
+#undef LEX_GROUP
+#ifndef RAW_TOKENS
+#define KEY(word,kind) .byte kind,0,8f-7f ; 7: .ascii word ; 8:
     KEY("call_tool",TK_TOOL)
     KEY("chan",TK_CHANNEL)
     KEY("send",TK_SEND)
@@ -36,94 +48,32 @@ Lkeywords:
     KEY("par_for",TK_PAR_FOR)
     KEY("par_chunks_mut",TK_CHUNKS)
     KEY("array",TK_ARRAY)
-#endif
-    KEY("impl",TOK_KW_IMPL)
-    KEY("trait",TOK_KW_TRAIT)
-    KEY("dyn",TOK_KW_DYN)
-    KEY("async",TOK_KW_ASYNC)
-    KEY("spawn",TOK_KW_SPAWN)
-    KEY("await",TOK_KW_AWAIT)
-    KEY("struct",TOK_KW_STRUCT)
-    KEY("for",TOK_KW_FOR)
-    KEY("in",TOK_KW_IN)
-#ifndef RAW_TOKENS
     KEY("i64_buf",TK_I64)
     KEY("f64_buf",TK_F64)
     KEY("u8_buf",TK_U8)
     KEY("f32_buf",TK_F32)
     KEY("str",TK_STR)
-#endif
-    KEY("fn",TOK_KW_FN)
-    KEY("let",TOK_KW_LET)
-    KEY("mut",TOK_KW_MUT)
-    KEY("if",TOK_KW_IF)
-    KEY("else",TOK_KW_ELSE)
-    KEY("while",TOK_KW_WHILE)
-    KEY("loop",TOK_KW_LOOP)
-    KEY("region",TOK_KW_REGION)
-    KEY("scope",TOK_KW_SCOPE)
-    KEY("return",TOK_KW_RETURN)
-    KEY("break",TOK_KW_BREAK)
-    KEY("continue",TOK_KW_CONTINUE)
-    KEY("true",TOK_KW_TRUE)
-    KEY("false",TOK_KW_FALSE)
-#ifndef RAW_TOKENS
     KEY("int",TK_INT_CAST)
     KEY("float",TK_FLOAT_CAST)
     KEY("asm",TK_ASM)
+#undef KEY
 #endif
     .byte 0
 Loperators:
-    KEY("..=",TOK_DOTDOT_EQ)
-    KEY("..",TOK_DOTDOT)
-    KEY(".",TOK_DOT)
-    KEY("[",TOK_LBRACKET)
-    KEY("]",TOK_RBRACKET)
-    KEY("<<=",TOK_SHL_EQ)
-    KEY(">>=",TOK_SHR_EQ)
-    KEY("=>",TOK_FAT_ARROW)
-    KEY("->",TOK_ARROW)
-    KEY("+=",TOK_PLUS_EQ)
-    KEY("-=",TOK_MINUS_EQ)
-    KEY("*=",TOK_STAR_EQ)
-    KEY("/=",TOK_SLASH_EQ)
-    KEY("%=",TOK_PERCENT_EQ)
-    KEY("&=",TOK_AMP_EQ)
-    KEY("|=",TOK_PIPE_EQ)
-    KEY("^=",TOK_CARET_EQ)
-    OP("||",TOK_OR,1)
-    OP("&&",TOK_AND,2)
-    OP("==",TOK_EQEQ,5)
-    OP("!=",TOK_NEQ,5)
-    OP("<=",TOK_LE,6)
-    OP(">=",TOK_GE,6)
-    OP("<<",TOK_SHL,8)
-    OP(">>",TOK_SHR,8)
-    OP("<",TOK_LT,6)
-    OP(">",TOK_GT,6)
-    OP("|",TOK_PIPE,7)
-    OP("&",TOK_AMP,4)
-    OP("^",TOK_CARET,3)
-    OP("+",TOK_PLUS,9)
-    OP("-",TOK_MINUS,9)
-    OP("*",TOK_STAR,10)
-    OP("/",TOK_SLASH,10)
-    OP("%",TOK_PERCENT,10)
-    KEY("(",TOK_LPAREN)
-    KEY(")",TOK_RPAREN)
-    KEY("{",TOK_LBRACE)
-    KEY("}",TOK_RBRACE)
-    KEY(":",TOK_COLON)
-    KEY(",",TOK_COMMA)
-    KEY(";",TOK_SEMI)
-    KEY("=",TOK_EQ)
-    KEY("!",TOK_BANG)
-    KEY("~",TOK_TILDE)
-    KEY("?",TOK_QUESTION)
+#define LEX_HEAD(a) .set LopFirst,a
+#define LEX_ONE(k,p) .byte k,p,1,LopFirst
+#define LEX_PAIR(b,k,p) .byte k,p,2,LopFirst,b
+#define LEX_CHAIN(b,k,p,c,t,q) .byte t,q,3,LopFirst,b,c ; LEX_PAIR(b,k,p)
+#include "lexer/operators.inc"
+#undef LEX_CHAIN
+#undef LEX_PAIR
+#undef LEX_ONE
+#undef LEX_HEAD
     .byte 0
-#undef KEY
-#undef OP
 .text
+LscanStart:
+    cmpw $0x2123,(%rbx)       // Unix shebang, only at byte zero
+    je Lcomment
 Lscan:
     movzbl (%rbx),%eax
     testl %eax,%eax
@@ -141,7 +91,7 @@ Lscan:
 #else
     movq %rbx,8(%rbp)
 #endif
-    cmpb $34,%al
+    cmpb $(LEX_QUOTE),%al
     je LscanString
     leal -48(%rax),%ecx
     cmpl $9,%ecx
@@ -151,6 +101,59 @@ Lscan:
     leaq Loperators(%rip),%r8
     xorl %r9d,%r9d
     jmp Lmatch
+// The compiler owns a NUL-terminated source. A raw comment may contain
+// NULs, so only the explicit end counts. Both copies have lookahead space.
+#ifdef RAW_TOKENS
+#define LEX_AT_END(label) cmpq %r12,%rbx ; jae label
+#define LEX_NEWLINE movq $128,16(%rbp)
+#else
+#define LEX_AT_END(label) cmpb $0,(%rbx) ; je label
+#define LEX_NEWLINE callq Lnewline
+#endif
+Lspace:
+    cmpb $10,%al
+    je 1f
+    cmpb $32,%al
+    je 2f
+    cmpb $9,%al
+    je 2f
+    cmpb $13,%al
+    je 2f
+#ifndef RAW_TOKENS
+    // Internal module boundaries are valid only on the embedded tape.
+    cmpq $0,STD_TOKENS(%r13)
+    je LlexError
+    cmpb $2,%al
+    ja LlexError
+    leal 3(%rax),%r12d
+    jmp 2f
+#else
+    jmp LlexError
+#endif
+1:  LEX_NEWLINE
+2:  incq %rbx
+    jmp Lscan
+Lcomment:
+    incq %rbx
+    LEX_AT_END(Lend)
+    cmpb $10,(%rbx)
+    jne Lcomment
+    jmp Lscan
+LblockComment:
+    addq $2,%rbx
+1:  LEX_AT_END(LlexError)
+    cmpw $0x2f2a,(%rbx)
+    je 3f
+    cmpb $10,(%rbx)
+    jne 2f
+    LEX_NEWLINE
+2:  incq %rbx
+    jmp 1b
+3:  addq $2,%rbx
+    jmp Lscan
+#undef LEX_AT_END
+#undef LEX_NEWLINE
+
 Lletter:
     cmpb $95,%al
     je 1f
@@ -215,19 +218,21 @@ Lnumber:
     jne 2f
     movb 1(%rcx),%dl
     orb $32,%dl
-    cmpb $120,%dl
+.macro lex_radix_prefix suffix, base, shift
+    cmpb $\suffix,%dl
     jne 1f
-    movl $16,%r8d
+    movl $\base,%r8d
     jmp 3f
-1:  cmpb $98,%dl
-    jne 2f
-    movl $2,%r8d
+1:
+.endm
+    lex_radices lex_radix_prefix
+    jmp 2f
 3:  addq $2,%rcx
 2:  xorl %eax,%eax
     xorl %r9d,%r9d
 Ldigits:
     movzbl (%rcx),%edx
-    cmpl $95,%edx
+    cmpl $(LEX_SEPARATOR),%edx
     je 2f
     subl $48,%edx
     cmpl $9,%edx
@@ -240,10 +245,8 @@ Ldigits:
     ja LdigitsEnd
     addl $10,%edx
 1:  cmpl %r8d,%edx
-#ifdef RAW_TOKENS
-    jae LdigitsEnd
-#else
     jae LlexError
+#ifndef RAW_TOKENS
     imulq %r8,%rax
     addq %rdx,%rax
 #endif
@@ -277,12 +280,12 @@ LdigitsEnd:
 #endif
     movb (%rcx),%dl
     orb $32,%dl
-    cmpb $101,%dl
+    cmpb $(LEX_EXPONENT),%dl
     jne Lfloat
     jmp Lexponent
 2:  movb (%rcx),%dl
     orb $32,%dl
-    cmpb $101,%dl
+    cmpb $(LEX_EXPONENT),%dl
     je Lexponent
     jmp Linteger
 Lexponent:
@@ -318,9 +321,88 @@ LdecimalDigits:
     ja LlexError
 1:  incq %rcx
     movzbl (%rcx),%edx
-    cmpl $95,%edx
+    cmpl $(LEX_SEPARATOR),%edx
     je 1b
     subl $48,%edx
     cmpl $9,%edx
     jbe 1b
     retq
+
+// Tokens expose byte offsets in raw mode. JIT mode materializes the raw
+// spelling once, directly in the checked, read-only literal pool.
+LscanString:
+    incq %rbx
+#ifdef RAW_TOKENS
+    movq %rbx,8(%rbp)
+#else
+    movq POOL_END(%r13),%rdi
+    movq %rdi,8(%r14)
+    leaq 8(%rdi),%rdx
+    movq LIMIT(%r13),%rsi
+#endif
+.macro lex_string_read
+#ifdef RAW_TOKENS
+    cmpq %r12,%rbx
+    jae LlexError
+    movzbl (%rbx),%eax
+#else
+    cmpq %rsi,%rdx
+    jae LlexError
+    movzbl (%rbx),%eax
+    testb %al,%al
+    jz LlexError
+#endif
+    incq %rbx
+.endm
+.macro lex_string_end byte, label
+    cmpb $\byte,%al
+    je \label
+.endm
+.macro lex_string_plain byte, label
+    cmpb $\byte,%al
+    jne \label
+.endm
+.macro lex_string_save
+#ifndef RAW_TOKENS
+    movq %rax,(%rdx)
+    addq $(8),%rdx
+#endif
+.endm
+.macro lex_string_append
+#ifndef RAW_TOKENS
+    cmpb $(10),%al
+    jne 4f
+    incl 24(%rsp)
+4:  lex_string_save
+#endif
+.endm
+.macro lex_string_repeat label
+    jmp \label
+.endm
+#include "lexer/quoted.inc"
+#ifdef RAW_TOKENS
+    movl $TOK_STRING,%eax
+    jmp LrawEmit
+#else
+    leaq 8(%rdx),%rax
+    movq %rax,POOL_END(%r13)
+    subq %rdi,%rdx
+    shrq $3,%rdx
+    decq %rdx
+    movq %rdx,(%rdi)
+    movl $TK_STRING,%eax
+    jmp Ltoken
+#endif
+
+Lfloat:
+    movq %rcx,%rdx
+    subq %rbx,%rdx
+    cmpq $(LEX_FLOAT_MAX),%rdx
+    ja LlexError
+#ifdef RAW_TOKENS
+    movq %rcx,%rbx
+    movl $TOK_FLOAT,%eax
+    jmp LrawEmit
+#else
+    jmp LconvertFloat
+#endif

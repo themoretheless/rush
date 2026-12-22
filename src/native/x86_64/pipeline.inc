@@ -5,7 +5,19 @@
 #define PR_FLAGS 32
 #define PR_END   40
 #define PR_SIZE  48
-// Fuse both sources into one loop. The second private slot is the
+#define STAGE_PAR 12
+#define STAGE_CANCEL 13
+#define STAGE_ANY 14
+#define STAGE_FIRST 15
+#define STAGE_ALL 16
+#define PIPE_PAR 0xff
+#define PIPE_CANCEL 0xff00
+#define PIPE_BUFFER 0xff0000
+#define PIPE_CONTROLS 0x1000000
+#define PIPE_SERIAL 0x2000000
+#define PIPE_MAPPED 0x4000000
+#define PIPE_WINDOW 0x8000000
+// Fuse sources into one loop. The second private slot is the
 // exclusive upper bound for a range or the evaluated buffer descriptor.
 LbufferPipeline:
     NEXT
@@ -14,7 +26,6 @@ LbufferPipeline:
     movl FEATURES(%r13),%eax
     andl $RX_CHUNK,%eax
     pushq %rax
-    orl $RX_CHUNK,FEATURES(%r13)
     callq Lpipeline
     popq %rax
     andl $~RX_CHUNK,FEATURES(%r13)
@@ -42,9 +53,8 @@ LrangePipeline:
     END
     movl %ebx,%eax
     callq Lstore
-    callq LparallelPlan
     movl $TY_RANGE,%r12d
-    jmp LpipelineStart
+    jmp LpipelinePlan
 Lpipeline:
     andl $~RX_LOCAL,FEATURES(%r13)
     GUARD
@@ -118,23 +128,25 @@ Lpipeline:
     addq $PR_SIZE,%rsp
     pushq %rax                  // done_jmp patch site (saved across LpipelineStart)
     xorl %eax,%eax              // serial fallback planner (no parallel overhead)
+    xorl %esi,%esi
     xorl %r12d,%r12d
     jmp LpipelineStartPeriodic
 6:  addq $PR_SIZE,%rsp
-    callq LparallelPlan
     xorl %r12d,%r12d
-    jmp LpipelineStart
+    jmp LpipelinePlan
 LpipelineBuffer:
     REQUIRE(TOK_LPAREN)
+    // LstdBuiltin matched the entire interned name before borrowing.
+    cmpb $116,(%rdx)           // tensor_iter
+    je LtensorPipeline
     callq Lexpr
     REQUIRE(TOK_RPAREN)
     andl $~TY_CONST,%r12d
-    leal -TY_I64_BUF(%r12),%eax
-    cmpl $(TY_U8_BUF-TY_I64_BUF),%eax
-    jbe 1f
-    cmpl $TY_F32_BUF,%r12d
-    jne _rx_reject
-1:  callq LvalidateSpan
+    callq LpipelineValidateBuffer
+    callq LprepareWindow
+LpipelineBound:
+    // Borrow after evaluating the source once. This lets a factory produce
+    // the source while keeping calls and transfers forbidden in the stages.
     leal 1(%rbx),%eax
     callq Lstore
     BEGIN
@@ -142,10 +154,33 @@ LpipelineBuffer:
     END
     movl %ebx,%eax
     callq Lstore
-    xorl %eax,%eax            // the range partitioner requires scalar bounds
+    // The source is already borrowed. Evaluate synchronous initializers
+    // under the same transfer/escape restrictions as a scoped helper.
+    movl FEATURES(%r13),%eax
+    andl $RX_LOCKED,%eax
+    pushq %rax
+    orl $RX_LOCKED,FEATURES(%r13)
+    callq LprepareControls
+    popq %rax
+    andl $~RX_LOCKED,FEATURES(%r13)
+    orl %eax,FEATURES(%r13)
+    orl $RX_CHUNK,FEATURES(%r13)
+    testq %r12,%r12
+    js LwindowPlan
+    testl $PIPE_PAR,%esi
+    jz 2f
+    jmp 1f
+LpipelinePlan:
+    callq LprepareControls
+1:  testl $PIPE_SERIAL,%esi
+    jnz 2f
+    callq LparallelPlan
+    jmp LpipelineStart
+2:  xorl %eax,%eax
 LpipelineStart:
     pushq $0                    // no periodic done_jmp patch site
 LpipelineStartPeriodic:
+    pushq %rsi                // prepared pipeline controls, or zero
     pushq %r14                // first pipe, before any map or filter
     pushq %rax
     BEGIN
@@ -159,10 +194,14 @@ LpipelineStartPeriodic:
     pushq %r12
     leal 1(%rbx),%eax
     callq Lload
-    cmpl $0,(%rsp)
+    testl $PIPE_BUFFER,40(%rsp)
+    jnz 1f
+    cmpq $0,(%rsp)
     je 1f
-    cmpl $TY_RANGE,(%rsp)
-    je 1f
+    // Ranges and tensors both store a scalar bound. For a tensor the
+    // source tag is the address of the inline layout helper (> TY_RANGE).
+    cmpq $TY_RANGE,(%rsp)
+    jae 1f
     testl $RX_TRACK,FEATURES(%r13)
     jz 1f
     BEGIN
@@ -175,8 +214,10 @@ LpipelineStartPeriodic:
     movl %ebx,%eax
     callq Lload
     popq %rdx
-    cmpl $TY_RANGE,%edx
-    je LpipelineRangeRead
+    testl $PIPE_BUFFER,32(%rsp)
+    jnz LpipelineRangeRead
+    cmpq $TY_RANGE,%rdx
+    jae LpipelineRangeRead
     testl %edx,%edx
     jnz LpipelineRead
     BEGIN
@@ -193,11 +234,32 @@ LpipelineRangeRead:
     END
     callq Lhole
     pushq %rax
+    testq %rdx,%rdx
+    js LwindowIndex
     BEGIN
     movq %rax,%rcx
     END
-    leal 3(%rbx),%eax
+    pushq %rdx
+    movzbl 50(%rsp),%eax      // private slot + 1 for a windowed buffer
+    testl %eax,%eax
+    jz 1f
+    decl %eax
     callq Lload
+    popq %rdx
+    BEGIN
+    xchgq %rax,%rcx
+    END
+    testl $RX_TRACK,FEATURES(%r13)
+    jz LpipelineBufferElement
+    BEGIN
+    LIVE_SPAN(%rcx)
+    END
+    jmp LpipelineBufferElement
+1:  leal 3(%rbx),%eax
+    callq Lload
+    popq %rdx
+    cmpq $TY_RANGE,%rdx
+    ja LtensorRead
     BEGIN
     imulq RX_STEP(%rax),%rcx
     addq RX_START(%rax),%rcx
@@ -212,6 +274,7 @@ LpipelineRead:
     END
     callq Lhole
     pushq %rax
+LpipelineBufferElement:
     movl %edx,%eax
     callq LindexType
     testl $RX_VIEWS,FEATURES(%r13)
@@ -230,12 +293,31 @@ LpipelineStages:
     movq (%rsp),%rax
     movl $0,(%rax)
     pushq $0                  // backwards chain of failed filter conditions
+    movzbl 49(%rsp),%eax
+    testl %eax,%eax
+    jz Lstage
+    callq LcancelProbe
 Lstage:
     REQUIRE(TOK_PIPE)
     movq 8(%r14),%rdx
     REQUIRE(TOK_IDENT)
     REQUIRE(TOK_LPAREN)
     callq LstageKind
+    testq %r12,%r12
+    js LwindowMap
+    cmpl $STAGE_ANY,%eax
+    jae LearlyStage
+    cmpl $STAGE_PAR,%eax
+    jae LconfigStage
+    cmpl $6,%eax
+    jb 3f
+    cmpl $7,%eax
+    ja 3f
+    testl $PIPE_CONTROLS,48(%rsp)
+    jnz LconfigStage
+3:
+    cmpl $11,%eax
+    je LcollectStage
     cmpl $6,%eax
     jae LstatefulStage
     cmpl $2,%eax
@@ -244,6 +326,8 @@ Lstage:
     // the x86 planner falls back to a serial loop for these captures.
     cmpl $4,%eax
     jb 2f
+    testl $PIPE_WINDOW,48(%rsp)
+    jnz _rx_reject
     leaq -(3*STEP)(%r14),%rcx
     cmpq 40(%rsp),%rcx
     je 2f
@@ -254,23 +338,17 @@ Lstage:
     movl $1,%eax
     callq Lint
     jmp Lreduce
-1:  andl $~RX_LOCAL,FEATURES(%r13) // callbacks may allocate per item
+1:
+LpipelineLambda:
+    andl $~RX_LOCAL,FEATURES(%r13) // callbacks may allocate per item
     pushq %rax
     movq 8(%r14),%rax
     REQUIRE(TOK_IDENT)
     REQUIRE(TOK_FAT_ARROW)
-    movl NSLOTS(%rbp),%ecx
-    cmpl $64,%ecx
-    jae _rx_reject
-    incl NSLOTS(%rbp)
-    btsq %rcx,LIVE(%rbp)
-    movl %ecx,%edi
-    shll $4,%edi
-    movq %rax,SLOTS(%rbp,%rdi)
-    movl %r12d,SLOTS+TYPE(%rbp,%rdi)
-    movl %ecx,%eax
+    callq LpipelineParameter
     pushq %rax
     callq Lstore
+LpipelineLambdaBody:
     incl STAGE_DEPTH(%rbp)
     cmpl $TOK_LBRACE,(%r14)
     jne 2f
@@ -283,10 +361,17 @@ Lstage:
     REQUIRE(TOK_RPAREN)
     popq %r8
     popq %rax
-    movq 56(%rsp),%rcx
+    movq 64(%rsp),%rcx
     movq %rcx,LIVE(%rbp)
+    testl $PIPE_WINDOW,48(%rsp)
+    jz 4f
+    cmpl $TY_FLOAT,%r12d
+    ja _rx_reject
+4:
     testl %eax,%eax
     jz Lstage
+    cmpl $STAGE_ALL,%eax
+    je LallPredicate
     cmpl $TY_FLOAT,%r12d
     ja _rx_reject
     pushq %r8
@@ -297,6 +382,24 @@ Lstage:
     callq LarmLink
     movl %r8d,%eax
     callq Lload
+    jmp Lstage
+// A stage parameter always shadows enclosing locals. Never reuse a row
+// from the outer scope, even when the value types happen to match.
+LpipelineParameter:
+    movq %rax,%rdx
+    callq LstagePrivate
+    btsq %rax,LIVE(%rbp)
+    movl %eax,%edi
+    shll $4,%edi
+    movq %rdx,SLOTS(%rbp,%rdi)
+    movl %r12d,SLOTS+TYPE(%rbp,%rdi)
+    retq
+LconfigStage:
+    testl $PIPE_CONTROLS,48(%rsp)
+    jz _rx_reject
+    movq %r14,%r8
+    callq LskipConfig
+    movq %r8,%r14
     jmp Lstage
 Lreduce:
     REQUIRE(TOK_RPAREN)
@@ -342,13 +445,16 @@ LreduceStore:
     addq $24,%rsp
     popq %r8
     addq $8,%rsp
+    popq %rdi
     popq %rsi                   // optional periodic done_jmp patch site
     popq LIVE(%rbp)
     pushq %rsi
+    pushq %rdi
     pushq %rdx
     leal 2(%rbx),%eax
     callq Lload
     popq %r12
+    popq %rdi
     testq %r8,%r8
     jz 1f
     movq %r8,%rax
@@ -361,9 +467,100 @@ LreduceStore:
 2:  popq %rbx
     retq
 
-// Exact interned names. Map/filter are 0/1, sum/count are 2/3 and
-// par_sum/par_count are 4/5. The planner and emitter share this dispatch.
+LpipelineValidateBuffer:
+    leal -TY_I64_BUF(%r12),%eax
+    cmpl $(TY_U8_BUF-TY_I64_BUF),%eax
+    jbe LvalidateSpan
+    cmpl $TY_F32_BUF,%r12d
+    jne _rx_reject
+    jmp LvalidateSpan
+
+// Initialize the destination once (including empty sources). The output
+// cursor advances only for accepted elements, independently of the source.
+LcollectStage:
+    pushq %rax
+    pushq %r12
+    callq LstageSwitch
+    callq Lgroup
+    callq LpipelineValidateBuffer
+    movl %r12d,%eax
+    callq LbufferElementType
+    cmpl (%rsp),%eax
+    jne _rx_reject
+    callq LstagePrivate
+    movq %rax,(%rsp)
+    callq Lstore
+    callq LstageSwitch
+    popq %rax
+    movq %r12,(%rsp)
+    BEGIN
+    movq %rax,%rsi
+    END
+    callq Lload
+    testl $RX_TRACK,FEATURES(%r13)
+    jz 1f
+    BEGIN
+    LIVE_SPAN(%rax)
+    END
+1:  BEGIN
+    movq %rax,%rcx
+    END
+    leal 2(%rbx),%eax
+    callq Lload
+    popq %rdx
+    BEGIN
+    cmpq (%rcx),%rax
+    .byte 0x0f,0x83
+    END
+    callq Lhole
+    leaq 8(%rsp),%rdi
+    callq LarmLink
+    BEGIN
+    pushq %rax
+    pushq %rcx
+    END
+    callq LcheckedAddress
+    BEGIN
+    pushq %rax
+    movq %rsi,%rax
+    END
+    movl %edx,%eax
+    callq LpackElement
+    callq LstoreView
+    BEGIN
+    popq %rax
+    incq %rax
+    END
+    xorl %r12d,%r12d
+    jmp LreduceStore
+
+// Exact interned names. Map/filter are 0/1, sum/count are 2/3,
+// par_sum/par_count are 4/5 and collect_into is 11. The planner and
+// emitter share this dispatch.
 LstageKind:
+    cmpl $0x00796e61,(%rdx)     // any
+    jne 6f
+    movl $STAGE_ANY,%eax
+    retq
+6:  cmpl $0x006c6c61,(%rdx)     // all
+    jne 6f
+    movl $STAGE_ALL,%eax
+    retq
+6:  movabsq $0x7473726966,%rdi  // first
+    cmpq %rdi,(%rdx)
+    jne 6f
+    movl $STAGE_FIRST,%eax
+    retq
+6:  movabsq $0x6c65636e6163,%rdi // cancel
+    cmpq %rdi,(%rdx)
+    jne 6f
+    movl $STAGE_CANCEL,%eax
+    retq
+6:  cmpl $0x00726170,(%rdx)     // par
+    jne 5f
+    movl $STAGE_PAR,%eax
+    retq
+5:
     xorl %eax,%eax
     cmpl $0x0070616d,(%rdx)
     je 3f
@@ -372,7 +569,16 @@ LstageKind:
     cmpq %rdi,(%rdx)
     je 3f
     incl %eax
-    cmpl $0x5f726170,(%rdx)
+    movabsq $0x5f7463656c6c6f63,%rdi   // collect_into
+    cmpq %rdi,(%rdx)
+    jne 4f
+    cmpl $0x6f746e69,8(%rdx)
+    jne _rx_reject
+    cmpb $0,12(%rdx)
+    jne _rx_reject
+    movl $11,%eax
+    retq
+4:  cmpl $0x5f726170,(%rdx)
     jne 1f
     addq $4,%rdx
     addl $2,%eax
@@ -389,3 +595,5 @@ LstageKind:
 #include "periodic.inc"
 #include "stage_state.inc"
 #include "parallel.inc"
+#include "pipeline_control.inc"
+#include "pipeline_windows.inc"
