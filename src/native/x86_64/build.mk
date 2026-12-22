@@ -1,6 +1,7 @@
 XDIR := src/native/x86_64
 BUILD := build/x86_64
 XCC := clang -arch x86_64
+XAS := $(XCC) -include src/native/x86_64/text_start.inc -Isrc/compiler
 # Ordered LPT-first (largest translation units first) for parallel builds.
 CORE := $(addprefix $(BUILD)/,lexer.o compiler.o io.o report.o scheduler.o runtime.o emit.o diagnostics.o threads.o parallel.o session.o channel.o host.o json.o packed.o simd.o exec.o lazy_imports.o)
 .PHONY: all test test-all clean
@@ -8,7 +9,7 @@ all: $(BUILD)/rush $(BUILD)/aot_main.o $(BUILD)/librush_asm.a $(BUILD)/librush_a
 $(BUILD):
 	mkdir -p $@
 $(BUILD)/%.o: $(XDIR)/%.S | $(BUILD)
-	$(XCC) -Isrc/compiler -MMD -MP -MF $@.dep -DRUSH_VERSION='"$(shell cat VERSION)"' -c $< -o $@
+	$(XAS) -MMD -MP -MF $@.dep -DRUSH_VERSION='"$(shell cat VERSION)"' -c $< -o $@
 	mv -f $@.dep $(@:.o=.d)
 $(BUILD)/main.o: VERSION
 $(BUILD)/lexer.o $(BUILD)/probe-lexer.o: $(STD_SOURCES)
@@ -28,7 +29,7 @@ $(BUILD)/librush_asm.dylib: $(CORE)
 
 NATIVE_CASES := x64 native_x64 native_io native_numbers tuple record enum native_arrays native_io_more native_codegen native_types native_modules native_kernels native_diagnostics impl_ops_collections native_views native_region_scope native_parallel
 $(BUILD)/native-tests.o: tests/asm/native_x64.S $(addprefix tests/cases/,$(addsuffix .cases,$(NATIVE_CASES))) | $(BUILD)
-	$(XCC) -Isrc/compiler -MMD -MP -c $< -o $@
+	$(XAS) -MMD -MP -c $< -o $@
 $(BUILD)/test-static: $(BUILD)/native-tests.o $(BUILD)/librush_asm.a
 	$(XCC) $^ -o $@
 $(BUILD)/test-dynamic: $(BUILD)/native-tests.o $(BUILD)/librush_asm.dylib
@@ -88,7 +89,7 @@ include $(XDIR)/ownership_test.mk
 PROBES := -D_malloc=_rx_malloc_probe -D_calloc=_rx_calloc_probe -D_mmap=_rx_mmap_probe
 PROBE_CORE := $(patsubst $(BUILD)/%.o,$(BUILD)/probe-%.o,$(CORE))
 $(BUILD)/probe-%.o: $(XDIR)/%.S | $(BUILD)
-	$(XCC) -Isrc/compiler -MMD -MP $(PROBES) -c $< -o $@
+	$(XAS) -MMD -MP $(PROBES) -c $< -o $@
 $(BUILD)/bench-native: tests/asm/bench_x64.S $(PROBE_CORE)
 	$(XCC) -DRX_COUNT $^ -o $@
 $(BUILD)/bench-arena: tests/asm/bench_x64.S $(PROBE_CORE)
@@ -156,7 +157,7 @@ test-alloc: $(BUILD)/bench-arena
 
 # Force both retry paths without reducing the production code limit.
 $(BUILD)/short-runtime.o: $(XDIR)/runtime.S | $(BUILD)
-	$(XCC) -Isrc/compiler -MMD -MP -DSHORT_CODE=4096 -DSHORT_FNS=2 -c $< -o $@
+	$(XAS) -MMD -MP -DSHORT_CODE=4096 -DSHORT_FNS=2 -c $< -o $@
 $(BUILD)/rush-small: $(subst $(BUILD)/runtime.o,$(BUILD)/short-runtime.o,$(CLI_OBJECTS))
 	$(XCC) -Wl,-dead_strip $^ -o $@
 .PHONY: test-code-window

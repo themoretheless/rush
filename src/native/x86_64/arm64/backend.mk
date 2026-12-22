@@ -30,8 +30,8 @@ $(ARM_DIR)/%.list: $(ARM_DIR)/%.pp $(ARM_SRC)/backend.mk
 # Normalize the integrated assembler's canonical operands for the x86
 # macros. Relocations always address local compiler labels or identity
 # tokens from its own AOT symbol table. Preserve literal bytes verbatim.
-$(ARM_DIR)/backend.s: $(HOST_LISTS) $(HOST_LIB) $(XDIR)/checksum_table.inc $(ARM_SRC)/backend.mk
-	@cat $(HOST_LIB) >$@.tmp
+$(ARM_DIR)/backend.s: $(HOST_LISTS) $(XDIR)/text_start.inc $(HOST_LIB) $(XDIR)/checksum_table.inc $(ARM_SRC)/backend.mk
+	@cat $(XDIR)/text_start.inc $(HOST_LIB) >$@.tmp
 	@echo '.const' >>$@.tmp
 	@LC_ALL=C sed -nE 's/^[[:space:]]*\.quad[[:space:]]+(_rush_[a-zA-Z0-9_]+)$$/Ltarget\1: .byte 0/p' $(HOST_LISTS) | \
 	    LC_ALL=C sort -u | grep -vE 'Ltarget_rush_(period_reduce|sum_recurrence|io_mtl_view_[fi]64):' >>$@.tmp
