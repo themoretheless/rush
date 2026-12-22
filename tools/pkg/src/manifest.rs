@@ -126,15 +126,17 @@ pub fn parse_duration_secs(raw: &str) -> Result<u64, String> {
         return num
             .trim()
             .parse::<u64>()
-            .map(|v| v * 60)
-            .map_err(|_| format!("invalid minutes duration '{raw}'"));
+            .ok()
+            .and_then(|v| v.checked_mul(60))
+            .ok_or_else(|| format!("invalid minutes duration '{raw}'"));
     }
     if let Some(num) = trimmed.strip_suffix('h') {
         return num
             .trim()
             .parse::<u64>()
-            .map(|v| v * 3600)
-            .map_err(|_| format!("invalid hours duration '{raw}'"));
+            .ok()
+            .and_then(|v| v.checked_mul(3600))
+            .ok_or_else(|| format!("invalid hours duration '{raw}'"));
     }
     if let Some(num) = trimmed.strip_suffix('d') {
         return num
@@ -626,6 +628,11 @@ impl PackageManifest {
         if self.entry.is_empty() || self.entry.contains("..") || self.entry.starts_with('/') {
             errors.push(ManifestError::new(format!(
                 "entry '{}' must be a safe relative path",
+                self.entry
+            )));
+        } else if !self.entry.ends_with(".r") {
+            errors.push(ManifestError::new(format!(
+                "entry '{}' must be a Rush source file (.r)",
                 self.entry
             )));
         }
@@ -1573,6 +1580,26 @@ fn parse_quoted_str(raw: &str, line_no: usize) -> Result<String, ParseError> {
 mod tests {
     use super::*;
     use crate::hash::hash_bytes;
+
+    #[test]
+    fn entry_is_a_source_file() {
+        for (entry, ok) in [("src/lib.r", true), ("src/lib.txt", false), ("src", false)] {
+            let text = format!(
+                "[package]\nname = \"@acme/tool\"\nversion = \"1.0.0\"\nentry = \"{entry}\"\n"
+            );
+            let manifest = PackageManifest::parse(&text).unwrap();
+            assert_eq!(manifest.validate(true).is_ok(), ok, "{entry}");
+        }
+    }
+
+    #[test]
+    fn durations_do_not_wrap() {
+        assert_eq!(parse_duration_secs("30m"), Ok(1800));
+        assert_eq!(parse_duration_secs("72h"), Ok(259_200));
+        for raw in ["307445734561825861m", "5124095576030432h"] {
+            assert!(parse_duration_secs(raw).is_err(), "{raw}");
+        }
+    }
 
     #[test]
     fn parses_valid_manifest_and_validates_library_vs_root_rules() {

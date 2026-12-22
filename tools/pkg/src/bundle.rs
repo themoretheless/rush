@@ -185,6 +185,9 @@ impl fmt::Display for BundleError {
                 f,
                 "content hash mismatch for {package}@{version}: expected {expected}, got {actual}"
             ),
+            Self::MissingEntrypoint { package, entry } if entry.is_empty() => {
+                write!(f, "root package {package} is not in the resolved graph")
+            }
             Self::MissingEntrypoint { package, entry } => {
                 write!(f, "missing entrypoint '{entry}' in {package}")
             }
@@ -358,7 +361,8 @@ impl ModuleBundle {
                     })?
             };
 
-            if !files_ref.contains_key(&resolved.entry) {
+            // Only `.r` files become modules, so nothing else can be an entry
+            if !resolved.entry.ends_with(".r") || !files_ref.contains_key(&resolved.entry) {
                 return Err(BundleError::MissingEntrypoint {
                     package: resolved.id.clone(),
                     entry: resolved.entry.clone(),
@@ -1287,6 +1291,19 @@ mod tests {
         let m_pos = emitted.find("src/m_third.r").unwrap();
         let l_pos = emitted.find("src/lib.r").unwrap();
         assert!(z_pos < a_pos && a_pos < m_pos && m_pos < l_pos);
+    }
+
+    #[test]
+    fn missing_root_package_is_named_without_an_empty_path() {
+        let text = |entry: &str| {
+            BundleError::MissingEntrypoint {
+                package: PackageId::parse("@demo/app").expect("a valid id"),
+                entry: entry.into(),
+            }
+            .to_string()
+        };
+        assert_eq!(text(""), "root package @demo/app is not in the resolved graph");
+        assert_eq!(text("src/a.r"), "missing entrypoint 'src/a.r' in @demo/app");
     }
 
     #[test]

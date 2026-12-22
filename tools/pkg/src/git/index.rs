@@ -7,6 +7,7 @@ use crate::bundle::SourceProvider;
 use crate::core::{PackageId, Version};
 use crate::manifest::DependencySpec;
 use crate::resolver::{InMemoryIndex, IndexEntry, PackageIndex};
+use crate::sync::lock;
 
 use super::store::{
     BatchCatFile, GitStore, PackageFileMap, TagCommitRecord, TreeBlobEntry, WS_FLAG_MEMBER,
@@ -98,25 +99,22 @@ impl GitPackageIndex {
 
     /// Returns the last [`GitError`] encountered during index lookup, if any.
     pub fn take_last_error(&self) -> Option<GitError> {
-        self.last_error.lock().expect("mutex").take()
+        lock(&self.last_error).take()
     }
 
     fn record_error(&self, err: GitError) {
-        *self.last_error.lock().expect("mutex") = Some(err);
+        *lock(&self.last_error) = Some(err);
     }
 
     #[allow(clippy::result_large_err)]
     fn sync_repo_once(&self, url: &GitUrl) -> Result<PathBuf, GitError> {
         let key = url.canonical();
-        if let Some(mirror) = self.synced_repos.lock().expect("mutex").get(&key).cloned() {
+        if let Some(mirror) = lock(&self.synced_repos).get(&key).cloned() {
             return Ok(mirror);
         }
         let mirror = self.store.sync_repo(url)?;
         self.sync_count.fetch_add(1, Ordering::Relaxed);
-        self.synced_repos
-            .lock()
-            .expect("mutex")
-            .insert(key, mirror.clone());
+        lock(&self.synced_repos).insert(key, mirror.clone());
         Ok(mirror)
     }
 
@@ -127,7 +125,7 @@ impl GitPackageIndex {
         f: impl FnOnce(&mut BatchCatFile) -> Result<T, GitError>,
     ) -> Result<T, GitError> {
         let handle = {
-            let mut readers = self.batch_readers.lock().expect("mutex");
+            let mut readers = lock(&self.batch_readers);
             if let Some(existing) = readers.get(mirror) {
                 Arc::clone(existing)
             } else {
@@ -137,20 +135,26 @@ impl GitPackageIndex {
                 arc
             }
         };
-        let mut guard = handle.lock().expect("mutex");
+        let mut guard = match handle.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                // The thread that panicked may have left half an answer in the pipe
+                let mut guard = poisoned.into_inner();
+                *guard = BatchCatFile::spawn(mirror)?;
+                handle.clear_poison();
+                guard
+            }
+        };
         f(&mut guard)
     }
 
     #[allow(clippy::result_large_err)]
     fn ensure_repo_tags(&self, mirror: &Path) -> Result<Arc<Vec<TagCommitRecord>>, GitError> {
-        if let Some(existing) = self.repo_tags.lock().expect("mutex").get(mirror).cloned() {
+        if let Some(existing) = lock(&self.repo_tags).get(mirror).cloned() {
             return Ok(existing);
         }
         let loaded = Arc::new(self.store.list_all_tag_commits(mirror)?);
-        self.repo_tags
-            .lock()
-            .expect("mutex")
-            .insert(mirror.to_path_buf(), Arc::clone(&loaded));
+        lock(&self.repo_tags).insert(mirror.to_path_buf(), Arc::clone(&loaded));
         Ok(loaded)
     }
 
@@ -189,24 +193,13 @@ impl GitPackageIndex {
         oid: &GitOid,
     ) -> Result<Arc<Vec<TreeBlobEntry>>, GitError> {
         let key = (mirror.to_path_buf(), oid.clone());
-        if let Some(existing) = self
-            .commit_entries
-            .lock()
-            .expect("mutex")
-            .get(&key)
-            .cloned()
-        {
+        if let Some(existing) = lock(&self.commit_entries).get(&key).cloned() {
             return Ok(existing);
         }
-        let loaded = Arc::new(
-            self.with_batch(mirror, |batch| {
-                self.store.list_commit_entries_with_batch(oid, batch)
-            })?,
-        );
-        self.commit_entries
-            .lock()
-            .expect("mutex")
-            .insert(key, Arc::clone(&loaded));
+        let loaded = Arc::new(self.with_batch(mirror, |batch| {
+            self.store.list_commit_entries_with_batch(oid, batch)
+        })?);
+        lock(&self.commit_entries).insert(key, Arc::clone(&loaded));
         Ok(loaded)
     }
 
@@ -217,7 +210,7 @@ impl GitPackageIndex {
         oid: &GitOid,
     ) -> Result<Arc<Vec<WorkspaceManifestEntry>>, GitError> {
         let key = (mirror.to_path_buf(), oid.clone());
-        if let Some(existing) = self.ws_indexes.lock().expect("mutex").get(&key).cloned() {
+        if let Some(existing) = lock(&self.ws_indexes).get(&key).cloned() {
             return Ok(existing);
         }
         let loaded = match self.store.try_read_workspace_index_cache_only(oid) {
@@ -235,10 +228,7 @@ impl GitPackageIndex {
                 Arc::new(built)
             }
         };
-        self.ws_indexes
-            .lock()
-            .expect("mutex")
-            .insert(key, Arc::clone(&loaded));
+        lock(&self.ws_indexes).insert(key, Arc::clone(&loaded));
         Ok(loaded)
     }
 
@@ -308,12 +298,7 @@ impl GitPackageIndex {
 
     fn head_subdir_hint(&self, mirror: &Path, target_pkg: &PackageId) -> Option<String> {
         let entries_opt = {
-            let existing = self
-                .head_workspaces
-                .lock()
-                .expect("mutex")
-                .get(mirror)
-                .cloned();
+            let existing = lock(&self.head_workspaces).get(mirror).cloned();
             if let Some(cached) = existing {
                 cached
             } else {
@@ -333,10 +318,7 @@ impl GitPackageIndex {
                     .and_then(|s| s.trim().parse::<GitOid>().ok())
                 });
                 let loaded = oid_opt.and_then(|oid| self.workspace_index_once(mirror, &oid).ok());
-                self.head_workspaces
-                    .lock()
-                    .expect("mutex")
-                    .insert(mirror.to_path_buf(), loaded.clone());
+                lock(&self.head_workspaces).insert(mirror.to_path_buf(), loaded.clone());
                 loaded
             }
         };
@@ -358,8 +340,8 @@ impl GitPackageIndex {
         let pkg_name = dep.package.name();
 
         let mut entries = Vec::new();
-        let mut cache = self.cached_trees.lock().expect("mutex");
-        let mut lazy = self.lazy_locations.lock().expect("mutex");
+        let mut cache = lock(&self.cached_trees);
+        let mut lazy = lock(&self.lazy_locations);
 
         let mut record_entry = |entry: IndexEntry,
                                 maybe_files: Option<BTreeMap<String, Vec<u8>>>,
@@ -573,20 +555,12 @@ impl SourceProvider for GitPackageIndex {
         version: &Version,
     ) -> Option<BTreeMap<String, Vec<u8>>> {
         let key = (pkg.clone(), version.clone());
-        if let Some(files) = self.cached_trees.lock().expect("mutex").get(&key).cloned() {
+        if let Some(files) = lock(&self.cached_trees).get(&key).cloned() {
             return Some(files);
         }
-        let loc = self
-            .lazy_locations
-            .lock()
-            .expect("mutex")
-            .get(&key)
-            .cloned();
+        let loc = lock(&self.lazy_locations).get(&key).cloned();
         if let Some((mirror, sub, oid)) = loc {
-            let cached_entries = self
-                .commit_entries
-                .lock()
-                .expect("mutex")
+            let cached_entries = lock(&self.commit_entries)
                 .get(&(mirror.clone(), oid.clone()))
                 .cloned();
             #[allow(clippy::result_large_err)]
@@ -602,10 +576,7 @@ impl SourceProvider for GitPackageIndex {
             });
             match res {
                 Ok(files) => {
-                    self.cached_trees
-                        .lock()
-                        .expect("mutex")
-                        .insert(key, files.clone());
+                    lock(&self.cached_trees).insert(key, files.clone());
                     return Some(files);
                 }
                 Err(err) => {
@@ -614,5 +585,40 @@ impl SourceProvider for GitPackageIndex {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn poison<T: Send>(mutex: &Mutex<T>) {
+        std::thread::scope(|scope| {
+            let holder = scope.spawn(|| {
+                let _guard = mutex.lock();
+                panic!("poison the lock");
+            });
+            assert!(holder.join().is_err());
+        });
+        assert!(mutex.is_poisoned());
+    }
+
+    #[test]
+    fn a_panic_in_another_thread_does_not_spread() {
+        let dir = std::env::temp_dir().join(format!("rush-pkg-poison-{}", std::process::id()));
+        let index = GitPackageIndex::new(dir.join("cache"));
+        poison(&index.last_error);
+        assert!(index.take_last_error().is_none());
+
+        // A reader whose user panicked is replaced and works again
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).expect("a temporary directory");
+        run_git(Some(&repo), ["init", "-q"]).expect("git init");
+        index.with_batch(&repo, |_| Ok(())).expect("a reader");
+        let reader = Arc::clone(&lock(&index.batch_readers)[&repo]);
+        poison(&reader);
+        index.with_batch(&repo, |_| Ok(())).expect("a new reader");
+        assert!(!reader.is_poisoned());
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

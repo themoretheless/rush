@@ -399,10 +399,18 @@ pub fn synthesize_pseudo_version(
         .expect("valid pseudo-version prerelease");
 
     if let Some((ver, _)) = base {
+        // The next version up, carrying over when a component is already at its limit
+        let (major, minor, patch) = if let Some(patch) = ver.patch.checked_add(1) {
+            (ver.major, ver.minor, patch)
+        } else if let Some(minor) = ver.minor.checked_add(1) {
+            (ver.major, minor, 0)
+        } else {
+            (ver.major.saturating_add(1), 0, 0)
+        };
         return Version {
-            major: ver.major,
-            minor: ver.minor,
-            patch: ver.patch + 1,
+            major,
+            minor,
+            patch,
             pre: Some(pre),
         };
     }
@@ -780,5 +788,19 @@ mod tests {
         assert_eq!(pseudo.to_string(), "1.2.1-dev.5000.aaaaaaa");
         assert!(pseudo > base_ver);
         assert!(pseudo < "1.2.1".parse().unwrap());
+
+        // A component at its limit carries over instead of wrapping to an older version
+        for (base, next) in [
+            ("1.0.18446744073709551615", "1.1.0-dev.5000.aaaaaaa"),
+            (
+                "1.18446744073709551615.18446744073709551615",
+                "2.0.0-dev.5000.aaaaaaa",
+            ),
+        ] {
+            let base: Version = base.parse().unwrap();
+            let pseudo = synthesize_pseudo_version(Some((&base, &base_oid)), None, &oid, 5000);
+            assert_eq!(pseudo.to_string(), next);
+            assert!(pseudo > base);
+        }
     }
 }

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 
+use crate::sync::lock;
 use crate::api::{
     ApiDiffReport, ApiLeakError, BumpKind, SemverCheckError, check_private_dependency_leaks,
     diff_api, verify_version_bump,
@@ -778,7 +779,7 @@ impl LocalAndCasIndex {
 
     /// Takes the most recent deferred error recorded during [`PackageIndex::versions_for_dep`].
     pub fn take_last_error(&self) -> Option<OpsError> {
-        if let Some(err) = self.last_error.lock().expect("mutex").take() {
+        if let Some(err) = lock(&self.last_error).take() {
             return Some(err);
         }
         if let Some(err) = self
@@ -795,7 +796,7 @@ impl LocalAndCasIndex {
     }
 
     fn record_error(&self, err: OpsError) {
-        *self.last_error.lock().expect("mutex") = Some(err);
+        *lock(&self.last_error) = Some(err);
     }
 
     #[allow(clippy::result_large_err)]
@@ -840,9 +841,7 @@ impl LocalAndCasIndex {
         let content_hash = hash_source_tree(&files);
         let api_hash = extract_api_snapshot(&manifest, version.api_epoch(), &files).api_hash();
 
-        self.override_trees
-            .lock()
-            .expect("mutex")
+        lock(&self.override_trees)
             .insert((manifest.name.clone(), version.clone()), files);
 
         let source = if origin_prefix == "path" {
@@ -927,9 +926,7 @@ impl LocalAndCasIndex {
                 .map(|m| m.entry)
                 .unwrap_or_else(|| "src/lib.r".to_string());
 
-            self.override_trees
-                .lock()
-                .expect("mutex")
+            crate::sync::lock(&self.override_trees)
                 .insert((pkg.id.clone(), pkg.version.clone()), files);
 
             let public_deps = pkg
@@ -1083,10 +1080,7 @@ impl SourceProvider for LocalAndCasIndex {
         pkg: &PackageId,
         version: &Version,
     ) -> Option<BTreeMap<String, Vec<u8>>> {
-        if let Some(files) = self
-            .override_trees
-            .lock()
-            .expect("mutex")
+        if let Some(files) = lock(&self.override_trees)
             .get(&(pkg.clone(), version.clone()))
             .cloned()
         {

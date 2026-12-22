@@ -19,6 +19,7 @@ pub mod registry;
 pub mod resolver;
 pub mod store;
 pub mod surface;
+mod sync;
 
 pub use api::{
     ApiChange, ApiDiffReport, ApiLeakError, ApiSnapshot, BumpKind, ExportedItem, FieldSpec,
