@@ -106,6 +106,25 @@ fn run_extra_linq_tests(nums: Vec<int>, users: Vec<User>, depts: Vec<DeptInfo>) 
     if flt_asc.get(0) > 1.21 || flt_asc.get(2) < 3.49 { return 66 }
     if flt_desc.get(0) < 3.49 || flt_desc.get(2) > 1.21 { return 67 }
 
+    // NaN sorts before every number, equal NaN keys share a rank
+    let nan = 0.0 / 0.0
+    mut nans = vec_new(0.0)
+    nans.push(3.5); nans.push(nan); nans.push(1.2); nans.push(nan); nans.push(-2.0)
+    let nan_asc = nans | order_by_float((x: float) => x)
+    let nan_desc = nans | order_by_float_desc((x: float) => x)
+    let a2 = nan_asc.get(2)
+    let d4 = nan_desc.get(4)
+    if nan_asc.get(0) == nan_asc.get(0) || nan_asc.get(1) == nan_asc.get(1) || a2 != -2.0 || nan_asc.get(4) != 3.5 { return 90 }
+    if nan_desc.get(0) != 3.5 || nan_desc.get(2) != -2.0 || d4 == d4 { return 91 }
+    mut idx = vec_new(0)
+    idx.push(4); idx.push(1); idx.push(3); idx.push(2)
+    let ties = idx
+        | order_builder()
+        | then_by_float((i: int) => { if i == 2 { return 1.0 }; return 0.0 / 0.0 })
+        | then_by_int((i: int) => i)
+        | order_to_vec()
+    if ties.get(0) != 1 || ties.get(1) != 3 || ties.get(2) != 4 || ties.get(3) != 2 { return 92 }
+
     mut m_users = vec_new(User { id: 0, dept: "", score: 0 })
     m_users.push(User { id: 1, dept: "eng", score: 80 })
     m_users.push(User { id: 2, dept: "eng", score: 95 })

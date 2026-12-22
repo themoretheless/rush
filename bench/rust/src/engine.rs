@@ -21,6 +21,8 @@ unsafe extern "C" {
     fn rush_asm_exec(program: *mut c_void, result: *mut Output) -> i32;
     fn rush_asm_exec_i64_many(program: *mut c_void, out: *mut i64, n: usize) -> i32;
     fn rush_asm_free(program: *mut c_void);
+    #[cfg(test)]
+    fn rush_abi_version() -> i32;
     fn rush_simd_vec4_dot(a: *const f64, b: *const f64) -> f64;
     fn rush_simd_vec4_dot4(
         a0: *const f64,
@@ -502,6 +504,41 @@ verify_arena_epoch()
         assert_eq!(ch.recv(), Some(i64::MIN));
         assert_eq!(ch.recv(), Some(i64::MAX));
         assert_eq!(ch.recv(), None);
+    }
+
+    #[test]
+    fn layout_and_version_match_the_c_header() {
+        let header = include_str!("../../../include/rush.h");
+        let start = header.find("typedef struct RushAsmResult {").unwrap();
+        let body = &header[start..start + header[start..].find('}').unwrap()];
+        let fields: Vec<_> = body.lines().skip(1).map(str::trim).collect();
+        let fields: Vec<Vec<_>> = fields
+            .iter()
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(';').split_whitespace().collect())
+            .collect();
+        // The names here are those of `Output`, in the order of its fields
+        assert_eq!(
+            fields,
+            [
+                ["int64_t", "ok"],
+                ["int64_t", "type"],
+                ["uint64_t", "val_bits"],
+                ["uint64_t", "jit_bytes"]
+            ]
+        );
+        assert_eq!(std::mem::offset_of!(Output, status), 0);
+        assert_eq!(std::mem::offset_of!(Output, kind), 8);
+        assert_eq!(std::mem::offset_of!(Output, bits), 16);
+        assert_eq!(std::mem::offset_of!(Output, bytes), 24);
+        assert_eq!(size_of::<Output>(), 32);
+
+        let version = header
+            .lines()
+            .find_map(|line| line.strip_prefix("#define RUSH_ABI_VERSION "))
+            .unwrap();
+        // SAFETY: no arguments or initialization required.
+        assert_eq!(version, unsafe { rush_abi_version() }.to_string());
     }
 
     #[cfg(target_arch = "aarch64")]

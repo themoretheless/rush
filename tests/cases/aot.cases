@@ -244,3 +244,19 @@ if out[0] != 30.0 || out[1] != 70.0 || out[2] != 110.0 || out[3] != 150.0 || out
 if same[0] != 30.0 || d4[0] != 30.0 || d4[1] != 70.0 || d4[2] != 110.0 || d4[3] != 150.0 { ok = 0 }
 if ali[0] != 30.0 || ali[1] != 70.0 || ali[2] != 110.0 || ali[3] != 150.0 { ok = 0 }
 ok
+=== case: float_fastpath_and_cancel_token | mode: jit_aot | det: 1 | no_space: 1 | check: 0 | expect: 1
+use math
+mut ok = 1
+if 0.0 != 0.0 || 0.5 + 0.5 != 1.0 { ok = 0 }
+if 123_456.789_012 <= 123456.789 || 123_456.789_012 >= 123456.790 { ok = 0 }
+let pi = 3.14159265358979
+if pi <= 3.141592653589 || pi >= 3.141592653590 { ok = 0 }
+let f15 = 0.123456789012345
+if f15 <= 0.123456789012 || f15 >= 0.123456789013 { ok = 0 }
+if 1e-5 <= 0.0 || 1e-5 >= 0.00002 { ok = 0 }
+mut root = cancel_token(0)
+let child = cancel_child(root, 0)
+if cancel_check(root) != 0 || cancel_check(child) != 0 { ok = 0 }
+cancel_trigger(root)
+if cancel_check(root) == 0 || cancel_check(child) == 0 { ok = 0 }
+ok

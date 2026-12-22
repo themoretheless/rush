@@ -630,3 +630,15 @@ f(1) * 10 + f(0)
 90deg
 === case: d119_E003_float_unit_suffix | mode: fail_both | eval: 1 | stderr_has: error[E003]: | stderr_has: radians(90.0)
 45.5deg
+=== case: d120_binary_literal_bad_digit | mode: fail_both | eval: 1
+0b102
+=== case: d121_E003_suffix_position | mode: diag | code: E003 | line: 2
+let a = 1
+let b = 45.5deg + a
+=== case: operand_types_remainder | mode: diag | code: E020 | line: 2
+let x = 7.5
+x % 2.0
+=== case: operand_types_remainder_of_mixed | mode: diag | code: E020 | line: 2
+fn f(a: int, b: float) -> int { mut s = 0; for i in 0..3 {
+  s += int(a % b) }; return s }
+f(7, 2.0)

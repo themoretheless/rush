@@ -314,3 +314,37 @@ fn f(n:int)->int {
   return a+b+c+d+e+g+h+k+l+m+o+p+q+r+i
 }
 f(37)
+=== case: loop_reads_strings_and_returns | mode: native | expect: 2817467582865890867
+fn f(t: str, v: int) -> int { mut s = 0; for i in 0..14 { s = s * 31 + t[i] + len(t); if s & 63 == v { return s } }; return 0 - s }
+f("hello, world", 7) ^ f("quick", 11) * 3 ^ f("", 0)
+=== case: loop_return_converts | mode: native | expect: 17735
+fn f(n: int) -> float { for i in 0..n { if i == 3 { return i } }; return 0.5 }
+fn g(n: int) -> float { mut s = 0.5; for i in 0..n { s = s * 1.5; if s > 9.0 { return s } }; return 1 }
+fn h(n: int) -> int { for i in 0..n { return }; return 5 }
+int((f(9) + f(2) + g(3) + g(30)) * 1024.0) + h(1) + h(0)
+=== case: loop_arrays_default_out_of_range | mode: native | expect: 433654
+fn f(n: int) -> int { mut a = array(5, 7); mut d = array(4, 1.5); mut s = 0; for i in 0-2..n { a[i] = a[i] + i; d[i] += a[i] * 0.5; s = s * 3 + a[i] + int(d[i] * 4.0) }; return s }
+f(8)
+=== case: loop_structure_fields | mode: native | expect: 4474103141
+struct P { x: int, y: float, z: int }
+fn f(n: int) -> float { mut p = P { x: 1, y: 2.0, z: 3 }; let q = P { x: 5, y: 0.5, z: 9 }; mut s = 0; for i in 0..n { p.x = p.x * 3 + q.z; p.y += q.y * float(p.x); p.z ^= i; p.x -= p.z; s ^= q.x + p.z }; return p.y + float(p.x * 1000 + p.z + s) }
+int(f(12) * 2.0)
+=== case: loop_calls_a_method_and_reads_a_field | mode: native | expect: 2380
+struct P { x: int }
+impl P { fn dbl(self) -> int { return self.x * 2 } fn run(mut self, n: int) -> int { for i in 0..n { self.x += i }; return self.x } }
+fn f(n: int) -> int { mut s = 0; mut p = P { x: 3 }; for i in 0..n { p.x += 1; s += p.dbl() + i }; return s * p.run(5) }
+f(7)
+=== case: loop_inlines_expressions | mode: native | expect: -9145667242757502753
+fn g(a: int, b: int) -> int { return a * 31 + b }
+fn h(x: float, k: int) -> float { x * 0.5 + k }
+fn id(a: int) -> int { return a }
+fn f(n: int) -> int { mut s = 7; mut t = 1.0; for i in 0..n { s = g(s + 1, g(i, s * 2)) ^ g(id(i), id(s)); t = h(t, i) + h(i, 3) }; return s ^ int(t * 1024.0) }
+f(50)
+=== case: loop_keeps_functions_compiled_in_it | mode: native | expect: 2872349
+fn big(a: str, b: int) -> int { mut t = 0; for c in 0..b { t = t * 3 + a[c] }; return t }
+fn g(a: int) -> int { return a * 2 }
+fn f(n: int) -> int { mut s = 0; for i in 0..n + len("abcd") { s += big("qwe", i) ^ g(len("xyz")) }; for i in 0..n { s = g(s) + big("ab", 2) }; return s }
+f(4) + big("abc", 3)
+=== case: loop_fuses_products | mode: native | expect: 331382496451
+fn f(n: int) -> float { mut s = 0.1; mut t = 1.5; for i in 0..n { s = 0.5 + s * 0.999; for j in 0..3 { t = t * 0.5 - s * 0.25 } }; return s * 1000.0 + t }
+int(f(1000) * 1048576.0)

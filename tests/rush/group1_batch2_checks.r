@@ -2,6 +2,20 @@ testable use collections
 
 // G1 Batch 2 checks (#259, #266-#270, #272-#274). Returns 1337 on success.
 
+fn fields_agree(row: str) -> int {
+    let fields = csv_fields(row)
+    if fields.len() != csv_field_count(row) { return 0 }
+    for i in 0..fields.len() { if fields.get(i) != csv_get_field(row, i) { return 0 } }
+    return 1
+}
+
+fn parts_agree(row: str) -> int {
+    let parts = str_split(row, "--")
+    if parts.len() != str_split_count(row, "--") { return 0 }
+    for i in 0..parts.len() { if parts.get(i) != str_split_get(row, "--", i) { return 0 } }
+    return 1
+}
+
 fn tq(s: str) -> str {
     let n = len(s)
     mut b = u8_buf(n)
@@ -182,7 +196,12 @@ fn test_str_fmt_csv_cli_url() -> int {
     if csv_get_field(line, 0) != "id" { return 94 }
     if csv_get_field(line, 1) != "a,b" { return 95 }
     if csv_get_field(line, 2) != tq("say 'hi'") { return 96 }
-    if csv_get_field(line, 3) != "" { return 97 }
+    if csv_get_field(line, 3) != "" || csv_get_field(line, 4) != "" { return 97 }
+    // All at once gives what one at a time gives
+    if !fields_agree(line) || !fields_agree("") || !fields_agree(",") || !fields_agree("a") { return 98 }
+    if !fields_agree(tq("'x''y'z,'open")) || !fields_agree("1,2,,3") { return 99 }
+    if !parts_agree("") || !parts_agree("a") || !parts_agree("a--b") { return 85 }
+    if !parts_agree("--") || !parts_agree("a----b--") || !parts_agree("-") { return 86 }
 
     // CLI flag helpers
     if cli_is_flag("--port=8080") != 1 || cli_is_flag("-v") != 1 { return 100 }
@@ -198,6 +217,10 @@ fn test_str_fmt_csv_cli_url() -> int {
     if ok[0] != 1 || dec != "hello world/a?b=1&~" { return 111 }
     let _bad = url_decode("bad%ZZ", ok)
     if ok[0] != 0 { return 112 }
+    // RFC 3986: `+` is itself. The `encoding` package reads form data instead.
+    if url_decode("a+b%2B%00", ok) != "a+b+" + url_decode("%00", ok) || ok[0] != 1 { return 113 }
+    let _cut = url_decode("a%4", ok)
+    if ok[0] != 0 { return 114 }
     let _bad2 = url_decode("trunc%2", ok)
     if ok[0] != 0 { return 113 }
     return 0

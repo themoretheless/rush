@@ -121,14 +121,13 @@ fn buf_int(mut b: Buf, val0: int) {
         return 0
     }
     mut v = val0
-    if v < 0 {
-        buf_byte(b, 45)
-        v = 0 - v
-    }
+    if v < 0 { buf_byte(b, 45) }
+    // Count down from a negative value: the smallest one has no opposite
+    if v > 0 { v = 0 - v }
     mut tmp = u8_buf(32)
     mut k = 0
-    while v > 0 {
-        tmp[k] = 48 + (v % 10)
+    while v < 0 {
+        tmp[k] = 48 - (v % 10)
         v = v / 10
         k = k + 1
     }
@@ -341,7 +340,8 @@ fn dirname(p: str) -> str {
     for i in irange(0, n) {
         if b[i] == 47 { last = i }
     }
-    if last <= 0 { return "/" }
+    if last < 0 { return "." }
+    if last == 0 { return "/" }
     return io_string(b, 0, last)
 }
 

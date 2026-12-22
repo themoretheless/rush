@@ -155,12 +155,49 @@ fn check_builders() -> int {
   if pipe_cap(pq) != 8 || pipe_limit(pq) != 3 || pipe_policy(pq) != 2 { return 88 }
   pipe_push(pq, 1.0); pipe_push(pq, 2.0); pipe_push(pq, 3.0); pipe_push(pq, 4.0)
   if pipe_len(pq) != 3 || pipe_dropped(pq) != 1 { return 89 }
+  let pst = pipe_stats(pq)
+  if len(pst) != 4 || pst[0] != 4 || pst[1] != 0 || pst[2] != 1 || pst[3] != 3 { return 93 }
 
   mut ct = cancel_builder() | cancel_with_budget(100) | cancel_with_timeout(5000) | cancel_build()
   if cancel_check(ct) != 0 || cancel_budget(ct) != 100 { return 90 }
   if cancel_charge(ct, 60) != 1 || cancel_used(ct) != 60 { return 91 }
   if cancel_charge(ct, 50) != 0 || cancel_check(ct) != 1 { return 92 }
 
+  return 0
+}
+
+fn check_limits() -> int {
+  let low = 0 - 9223372036854775807 - 1
+  let high = 9223372036854775807
+  mut r = rng_seed(1)
+  let first = rng_range(r, low, high)
+  mut different = 0
+  for i in 0..10 { if rng_range(r, low, high) != first { different += 1 } }
+  if different == 0 { return 201 }
+  for i in 0..200 { let v = rng_range(r, 0 - high, 3); if v < 0 - high || v >= 3 { return 202 } }
+
+  mut t = cancel_token(0)
+  if cancel_charge(t, high) != 1 || cancel_charge(t, 1) != 1 || cancel_used(t) != high { return 203 }
+
+  // A container that cannot grow says so and keeps what it holds
+  mut v = vec_with_cap(1099511627776, 0)
+  if v.push(5) < v.len() || v.cap() >= 1099511627776 { return 204 }
+  mut w = vec_new(0)
+  w.push(7); w.push(8)
+  if w.reserve(1099511627776) != 4 || w.cap() != 4 || w.len() != 2 || w.get(1) != 8 { return 205 }
+  if w.push(9) != 3 || w.get(2) != 9 { return 206 }
+  mut m = map_new(0, 0)
+  m.insert(1, 10); m.insert(2, 20)
+  if m.rehash(1099511627776) >= 1099511627776 || m.len() != 2 || m.get(2) != 20 { return 207 }
+  if m.insert(3, 30) != 1 || m.get(3) != 30 { return 208 }
+  mut wide = map_with_cap(1 << 29, 0, 0)
+  if wide.insert(5, 50) != 1 || wide.get(5) != 50 || wide.len() != 1 { return 209 }
+  mut ws = set_with_cap(1 << 29, 0)
+  if ws.insert(5) != 1 || ws.insert(5) != 0 || ws.contains(5) != 1 { return 210 }
+  if ws.rehash(1 << 40) >= 1 << 40 || ws.contains(5) != 1 || ws.insert(6) != 1 { return 211 }
+  mut bb = bytes_buf_with_cap(1 << 40)
+  if bytes_buf_cap(bb) >= 1 << 40 || bytes_buf_reserve(bb, 4) != 0 || bytes_buf_cap(bb) < 4 { return 212 }
+  if bytes_buf_reserve(bb, 1 << 40) != 0 - 1 || bytes_buf_cap(bb) < 4 { return 213 }
   return 0
 }
 
@@ -171,6 +208,8 @@ fn run_checks() -> int {
   if d {return d}
   let e=check_builders()
   if e {return e}
+  let l=check_limits()
+  if l {return l}
   return 1337
 }
 run_checks()
