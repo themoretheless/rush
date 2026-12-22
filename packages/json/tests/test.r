@@ -172,6 +172,21 @@ fn reject_doc(s: str, max_depth: int) -> int {
     return 1
 }
 
+// A syntactically valid string must give the same answer in all three
+// readers. The last byte of src can lie outside the logical input.
+fn check_json_utf8(src: u8_buf, end: int, expected: int) -> int {
+    mut t = json_tape_new(16, 8, 64, 8)
+    mut r = jr_new(64, 8)
+    if json_parse_tape(src, 0, end, t) != expected { return 1 }
+    jr_reset(r, 0, end)
+    let read = jr_str(src, r)
+    if jr_err(r) != expected || (read != 0) != (expected == 0) { return 2 }
+    jr_reset(r, 0, end)
+    let skip = jr_skip_value(src, r)
+    if jr_err(r) != expected || (skip != 0) != (expected == 0) { return 3 }
+    return 0
+}
+
 fn test_rejections() -> int {
     if reject_doc("", 32) != 0 { return 401 }
     if reject_doc("   ", 32) != 0 { return 402 }
@@ -197,6 +212,22 @@ fn test_rejections() -> int {
     raw[0] = 34; raw[1] = 97; raw[2] = 10; raw[3] = 34
     mut t = json_tape_new(32, 8, 64, 16)
     if json_parse_tape(raw, 0, 4, t) == 0 { return 419 }
+    // Raw UTF-8, including escaped prefixes, at byte and word boundaries.
+    if check_json_utf8(u8_buf[34,128,34], 3, 4) { return 420 }
+    if check_json_utf8(u8_buf[34,192,175,34], 4, 4) { return 421 }
+    if check_json_utf8(u8_buf[34,224,159,191,34], 5, 4) { return 422 }
+    if check_json_utf8(u8_buf[34,237,160,128,34], 5, 4) { return 423 }
+    if check_json_utf8(u8_buf[34,244,144,128,128,34], 6, 4) { return 424 }
+    if check_json_utf8(u8_buf[34,92,110,240,159,34,152,128], 6, 4) { return 425 }
+    if check_json_utf8(u8_buf[34,240,128,128,128,92,110,34], 8, 4) { return 426 }
+    if check_json_utf8(u8_buf[34,97,98,99,100,101,102,103,240,159,152,128,34,255], 13, 0) { return 427 }
+    if check_json_utf8(u8_buf[34,92,34,194,128,224,160,128,244,143,191,191,34], 13, 0) { return 428 }
+    if check_json_utf8(u8_buf[34,97,98,99,100,101,102,103,194,34], 10, 4) { return 429 }
+    let bad_key = u8_buf[123,34,92,110,255,34,58,49,125]
+    if json_parse_tape(bad_key, 0, len(bad_key), t) != 4 { return 430 }
+    mut r = jr_new(64, 8)
+    jr_reset(r, 0, len(bad_key))
+    if jr_skip_value(bad_key, r) || jr_err(r) != 4 { return 431 }
     return 0
 }
 

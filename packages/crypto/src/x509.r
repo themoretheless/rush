@@ -929,7 +929,7 @@ pub fn pkcs8_encode_ed25519_der(seed32: u8_buf, mut out_der: u8_buf, out_off: in
     buf_fill(seq.data, 0)
     if out_off < 0 || out_off > len(out_der) || wrap.len > len(out_der) - out_off {
         buf_fill(wrap.data, 0)
-        return -106
+        return crypto_err_cap()
     }
     buf_copy(out_der, out_off, wrap.data, 0, wrap.len)
     buf_fill(wrap.data, 0)
@@ -979,7 +979,7 @@ pub fn spki_encode_ed25519_der(pub32: u8_buf, mut out_der: u8_buf, out_off: int)
     buf_fill(seq.data, 0)
     if out_off < 0 || out_off > len(out_der) || wrap.len > len(out_der) - out_off {
         buf_fill(wrap.data, 0)
-        return -106
+        return crypto_err_cap()
     }
     buf_copy(out_der, out_off, wrap.data, 0, wrap.len)
     buf_fill(wrap.data, 0)

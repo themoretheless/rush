@@ -1,5 +1,7 @@
 // crypto — Pure-Rush Zero-Dependency Cryptography, AEAD, Curve25519 & X.509/PEM
 
+pub fn crypto_err_cap() -> int { return -106 }
+
 pub mod sha256
 pub mod sha512
 pub mod hmac

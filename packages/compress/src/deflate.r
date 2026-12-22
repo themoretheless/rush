@@ -38,7 +38,7 @@ fn compress_bw_put(mut dst: u8_buf, mut bw: i64_buf, bits: int, nbits: int) -> i
     mut p = bw[0]
     let cap = bw[3]
     while vc >= 8 {
-        if p >= cap { return -106 }
+        if p >= cap { return compress_err_cap() }
         dst[p] = vb & 255
         p += 1
         vb = vb >> 8
@@ -52,7 +52,7 @@ fn compress_bw_put(mut dst: u8_buf, mut bw: i64_buf, bits: int, nbits: int) -> i
 
 fn compress_bw_flush(mut dst: u8_buf, mut bw: i64_buf) -> int {
     if bw[2] > 0 {
-        if bw[0] >= bw[3] { return -106 }
+        if bw[0] >= bw[3] { return compress_err_cap() }
         dst[bw[0]] = bw[1] & 255
         bw[0] = bw[0] + 1
         bw[1] = 0
@@ -100,8 +100,8 @@ pub fn deflate_raw_encode(
     mut dst: u8_buf,
     dst_off: int
 ) -> int {
-    if n < 0 || off < 0 || off + n > len(src) { return -106 }
-    if dst_off < 0 || dst_off >= len(dst) { return -106 }
+    if n < 0 || off < 0 || off + n > len(src) { return compress_err_cap() }
+    if dst_off < 0 || dst_off >= len(dst) { return compress_err_cap() }
     mut bw = i64_buf(4)
     bw[0] = dst_off
     bw[1] = 0
@@ -109,7 +109,7 @@ pub fn deflate_raw_encode(
     bw[3] = len(dst)
 
     // BFINAL=1, BTYPE=01 (Fixed Huffman) -> LSB-first bits: 1 + (1 << 1) = 3
-    if compress_bw_put(dst, bw, 3, 3) < 0 { return -106 }
+    if compress_bw_put(dst, bw, 3, 3) < 0 { return compress_err_cap() }
 
     if n > 0 {
         mut head = i64_buf(4096)
@@ -158,17 +158,17 @@ pub fn deflate_raw_encode(
                     lidx = 27
                     while lidx > 0 && best_len < w.l_base[lidx] { lidx -= 1 }
                 }
-                if compress_emit_fixed_lit(dst, bw, 257 + lidx) < 0 { return -106 }
+                if compress_emit_fixed_lit(dst, bw, 257 + lidx) < 0 { return compress_err_cap() }
                 let lext = w.l_ext[lidx]
                 if lext > 0 {
-                    if compress_bw_put(dst, bw, best_len - w.l_base[lidx], lext) < 0 { return -106 }
+                    if compress_bw_put(dst, bw, best_len - w.l_base[lidx], lext) < 0 { return compress_err_cap() }
                 }
                 mut didx = 29
                 while didx > 0 && best_dist < w.d_base[didx] { didx -= 1 }
-                if compress_bw_put(dst, bw, compress_rev_bits(didx, 5), 5) < 0 { return -106 }
+                if compress_bw_put(dst, bw, compress_rev_bits(didx, 5), 5) < 0 { return compress_err_cap() }
                 let dext = w.d_ext[didx]
                 if dext > 0 {
-                    if compress_bw_put(dst, bw, best_dist - w.d_base[didx], dext) < 0 { return -106 }
+                    if compress_bw_put(dst, bw, best_dist - w.d_base[didx], dext) < 0 { return compress_err_cap() }
                 }
 
                 mut k = 1
@@ -183,14 +183,14 @@ pub fn deflate_raw_encode(
                 }
                 pos += best_len
             } else {
-                if compress_emit_fixed_lit(dst, bw, src[off + pos] & 255) < 0 { return -106 }
+                if compress_emit_fixed_lit(dst, bw, src[off + pos] & 255) < 0 { return compress_err_cap() }
                 pos += 1
             }
         }
     }
 
-    if compress_emit_fixed_lit(dst, bw, 256) < 0 { return -106 }
-    if compress_bw_flush(dst, bw) < 0 { return -106 }
+    if compress_emit_fixed_lit(dst, bw, 256) < 0 { return compress_err_cap() }
+    if compress_bw_flush(dst, bw) < 0 { return compress_err_cap() }
     return bw[0] - dst_off
 }
 
@@ -202,15 +202,15 @@ pub fn deflate_encode(
     mut dst: u8_buf,
     dst_off: int
 ) -> int {
-    if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return -106 }
-    if dst_off < 0 || dst_off > len(dst) || len(dst) - dst_off < 6 { return -106 }
+    if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return compress_err_cap() }
+    if dst_off < 0 || dst_off > len(dst) || len(dst) - dst_off < 6 { return compress_err_cap() }
     mut p = dst_off
     dst[p] = 120; dst[p + 1] = 156 // CMF=0x78, FLG=0x9C (0x789C % 31 == 0)
     p += 2
     let dl = deflate_raw_encode(src, off, n, dst, p)
     if dl < 0 { return dl }
     p += dl
-    if p + 4 > len(dst) { return -106 }
+    if p + 4 > len(dst) { return compress_err_cap() }
     let ad = adler32(src, off, n)
     dst[p] = (ad >> 24) & 255
     dst[p + 1] = (ad >> 16) & 255

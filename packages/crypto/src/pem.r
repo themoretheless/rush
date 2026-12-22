@@ -23,7 +23,7 @@ pub fn pem_b64_encode_into(src: u8_buf, off: int, n: int, mut dst: u8_buf, dst_o
     if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return -22 }
     if n == 0 { return 0 }
     let need = ((n + 2) / 3) * 4
-    if dst_off < 0 || dst_off + need > len(dst) { return -106 }
+    if dst_off < 0 || dst_off + need > len(dst) { return crypto_err_cap() }
     mut i = 0
     mut w = dst_off
     let full_end = n - 2
@@ -85,20 +85,20 @@ pub fn pem_b64_decode_into(src: u8_buf, off: int, n: int, mut dst: u8_buf, dst_o
         else {
             q3 = v
             if q0 < 0 || q1 < 0 { return -22 }
-            if w + 1 > dcap { return -106 }
+            if w + 1 > dcap { return crypto_err_cap() }
             dst[w] = ((q0 << 2) + (q1 >> 4)) & 255
             w += 1
             if q2 == -2 {
                 if q3 != -2 { return -22 }
                 done_pad = 1
             } else {
-                if w + 1 > dcap { return -106 }
+                if w + 1 > dcap { return crypto_err_cap() }
                 dst[w] = (((q1 & 15) << 4) + (q2 >> 2)) & 255
                 w += 1
                 if q3 == -2 {
                     done_pad = 1
                 } else {
-                    if w + 1 > dcap { return -106 }
+                    if w + 1 > dcap { return crypto_err_cap() }
                     dst[w] = (((q2 & 3) << 6) + q3) & 255
                     w += 1
                 }

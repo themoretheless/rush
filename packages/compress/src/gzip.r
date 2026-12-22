@@ -71,11 +71,11 @@ pub fn gzip_encode_stored(
     mut dst: u8_buf,
     dst_off: int
 ) -> int {
-    if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return -106 }
-    if dst_off < 0 || dst_off > len(dst) { return -106 }
+    if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return compress_err_cap() }
+    if dst_off < 0 || dst_off > len(dst) { return compress_err_cap() }
     mut blocks = 1
     if n > 0 { blocks = (n - 1) / 65535 + 1 }
-    if n > len(dst) - dst_off - 18 || blocks > (len(dst) - dst_off - 18 - n) / 5 { return -106 }
+    if n > len(dst) - dst_off - 18 || blocks > (len(dst) - dst_off - 18 - n) / 5 { return compress_err_cap() }
 
     mut p = dst_off
     dst[p] = 31; dst[p + 1] = 139; dst[p + 2] = 8; dst[p + 3] = 0
@@ -122,8 +122,8 @@ pub fn gzip_encode(
     mut dst: u8_buf,
     dst_off: int
 ) -> int {
-    if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return -106 }
-    if dst_off < 0 || dst_off > len(dst) || len(dst) - dst_off < 18 { return -106 }
+    if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return compress_err_cap() }
+    if dst_off < 0 || dst_off > len(dst) || len(dst) - dst_off < 18 { return compress_err_cap() }
     mut p = dst_off
     dst[p] = 31; dst[p + 1] = 139; dst[p + 2] = 8; dst[p + 3] = 0
     dst[p + 4] = 0; dst[p + 5] = 0; dst[p + 6] = 0; dst[p + 7] = 0
@@ -132,7 +132,7 @@ pub fn gzip_encode(
     let dl = deflate_raw_encode(src, off, n, dst, p)
     if dl < 0 { return dl }
     p += dl
-    if p + 8 > len(dst) { return -106 }
+    if p + 8 > len(dst) { return compress_err_cap() }
     let crc = crc32(src, off, n)
     u8_put_le(dst, p, 4, crc)
     u8_put_le(dst, p + 4, 4, n & 4294967295)

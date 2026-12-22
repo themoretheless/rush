@@ -15,13 +15,13 @@ pub fn base64_encode_into(
     mut dst: u8_buf,
     dst_off: int
 ) -> int {
-    if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return -106 }
-    if dst_off < 0 || dst_off > len(dst) { return -106 }
+    if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return encoding_err_cap() }
+    if dst_off < 0 || dst_off > len(dst) { return encoding_err_cap() }
     if n == 0 { return 0 }
-    if n > 6917529027641081853 { return -106 }
+    if n > 6917529027641081853 { return encoding_err_cap() }
     let groups = (n - 1) / 3 + 1
     let need = groups * 4
-    if need > len(dst) - dst_off { return -106 }
+    if need > len(dst) - dst_off { return encoding_err_cap() }
     mut i = 0
     mut w = dst_off
     let full_end = n - 2

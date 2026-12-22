@@ -2,6 +2,8 @@
 
 use crypto
 
+pub fn compress_err_cap() -> int { return -106 }
+
 pub mod inflate
 pub mod deflate
 pub mod gzip

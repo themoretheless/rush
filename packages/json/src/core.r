@@ -1,3 +1,5 @@
+use collections
+
 // json — Ultra-Fast, Zero-Allocation Async & Parallel JSON Library in Pure Rush 0.1.0
 //
 // Core components:
@@ -74,9 +76,13 @@ fn json_scan_str_fast(src: u8_buf, p: int, end: int) -> int {
     let m5c = m01 * 92
 
     mut i = p
+    // A high bit anywhere in the span triggers strict validation. A
+    // code point may cross the boundary between words or into the tail.
+    mut seen = 0
     let swar_end = q - 7
     while i < swar_end {
         let w = u8_le(src, i, 8)
+        seen |= w
         let ctrl = (w - m20) & (w ^ -1) & m80
         let xw = w ^ m5c
         let has_bs = (xw - m01) & (xw ^ -1) & m80
@@ -93,10 +99,12 @@ fn json_scan_str_fast(src: u8_buf, p: int, end: int) -> int {
     }
     while i < q {
         let c = src[i]
+        seen |= c
         if c == 92 { return -2 }
         if c < 32 { return -1 }
         i += 1
     }
+    if (seen & m80) != 0 && !utf8_valid_bytes(src, p, q - p) { return -1 }
     return q
 }
 
@@ -144,6 +152,17 @@ fn json_encode_utf8(cp: int, mut dst: u8_buf, off: int, cap: int) -> int {
     return 4
 }
 
+// Escapes use ASCII bytes. Validate the original span once the true
+// closing quote is known. The escape decoder handles UTF-16 pairs.
+fn json_finish_escaped_str(src: u8_buf, start: int, q: int, mut out_next: i64_buf) -> int {
+    if !utf8_valid_bytes(src, start, q - start) {
+        out_next[0] = start
+        return json_err_string()
+    }
+    out_next[0] = q + 1
+    return 0
+}
+
 // Scan-only RFC 8259 escaped string validator (no scratch writes, no err_cap).
 // Starts at start (right after opening '"'). Sets out_next[0] to index right after closing '"'.
 fn json_validate_escaped_str(src: u8_buf, start: int, end: int, mut out_next: i64_buf) -> int {
@@ -151,8 +170,7 @@ fn json_validate_escaped_str(src: u8_buf, start: int, end: int, mut out_next: i6
     while p < end {
         let c = src[p]
         if c == 34 {
-            out_next[0] = p + 1
-            return 0
+            return json_finish_escaped_str(src, start, p, out_next)
         }
         if c < 32 {
             out_next[0] = p
@@ -221,7 +239,8 @@ fn json_unescape_into(
         if p >= end { break }
         let c = src[p]
         if c == 34 {
-            out_next[0] = p + 1
+            let err = json_finish_escaped_str(src, start, p, out_next)
+            if err != 0 { return err }
             out_next[1] = d
             return 0
         }

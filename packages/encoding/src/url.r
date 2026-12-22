@@ -20,8 +20,8 @@ pub fn url_encode_into(
     mut dst: u8_buf,
     dst_off: int
 ) -> int {
-    if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return -106 }
-    if dst_off < 0 || dst_off > len(dst) { return -106 }
+    if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return encoding_err_cap() }
+    if dst_off < 0 || dst_off > len(dst) { return encoding_err_cap() }
     if n == 0 { return 0 }
     let dcap = len(dst)
     mut w = dst_off
@@ -29,11 +29,11 @@ pub fn url_encode_into(
     while i < n {
         let c = src[off + i] & 255
         if url_is_unreserved(c) != 0 {
-            if w + 1 > dcap { return -106 }
+            if w + 1 > dcap { return encoding_err_cap() }
             dst[w] = c
             w += 1
         } else {
-            if w + 3 > dcap { return -106 }
+            if w + 3 > dcap { return encoding_err_cap() }
             dst[w] = 37
             dst[w + 1] = _url_hex_upper((c >> 4) & 15)
             dst[w + 2] = _url_hex_upper(c & 15)
@@ -70,8 +70,8 @@ pub fn url_decode_into(
     mut dst: u8_buf,
     dst_off: int
 ) -> int {
-    if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return -106 }
-    if dst_off < 0 || dst_off > len(dst) { return -106 }
+    if n < 0 || off < 0 || off > len(src) || n > len(src) - off { return encoding_err_cap() }
+    if dst_off < 0 || dst_off > len(dst) { return encoding_err_cap() }
     if n == 0 { return 0 }
     let dcap = len(dst)
     mut i = 0
@@ -105,14 +105,14 @@ pub fn url_decode_into(
             let hi = url_hex_val(src[off + i + 1] & 255)
             let lo = url_hex_val(src[off + i + 2] & 255)
             if hi >= 0 && lo >= 0 {
-                if w + 1 > dcap { return -106 }
+                if w + 1 > dcap { return encoding_err_cap() }
                 dst[w] = (hi << 4) + lo
                 w += 1
                 i += 3
                 continue
             }
         }
-        if w + 1 > dcap { return -106 }
+        if w + 1 > dcap { return encoding_err_cap() }
         if c == 43 {
             dst[w] = 32
         } else {
