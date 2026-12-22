@@ -194,9 +194,14 @@ _rush_deque_steal:
     add x11, x11, _g_global_approx@PAGEOFF
     stlr x10, [x11]
 
+    adrp x9, _g_sleeping@PAGE
+    add x9, x9, _g_sleeping@PAGEOFF
+    ldar w10, [x9]
+    cbz w10, 2f
     adrp x0, _g_wake_cv@PAGE
     add x0, x0, _g_wake_cv@PAGEOFF
     bl _pthread_cond_signal
+2:
 
     adrp x0, _g_global_mu@PAGE
     add x0, x0, _g_global_mu@PAGEOFF
@@ -1513,11 +1518,13 @@ _rush_clock_ns:
 // int64_t _rush_ct_is_cancelled(CancelToken *x0) -> 1=cancelled/over-budget/expired, 0=ok
 .globl _rush_ct_is_cancelled
 _rush_ct_is_cancelled:
-    stp x29, x30, [sp, #-32]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
     mov x19, x0
     mov x20, #32
+    mov x21, #0                 // cached monotonic clock_ns (0 = not fetched yet)
 .Lct_hop:
     cbz x19, .Lct_no
     ldar x10, [x19]
@@ -1531,10 +1538,13 @@ _rush_ct_is_cancelled:
     ldr x10, [x19, #40]
     cmp x10, #0
     b.le 2f
+    cbnz x21, 4f
     mov w0, #6
     bl _clock_gettime_nsec_np
+    mov x21, x0
     ldr x10, [x19, #40]
-    cmp x0, x10
+4:
+    cmp x21, x10
     b.lt 2f
     mov x10, #1
     stlr x10, [x19]
@@ -1551,8 +1561,9 @@ _rush_ct_is_cancelled:
 .Lct_no:
     mov x0, #0
 3:
+    ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+    ldp x29, x30, [sp], #48
     ret
 
 // int64_t _rush_chan_send_ct(RushChannel *x0, int64_t x1_val, CancelToken *x2_ct) -> 0=ok, -1=closed, -2=cancelled

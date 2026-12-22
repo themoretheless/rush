@@ -59,6 +59,10 @@
 .Ld_m_e002: .asciz "nesting too deep"
 .Ld_h_e002: .asciz "split the expression, type, or block into smaller named pieces"
 
+.Ld_c_e003: .asciz "E003"
+.Ld_m_e003: .asciz "numeric unit suffixes (like 90deg) are not supported"
+.Ld_h_e003: .asciz "use explicit conversion calls instead (e.g. radians(90.0) from std/math)"
+
 .Ld_c_e010: .asciz "E010"
 .Ld_m_e010: .asciz "undefined identifier or symbol"
 .Ld_h_e010: .asciz "verify the name is declared in scope and required module is imported with `use`"
@@ -117,6 +121,7 @@
 .Ldiag_table:
     .quad ERR_SYNTAX,        .Ld_c_e001, .Ld_m_e001, .Ld_h_e001
     .quad ERR_NESTING,       .Ld_c_e002, .Ld_m_e002, .Ld_h_e002
+    .quad ERR_NUM_SUFFIX,    .Ld_c_e003, .Ld_m_e003, .Ld_h_e003
     .quad ERR_UNDEFINED,     .Ld_c_e010, .Ld_m_e010, .Ld_h_e010
     .quad ERR_USE_AFTER_MOVE,.Ld_c_e011, .Ld_m_e011, .Ld_h_e011
     .quad ERR_IMMUTABLE,     .Ld_c_e012, .Ld_m_e012, .Ld_h_e012

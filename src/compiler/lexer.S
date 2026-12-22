@@ -682,6 +682,51 @@ _rush_lex:
     sub x28, x9, x21            // slen
     cmp x28, #63
     b.hi .Llex_err_free
+#ifndef RUSH_CROSS_X64
+    // Exact IEEE-754 fast path for decimal literals without exponent (<= 15 digits).
+    // Both significand and 10^frac fit exactly in binary64 (< 2^53), so fdiv matches strtod.
+    cmp x28, #20
+    b.hi .Lnum_strtod_fallback
+    mov x10, #0                 // significand
+    mov x11, #0                 // total digits
+    mov x12, #0                 // frac digits
+    mov x13, #0                 // offset 0..slen
+    mov w14, #0                 // seen_dot
+    mov x17, #10
+.Lnum_fast_loop:
+    cmp x13, x28
+    b.hs .Lnum_fast_done
+    add x15, x21, x13
+    ldrb w16, [x19, x15]
+    add x13, x13, #1
+    cmp w16, #'_'
+    b.eq .Lnum_fast_loop
+    cmp w16, #'.'
+    b.ne 1f
+    mov w14, #1
+    b .Lnum_fast_loop
+1:
+    sub w15, w16, #'0'
+    cmp w15, #9
+    b.hi .Lnum_strtod_fallback
+    madd x10, x10, x17, x15
+    add x11, x11, #1
+    add x12, x12, x14
+    b .Lnum_fast_loop
+.Lnum_fast_done:
+    cmp x11, #15
+    b.hi .Lnum_strtod_fallback
+    cmp x12, #15
+    b.hi .Lnum_strtod_fallback
+    scvtf d0, x10
+    adrp x13, .Lpow10_f64@PAGE
+    add x13, x13, .Lpow10_f64@PAGEOFF
+    ldr d1, [x13, x12, lsl #3]
+    fdiv d0, d0, d1
+    fmov x3, d0
+    b .Lnum_emit_f64
+.Lnum_strtod_fallback:
+#endif
     sub sp, sp, #80
     mov x10, #0
     mov x11, #0
@@ -704,6 +749,7 @@ _rush_lex:
     bl _strtod
     add sp, sp, #80
     fmov x3, d0                 // f64 bit pattern
+.Lnum_emit_f64:
     mov w0, #TOK_FLOAT
     mov w1, w28
     add x2, x19, x21
@@ -764,3 +810,11 @@ _rush_lex:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #112
     ret
+
+#ifndef RUSH_CROSS_X64
+.section __TEXT,__const
+.p2align 3
+.Lpow10_f64:
+    .double 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7
+    .double 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15
+#endif

@@ -312,6 +312,7 @@
 #define ERR_GENERIC             0
 #define ERR_SYNTAX              1
 #define ERR_NESTING             2
+#define ERR_NUM_SUFFIX          3
 #define ERR_UNDEFINED           10
 #define ERR_USE_AFTER_MOVE      11
 #define ERR_IMMUTABLE           12

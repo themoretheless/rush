@@ -91,6 +91,9 @@ LlexDone:
     xorl %eax,%eax
     leave
     retq
+LnumSuffixError:
+    movl $ERR_NUM_SUFFIX,ERR_CODE(%r13)
+    jmp LlexError
 LlexError:
     movl $-1,%eax
     leave
@@ -338,7 +341,7 @@ LnumberEnd:
     orl $32,%edx
     subl $97,%edx
     cmpl $25,%edx
-    jbe LlexError
+    jbe LnumSuffixError
     jmp Ltoken
 
 Ltoken:
