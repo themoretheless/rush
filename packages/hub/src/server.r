@@ -50,7 +50,7 @@ pub fn hub_server_bind(port: int, mut store: HubStore, mut stack: HubStack) -> H
         is_tls: 0,
         tls_cert_pem: "",
         tls_fingerprint: "",
-        html_cache: u8_buf(0),
+        html_cache: u8_buf(196608),
         html_len: 0,
     }
 }
@@ -931,7 +931,6 @@ pub fn hub_server_handle_one(mut srv: HubServer, accept_timeout_ms: int) -> int 
 
                 if method == 1 && path_len == 1 && srv.rbuf[path_off] == 47 {
                     if srv.html_len == 0 {
-                        srv.html_cache = u8_buf(196608)
                         srv.html_len = hub_emit_dashboard_html(srv.html_cache)
                     }
                     buf_copy(srv.wbuf, 0, srv.html_cache, 0, srv.html_len)
