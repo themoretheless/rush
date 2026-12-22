@@ -151,7 +151,7 @@ $(BUILD)/short-runtime.o: $(XDIR)/runtime.S | $(BUILD)
 $(BUILD)/rush-small: $(subst $(BUILD)/runtime.o,$(BUILD)/short-runtime.o,$(CLI_OBJECTS))
 	$(XCC) -Wl,-dead_strip $^ -o $@
 .PHONY: test-code-window
-test-all: test-code-window test-explain test-tables test-comptime-scan
+test-all: test-code-window test-explain test-tables test-same-helpers test-comptime-scan
 test-code-window: $(BUILD)/rush $(BUILD)/rush-small
 	@set -eu; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
 	body=$$(awk 'BEGIN {for(i=0;i<185;i++)printf "b[0];"}'); \

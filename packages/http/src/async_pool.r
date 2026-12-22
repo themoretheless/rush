@@ -160,12 +160,7 @@ fn http_async_worker(pool: HttpAsyncPool, wid: int) -> int {
     while 1 {
         mut spins = 0
         while atomic_load(pool.work_cnt) == 0 && atomic_load(pool.stop_flag) == 0 {
-            if spins < 8192 {
-                io_sleep(0)
-                spins += 1
-            } else {
-                io_sleep(1)
-            }
+            spins = http_idle_step(spins)
         }
         if atomic_load(pool.stop_flag) != 0 { break }
 
@@ -569,12 +564,7 @@ pub fn http_async_await(pool: HttpAsyncPool, slot_id: int) -> int {
             return pool.state.lock(st => st.slot_meta[slot_id * 24 + 4])
         }
         if atomic_load(pool.stop_flag) != 0 { return -110 }
-        if spins < 8192 {
-            io_sleep(0)
-            spins += 1
-        } else {
-            io_sleep(1)
-        }
+        spins = http_idle_step(spins)
     }
     return -105
 }
@@ -601,12 +591,7 @@ pub fn http_async_await_into(pool: HttpAsyncPool, slot_id: int, mut out_ex: Http
             return out_ex.meta[1]
         }
         if atomic_load(pool.stop_flag) != 0 { return -110 }
-        if spins < 8192 {
-            io_sleep(0)
-            spins += 1
-        } else {
-            io_sleep(1)
-        }
+        spins = http_idle_step(spins)
     }
     return -105
 }
@@ -626,12 +611,7 @@ pub fn http_async_await_any(pool: HttpAsyncPool) -> int {
             }
         }
         if atomic_load(pool.stop_flag) != 0 { return -1 }
-        if spins < 8192 {
-            io_sleep(0)
-            spins += 1
-        } else {
-            io_sleep(1)
-        }
+        spins = http_idle_step(spins)
     }
     return -1
 }
@@ -654,12 +634,7 @@ pub fn http_async_await_any_into(pool: HttpAsyncPool, mut out_ex: HttpExchange) 
             }
         }
         if atomic_load(pool.stop_flag) != 0 { return -1 }
-        if spins < 8192 {
-            io_sleep(0)
-            spins += 1
-        } else {
-            io_sleep(1)
-        }
+        spins = http_idle_step(spins)
     }
     return -1
 }
@@ -868,12 +843,7 @@ fn http_async_batch_get_core(
             }
         } else {
             if atomic_load(pool.stop_flag) != 0 { break }
-            if spins < 8192 {
-                io_sleep(0)
-                spins += 1
-            } else {
-                io_sleep(1)
-            }
+            spins = http_idle_step(spins)
         }
     }
     return ok_count
@@ -1023,12 +993,7 @@ pub fn http_async_batch_get_ex_tok(
             }
         } else {
             if atomic_load(pool.stop_flag) != 0 { break }
-            if spins < 8192 {
-                io_sleep(0)
-                spins += 1
-            } else {
-                io_sleep(1)
-            }
+            spins = http_idle_step(spins)
         }
     }
     return ok_count

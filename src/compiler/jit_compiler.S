@@ -52,6 +52,7 @@
 #include "ir/stmt.inc"
 #include "ir/optimize.inc"
 #include "ir/regalloc.inc"
+#include "ir/spill.inc"
 #include "ir/arm64.inc"
 #include "ir/versions.inc"
 #include "ir/driver.inc"

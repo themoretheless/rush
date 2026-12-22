@@ -12,6 +12,7 @@
 //   stmt.inc      statements -> blocks
 //   optimize.inc  liveness, instruction selection, code motion
 //   regalloc.inc  linear order, live intervals, registers
+//   spill.inc     values that give their register up
 //   versions.inc  loops without bounds checks, loops on vectors
 //   arm64.inc     machine words
 //   driver.inc    eligibility, replacement, fallback
@@ -61,7 +62,14 @@
 #define IR_ATTEMPT              1960    // ATTEMPT_* flags of this attempt
 #define ATTEMPT_NOINLINE        1       // every call stays a call
 #define ATTEMPT_BORROW          2       // x21..x26 join the pool of a nest outside a function
+#define ATTEMPT_SPILL           4       // values may wait in stack slots of the nest
 #define IR_SHORT                1968    // 1 = the attempt ran out of integer registers
+#define IR_SPILLED              1976    // 1 = some value gave its register up
+#define IR_SPILL_SLOTS          1984    // stack slots in use
+#define IR_SPILL_SLOT           1992    // slot of the value being spilled, -1 = made again
+#define IR_SPILL_CHEAP          2000    // .Lsp_cheap of that value
+#define IR_SPILL_NODE           2008    // the node that stands for its slot, 0 = none yet
+#define IR_PUSHED               2016    // words a call has pushed below the stack slots
 #define IR_CUR                  2048    // u16[80]: value of every slot at this point
 #define IR_CALLS                2304    // u16[IR_MAX_CALLS]: the calls of the nest
 #define IR_ARGS                 3328    // LocalEntry[4] of those parameters; LOC_SLOT_OFF = the argument's node
@@ -128,6 +136,7 @@
 #define NF_DIRECT               4       // the null check runs before this read
 #define NF_INRANGE              8       // the guard of the loop covers this access
 #define NF_GUARD                16      // the guard computes this node as well
+#define NF_SPILLED              32      // gave its register up, or reads such a value back
 
 #define REG_NONE                0xFF    // N_REG before allocation
 
@@ -236,7 +245,10 @@
 #define IR_MADD                 48      // C + A * B
 #define IR_MSUB                 49      // C - A * B
 #define IR_MULH                 50      // upper half of A * B, signed
-#define IR_NOPS                 51
+// Produced by the register allocator only
+#define IR_RELOAD               51      // imm = stack slot
+#define IR_SPILL                52      // A = value, imm = stack slot
+#define IR_NOPS                 53
 
 // Element kinds of IR_LOAD / IR_STORE
 #define EK_I64                  0

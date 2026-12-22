@@ -1,6 +1,7 @@
 // M:N Stackful Fiber Scheduler & Darwin ARM64 kqueue Reactor
 // Keep x18 untouched (Darwin platform register) and sp 16-byte aligned.
 #include "defs.inc"
+#include "lazy_imports.inc"
 
 #define TICKET_SIZE             64
 #define TCK_SLAB_BYTES          4096

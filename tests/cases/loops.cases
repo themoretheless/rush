@@ -2026,3 +2026,36 @@ fn f(n: int) -> int {
   return s * 1000 + b[0] + a[3]
 }
 f(10)
+// 26 variables and an accumulator are more than there are registers: the
+// cheapest ones wait in stack slots and the nest is still taken
+=== case: loops_keep_values_on_the_stack | mode: jit_aot | expect: -8871511874118580887
+fn f(n: int, b: i64_buf) -> int {
+  mut a=1; mut c=2; mut d=3; mut e=4; mut f=5; mut g=6; mut h=7; mut i1=8; mut j=9; mut k=10; mut l=11; mut m=12
+  mut o=13; mut p=14; mut q=15; mut r=16; mut s=17; mut t=18; mut u=19; mut v=20; mut w=21; mut x=22; mut y=23; mut z=24
+  for i in irange(0, n) {
+    a += c ^ i; c += d * 3; d += e ^ a; e += f; f ^= g; g += h * i; h ^= i1; i1 += j; j ^= k; k += l; l ^= m; m += o
+    o ^= p; p += q; q ^= r; r += s; s ^= t; t += u; u ^= v; v += w * b[i & 7]; w ^= x; x += y; y ^= z; z += a + n
+    if a & 64 != 0 { z += 3 }
+  }
+  return a ^ c * 3 ^ d * 5 ^ e * 7 ^ f * 11 ^ g * 13 ^ h ^ i1 * 17 ^ j ^ k ^ l ^ m * 19 ^ o ^ p ^ q ^ r ^ s ^ t ^ u ^ v ^ w ^ x ^ y ^ z
+}
+f(1000, i64_buf[1,2,3,4,5,6,7,8])
+=== case: loops_say_what_stays_on_the_stack | mode: disasm | stdout_has: ; loop at 4:3 keeps some values on the stack
+fn f(n: int, b: i64_buf) -> int {
+  mut a=1; mut c=2; mut d=3; mut e=4; mut f=5; mut g=6; mut h=7; mut i1=8; mut j=9; mut k=10; mut l=11; mut m=12
+  mut o=13; mut p=14; mut q=15; mut r=16; mut s=17; mut t=18; mut u=19; mut v=20; mut w=21; mut x=22; mut y=23; mut z=24
+  for i in irange(0, n) {
+    a += c ^ i; c += d * 3; d += e ^ a; e += f; f ^= g; g += h * i; h ^= i1; i1 += j; j ^= k; k += l; l ^= m; m += o
+    o ^= p; p += q; q ^= r; r += s; s ^= t; t += u; u ^= v; v += w * b[i & 7]; w ^= x; x += y; y ^= z; z += a + n
+    if a & 64 != 0 { z += 3 }
+  }
+  return a ^ c * 3 ^ d * 5 ^ e * 7 ^ f * 11 ^ g * 13 ^ h ^ i1 * 17 ^ j ^ k ^ l ^ m * 19 ^ o ^ p ^ q ^ r ^ s ^ t ^ u ^ v ^ w ^ x ^ y ^ z
+}
+f(1000, i64_buf[1,2,3,4,5,6,7,8])
+// --disasm also names the place where the backend gave a loop up
+=== case: loops_say_where_they_stop | mode: disasm | stdout_has: ; loop at 2:1 is left to the first pass: stopped at 3:3
+mut b = u8_buf(4)
+for i in irange(0, 4) {
+  buf_fill(b, i)
+}
+b[0]

@@ -58,13 +58,8 @@ fn buf_slice(mut b: Buf, src: u8_buf, off: int, n: int) {
 }
 
 fn buf_int(mut b: Buf, val0: int) {
-    if val0 == 0 { buf_byte(b, 48); return 0 }
-    mut v = val0
-    if v < 0 { buf_byte(b, 45); v = 0 - v }
-    mut tmp = u8_buf(32)
-    mut k = 0
-    while v > 0 { tmp[k] = 48 + (v % 10); v = v / 10; k = k + 1 }
-    while k > 0 { k = k - 1; buf_byte(b, tmp[k]) }
+    buf_grow(b, 24)
+    b.len = b.len + u8_write_int(b.data, b.len, val0)
     return 0
 }
 

@@ -706,7 +706,9 @@ fn ed_mod_l(mut r32: u8_buf, x64: u8_buf) {
     mut x = i64_buf(64)
     mut i = 0
     while i < 64 { x[i] = x64[i] & 255; i += 1 }
-    return ed_mod_l_i64(r32, x)
+    ed_mod_l_i64(r32, x)
+    buf_fill(x, 0)              // for a signature this was its secret nonce
+    return 0
 }
 
 fn ed_expand_seed(seed32: u8_buf, mut h64: u8_buf) {

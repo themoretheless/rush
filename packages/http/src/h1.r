@@ -1349,6 +1349,7 @@ pub fn http_client_get_hedged_tok(
     if wait_delay < 0 { wait_delay = 0 }
     let wait_deadline = clock_ns() + wait_delay * 1000000
     mut first = -2
+    mut spins = 0
     while 1 {
         let cr = http_tok_reason(tok)
         if cr != 0 {
@@ -1366,7 +1367,7 @@ pub fn http_client_get_hedged_tok(
             break
         }
         if clock_ns() >= wait_deadline { break }
-        io_sleep(2)
+        spins = http_idle_step(spins)
     }
 
     if first == 1 {
@@ -1391,6 +1392,7 @@ pub fn http_client_get_hedged_tok(
     pending += 1
 
     mut winner = 0
+    spins = 0
     while pending > 0 && winner == 0 {
         let cr = http_tok_reason(tok)
         if cr != 0 {
@@ -1406,7 +1408,7 @@ pub fn http_client_get_hedged_tok(
         }
         let msg = ch.try_recv()
         if msg == -1 {
-            io_sleep(2)
+            spins = http_idle_step(spins)
         } else if msg == 1 {
             winner = 1
             http_cts_cancel(cts2)

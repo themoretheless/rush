@@ -4,6 +4,13 @@
 #include "rush.h"
 
 typedef char rush_check_result_size[sizeof(RushAsmResult) == 32 ? 1 : -1];
+_Static_assert(sizeof(RushAsmBuf) == 24, "RushAsmBuf must be 24 bytes");
+_Static_assert(offsetof(RushAsmBuf, data) == 0, "RushAsmBuf.data offset must be 0");
+_Static_assert(offsetof(RushAsmBuf, len) == 8, "RushAsmBuf.len offset must be 8");
+_Static_assert(offsetof(RushAsmBuf, elem_size) == 16, "RushAsmBuf.elem_size offset must be 16");
+_Static_assert(sizeof(RushAsmStr) == 8, "RushAsmStr header must be 8 bytes");
+_Static_assert(offsetof(RushAsmStr, len) == 0, "RushAsmStr.len offset must be 0");
+_Static_assert(offsetof(RushAsmStr, bytes) == 8, "RushAsmStr.bytes offset must be 8");
 
 int main(void) {
     if (rush_abi_version() != RUSH_ABI_VERSION) {
@@ -55,7 +62,31 @@ int main(void) {
     }
     rush_asm_session_free(sess);
 
-    printf("C ABI smoke passed (RushAsmResult=%zu, dot=%.1f, dot_many=(%.1f, %.1f), session=%lld)\n",
-           sizeof(RushAsmResult), dot, out2[0], out2[1], (long long)sess_out);
+    int64_t ramp[4] = {0, 0, 0, 0};
+    RushAsmBuf ramp_buf = {ramp, 4, 8};
+    int64_t ramp_n = rush_io_ramp64(&ramp_buf, 0, 4, 10, 5, 0);
+    if (ramp_n != 4 || ramp[0] != 10 || ramp[1] != 15 || ramp[2] != 20 || ramp[3] != 25) {
+        fprintf(stderr, "abi_smoke: unexpected ramp64 n=%lld vals=(%lld,%lld,%lld,%lld)\n",
+                (long long)ramp_n, (long long)ramp[0], (long long)ramp[1],
+                (long long)ramp[2], (long long)ramp[3]);
+        return 8;
+    }
+
+    unsigned char rec_data[] = "alpha\nbeta\ngamma\n";
+    RushAsmBuf rec_buf = {rec_data, (int64_t)(sizeof(rec_data) - 1), 1};
+    unsigned char needle_storage[sizeof(RushAsmStr) + 2];
+    RushAsmStr *needle = (RushAsmStr *)needle_storage;
+    needle->len = 2;
+    needle->bytes[0] = 't';
+    needle->bytes[1] = 'a';
+    int64_t rec_n = rush_asm_u8_count_records(&rec_buf, rec_buf.len, '\n', needle);
+    if (rec_n != 1) {
+        fprintf(stderr, "abi_smoke: unexpected count_records=%lld\n", (long long)rec_n);
+        return 9;
+    }
+
+    printf("C ABI smoke passed (RushAsmResult=%zu, RushAsmBuf=%zu, dot=%.1f, dot_many=(%.1f, %.1f), session=%lld, ramp=%lld, records=%lld)\n",
+           sizeof(RushAsmResult), sizeof(RushAsmBuf), dot, out2[0], out2[1],
+           (long long)sess_out, (long long)ramp_n, (long long)rec_n);
     return 0;
 }

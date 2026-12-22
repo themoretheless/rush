@@ -3,6 +3,7 @@
 //   [0]=id, [8]=ssl_or_ctx, [16]=kind(u32), [20]=lock(u32), [24]=fd(i64),
 //   [32]=aux(interned ALPN list or driver_entry*), [40]=poller_busy(u32), [44]=owns_fd(u32)
 #include "defs.inc"
+#include "lazy_imports.inc"
 #include "host_lib.inc"
 
 #define Q_CAP                   1024

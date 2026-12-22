@@ -17,6 +17,8 @@
 #define STUB_FILL_FP            4
 #define FIX_SLOW                0x4000  // block number: the copy in the original version
 #define MOVE_CONST              0x100   // the source of a move is its immediate
+#define MOVE_SLOT               64      // + stack slot: a move from or to a spilled value
+#define MOVE_FRAME              0x101   // the source is the frame slot in the immediate
 
 .macro OUT
     str w0, [x26], #4
@@ -46,6 +48,7 @@
     .long 0x92000000, 0xB2000000, 0xD2000000            // and, orr, eor immediate
     .long 0xAA2003E0, 0x9B000000, 0x9B008000            // mvn, madd, msub
     .long 0x9B407C00                                    // smulh
+    .long 0, 0                                          // reload, spill
 
 // x21 = node -> w0 = registers of operands A, B, C in place, w1 = its own
 .Lia_regs:
@@ -250,7 +253,8 @@
     ldp x29, x30, [sp], #32
     ret
 
-// Queue a move into register w0 (+ 32 for a float one) from value w1
+// Queue a move into register w0 (+ 32 for a float one, or MOVE_SLOT + stack
+// slot) from value w1. What was spilled is read from memory directly.
 .Lia_move:
     IR_NODE x9, x1
     ldrb w10, [x9, #N_OP]
@@ -261,6 +265,18 @@
     cmp w10, #IR_FCONST
     mov w12, #MOVE_CONST
     csel w11, w12, w11, ls
+    ldrb w12, [x9, #N_REG]
+    cmp w12, #REG_NONE
+    b.ne 2f
+    cmp w10, #IR_LIVEIN
+    b.eq 3f
+    cmp w10, #IR_RELOAD
+    b.ne 2f
+    add w11, w13, #MOVE_SLOT
+    b 2f
+3:
+    mov w11, #MOVE_FRAME
+2:
     cmp w11, w0
     b.eq 1f
     ldr x10, [x28, #IR_NMOVES]
@@ -297,6 +313,11 @@
     ldrb w0, [x22, #N_REG]
     ldrb w9, [x22, #N_TY]
     add w0, w0, w9, lsl #5
+    ldrb w9, [x22, #N_FLAGS]
+    tbz w9, #5, 15f             // NF_SPILLED: it lives in its slot
+    ldrb w0, [x22, #N_PREF]
+    add w0, w0, #MOVE_SLOT
+15:
     bl .Lia_move
     b 1b
 2:
@@ -309,7 +330,7 @@
     ldr x20, [x28, #IR_NMOVES]
     add x21, x28, #IR_MOVES
 1:
-    // A register nobody still reads can be written
+    // A place nobody still reads can be written
     mov w22, #0
     mov w25, #-1                // some blocked move
 2:
@@ -318,7 +339,7 @@
     add x9, x21, x22, lsl #4
     ldp w23, w24, [x9]
     cmp w24, #MOVE_CONST
-    b.eq 4f
+    b.hs 4f                     // reads no place: last
     mov w10, #0
 3:
     cmp w10, w20
@@ -345,12 +366,12 @@
 5:
     cmn w25, #1
     b.eq 8f
-    // Only cycles are left: free one register through the scratch one
-    and w24, w25, #32
+    // Only cycles are left: free one place through the scratch register
+    and w24, w25, #(MOVE_SLOT | 32)
     mov w9, #16
     mov w10, #(31 + 32)
-    cmp w24, #0
-    csel w24, w9, w10, eq
+    cmp w24, #32
+    csel w24, w10, w9, eq
     mov w0, w24
     mov w1, w25
     bl .Lia_mov
@@ -366,20 +387,72 @@
     add w10, w10, #1
     b 7b
 8:
-    // Constants read nothing
+    // Constants and locals of the frame
     cbz w20, 9f
     sub w20, w20, #1
     add x9, x21, x20, lsl #4
-    ldr w0, [x9]
+    ldp w23, w24, [x9]
     ldr x1, [x9, #8]
-    adr x30, 8b
-    tbz w0, #5, .Lia_const
+    mov w22, w23
+    tbz w23, #6, 81f
+    mov w22, #16                // to a stack slot: through the scratch register
+81:
+    mov w0, w22
+    cmp w24, #MOVE_FRAME
+    b.eq 83f
+    tbnz w22, #5, 82f
+    bl .Lia_const
+    b 84f
+82:
     and w0, w0, #31
-    b .Lia_fconst
+    bl .Lia_fconst
+    b 8b
+83:
+    mov w0, w1
+    orr w1, w22, #SLOT_LOAD     // only integers are spilled
+    bl .Lia_slot
+84:
+    tbz w23, #6, 8b
+    mov w0, w23
+    mov w1, #16
+    bl .Lia_mov
+    b 8b
 9:
     IR_LEAVE
-// Register w1 -> register w0, both with + 32 for float
+
+// Place w1 -> place w0: a register, + 32 for a float one, or MOVE_SLOT + a
+// stack slot. x17 carries a value from slot to slot.
 .Lia_mov:
+    orr w9, w0, w1
+    tbz w9, #6, 3f
+    mov w10, w0
+    mov w11, w1
+    mov w12, #17                // the register of this load or store
+    tbz w11, #6, 1f
+    tst w10, #MOVE_SLOT
+    csel w12, w10, w12, eq
+    mov w0, #0xF9400000         // ldr xt, [sp, #(8 * slot)]
+    orr w0, w0, #0x3E0
+    ldr w9, [x28, #IR_PUSHED]
+    sub w11, w11, #MOVE_SLOT
+    add w9, w9, w11
+    orr w0, w0, w9, lsl #10
+    orr w0, w0, w12
+    OUT
+    tbz w10, #6, 2f
+    mov w11, w12
+1:
+    mov w0, #0xF9000000         // str xt, [sp, #(8 * slot)]
+    orr w0, w0, #0x3E0
+    ldr w9, [x28, #IR_PUSHED]
+    sub w10, w10, #MOVE_SLOT
+    add w9, w9, w10
+    orr w0, w0, w9, lsl #10
+    orr w0, w0, w11
+    OUT
+2:
+    ret
+3:
     tbnz w0, #5, 1f
     lsl w9, w1, #16
     orr w9, w9, w0
@@ -398,8 +471,25 @@
     OUT
     ret
 
-// Give back x21..x26 where the nest borrowed them (IR_SAVED)
+// Stack slots of the nest: x0 = sub or add sp, sp, #0 -> that word with their
+// size, sp stays aligned
+.Lia_slots:
+    ldr x9, [x28, #IR_SPILL_SLOTS]
+    cbz x9, 1f
+    add x9, x9, #1
+    and x9, x9, #~1
+    orr w0, w0, w9, lsl #13     // 8 bytes each, imm12 starts at bit 10
+    OUT
+1:
+    ret
+
+// Give back the slots, and x21..x26 where the nest borrowed them (IR_SAVED)
 .Lia_unsave:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    WORD w0, 0x910003FF         // add sp, sp, #0
+    bl .Lia_slots
+    ldp x29, x30, [sp], #16
     ldr x9, [x28, #IR_SAVED]
     cbz x9, 1f
     WORD w0, 0xA8C16BF9         // ldp x25, x26, [sp], #16
@@ -480,6 +570,9 @@
     orr w0, w25, w9
     orr w0, w0, w10, lsl #26    // dt
     OUT
+    ldr x9, [x28, #IR_PUSHED]
+    add x9, x9, #2
+    str x9, [x28, #IR_PUSHED]
     b 1b
 2:
     str xzr, [x28, #IR_NMOVES]
@@ -503,6 +596,7 @@
     b 3b
 5:
     bl .Lia_resolve_moves
+    str xzr, [x28, #IR_PUSHED]
     mov w20, #0
 6:
     cmp w20, w23
@@ -711,6 +805,8 @@
     WORD w0, 0xA9BF6BF9         // stp x25, x26, [sp, #-16]!
     OUT
 1:
+    WORD w0, 0xD10003FF         // sub sp, sp, #0
+    bl .Lia_slots
     mov w20, #1
 .Lie_block:
     ldr x9, [x28, #IR_STOP]
@@ -878,6 +974,12 @@
     ccmp x12, x22, #0, eq
     b.eq 6f                     // still there
     orr w1, w1, w11, lsl #26    // SLOT_FP
+    cmp w10, #IR_RELOAD
+    b.ne 25f
+    ldrb w11, [x9, #N_REG]
+    cmp w11, #REG_NONE
+    b.eq 3f                     // read where it is
+25:
     cmp w10, #IR_FCONST
     b.hi 4f
     mov w1, #31
@@ -885,6 +987,12 @@
     mov w0, #16
     mov x1, x12
     bl .Lia_const
+    mov w1, #16
+    b 4f
+3:
+    mov w0, #16
+    add w1, w12, #MOVE_SLOT
+    bl .Lia_mov
     mov w1, #16
 4:
     mov w0, w22
@@ -1040,6 +1148,8 @@
     b.eq .Lie_divisor
     cmp w9, #IR_CALL
     b.eq .Lie_call
+    cmp w9, #IR_RELOAD
+    b.hs .Lie_spill
     cmp w9, #IR_DIVP2
     b.eq .Lie_div_pow2
     cmp w9, #IR_MODP2
@@ -1066,6 +1176,19 @@
 
 .Lie_call:
     bl .Lia_call
+    b .Lie_done
+
+// Stack slot N_IMM: read into the result, or write operand A
+.Lie_spill:
+    ubfx w10, w0, #5, #5
+    csel w10, w22, w10, eq      // flags of the compare with IR_RELOAD
+    mov w0, #0xF9400000         // ldr xt, [sp, #(8 * slot)]
+    mov w9, #0xF9000000         // str
+    csel w0, w0, w9, eq
+    orr w0, w0, #0x3E0
+    orr w0, w0, w1, lsl #10
+    orr w0, w0, w10
+    OUT
     b .Lie_done
 
 .Lie_livein:

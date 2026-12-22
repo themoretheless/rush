@@ -1,8 +1,8 @@
 // =========================================================================
 // Registers. Blocks are laid out in id order and every value gets one live
 // interval over that line, stretched to the end of each loop it is live
-// through. A single scan then hands out registers. Nothing is ever spilled:
-// a nest that needs more registers than there are keeps its first version.
+// through. A single scan then hands out registers. A nest that needs more
+// than there are is tried again with values in stack slots (ir/spill.inc).
 // A call saves and restores what it would lose (.Lia_call).
 // =========================================================================
 
@@ -236,12 +236,15 @@
     mov w0, #0
     ret
 
+#ifndef IR_FREE_REGS
+#define IR_FREE_REGS            0xFFFF  // x0..x15; make test-loop-registers leaves five
+#endif
 // Registers the nest may use
 .Lir_fill_pool:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x20, x21, [sp, #16]
-    mov w20, #0xFFFF            // x0..x15
+    mov w20, #IR_FREE_REGS
     str xzr, [x28, #IR_KEEP]
     str xzr, [x28, #(IR_KEEP + 8)]
     str xzr, [x28, #IR_SAVED]
@@ -329,10 +332,12 @@
 3:
     ret
 
-// Give value w0, written at position w1, a register
+// Give value w0, written at position w1, a register -> w0 = the register, or
+// -1 when some value lost its own and the scan has to start over
 .Lir_assign:
     IR_ENTER
     mov w20, w0
+    mov w25, w1
     IR_NODE x21, x0
     ldrb w22, [x21, #N_TY]      // class
     mov w0, w22
@@ -441,11 +446,20 @@
     cmp w22, #IR_T_INT
     cset w9, eq
     str x9, [x28, #IR_SHORT]
-    b .Lir_bail
+    cbz w9, .Lir_bail
+    ldr x9, [x28, #IR_ATTEMPT]
+    tbz x9, #2, .Lir_bail       // ATTEMPT_SPILL
+    mov w0, w20
+    mov w1, w25
+    bl .Lir_spill
+    cbz w0, .Lir_bail
+    mov w0, #-1
+    IR_LEAVE
 
 // The scan
 .Lir_allocate:
     IR_ENTER
+.Lra_scan:
     bl .Lir_number
     bl .Lir_intervals
     bl .Lir_fill_pool
@@ -499,8 +513,11 @@
     ldrh w22, [x23, #N_NEXT]
     ldrh w9, [x23, #N_USES]
     cbz w9, 5b
+    ldrb w9, [x23, #N_FLAGS]
+    tbnz w9, #5, 5b             // NF_SPILLED: the edges write its slot
     ldr w1, [x21, #B_START]
     bl .Lir_assign
+    tbnz w0, #31, .Lra_scan
     cbz w25, 5b
     ldrb w9, [x23, #N_TY]
     add x10, x28, #IR_KEEP
@@ -527,6 +544,8 @@
     b.eq 76f
     IS_PINNED w9
     b.ls 7b
+    cmp w9, #IR_SPILL
+    b.eq 7b
     cmp w9, #IR_CONST
     ccmp x11, #0, #0, eq
     b.ne 75f
@@ -536,6 +555,7 @@
 75:
     ldr w1, [x23, #N_START]
     bl .Lir_assign
+    tbnz w0, #31, .Lra_scan
     b 7b
 76:
     ldrh w9, [x23, #N_USES]     // the only pinned node with a value

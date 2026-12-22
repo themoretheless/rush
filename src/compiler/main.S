@@ -5,6 +5,7 @@
 //   rush [--disasm] [--threads N] [--io] [--status] [--check | --emit-asm] <script.r> [-- args...]
 
 #include "defs.inc"
+#include "lazy_imports.inc"
 
 .section __TEXT,__cstring,cstring_literals
 .align 2

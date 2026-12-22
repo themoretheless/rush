@@ -1584,12 +1584,7 @@ pub fn http2_await(conn: Http2Conn, slot: int, timeout_ms: int) -> int {
             return conn.state.lock(st => st.stream_meta[slot * 8 + 3])
         }
         if timeout_ms > 0 && clock_ns() >= dl { return -104 }
-        if spins < 256 {
-            io_sleep(0)
-            spins += 1
-        } else {
-            io_sleep(1)
-        }
+        spins = http_idle_step(spins)
     }
     return -105
 }
@@ -1619,12 +1614,7 @@ pub fn http2_await_any(conn: Http2Conn, timeout_ms: int) -> int {
             return -1
         }
         if timeout_ms > 0 && clock_ns() >= dl { return -104 }
-        if spins < 256 {
-            io_sleep(0)
-            spins += 1
-        } else {
-            io_sleep(1)
-        }
+        spins = http_idle_step(spins)
     }
     return -1
 }
@@ -1935,12 +1925,7 @@ fn http2_stream_read_core(
             st_arr[1] = -1
             return -104
         }
-        if spins < 8192 {
-            io_sleep(0)
-            spins += 1
-        } else {
-            io_sleep(1)
-        }
+        spins = http_idle_step(spins)
     }
     return -105
 }
@@ -2056,12 +2041,7 @@ pub fn http2_await_tok(conn: Http2Conn, slot: int, timeout_ms: int, tok: HttpTok
             return -110
         }
         if timeout_ms > 0 && clock_ns() >= dl { return -104 }
-        if spins < 8192 {
-            io_sleep(0)
-            spins += 1
-        } else {
-            io_sleep(1)
-        }
+        spins = http_idle_step(spins)
     }
     return -105
 }
@@ -2099,12 +2079,7 @@ pub fn http2_await_into(conn: Http2Conn, slot: int, timeout_ms: int, mut out_ex:
             return out_ex.meta[1]
         }
         if timeout_ms > 0 && clock_ns() >= dl { return -104 }
-        if spins < 8192 {
-            io_sleep(0)
-            spins += 1
-        } else {
-            io_sleep(1)
-        }
+        spins = http_idle_step(spins)
     }
     return -105
 }
@@ -2142,12 +2117,7 @@ pub fn http2_await_any_into(conn: Http2Conn, timeout_ms: int, mut out_ex: HttpEx
             return -1
         }
         if timeout_ms > 0 && clock_ns() >= dl { return -104 }
-        if spins < 8192 {
-            io_sleep(0)
-            spins += 1
-        } else {
-            io_sleep(1)
-        }
+        spins = http_idle_step(spins)
     }
     return -1
 }

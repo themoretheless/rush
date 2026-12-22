@@ -78,6 +78,8 @@ _rush_asm_compile:
     mov w23, #0
 1:
     str x23, [x19, #COMP_SESSION]
+    and x9, x22, #1
+    str x9, [x19, #COMP_DISASM]
     ubfx x9, x22, #12, #1
     str x9, [x19, #COMP_CODE_MODE]
     ubfx x9, x22, #13, #1

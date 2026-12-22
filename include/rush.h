@@ -54,6 +54,13 @@ typedef struct RushAsmStr {
     unsigned char bytes[];
 } RushAsmStr;
 
+/* Typed buffer runtime header passed to byte/I/O kernels (24 bytes). */
+typedef struct RushAsmBuf {
+    void    *data;
+    int64_t  len;
+    int64_t  elem_size;
+} RushAsmBuf;
+
 /* Four-lane f64 dot-product result returned by rush_simd_vec4_dot4. */
 typedef struct RushVec4Dot4 {
     double d0;
@@ -65,10 +72,22 @@ typedef struct RushVec4Dot4 {
 #if defined(__cplusplus)
 static_assert(sizeof(RushAsmResult) == 32, "RushAsmResult must be 32 bytes");
 static_assert(sizeof(RushAsmStr) == 8, "RushAsmStr header must be 8 bytes");
+static_assert(offsetof(RushAsmStr, len) == 0, "RushAsmStr.len offset must be 0");
+static_assert(offsetof(RushAsmStr, bytes) == 8, "RushAsmStr.bytes offset must be 8");
+static_assert(sizeof(RushAsmBuf) == 24, "RushAsmBuf must be 24 bytes");
+static_assert(offsetof(RushAsmBuf, data) == 0, "RushAsmBuf.data offset must be 0");
+static_assert(offsetof(RushAsmBuf, len) == 8, "RushAsmBuf.len offset must be 8");
+static_assert(offsetof(RushAsmBuf, elem_size) == 16, "RushAsmBuf.elem_size offset must be 16");
 static_assert(sizeof(RushVec4Dot4) == 32, "RushVec4Dot4 must be 32 bytes");
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(RushAsmResult) == 32, "RushAsmResult must be 32 bytes");
 _Static_assert(sizeof(RushAsmStr) == 8, "RushAsmStr header must be 8 bytes");
+_Static_assert(offsetof(RushAsmStr, len) == 0, "RushAsmStr.len offset must be 0");
+_Static_assert(offsetof(RushAsmStr, bytes) == 8, "RushAsmStr.bytes offset must be 8");
+_Static_assert(sizeof(RushAsmBuf) == 24, "RushAsmBuf must be 24 bytes");
+_Static_assert(offsetof(RushAsmBuf, data) == 0, "RushAsmBuf.data offset must be 0");
+_Static_assert(offsetof(RushAsmBuf, len) == 8, "RushAsmBuf.len offset must be 8");
+_Static_assert(offsetof(RushAsmBuf, elem_size) == 16, "RushAsmBuf.elem_size offset must be 16");
 _Static_assert(sizeof(RushVec4Dot4) == 32, "RushVec4Dot4 must be 32 bytes");
 #endif
 
@@ -107,6 +126,21 @@ RushVec4Dot4 rush_simd_vec4_dot4(const double a0[4], const double b0[4],
                                  const double a2[4], const double b2[4],
                                  const double a3[4], const double b3[4]);
 void         rush_simd_vec4_dot_many(double *out, const double *a, const double *b, size_t n);
+
+/* Exported byte and I/O buffer kernels (return count/offset or negative error code). */
+int64_t      rush_io_concat8(RushAsmBuf *dst, int64_t off,
+                             const RushAsmBuf *src, const RushAsmBuf *spans);
+int64_t      rush_io_gather8(const RushAsmBuf *raw, const RushAsmBuf *spans,
+                             const RushAsmBuf *ids, int64_t start, int64_t count,
+                             RushAsmBuf *out, RushAsmBuf *x, RushAsmBuf *y);
+int64_t      rush_io_ramp64(RushAsmBuf *out, int64_t start, int64_t count,
+                            int64_t value, int64_t step, int64_t period);
+int64_t      rush_io_token8(const RushAsmBuf *bytes, int64_t start, int64_t size,
+                            const RushAsmBuf *lowercase_token);
+int64_t      rush_io_words8(const RushAsmBuf *bytes, int64_t start, int64_t size,
+                            RushAsmBuf *out);
+int64_t      rush_asm_u8_count_records(const RushAsmBuf *buf, int64_t end,
+                                       int64_t sep, const RushAsmStr *needle);
 
 #ifdef __cplusplus
 }

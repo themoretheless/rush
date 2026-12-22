@@ -68,6 +68,8 @@ asm_jit_compile: 1.64 us/cycle (compile+exec+free)
 - Выигрыш: Med. Риск: Low-Med (давление guard-регистров).
 
 ### 1.6 SSA regalloc никогда не спиллит: переполнение молча отменяет все улучшения
+> Закрыто 2026-12-22: `src/compiler/ir/spill.inc`. Ниже исходное наблюдение.
+
 - Где: `src/compiler/ir/regalloc.inc:1-7, 239-299, 328-337`; капы `src/compiler/ir/data.inc:78-87` (4096 узлов, 1024 блока).
 - Факт: «Nothing is ever spilled: a nest that needs more registers than there are keeps its first version». Bail при `cbz x23,.Lir_bail`.
 - Предложение: ограниченный spill через существующую инфраструктуру IR_HOME/home-слотов вместо полного отказа; альтернативно - расщепление интервалов на phi-joins.
@@ -177,6 +179,8 @@ asm_jit_compile: 1.64 us/cycle (compile+exec+free)
 - Выигрыш: Med на ct-каналах. Риск: Low.
 
 ### 2.9 `task_race` поллит все задачи; `group_drain`/`jit_await` спин-yieldят, хотя механизм wakeup есть
+> Закрыто 2026-12-22 иначе: после 2000 уступок ядра ожидание засыпает на 50-500 мкс (`_rush_idle_wait`), то же для каналов. Ниже исходное наблюдение.
+
 - Где: `src/runtime/runtime.S:1145-1167` (полный скан + fiber_yield на раунд), `:857-873`, `:1094-1100`; готовая инфраструктура waiter wake - `:965-983`.
 - Предложение: регистрировать racing fiber как waiter на атомик winner index, обновляемый в `jit_task_run_body`; drain-waiter-ов парковать тем же механизмом вместо спина.
 - Выигрыш: Med. Риск: Low-Med.

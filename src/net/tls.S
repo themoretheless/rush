@@ -2,6 +2,7 @@
 // generation-checked handles. No guest integer is used as a host pointer.
 // Sessions borrow the socket. The owner closes it after freeing the SSL.
 #include "defs.inc"
+#include "lazy_imports.inc"
 #include "host_lib.inc"
 .section __TEXT,__cstring,cstring_literals
 .Lssl_env:   .asciz "RUSH_SSL_DYLIB"

@@ -1,5 +1,6 @@
 // Agent Code Mode runtime support: sandboxed tool bridge, input, JSON result, and SIGALRM timeout.
 #include "defs.inc"
+#include "lazy_imports.inc"
 
 .section __DATA,__bss
 .p2align 3

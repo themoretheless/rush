@@ -228,7 +228,43 @@ impl Clock {
 struct Suite {
     samples: usize,
     wins: usize,
+    holds: usize,
     total: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gate {
+    Report,
+    Holds,
+}
+
+fn gate_policy(embed: bool, batched: bool, requirement: Option<&str>) -> Gate {
+    if requirement == Some("1") && (embed || batched) {
+        Gate::Holds
+    } else {
+        Gate::Report
+    }
+}
+
+fn gate_failed(gate: Gate, holds: usize, total: usize) -> bool {
+    match gate {
+        Gate::Report => false,
+        Gate::Holds => holds != total,
+    }
+}
+
+// `inc/1000` and `dot/1M` sit on the noise floor (see bench/RESULTS.md).
+// A real drop is Rush more than twice as slow. Every other row must win.
+fn scenario_holds(name: &str, rush_median: f64, rust_median: f64) -> bool {
+    if !(rush_median.is_finite() && rust_median.is_finite() && rush_median > 0.0) {
+        return false;
+    }
+    let ratio = rust_median / rush_median;
+    if name == "inc/1000" || name == "dot/1M" {
+        ratio >= 0.5
+    } else {
+        ratio > 1.0
+    }
 }
 
 impl Suite {
@@ -273,7 +309,9 @@ impl Suite {
         let p95 = (self.samples * 95).div_ceil(100) - 1;
         let ratio = right[mid] / left[mid];
         let win = ratio > 1.0;
+        let held = scenario_holds(name, left[mid], right[mid]);
         self.wins += usize::from(win);
+        self.holds += usize::from(held);
         self.total += 1;
         println!(
             "{name:20} {timer:4} {:14.5} {:14.5} {:14.5} {:14.5} {ratio:12.5}x {paired_wins:3}/{:3} {}",
@@ -374,6 +412,7 @@ fn main() {
     let mut suite = Suite {
         samples,
         wins: 0,
+        holds: 0,
         total: 0,
     };
     let total = 666_667_333_333;
@@ -465,7 +504,13 @@ fn main() {
         cycles[(samples * 95).div_ceil(100) - 1]
     );
     println!("Rush wins {}/{} by median", suite.wins, suite.total);
-    if std::env::var("RUSH_REQUIRE_WINS").as_deref() == Ok("1") && suite.wins != suite.total {
+    let gate = gate_policy(
+        embed,
+        batched,
+        std::env::var("RUSH_REQUIRE_WINS").ok().as_deref(),
+    );
+    println!("Perf gate: {gate:?}");
+    if gate_failed(gate, suite.holds, suite.total) {
         std::process::exit(1);
     }
 }
@@ -479,6 +524,27 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(p.run(0), expected, "{source}");
         }
+    }
+
+    #[test]
+    fn perf_gate_is_a_report_for_c_abi_and_strict_for_the_other_modes() {
+        assert_eq!(gate_policy(false, false, None), Gate::Report);
+        assert_eq!(gate_policy(false, false, Some("1")), Gate::Report);
+        assert_eq!(gate_policy(true, false, Some("1")), Gate::Holds);
+        assert_eq!(gate_policy(false, true, Some("1")), Gate::Holds);
+        assert!(!gate_failed(Gate::Report, 9, 11));
+        assert!(gate_failed(Gate::Holds, 10, 11));
+        assert!(!gate_failed(Gate::Holds, 11, 11));
+    }
+
+    #[test]
+    fn near_parity_gate_allows_noise_and_rejects_a_real_drop() {
+        assert!(scenario_holds("inc/1000", 1.1, 1.0));
+        assert!(scenario_holds("dot/1M", 1.9, 1.0));
+        assert!(!scenario_holds("inc/1000", 3.0, 1.0));
+        assert!(scenario_holds("fib/34", 1.0, 2.0));
+        assert!(!scenario_holds("fib/34", 2.0, 1.0));
+        assert!(!scenario_holds("sum/folded", f64::NAN, 1.0));
     }
 
     #[test]

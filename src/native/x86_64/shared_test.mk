@@ -8,7 +8,10 @@ test-explain: $(BUILD)/rush
 	rc=0; "$<" --explain E999 >/dev/null 2>&1 || rc=$$?; test "$$rc" = 1
 
 # Both compilers keep these tables for themselves
-.PHONY: test-tables test-comptime-scan test-listed
+.PHONY: test-tables test-same-helpers test-comptime-scan test-listed
+test-same-helpers:
+	@awk -f tests/same_helpers.awk tools/*.r tests/rush/*.r
+
 test-tables:
 	@awk -f tests/tables.awk src/compiler/lexer/keywords.inc src/native/x86_64/lexer_scan.inc src/compiler/io_builtins.inc src/native/x86_64/io_signatures.inc src/native/x86_64/metal_signatures.inc
 

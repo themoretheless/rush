@@ -146,6 +146,15 @@ fn compress_inf_construct_off(
     return left
 }
 
+// Is a set of codes unusable? RFC 1951 wants every bit pattern to mean
+// something and allows one exception: a single code, one bit long. zlib draws
+// the same line, so a stream means the same on both sides.
+fn compress_inf_gap(left: int, count: i64_buf, n: int) -> int {
+    if left < 0 { return 1 }
+    if left > 0 && count[0] + count[1] != n { return 1 }
+    return 0
+}
+
 fn compress_inf_decode(src: u8_buf, mut bs: i64_buf, count: i64_buf, symbol: i64_buf) -> int {
     mut val = bs[1]
     mut cnt = bs[2]
@@ -299,7 +308,7 @@ pub fn inflate_raw_into(
                 w.lens[w.cl_order[idx]] = 0
                 idx += 1
             }
-            if compress_inf_construct_off(w.len_cnt, w.len_sym, w.offs, w.lens, 0, 19) < 0 {
+            if compress_inf_construct_off(w.len_cnt, w.len_sym, w.offs, w.lens, 0, 19) != 0 {
                 return compress_err()
             }
             let total = nlen + ndist
@@ -340,12 +349,12 @@ pub fn inflate_raw_into(
                 }
             }
             if w.lens[256] == 0 { return compress_err() }
-            if compress_inf_construct_off(w.len_cnt, w.len_sym, w.offs, w.lens, 0, nlen) < 0 {
-                return compress_err()
-            }
-            if compress_inf_construct_off(w.dist_cnt, w.dist_sym, w.offs, w.lens, nlen, ndist) < 0 {
-                return compress_err()
-            }
+            // Without a code for "end of block" the block could not end
+            if w.lens[256] == 0 { return compress_err() }
+            let left_len = compress_inf_construct_off(w.len_cnt, w.len_sym, w.offs, w.lens, 0, nlen)
+            if compress_inf_gap(left_len, w.len_cnt, nlen) != 0 { return compress_err() }
+            let left_dist = compress_inf_construct_off(w.dist_cnt, w.dist_sym, w.offs, w.lens, nlen, ndist)
+            if compress_inf_gap(left_dist, w.dist_cnt, ndist) != 0 { return compress_err() }
             op = compress_inf_codes(src, dst, dst_off, op, cap, w)
             if op < 0 { return compress_err() }
         } else {

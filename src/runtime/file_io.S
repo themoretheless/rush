@@ -1,6 +1,7 @@
 // Host I/O for trusted --io programs on Darwin arm64. No global current file.
 // Descriptor functions return the POSIX result or a negative errno.
 #include "defs.inc"
+#include "lazy_imports.inc"
 // Darwin sys/fcntl.h and sys/errno.h (the SDK headers also emit C types).
 #define EINVAL 22
 #define O_CLOEXEC 0x01000000

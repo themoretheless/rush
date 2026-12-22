@@ -168,6 +168,7 @@
 #define COMP_LOOP_KEEP          3824  // counters the current loop stored before its first test
 #define COMP_SHADOW_SEQ         3832  // names taken over so far: a loop that did it is not for the loop backend
 #define COMP_CALL_SEQ           3840  // plain calls of program functions compiled so far (COMP_CALL_HINTS)
+#define COMP_DISASM             3848  // 1 when compiled with --disasm: the loop backend names what it left alone
 // AOT placeholder words: kind in the high half, COMP_AOT_EXTERNALS index in the low half
 #define AOT_CALL                0x0200
 #define AOT_LITERAL             0x0201
@@ -458,6 +459,11 @@
 .Ls_disasm_fn:      .asciz "<fn "
 .Ls_disasm_fn_end:  .asciz ">:\n"
 .Ls_disasm_pre:     .asciz "  0x"
+.Ls_loop_at:        .asciz "; loop at "
+.Ls_loop_stop:      .asciz " is left to the first pass: stopped at "
+.Ls_loop_fit:       .asciz " is left to the first pass: understood, but it does not fit\n"
+.Ls_loop_spilled:   .asciz " keeps some values on the stack\n"
+.Ls_loop_colon:     .asciz ":"
 .Ls_disasm_sep:     .asciz ":  "
 .Ls_disasm_nl:      .asciz "\n"
 

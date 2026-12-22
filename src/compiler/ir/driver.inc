@@ -76,6 +76,9 @@
 4:
     bl .Lparse_loop
 5:
+#ifdef IR_OFF                   // the reference compiler of make test-loop-registers
+    b .Lil_leave
+#endif
     // Where the replacement is allowed at all
     ldr x9, [x19, #COMP_ERR]
     ldr x10, [x19, #COMP_DEBUG]
@@ -156,6 +159,22 @@
     bl .Lir_plan_versions
     bl .Lir_emit
     bl .Lir_commit
+    ldr x9, [x19, #COMP_DISASM]
+    ldr x10, [x28, #IR_SPILLED]
+    tst x9, x10
+    b.eq .Lil_leave
+    ldr x0, [sp, #D_POS]
+    bl .Lil_line_col
+    cbz x0, .Lil_leave
+    mov x22, x0
+    mov x23, x1
+    adrp x1, .Ls_loop_at@PAGE
+    add x1, x1, .Ls_loop_at@PAGEOFF
+    bl .Lil_write_place
+    mov w0, #1
+    adrp x1, .Ls_loop_spilled@PAGE
+    add x1, x1, .Ls_loop_spilled@PAGEOFF
+    bl _rush_write_cstr
 .Lil_leave:
     add sp, sp, #D_SIZE
     ldp x27, x28, [sp, #80]
@@ -172,22 +191,112 @@
     ldr x9, [x28, #IR_SP]
     mov sp, x9
     ldr x9, [x28, #IR_POS_END]
+    ldr x21, [x19, #COMP_POS]   // how far this attempt got
     str x9, [x19, #COMP_POS]
     ldr x0, [x28, #IR_ATTEMPT]
     ldr x9, [x28, #IR_SHORT]
     ldr x10, [x19, #COMP_REG_LOCALS]
     cbz x9, 1f
-    cbnz x10, 1f                // a function has them in the pool already
-    tbnz w0, #1, 1f
+    cbnz x10, .Lil_spill               // a function has them in the pool already
+    tbnz w0, #1, .Lil_spill
     orr w0, w0, #ATTEMPT_BORROW
+    b .Lil_again
+.Lil_spill:
+    tbnz w0, #2, 1f
+    orr w0, w0, #ATTEMPT_SPILL
     b .Lil_again
 1:
     ldr x9, [x28, #IR_INLINED]
-    cbz x9, .Lil_leave
+    cbz x9, .Lil_report
     // A function written out in place may be what did not fit: once more,
     // with every call left a call
     mov w0, #ATTEMPT_NOINLINE
     b .Lil_again
+
+// --disasm says which loops stayed with the first pass and where the last
+// attempt stopped. x21 = its cursor.
+.Lil_report:
+    ldr x9, [x19, #COMP_DISASM]
+    cbz x9, .Lil_leave
+    ldr x0, [sp, #D_POS]
+    bl .Lil_line_col
+    cbz x0, .Lil_leave          // a loop of a library module
+    mov x22, x0
+    mov x23, x1
+    adrp x1, .Ls_loop_at@PAGE
+    add x1, x1, .Ls_loop_at@PAGEOFF
+    bl .Lil_write_place
+    ldr x9, [x28, #IR_POS_END]
+    cmp x21, x9
+    b.hs 1f
+    mov x0, x21
+    bl .Lil_line_col
+    cbz x0, 1f
+    mov x22, x0
+    mov x23, x1
+    adrp x1, .Ls_loop_stop@PAGE
+    add x1, x1, .Ls_loop_stop@PAGEOFF
+    bl .Lil_write_place
+    adrp x1, .Ls_disasm_nl@PAGE
+    add x1, x1, .Ls_disasm_nl@PAGEOFF
+    b 2f
+1:
+    adrp x1, .Ls_loop_fit@PAGE
+    add x1, x1, .Ls_loop_fit@PAGEOFF
+2:
+    mov w0, #1
+    bl _rush_write_cstr
+    b .Lil_leave
+
+// x1 = text, then x22 ":" x23
+.Lil_write_place:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov w0, #1
+    bl _rush_write_cstr
+    mov w0, #1
+    mov x1, x22
+    bl _rush_write_u64
+    mov w0, #1
+    adrp x1, .Ls_loop_colon@PAGE
+    add x1, x1, .Ls_loop_colon@PAGEOFF
+    bl _rush_write_cstr
+    mov w0, #1
+    mov x1, x23
+    bl _rush_write_u64
+    ldp x29, x30, [sp], #16
+    ret
+
+// x0 = token index -> x0 = line, x1 = column in the program's own source,
+// or x0 = 0 for a token that comes from somewhere else
+.Lil_line_col:
+    ldr x9, [x19, #COMP_TOKS]
+    add x9, x9, x0, lsl #5
+    ldr x10, [x9, #TOK_PTR_OFF]
+    ldr x9, [x19, #COMP_SRC_PTR]
+    ldr x11, [x19, #COMP_SRC_LEN]
+    sub x10, x10, x9            // byte offset
+    mov x0, #0
+    cmp x10, x11
+    b.hs 3f
+    mov x0, #1
+    mov x1, #1
+1:
+    cbz x10, 3f
+    ldrb w12, [x9], #1
+    sub x10, x10, #1
+    cmp w12, #'\n'
+    b.eq 2f
+    and w12, w12, #0xC0
+    cmp w12, #0x80              // continuation bytes take no column
+    cinc x1, x1, ne
+    b 1b
+2:
+    add x0, x0, #1
+    mov x1, #1
+    b 1b
+3:
+    ret
 
 // Empty graph with an entry block, cursor back at the loop. The caller's
 // frame is where .Lir_bail returns to. w0 = ATTEMPT_* flags.
@@ -197,6 +306,9 @@
     str xzr, [x28, #IR_INLINED]
     str x0, [x28, #IR_ATTEMPT]
     str xzr, [x28, #IR_SHORT]
+    str xzr, [x28, #IR_SPILLED]
+    str xzr, [x28, #IR_SPILL_SLOTS]
+    str xzr, [x28, #IR_PUSHED]
     mov x9, sp
     str x9, [x28, #IR_SP]
     stp x29, x30, [sp, #-16]!

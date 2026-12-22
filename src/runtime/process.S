@@ -2,6 +2,7 @@
 // one full-duplex, nonblocking parent endpoint, no shell, no ambient
 // descriptors and no implicit environment inheritance (Darwin arm64).
 #include "defs.inc"
+#include "lazy_imports.inc"
 
 .text
 .p2align 2

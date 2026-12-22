@@ -55,6 +55,7 @@ fn buf_slice(mut b: Buf, src: u8_buf, off: int, n: int) {
 }
 
 fn buf_to_str(b: Buf) -> str {
+    if b.len <= 0 { return "" }
     return io_string(b.data, 0, b.len)
 }
 
@@ -112,31 +113,49 @@ fn is_digit(ch: int) -> int {
     return 0
 }
 
+fn buf_hex_byte(mut b: Buf, val: int) {
+    let hi = (val >> 4) & 15
+    let lo = val & 15
+    if hi < 10 { buf_byte(b, 48 + hi) } else { buf_byte(b, 87 + hi) }
+    if lo < 10 { buf_byte(b, 48 + lo) } else { buf_byte(b, 87 + lo) }
+    return 0
+}
+
 fn buf_json_esc_slice(mut b: Buf, src: u8_buf, off: int, n: int) {
     buf_byte(b, 34)
-    for i in irange(0, n) {
-        let ch = src[off + i]
-        if ch == 34 || ch == 92 {
-            buf_byte(b, 92)
-            buf_byte(b, ch)
-        } else {
-            if ch == 10 {
-                buf_byte(b, 92)
-                buf_byte(b, 110)
-            } else {
-                if ch == 13 {
-                    buf_byte(b, 92)
-                    buf_byte(b, 114)
-                } else {
-                    if ch == 9 {
-                        buf_byte(b, 92)
-                        buf_byte(b, 116)
-                    } else {
-                        buf_byte(b, ch)
-                    }
-                }
+    mut run_start = 0
+    mut i = 0
+    while i < n {
+        let c = src[off + i] & 255
+        if c == 34 || c == 92 || c < 32 {
+            if i > run_start {
+                buf_slice(b, src, off + run_start, i - run_start)
             }
+            if c == 34 {
+                buf_byte(b, 92); buf_byte(b, 34)
+            } else if c == 92 {
+                buf_byte(b, 92); buf_byte(b, 92)
+            } else if c == 8 {
+                buf_byte(b, 92); buf_byte(b, 98)
+            } else if c == 12 {
+                buf_byte(b, 92); buf_byte(b, 102)
+            } else if c == 10 {
+                buf_byte(b, 92); buf_byte(b, 110)
+            } else if c == 13 {
+                buf_byte(b, 92); buf_byte(b, 114)
+            } else if c == 9 {
+                buf_byte(b, 92); buf_byte(b, 116)
+            } else {
+                buf_byte(b, 92); buf_byte(b, 117)
+                buf_byte(b, 48); buf_byte(b, 48)
+                buf_hex_byte(b, c)
+            }
+            run_start = i + 1
         }
+        i = i + 1
+    }
+    if n > run_start {
+        buf_slice(b, src, off + run_start, n - run_start)
     }
     buf_byte(b, 34)
     return 0
@@ -144,8 +163,13 @@ fn buf_json_esc_slice(mut b: Buf, src: u8_buf, off: int, n: int) {
 
 fn buf_json_str(mut b: Buf, s: str) {
     let n = len(s)
-    mut tmp = u8_buf(n + 1)
-    if n > 0 { u8_write_str(tmp, 0, s) }
+    if n <= 0 {
+        buf_byte(b, 34)
+        buf_byte(b, 34)
+        return 0
+    }
+    mut tmp = u8_buf(n)
+    u8_write_str(tmp, 0, s)
     buf_json_esc_slice(b, tmp, 0, n)
     return 0
 }

@@ -1,6 +1,7 @@
 // Single-shot byte digests backed by the Darwin system library.
 // Inputs and output must be different buffers. Never truncate the CC_LONG.
 #include "defs.inc"
+#include "lazy_imports.inc"
 .text
 .p2align 2
 .globl _rush_io_sha256

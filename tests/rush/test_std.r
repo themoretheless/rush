@@ -25,36 +25,50 @@ fn buf_grow(mut b: Buf, need: int) {
     while nc < want { nc = nc * 2 }
     mut nd = u8_buf(nc)
     if b.len > 0 { buf_copy(nd, 0, b.data, 0, b.len) }
-    b.data = nd; b.cap = nc
+    b.data = nd
+    b.cap = nc
     return 0
 }
 
 fn buf_byte(mut b: Buf, ch: int) {
-    buf_grow(b, 1); b.data[b.len] = ch; b.len = b.len + 1; return 0
+    buf_grow(b, 1)
+    b.data[b.len] = ch
+    b.len = b.len + 1
+    return 0
 }
 
 fn buf_str(mut b: Buf, s: str) {
     let n = len(s)
     if n <= 0 { return 0 }
-    buf_grow(b, n); u8_write_str(b.data, b.len, s); b.len = b.len + n; return 0
+    buf_grow(b, n)
+    u8_write_str(b.data, b.len, s)
+    b.len = b.len + n
+    return 0
 }
 
-fn buf_line(mut b: Buf, s: str) { buf_str(b, s); buf_byte(b, 10); return 0 }
-fn buf_cstr(mut b: Buf, s: str) { buf_str(b, s); buf_byte(b, 0); return 0 }
+fn buf_line(mut b: Buf, s: str) {
+    buf_str(b, s)
+    buf_byte(b, 10)
+    return 0
+}
+fn buf_cstr(mut b: Buf, s: str) {
+    buf_str(b, s)
+    buf_byte(b, 0)
+    return 0
+}
 fn buf_qstr(mut b: Buf, s: str) { buf_byte(b, 34); buf_str(b, s); buf_byte(b, 34); return 0 }
 
 fn buf_slice(mut b: Buf, src: u8_buf, off: int, n: int) {
     if n <= 0 { return 0 }
-    buf_grow(b, n); buf_copy(b.data, b.len, src, off, n); b.len = b.len + n; return 0
+    buf_grow(b, n)
+    buf_copy(b.data, b.len, src, off, n)
+    b.len = b.len + n
+    return 0
 }
 
 fn buf_int(mut b: Buf, val0: int) {
-    if val0 == 0 { buf_byte(b, 48); return 0 }
-    mut v = val0
-    if v < 0 { buf_byte(b, 45); v = 0 - v }
-    mut tmp = u8_buf(32); mut k = 0
-    while v > 0 { tmp[k] = 48 + (v % 10); v = v / 10; k = k + 1 }
-    while k > 0 { k = k - 1; buf_byte(b, tmp[k]) }
+    buf_grow(b, 24)
+    b.len = b.len + u8_write_int(b.data, b.len, val0)
     return 0
 }
 

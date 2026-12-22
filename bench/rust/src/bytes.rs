@@ -633,6 +633,167 @@ fn record_counts_match_a_bytewise_scan() {
 }
 
 #[test]
+fn records_stay_inside_guarded_spans() {
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn getpagesize() -> i32;
+        fn mmap(
+            addr: *mut c_void,
+            len: usize,
+            prot: i32,
+            flags: i32,
+            fd: i32,
+            off: i64,
+        ) -> *mut c_void;
+        fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
+        fn munmap(addr: *mut c_void, len: usize) -> i32;
+    }
+    struct Mapping(*mut c_void, usize);
+    impl Drop for Mapping {
+        fn drop(&mut self) {
+            // SAFETY: this mapping is exclusively owned and all views are gone.
+            unsafe { assert_eq!(munmap(self.0, self.1), 0) };
+        }
+    }
+    // SAFETY: page-aligned mapping owns three pages; only page 1 is accessible.
+    unsafe {
+        let page = getpagesize() as usize;
+        let raw = mmap(std::ptr::null_mut(), page * 3, 0, 0x1002, -1, 0);
+        assert_ne!(raw as usize, usize::MAX);
+        let _mapping = Mapping(raw, page * 3);
+        let ptr = raw.cast::<u8>().add(page);
+        assert_eq!(mprotect(ptr.cast(), page, 3), 0);
+        let storage = std::slice::from_raw_parts_mut(ptr, page);
+        let sep = b'\n';
+        let needle_lens = [0usize, 1, 2, 7, 8, 9, 16, 24, 64, 128];
+        let data_lens = [
+            0usize, 1, 7, 8, 15, 16, 17, 63, 64, 65, 71, 72, 73, 127, 128, 191, 192, 240, 512,
+        ];
+        let oracle = |slice: &[u8], len: i64, pat: &[u8]| -> i64 {
+            let trunc = &slice[..(len.max(0) as usize).min(slice.len())];
+            let mut n = trunc
+                .split(|&b| b == sep)
+                .filter(|r| pat.is_empty() || r.windows(pat.len()).any(|w| w == pat))
+                .count();
+            if pat.is_empty() && (trunc.is_empty() || trunc.last() == Some(&sep)) {
+                n -= 1;
+            }
+            n as i64
+        };
+        let mut checks = 0usize;
+        for &nlen in &needle_lens {
+            let mut pat = vec![b'x'; nlen];
+            for (i, b) in pat.iter_mut().enumerate() {
+                *b = if i == 0 {
+                    b'A'
+                } else if i + 1 == nlen {
+                    b'Z'
+                } else {
+                    b'a' + (i as u8 % 23)
+                };
+            }
+            for variant in 0..3 {
+                let mut key = Literal {
+                    len: nlen as i64,
+                    bytes: [0; 162],
+                };
+                if variant == 2 && nlen >= 2 {
+                    pat[nlen / 2] = sep;
+                }
+                key.bytes[..nlen].copy_from_slice(&pat);
+                for &dlen in &data_lens {
+                    for at_end in [false, true] {
+                        let off = if at_end { page - dlen } else { 0 };
+                        let slice = &mut storage[off..off + dlen];
+                        match variant {
+                            0 => {
+                                for (i, b) in slice.iter_mut().enumerate() {
+                                    *b = if i % 19 == 18 {
+                                        sep
+                                    } else {
+                                        b'b' + (i as u8 % 20)
+                                    };
+                                }
+                                if nlen > 0 && dlen >= nlen {
+                                    slice[dlen - nlen..].copy_from_slice(&pat);
+                                }
+                            }
+                            1 => {
+                                slice.fill(b'A');
+                                if nlen > 0 && dlen >= nlen {
+                                    for pos in (0..=dlen - nlen).step_by(nlen.max(1) + 1) {
+                                        slice[pos..pos + nlen].copy_from_slice(&pat);
+                                    }
+                                    if dlen > nlen {
+                                        slice[dlen - 1] = b'Z';
+                                    }
+                                }
+                            }
+                            _ => {
+                                for (i, b) in slice.iter_mut().enumerate() {
+                                    *b = if i % 7 == 6 { sep } else { b'q' };
+                                }
+                                if nlen > 0 && dlen >= nlen {
+                                    slice[..nlen].copy_from_slice(&pat);
+                                }
+                            }
+                        }
+                        let buf = Buffer {
+                            data: ptr.add(off),
+                            len: dlen as i64,
+                            element_size: 1,
+                        };
+                        let mid = (dlen / 2) as i64;
+                        let minus = (dlen as i64 - 1).max(0);
+                        let over = dlen as i64 + 64;
+                        for &len in &[0i64, mid, minus, dlen as i64, over] {
+                            let expected = oracle(slice, len, &pat);
+                            let got = rush_asm_u8_count_records(&buf, len, i64::from(sep), &key);
+                            assert_eq!(
+                                got, expected,
+                                "guard mismatch variant={variant} at_end={at_end} dlen={dlen} nlen={nlen} len={len}"
+                            );
+                            checks += 1;
+                        }
+                    }
+                }
+            }
+        }
+        // Also test a long 2 KiB region flush against the guard page to enter multi-block .Lrc_sparse/.Lrc_skip.
+        for &nlen in &[8usize, 9, 16, 24, 64, 128] {
+            let mut pat = vec![b'M'; nlen];
+            pat[0] = b'A';
+            pat[nlen - 1] = b'Z';
+            let mut key = Literal {
+                len: nlen as i64,
+                bytes: [0; 162],
+            };
+            key.bytes[..nlen].copy_from_slice(&pat);
+            let dlen = page;
+            storage.fill(b'A');
+            for pos in (0..dlen).step_by(31) {
+                storage[pos] = b'Z';
+            }
+            for pos in (200..dlen).step_by(257) {
+                storage[pos] = sep;
+            }
+            if dlen >= nlen {
+                storage[dlen - nlen..].copy_from_slice(&pat);
+            }
+            let buf = Buffer {
+                data: ptr,
+                len: dlen as i64,
+                element_size: 1,
+            };
+            let got = rush_asm_u8_count_records(&buf, dlen as i64, i64::from(sep), &key);
+            assert_eq!(got, oracle(storage, dlen as i64, &pat));
+            checks += 1;
+        }
+        println!("{checks} guard-page record checks passed");
+    }
+}
+
+#[test]
 fn record_grams_match_independent_counts_masks_and_prefixes() {
     // Includes every byte, zeroes, repeated windows in a single record,
     // truncated prefixes and more distinct keys than hash slots.

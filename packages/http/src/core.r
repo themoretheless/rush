@@ -37,6 +37,17 @@ pub fn http_jitter_full() -> int { return 1 }
 pub fn http_jitter_equal() -> int { return 2 }
 pub fn http_jitter_decorrelated() -> int { return 3 }
 
+/// One step of waiting for another fiber. Most answers arrive while the first
+/// rounds only yield; a longer wait polls once a millisecond.
+fn http_idle_step(spins: int) -> int {
+    if spins < 8192 {
+        io_sleep(0)
+        return spins + 1
+    }
+    io_sleep(1)
+    return spins
+}
+
 fn http_jitter_rand(seed: int) -> int {
     mut x = seed
     if x == 0 { x = 88172645463325252 }

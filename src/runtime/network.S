@@ -1,6 +1,7 @@
 // Nonblocking TCP for trusted --io applications (Darwin arm64).
 // The caller owns the poll loop, deadlines, limits, and protocol state.
 #include "defs.inc"
+#include "lazy_imports.inc"
 #define SOL_SOCKET 0xFFFF
 #define SO_REUSEADDR 4
 #define SO_ERROR 0x1007

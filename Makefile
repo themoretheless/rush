@@ -34,7 +34,7 @@ LIB_SRCS := \
 	src/runtime/vector_print.S \
 	src/runtime/process.S src/runtime/run.S \
 	src/runtime/network.S \
-	src/runtime/host_lib.S src/kernels/ort.S src/kernels/metal.S \
+	src/runtime/lazy_imports.S src/runtime/host_lib.S src/kernels/ort.S src/kernels/metal.S \
 	src/net/aead.S src/net/digest.S \
 	src/net/compression.S \
 	src/net/tls.S \
@@ -182,6 +182,15 @@ bench-rust: $(BUILD)/rush $(BUILD)/librush_asm.a
 	RUSTFLAGS="-C target-cpu=native" cargo build --release $(RUST_BENCH)
 	./$(BUILD)/rust/release/rush-vs-rust
 
+# C-ABI stays a report: inc/1000 and dot/1M are near parity.
+# Embedded and batched must hold scenario_holds (wins, except those two within 2x).
+.PHONY: bench-rust-gate
+bench-rust-gate: $(BUILD)/rush $(BUILD)/librush_asm.a
+	RUSTFLAGS="-C target-cpu=native" cargo build --release $(RUST_BENCH)
+	./$(BUILD)/rust/release/rush-vs-rust
+	RUSH_EMBEDDED=1 RUSH_REQUIRE_WINS=1 ./$(BUILD)/rust/release/rush-vs-rust
+	RUSH_BATCHED=1 RUSH_REQUIRE_WINS=1 ./$(BUILD)/rust/release/rush-vs-rust
+
 -include $(wildcard $(OBJ)/*.d)
 
 .PHONY: test-io test-aot test-metal
@@ -238,6 +247,35 @@ test-record: all
 test-loops: all
 	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/loops.cases
 
+# The loop backend against itself with five registers instead of sixteen, where
+# nearly every nest has to keep values on the stack, and against the plain
+# first pass: the suite of loops, then random programs.
+FUZZ_PROGRAMS ?= 400
+FUZZ_SEED     ?= 1
+LOOP_VARIANTS := $(BUILD)/loops-few/rush $(BUILD)/loops-off/rush
+$(BUILD)/loops-few/obj/jit_compiler.o: VARIANT := -DIR_FREE_REGS=0x1F
+$(BUILD)/loops-off/obj/jit_compiler.o: VARIANT := -DIR_OFF
+$(LOOP_VARIANTS:/rush=/obj/jit_compiler.o): src/compiler/jit_compiler.S $(wildcard std/*.r) Makefile
+	@mkdir -p $(@D)
+	$(CC) $(ASFLAGS) $(VARIANT) -c $< -o $@
+$(LOOP_VARIANTS): %/rush: %/obj/jit_compiler.o $(OBJ)/main.o $(LIB_OBJS)
+	$(CC) $(LDFLAGS) $(filter-out $(OBJ)/jit_compiler.o,$^) -o $@
+-include $(LOOP_VARIANTS:/rush=/obj/jit_compiler.d)
+
+.PHONY: test-loop-registers
+test-loop-registers: all $(LOOP_VARIANTS)
+	cp $(BUILD)/librush_asm.a $(BUILD)/loops-few/
+	cp $(OBJ)/aot_main.o $(BUILD)/loops-few/obj/
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD)/loops-few tests/cases/loops.cases
+	$(BUILD)/rush --io tests/rush/fuzz_loops.r -- $(BUILD)/loops-few $(FUZZ_PROGRAMS) $(FUZZ_SEED) $(BUILD)/loops-off/rush $(BUILD)/rush $(BUILD)/loops-few/rush
+
+# Waiting must not cost a core: these waits took billions of instructions when
+# they were spinning, and take about a tenth of a billion asleep.
+.PHONY: test-idle
+test-idle: all
+	@set -eu; n=$$(/usr/bin/time -l $(BUILD)/rush --io --threads 2 tests/rush/idle_wait.r 2>&1 >/dev/null | awk '/instructions retired/ { print $$1 }'); \
+	test -n "$$n"; echo "idle waits: $$n instructions"; test "$$n" -lt 600000000
+
 test-async: all
 	$(BUILD)/rush --io --threads 4 tests/rush/test_async_net.r -- $(BUILD)
 
@@ -271,6 +309,17 @@ test-rush-pkg:
 test-packages: $(BUILD)/rush $(LIBEXEC)/pkg
 	$(BUILD)/rush --io --threads 8 tests/rush/test_std_packages.r -- $(BUILD)
 
+# Parsers of data from outside against damaged inputs, each package in a
+# process of its own
+PARSERS := json yaml compress crypto mail
+.PHONY: test-parsers $(PARSERS:%=test-parsers-%)
+test-parsers: $(PARSERS:%=test-parsers-%)
+$(PARSERS:%=test-parsers-%): test-parsers-%: $(BUILD)/rush $(LIBEXEC)/pkg
+	@mkdir -p $(BUILD)/fuzz
+	$(BUILD)/rush pkg --manifest-dir packages/$* bundle --emit-program $(BUILD)/fuzz/$*.lib.r >/dev/null
+	cat $(BUILD)/fuzz/$*.lib.r tests/fuzz/mutate.r tests/fuzz/$*.r > $(BUILD)/fuzz/$*.r
+	@test "$$($(BUILD)/rush $(BUILD)/fuzz/$*.r)" = 0
+
 .PHONY: test-callback test-lexer
 test-callback: $(BUILD)/test-callback
 	$(BUILD)/test-callback
@@ -291,7 +340,7 @@ test-c-abi: $(BUILD)/librush_asm.a include/rush.h tests/c/abi_smoke.c
 	c++ -arch $(ARCH) -std=c++17 -Wall -Wextra -Werror -Iinclude -x c++ -fsyntax-only include/rush.h
 
 include src/native/x86_64/shared_test.mk
-test-ci: test-explain test-tables test-comptime-scan test-listed test-callback test-lexer test-c-abi test test-std test-aot test-x64 test-generics test-traits test-impl-ops test-enum test-tuple test-record test-loops test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-io test-rush-pkg test-packages test-rust
+test-ci: test-explain test-tables test-same-helpers test-comptime-scan test-listed test-callback test-lexer test-c-abi test test-std test-aot test-x64 test-generics test-traits test-impl-ops test-enum test-tuple test-record test-loops test-loop-registers test-idle test-parsers test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-io test-rush-pkg test-packages test-rust
 test-all: test-ci test-metal test-async test-http
 
 else

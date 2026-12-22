@@ -2,6 +2,7 @@
 // shell. Unlike io_spawn (an isolated duplex stream), preserve the console
 // and environment. Only descriptors 0..2 are visible after exec.
 #include "defs.inc"
+#include "lazy_imports.inc"
 .text
 .p2align 2
 .globl _rush_io_run

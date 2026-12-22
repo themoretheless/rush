@@ -895,11 +895,12 @@ _rush_group_cancel:
 // void _rush_group_drain(RushTaskGroup *x0)
 .globl _rush_group_drain
 _rush_group_drain:
-    stp x29, x30, [sp, #-32]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     mov x19, x0
     mov w20, #0
+    str wzr, [sp, #32]
 .Lgd_loop:
     add x9, x19, #GRP_ACTIVE_OFF
     ldar w10, [x9]
@@ -908,11 +909,13 @@ _rush_group_drain:
     add w20, w20, #1
     tst w20, #63
     b.ne .Lgd_loop
-    bl _sched_yield
+    ldr w0, [sp, #32]
+    bl _rush_idle_wait
+    str w0, [sp, #32]
     b .Lgd_loop
 .Lgd_done:
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+    ldp x29, x30, [sp], #48
     ret
 
 // void _rush_group_free_tasks(RushTaskGroup *x0)
@@ -1204,14 +1207,65 @@ _rush_jit_spawn:
     ldp x29, x30, [sp], #80
     ret
 
+// uint32_t _rush_idle_wait(uint32_t w0_rounds) -> w0 = rounds + 1
+// One step of waiting for another task, called when spinning did not help.
+// The first rounds only give the core away. After that the waiter sleeps:
+// what it waits for may take seconds and must not cost a core meanwhile. A
+// fiber also gives its worker to other tasks now and then, because the task
+// it waits for may need this very worker.
+#define IDLE_YIELD_ROUNDS 2000
+#define IDLE_SHORT_ROUNDS 2032
+.globl _rush_idle_wait
+_rush_idle_wait:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov w19, w0
+    bl _rush_fiber_current
+    cbz x0, .Liwt_thread
+    cmp w19, #IDLE_YIELD_ROUNDS
+    b.hs 1f
+    mvn w9, w19
+    tst w9, #15                 // requeueing a fiber costs far more than
+    b.ne .Liwt_yield            // sched_yield: do it every 16th round
+    bl _rush_fiber_yield
+    b .Liwt_done
+1:
+    mov x0, #1
+    bl _rush_io_sleep
+    b .Liwt_done
+.Liwt_thread:
+    cmp w19, #IDLE_YIELD_ROUNDS
+    b.hs 1f
+.Liwt_yield:
+    bl _sched_yield
+    b .Liwt_done
+1:
+    movz x9, #0xC350            // 50 us
+    movz x10, #0xA120           // 500 us
+    movk x10, #0x7, lsl #16
+    cmp w19, #IDLE_SHORT_ROUNDS
+    csel x9, x9, x10, lo
+    stp xzr, x9, [sp, #32]
+    add x0, sp, #32
+    mov x1, #0
+    bl _nanosleep               // a signal only makes this step shorter
+.Liwt_done:
+    adds w0, w19, #1
+    csinv w0, w0, wzr, ne       // stay at the last round instead of wrapping
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // int64_t _rush_jit_await(RushJitTask *x0)
 .globl _rush_jit_await
 _rush_jit_await:
-    stp x29, x30, [sp, #-32]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     mov x19, x0
     mov w20, #0
+    str wzr, [sp, #32]
 .Lja_loop:
     add x9, x19, #TASK_DONE_OFF
     ldar w10, [x9]
@@ -1234,12 +1288,14 @@ _rush_jit_await:
     add w20, w20, #1
     tst w20, #63
     b.ne .Lja_loop
-    bl _sched_yield
+    ldr w0, [sp, #32]
+    bl _rush_idle_wait
+    str w0, [sp, #32]
     b .Lja_loop
 .Lja_done:
     ldr x0, [x19, #TASK_RESULT_OFF]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+    ldp x29, x30, [sp], #48
     ret
 
 // void _rush_task_all(RushJitTask **x0_tasks, size_t x1_count, int64_t *x2_out)
@@ -1279,7 +1335,8 @@ _rush_task_race:
     stp x21, x22, [sp, #32]
     mov x19, x0
     mov x20, x1
-    mov w21, #0
+    mov w21, #0                 // scans
+    mov w22, #0                 // waiting rounds
 .Ltr_poll:
     mov x9, #0
 .Ltr_scan:
@@ -1292,16 +1349,13 @@ _rush_task_race:
     add x9, x9, #1
     b .Ltr_scan
 .Ltr_help:
-    bl _rush_fiber_current
-    cbz x0, 1f
-    bl _rush_fiber_yield
-    b .Ltr_poll
-1:
     yield
     add w21, w21, #1
     tst w21, #63
     b.ne .Ltr_poll
-    bl _sched_yield
+    mov w0, w22
+    bl _rush_idle_wait
+    mov w22, w0
     b .Ltr_poll
 .Ltr_won:
     mov x21, x9                 // winner idx
@@ -1418,6 +1472,7 @@ _rush_chan_create:
 .globl _rush_chan_send
 _rush_chan_send:
     ldr w3, [x0, #CH_PAUSE_OFF]
+    mov w2, #0                  // waiting rounds
     add x9, x0, #CH_CLOSED_OFF
     ldp x11, x12, [x0, #CH_MASK_OFF]
 .Lcs_loop:
@@ -1457,7 +1512,9 @@ _rush_chan_send:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x0, x1, [sp, #16]
-    bl _sched_yield
+    mov w0, w2
+    bl _rush_idle_wait
+    mov w2, w0
     ldp x0, x1, [sp, #16]
     ldp x29, x30, [sp], #32
     add x9, x0, #CH_CLOSED_OFF
@@ -1521,10 +1578,11 @@ _rush_chan_recv:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x0, x1, [sp, #16]
-    bl _sched_yield
+    mov w0, w2                  // a blocking call starts with 1 here
+    bl _rush_idle_wait
+    mov w2, w0                  // never zero, so it still means "block"
     ldp x0, x1, [sp, #16]
     ldp x29, x30, [sp], #32
-    mov x2, #1
     add x9, x0, #CH_DEQ_OFF
     ldp x11, x12, [x0, #CH_MASK_OFF]
     ldr w3, [x0, #CH_YIELD_OFF]
@@ -1652,10 +1710,11 @@ _rush_ct_is_cancelled:
 // int64_t _rush_chan_send_ct(RushChannel *x0, int64_t x1_val, CancelToken *x2_ct) -> 0=ok, -1=closed, -2=cancelled
 .globl _rush_chan_send_ct
 _rush_chan_send_ct:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
+    str wzr, [sp, #48]          // waiting rounds
     mov x19, x0
     mov x20, x1
     mov x21, x2
@@ -1699,7 +1758,9 @@ _rush_chan_send_ct:
     ldr w5, [x19, #CH_YIELD_OFF]
     cmp w22, w5
     b.lo .Lcs_ct_contend
-    bl _sched_yield
+    ldr w0, [sp, #48]
+    bl _rush_idle_wait
+    str w0, [sp, #48]
     b .Lcs_ct_loop
 .Lcs_ct_contend:
     mov w3, w22
@@ -1714,16 +1775,17 @@ _rush_chan_send_ct:
 .Lcs_ct_ret:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #64
     ret
 
 // int64_t _rush_chan_recv_ct(RushChannel *x0, int64_t *x1_out, CancelToken *x2_ct) -> 1=ok, 0=closed/empty, -2=cancelled
 .globl _rush_chan_recv_ct
 _rush_chan_recv_ct:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
+    str wzr, [sp, #48]          // waiting rounds
     mov x19, x0
     mov x20, x1
     mov x21, x2
@@ -1749,7 +1811,9 @@ _rush_chan_recv_ct:
     ldr w5, [x19, #CH_YIELD_OFF]
     cmp w22, w5
     b.lo .Lcr_ct_contend
-    bl _sched_yield
+    ldr w0, [sp, #48]
+    bl _rush_idle_wait
+    str w0, [sp, #48]
     b .Lcr_ct_loop
 .Lcr_ct_contend:
     mov w3, w22
@@ -1764,7 +1828,7 @@ _rush_chan_recv_ct:
 .Lcr_ct_ret:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #64
     ret
 
 // void _rush_chan_free(RushChannel *x0)

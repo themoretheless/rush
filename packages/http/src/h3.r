@@ -1538,12 +1538,7 @@ pub fn http3_batch_get_tok(
     while 1 {
         let done = sync_mu.lock(st => st.state[3])
         if done >= conc { break }
-        if spins < 8192 {
-            io_sleep(0)
-            spins += 1
-        } else {
-            io_sleep(1)
-        }
+        spins = http_idle_step(spins)
     }
     // A mutex may keep a private snapshot. Publish only the completed
     // rows and body bytes while all workers are finished and the lock is held.

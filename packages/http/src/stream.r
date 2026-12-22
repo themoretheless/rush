@@ -117,7 +117,8 @@ fn http_stream_open_core(
         if lease_rc == 2 {
             http_close_conn(ex.lease_tmp[0], ex.lease_tmp[1])
         } else if lease_rc == -1 {
-            if clock_ns() >= wait_dl || clock_ns() >= total_deadline {
+            let dnow = clock_ns()
+            if dnow >= wait_dl || dnow >= total_deadline {
                 mut fin = i64_buf(4); fin[0] = -109
                 c.factory.pool.lock(pst => http_resilience_finish_locked(pst, c, fin))
                 st[10] = -109
