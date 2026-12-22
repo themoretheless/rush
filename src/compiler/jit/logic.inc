@@ -1,3 +1,14 @@
+// w20/w21 are the operand types. Only int(x) may truncate a float.
+// Keep the generated stack balanced even when compilation will be rejected.
+.Lpop_bit_operands:
+    orr w9, w20, w21
+    bic w9, w9, #TY_CONST
+    cbz w9, 1f
+    RUSH_ERR ERR_TYPE_MISMATCH
+1:
+    mov w0, #POP_LHS_X1
+    b .Lemit_pop_lhs
+
 // Bitwise & and ^ (below ==/!=, above &&)
 .Lparse_bitand:
     stp x29, x30, [sp, #-32]!
@@ -52,20 +63,7 @@
     bl .Lemit_auto_await
     mov w21, w0
     ldp x20, xzr, [sp], #16
-    cmp w21, #TY_FLOAT
-    b.ne 1f
-    EMIT 0x9E780000
-1:
-    cmp w20, #TY_FLOAT
-    b.eq 2f
-    mov w0, #POP_LHS_X1
-    bl .Lemit_pop_lhs
-    b 3f
-2:
-    mov w0, #POP_LHS_D1
-    bl .Lemit_pop_lhs
-    EMIT 0x9E780021
-3:
+    bl .Lpop_bit_operands
     EMIT 0x8A000020             // and x0, x1, x0
     mov w20, #TY_INT
     b .Lba_loop
@@ -95,20 +93,7 @@
     bl .Lemit_auto_await
     mov w21, w0
     ldp x20, xzr, [sp], #16
-    cmp w21, #TY_FLOAT
-    b.ne 1f
-    EMIT 0x9E780000
-1:
-    cmp w20, #TY_FLOAT
-    b.eq 2f
-    mov w0, #POP_LHS_X1
-    bl .Lemit_pop_lhs
-    b 3f
-2:
-    mov w0, #POP_LHS_D1
-    bl .Lemit_pop_lhs
-    EMIT 0x9E780021
-3:
+    bl .Lpop_bit_operands
     EMIT 0xCA000020             // eor x0, x1, x0
     mov w20, #TY_INT
     b .Lbx_loop

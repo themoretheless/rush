@@ -2,7 +2,7 @@ XDIR := src/native/x86_64
 BUILD := build/x86_64
 XCC := clang -arch x86_64
 # Ordered LPT-first (largest translation units first) for parallel builds.
-CORE := $(addprefix $(BUILD)/,lexer.o compiler.o io.o report.o scheduler.o runtime.o emit.o diagnostics.o threads.o parallel.o session.o channel.o host.o json.o simd.o exec.o)
+CORE := $(addprefix $(BUILD)/,lexer.o compiler.o io.o report.o scheduler.o runtime.o emit.o diagnostics.o threads.o parallel.o session.o channel.o host.o json.o packed.o simd.o exec.o lazy_imports.o)
 .PHONY: all test test-all clean
 all: $(BUILD)/rush $(BUILD)/aot_main.o $(BUILD)/librush_asm.a $(BUILD)/librush_asm.dylib
 $(BUILD):
@@ -11,7 +11,7 @@ $(BUILD)/%.o: $(XDIR)/%.S | $(BUILD)
 	$(XCC) -Isrc/compiler -MMD -MP -MF $@.dep -DRUSH_VERSION='"$(shell cat VERSION)"' -c $< -o $@
 	mv -f $@.dep $(@:.o=.d)
 $(BUILD)/main.o: VERSION
-$(BUILD)/lexer.o $(BUILD)/probe-lexer.o: $(wildcard std/*.r)
+$(BUILD)/lexer.o $(BUILD)/probe-lexer.o: $(STD_SOURCES)
 $(BUILD)/print.o: $(XDIR)/print.s | $(BUILD)
 	$(XCC) -c $< -o $@
 include $(XDIR)/arm64/backend.mk
@@ -54,7 +54,7 @@ test-dag: $(BUILD)/aot_main.o $(CLI_OBJECTS)
 	    level["main"]=7; level["debug"]=level["session"]=level["aot_main"]=6; level["runtime"]=5; \
 	    level["compiler"]=level["emit"]=4; level["exec"]=level["parallel"]=3; \
 	    level["cross"]=3; level["launch"]=level["disasm"]=level["threads"]=level["channel"]=level["io"]=2; \
-	    split("backend decode tools timeout json diagnostics report print lexer simd scheduler host", leaves, " "); \
+	    split("backend decode tools timeout json diagnostics report print lexer packed simd scheduler host", leaves, " "); level["lazy_imports"]=0; \
 	    for (i in leaves) level[leaves[i]]=1 \
 	} /\.o:$$/ { \
 	    obj=$$0; sub(/^.*\//,"",obj); sub(/\.o:$$/,"",obj); seen[obj]=1; next \
@@ -70,7 +70,7 @@ test-dag: $(BUILD)/aot_main.o $(CLI_OBJECTS)
 	    } \
 	    exit (bad || !n) \
 	}'
-test-all: test test-loops test-dag test-alloc
+test-all: test test-loops test-dag test-alloc test-c-abi
 clean:
 	$(RM) $(ARM_DIR)/obj/*.o $(ARM_DIR)/obj/*.d $(ARM_DIR)/aot_main.o $(ARM_DIR)/librush_asm.a
 	$(RM) $(ARM_DIR)/backend.s $(ARM_DIR)/backend.s.tmp $(ARM_DIR)/*.list $(ARM_DIR)/*.pp $(ARM_DIR)/*.pp.d $(ARM_DIR)/*.mc $(ARM_DIR)/*.raw
@@ -151,7 +151,7 @@ $(BUILD)/short-runtime.o: $(XDIR)/runtime.S | $(BUILD)
 $(BUILD)/rush-small: $(subst $(BUILD)/runtime.o,$(BUILD)/short-runtime.o,$(CLI_OBJECTS))
 	$(XCC) -Wl,-dead_strip $^ -o $@
 .PHONY: test-code-window
-test-all: test-code-window test-explain test-tables test-same-helpers test-comptime-scan
+test-all: test-code-window test-explain test-tables test-same-helpers test-kernels test-coverage test-fmt test-comptime-scan
 test-code-window: $(BUILD)/rush $(BUILD)/rush-small
 	@set -eu; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
 	body=$$(awk 'BEGIN {for(i=0;i<185;i++)printf "b[0];"}'); \

@@ -14,7 +14,7 @@ $(ARM_DIR)/%.pp: %.S $(ARM_SRC)/backend.mk | $(ARM_DIR)
 	clang $(ARM_FLAGS) -DRUSH_AOT_ONLY -DRUSH_CROSS_X64 -E -P -MMD -MP -MT $@ -MF $@.d $< -o $@
 -include $(wildcard $(ARM_DIR)/*.pp.d)
 .SECONDARY: $(HOST_LISTS:.list=.pp)
-$(ARM_DIR)/jit_compiler.list: $(wildcard std/*.r)
+$(ARM_DIR)/jit_compiler.list: $(STD_SOURCES)
 $(ARM_DIR)/%.list: $(ARM_DIR)/%.pp $(ARM_SRC)/backend.mk
 	clang -cc1as -triple arm64-apple-macos13 -target-cpu apple-m1 -filetype asm -show-encoding -o $@.mc $<
 	@LC_ALL=C sed -E -e '/^[[:space:]]*;/d' -e '/^[[:space:]]*\.ascii/b' \

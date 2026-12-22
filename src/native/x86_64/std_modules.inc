@@ -9,6 +9,7 @@ LstdJsonEnd:
     .zero 16
 LstdCollections:
     .incbin "std/collections.r"
+#include "collections.inc"
 LstdLinq:
     .incbin "std/linq.r"
 LstdLinqEnd:

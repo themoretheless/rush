@@ -8,12 +8,18 @@ publish = false
 crossbeam-channel = "0.5"
 rayon = "1"
 
-[dev-dependencies]
-airbug-bench = { path = "/Users/themoretheless/Documents/Sources/airbug/bench" }
+[features]
+airbug = ["dep:airbug-bench"]
+
+[dependencies.airbug-bench]
+git = "https://github.com/themoretheless/airbug.git"
+rev = "864c1554794193d52ae4f729698a397b864e1d7d"
+optional = true
 
 [[bench]]
 name = "rust_vs_rush"
 harness = false
+required-features = ["airbug"]
 
 [profile.release]
 codegen-units = 1

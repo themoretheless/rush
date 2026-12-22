@@ -287,6 +287,37 @@ fn run_all_tests() -> int {
     if rc != 0 { return rc }
     rc = test_batch_and_concurrent_shared_gen()
     if rc != 0 { return rc }
+    return test_shared_prefixed_and_random()
+}
+
+fn test_shared_prefixed_and_random() -> int {
+    mut g = uuid_gen_new()
+    let before = io_now_ms()
+    let own = uuid_v8_prefixed(g, 0xBEEF)
+    let s = uuid_shared_new()
+    let p = uuid_shared_v8_prefixed(s, 0x1234)
+    mut pair = i64_buf(2)
+    if uuid_shared_v8_prefixed_into(s, 0xFFFF, pair) != 0 { return 701 }
+    let q = uuid_from_pair(pair)
+    if uuid_v8_prefix(own) != 0xBEEF || uuid_v8_prefix(p) != 0x1234 || uuid_v8_prefix(q) != 0xFFFF { return 702 }
+    if uuid_v8_verify_crc8(own) != 1 || uuid_v8_verify_crc8(p) != 1 || uuid_v8_verify_crc8(q) != 1 { return 703 }
+    let ms = uuid_v8_timestamp_ms(p)
+    if ms < before || ms > io_now_ms() { return 704 }
+    if uuid_version(own) != 8 || uuid_variant(own) != uuid_variant(p) { return 705 }
+
+    let a = uuid_shared_v4(s)
+    if uuid_shared_v4_into(s, pair) != 0 { return 706 }
+    let b = uuid_from_pair(pair)
+    if uuid_version(a) != 4 || uuid_version(b) != 4 || uuid_eq(a, b) != 0 { return 707 }
+
+    mut hi = i64_buf(50)
+    mut lo = i64_buf(50)
+    if uuid_shared_v7_batch(s, hi, lo, 50) != 50 { return 708 }
+    for i in irange(0, 50) {
+        let u = uuid_from_parts(hi[i], lo[i])
+        if uuid_version(u) != 7 { return 709 }
+        if i > 0 && uuid_cmp(uuid_from_parts(hi[i - 1], lo[i - 1]), u) != -1 { return 710 }
+    }
     return 0
 }
 

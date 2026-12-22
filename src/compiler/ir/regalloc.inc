@@ -153,7 +153,12 @@
     ldrh w22, [x0, #N_NEXT]
     ldr w25, [x0, #N_START]
     sub w25, w25, #1
+    mov x23, x0
     bl .Lir_operands
+    mov x24, x0
+    bl .Lir_touch_packed
+    mov x0, x23
+    bl .Lir_operand5
     mov x24, x0
     bl .Lir_touch_packed
     b 2b

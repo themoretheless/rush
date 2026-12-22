@@ -331,12 +331,12 @@ pub fn gost_vko_256(priv32: u8_buf, peer_pub64: u8_buf, ukm: u8_buf, ukm_len: in
 // --- RFC 9215 SPKI & PKCS#8 Encoders for GOST R 34.10-2012 (256-bit, paramSetB) ---
 
 // SubjectPublicKeyInfo: AlgorithmIdentifier(1.2.643.7.1.1.1.1, {1.2.643.7.1.2.1.1.2, 1.2.643.7.1.1.2.2}) + BIT STRING(OCTET STRING(64))
-// Fixed length = 108 bytes.
+// Fixed length = 106 bytes.
 pub fn spki_encode_gost256_der(pub64: u8_buf, mut out: u8_buf, off: int) -> int {
-    if len(pub64) < 64 || off < 0 || off + 108 > len(out) { return -22 }
+    if len(pub64) < 64 || off < 0 || off > len(out) || len(out) - off < 106 { return -22 }
     mut p = off
-    // Outer SEQUENCE (106 bytes)
-    out[p] = 48; out[p + 1] = 106; p += 2
+    // Outer SEQUENCE (35 + 69 = 104 bytes)
+    out[p] = 48; out[p + 1] = 104; p += 2
     // AlgorithmIdentifier SEQUENCE (35 bytes): 10 + 2 + 11 + 10 = 33 -> 35 total
     out[p] = 48; out[p + 1] = 33; p += 2
     // OID 1.2.643.7.1.1.1.1 (10B)
@@ -352,13 +352,13 @@ pub fn spki_encode_gost256_der(pub64: u8_buf, mut out: u8_buf, off: int) -> int 
     out[p] = 3; out[p + 1] = 67; out[p + 2] = 0; p += 3
     out[p] = 4; out[p + 1] = 64; p += 2
     buf_copy(out, p, pub64, 0, 64)
-    return 108
+    return 106
 }
 
 pub fn spki_encode_gost256_pem(pub64: u8_buf) -> str {
-    mut der = u8_buf(108)
-    if spki_encode_gost256_der(pub64, der, 0) != 108 { return "" }
-    return pem_encode("PUBLIC KEY", der, 0, 108)
+    mut der = u8_buf(106)
+    if spki_encode_gost256_der(pub64, der, 0) != 106 { return "" }
+    return pem_encode("PUBLIC KEY", der, 0, 106)
 }
 
 // PKCS#8 PrivateKeyInfo PEM for GOST R 34.10-2012 (256-bit, paramSetB)

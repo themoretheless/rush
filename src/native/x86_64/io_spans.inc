@@ -28,9 +28,14 @@
 LcheckOverlap:
     cmpq %r10,%r11
     je 3f
+    // Separate empty slices occupy no bytes, even inside another view.
+    movq (%r10),%rax
+    testq %rax,%rax
+    jz 4f
+    cmpq $0,(%r11)
+    je 4f
     pushq %rdx
     pushq %rcx
-    movq (%r10),%rax
     KERNEL_SPAN %r10,%rdx,%rcx
     movq (%r11),%rax
     KERNEL_SPAN %r11,%r10,%rax
@@ -41,6 +46,6 @@ LcheckOverlap:
 1:  clc
 2:  popq %rcx
     popq %rdx
-    retq
+4:  retq
 3:  stc
     retq

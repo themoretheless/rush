@@ -127,7 +127,13 @@ RushVec4Dot4 rush_simd_vec4_dot4(const double a0[4], const double b0[4],
                                  const double a3[4], const double b3[4]);
 void         rush_simd_vec4_dot_many(double *out, const double *a, const double *b, size_t n);
 
-/* Exported byte and I/O buffer kernels (return count/offset or negative error code). */
+/* Packed byte and I/O kernels. The caller supplies live headers, storage
+ * and strings for the duration of a call. Byte buffers have elem_size 1,
+ * integer tables have elem_size 8. A writable descriptor must be distinct
+ * from every other argument. Its entire nonempty data span must be disjoint
+ * from the other spans and headers. Adjacent spans and read-only aliases
+ * are valid. Overlap errors return -22 before writing. A later invalid
+ * row or span may leave a copied prefix. Invalid record counts return 0. */
 int64_t      rush_io_concat8(RushAsmBuf *dst, int64_t off,
                              const RushAsmBuf *src, const RushAsmBuf *spans);
 int64_t      rush_io_gather8(const RushAsmBuf *raw, const RushAsmBuf *spans,

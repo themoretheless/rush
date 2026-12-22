@@ -12,6 +12,9 @@ Lstd_name_$0: .asciz "$0"
 .section __TEXT,__const
 Lstd_begin_$0:
     .incbin "std/$0.r"
+    .if $2 == 32
+#include "collections.inc"
+    .endif
     .if $2 == 1
         .incbin "std/tensor.r"
         .incbin "std/pipe.r"

@@ -129,6 +129,7 @@
 #define N_LATE                  36      // u16
 #define N_START                 40      // u32 live interval
 #define N_END                   44      // u32
+#define N_E                     48      // u16 fifth argument of a call
 #define N_SIZE_LOG2             6
 
 #define NF_LIVE                 1
@@ -222,8 +223,9 @@
 #define IR_PUT                  27      // A structure, B value, aux number, imm memory before
 #define IR_NULLCHK              28      // A pointer, imm next check
 #define IR_DIVCHK               29      // A = divisor
-#define IR_CALL                 30      // A..D = arguments, aux = how many, imm = specialization
+#define IR_CALL                 30      // A..E = arguments, aux = how many, imm = specialization
 #define IR_CALL_NEW             0x8000000000000000  // in imm: allocate a structure of imm fields instead
+#define IR_CALL_LEAF            0x4000000000000000  // in imm: row imm of .Lleaves (ir/leaf.inc)
 #define IR_FADD                 31
 #define IR_FSUB                 32
 #define IR_FMUL_                33

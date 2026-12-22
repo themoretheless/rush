@@ -601,6 +601,47 @@ fn run_all_tests() -> int {
     if rc != 0 { return rc }
     rc = test_number_range()
     if rc != 0 { return rc }
+    return test_reader_positions_and_keys()
+}
+
+fn test_reader_positions_and_keys() -> int {
+    let s = "a: null^b: plain word^c: 'x y'^d: 5^"
+    let src = tyaml(s)
+    mut r = yr_new(64, 8)
+    yr_reset(r, 0, len(s))
+    if yr_next_map_key(src, r, 0) != 1 || yr_null(src, r) != 1 || yr_pos(r) != 8 { return 1101 }
+    if yr_next_map_key(src, r, 0) != 1 || yr_str(src, r) != 1 { return 1102 }
+    mut out = u8_buf(16)
+    if yr_last_str_in_scratch(r) != 0 || yr_last_str_off(r) != 11 { return 1103 }
+    if yr_str_copy(src, r, out, 2) != 10 || u8_eq(out, 2, 10, "plain word") == 0 { return 1104 }
+    if yr_next_map_key(src, r, 0) != 1 || yr_str(src, r) != 1 || yr_str_copy(src, r, out, 0) != 3 || u8_eq(out, 0, 3, "x y") == 0 { return 1105 }
+    if yr_next_map_key(src, r, 0) != 1 || yr_null(src, r) != 0 || yr_err(r) == yaml_ok() { return 1106 }
+
+    // Keys that would read back as something else are quoted
+    mut w = yw_new(256, 8)
+    yw_begin_map(w)
+    if yw_key(w, "plain") != 0 { return 1107 }
+    yw_i64(w, 1)
+    if yw_key(w, "true") != 0 { return 1108 }
+    yw_i64(w, 2)
+    if yw_key(w, "a: b") != 0 { return 1109 }
+    yw_i64(w, 3)
+    if yw_key(w, "") != 0 { return 1110 }
+    yw_i64(w, 4)
+    yw_end_map(w)
+    mut t = yaml_tape_new(64, 4, 128, 8)
+    if yaml_parse_tape(w.buf, 0, yw_len(w), t) != 0 || yaml_tape_err(t) != yaml_ok() { return 1111 }
+    if yaml_tape_i64(t, yaml_tape_map_get(w.buf, t, 0, "plain")) != 1 { return 1112 }
+    if yaml_tape_i64(t, yaml_tape_map_get(w.buf, t, 0, "true")) != 2 { return 1113 }
+    if yaml_tape_i64(t, yaml_tape_map_get(w.buf, t, 0, "a: b")) != 3 { return 1114 }
+    if yaml_tape_i64(t, yaml_tape_map_get(w.buf, t, 0, "")) != 4 { return 1115 }
+    mut tiny = yw_new(6, 4)
+    yw_begin_map(tiny)
+    if yw_key(tiny, "long key") == 0 { return 1116 }
+
+    let bad = tyaml("a: [1, 2^b: 3^")
+    if yaml_parse_tape(bad, 0, 14, t) == 0 || yaml_tape_err(t) == yaml_ok() { return 1117 }
+    if yaml_tape_err_pos(t) < 3 || yaml_tape_err_pos(t) > 14 { return 1118 }
     return 0
 }
 

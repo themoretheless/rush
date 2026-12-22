@@ -44,6 +44,15 @@
     mov x0, x10
     ret
 
+// x0 = node address -> x0 = its fifth operand unless that is a constant
+.Lir_operand5:
+    ldrh w9, [x0, #N_E]
+    IR_NODE x10, x9
+    ldrb w10, [x10, #N_OP]
+    cmp w10, #IR_FCONST
+    csel x0, xzr, x9, ls
+    ret
+
 // Same for the terminator of the block at x0; constants to return need no register
 .Lir_exit_operands:
     ldrb w9, [x0, #B_TERM]
@@ -144,6 +153,10 @@
     add w23, w23, #2
     cmp w23, #N_D
     b.ls 8b
+    ldrh w0, [x22, #N_E]
+    cbz w0, 9f
+    bl .Lir_resolve
+    strh w0, [x22, #N_E]
 9:
     add w20, w20, #1
     b 7b
@@ -280,6 +293,10 @@
     bl .Lir_operands
     mov x20, x0
     bl .Lir_use_packed
+    mov x0, x22
+    bl .Lir_operand5
+    mov x20, x0
+    bl .Lir_use_packed
     b 8b
 9:
     ldrb w23, [x22, #N_AUX]
@@ -401,6 +418,10 @@
 2:
     mov x0, x23
     bl .Lir_operands
+    bl .Lir_among
+    b.eq 9f
+    mov x0, x23
+    bl .Lir_operand5
     bl .Lir_among
     b.eq 9f
     b 1b
@@ -1007,6 +1028,10 @@
 17:
     mov x0, x21
     bl .Lir_operands
+    mov x24, x0
+    bl .Lir_need_packed
+    mov x0, x21
+    bl .Lir_operand5
     mov x24, x0
     bl .Lir_need_packed
     b 12b

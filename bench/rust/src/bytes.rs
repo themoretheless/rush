@@ -1,4 +1,4 @@
-//! Raw buffer regression tests for the static ARM64 library.
+//! Raw buffer regression tests for the static ARM64 and x86_64 libraries.
 #[repr(C)]
 struct Buffer {
     data: *mut u8,
@@ -43,6 +43,16 @@ unsafe extern "C" {
         x: *mut Buffer,
         y: *mut Buffer,
     ) -> i64;
+    fn rush_io_ramp64(
+        out: *mut Buffer,
+        start: i64,
+        count: i64,
+        value: i64,
+        step: i64,
+        period: i64,
+    ) -> i64;
+    fn rush_io_token8(b: *const Buffer, start: i64, size: i64, token: *const Buffer) -> i64;
+    fn rush_io_words8(b: *const Buffer, start: i64, size: i64, out: *mut Buffer) -> i64;
     fn rush_crc32_hash(s: *const u8, len: usize) -> u64;
     fn rush_asm_str_hash(s: *const Literal) -> u64;
     fn rush_asm_u8_hash(b: *const Buffer, off: i64, len: i64) -> u64;
@@ -67,39 +77,170 @@ unsafe extern "C" {
     ) -> i64;
 }
 
-#[test]
-fn concat8_stays_inside_guarded_spans() {
-    use std::ffi::c_void;
-    unsafe extern "C" {
-        fn getpagesize() -> i32;
-        fn mmap(
-            addr: *mut c_void,
-            len: usize,
-            prot: i32,
-            flags: i32,
-            fd: i32,
-            off: i64,
-        ) -> *mut c_void;
-        fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
-        fn munmap(addr: *mut c_void, len: usize) -> i32;
+/// Writable pages, each between two that fault on any access.
+struct Guarded {
+    base: *mut std::ffi::c_void,
+    page: usize,
+    count: usize,
+}
+
+unsafe extern "C" {
+    fn getpagesize() -> i32;
+    fn mmap(
+        addr: *mut std::ffi::c_void,
+        len: usize,
+        prot: i32,
+        flags: i32,
+        fd: i32,
+        off: i64,
+    ) -> *mut std::ffi::c_void;
+    fn mprotect(addr: *mut std::ffi::c_void, len: usize, prot: i32) -> i32;
+    fn munmap(addr: *mut std::ffi::c_void, len: usize) -> i32;
+}
+
+impl Guarded {
+    fn new(count: usize) -> Self {
+        Self::with_capacity(count, 1)
     }
-    struct Mapping(*mut c_void, usize);
-    impl Drop for Mapping {
-        fn drop(&mut self) {
-            // SAFETY: this mapping is exclusively owned and all views are gone.
-            unsafe { assert_eq!(munmap(self.0, self.1), 0) };
+
+    // Each usable range and each guard is a whole number of OS pages.
+    fn with_capacity(count: usize, bytes: usize) -> Self {
+        // SAFETY: a private anonymous mapping of its own; the open pages lie inside it.
+        unsafe {
+            let granule = getpagesize() as usize;
+            let page = bytes.next_multiple_of(granule);
+            let base = mmap(
+                std::ptr::null_mut(),
+                page * (2 * count + 1),
+                0,
+                0x1002,
+                -1,
+                0,
+            );
+            assert_ne!(base as usize, usize::MAX);
+            let pages = Self { base, page, count };
+            for i in 0..count {
+                assert_eq!(mprotect(pages.start(i).cast(), page, 3), 0);
+            }
+            pages
         }
     }
-    // SAFETY: page-aligned mappings own five pages; only pages 1 and 3 are writable.
+
+    fn start(&self, i: usize) -> *mut u8 {
+        assert!(i < self.count);
+        self.base.cast::<u8>().wrapping_add(self.page * (2 * i + 1))
+    }
+
+    /// `len` elements of `size` bytes that touch the start or the end of page `i`.
+    fn buffer(&self, i: usize, len: usize, size: usize, at_end: bool) -> Buffer {
+        assert!(len * size <= self.page);
+        let off = if at_end { self.page - len * size } else { 0 };
+        Buffer {
+            data: self.start(i).wrapping_add(off),
+            len: len as i64,
+            element_size: size as i64,
+        }
+    }
+}
+
+impl Drop for Guarded {
+    fn drop(&mut self) {
+        // SAFETY: this mapping is exclusively owned and all views are gone.
+        unsafe { assert_eq!(munmap(self.base, self.page * (2 * self.count + 1)), 0) };
+    }
+}
+
+/// Every other kernel over bytes at both ends of a page, for all short lengths:
+/// one byte read or written past a buffer stops the test. The values themselves
+/// are compared in tests/rush/kernel_checks.r.
+#[test]
+fn other_kernels_stay_inside_guarded_spans() {
+    let slots = 256;
+    // The three-plane gram state is 6144 bytes, larger than an Intel page.
+    let pages = Guarded::with_capacity(6, 3 * slots * size_of::<i64>());
+    // SAFETY: the buffers describe open pages that no Rust reference covers during a call.
     unsafe {
-        let page = getpagesize() as usize;
-        let raw = mmap(std::ptr::null_mut(), page * 5, 0, 0x1002, -1, 0);
-        assert_ne!(raw as usize, usize::MAX);
-        let _mapping = Mapping(raw, page * 5);
-        let src = raw.cast::<u8>().add(page);
-        let dst = raw.cast::<u8>().add(page * 3);
-        assert_eq!(mprotect(src.cast(), page, 3), 0);
-        assert_eq!(mprotect(dst.cast(), page, 3), 0);
+        let bytes = |i: usize, n: usize, at_end: bool| {
+            let b = pages.buffer(i, n, 1, at_end);
+            (
+                b,
+                std::slice::from_raw_parts_mut(pages.buffer(i, n, 1, at_end).data, n),
+            )
+        };
+        for n in 0..=200usize {
+            for at_end in [false, true] {
+                let (text, raw) = bytes(0, n, at_end);
+                for gap in [2, 5, 9, 300] {
+                    for (i, b) in raw.iter_mut().enumerate() {
+                        *b = if i % gap == gap - 1 {
+                            b' '
+                        } else {
+                            b'a' + (i % 3) as u8
+                        };
+                    }
+                    let words = raw
+                        .split(|&b| b == b' ')
+                        .filter(|w| (1..=7).contains(&w.len()))
+                        .count();
+                    let mut keys = pages.buffer(1, words, 8, at_end);
+                    assert_eq!(rush_io_words8(&text, 0, n as i64, &mut keys), words as i64);
+                    for width in [1usize, 4, 17] {
+                        let (token, name) = bytes(2, width, at_end);
+                        name.fill(b'a');
+                        let found = raw.split(|&b| b == b' ').any(|w| w == &*name);
+                        assert_eq!(rush_io_token8(&text, 0, n as i64, &token), i64::from(found));
+                    }
+                }
+                let mut ramp = pages.buffer(1, n, 8, at_end);
+                for period in [0, 1, 7] {
+                    assert_eq!(
+                        rush_io_ramp64(&mut ramp, 0, n as i64, 5, 3, period),
+                        n as i64
+                    );
+                }
+                for (width, mask) in [(1, 0), (2, 0), (3, 0), (1, 1), (2, 1), (3, 1)] {
+                    let states = if mask == 0 { slots } else { 3 * slots };
+                    let mut tables = [(1, slots), (2, slots), (3, states)].map(|(i, len)| {
+                        let table = pages.buffer(i, len, 8, at_end);
+                        table.data.write_bytes(0, len * 8);
+                        table
+                    });
+                    let [keys, counts, state] = &mut tables;
+                    let windows = (n as i64 - width + 1).max(0);
+                    let got =
+                        rush_asm_u8_gram_add(&text, 0, n as i64, width, mask, keys, counts, state);
+                    assert_eq!(got, windows);
+                }
+                // A row of two spans: the tables end exactly at the guard as well
+                let mut table = pages.buffer(1, 4, 8, at_end);
+                let half = (n / 2) as i64;
+                let row = [2, 0, half, (half << 32) + n as i64 - half];
+                table.data.cast::<[i64; 4]>().write(row);
+                let ids = pages.buffer(2, 1, 8, at_end);
+                ids.data.cast::<i64>().write(0);
+                let mut out = pages.buffer(3, n, 1, at_end);
+                let mut x = pages.buffer(4, 2, 8, at_end);
+                let mut y = pages.buffer(5, 2, 8, at_end);
+                let got = rush_io_gather8(&text, &table, &ids, 0, 1, &mut out, &mut x, &mut y);
+                assert_eq!(got, n as i64);
+                table.len = 2;
+                table
+                    .data
+                    .cast::<[i64; 2]>()
+                    .write([half, (half << 32) + n as i64 - half]);
+                assert_eq!(rush_io_concat8(&mut out, 0, &text, &table), n as i64);
+            }
+        }
+    }
+}
+
+#[test]
+fn concat8_stays_inside_guarded_spans() {
+    // SAFETY: the views stay inside the two open pages of the mapping.
+    unsafe {
+        let pages = Guarded::new(2);
+        let page = pages.page;
+        let (src, dst) = (pages.start(0), pages.start(1));
         let input = std::slice::from_raw_parts_mut(src, page);
         let output = std::slice::from_raw_parts_mut(dst, page);
         for (i, byte) in input.iter_mut().enumerate() {
@@ -228,37 +369,11 @@ fn concat8_throughput() {
 
 #[test]
 fn gather8_stays_inside_guarded_spans() {
-    use std::ffi::c_void;
-    unsafe extern "C" {
-        fn getpagesize() -> i32;
-        fn mmap(
-            addr: *mut c_void,
-            len: usize,
-            prot: i32,
-            flags: i32,
-            fd: i32,
-            off: i64,
-        ) -> *mut c_void;
-        fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
-        fn munmap(addr: *mut c_void, len: usize) -> i32;
-    }
-    struct Mapping(*mut c_void, usize);
-    impl Drop for Mapping {
-        fn drop(&mut self) {
-            // SAFETY: this mapping is exclusively owned and all views are gone.
-            unsafe { assert_eq!(munmap(self.0, self.1), 0) };
-        }
-    }
-    // SAFETY: page-aligned mappings own five pages; only pages 1 and 3 are accessible.
+    // SAFETY: the views stay inside the two open pages of the mapping.
     unsafe {
-        let page = getpagesize() as usize;
-        let raw = mmap(std::ptr::null_mut(), page * 5, 0, 0x1002, -1, 0);
-        assert_ne!(raw as usize, usize::MAX);
-        let _mapping = Mapping(raw, page * 5);
-        let src = raw.cast::<u8>().add(page);
-        let dst = raw.cast::<u8>().add(page * 3);
-        assert_eq!(mprotect(src.cast(), page, 3), 0);
-        assert_eq!(mprotect(dst.cast(), page, 3), 0);
+        let pages = Guarded::new(2);
+        let page = pages.page;
+        let (src, dst) = (pages.start(0), pages.start(1));
         let input = std::slice::from_raw_parts_mut(src, page);
         let output = std::slice::from_raw_parts_mut(dst, page);
         for (i, byte) in input.iter_mut().enumerate() {
@@ -634,35 +749,11 @@ fn record_counts_match_a_bytewise_scan() {
 
 #[test]
 fn records_stay_inside_guarded_spans() {
-    use std::ffi::c_void;
-    unsafe extern "C" {
-        fn getpagesize() -> i32;
-        fn mmap(
-            addr: *mut c_void,
-            len: usize,
-            prot: i32,
-            flags: i32,
-            fd: i32,
-            off: i64,
-        ) -> *mut c_void;
-        fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
-        fn munmap(addr: *mut c_void, len: usize) -> i32;
-    }
-    struct Mapping(*mut c_void, usize);
-    impl Drop for Mapping {
-        fn drop(&mut self) {
-            // SAFETY: this mapping is exclusively owned and all views are gone.
-            unsafe { assert_eq!(munmap(self.0, self.1), 0) };
-        }
-    }
-    // SAFETY: page-aligned mapping owns three pages; only page 1 is accessible.
+    // SAFETY: the views stay inside the open page of the mapping.
     unsafe {
-        let page = getpagesize() as usize;
-        let raw = mmap(std::ptr::null_mut(), page * 3, 0, 0x1002, -1, 0);
-        assert_ne!(raw as usize, usize::MAX);
-        let _mapping = Mapping(raw, page * 3);
-        let ptr = raw.cast::<u8>().add(page);
-        assert_eq!(mprotect(ptr.cast(), page, 3), 0);
+        let pages = Guarded::new(1);
+        let page = pages.page;
+        let ptr = pages.start(0);
         let storage = std::slice::from_raw_parts_mut(ptr, page);
         let sep = b'\n';
         let needle_lens = [0usize, 1, 2, 7, 8, 9, 16, 24, 64, 128];

@@ -95,20 +95,7 @@
     mov w21, w0
     ldp x2, x20, [sp], #16
     stp x2, xzr, [sp, #-16]!
-    cmp w21, #TY_FLOAT
-    b.ne 4f
-    EMIT 0x9E780000             // fcvtzs x0, d0
-4:
-    cmp w20, #TY_FLOAT
-    b.eq 5f
-    mov w0, #POP_LHS_X1
-    bl .Lemit_pop_lhs
-    b 6f
-5:
-    mov w0, #POP_LHS_D1
-    bl .Lemit_pop_lhs
-    EMIT 0x9E780021             // fcvtzs x1, d1
-6:
+    bl .Lpop_bit_operands
     ldp x2, xzr, [sp], #16
     cbnz w2, 7f
     movz w0, #0x9AC0, lsl #16

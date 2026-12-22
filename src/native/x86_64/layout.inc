@@ -1,3 +1,4 @@
+#include "lazy_imports.inc"
 #include "defs.inc"
 // Immutable, widened range descriptor with cached unsigned element count.
 #define RX_RLEN 8

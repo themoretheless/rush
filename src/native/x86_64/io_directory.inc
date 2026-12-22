@@ -16,7 +16,7 @@ Lstat:
     jnz 4f
     leaq STAT_BYTES(%rsp),%rdi
     movq %rsp,%rsi
-    callq _lstat$INODE64
+    callq _rush_lazy_lstat
     testl %eax,%eax
     jz 1f
     callq Lresult32
@@ -54,7 +54,7 @@ Llistdir:
     js LdirReturn
     movq %rax,%rbx
     movq %rax,%rdi
-    callq _fdopendir$INODE64
+    callq _rush_lazy_fdopendir
     testq %rax,%rax
     jnz 1f
     movq $-1,%rax
@@ -71,7 +71,7 @@ Llistdir:
 LdirNext:
     movl $0,(%r15)
     movq %rbx,%rdi
-    callq _readdir$INODE64
+    callq _rush_lazy_readdir
     testq %rax,%rax
     jz LdirEnd
     movzwl DIR_NAMELEN(%rax),%ecx

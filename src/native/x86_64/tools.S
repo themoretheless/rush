@@ -1,3 +1,4 @@
+#include "lazy_imports.inc"
 // CLI-only launcher. Resolve the installed executable, never argv[0],
 // PATH or a dependency path supplied by the Rush source.
 .const

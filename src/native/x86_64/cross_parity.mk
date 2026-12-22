@@ -87,14 +87,12 @@ test-cross-parity: $(BUILD)/rush arm64-runtime arm64-reference docs/audit/rush/x
 	    fi; \
 	    if test "$$flags" = --code-mode; then unset RUSH_CODE_INPUT RUSH_TOOL_MOCK; fi; \
 	done <"$$dir/list"; \
-	test "$$emitted" -ge 294 && test "$$ran" = "$$emitted" || exit 1; \
+	test "$$emitted" -ge 312 && test "$$ran" = "$$emitted" || exit 1; \
 	test "$$checked" -ge 482 && test "$$rejected" -ge 359 && test "$$diag" -ge 30 || exit 1; \
 	echo "ARM64 parity: $$emitted identical images, $$ran executions, $$checked check rejections, $$rejected emission rejections, $$diag diagnostics"
 
 # Compare larger programs and the shared f64/i64 Metal entry point. Build
 # without a GPU, but require the real device tests in the system suite.
-# native_metal additionally checks the x86-only 256 MiB cap, so compare
-# its target-specific result with native ARM and test aliasing separately.
 .PHONY: test-cross-projects
 test-cross-parity: test-cross-projects
 test-cross-projects: $(BUILD)/rush arm64-runtime arm64-reference tools/doctor.r tools/mcp.r $(METAL_CASES)
@@ -108,10 +106,7 @@ test-cross-projects: $(BUILD)/rush arm64-runtime arm64-reference tools/doctor.r 
 	        if test "$(REQUIRE_SYSTEMS)" = 1; then \
 	            ref=$$("$(ARM_REF)" --io "$$src"); actual=$$("$$dir/test"); \
 	            test "$$actual" = "$$ref" || { echo "$$src expected $$ref, got $$actual"; exit 1; }; \
-	            case "$$src" in \
-	                tests/rush/native_metal.r) ;; \
-	                *) test "$$actual" = 1337;; \
-	            esac; \
+	            test "$$actual" = 1337; \
 	        fi;; \
 	    esac; \
 	done; \

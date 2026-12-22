@@ -154,6 +154,7 @@ pub fn mail_set_html(mut b: MailBuilder, html: str) {
 
 pub fn mail_add_calendar(mut b: MailBuilder, ical_body: str, method: str) {
     b.ical_body = ical_body
+    if mail_has_crlf(method) != 0 { b.err = mail_err_injection(); return b.err }
     if len(method) > 0 { b.ical_method = method }
     return 0
 }
@@ -174,6 +175,7 @@ pub fn mail_set_allow_8bit(mut b: MailBuilder, enable: int) {
 
 pub fn mail_add_inline(mut b: MailBuilder, cid: str, filename: str, mime_type: str, data: u8_buf, off: int, n: int) {
     if b.inlines_n >= 16 { return mail_err_cap() }
+    if mail_has_crlf(cid) != 0 || mail_has_crlf(filename) != 0 || mail_has_crlf(mime_type) != 0 { b.err = mail_err_injection(); return b.err }
     let base = b.inlines_n * 8
     b.inlines_sp[base] = b.inlines_pool.len
     b.inlines_sp[base + 1] = len(filename)
@@ -193,6 +195,7 @@ pub fn mail_add_inline(mut b: MailBuilder, cid: str, filename: str, mime_type: s
 
 pub fn mail_add_attachment(mut b: MailBuilder, filename: str, mime_type: str, data: u8_buf, off: int, n: int) {
     if b.atts_n >= 32 { return mail_err_cap() }
+    if mail_has_crlf(filename) != 0 || mail_has_crlf(mime_type) != 0 { b.err = mail_err_injection(); return b.err }
     let base = b.atts_n * 8
     b.atts_sp[base] = b.atts_pool.len
     b.atts_sp[base + 1] = len(filename)

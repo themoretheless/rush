@@ -87,7 +87,8 @@ fn put_atom(mut g: Gen) -> int {
         put(g, "k")
         return put_int(g, rnd(g, 2))
     }
-    if c < 82 {
+    if c < 74 { return put_reader(g) }
+    if c < 83 {
         let k = rnd(g, 9)
         if k == 0 { return put(g, "4095") }
         if k == 1 { return put(g, "65537") }
@@ -108,6 +109,64 @@ fn put_atom(mut g: Gen) -> int {
         put(g, " & 31")
     }
     return put(g, "]")
+}
+
+fn put_masked(mut g: Gen, mask: int) -> int {
+    put_name(g)
+    put(g, " & ")
+    return put_int(g, mask)
+}
+
+// Routines of the runtime: reading ones as a value, writing ones as a statement
+fn put_reader(mut g: Gen) -> int {
+    let k = rnd(g, 4)
+    if k == 0 { put(g, "u8_le(d, ") } else if k == 1 { put(g, "u8_eq(d, ") } else { put(g, "u8_find_byte(d, ") }
+    put_masked(g, 31)
+    if k == 0 { return put(g, ", 4)") }
+    if k == 1 { return put(g, ", 2, s)") }
+    put(g, ", ")
+    if k == 2 { put_int(g, 32) } else { put_masked(g, 63) }
+    put(g, ", ")
+    put_expr(g, 0)
+    return put(g, ")")
+}
+
+fn put_writer(mut g: Gen) -> int {
+    let k = rnd(g, 5)
+    if k == 0 {
+        put(g, "u8_put_le(d, ")
+        put_masked(g, 31)
+        put(g, ", 4, ")
+        put_expr(g, 1)
+        return put(g, ")\n")
+    }
+    if k == 1 {
+        put(g, "buf_fill(")
+        if rnd(g, 3) == 0 { put(g, "d") } else { put_buffer(g) }
+        put(g, ", ")
+        put_expr(g, 1)
+        return put(g, ")\n")
+    }
+    if k == 2 {
+        put(g, "d[")
+        put_masked(g, 31)
+        put(g, "] = ")
+        put_expr(g, 1)
+        return put(g, "\n")
+    }
+    put_var(g)
+    put(g, " = buf_copy(")
+    let bytes = rnd(g, 2) == 0
+    if bytes { put(g, "d") } else { put_buffer(g) }
+    put(g, ", ")
+    put_masked(g, 15)
+    put(g, ", ")
+    if bytes { put(g, "d") } else { put_buffer(g) }
+    put(g, ", ")
+    put_masked(g, 15)
+    put(g, ", ")
+    if rnd(g, 3) == 0 { put_int(g, rnd(g, 9)) } else { put_masked(g, 15) }
+    return put(g, ")\n")
 }
 
 fn put_op(mut g: Gen) -> int {
@@ -215,7 +274,8 @@ fn put_stmt(mut g: Gen, deep: int) -> int {
         put_expr(g, 1)
         return put(g, "\n")
     }
-    if c < 24 && g.nfloats > 0 {
+    if c < 22 { return put_writer(g) }
+    if c < 27 && g.nfloats > 0 {
         put_float(g)
         put(g, " = ")
         put_float(g)
@@ -262,7 +322,7 @@ fn put_program(mut g: Gen, seed: int) -> int {
     g.nfloats = rnd(g, 5)
     put(g, "fn g(x: int, y: int) -> int { return x * 3 - y }\n")
     put(g, "fn h(x: int, y: int) -> int { mut s = x; if y > x { s = y - 1 }; for z in irange(0, 2) { s += z ^ y }; return s }\n")
-    put(g, "fn f(n: int, k0: int, k1: int, mut a: i64_buf, mut b: i64_buf, mut c: i64_buf) -> int {\n")
+    put(g, "fn f(n: int, k0: int, k1: int, mut a: i64_buf, mut b: i64_buf, mut c: i64_buf, mut d: u8_buf, s: str) -> int {\n")
     mut i = 0
     while i < g.nvars {
         put(g, "mut v")
@@ -298,10 +358,10 @@ fn put_program(mut g: Gen, seed: int) -> int {
         put(g, " > 100.0 { m += 77 }\n")
         i += 1
     }
-    put(g, "for q in irange(0, 16) { m = m * 31 + a[q] + b[q] * 3 + c[q] }\nreturn m\n}\n")
-    put(g, "mut a = i64_buf(16); mut b = i64_buf(16); mut c = i64_buf(16)\n")
-    put(g, "for q in irange(0, 16) { a[q] = q * 7 - 30; b[q] = q * q; c[q] = 5 - q }\n")
-    return put(g, "let r = f(9, 12345, -7, a, b, c)\nr * 1000003 + f(14, -3, 99, a, b, c)\n")
+    put(g, "for q in irange(0, 16) { m = m * 31 + a[q] + b[q] * 3 + c[q] }\nfor q in irange(0, 32) { m = m * 31 + d[q] }\nreturn m\n}\n")
+    put(g, "mut a = i64_buf(16); mut b = i64_buf(16); mut c = i64_buf(16); mut d = u8_buf(32)\n")
+    put(g, "for q in irange(0, 16) { a[q] = q * 7 - 30; b[q] = q * q; c[q] = 5 - q; d[q] = q % 5; d[q + 16] = q & 3 }\nlet s = str_from_u8(d, 1, 2)\n")
+    return put(g, "let r = f(9, 12345, -7, a, b, c, d, s)\nr * 1000003 + f(14, -3, 99, a, b, c, d, s)\n")
 }
 
 fn open_empty(path: str) -> int {

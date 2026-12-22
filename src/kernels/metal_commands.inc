@@ -4,6 +4,9 @@
 _rush_io_mtl_buffer:
     cbnz x19, Lmt_bad
     cbz x1, Lmt_bad
+    mov x9, #MTL_BUFFER_LIMIT
+    cmp x1, x9
+    b.hi Lmt_bad
     MTL_SAVE
     mov x21, x1
     bl Lmt_device
@@ -16,6 +19,13 @@ _rush_io_mtl_buffer:
     bl Lcall_objc_autoreleasePoolPush
     mov x28, x0
     mov x27, #-12
+    MTL_PAGE_BYTES x23, x21, x9
+    adrp x9, Lmt_used@PAGE
+    ldr x9, [x9, Lmt_used@PAGEOFF]
+    add x23, x23, x9
+    mov x9, #MTL_BUDGET
+    cmp x23, x9
+    b.hi Lmt_pop
     bl Lmt_reserve
     cbz x0, Lmt_pop
     mov x20, x0
@@ -27,6 +37,8 @@ _rush_io_mtl_buffer:
     str x0, [x20, #24]
     MTL_SEND bytes
     cbz x0, Lmt_release
+    adrp x9, Lmt_used@PAGE
+    str x23, [x9, Lmt_used@PAGEOFF]
     stp x21, x0, [x20, #32]
     ldr x9, [x22]
     mov x8, #2
@@ -52,6 +64,8 @@ Lmt_transfer:
     ldr x8, [x0, #8]
     cmp x8, #2
     b.ne Lmt_bad
+    ldr x8, [x0, #MTL_PENDING]
+    cbnz x8, Lmt_bad
     ldp x8, x9, [x0, #32]
     subs x8, x8, x1
     b.lo Lmt_bad
@@ -73,7 +87,7 @@ Lmt_transfer:
     mov x2, x4
     stp x4, x30, [sp, #-16]!
     cbz x2, 1f
-    bl _memcpy
+    bl _memmove
 1:
     ldp x0, x30, [sp], #16
     ret
@@ -100,12 +114,16 @@ Lmt_reflect:
     MTL_SAVE
     mov x20, x0
     mov x21, x1
-    mov x0, #31
-    mov x1, #8
-    bl _calloc
-    cbz x0, Lmt_invalid
+    bl Lmt_binding_table
     mov x22, x0
-    str x0, [x20, #56]
+    // A recycled fence table can contain native slot pointers. Clear
+    // all entries, including gaps left by inactive shader arguments.
+    movi v0.16b, #0
+    mov x8, #8
+4:
+    stp q0, q0, [x0], #32
+    subs x8, x8, #1
+    b.ne 4b
     mov x0, x21
     MTL_SEND args
     cbz x0, Lmt_invalid
@@ -128,7 +146,7 @@ Lmt_reflect:
     cbnz x0, Lmt_invalid
     mov x0, x26
     MTL_SEND index
-    cmp x0, #31
+    cmp x0, #MTL_BINDINGS
     b.hs Lmt_invalid
     mov x27, x0
     mov x8, #1
@@ -271,7 +289,7 @@ Lmt_run_common:
     stp x5, x9, [sp, #128]
     str x9, [sp, #144]
     ldp x21, x22, [x1]
-    cmp x22, #31
+    cmp x22, #MTL_BINDINGS
     b.hi Lmt_invalid
     bl Lmt_find
     cbz x0, Lmt_invalid
@@ -289,6 +307,9 @@ Lmt_run_common:
     bl Lmt_device
     cbz x0, Lmt_invalid
     mov x23, x0
+    // Read the caller's IDs exactly once. Only private, checked slots
+    // are used to encode a command and later retire its bindings.
+    add x26, sp, #160
     mov x24, #0
 1:
     cmp x24, x22
@@ -307,9 +328,24 @@ Lmt_run_common:
     ldr x10, [x0, #32]
     cmp x9, x10
     b.hi Lmt_invalid
+    ldr x8, [x0, #MTL_PENDING]
+    cbnz x8, Lmt_invalid
+    str x0, [x26, x24, lsl #3]
     add x24, x24, #1
     b 1b
 2:
+    // Synchronous work borrows the private snapshot even at capacity.
+    // Async must have a durable fence before issuing work to Metal.
+    ldr x21, [sp, #152]
+    cbz x21, 3f
+    bl Lmt_reserve
+    cbz x0, Lmt_queue_full
+    mov x21, x0
+    ldr x9, [x23]
+    str x9, [x21, #16]
+    str x22, [x21, #32]
+    bl Lmt_binding_table
+3:
     bl Lcall_objc_autoreleasePoolPush
     mov x28, x0
     mov x27, #-5
@@ -317,64 +353,119 @@ Lmt_run_common:
     strb wzr, [x9, Lmt_message@PAGEOFF]
     ldr x0, [x23, #40]
     MTL_SEND command
-    cbz x0, Lmt_pop
+    cbz x0, Lmt_encode_error
     mov x25, x0
     MTL_SEND encoder
-    cbz x0, Lmt_pop
-    mov x26, x0
+    cbz x0, Lmt_encode_error
+    mov x23, x0
     ldr x2, [x20, #24]
     MTL_SEND state
     mov x24, #0
-3:
+4:
     cmp x24, x22
-    b.hs 4f
-    ldr x0, [x21, x24, lsl #3]
-    bl Lmt_find
-    ldr x2, [x0, #24]
-    mov x0, x26
+    b.hs 6f
+    ldr x8, [x26, x24, lsl #3]
+    cbz x21, 5f
+    ldr x9, [x21, #56]
+    str x8, [x9, x24, lsl #3]
+    // Aliased arguments each own one pending reference.
+    ldr x9, [x8, #MTL_PENDING]
+    add x9, x9, #1
+    str x9, [x8, #MTL_PENDING]
+5:
+    ldr x2, [x8, #24]
+    mov x0, x23
     mov x3, #0
     mov x4, x24
     MTL_SEND bind
     add x24, x24, #1
-    b 3b
-4:
-    mov x0, x26
+    b 4b
+6:
+    mov x0, x23
     add x2, sp, #96
     add x3, sp, #128
     MTL_SEND dispatch
-    mov x0, x26
+    mov x0, x23
     MTL_SEND finish
+    cbz x21, 7f
+    mov x0, x25
+    MTL_SEND retain
+    str x25, [x21, #24]
+    mov x8, #4
+    str x8, [x21, #8]
+7:
     mov x0, x25
     MTL_SEND commit
-    ldr x9, [sp, #152]
-    cbnz x9, Lmt_run_async_ret
-    mov x0, x25
-    MTL_SEND wait
-    mov x0, x25
-    MTL_SEND status
-    cmp x0, #4
-    b.ne 5f
-    mov x27, #0
+    cbz x21, 8f
+    ldr x27, [x21]
     b Lmt_pop
-Lmt_run_async_ret:
-    bl Lmt_reserve
-    cbz x0, Lmt_pop
-    mov x24, x0                 // fence slot*
+8:
     mov x0, x25
-    MTL_SEND retain             // keep commandBuffer alive past autorelease pool pop
-    mov x8, #4                  // kind = 4 (async fence)
-    ldr x9, [x20, #16]          // owner = dev_id
-    stp x8, x9, [x24, #8]
-    str x25, [x24, #24]         // object = MTLCommandBuffer*
-    ldr x27, [x24]              // return fence_id > 0
+    bl Lmt_wait_command
+    mov x27, x0
     b Lmt_pop
-5:
-    mov x0, x25
-    MTL_SEND error
-    bl Lmt_capture
+Lmt_queue_full:
+    mov x0, #-12
+    MTL_RETURN
+Lmt_encode_error:
+    cbz x21, Lmt_pop
+    mov x0, x21
+    bl Lmt_discard
     b Lmt_pop
 
-// (fence_id) -> 0 on GPU completion, negative on error
+// A failed command still needs to release all pending references.
+Lmt_wait_command:
+    stp x20, x30, [sp, #-16]!
+    mov x20, x0
+    MTL_SEND wait
+    mov x0, x20
+    MTL_SEND status
+    cmp x0, #4
+    b.eq 1f
+    mov x0, x20
+    MTL_SEND error
+    bl Lmt_capture
+    mov x0, #-5
+    b 2f
+1:
+    mov x0, #0
+2:
+    ldp x20, x30, [sp], #16
+    ret
+
+// x0 = fence slot. Called under an autorelease pool by wait, close
+// and shutdown, before any buffer slots can be reused.
+Lmt_complete:
+    stp x20, x30, [sp, #-32]!
+    str x21, [sp, #16]
+    mov x20, x0
+    ldr x0, [x20, #24]
+    MTL_SEND status
+    mov x21, #0
+    cmp x0, #4
+    b.eq 1f
+    ldr x0, [x20, #24]
+    bl Lmt_wait_command
+    mov x21, x0
+1:
+    ldr x8, [x20, #32]
+    ldr x9, [x20, #56]
+    cbz x8, 3f
+2:
+    ldr x10, [x9], #8
+    ldr x11, [x10, #MTL_PENDING]
+    sub x11, x11, #1
+    str x11, [x10, #MTL_PENDING]
+    subs x8, x8, #1
+    b.ne 2b
+3:
+    mov x0, x20
+    bl Lmt_drop
+    mov x0, x21
+    ldr x21, [sp, #16]
+    ldp x20, x30, [sp], #32
+    ret
+
 .globl _rush_io_mtl_wait
 _rush_io_mtl_wait:
     cbnz x19, Lmt_bad
@@ -383,34 +474,18 @@ _rush_io_mtl_wait:
     cbz x0, Lmt_invalid
     mov x20, x0
     ldr x8, [x20, #8]
-    cmp x8, #4                  // kind == async fence
+    cmp x8, #4
     b.ne Lmt_invalid
-    ldr x25, [x20, #24]         // MTLCommandBuffer*
-    stp xzr, xzr, [x20, #0]
-    stp xzr, xzr, [x20, #16]
+Lmt_wait_fence:
     bl Lcall_objc_autoreleasePoolPush
     mov x28, x0
-    mov x27, #-5
-    mov x0, x25
-    MTL_SEND wait
-    mov x0, x25
-    MTL_SEND status
-    cmp x0, #4
-    b.ne 6f
-    mov x27, #0
-    b 7f
-6:
-    mov x0, x25
-    MTL_SEND error
-    bl Lmt_capture
-7:
-    mov x0, x25
-    bl Lcall_objc_release
+    mov x0, x20
+    bl Lmt_complete
+    mov x27, x0
     b Lmt_pop
 
-// Zero-copy Unified Memory views over MTLResourceStorageModeShared buffers.
-// Returns a RushBuf* whose data pointer points directly to [MTLBuffer contents].
-// (buffer_id) -> RushBuf* (or NULL on invalid handle)
+// The first view takes ownership of the slot's MTLBuffer until teardown.
+// i64 and f64 share a descriptor. Reject incompatible element widths.
 .globl _rush_io_mtl_view_i64
 .globl _rush_io_mtl_view_f64
 _rush_io_mtl_view_i64:
@@ -421,35 +496,46 @@ _rush_io_mtl_view_f64:
 .globl _rush_io_mtl_view_u8
 _rush_io_mtl_view_u8:
     mov x11, #1
-
 Lmt_view_common:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x20, x21, [sp, #16]
-    str x22, [sp, #32]
-    mov x22, x11                // elem_size (8 or 1)
+    cbnz x19, Lmt_view_null
+    stp x29, x30, [sp, #-16]!
     bl Lmt_find
+    ldp x29, x30, [sp], #16
     cbz x0, Lmt_view_null
     ldr x8, [x0, #8]
-    cmp x8, #2                  // kind == buffer
+    cmp x8, #2
     b.ne Lmt_view_null
-    ldp x20, x21, [x0, #32]     // x20 = byte_size, x21 = contents ptr
-    cbz x21, Lmt_view_null
-    mov x0, #BUF_SIZE
-    bl _malloc
-    cbz x0, Lmt_view_null
-    str x21, [x0, #BUF_DATA_OFF] // zero-copy unified CPU/GPU pointer!
-    cmp x22, #8
-    b.ne 1f
-    lsr x20, x20, #3            // byte_size / 8
+    ldr x8, [x0, #MTL_PENDING]
+    cbnz x8, Lmt_view_null
+    ldr x8, [x0, #MTL_VIEW]
+    cbz x8, 1f
+    ldr x9, [x8, #BUF_ES_OFF]
+    cmp x9, x11
+    b.ne Lmt_view_null
+    mov x0, x8
+    ret
 1:
-    str x20, [x0, #BUF_LEN_OFF]
-    str x22, [x0, #BUF_ES_OFF]
-    b Lmt_view_ret
+    adrp x9, Lmt_view_count@PAGE
+    ldr x10, [x9, Lmt_view_count@PAGEOFF]
+    cmp x10, #MTL_VIEW_LIMIT
+    b.hs Lmt_view_null
+    adrp x8, Lmt_views@PAGE
+    add x8, x8, Lmt_views@PAGEOFF
+    add x8, x8, x10, lsl #5
+    add x10, x10, #1
+    str x10, [x9, Lmt_view_count@PAGEOFF]
+    ldp x9, x10, [x0, #32]
+    cmp x11, #8
+    lsr x12, x9, #3
+    csel x9, x12, x9, eq
+    stp x10, x9, [x8]
+    ldr x12, [x0, #24]
+    stp x11, x12, [x8, #BUF_ES_OFF]
+    str x8, [x0, #MTL_VIEW]
+    mov x0, x8
+    ret
 Lmt_view_null:
-    mov x0, #0
-Lmt_view_ret:
-    ldr x22, [sp, #32]
-    ldp x20, x21, [sp, #16]
-    ldp x29, x30, [sp], #48
+    // len() reads the header directly, including on a failed lookup.
+    adrp x0, Lmt_empty_view@PAGE
+    add x0, x0, Lmt_empty_view@PAGEOFF
     ret

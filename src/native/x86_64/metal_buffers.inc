@@ -101,7 +101,8 @@ LmtView:
     movq MT_VIEW(%rbx),%rax
     jmp LmtReturn
 LmtNullView:
-    xorl %eax,%eax
+    // INIT_METAL_EMPTY puts the data pointer at the arena's first cell.
+    leaq ARENA_DATA-BUF_DATA(%r15),%rax
     jmp LmtReturn
 
 // rdi = buffer. These adapters use bounded slot sizes from creation.

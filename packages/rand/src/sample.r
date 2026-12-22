@@ -5,7 +5,7 @@
 // ============================================================================
 
 pub fn rand_shuffle_i64(mut rng: Xoshiro256pp, mut buf: i64_buf, off: int, n: int) -> int {
-    if n < 0 || off < 0 || off + n > len(buf) { return -22 }
+    if n < 0 || off < 0 || off > len(buf) || n > len(buf) - off { return -22 }
     mut i = n - 1
     while i > 0 {
         let j = rng_below(rng, i + 1)
@@ -18,7 +18,7 @@ pub fn rand_shuffle_i64(mut rng: Xoshiro256pp, mut buf: i64_buf, off: int, n: in
 }
 
 pub fn rand_shuffle_f64(mut rng: Xoshiro256pp, mut buf: f64_buf, off: int, n: int) -> int {
-    if n < 0 || off < 0 || off + n > len(buf) { return -22 }
+    if n < 0 || off < 0 || off > len(buf) || n > len(buf) - off { return -22 }
     mut i = n - 1
     while i > 0 {
         let j = rng_below(rng, i + 1)
@@ -31,7 +31,7 @@ pub fn rand_shuffle_f64(mut rng: Xoshiro256pp, mut buf: f64_buf, off: int, n: in
 }
 
 pub fn rand_shuffle_u8(mut rng: Xoshiro256pp, mut buf: u8_buf, off: int, n: int) -> int {
-    if n < 0 || off < 0 || off + n > len(buf) { return -22 }
+    if n < 0 || off < 0 || off > len(buf) || n > len(buf) - off { return -22 }
     mut i = n - 1
     while i > 0 {
         let j = rng_below(rng, i + 1)

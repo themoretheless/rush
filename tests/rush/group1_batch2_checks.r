@@ -239,7 +239,26 @@ fn run_all() -> int {
     if rc != 0 { return rc }
     rc = test_str_fmt_csv_cli_url()
     if rc != 0 { return rc }
+    rc = test_bytes_buf_edits()
+    if rc != 0 { return rc }
     return 1337
+}
+
+fn test_bytes_buf_edits() -> int {
+    mut b = bytes_buf_new()
+    bytes_buf_push_str(b, "0123456789")
+    if bytes_buf_shift_left(b, 3) != 0 || bytes_buf_to_str(b) != "3456789" { return 201 }
+    if bytes_buf_shift_left(b, 0) != 0 || bytes_buf_shift_left(b, -4) != 0 || bytes_buf_len(b) != 7 { return 202 }
+    // The bytes behind the length are old ones until zeros take their place
+    if bytes_buf_set_len(b, 2) != 0 || bytes_buf_push_zeros(b, 11) != 0 || bytes_buf_len(b) != 13 { return 203 }
+    let d = bytes_buf_data(b)
+    if d[0] != 51 || d[1] != 52 { return 204 }
+    for i in irange(2, 13) { if d[i] != 0 { return 205 } }
+    if bytes_buf_push_zeros(b, 500) != 0 || bytes_buf_len(b) != 513 || bytes_buf_data(b)[512] != 0 { return 206 }
+    if bytes_buf_push_zeros(b, -1) != -1 || bytes_buf_set_len(b, -1) != -1 { return 207 }
+    if bytes_buf_set_len(b, bytes_buf_cap(b) + 1) != -1 || bytes_buf_len(b) != 513 { return 208 }
+    if bytes_buf_shift_left(b, 513) != 0 || bytes_buf_len(b) != 0 || bytes_buf_shift_left(b, 1) != 0 { return 209 }
+    return 0
 }
 
 run_all()

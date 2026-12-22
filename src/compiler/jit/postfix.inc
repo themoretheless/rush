@@ -343,12 +343,7 @@
     bl .Lparse_expr
     bl .Lemit_auto_await
     bic w9, w0, #TY_CONST
-    cmp w9, #TY_FLOAT
-    b.hi .Lpf_idx_type_err
-    cmp w0, #TY_FLOAT
-    b.ne 101f
-    EMIT 0x9E780000             // fcvtzs x0, d0
-101:
+    cbnz w9, .Lpf_idx_type_err
     mov w0, #TOK_RBRACKET
     bl .Lexpect
     EMIT 0xAA0003E2             // mov x2, x0 (k)
@@ -416,12 +411,7 @@
     bic w9, w0, #TY_CONST
     cmp w9, #TY_RANGE
     b.eq .Lpf_slice_range
-    cmp w9, #TY_FLOAT
-    b.hi .Lpf_idx_type_err
-    cmp w0, #TY_FLOAT
-    b.ne 2f
-    EMIT 0x9E780000             // fcvtzs x0, d0
-2:
+    cbnz w9, .Lpf_idx_type_err
     mov w0, #TOK_RBRACKET
     bl .Lexpect
     // x2 = idx, x1 = container

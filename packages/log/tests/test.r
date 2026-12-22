@@ -150,6 +150,18 @@ fn test_async_logger() -> int {
     let _f = async_logger_flush(al2, 2000)
     let _c = async_logger_close(al2)
     if async_logger_emitted(al2) + async_logger_dropped(al2) != 200 { return 614 }
+
+    // A warning passes the level of a warning and not that of an error
+    let al3 = async_logger_start("level_svc", log_level_warn(), log_fmt_text(), -1, 8, 50)
+    if async_log_info(al3, "quiet") != 0 || async_log_warn(al3, "careful") != 1 { return 615 }
+    let _f3 = async_logger_flush(al3, 2000)
+    let _c3 = async_logger_close(al3)
+    if async_logger_emitted(al3) != 1 { return 616 }
+
+    mut l = logger_new_fd("lv", log_level_error(), log_fmt_text(), -1)
+    if log_warn(l, "one") != 0 || logger_emitted_count(l) != 0 { return 617 }
+    logger_set_level(l, log_level_warn())
+    if log_warn(l, "two") != 1 || log_info(l, "three") != 0 || logger_emitted_count(l) != 1 { return 618 }
     return 0
 }
 

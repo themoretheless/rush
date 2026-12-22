@@ -7,6 +7,7 @@ endif
 endif
 endif
 
+STD_SOURCES := $(wildcard std/*.r std/collections/*.r)
 ARCH ?= $(shell uname -m)
 ifeq ($(ARCH),x86_64)
 include src/native/x86_64/build.mk
@@ -61,7 +62,7 @@ dirs:
 $(OBJ)/%.o: %.S | dirs
 	$(CC) $(ASFLAGS) -c $< -o $@
 
-$(OBJ)/jit_compiler.o: $(wildcard std/*.r)
+$(OBJ)/jit_compiler.o: $(STD_SOURCES)
 
 $(OBJ)/main.o: src/compiler/main.S src/compiler/x64/driver.s src/native/x86_64/print.s VERSION | dirs
 	$(CC) $(ASFLAGS) -DRUSH_VERSION='"$(shell cat VERSION)"' -c $< -o $@
@@ -149,8 +150,8 @@ test-reload: $(BUILD)/rush $(LIBEXEC)/reload $(BUILD)/librush_asm.dylib
 bench-insn: RUSH ?= $(BUILD)/rush
 bench-insn: $(BUILD)/rush
 	@set -eu; count() { for i in 1 2 3; do /usr/bin/time -l "$$@" 2>&1 >/dev/null | awk '/instructions retired/ { print $$1 }'; done | sort -n | head -1; }; \
-	base=$$(count "$(RUSH)" -e 1); \
-	for f in bench/insn/*.r; do "$(RUSH)" "$$f" >/dev/null; n=$$(count "$(RUSH)" "$$f"); awk -v f="$$f" -v n="$$n" -v b="$$base" 'BEGIN { sub(".*/", "", f); printf "%-12s %9.1f M\n", f, (n - b) / 1000000 }'; done
+	base=$$(count "$(RUSH)" --io -e 1); \
+	for f in bench/insn/*.r; do "$(RUSH)" --io "$$f" >/dev/null; n=$$(count "$(RUSH)" --io "$$f"); awk -v f="$$f" -v n="$$n" -v b="$$base" 'BEGIN { sub(".*/", "", f); printf "%-12s %9.1f M\n", f, (n - b) / 1000000 }'; done
 
 bench: $(BUILD)/rush $(LIBEXEC)/bench
 	./$(BUILD)/rush bench
@@ -194,8 +195,7 @@ bench-rust-gate: $(BUILD)/rush $(BUILD)/librush_asm.a
 -include $(wildcard $(OBJ)/*.d)
 
 .PHONY: test-io test-aot test-metal
-test-metal: all
-	@set -e; test "$$($(BUILD)/rush --io tests/rush/metal_checks.r)" = 1337; $(BUILD)/rush --io --emit-asm tests/rush/metal_checks.r > $(BUILD)/metal_checks.s; $(CC) $(LDFLAGS) $(BUILD)/metal_checks.s $(OBJ)/aot_main.o $(BUILD)/librush_asm.a -o $(BUILD)/metal_checks; test "$$($(BUILD)/metal_checks)" = 1337; echo "Metal JIT and AOT passed"
+include tests/metal.mk
 test-aot: all
 	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/aot.cases
 
@@ -255,7 +255,7 @@ FUZZ_SEED     ?= 1
 LOOP_VARIANTS := $(BUILD)/loops-few/rush $(BUILD)/loops-off/rush
 $(BUILD)/loops-few/obj/jit_compiler.o: VARIANT := -DIR_FREE_REGS=0x1F
 $(BUILD)/loops-off/obj/jit_compiler.o: VARIANT := -DIR_OFF
-$(LOOP_VARIANTS:/rush=/obj/jit_compiler.o): src/compiler/jit_compiler.S $(wildcard std/*.r) Makefile
+$(LOOP_VARIANTS:/rush=/obj/jit_compiler.o): src/compiler/jit_compiler.S $(STD_SOURCES) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(ASFLAGS) $(VARIANT) -c $< -o $@
 $(LOOP_VARIANTS): %/rush: %/obj/jit_compiler.o $(OBJ)/main.o $(LIB_OBJS)
@@ -333,14 +333,9 @@ $(BUILD)/test-callback: tests/asm/callback_arm64.S $(BUILD)/librush_asm.a src/co
 $(BUILD)/test-lexer: tests/asm/lexer_arm64.S $(BUILD)/librush_asm.a src/compiler/defs.inc
 	$(CC) $(LDFLAGS) $< $(BUILD)/librush_asm.a -o $@
 
-.PHONY: test-c-abi test-ci test-all
-test-c-abi: $(BUILD)/librush_asm.a include/rush.h tests/c/abi_smoke.c
-	$(CC) -arch $(ARCH) -std=c11 -Wall -Wextra -Werror -pedantic -Iinclude tests/c/abi_smoke.c $(BUILD)/librush_asm.a -o $(BUILD)/test-c-abi
-	$(BUILD)/test-c-abi
-	c++ -arch $(ARCH) -std=c++17 -Wall -Wextra -Werror -Iinclude -x c++ -fsyntax-only include/rush.h
-
+.PHONY: test-ci test-all
 include src/native/x86_64/shared_test.mk
-test-ci: test-explain test-tables test-same-helpers test-comptime-scan test-listed test-callback test-lexer test-c-abi test test-std test-aot test-x64 test-generics test-traits test-impl-ops test-enum test-tuple test-record test-loops test-loop-registers test-idle test-parsers test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-io test-rush-pkg test-packages test-rust
+test-ci: test-explain test-tables test-same-helpers test-kernels test-coverage test-fmt test-comptime-scan test-listed test-callback test-lexer test-c-abi test test-std test-aot test-x64 test-generics test-traits test-impl-ops test-enum test-tuple test-record test-loops test-loop-registers test-idle test-parsers test-const test-region test-concurrency-mut test-diagnostics test-trace-reflect test-debug test-io test-rush-pkg test-packages test-rust
 test-all: test-ci test-metal test-async test-http
 
 else

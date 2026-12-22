@@ -595,8 +595,16 @@
     b 3b
 31:
     // No instruction looks like this word: .Lia_helper left it
+    and w10, w0, #0xFFFF
     adrp x0, _rush_jit_struct_alloc@GOTPAGE
     ldr x0, [x0, _rush_jit_struct_alloc@GOTPAGEOFF]
+    cbz w10, 32f
+    sub w10, w10, #1
+    adrp x0, .Lleaves@PAGE
+    add x0, x0, .Lleaves@PAGEOFF
+    lsl w10, w10, #LEAF_SIZE_LOG2
+    ldr x0, [x0, w10, uxtw]
+32:
     bl .Laot_call
     b 3b
 4:

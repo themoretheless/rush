@@ -1233,6 +1233,135 @@ fn mail_run_all_tests() -> int {
     rc = test_maildir(); if rc != 0 { return rc }
     rc = test_sieve_and_managesieve(); if rc != 0 { return rc }
     rc = test_live_jmap(); if rc != 0 { return rc }
+    rc = test_builder_refuses_lines(); if rc != 0 { return rc }
+    rc = test_builder_headers(); if rc != 0 { return rc }
+    rc = test_tree_and_keys(); if rc != 0 { return rc }
+    return test_small_encoders()
+}
+
+// Text with a line end inside, the way a header is smuggled in
+fn with_line(s: str) -> str {
+    mut b = mail_buf_new(64)
+    mail_buf_push_str(b, s)
+    mail_buf_push_crlf(b)
+    mail_buf_push_str(b, "X-Evil: 1")
+    return mail_buf_to_str(b)
+}
+
+fn test_builder_refuses_lines() -> int {
+    let d = u8_buf(4)
+    for k in irange(0, 13) {
+        mut b = mail_builder_new()
+        let _f = mail_set_from(b, "A", "a@example.com")
+        let _t = mail_add_to(b, "B", "b@example.com")
+        mail_set_text(b, "body")
+        mut rc = 0
+        if k == 1 { rc = mail_add_calendar(b, "BEGIN:VCALENDAR", with_line("REQUEST")) }
+        if k == 2 { rc = mail_add_attachment(b, "f.bin", with_line("application/pdf"), d, 0, 4) }
+        if k == 3 { rc = mail_add_attachment(b, with_line("f.bin"), "application/pdf", d, 0, 4) }
+        if k == 4 { rc = mail_add_inline(b, with_line("c1"), "f.png", "image/png", d, 0, 4) }
+        if k == 5 { rc = mail_add_inline(b, "c1", with_line("f.png"), "image/png", d, 0, 4) }
+        if k == 6 { rc = mail_add_inline(b, "c1", "f.png", with_line("image/png"), d, 0, 4) }
+        if k == 7 { rc = mail_add_header(b, "X-A", with_line("v")) }
+        if k == 8 { rc = mail_add_header(b, with_line("X-A"), "v") }
+        if k == 9 { rc = mail_set_reply_to(b, with_line("R"), "r@example.com") }
+        if k == 10 { rc = mail_set_message_id(b, with_line("<1@x>")) }
+        if k == 11 { rc = mail_set_reply_headers(b, "<1@x>", with_line("<0@x>")) }
+        if k == 12 { rc = mail_set_reply_headers(b, with_line("<1@x>"), "") }
+        let built = mail_build(b)
+        if k == 0 && (rc != 0 || built.err != 0) { return 1700 }
+        if k > 0 && (rc != mail_err_injection() || built.err != mail_err_injection() || built.raw.len != 0) { return 1700 + k }
+    }
+    mut b = mail_builder_new()
+    if mail_set_list_unsubscribe(b, with_line("https://x"), "") != mail_err_injection() { return 1720 }
+    return 0
+}
+
+fn test_builder_headers() -> int {
+    mut b = mail_builder_new()
+    let _f = mail_set_from(b, "Alice", "alice@example.com")
+    let _t = mail_add_to(b, "Bob", "bob@example.com")
+    mail_set_text(b, "Привет")
+    mail_set_date_now(b)
+    mail_set_allow_8bit(b, 1)
+    mail_set_smtputf8(b, 1)
+    if mail_set_reply_to(b, "Desk", "desk@example.com") != 0 || mail_set_message_id(b, "<77@example.com>") != 0 { return 1801 }
+    if mail_set_reply_headers(b, "<1@example.com>", "<0@example.com> <1@example.com>") != 0 { return 1802 }
+    if mail_add_header(b, "X-Ticket", "42") != 0 { return 1803 }
+    if mail_set_list_unsubscribe(b, "https://example.com/u", "mailto:u@example.com") != 0 { return 1804 }
+    mail_add_calendar(b, "BEGIN:VCALENDAR", "CANCEL")
+    if mail_add_attachment_file(b, "/dev/null/none", "a", "b/c") != mail_err_read() { return 1805 }
+    let built = mail_build(b)
+    if built.err != 0 || built.uses_smtputf8 != 1 || built.uses_8bit != 1 || built.message_id != "<77@example.com>" { return 1806 }
+    let wire = mail_buf_to_str(built.raw)
+    if mail_str_contains_ci(wire, "text/calendar") == 0 || mail_str_contains_ci(wire, "method=CANCEL") == 0 { return 1807 }
+
+    let p = mail_parse_message(built.raw.data, 0, built.raw.len)
+    if p.err != 0 || mail_parsed_message_id(p) != "<77@example.com>" { return 1808 }
+    if mail_str_contains_ci(mail_parsed_to(p), "bob@example.com") == 0 { return 1809 }
+    if mail_headers_get_unfolded(p.headers, "In-Reply-To") != "<1@example.com>" { return 1810 }
+    if mail_headers_get_unfolded(p.headers, "References") != "<0@example.com> <1@example.com>" { return 1811 }
+    if mail_headers_get_unfolded(p.headers, "X-Ticket") != "42" { return 1812 }
+    if mail_headers_get_unfolded(p.headers, "List-Unsubscribe") != "<mailto:u@example.com>, <https://example.com/u>" { return 1813 }
+    if mail_headers_get_unfolded(p.headers, "List-Unsubscribe-Post") != "List-Unsubscribe=One-Click" { return 1814 }
+    if mail_str_contains_ci(mail_headers_get_unfolded(p.headers, "Reply-To"), "desk@example.com") == 0 { return 1815 }
+
+    mut h = mail_headers_new()
+    if mail_headers_set_list_id(h, "News", "news.example.com") != 0 || mail_headers_set_auto_submitted(h, "auto-replied") != 0 { return 1816 }
+    if mail_headers_set_list_id(h, "", "news.example.com") != 0 || mail_headers_count(h) != 2 { return 1817 }
+    if mail_headers_get_unfolded(h, "List-Id") != "<news.example.com>" { return 1818 }
+    return 0
+}
+
+fn test_tree_and_keys() -> int {
+    mut b = mail_builder_new()
+    let _f = mail_set_from(b, "A", "a@example.com")
+    let _t = mail_add_to(b, "B", "b@example.com")
+    mail_set_text(b, "plain")
+    mail_set_html(b, "<p>html</p>")
+    let d = u8_buf(5)
+    mail_add_attachment(b, "f.bin", "application/pdf", d, 0, 5)
+    let built = mail_build(b)
+    // mixed { alternative { plain, html }, attachment }
+    let t = mime_parse_tree(built.raw.data, 0, built.raw.len)
+    if mime_tree_err(t) != 0 || mime_tree_count(t) != 5 { return 1901 }
+    if mime_tree_depth(t, 0) != 0 || mime_tree_depth(t, 1) != 1 || mime_tree_depth(t, 2) != 2 || mime_tree_depth(t, 4) != 1 { return 1902 }
+    if mail_str_eq(mime_tree_cte(t, 4), "base64") == 0 { return 1903 }
+
+    // The keys of the DKIM test as PEM, with and without the wrapping
+    let priv = "MIIBVAIBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEAvEdV50W5n2LzXYMuGBJsCyp3lJiirVAxxPclTyJqO7Icpw/MNs5bVZ/aYJsm5wrsrRY+URbFFqUbV+1VofudtwIDAQABAkEAuZwZs8WpGNgT0zxfVJvUp61V9cgDl5hXeDWtMjZbRDy/bSZciIxlRFBy7FD+k3ee8tWqb1BEObnVkDiSOKqLAQIhAPRAEl5yQvBAbrU+PH46ukcicaQn+JDwEycC9WjTnJg1AiEAxVX594kKywAvRyDVK2Gr3cwdUoBfzmvO4egfONCqk7sCIDIvwBZ779khxB2ljhR5yLC5GRSbye0uByFq8DX71R9JAiAf0Jq6Y+fPjroQl6SGl/qjibL4iCXqG8uA9HGEMXAu3QIgNJNWxmMo8lBYj3MDl6W1WQhXnbjE4lfz3O9rBumH4Tg="
+    let pub = "MFwwDQYJKoZIhvcNAQEBBQADSwAwSAJBALxHVedFuZ9i812DLhgSbAsqd5SYoq1QMcT3JU8iajuyHKcPzDbOW1Wf2mCbJucK7K0WPlEWxRalG1ftVaH7nbcCAwEAAQ=="
+    mut der = mail_buf_new(512)
+    let pn = mail_b64_decode_str(priv, der)
+    let sk = rsa_parse_private_pem(pem_encode("PRIVATE KEY", der.data, 0, pn))
+    let raw = asn1_read_tlv(der.data, 26, pn) // the RSAPrivateKey inside
+    let sk1 = rsa_parse_private_pem(pem_encode("RSA PRIVATE KEY", der.data, 26, raw.next_off - 26))
+    if sk.valid != 1 || sk.mod_bytes != 64 || sk1.valid != 1 || sk1.mod_bytes != 64 { return 1904 }
+    mut pder = mail_buf_new(256)
+    let kn = mail_b64_decode_str(pub, pder)
+    let pk = rsa_parse_public_pem(pem_encode("PUBLIC KEY", pder.data, 0, kn))
+    if pk.valid != 1 || pk.mod_bytes != 64 { return 1905 }
+    if rsa_parse_public_pem(pem_encode("CERTIFICATE", pder.data, 0, kn)).valid != 0 || rsa_parse_private_pem("").valid != 0 { return 1906 }
+    if rsa_parse_public_pem(pem_encode("PUBLIC KEY", pder.data, 0, kn - 1)).valid != 0 { return 1907 }
+    return 0
+}
+
+fn test_small_encoders() -> int {
+    if mail_bnot32(0) != 4294967295 || mail_bnot32(-1) != 0 { return 2001 }
+    let n = mail_str_to_buf("-120x+7")
+    if mail_parse_int(n.data, 0, 4) != -120 || mail_parse_int(n.data, 5, 2) != 7 || mail_parse_int(n.data, 0, 5) != 0 { return 2002 }
+    if mail_parse_int(n.data, 0, 0) != 0 || mail_parse_int(n.data, -1, 2) != 0 || mail_parse_int(n.data, 0, 99) != 0 { return 2003 }
+    let e = mail_str_to_buf("aGk=")
+    mut out = u8_buf(8)
+    if mail_b64_decode_into(e.data, 0, 4, out, 3) != 2 || out[3] != 104 || out[4] != 105 { return 2004 }
+
+    if sasl_parse_mech(" scram-sha-256-plus ") != 6 || sasl_parse_mech("SCRAM-SHA-1") != 0 || sasl_parse_mech("anonymous") != 10 { return 2005 }
+    if sasl_anonymous_encode("me") != mail_b64_encode_str("me") || sasl_anonymous_encode("") == "" { return 2006 }
+    if spf_result_name(3) != "fail" || spf_result_name(0) != "none" || spf_result_name(6) != "permerror" { return 2007 }
+
+    let q = mail_qt()
+    let json = mail_cat2(mail_cat2(mail_cat2(mail_cat2("{", q), "unread"), q), ":-12,")
+    if jmap_json_get_int(json, "unread") != -12 || jmap_json_get_int(json, "total") != 0 { return 2008 }
     return 0
 }
 

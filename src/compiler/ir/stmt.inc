@@ -259,7 +259,7 @@
     cmp w21, #TOK_EQ
     b.ne 2f
     cbnz w20, 1f
-    bl .Lir_to_int
+    cbnz w1, .Lir_bail
     b 3f
 1:
     bl .Lir_to_float
@@ -723,9 +723,19 @@
     // A function of the program may write whatever it can reach
     mov x0, x23
     bl .Lfind_fn
-    tbnz x0, #63, 5b
+    tbnz x0, #63, 71f
     ldr x9, [sp]
     orr x9, x9, #3
+    str x9, [sp]
+    b 5b
+71:
+    // A routine of the runtime writes buffers at most
+    mov x0, x23
+    bl .Lirp_leaf
+    cbz x0, 5b
+    ldrb w10, [x0, #LEAF_WRITES]
+    ldr x9, [sp]
+    orr x9, x9, x10
     str x9, [sp]
     b 5b
 6:

@@ -1,3 +1,4 @@
+#include "../lazy_imports.inc"
 #include "defs.inc"
 // Only immediate execution enters this launcher. ARM64 checks and assembly
 // output have no dependency on a target runtime or the host toolchain.

@@ -409,6 +409,108 @@ fn run_all() -> int {
     if rc != 0 { return rc }
     rc = test_os_entropy()
     if rc != 0 { return rc }
+    rc = test_words_and_flags()
+    if rc != 0 { return rc }
+    return test_shuffles_and_reservoir()
+}
+
+fn test_words_and_flags() -> int {
+    // The reference PCG32: seed 42, stream 54
+    mut p = pcg32_new(42, 54)
+    if pcg32_next_u64(p) != (0xa15c02b7 << 32) + 0x7b47f409 { return 201 }
+
+    if rand_u64_ge(-1, 1) != 1 || rand_u64_ge(1, -1) != 0 || rand_u64_ge(5, 5) != 1 { return 202 }
+    if rand_u64_ge((1 << 32) + 1, (1 << 32) + 2) != 0 { return 203 }
+
+    // A word is the upper half of what the same generator gives next
+    mut a = rng_new(7)
+    mut b = rng_new(7)
+    if rng_next_u32(a) != ((rng_next_u64(b) >> 32) & 0xFFFFFFFF) { return 204 }
+    if rng_bool(a) != ((rng_next_u64(b) >> 63) & 1) { return 205 }
+    // A jump leaves both copies at the same place, and somewhere else
+    mut c = rng_new(7)
+    rng_jump(a)
+    rng_next_u64(c)
+    rng_next_u64(c)
+    if rng_next_u64(a) == rng_next_u64(c) { return 206 }
+
+    mut ones = 0
+    mut flips = 0
+    for i in irange(0, 4000) {
+        ones += rng_bernoulli(a, 0.25)
+        flips += rng_bool(a)
+        let x = rng_f64_range(a, -3.0, 5.0)
+        if x < -3.0 || x >= 5.0 { return 207 }
+    }
+    if ones < 800 || ones > 1200 || flips < 1800 || flips > 2200 { return 208 }
+    if rng_bernoulli(a, 0.0) != 0 || rng_bernoulli(a, 1.0) != 1 { return 209 }
+
+    // Four bytes at a time read the same stream as eight, across a block too
+    mut key = u8_buf(32)
+    for i in irange(0, 32) { key[i] = i }
+    mut w = csprng_from_seed(key)
+    mut q = csprng_from_seed(key)
+    for i in irange(0, 20) {
+        let lo = csprng_next_u32(w)
+        let hi = csprng_next_u32(w)
+        if (hi << 32) + lo != csprng_next_u64(q) { return 210 }
+    }
+    for i in irange(0, 500) {
+        let r = csprng_range(w, -5, 7)
+        let s = csprng_below(w, 3)
+        let f = csprng_f64(w)
+        if r < -5 || r >= 7 || s < 0 || s > 2 || f < 0.0 || f >= 1.0 { return 211 }
+    }
+    if csprng_range(w, 4, 4) != 4 || csprng_below(w, 1) != 0 || csprng_below(w, 0) != 0 { return 212 }
+    // The whole signed range: its width does not fit into a number
+    let lo = -9223372036854775807
+    let any = csprng_range(w, lo, 9223372036854775807)
+    if any < lo { return 213 }
+
+    mut or_all = 0
+    for i in irange(0, 64) {
+        let v = rand_os_u32()
+        if v < 0 || v > 0xFFFFFFFF { return 214 }
+        or_all = or_all + v - (or_all & v)
+    }
+    if or_all != 0xFFFFFFFF { return 215 }
+    return 0
+}
+
+fn test_shuffles_and_reservoir() -> int {
+    mut g = rng_new(99)
+    mut b = u8_buf(40)
+    mut f = f64_buf(40)
+    for i in irange(0, 40) { b[i] = i; f[i] = float(i) }
+    if rand_shuffle_u8(g, b, 4, 30) != 0 || rand_shuffle_f64(g, f, 4, 30) != 0 { return 301 }
+    mut sum_b = 0
+    mut sum_f = 0.0
+    mut moved = 0
+    mut seen = i64_buf(40)
+    for i in irange(0, 40) {
+        sum_f += f[i] * f[i]
+        seen[b[i]] = seen[b[i]] + 1
+        if (i < 4 || i >= 34) && (b[i] != i || f[i] != float(i)) { return 302 }
+        if b[i] != i { moved += 1 }
+    }
+    for i in irange(0, 40) { if seen[i] != 1 { return 303 } }
+    if sum_f != 20540.0 || moved < 10 { return 304 }
+    if rand_shuffle_u8(g, b, 11, 30) != -22 || rand_shuffle_u8(g, b, -1, 4) != -22 || rand_shuffle_f64(g, f, 0, 41) != -22 { return 305 }
+    // An offset near the end of the numbers must not wrap around the check
+    if rand_shuffle_u8(g, b, 9223372036854775807, 2) != -22 || rand_shuffle_f64(g, f, 9223372036854775807, 2) != -22 { return 306 }
+
+    // Every element is picked about as often as any other
+    mut src = i64_buf(10)
+    for i in irange(0, 10) { src[i] = i }
+    mut out = i64_buf(3)
+    mut count = i64_buf(10)
+    for i in irange(0, 3000) {
+        if rand_reservoir_i64(g, src, 10, 3, out) != 3 { return 307 }
+        if out[0] == out[1] || out[1] == out[2] || out[0] == out[2] { return 308 }
+        for k in irange(0, 3) { count[out[k]] = count[out[k]] + 1 }
+    }
+    for i in irange(0, 10) { if count[i] < 750 || count[i] > 1050 { return 309 } }
+    if rand_reservoir_i64(g, src, 11, 3, out) != -22 || rand_reservoir_i64(g, src, 2, 3, out) != -22 { return 310 }
     return 0
 }
 

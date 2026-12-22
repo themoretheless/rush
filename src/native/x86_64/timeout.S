@@ -1,3 +1,4 @@
+#include "lazy_imports.inc"
 // A process-wide deadline is only installed by the standalone CLI.
 .const
 Ltimeout: .ascii "{\"ok\":false,\"error\":\"timeout\"}\n"

@@ -379,6 +379,11 @@ fn run_all() -> int {
     if rc != 0 { return rc }
     rc = test_long_log_attributes()
     if rc != 0 { return rc }
+    // The numbers of trace.proto, and the two shapes metrics.r writes
+    if otel_span_kind_internal() != 1 || otel_span_kind_server() != 2 || otel_span_kind_client() != 3 { return 1901 }
+    if otel_span_kind_producer() != 4 || otel_span_kind_consumer() != 5 { return 1902 }
+    if otel_status_unset() != 0 || otel_status_ok() != 1 || otel_status_error() != 2 { return 1903 }
+    if otel_metric_gauge() == otel_metric_sum() { return 1904 }
     return 0
 }
 

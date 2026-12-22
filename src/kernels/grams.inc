@@ -16,10 +16,6 @@ _rush_asm_u8_gram_add:
     cbz x5, .Lgram_bad
     cbz x6, .Lgram_bad
     cbz x7, .Lgram_bad
-    cmp x5, x6
-    ccmp x5, x7, #4, ne
-    ccmp x6, x7, #4, ne
-    b.eq .Lgram_bad
     ldr x8, [x0, #BUF_ES_OFF]
     cmp x8, #1
     ldr x8, [x5, #BUF_ES_OFF]
@@ -29,6 +25,9 @@ _rush_asm_u8_gram_add:
     ldr x8, [x7, #BUF_ES_OFF]
     ccmp x8, #8, #0, eq
     b.ne .Lgram_bad
+    RUSH_DISJOINT x5, 3, x6, 3, .Lgram_bad
+    RUSH_DISJOINT x5, 3, x7, 3, .Lgram_bad
+    RUSH_DISJOINT x6, 3, x7, 3, .Lgram_bad
     ldr x8, [x0, #BUF_LEN_OFF]
     cmp x1, x2
     ccmp x2, x8, #2, ls
@@ -59,13 +58,16 @@ _rush_asm_u8_gram_add:
     subs x10, x10, x3
     b.lo .Lgram_empty
     add x10, x10, #1
+    ldr x12, [x0, #BUF_LEN_OFF]
     ldr x0, [x0, #BUF_DATA_OFF]
     ldr x5, [x5, #BUF_DATA_OFF]
     ldr x6, [x6, #BUF_DATA_OFF]
     ldr x7, [x7, #BUF_DATA_OFF]
-    // x10 is the return value. x11 is the exclusive limit for starts.
+    // d1 is the return value. x11 is the exclusive limit for starts, x10 the
+    // last one with 16 bytes of the column ahead of it.
     add x11, x1, x10
-    fmov d0, x8                 // the prefix loop reuses x8 and x9
+    fmov d1, x10
+    sub x10, x12, #16
     cbnz x4, .Lgram_next
     cmp x3, #1
     b.ne .Lgram_hashed
@@ -83,7 +85,7 @@ _rush_asm_u8_gram_add:
     str x14, [x6, x12, lsl #3]
     cmp x1, x11
     b.lo 1b
-    mov x0, x10
+    fmov x0, d1
     ret
 .Lgram_hashed:
     cmp x3, #2
@@ -110,21 +112,20 @@ _rush_asm_u8_gram_add:
 3:
     cmp x1, x11
     b.lo 1b
-    mov x0, x10
+    fmov x0, d1
     ret
 .Lgram_next:
-    ldrb w12, [x0, x1]
+    cmp x1, x10
+    b.gt .Lgram_near_end
+    // The first bytes of four, for every width
+    ldr w12, [x0, x1]
+    rev w12, w12
+    neg w13, w3, lsl #3
+    lsr w12, w12, w13
     mov x13, x12
     cmp x3, #1
     b.eq .Lgram_slot
-    ldrh w12, [x0, x1]
-    rev16 w12, w12
-    cmp x3, #2
-    b.eq 1f
-    add x14, x1, #2
-    ldrb w14, [x0, x14]
-    orr w12, w14, w12, lsl #8
-1:
+.Lgram_hash:
     crc32cx w13, wzr, x12
     and x13, x13, x9
 .Lgram_slot:
@@ -174,6 +175,35 @@ _rush_asm_u8_gram_add:
     // x16 <= x1, so both ranges end at or before x2.
     add x13, x0, x16
     add x14, x0, x1
+    orr x16, xzr, x16, lsl #4
+    cmp x1, x10
+    b.gt .Lgram_prefix_near_end
+    ldr x12, [x13]
+    ldr x9, [x14]
+    eor x12, x12, x9
+    cbnz x12, 1f
+    // Seven more bytes matter: a marker in the eighth ends the search
+    ldr x12, [x13, #8]
+    ldr x9, [x14, #8]
+    eor x12, x12, x9
+    orr x12, x12, #0x8000000000000000
+    rbit x12, x12
+    clz x12, x12
+    add x12, x12, #64
+    b 2f
+1:
+    rbit x12, x12
+    clz x12, x12
+2:
+    lsr x12, x12, #3
+    cmp x12, x17
+    csel x12, x12, x17, lo
+    sub x9, x8, #1
+    orr x16, x16, x12
+    str x16, [x7, x15, lsl #3]
+    b .Lgram_advance
+.Lgram_prefix_near_end:
+    fmov d0, x8                 // both hold a byte in this loop
     mov x12, x3
 1:
     cmp x12, x17
@@ -187,14 +217,27 @@ _rush_asm_u8_gram_add:
 2:
     fmov x8, d0
     sub x9, x8, #1
-    orr x16, x12, x16, lsl #4
+    orr x16, x16, x12
     str x16, [x7, x15, lsl #3]
 .Lgram_advance:
     add x1, x1, #1
     cmp x1, x11
     b.lo .Lgram_next
-    mov x0, x10
+    fmov x0, d1
     ret
+.Lgram_near_end:
+    ldrb w12, [x0, x1]
+    mov x13, x12
+    cmp x3, #1
+    b.eq .Lgram_slot
+    ldrh w12, [x0, x1]
+    rev16 w12, w12
+    cmp x3, #2
+    b.eq .Lgram_hash
+    add x14, x1, #2
+    ldrb w14, [x0, x14]
+    orr w12, w14, w12, lsl #8
+    b .Lgram_hash
 .Lgram_empty:
     mov x0, #0
     ret

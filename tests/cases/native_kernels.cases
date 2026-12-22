@@ -145,6 +145,34 @@ io_gather8(data,i64_buf[1,0,1],i64_buf[0],0,1,u8_buf(1),i64_buf(1),i64_buf(io_re
 === case: rx_concat8_limit | mode: native | flags: --io | expect: 1
 mut a=u8_buf(1);let b=u8_buf[42]
 io_concat8(a,0,b,i64_buf[1])==1 && a[0]==42 && io_concat8(a,0,b,i64_buf[-1])== -22 && io_concat8(a,1,b,i64_buf[1])== -22
+=== case: rx_alias_concat_slices | mode: native | flags: --io | expect: 1
+mut a=u8_buf[40,41,42,43];let s=i64_buf[2]
+io_concat8(a[1..3],0,a[0..2],s)== -22 && io_concat8(a[0..2],0,a[1..3],s)== -22 && a[0]==40 && a[1]==41 && io_concat8(a[2..4],0,a[0..2],s)==2 && a[3]==41
+=== case: rx_alias_concat_empty | mode: native | flags: --io | expect: 1
+mut a=u8_buf(8);mut z=a[3..3];let s=i64_buf[0]
+io_concat8(a,8,z,s)==8 && io_concat8(z,0,a,s)==0 && io_concat8(z,0,z,s)== -22
+=== case: rx_alias_concat_table | mode: native | flags: --io | expect: 1
+mut a=u8_buf(10);mut s=u8_as_i64(a,1,1);s[0]=1
+io_concat8(a[8..10],0,u8_buf[42],s)== -22 && s[0]==1 && io_concat8(a[9..],0,u8_buf[42],s)==1 && a[9]==42
+=== case: rx_alias_gather_bytes | mode: native | flags: --io | expect: 1
+mut a=u8_buf[40,41,42,43];let s=i64_buf[1,0,1];let ids=i64_buf[0]
+mut x=i64_buf[11];mut y=i64_buf[12]
+io_gather8(a[0..2],s,ids,0,1,a[1..],x,y)== -22 && a[1]==41 && x[0]==11 && y[0]==12 && io_gather8(a[0..2],s,ids,0,1,a[2..],x,y)==1 && a[2]==40
+=== case: rx_alias_gather_tables | mode: native | flags: --io | expect: 1
+mut a=u8_buf(17);mut x=u8_as_i64(a,1,1);mut y=u8_as_i64(a,8,1);mut out=u8_buf[90]
+let raw=u8_buf[42];let s=i64_buf[1,0,1];let ids=i64_buf[0]
+io_gather8(raw,s,ids,0,1,out,x,y)== -22 && out[0]==90 && io_gather8(raw,s,ids,0,1,out,x,u8_as_i64(a,9,1))==1 && out[0]==42 && a[9]==1
+=== case: rx_alias_gather_byte_table | mode: native | flags: --io | expect: 1
+mut a=u8_buf(16);mut x=u8_as_i64(a,1,1);mut y=i64_buf[12]
+let s=i64_buf[1,0,1];let ids=i64_buf[0];mut out=u8_buf[90]
+io_gather8(u8_buf[42],s,ids,0,1,a[8..10],x,y)== -22 && io_gather8(a[0..2],s,ids,0,1,out,x,y)== -22 && a[8]==0 && y[0]==12 && out[0]==90
+=== case: rx_alias_gather_readers | mode: native | flags: --io | expect: 1
+mut a=u8_buf(25);mut s=u8_as_i64(a,1,3);s[0]=1;s[2]=1
+mut x=i64_buf[11];mut y=i64_buf[12];let raw=u8_buf[42];mut out=u8_buf[90]
+io_gather8(raw,s,s[1..2],0,1,a[0..2],x,y)== -22 && a[0]==0 && x[0]==11 && y[0]==12 && io_gather8(raw,s,s[1..2],0,1,out,x,y)==1 && out[0]==42
+=== case: rx_alias_words | mode: native | flags: --io | expect: 1
+mut a=u8_buf[65,32,0,0,0,0,0,0,0]
+io_words8(a,0,1,u8_as_i64(a,0,1))== -22 && a[0]==65 && io_words8(a[0..1],0,1,u8_as_i64(a,1,1))==1 && a[1]==97 && a[2]==1
 === case: rx_token8_words8 | mode: native | flags: --io | expect: 1
 let b=u8_buf[65,11,97,57,13,0];mut keys=i64_buf(3)
 io_token8(b,0,6,u8_buf[97,57]) && io_words8(b,0,6,keys)==3 && keys[0]==353 && keys[1]==90425 && keys[2]==256
@@ -179,3 +207,18 @@ mut a=f64_buf(20);mut b=f64_buf(20);for i in irange(0,20){a[i]=float(i+1);b[i]=f
 mut out=f64_buf(6);buf_fill(out,99.0)
 mut same=f64_buf(4);mut d4=f64_buf(4);mut ali=f64_buf(16);buf_copy(ali,0,a,0,16)
 vec4_dot_many(out,a,b,0)==1 && vec4_dot_many(out,a,b,5)==1 && out[0]==30.0 && out[1]==70.0 && out[4]==190.0 && out[5]==99.0 && vec4_dot_many(out,a,b,-1)==0 && vec4_dot_many(out,a,b,6)==0 && vec4_dot_many(a[0..5],a,b,5)==0 && vec4_dot_many(same,a,a,4)==1 && same[0]==30.0 && vec4_dot4(d4,a,b)==1 && d4[3]==150.0 && vec4_dot4(ali,ali,b)==1 && ali[0]==30.0 && ali[1]==70.0 && ali[2]==110.0 && ali[3]==150.0 && vec4_dot4(d4,a[0..15],b)==0
+=== case: rx_records_empty | mode: native | expect: 1
+let b=u8_buf[10,10,65,10,66]
+u8_count_records(b,0,10,"")==0 && u8_count_records(b,4,10,"")==3 && u8_count_records(b,99,266,"")==4 && u8_count_records(b,-1,10,"")==0
+=== case: rx_records_needle | mode: native | expect: 1
+let b=u8_buf[97,98,97,98,10,97,10,97,98]
+u8_count_records(b,9,10,"ab")==2 && u8_count_records(b,8,10,"ab")==1 && u8_count_records(b,9,10,"a\n")==0 && u8_count_records(b,9,10,"b\na")==0
+=== case: rx_records_boundary | mode: native | expect: 1
+mut b=u8_buf(141);buf_fill(b,97)
+b[63]=10;b[128]=10;b[139]=10
+u8_count_records(b[1..141],140,10,"")==4 && u8_count_records(b,141,10,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")==2 && u8_count_records(b,141,10,"ab")==0
+=== case: rx_records_binary | mode: native | expect: 1
+let b=u8_buf[255,0,97,0,0,97,97,0,255]
+u8_count_records(b,9,0,"a")==2 && u8_count_records(b,9,0,"")==5 && u8_count_records(b,9,-1,"")==2
+=== case: rx_records_bad_type | mode: fail_check
+u8_count_records(i64_buf(8),8,10,"")

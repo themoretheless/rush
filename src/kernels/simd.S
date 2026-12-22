@@ -1,4 +1,5 @@
 #include "defs.inc"
+#include "overlap.inc"
 
 .section __TEXT,__text,regular,pure_instructions
 .p2align 2
@@ -899,15 +900,13 @@ _rush_asm_f64_filter_gt:
     ret
 
 // int64_t _rush_asm_buf_gather(RushAsmBuf *x0_dst, RushAsmBuf *x1_src, RushAsmBuf *x2_idx, int64_t x3_cnt)
-// Gather cnt 64-bit elements: dst[i] = src[idx[i]]. Supports dst == idx in-place.
+// Gather cnt 64-bit elements: dst[i] = src[idx[i]]. The output may be the indices themselves.
 .p2align 4
 .globl _rush_asm_buf_gather
 _rush_asm_buf_gather:
     cbz x0, .Lbg_err
     cbz x1, .Lbg_err
     cbz x2, .Lbg_err
-    cmp x0, x1
-    b.eq .Lbg_err
     tbnz x3, #63, .Lbg_err
     ldr x9, [x0, #BUF_ES_OFF]
     cmp x9, #8
@@ -918,6 +917,7 @@ _rush_asm_buf_gather:
     ldr x9, [x2, #BUF_ES_OFF]
     cmp x9, #8
     b.ne .Lbg_err
+    RUSH_DISJOINT x0, 3, x1, 3, .Lbg_err
     ldp x8, x9, [x0, #BUF_DATA_OFF]
     cmp x9, x3
     b.lo .Lbg_err
@@ -925,6 +925,13 @@ _rush_asm_buf_gather:
     cmp x9, x3
     b.lo .Lbg_err
     cbz x3, .Lbg_zero
+    // An output that starts inside the indices would overwrite the next ones
+    sub x9, x8, x11
+    sub x9, x9, #1
+    lsl x10, x3, #3
+    sub x10, x10, #1
+    cmp x9, x10
+    b.lo .Lbg_err
     ldp x9, x10, [x1, #BUF_DATA_OFF]
     mov x12, x3
     cmp x12, #4
@@ -1051,10 +1058,6 @@ _rush_asm_buf_gather2:
     cbz x1, .Lbg2_err
     cbz x2, .Lbg2_err
     cbz x3, .Lbg2_err
-    cmp x0, x1
-    ccmp x0, x2, #4, ne
-    ccmp x0, x3, #4, ne
-    b.eq .Lbg2_err
     tbnz x4, #63, .Lbg2_err
     ldr x9, [x0, #BUF_ES_OFF]
     cmp x9, #8
@@ -1065,6 +1068,9 @@ _rush_asm_buf_gather2:
     ldr x9, [x3, #BUF_ES_OFF]
     ccmp x9, #8, #0, eq
     b.ne .Lbg2_err
+    RUSH_DISJOINT x0, 3, x1, 3, .Lbg2_err
+    RUSH_DISJOINT x0, 3, x2, 3, .Lbg2_err
+    RUSH_DISJOINT x0, 3, x3, 3, .Lbg2_err
     ldp x8, x9, [x0, #BUF_DATA_OFF]
     cmp x9, x4
     b.lo .Lbg2_err
@@ -1146,10 +1152,6 @@ _rush_asm_buf_gather_join3:
     cbz x5, .Lbgj3_err_fast
     cbz x6, .Lbgj3_err_fast
     cbz x7, .Lbgj3_err_fast
-    cmp x0, x7
-    ccmp x1, x7, #4, ne
-    ccmp x2, x7, #4, ne
-    b.eq .Lbgj3_err_fast
     ldr x9, [x0, #BUF_ES_OFF]
     cmp x9, #8
     ldr x9, [x1, #BUF_ES_OFF]
@@ -1167,6 +1169,9 @@ _rush_asm_buf_gather_join3:
     ldr x9, [x7, #BUF_ES_OFF]
     ccmp x9, #8, #0, eq
     b.ne .Lbgj3_err_fast
+    RUSH_DISJOINT x0, 3, x7, 3, .Lbgj3_err_fast
+    RUSH_DISJOINT x1, 3, x7, 3, .Lbgj3_err_fast
+    RUSH_DISJOINT x2, 3, x7, 3, .Lbgj3_err_fast
     ldr x9, [x0, #BUF_LEN_OFF]
     ldr x10, [x1, #BUF_LEN_OFF]
     cmp x10, x9

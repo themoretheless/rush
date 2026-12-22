@@ -1,3 +1,4 @@
+#include "buffer_ranges.inc"
 // u8_count_records(buf, end, separator, needle) counts records containing the
 // needle, once per record, over buf[0..min(end, buf.len)]. A separator ends
 // the current record. A nonempty unterminated tail is also a record.
@@ -6,9 +7,10 @@
 .p2align 4
 .globl _rush_asm_u8_count_records
 _rush_asm_u8_count_records:
-    cbz x0, .Lrc_invalid
-    cbz x3, .Lrc_invalid
-    ldr x4, [x0, #BUF_LEN_OFF]
+    IO_SPAN .Lrc_invalid, x0, x9, x4, 0, x0
+    cmp x3, #0
+    b.le .Lrc_invalid
+    sub x4, x4, x9
     cmp x1, x4
     csel x1, x1, x4, le
     cmp x1, #0
@@ -18,7 +20,10 @@ _rush_asm_u8_count_records:
     b.hi .Lrc_invalid
     and x2, x2, #255
     cbz x5, .Lrc_empty
-    add x6, x3, #STR_DATA_OFF
+    adds x6, x3, #STR_DATA_OFF
+    b.vs .Lrc_invalid
+    adds x7, x6, x5
+    b.vs .Lrc_invalid
     mov x7, x5
 .Lrc_check:
     ldrb w8, [x6], #1
@@ -29,7 +34,6 @@ _rush_asm_u8_count_records:
 
     // x9: current byte, x10: exclusive end. Keep the delimiter in
     // w2/v16, needle data in x12, length in x14, record count in x0.
-    ldr x9, [x0, #BUF_DATA_OFF]
     add x10, x9, x1
     add x12, x3, #STR_DATA_OFF
     mov x14, x5
@@ -356,37 +360,39 @@ _rush_asm_u8_count_records:
     b .Lrc_dense
 
 .Lrc_empty:
-    ldr x4, [x0, #BUF_DATA_OFF]
+    mov x4, x9
     add x16, x4, x1
     dup v16.16b, w2
     mov x0, #0
     cmp x1, #64
     b.lo .Lrc_empty_small
+    // A lane grows by four per block at most: add the lanes up every 63 blocks
+.Lrc_empty_run:
+    lsr x6, x1, #6
+    mov x7, #63
+    cmp x6, x7
+    csel x6, x6, x7, lo
+    sub x1, x1, x6, lsl #6
+    movi v21.16b, #0
     .p2align 4
 .Lrc_empty64:
-    ldr q17, [x4]
-    ldr q18, [x4, #16]
-    ldr q19, [x4, #32]
-    ldr q20, [x4, #48]
-    add x4, x4, #64
+    ldp q17, q18, [x4], #32
+    ldp q19, q20, [x4], #32
     cmeq v17.16b, v17.16b, v16.16b
     cmeq v18.16b, v18.16b, v16.16b
     cmeq v19.16b, v19.16b, v16.16b
     cmeq v20.16b, v20.16b, v16.16b
-    ushr v17.16b, v17.16b, #7
-    ushr v18.16b, v18.16b, #7
     add v17.16b, v17.16b, v18.16b
-    ushr v19.16b, v19.16b, #7
-    ushr v20.16b, v20.16b, #7
+    add v19.16b, v19.16b, v20.16b
     add v17.16b, v17.16b, v19.16b
-    add v17.16b, v17.16b, v20.16b
-    addv b17, v17.16b
-    umov w7, v17.b[0]
+    sub v21.16b, v21.16b, v17.16b
+    subs x6, x6, #1
+    b.ne .Lrc_empty64
+    uaddlv h21, v21.16b
+    fmov w7, s21
     add x0, x0, x7
-    sub x1, x1, #64
     cmp x1, #64
-    b.hs .Lrc_empty64
-    b .Lrc_empty_small
+    b.hs .Lrc_empty_run
 .Lrc_empty_small:
     cmp x1, #16
     b.lo .Lrc_empty_tail

@@ -68,7 +68,8 @@ make test-std test-pkg
 - `src/compiler/defs.inc` — системные константы macOS ARM64 (`SYS_MAP_JIT_FLAGS`, `SYS_PROT_RWX`, `SYS_CLOCK_MONOTONIC_RAW`), смещения структур (`RushWorkDeque`, `RushTaskGroup`, `RushJitTask`, `RushChannel`, `RushToken`, `RushAsmBuf`, `RushAsmStr`, `RushAsmResult`), коды токенов и типов.
 - `src/runtime/io.S` — системный I/O (`_write`, `_open`/`_lseek`/`_read`), форматирование чисел (`i64`, `u64`, `f64`, hex), монотонное время (`_clock_gettime_nsec_np`) и рапорт ISA (`_rush_isa_report`).
 - `src/kernels/simd.S` — векторизованное сканирование лексера (`_rush_simd_skip_ws`, `_rush_simd_scan_ident` через NEON 16B `cmeq` + `shrn` + `rbit`/`clz`), векторная математика NEON (`_rush_simd_vec4_dot`, `_rush_simd_vec4_add`, `_rush_simd_vec4_fma`, `_rush_simd_f64_sum`), строковые/байтовые примитивы (`_rush_asm_str_hash`, `_rush_asm_u8_hash`, `_rush_asm_u8_eq`, `_rush_asm_u8_find`, `_rush_asm_u8_find_byte`) и аппаратное хэширование CRC32 (`crc32cx`/`crc32cb`).
-- `src/runtime/runtime.S` — многопоточный lock-free runtime + runtime буферов/структур:
+- [Порядок встраивания коллекций](src/compiler/collections.inc) общий для двух архитектур. В `std/collections.r` находится Vec, остальные части модуля лежат в [std/collections](std/collections).
+- [Runtime](src/runtime/runtime.S) подключает очереди, пул потоков, каналы, арены, диапазоны и буферные операции из отдельных файлов Assembly.
   - пул потоков с work-stealing очередями Chase-Lev на ARMv8.1 LSE атомиках (`casal`, `ldaddal`, `swpal`);
   - структурированный параллелизм (`RushTaskGroup`, `_rush_jit_spawn`, `_rush_jit_await`, `_rush_task_all`, `_rush_task_race`);
   - ограниченный MPMC-канал Vyukov (`_rush_chan_create`, `_rush_chan_send`, `_rush_chan_recv`, `_rush_chan_close`, `_rush_chan_free`) на LSE `casal`;
@@ -178,6 +179,7 @@ printf '#!/usr/bin/env rush\n"hello"\n' | ./build/rush -
 
 ```sh
 make test-rust                       # проверки компилятора, SIMD и MPMC
+cargo bench --locked --manifest-path bench/rust/Cargo.toml --features airbug --bench rust_vs_rush -- --list
 make bench-rust                      # медиана и p95, 21 пара на сценарий
 RUSH_EMBEDDED=1 make bench-rust       # встраивание для статических клиентов
 RUSH_BATCHED=1 make bench-rust        # пропускная способность на пакетах
@@ -344,14 +346,14 @@ void rush_asm_session_free(RushSession *session);
   значения вычисляются за линейное время в кольцевом буфере на стеке
   размером 512 байт. Если ветвь ограничена сверху, остальной код,
   включая запуск задач, сохраняется.
-- [Канал](src/runtime/runtime.S). Счётчики записи и чтения разнесены на 128 байт.
+- [Канал](src/runtime/channels.inc). Счётчики записи и чтения разнесены на 128 байт.
   Слот занимает 16 байт. Пауза перед повтором растёт вдвое до 2048
   инструкций `isb`. При ёмкости меньше 64 слотов начальная пауза равна
   одной инструкции, порог уступки процессора при полном или пустом
   канале равен 64. Для более длинных очередей эти параметры равны
   64 и 2048. Публикация и освобождение значения синхронизируются
   через номер поколения слота.
-- [Арены](src/runtime/runtime.S). Обычный вызов `rush_asm_exec` сохраняет
+- [Арены](src/runtime/execution_arena.inc). Обычный вызов `rush_asm_exec` сохраняет
   блокировку на время работы с общей ареной. Только у программ, для
   которых компилятор исключил группу задач, нет дополнительной блокировки
   при каждом выделении из неё. Сессии используют собственные

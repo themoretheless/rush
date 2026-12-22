@@ -12,7 +12,28 @@ _Static_assert(sizeof(RushAsmStr) == 8, "RushAsmStr header must be 8 bytes");
 _Static_assert(offsetof(RushAsmStr, len) == 0, "RushAsmStr.len offset must be 0");
 _Static_assert(offsetof(RushAsmStr, bytes) == 8, "RushAsmStr.bytes offset must be 8");
 
+// A library caller may combine flags that the CLI filters before compilation.
+static int check_io_modes(void) {
+    const char source[] = "io_argc()";
+    const uint32_t modes[] = {0, RUSH_FLAG_CODE_MODE, RUSH_FLAG_TEST,
+                              RUSH_FLAG_CODE_MODE | RUSH_FLAG_TEST};
+    for (size_t i = 0; i < sizeof modes / sizeof modes[0]; ++i) {
+        for (uint32_t io = 0; io <= RUSH_FLAG_IO; io += RUSH_FLAG_IO) {
+            uint32_t flags = io | modes[i];
+            RushAsmProg *p = rush_asm_compile(source, sizeof source - 1, flags);
+            int allowed = p != NULL;
+            if (p) rush_asm_free(p);
+            if (allowed != (flags == RUSH_FLAG_IO)) {
+                fprintf(stderr, "abi_smoke: io_argc flags=%u allowed=%d\n", flags, allowed);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 int main(void) {
+    if (check_io_modes()) return 10;
     if (rush_abi_version() != RUSH_ABI_VERSION) {
         fprintf(stderr, "abi_smoke: library ABI %d, header %d\n", rush_abi_version(), RUSH_ABI_VERSION);
         return 7;
@@ -74,7 +95,7 @@ int main(void) {
 
     unsigned char rec_data[] = "alpha\nbeta\ngamma\n";
     RushAsmBuf rec_buf = {rec_data, (int64_t)(sizeof(rec_data) - 1), 1};
-    unsigned char needle_storage[sizeof(RushAsmStr) + 2];
+    _Alignas(RushAsmStr) unsigned char needle_storage[sizeof(RushAsmStr) + 2];
     RushAsmStr *needle = (RushAsmStr *)needle_storage;
     needle->len = 2;
     needle->bytes[0] = 't';

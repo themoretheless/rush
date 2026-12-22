@@ -49,6 +49,7 @@
 #include "ir/graph.inc"
 #include "ir/blocks.inc"
 #include "ir/expr.inc"
+#include "ir/leaf.inc"
 #include "ir/stmt.inc"
 #include "ir/optimize.inc"
 #include "ir/regalloc.inc"

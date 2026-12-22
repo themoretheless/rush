@@ -2,6 +2,12 @@
 // byte staging, async lifetime, full precision and shutdown drainage.
 fn check_native_metal() -> int {
   if io_mtl_close(0) != -22 || io_mtl_wait(-1) != -22 || len(io_mtl_name(42)) != 0 { return 1 }
+  if len(io_mtl_view_u8(0)) != 0 || len(io_mtl_view_f64(-1)) != 0 { return 33 }
+  mut empty = io_mtl_view_i64(0)
+  mut adjacent = i64_buf(1)
+  adjacent[0] = 1337
+  empty[0] = 1
+  if len(empty) != 0 || empty[0] != 0 || adjacent[0] != 1337 { return 38 }
   let d = io_mtl_open()
   if d <= 0 { return 77 }
   if io_mtl_buffer(d, 0) != -22 || io_mtl_buffer(d, -1) != -22 { return 2 }
@@ -12,9 +18,17 @@ fn check_native_metal() -> int {
   f[0] = 3.25
   let v = io_mtl_view_i64(a)
   if v[0] != io_bits(3.25) { return 4 }
+  if len(io_mtl_view_u8(a)) != 0 { return 34 }
+  // More calls than the ARM descriptor pool holds. Repeated requests
+  // must share the original descriptor and preserve its backing pages.
+  for i in irange(0,65537) {
+    let same = io_mtl_view_i64(a)
+    if len(same) != 2 || same[0] != v[0] { return 35 }
+  }
   if io_mtl_close(a) != 0 { return 5 }
   let b = io_mtl_buffer(d, 17)
   if a == b || io_mtl_info(a, 0) != -22 || f[0] != 3.25 { return 6 }
+  if len(io_mtl_view_i64(a)) != 0 { return 36 }
   let p = io_mtl_compile(d, "kernel void inc(device uchar *a [[buffer(0)]], uint i [[thread_position_in_grid]]) { a[i] += 1; }", "inc")
   if p <= 0 { return 7 }
   mut bytes = io_mtl_view_u8(b)
@@ -25,6 +39,7 @@ fn check_native_metal() -> int {
   if io_mtl_run(p, ids, 1, -1, 1, 1) != -22 || io_mtl_run(p, ids, 2147483647, 2, 1, 1) != -22 { return 9 }
   let ticket = io_mtl_dispatch_async(p, ids, 17, 1, 1, 8)
   if ticket <= 0 || io_mtl_close(b) != -22 || io_mtl_run(p, ids, 17, 1, 1, 8) != -22 { return 10 }
+  if len(io_mtl_view_u8(b)) != 0 { return 37 }
   mut host = u8_buf(18)
   if io_mtl_upload(b, 0, host, 0, 1) != -22 || io_mtl_read(b, 0, host, 0, 1) != -22 { return 11 }
   if io_mtl_wait(ticket) != 0 || io_mtl_wait(ticket) != -22 { return 12 }
@@ -76,11 +91,22 @@ fn check_full_table() -> int {
   let x = io_mtl_view_i64(a)
   mut ids = i64_buf(1)
   ids[0] = a
-  for i in irange(0,2045) {
+  for i in irange(0,2044) {
     if io_mtl_buffer(d, 8) <= 0 { return 23 }
   }
+  let last = io_mtl_buffer(d, 8)
+  if last <= 0 || io_mtl_buffer(d, 8) != -12 { return 27 }
   if io_mtl_dispatch_async(p, ids, 1, 1, 1, 1) != -12 { return 24 }
   if io_mtl_run(p, ids, 1, 1, 1, 1) != 0 || x[0] != 1 { return 25 }
+  // Recycle the last slot from a buffer to a fence, then to another
+  // fence. Closing the first fence must finish its write before reuse.
+  if io_mtl_close(last) != 0 { return 28 }
+  let f = io_mtl_dispatch_async(p, ids, 1, 1, 1, 1)
+  if f <= 0 || f == last || io_mtl_close(last) != -22 { return 29 }
+  if io_mtl_buffer(d, 8) != -12 || io_mtl_close(f) != 0 || x[0] != 2 { return 30 }
+  let g = io_mtl_dispatch_async(p, ids, 1, 1, 1, 1)
+  if g <= 0 || g == f || io_mtl_wait(f) != -22 || io_mtl_close(a) != -22 { return 31 }
+  if io_mtl_wait(g) != 0 || x[0] != 3 { return 32 }
   if io_mtl_close(d) != 0 { return 26 }
   return 1337
 }

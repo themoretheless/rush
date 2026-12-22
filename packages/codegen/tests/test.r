@@ -19,6 +19,13 @@ fn test_parse_structs_and_defaults() -> int {
     if cg_parse_structs(sb, 0, len(schema), sc) != cg_ok() { return 101 }
     if cg_schema_structs(sc) != 2 || cg_schema_fields(sc) != 8 { return 102 }
     if cg_schema_err(sc) != 0 { return 103 }
+    // One type of field after another gives back the number of that type
+    let every = "struct T { a: int, b: float, c: f64, d: bool, e: str, f: i64_buf, g: f64_buf, h: T }"
+    let eb = test_buf_nl(every)
+    mut es = cg_schema_new(8, 64)
+    if cg_parse_structs(eb, 0, len(every), es) != 0 || cg_schema_err_pos(es) != 0 { return 108 }
+    let want = i64_buf[cg_ty_int(), cg_ty_float(), cg_ty_f64(), cg_ty_bool(), cg_ty_str(), cg_ty_i64_buf(), cg_ty_f64_buf(), cg_ty_struct()]
+    for i in irange(0, 8) { if es.f_kind[i] != want[i] { return 109 } }
 
     mut out = u8_buf(16384)
     let n = cg_emit_defaults(sb, sc, out, 16384)

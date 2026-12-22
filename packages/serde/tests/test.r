@@ -83,6 +83,7 @@ fn run_tests() -> int {
     if rc != 0 { return rc }
     rc = test_emit_flags_and_overflow()
     if rc != 0 { return rc }
+    if serde_flag_json() + serde_flag_yaml() + serde_flag_cross() != serde_flag_all() { return 901 }
     return 0
 }
 

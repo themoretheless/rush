@@ -47,6 +47,7 @@ _rx_io_table:
 #include "kernels.inc"
 #include "io_gather.inc"
 #include "io_columnar.inc"
+#include "io_grams.inc"
 #include "io_quantize.inc"
 #include "io_tiles.inc"
 #include "io_topk.inc"

@@ -503,7 +503,8 @@
 
 // Call the routine of the runtime at x0, the way the first pass does: by
 // its address, or ahead of time as a word that .Lir_commit hands to the
-// table of names, which has room for it only once the nest is certain
+// table of names, which has room for it only once the nest is certain:
+// w1 = 0 for .Lir_new, else 1 + the row of .Lleaves
 .Lia_helper:
     ldr x9, [x19, #COMP_AOT]
     cbnz x9, 1f
@@ -517,7 +518,8 @@
     ldp x29, x30, [sp], #16
     ret
 1:
-    movz w0, #AOT_CALL, lsl #16 // + which routine: only one so far
+    movz w0, #AOT_CALL, lsl #16
+    orr w0, w0, w1
     OUT
     ret
 
@@ -581,13 +583,7 @@
 3:
     cmp w20, w23
     b.hs 5f
-    add x9, x21, #N_A
-    ldrh w1, [x9, x20, lsl #1]
-    IR_NODE x9, x1
-    ldrb w10, [x9, #N_OP]
-    ldrb w11, [x9, #N_TY]
-    cmp w10, #IR_FCONST
-    ccmp w11, #IR_T_FP, #0, hi
+    bl .Lia_arg
     b.eq 4f                     // a float in a register: below
     mov w0, w20
     bl .Lia_move
@@ -601,14 +597,8 @@
 6:
     cmp w20, w23
     b.hs 8f
-    add x9, x21, #N_A
-    ldrh w1, [x9, x20, lsl #1]
-    IR_NODE x9, x1
-    ldrb w10, [x9, #N_OP]
-    ldrb w11, [x9, #N_TY]
+    bl .Lia_arg
     ldrb w12, [x9, #N_REG]
-    cmp w10, #IR_FCONST
-    ccmp w11, #IR_T_FP, #0, hi
     b.ne 7f
     movz w0, #0x9E66, lsl #16   // fmov xd, dn
     orr w0, w0, w12, lsl #5
@@ -625,9 +615,19 @@
     OUT
     adrp x0, _rush_jit_struct_alloc@GOTPAGE
     ldr x0, [x0, _rush_jit_struct_alloc@GOTPAGEOFF]
+    mov w1, #0
     bl .Lia_helper
     b 82f
 81:
+    tbz x1, #62, 83f            // IR_CALL_LEAF
+    adrp x0, .Lleaves@PAGE
+    add x0, x0, .Lleaves@PAGEOFF
+    lsl w9, w1, #LEAF_SIZE_LOG2
+    ldr x0, [x0, w9, uxtw]
+    add w1, w1, #1
+    bl .Lia_helper
+    b 82f
+83:
     orr w1, w1, #FIX_CALL
     bl .Lia_fix
     movz w0, #0x9400, lsl #16   // bl
@@ -659,6 +659,21 @@
     b 10b
 11:
     IR_LEAVE
+
+// Argument w20 of the call x21 -> w1 = its node, x9 its address, eq when it
+// is a float in a register. Leaf.
+.Lia_arg:
+    add x9, x21, #N_A
+    ldrh w1, [x9, x20, lsl #1]
+    ldrh w10, [x21, #N_E]
+    cmp w20, #4
+    csel w1, w1, w10, lo
+    IR_NODE x9, x1
+    ldrb w10, [x9, #N_OP]
+    ldrb w11, [x9, #N_TY]
+    cmp w10, #IR_FCONST
+    ccmp w11, #IR_T_FP, #0, hi
+    ret
 
 // Access the frame slot w0: w1 = register | SLOT_LOAD | SLOT_FP
 .Lia_slot:

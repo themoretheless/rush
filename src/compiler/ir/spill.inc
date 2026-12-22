@@ -69,7 +69,11 @@
     cbz w22, 4f
     IR_NODE x0, x22
     ldrh w22, [x0, #N_NEXT]
+    mov x23, x0
     bl .Lir_operands
+    bl .Lsp_weigh
+    mov x0, x23
+    bl .Lir_operand5
     bl .Lsp_weigh
     b 3b
 4:
@@ -396,6 +400,9 @@
     add w21, w21, #2
     cmp w21, #N_D
     b.ls 7b
+    cmp w21, #(N_D + 2)
+    mov w21, #N_E
+    b.eq 7b
 9:
     mov w24, w25
     IR_NODE x9, x25

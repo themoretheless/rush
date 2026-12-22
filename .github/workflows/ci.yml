@@ -35,11 +35,18 @@ jobs:
           make ARCH=arm64 test-reload
           make ARCH=arm64 bench
 
+      - name: ARM64 instruction counts of the loops and the byte kernels
+        run: make ARCH=arm64 bench-insn
+
       - name: ARM64 build determinism check
         run: make ARCH=arm64 determinism-check
 
       - name: Build and test native x86_64
         run: make -j4 ARCH=x86_64 test-all
+
+      - name: Compare byte kernels and ARM64 cross compilation
+        if: runner.arch == 'ARM64'
+        run: make -j4 ARCH=x86_64 test-kernel-parity test-cross-parity
 
       - name: Run x86_64 Rust contract tests
         run: cargo test --locked --manifest-path bench/rust/Cargo.toml --target x86_64-apple-darwin --target-dir build/x86_64/rust

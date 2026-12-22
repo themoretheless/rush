@@ -44,14 +44,15 @@ LINK_PARITY_IMAGE = \
 # After editing a recorded test, `make ARCH=x86_64 test-parity-files
 # ACCEPT_SOURCES=1` runs all of them and stores the new hashes if they pass.
 ACCEPT_SOURCES ?= 0
-.PHONY: test-parity test-parity-exec test-parity-files
+.PHONY: test-parity test-parity-exec test-parity-files test-kernel-parity
 test-all: test-parity
-test-parity test-parity-exec test-parity-files: $(BUILD)/rush docs/audit/rush/x86_64-parity.tsv $(BUILD)/aot_main.o $(BUILD)/librush_asm.a
+test-parity test-parity-exec test-parity-files test-kernel-parity: $(BUILD)/rush docs/audit/rush/x86_64-parity.tsv $(BUILD)/aot_main.o $(BUILD)/librush_asm.a
 	@set -efu; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
 	awk -F '\t' 'NR>1 { print $$1 "|" $$2 "|" $$4 "|" $$5 "|" $$6 "|" $$9 "|" $$10 }' docs/audit/rush/x86_64-parity.tsv >"$$dir/list"; \
 	ok=0; total=0; jit=0; aot=0; \
 	while IFS='|' read -r suite name flags mode sha old run; do \
 	    if test "$@" = test-parity-files && test "$$suite" != checks.r; then continue; fi; \
+	    if test "$@" = test-kernel-parity && test "$$suite" != native_kernels.cases; then continue; fi; \
 	    $(PREPARE_PARITY_CASE); \
 	    test -s "$$src"; test "$$flags" != - || flags=; \
 	    if test "$$mode" = eval; then set -- -e "$$(cat "$$src")"; else set -- "$$src"; fi; \
@@ -72,6 +73,10 @@ test-parity test-parity-exec test-parity-files: $(BUILD)/rush docs/audit/rush/x8
 	        echo "Unexpected JIT result $$suite $$name ($$rc)"; cat "$$dir/out" "$$dir/error"; exit 1; \
 	    fi; \
 	    while IFS= read -r line; do grep -qF -- "$$line" "$$dir/error" || { echo "Missing diagnostic $$name"; exit 1; }; done <"$$dir/stderr_has"; \
+	    if test "$@" = test-kernel-parity; then \
+	        "$(ARM_REF)" $$flags "$$@" </dev/null >"$$dir/arm" 2>"$$dir/arm.err"; \
+	        cmp "$$dir/arm" "$$dir/out" && cmp "$$dir/arm.err" "$$dir/error" || { echo "ARM64 mismatch $$name"; exit 1; }; \
+	    fi; \
 	    jit=$$((jit+1)); \
 	    $(LINK_PARITY_IMAGE); \
 	    set -- $$(cat "$$dir/args"); ar=0; PATH=/nonexistent "$$dir/program" "$$@" </dev/null >"$$dir/aot" 2>"$$dir/err" || ar=$$?; \
@@ -82,6 +87,7 @@ test-parity test-parity-exec test-parity-files: $(BUILD)/rush docs/audit/rush/x8
 	        echo "JIT and AOT disagree in $$suite $$name"; exit 1; \
 	    fi; aot=$$((aot+1)); if test "$$flags" = --code-mode; then unset RUSH_CODE_INPUT RUSH_TOOL_MOCK; fi; \
 	done <"$$dir/list"; test "$$total" -gt 0; \
+	if test "$@" = test-kernel-parity; then test "$$total" -ge 17; fi; \
 	if test "$@" != test-parity; then test "$$jit" = "$$total"; test "$$aot" = "$$total"; echo "Native x86_64 verified $$jit JIT and $$aot AOT results"; fi; \
 	if test -s "$$dir/accepted"; then \
 	    awk -F '\t' -v OFS='\t' 'NR==FNR { sum[$$1 FS $$2]=$$3; next } ($$1 FS $$2) in sum { $$6=sum[$$1 FS $$2] } { print }' \
@@ -231,3 +237,4 @@ test-workspace-limits: $(BUILD)/rush
 	awk 'BEGIN {for(i=0;i<512;i++) printf "%4096s","";print "\nlet v=42;missing"}' >"$$dir/invalid.r"; \
 	rc=0; "$<" --check "$$dir/invalid.r" 2>"$$dir/err" || rc=$$?; test "$$rc" = 1; \
 	grep -qF '(line 2, column 10), source byte 2097162' "$$dir/err"
+test-kernel-parity: arm64-reference

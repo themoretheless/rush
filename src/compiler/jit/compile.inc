@@ -90,9 +90,9 @@ _rush_asm_compile:
     and x10, x22, #2
     cmp x23, #0
     csel x10, x10, xzr, eq
-    cbz x9, 10f
-    mov x10, #0
-10:
+    // Restrict I/O for either public sandbox mode, even for direct ABI calls.
+    tst x22, #(3 << 12)
+    csel x10, x10, xzr, eq
     str x10, [x19, #COMP_ALLOW_IO]
     mov x9, #-1
     str x9, [x19, #COMP_CUR_FN_IDX]

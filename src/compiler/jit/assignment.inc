@@ -101,8 +101,7 @@
     cmp w23, #TY_F32_BUF
     b.eq 51f
     cmp w0, #TY_FLOAT
-    b.ne 52f
-    EMIT 0x9E780000             // fcvtzs x0, d0
+    b.eq .Lpe_mixed_err
     b 52f
 51:
     bl .Lcoerce_d0
@@ -135,10 +134,8 @@
     mov x24, x1
     bl .Ladvance                // '['
     bl .Lparse_expr             // idx in x0
-    cmp w0, #TY_FLOAT
-    b.ne 54f
-    EMIT 0x9E780000             // fcvtzs x0, d0
-54:
+    bic w9, w0, #TY_CONST
+    cbnz w9, .Lpe_mixed_err
     mov w0, #TOK_RBRACKET
     bl .Lexpect
     bl .Ladvance                // assign_op
@@ -207,12 +204,7 @@
     bl .Lparse_expr
     bl .Lemit_auto_await
     bic w9, w0, #TY_CONST
-    cmp w9, #TY_FLOAT
-    b.hi .Lpe_err
-    cmp w0, #TY_FLOAT
-    b.ne 10f
-    EMIT 0x9E780000             // fcvtzs x0, d0
-10:
+    cbnz w9, .Lpe_mixed_err
     mov w0, #TOK_RBRACKET
     bl .Lexpect
     mov w0, #TY_INT
@@ -283,8 +275,7 @@
     b.eq 11f
 111:
     cmp w24, #TY_FLOAT
-    b.ne 12f
-    EMIT 0x9E780000             // fcvtzs x0, d0
+    b.eq .Lpe_mixed_err
     b 12f
 11:
     mov w0, w24

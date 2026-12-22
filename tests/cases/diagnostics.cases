@@ -642,3 +642,27 @@ x % 2.0
 fn f(a: int, b: float) -> int { mut s = 0; for i in 0..3 {
   s += int(a % b) }; return s }
 f(7, 2.0)
+=== case: operand_types_bitand | mode: diag | code: E020 | line: 1
+2.5 & 3
+=== case: operand_types_xor | mode: diag | code: E020 | line: 1
+2 ^ 3.5
+=== case: operand_types_shl | mode: diag | code: E020 | line: 1
+2.5 << 1
+=== case: operand_types_shr | mode: diag | code: E020 | line: 1
+3 >> 1.2
+=== case: operand_types_index | mode: diag | code: E020 | line: 2
+let b = i64_buf(2)
+b[1.5]
+=== case: operand_types_index_end | mode: diag | code: E020 | line: 2
+let b = u8_buf(2)
+b[^1.5]
+=== case: operand_types_index_set | mode: diag | code: E020 | line: 2
+mut b = i64_buf(2)
+b[1.5] = 2
+=== case: operand_types_store | mode: diag | code: E020 | line: 2
+mut b = u8_buf(2)
+b[1] = 3.5
+=== case: operand_types_loop | mode: diag | code: E020 | line: 2
+fn f(n: int) -> int { mut s = 0; for i in 0..n {
+  s += i << 2.5 }; return s }
+f(3)

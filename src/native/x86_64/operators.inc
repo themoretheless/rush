@@ -78,6 +78,11 @@ LreferenceBinary:
     je LstringBinary
     movl %edx,%ecx
     andl $~TY_CONST,%ecx
+    // Arrays carry the element type above ARRAY_BASE. Their descriptors
+    // have identity even when elements define an equality overload.
+    leal -ARRAY_BASE(%rcx),%edi
+    cmpl $(TY_STRUCT_BASE+STRUCT_LIMIT),%edi
+    jb LbufferCompare
     cmpl $TY_STRUCT_BASE,%ecx
     jae LnominalBinary
     cmpl $TY_F32_BUF,%ecx

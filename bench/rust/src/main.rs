@@ -1,5 +1,5 @@
 //! Compare the current bench/bench_main.S workloads with optimized native Rust.
-#[cfg(all(test, target_arch = "aarch64"))]
+#[cfg(test)]
 mod bytes;
 mod engine;
 #[cfg(test)]

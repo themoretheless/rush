@@ -301,18 +301,17 @@
     mov w0, #8                  // left to right, as in .Lparse_shift
     bl .Lirp_binary
     bl .Lirp_value
-    bl .Lir_to_int
+    orr w9, w21, w1
+    cbnz w9, .Lir_bail
     mov w26, w0
-    mov w0, w20
-    mov w1, w21
-    bl .Lir_to_int
-    mov w20, w0
     mov w0, #IR_SHL
     cmp w22, #TOK_SHL
     cinc w0, w0, ne
     b .Lipb_int_op
 
 .Lipb_float:
+    cmp w25, #5
+    b.lo .Lir_bail              // & and ^ require integer operands
     mov w0, w26
     bl .Lir_to_float            // w1 = right type
     mov w26, w0
@@ -766,7 +765,7 @@
     b.ge .Lipp_user
     mov x0, x20
     bl .Lirp_builtin
-    cbz w0, .Lir_bail
+    cbz w0, .Lipp_leaf
     mov w23, w0
     bl .Ladvance
     bl .Ladvance
@@ -1315,7 +1314,7 @@
     bl .Ladvance
     bl .Lirp_expr
     bl .Lirp_value
-    bl .Lir_to_int
+    cbnz w1, .Lir_bail
     mov w23, w0
     mov w0, #TOK_RBRACKET
     bl .Lirp_expect

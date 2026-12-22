@@ -17,6 +17,7 @@
     stp x1, x2, [x11, #N_A]
     stp xzr, xzr, [x11, #N_HNEXT]
     stp xzr, xzr, [x11, #N_START]
+    strh wzr, [x11, #N_E]
     mov w0, w9
     ret
 

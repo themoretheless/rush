@@ -380,9 +380,75 @@ fn test_rfc_and_gost(ed_s1: u8_buf, ed_s2: u8_buf) -> int {
     if r_g != 0 { return r_g }
     let r_p = test_pki_csr_crl_cms_gost_x509(ed_s1, ed_s2)
     if r_p != 0 { return r_p }
+    let r_e = test_pem_and_der_writers(ed_s1)
+    if r_e != 0 { return r_e }
     let r_s1 = test_sec_x509_and_der(ed_s1, ed_s2)
     if r_s1 != 0 { return r_s1 }
     return test_sec_cms_and_pkcs8(ed_s1, ed_s2)
+}
+
+fn hex_is(b: u8_buf, n: int, want: str) -> bool {
+    let w = hex_to_buf(want)
+    return len(w) == n && ct_eq_buf(b, 0, w, 0, n) == 1
+}
+
+fn test_pem_and_der_writers(ed_s1: u8_buf) -> int {
+    mut a = asn1_buf_new(8)
+    asn1_write_null(a)
+    asn1_write_printable(a, "RU")
+    asn1_write_ia5(a, "a@b")
+    asn1_write_ia5(a, "")
+    if !hex_is(a.data, a.len, "05001302525516036140621600") { return 251 }
+
+    // Several blocks in one text, with text in between
+    let one = pem_encode_str("FIRST", "hello")
+    let two = pem_encode_str("SECOND KIND", "0123456789012345678901234567890123456789012345678901234567890")
+    mut line = u8_buf(1)
+    line[0] = 10
+    let nl = str_from_u8(line, 0, 1)
+    if one != "-----BEGIN FIRST-----" + nl + "aGVsbG8=" + nl + "-----END FIRST-----" + nl { return 252 }
+    let all = one + "a comment" + nl + two
+    if pem_count_blocks(all) != 2 || pem_count_blocks("") != 0 || pem_count_blocks("-----BEGIN X-----") != 0 { return 253 }
+    if pem_block_label(all, 0) != "FIRST" || pem_block_label(all, 1) != "SECOND KIND" { return 254 }
+    if pem_block_label(all, 2) != "" || pem_block_label(all, -1) != "" { return 255 }
+    mut out = u8_buf(80)
+    if pem_decode_block(all, 0, out, 1) != 5 || u8_eq(out, 1, 5, "hello") == 0 { return 256 }
+    if pem_decode_block(all, 1, out, 0) != 61 || u8_eq(out, 50, 11, "01234567890") == 0 { return 257 }
+    if pem_decode_block(all, 2, out, 0) != 0 { return 258 }
+
+    // Keys of P-256 and GOST: the DER inside is what `openssl pkey` reads back
+    let priv = hex_to_buf("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721")
+    mut pub = u8_buf(65)
+    if p256_public_key(priv, pub) != 65 { return 259 }
+    mut der = u8_buf(160)
+    if pem_decode_block(spki_encode_p256_pem(pub), 0, der, 0) != 91 { return 260 }
+    if !hex_is(der, 27, "3059301306072a8648ce3d020106082a8648ce3d03010703420004") { return 261 }
+    if ct_eq_buf(der, 26, pub, 0, 65) != 1 { return 262 }
+    if pem_decode_block(pkcs8_encode_p256_pem(priv, pub), 0, der, 0) != 138 { return 263 }
+    if ct_eq_buf(der, 36, priv, 0, 32) != 1 || ct_eq_buf(der, 73, pub, 0, 65) != 1 { return 264 }
+    if pkcs8_encode_p256_pem(u8_buf(31), pub) != "" || pkcs8_encode_p256_pem(priv, u8_buf(64)) != "" { return 265 }
+
+    mut gpub = u8_buf(64)
+    if gost3410_256_public_key(priv, gpub) == 64 { return 266 } // not below the order of that curve
+    let gpriv = hex_to_buf("7a929ade789bb9be10ed359dd39a72c11b60961f49397eee1d19ce9891ec3b28")
+    if gost3410_256_public_key(gpriv, gpub) != 64 { return 266 }
+    let gspki = spki_encode_gost256_pem(gpub)
+    if pem_block_label(gspki, 0) != "PUBLIC KEY" || pem_decode_block(gspki, 0, der, 0) != 106 { return 267 }
+    if ct_eq_buf(der, 42, gpub, 0, 64) != 1 { return 268 }
+    // The outer length covers the two parts and nothing behind them
+    let whole = asn1_read_tlv(der, 0, 106)
+    let alg = asn1_read_tlv(der, whole.val_off, 106)
+    if whole.next_off != 106 || asn1_read_tlv(der, alg.next_off, 106).next_off != 106 { return 274 }
+    let gkey = pkcs8_encode_gost256_pem(gpriv)
+    if pem_block_label(gkey, 0) != "PRIVATE KEY" || pem_decode_block(gkey, 0, der, 0) != 76 { return 269 }
+    // The key itself is little-endian there
+    for i in irange(0, 32) { if der[44 + i] != gpriv[31 - i] { return 270 } }
+    if pkcs8_encode_gost256_pem(u8_buf(31)) != "" { return 271 }
+
+    let csr = csr_parse_pem(csr_generate_ed25519(ed_s1, "ed.rush.local", "RushOrg"))
+    if csr.valid != 1 || csr_verify(csr) != 1 { return 272 }
+    if csr_generate_ed25519(u8_buf(31), "x", "y") != "" { return 273 }
+    return 0
 }
 
 fn test_sha384_and_aes_modes() -> int {

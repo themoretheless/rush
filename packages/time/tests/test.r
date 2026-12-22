@@ -620,6 +620,93 @@ fn run_all_tests() -> int {
     if rc != 0 { return rc }
     rc = test_mock_clock()
     if rc != 0 { return rc }
+    rc = test_durations_and_order()
+    if rc != 0 { return rc }
+    rc = test_dates_and_times_alone()
+    if rc != 0 { return rc }
+    return test_formats_into_buffers()
+}
+
+fn test_durations_and_order() -> int {
+    if dur_ns(dur_from_days(-2)) != -172800000000000 || dur_ns(dur_from_us(7)) != 7000 { return 1401 }
+    let d = dur_sub(dur_from_ns(1500000000), dur_from_ns(4000000000))
+    if dur_ns(d) != -2500000000 || dur_secs(d) != -2 { return 1402 }
+    if dur_ns(dur_abs(d)) != 2500000000 || dur_ns(dur_abs(dur_abs(d))) != 2500000000 { return 1403 }
+    if dur_ns(dur_mul(d, -3)) != 7500000000 { return 1404 }
+    if dur_cmp(d, dur_from_ns(0)) != -1 || dur_cmp(dur_from_ns(1), d) != 1 || dur_cmp(d, d) != 0 { return 1405 }
+
+    // Before the epoch the nanoseconds still count forward from the second
+    let a = dt_from_unix_ns(-1)
+    if dt_unix_secs(a) != -1 || a.nsec != 999999999 || dt_unix_ns(a) != -1 { return 1406 }
+    let b = dt_from_unix_secs(100)
+    if dt_unix_ns(b) != 100000000000 { return 1407 }
+    if dt_unix_ns(dt_sub(b, dur_from_ns(1))) != 99999999999 { return 1408 }
+    if dt_unix_ns(dt_sub(b, dur_from_ns(-1))) != 100000000001 { return 1409 }
+
+    // Truncation follows the local clock, not UTC: +05:30 moves the hour
+    let t = dt_from_parts(2026, 12, 17, 14, 24, 43, 5, 19800)
+    if dt_diff(t, dt_truncate_hour(t)).ns != 1483000000005 { return 1410 }
+    if dt_diff(t, dt_truncate_min(t)).ns != 43000000005 { return 1411 }
+    if dt_truncate_hour(t).offset_sec != 19800 { return 1412 }
+    let old = dt_from_unix_secs(-1)
+    if dt_unix_secs(dt_truncate_hour(old)) != -3600 || dt_unix_secs(dt_truncate_min(old)) != -60 { return 1413 }
+
+    mut clk = mock_clock_from_dt(t)
+    if dt_eq_instant(mock_clock_now_utc(clk), t) != 1 { return 1414 }
+    let i0 = mock_clock_instant(clk)
+    if instant_diff(instant_add(i0, dur_from_us(3)), i0).ns != 3000 { return 1415 }
+    return 0
+}
+
+fn test_dates_and_times_alone() -> int {
+    let c = time_codec_new()
+    let feb = date_from_ymd(2024, 2, 29)
+    let mar = date_from_ymd(2024, 3, 1)
+    if date_diff_days(mar, feb) != 1 || date_diff_days(feb, date_from_ymd(2023, 2, 28)) != 366 { return 1501 }
+    if date_cmp(feb, mar) != -1 || date_cmp(mar, feb) != 1 || date_cmp(feb, feb) != 0 { return 1502 }
+    if date_cmp(date_start_of_month(feb), date_from_ymd(2024, 2, 1)) != 0 { return 1503 }
+    if date_to_str(c, feb) != "2024-02-29" { return 1504 }
+
+    mut b = u8_buf(40)
+    mut days = i64_buf(1)
+    if date_fmt_iso(c, date_from_ymd(1969, 12, 31), b, 3) != 10 || u8_eq(b, 3, 10, "1969-12-31") == 0 { return 1505 }
+    if date_parse_iso(b, 3, 10, days) != 0 || days[0] != -1 { return 1506 }
+    u8_write_str(b, 0, "2023-02-29")
+    if date_parse_iso(b, 0, 10, days) >= 0 || date_parse_iso(b, 0, 9, days) >= 0 { return 1507 }
+    u8_write_str(b, 0, "2023/02/20")
+    if date_parse_iso(b, 0, 10, days) >= 0 { return 1508 }
+
+    // Times of day wrap around midnight in both directions
+    if time_cmp(time_from_ns_of_day(-1), time_from_hms_ns(23, 59, 59, 999999999)) != 0 { return 1510 }
+    if time_from_ns_of_day(86400000000001).ns_of_day != 1 { return 1511 }
+    let noon = time_from_hms(12, 0, 0)
+    let late = time_from_hms_ns(23, 5, 9, 120000000)
+    if time_cmp(noon, late) != -1 || time_cmp(late, noon) != 1 { return 1512 }
+    if time_diff(noon, late).ns != -39909120000000 { return 1513 }
+    if time_to_str(c, late, 3) != "23:05:09.120" || time_to_str(c, late, 0) != "23:05:09" { return 1514 }
+    let n = time_fmt_iso(c, noon, 9, b, 1)
+    if n != 18 || u8_eq(b, 1, n, "12:00:00.000000000") == 0 { return 1515 }
+    let t = dt_from_parts(2026, 12, 17, 1, 2, 3, 4, -7200)
+    if dt_time(t).ns_of_day != 3723000000004 { return 1516 }
+    return 0
+}
+
+fn test_formats_into_buffers() -> int {
+    let c = time_codec_new()
+    let t = dt_from_parts(2026, 7, 15, 12, 0, 0, 0, 0)
+    mut b = u8_buf(64)
+    mut n = dt_fmt_pattern(c, t, "dd.MM.yyyy HH:mm", b, 2)
+    if u8_eq(b, 2, n, "15.07.2026 12:00") == 0 { return 1601 }
+    n = dt_fmt_strftime(c, t, "%d/%m/%Y %H%%", b, 0)
+    if u8_eq(b, 0, n, "15/07/2026 12%") == 0 { return 1602 }
+    n = date_fmt_pattern(c, dt_date(t), "yyyy.MM.dd", b, 0)
+    if u8_eq(b, 0, n, "2026.07.15") == 0 { return 1603 }
+    n = time_fmt_pattern(c, time_from_hms(7, 8, 9), "HH-mm-ss", b, 0)
+    if u8_eq(b, 0, n, "07-08-09") == 0 { return 1604 }
+    let ny = tz_load("America/New_York")
+    n = dt_fmt_compiled_tz(c, t, ny, time_pattern_compile("HH:mm z"), b, 0)
+    if u8_eq(b, 0, n, "08:00 EDT") == 0 { return 1605 }
+    if dt_to_http_str(c, dt_from_unix_secs(784111777)) != "Sun, 06 Nov 1994 08:49:37 GMT" { return 1606 }
     return 0
 }
 

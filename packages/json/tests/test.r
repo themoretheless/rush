@@ -545,6 +545,40 @@ fn run_all_tests() -> int {
     if rc != 0 { return rc }
     rc = test_rfc8259_adversarial()
     if rc != 0 { return rc }
+    return test_reader_positions()
+}
+
+fn test_reader_positions() -> int {
+    let s = "  {'a':null,'b':['x','p~nq',-7,true,false,{}]}"
+    let src = tjson(s)
+    mut r = jr_new(64, 8)
+    jr_reset(r, 0, len(s))
+    // Looking ahead skips the spaces and nothing else
+    if jr_peek_kind(src, r) != 8 || jr_pos(r) != 2 || jr_peek_kind(src, r) != 8 { return 1001 }
+    if jr_begin_obj(src, r) == 0 || jr_next_key(src, r, 1) != 1 { return 1002 }
+    if jr_peek_kind(src, r) != 1 || jr_null(src, r) != 1 { return 1003 }
+    if jr_next_key(src, r, 0) != 1 || jr_peek_kind(src, r) != 10 || jr_begin_arr(src, r) == 0 { return 1004 }
+    // A plain string stays where it is, one with an escape is written out
+    if jr_next_elem(src, r, 1) != 1 || jr_peek_kind(src, r) != 6 || jr_str(src, r) != 1 { return 1005 }
+    if jr_last_str_in_scratch(r) != 0 || src[jr_last_str_off(r)] != 120 { return 1006 }
+    if jr_next_elem(src, r, 0) != 1 || jr_str(src, r) != 1 { return 1007 }
+    if jr_last_str_in_scratch(r) != 1 || jr_last_str_off(r) != 0 { return 1008 }
+    if jr_next_elem(src, r, 0) != 1 || jr_peek_kind(src, r) != 4 || jr_i64(src, r) != -7 { return 1009 }
+    if jr_next_elem(src, r, 0) != 1 || jr_peek_kind(src, r) != 3 || jr_bool(src, r) != 1 { return 1010 }
+    if jr_next_elem(src, r, 0) != 1 || jr_peek_kind(src, r) != 2 || jr_null(src, r) != 0 { return 1011 }
+    if jr_err(r) == json_ok() { return 1012 }
+
+    // Cut inside the word, at the very end of the buffer
+    let half = tjson("nul")
+    jr_reset(r, 0, 3)
+    if jr_null(half, r) != 0 || jr_err(r) == 0 { return 1013 }
+    jr_reset(r, 3, 3)
+    if jr_peek_kind(half, r) != 0 { return 1014 }
+
+    mut t = json_tape_new(16, 4, 64, 4)
+    let bad = tjson("[1,2,x]")
+    if json_parse_tape(bad, 0, 7, t) != json_err_syntax() || json_tape_err_pos(t) != 5 { return 1015 }
+    if json_parse_tape(bad, 0, 5, t) != json_err_eof() { return 1016 }
     return 0
 }
 

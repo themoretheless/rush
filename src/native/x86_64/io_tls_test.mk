@@ -1,3 +1,12 @@
+# Under Rosetta the system Homebrew prefix usually contains arm64 libraries.
+# Use the Intel build's own test fixture only in tests. Never change the
+# runtime loader or override an explicit path supplied by the caller.
+ifeq ($(origin RUSH_SSL_DYLIB),undefined)
+ifneq ($(wildcard $(BUILD)/openssl/libssl.3.dylib),)
+test-packages test-packages-aot test-io-tls test-http test-quic: export RUSH_SSL_DYLIB := $(abspath $(BUILD)/openssl/libssl.3.dylib)
+endif
+endif
+
 # Use a short-lived self-signed test identity on a local ephemeral port.
 # Even when OpenSSL is absent, compile and link every intrinsic in both modes.
 .PHONY: test-io-tls

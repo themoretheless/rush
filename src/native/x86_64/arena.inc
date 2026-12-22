@@ -11,6 +11,18 @@
     addq $ZERO_BLOCK,\dest
 .endm
 
+// A Metal program always uses a mapped arena. Reserve one zero-length
+// descriptor before guest allocations. The zeroed header is immutable to
+// checked spans and remains valid even if a later reservation fails.
+.macro INIT_METAL_EMPTY base
+    testl $RX_METAL,FEATURES(%rbx)
+    jz 99f
+    leaq ARENA_DATA-BUF_DATA+8(\base),%rcx
+    movq %rcx,ARENA_DATA(\base)
+    movq %rcx,(\base)
+99:
+.endm
+
 // Both execution paths pin the program in rbx and the calling thread's
 // stack floor in r13. Never query it again while acquiring the arena.
 .macro ACQUIRE_ARENA floor
@@ -39,6 +51,7 @@
 96: callq _rx_arena
     testq %rax,%rax
     jz 98f
+    INIT_METAL_EMPTY %rax
 97: movl FEATURES(%rbx),%ecx
     movl %ecx,ARENA_FEATURES(%rax)
 98:
@@ -81,5 +94,6 @@
     shrq $3,%rcx
     xorl %eax,%eax
     rep stosq
+    INIT_METAL_EMPTY \base
 97:
 .endm

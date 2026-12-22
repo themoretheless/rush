@@ -108,3 +108,23 @@ struct Seed {n:int}
 let src=Seed{n:42}
 mut t=io_template(src)
 t[0]=Seed{n:1}
+=== case: array_identity_fields | mode: native | expect: 1
+readonly struct Vertex {x:int}
+readonly struct Clip {a:Vertex[],b:Vertex[]}
+fn distinct(mut clip:Clip)->int {return clip.a==clip.a && clip.a!=clip.b}
+distinct(Clip{a:array(6,Vertex{x:0}),b:array(6,Vertex{x:0})})
+=== case: array_identity_borrow | mode: native | expect: 1
+fn same(mut a:int[],b:int[])->int {return a==b}
+mut a=array(2,1)
+same(a,a) && a!=a[..] && a!=array(2,1)
+=== case: array_identity_element_mismatch | mode: fail_x64
+array(2,1)==array(2,1.0)
+=== case: array_identity_nominal_mismatch | mode: fail_x64
+struct A{x:int}
+struct B{x:int}
+array(2,A{x:1})!=array(2,B{x:1})
+=== case: array_identity_integer_reject | mode: fail_x64
+array(2,1)==0
+=== case: array_identity_order_reject | mode: fail_x64
+let a=array(2,1)
+a<a
