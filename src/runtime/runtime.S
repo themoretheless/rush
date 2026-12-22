@@ -102,7 +102,28 @@ _g_wake_cv:         .space 64
 #include "buffer_ops.inc"
 #include "byte_writers.inc"
 
-.section __DATA,__mod_term_func,mod_term_funcs
+// What the runtime keeps between executions goes with the image. The loader
+// does not run __mod_term_func, so the image registers its own end when it is
+// loaded. Registered first, it runs last: after the pool has joined its workers.
+.section __DATA,__mod_init_func,mod_init_funcs
 .p2align 3
-    .quad _rush_arena_ovf_shutdown
-    .quad _rush_scope_pool_shutdown
+    .quad .Lruntime_loaded
+
+.text
+.p2align 2
+.Lruntime_loaded:
+    adrp x0, .Lruntime_unloaded@PAGE
+    add x0, x0, .Lruntime_unloaded@PAGEOFF
+    mov x1, #0
+    adrp x2, ___dso_handle@PAGE
+    add x2, x2, ___dso_handle@PAGEOFF
+    b ___cxa_atexit
+
+.Lruntime_unloaded:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl _rush_region_tls_shutdown
+    bl _rush_tlab_shutdown
+    bl _rush_scope_pool_shutdown
+    ldp x29, x30, [sp], #16
+    b _rush_arena_ovf_shutdown

@@ -96,6 +96,38 @@ _rush_scoped_region_free_state:
 9:
     ret
 
+// Runs before the image goes away. The key has to go with it: its destructor
+// is code of this image, and a thread that ends later would jump there. The
+// record of the calling thread goes too, unless exit came from inside a
+// region: then other tasks may still read its buffers.
+.globl _rush_region_tls_shutdown
+_rush_region_tls_shutdown:
+    adrp x8, _g_region_tls_init@PAGE
+    add x8, x8, _g_region_tls_init@PAGEOFF
+    ldar w9, [x8]
+    cbz w9, 9f
+    stlr wzr, [x8]
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    adrp x8, _g_region_tls_key@PAGE
+    ldr x19, [x8, _g_region_tls_key@PAGEOFF]
+    mov x0, x19
+    bl _pthread_getspecific
+    mov x20, x0
+    mov x0, x19
+    bl _pthread_key_delete
+    cbz x20, 1f
+    ldr x9, [x20, #THREAD_REGION_DEPTH]
+    cbnz x9, 1f
+    mov x0, x20
+    bl _rush_scoped_region_free_state
+1:
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+9:
+    ret
+
 // Returns x0 = active ThreadRegion* for current fiber (if on a fiber) or OS thread, or 0.
 .Lscoped_region_get_state:
     stp x29, x30, [sp, #-16]!

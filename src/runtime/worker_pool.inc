@@ -338,6 +338,11 @@ _rush_pool_shutdown:
     bl _rush_fiber_pool_shutdown
     bl _rush_arena_ovf_shutdown
     bl _rush_scope_pool_shutdown
+    adrp x9, _g_worker_key@PAGE
+    add x9, x9, _g_worker_key@PAGEOFF
+    ldr x0, [x9]
+    str xzr, [x9]               // the next pool start makes a key of its own
+    bl _pthread_key_delete
     adrp x9, _g_deques_ptr@PAGE
     ldr x0, [x9, _g_deques_ptr@PAGEOFF]
     bl _free

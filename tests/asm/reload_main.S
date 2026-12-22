@@ -1,4 +1,6 @@
-// Darwin/arm64 pure-ASM regression test for the lifetime of the ordinary JIT arena.
+// Darwin/arm64 pure-ASM regression test for what the library leaves behind when
+// it is unloaded: resident memory, heap blocks, thread keys, and code that a
+// thread would still call on its way out.
 // Replaces tests/py/reload.py with zero Python and zero C.
 // Usage: rush reload <path/to/librush_asm.dylib>
 
@@ -16,7 +18,10 @@
 .Ls_e_resident: .asciz "library still resident after dlclose\n"
 .Ls_e_rusage:   .asciz "getrusage failed\n"
 .Ls_e_leak:     .asciz "unexpected peak memory growth after dlclose\n"
-.Ls_summary:    .asciz "40 reloads after warm-up: peak RSS grew by %.2f MiB\n"
+.Ls_e_thread:   .asciz "pthread_create or pthread_join failed\n"
+.Ls_e_heap:     .asciz "heap blocks left behind after dlclose\n"
+.Ls_e_keys:     .asciz "thread keys left behind after dlclose\n"
+.Ls_summary:    .asciz "40 reloads after warm-up: peak RSS grew by %.2f MiB, heap by %.2f MiB, thread keys by %lld\n"
 
 .section __TEXT,__const
 .align 2
@@ -186,10 +191,73 @@
     adrp x0, .Ls_e_rusage@PAGE
     add x0, x0, .Ls_e_rusage@PAGEOFF
     b .Ldie
+.Lerr_thread:
+    adrp x0, .Ls_e_thread@PAGE
+    add x0, x0, .Ls_e_thread@PAGEOFF
+    b .Ldie
+.Lerr_heap:
+    adrp x0, .Ls_e_heap@PAGE
+    add x0, x0, .Ls_e_heap@PAGEOFF
+    b .Ldie
+.Lerr_keys:
+    adrp x0, .Ls_e_keys@PAGE
+    add x0, x0, .Ls_e_keys@PAGEOFF
+    b .Ldie
 .Lerr_leak:
     adrp x0, .Ls_e_leak@PAGE
     add x0, x0, .Ls_e_leak@PAGEOFF
     b .Ldie
+
+// x0 = path. One reload on a thread that ends after the library has gone: a
+// key destructor left behind would run now, out of unmapped code.
+.Lthread_main:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl .Lexecute_once
+    mov x0, #0
+    ldp x29, x30, [sp], #16
+    ret
+.Lthread_once:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    mov x3, x0
+    adr x2, .Lthread_main
+    mov x1, #0
+    add x0, sp, #16
+    bl _pthread_create
+    cbnz w0, .Lerr_thread
+    ldr x0, [sp, #16]
+    mov x1, #0
+    bl _pthread_join
+    cbnz w0, .Lerr_thread
+    ldp x29, x30, [sp], #32
+    ret
+
+// -> x0 = bytes the process holds in heap blocks. Resident memory does not
+// show a block that nobody has written to.
+.Lheap_bytes:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    mov x0, #0                     // all zones
+    add x1, sp, #16                // malloc_statistics_t
+    bl _malloc_zone_statistics
+    ldr x0, [sp, #24]              // size_in_use
+    ldp x29, x30, [sp], #48
+    ret
+
+// -> x0 = the lowest thread key that is free
+.Lnext_key:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    add x0, sp, #16
+    mov x1, #0
+    bl _pthread_key_create
+    cbnz w0, .Lerr_keys
+    ldr x0, [sp, #16]
+    bl _pthread_key_delete
+    ldr x0, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
 
 .globl _main
 _main:
@@ -198,6 +266,7 @@ _main:
     add x29, sp, #0
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #192]
 
     cmp w0, #2
     b.ge 1f
@@ -214,6 +283,12 @@ _main:
     bl .Lexecute_once
     subs w20, w20, #1
     b.ne .Lwarm
+    mov x0, x19
+    bl .Lthread_once
+    bl .Lheap_bytes
+    mov x23, x0
+    bl .Lnext_key
+    mov x24, x0
 
     // baseline = rusage.ru_maxrss (offset 32 on Darwin arm64)
     mov w0, #0                     // RUSAGE_SELF
@@ -229,6 +304,13 @@ _main:
     bl .Lexecute_once
     subs w20, w20, #1
     b.ne .Lmeas
+    mov x0, x19
+    bl .Lthread_once
+    bl .Lheap_bytes
+    subs x23, x0, x23
+    csel x23, xzr, x23, mi
+    bl .Lnext_key
+    sub x24, x0, x24
 
     // after = rusage.ru_maxrss
     mov w0, #0
@@ -245,15 +327,22 @@ _main:
     adrp x9, .Lconst_mib@PAGE
     ldr d1, [x9, .Lconst_mib@PAGEOFF]
     fdiv d0, d0, d1
-    // Darwin arm64 varargs: double passed on stack at [sp]
-    str d0, [sp, #208]
+    scvtf d2, x23
+    fdiv d2, d2, d1
     adrp x0, .Ls_summary@PAGE
     add x0, x0, .Ls_summary@PAGEOFF
-    // Copy varargs to stack pointer slot for _printf on Apple arm64
-    sub sp, sp, #16
-    str d0, [sp]
+    // Apple arm64 passes every variadic argument on the stack
+    sub sp, sp, #32
+    stp d0, d2, [sp]
+    str x24, [sp, #16]
     bl _printf
-    add sp, sp, #16
+    add sp, sp, #32
+
+    // One mebibyte over 40 reloads is less than any block kept per reload
+    // that would matter
+    cmp x23, #0x100, lsl #12
+    b.hi .Lerr_heap
+    cbnz x24, .Lerr_keys
 
     // Check growth <= 16 MiB (16777216)
     mov x9, #0x01000000
@@ -261,6 +350,7 @@ _main:
     b.gt .Lerr_leak
 
     mov w0, #0
+    ldp x23, x24, [sp, #192]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp, #0]

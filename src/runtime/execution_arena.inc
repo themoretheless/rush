@@ -303,6 +303,31 @@ _rush_asm_arena_alloc:
     ldp x29, x30, [sp], #32
     ret
 
+// The key and the calling thread's record go with the image: a process has
+// few keys, and a host may load the library many times.
+.globl _rush_tlab_shutdown
+_rush_tlab_shutdown:
+    adrp x9, _g_tlab_key1@PAGE
+    add x9, x9, _g_tlab_key1@PAGEOFF
+    ldr x10, [x9]
+    cbz x10, 9f
+    str xzr, [x9]
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    sub x19, x10, #1
+    mov x0, x19
+    bl _pthread_getspecific
+    mov x20, x0
+    mov x0, x19
+    bl _pthread_key_delete
+    mov x0, x20
+    bl _free
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+9:
+    ret
+
 // void _rush_asm_arena_reset(void)
 .globl _rush_asm_arena_reset
 _rush_asm_arena_reset:
@@ -394,7 +419,7 @@ _rush_asm_arena_reset:
     ldp x29, x30, [sp], #48
     ret
 
-// Free cached overflow slabs (called from _rush_pool_shutdown and __mod_term_func).
+// Free cached overflow slabs (called from _rush_pool_shutdown and at unload).
 .globl _rush_arena_ovf_shutdown
 _rush_arena_ovf_shutdown:
     stp x29, x30, [sp, #-32]!
