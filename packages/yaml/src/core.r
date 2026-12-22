@@ -545,6 +545,13 @@ fn yaml_parse_squote(
 }
 
 // Scan-only YAML double-quoted string validator (no scratch writes).
+fn yaml_is_simple_escape(c: int) -> int {
+    if c == 34 || c == 92 || c == 47 || c == 32 || c == 9 { return 1 }
+    // 0 a b e f n r t v
+    if c == 48 || c == 97 || c == 98 || c == 101 || c == 102 || c == 110 || c == 114 || c == 116 || c == 118 { return 1 }
+    return 0
+}
+
 fn yaml_validate_dquote(src: u8_buf, start: int, end: int, mut out_pair: i64_buf) -> int {
     mut p = start
     while p < end {
@@ -562,9 +569,29 @@ fn yaml_validate_dquote(src: u8_buf, start: int, end: int, mut out_pair: i64_buf
             if p >= end { out_pair[0] = p; return 4 }
             let esc = src[p]
             p += 1
-            if esc == 120 { p += 2 }
-            else if esc == 117 { p += 4 }
-            else if esc == 85 { p += 8 }
+            // Accept exactly what the decoder accepts
+            mut cp = 0
+            if esc == 120 {
+                cp = yaml_parse_hex_n(src, p, end, 2)
+                p += 2
+            } else if esc == 117 {
+                cp = yaml_parse_hex_n(src, p, end, 4)
+                p += 4
+                if cp >= 55296 && cp <= 56319 {
+                    if p + 6 > end || src[p] != 92 || src[p + 1] != 117 { out_pair[0] = p; return 5 }
+                    let lo = yaml_parse_hex_n(src, p + 2, end, 4)
+                    if lo < 56320 || lo > 57343 { out_pair[0] = p; return 5 }
+                    p += 6
+                    cp = 0
+                }
+            } else if esc == 85 {
+                cp = yaml_parse_hex_n(src, p, end, 8)
+                p += 8
+            } else if yaml_is_simple_escape(esc) == 0 {
+                out_pair[0] = p
+                return 5
+            }
+            if cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) { out_pair[0] = p; return 5 }
         } else {
             p += 1
         }
@@ -695,7 +722,7 @@ fn yaml_classify_plain(src: u8_buf, start: int, end: int, mut out_num: i64_buf, 
             mut idx = start + 2
             while idx < end {
                 let d = yaml_hex_val(src[idx])
-                if d < 0 { ok = 0; break }
+                if d < 0 || hv > 576460752303423487 { ok = 0; break }
                 hv = (hv << 4) + d
                 idx += 1
             }
@@ -712,7 +739,7 @@ fn yaml_classify_plain(src: u8_buf, start: int, end: int, mut out_num: i64_buf, 
             mut idx = start + 2
             while idx < end {
                 let d = src[idx] - 48
-                if d < 0 || d > 7 { ok = 0; break }
+                if d < 0 || d > 7 || ov > 1152921504606846975 { ok = 0; break }
                 ov = (ov << 3) + d
                 idx += 1
             }
@@ -750,7 +777,7 @@ fn yaml_classify_plain(src: u8_buf, start: int, end: int, mut out_num: i64_buf, 
         if d < 0 || d > 9 { break }
         has_int_digits = 1
         if overflow == 0 {
-            if ival > 922337203685477580 {
+            if ival < 0 || ival > 922337203685477580 {
                 overflow = 1
             } else if ival == 922337203685477580 {
                 if neg == 0 && d > 7 { overflow = 1 }
@@ -845,7 +872,7 @@ fn yaml_classify_plain(src: u8_buf, start: int, end: int, mut out_num: i64_buf, 
         fv = fv * yaml_pow10(exp10)
     } else if exp10 < 0 {
         let en = 0 - exp10
-        if en > 324 { fv = 0.0 }
+        if en > 342 { fv = 0.0 }
         else if en > 308 { fv = fv / yaml_pow10(308) / yaml_pow10(en - 308) }
         else { fv = fv / yaml_pow10(en) }
     }

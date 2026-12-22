@@ -66,6 +66,29 @@ fn test_ingest_and_store() -> int {
     return 0
 }
 
+fn test_otlp_sentry_scratch_bounds() -> int {
+    mut st = hub_store_new()
+    mut src = u8_buf(8000)
+    buf_fill(src, 65)
+    mut args = i64_buf(16)
+    args[0] = 0; args[1] = 2000
+    args[2] = 2000; args[3] = 2000
+    args[4] = 4000; args[5] = 2000
+    args[6] = 6000; args[7] = 2000
+    if hub_bridge_otlp_error_to_sentry(st, src, args, 1) != -1 { return 920 }
+    if hub_store_issue_count(st) != 0 || hub_store_event_count(st) != 0 { return 921 }
+
+    mut small = u8_buf(1)
+    small[0] = 65
+    args[0] = 0; args[1] = 1
+    args[2] = 0; args[3] = 1
+    args[4] = 0; args[5] = 1
+    args[6] = 0; args[7] = 1
+    if hub_bridge_otlp_error_to_sentry(st, small, args, 2) <= 0 { return 922 }
+    if hub_store_issue_count(st) != 1 || hub_store_event_count(st) != 1 { return 923 }
+    return 0
+}
+
 fn test_stack_manifest_and_discovery() -> int {
     // Declare in reverse dependency order to prove topo_sort resolves [db, api, web]
     let js = "{'resources':[{'name':'web','command':'/bin/echo','args':['hi'],'port':8080,'scheme':'http','depends_on':['api']},{'name':'api','command':'/bin/echo','port':3000,'scheme':'http','healthcheck':{'kind':'http','path':'/health'},'depends_on':['db'],'env':{'DB_PASSWORD':'secret123','API_TOKEN':'tok','APP_ENV':'dev'}},{'name':'db','command':'/bin/echo','port':5432,'scheme':'tcp'}]}"
@@ -688,14 +711,36 @@ fn test_sentry_end_to_end() -> int {
     return 0
 }
 
+// A text larger than the whole arena is stored as empty, with the length
+// saying so, and the rest of the record stays readable.
+fn test_store_text_larger_than_the_arena() -> int {
+    let huge = 2097152 + 1
+    mut st = hub_store_new()
+    mut b = u8_buf(huge)
+    buf_fill(b, 120)
+    mut args = i64_buf(10)
+    args[1] = 5
+    args[7] = huge
+    if hub_store_add_log(st, b, args) != 1 { return 2901 }
+    if st.logs[1] != 5 || st.logs[6] != 0 || st.logs[7] != 0 { return 2902 }
+    mut w = jw_new(4096, 8)
+    if hub_write_logs_json(st, w) != 0 || jw_err(w) != 0 { return 2903 }
+    if jw_len(w) > 1024 || t_has_substr(w.buf, jw_len(w), "xxxxx") == 0 { return 2904 }
+    return 0
+}
+
 fn run_all_tests() -> int {
     mut rc = test_ingest_and_store()
+    if rc != 0 { return rc }
+    rc = test_otlp_sentry_scratch_bounds()
     if rc != 0 { return rc }
     rc = test_stack_manifest_and_discovery()
     if rc != 0 { return rc }
     rc = test_stack_toml_manifest()
     if rc != 0 { return rc }
     rc = test_process_spawn_and_live_ingest()
+    if rc != 0 { return rc }
+    rc = test_store_text_larger_than_the_arena()
     if rc != 0 { return rc }
     rc = test_request_origin_guard()
     if rc != 0 { return rc }

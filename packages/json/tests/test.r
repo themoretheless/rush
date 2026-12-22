@@ -73,6 +73,12 @@ fn test_primitives() -> int {
     if json_parse_tape(b6, 0, len(s_min), t) != 0 { return 111 }
     if json_tape_i64(t, 0) != -9223372036854775807 - 1 { return 112 }
 
+    // One digit more is no integer any longer
+    let s_wide = "-92233720368547758080"
+    let b_wide = test_buf_of(s_wide)
+    if json_parse_tape(b_wide, 0, len(s_wide), t) != 0 { return 131 }
+    if json_tape_kind(t, 0) == json_kind_int() || json_tape_f64(t, 0) > -9.0e19 { return 132 }
+
     let s_flt = "[3.14159, -0.001, 1e10, 2.5E-3, 1.25e+4]"
     let b7 = test_buf_of(s_flt)
     if json_parse_tape(b7, 0, len(s_flt), t) != 0 { return 113 }
@@ -400,6 +406,17 @@ struct CgPacket {
 }
 derive_json!(CgPacket)
 
+fn packet_error(s: str) -> int {
+    let b = tjson(s)
+    mut t = json_tape_new(64, 8, 64, 16)
+    if json_parse_tape(b, 0, len(s), t) != 0 { return 0 - 1 }
+    mut out = json_default_CgPacket()
+    out.id = 5
+    let e = CgPacket_from_json_tape(b, t, 0, out)
+    if e != 0 && out.id != 5 { return 0 - 2 }
+    return e
+}
+
 fn test_comptime_derive_json() -> int {
     mut nums = i64_buf(3)
     nums[0] = 10; nums[1] = 20; nums[2] = 30
@@ -444,8 +461,22 @@ fn test_comptime_derive_json() -> int {
     jr_reset(r, 0, len(extra))
     mut pdec = json_default_CgPacket()
     if CgPacket_from_json_into(eb, r, pdec) != 0 { return 910 }
+
+    // A value of another type is an error and leaves the result alone
+    if packet_error("{'id':92233720368547758080}") != 9 || packet_error("{'id':'7'}") != 9 { return 912 }
+    if packet_error("{'id':1.5}") != 9 || packet_error("{'active':1}") != 9 || packet_error("{'tag':5}") != 9 { return 913 }
+    if packet_error("{'nums':[1,2.5]}") != 9 || packet_error("{'nums':3}") != 9 || packet_error("{'score':'x'}") != 9 { return 914 }
+    if packet_error("{'ep':[]}") != 9 || packet_error("{'ep':{'port':'x'}}") != 9 || packet_error("[1]") != 9 { return 915 }
+    if packet_error("{'id':null,'tag':null,'nums':null,'ep':null,'score':3}") != 0 { return 916 }
     if pdec.id != 42 || pdec.active || pdec.ep.port != 443 { return 911 }
     return 0
+}
+
+fn number_of(s: str) -> float {
+    let b = tjson(s)
+    mut t = json_tape_new(8, 8, 8, 4)
+    if json_parse_tape(b, 0, len(s), t) != 0 { return 77.0 }
+    return json_tape_f64(t, 0)
 }
 
 fn test_rfc8259_adversarial() -> int {
@@ -481,6 +512,15 @@ fn test_rfc8259_adversarial() -> int {
     if reject_doc("{'a':1,}", 32) != 0 { return 1011 }
     if reject_doc("123 456", 32) != 0 { return 1012 }
     if reject_doc("'a^b'", 32) != 0 { return 1013 }
+
+    // The ends of the number range
+    if reject_doc("1e309", 32) != 0 || reject_doc("-1e400", 32) != 0 { return 1014 }
+    if reject_doc("1000e306", 32) != 0 || reject_doc("[2e308]", 32) != 0 { return 1015 }
+    if number_of("1e-400") != 0.0 || number_of("-0.0") != 0.0 { return 1016 }
+    if near(number_of("0.001e311") / number_of("1e308"), 1.0) == 0 { return 1017 }
+    if number_of("123456789012345678e-330") <= 0.0 || number_of("4.9e-324") <= 0.0 { return 1018 }
+    if near(number_of("9223372036854775808") / 9223372036854775807.0, 1.0) == 0 { return 1019 }
+    if near(number_of("-9223372036854775809") / 9223372036854775807.0, -1.0) == 0 { return 1020 }
     return 0
 }
 

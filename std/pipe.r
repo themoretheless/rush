@@ -193,8 +193,7 @@ pub fn cancel_charge(mut t: CancelToken, bytes: int) -> int {
       t.cancelled = 1
       return 0
     }
-    t.used_bytes += bytes
-    return 1
+    return cancel_apply_charge(t, bytes)
   }
   if cancel_check(t) { return 0 }
   if !cancel_can_charge(t, bytes) { return 0 }
@@ -362,6 +361,22 @@ pub fn pipe_popped(q: PipeQueue) -> int { return q.popped }
 /// ## Returns
 /// - `int` — cumulative dropped item count
 pub fn pipe_dropped(q: PipeQueue) -> int { return q.dropped }
+
+/// Returns a unified counters snapshot of `q` as `[pushed, popped, dropped, queued]`.
+///
+/// ## Params
+/// - `q: PipeQueue` — target queue
+///
+/// ## Returns
+/// - `i64_buf` — four counters: accepted pushes, pops (processed), overflow drops, currently queued
+pub fn pipe_stats(q: PipeQueue) -> i64_buf {
+  mut out = i64_buf(4)
+  out[0] = q.pushed
+  out[1] = q.popped
+  out[2] = q.dropped
+  out[3] = q.count
+  return out
+}
 
 /// Pushes `value` into `q`, enforcing high-water `limit` and overflow policy.
 ///

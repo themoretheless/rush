@@ -40,6 +40,7 @@ pub fn vec_with_cap<T>(cap: int, mut zero: T) -> Vec<T> {
     mut c = cap
     if c < 1 { c = 1 }
     mut d = array(c, zero)
+    if len(d) != c { c = len(d) }
     mut z = d[0]
     return Vec<T> { data: d, len: 0, cap: c, zero: z }
 }
@@ -83,7 +84,7 @@ impl<T> Vec<T> {
     /// - `need: int` — minimum required element capacity
     ///
     /// ## Returns
-    /// - `int` — resulting capacity after reservation
+    /// - `int` — resulting capacity after reservation; unchanged when memory runs out
     fn reserve(mut self, need: int) -> int {
         if need <= self.cap { return self.cap }
         mut nc = self.cap
@@ -93,6 +94,7 @@ impl<T> Vec<T> {
             nc = nc * 2
         }
         mut nd = array(nc, self.zero)
+        if len(nd) != nc { return self.cap }
         if self.len > 0 { array_copy(nd, 0, self.data, 0, self.len) }
         self.data = nd
         self.cap = nc
@@ -106,9 +108,12 @@ impl<T> Vec<T> {
     /// - `val: T` — value to append
     ///
     /// ## Returns
-    /// - `int` — new length of `self`
+    /// - `int` — new length of `self`; unchanged when memory runs out
     fn push(mut self, mut val: T) -> int {
-        if self.len >= self.cap { self.reserve(self.len + 1) }
+        if self.len >= self.cap {
+            self.reserve(self.len + 1)
+            if self.len >= self.cap { return self.len }
+        }
         self.data[self.len] = val
         self.len += 1
         return self.len
@@ -280,12 +285,20 @@ pub fn map_with_cap<K, V>(cap0: int, mut zero_k: K, mut zero_v: V) -> Map<K, V> 
         if cap > 536870912 { break }
         cap = cap * 2
     }
+    mut st = u8_buf(cap)
     mut ks = array(cap, zero_k)
-    mut zk = ks[0]
     mut vs = array(cap, zero_v)
+    if len(st) != cap || len(ks) != cap || len(vs) != cap {
+        // No room for a table that large: start small and grow while it lasts
+        cap = 8
+        st = u8_buf(cap)
+        ks = array(cap, zero_k)
+        vs = array(cap, zero_v)
+    }
+    mut zk = ks[0]
     mut zv = vs[0]
     return Map<K, V> {
-        states: u8_buf(cap),
+        states: st,
         keys: ks,
         vals: vs,
         len: 0,
@@ -340,6 +353,7 @@ impl<K, V> Map<K, V> {
         mut ns = u8_buf(nc)
         mut nk = array(nc, self.zero_k)
         mut nv = array(nc, self.zero_v)
+        if len(ns) != nc || len(nk) != nc || len(nv) != nc { return self.cap }
         let mask = nc - 1
         mut i = 0
         while i < self.cap {
@@ -375,7 +389,7 @@ impl<K, V> Map<K, V> {
     /// - `val: V` — entry value
     ///
     /// ## Returns
-    /// - `int` — `1` if `key` was inserted, `0` if existing entry was overwritten
+    /// - `int` — `1` if `key` was inserted, `0` if existing entry was overwritten, `-1` when memory runs out
     fn insert(mut self, mut key: K, mut val: V) -> int {
         if (self.used + 1) * 10 >= self.cap * 7 {
             if self.len * 2 < self.cap {
@@ -383,6 +397,7 @@ impl<K, V> Map<K, V> {
             } else {
                 self.rehash(self.cap * 2)
             }
+            if self.used + 1 >= self.cap { return -1 }
         }
         let mask = self.cap - 1
         let h = hash(key)
@@ -670,10 +685,16 @@ pub fn set_with_cap<T>(cap0: int, mut zero: T) -> Set<T> {
         if cap > 536870912 { break }
         cap = cap * 2
     }
+    mut st = u8_buf(cap)
     mut ks = array(cap, zero)
+    if len(st) != cap || len(ks) != cap {
+        cap = 8
+        st = u8_buf(cap)
+        ks = array(cap, zero)
+    }
     mut z = ks[0]
     return Set<T> {
-        states: u8_buf(cap),
+        states: st,
         keys: ks,
         len: 0,
         used: 0,
@@ -725,6 +746,7 @@ impl<T> Set<T> {
         while nc < want && nc < 2305843009213693952 { nc = nc * 2 }
         mut ns = u8_buf(nc)
         mut nk = array(nc, self.zero)
+        if len(ns) != nc || len(nk) != nc { return self.cap }
         let mask = nc - 1
         mut i = 0
         while i < self.cap {
@@ -756,7 +778,7 @@ impl<T> Set<T> {
     /// - `key: T` — element to insert
     ///
     /// ## Returns
-    /// - `int` — `1` if added, `0` if already present
+    /// - `int` — `1` if added, `0` if already present, `-1` when memory runs out
     fn insert(mut self, mut key: T) -> int {
         if (self.used + 1) * 10 >= self.cap * 7 {
             if self.len * 2 < self.cap {
@@ -764,6 +786,7 @@ impl<T> Set<T> {
             } else {
                 self.rehash(self.cap * 2)
             }
+            if self.used + 1 >= self.cap { return -1 }
         }
         let mask = self.cap - 1
         let h = hash(key)
@@ -1164,6 +1187,7 @@ impl<T> Deque<T> {
         mut nc = self.cap * 2
         if nc < 8 { nc = 8 }
         mut nd = array(nc, self.zero)
+        if len(nd) != nc { return self.cap }
         if self.len > 0 {
             let first = self.cap - self.head
             if first >= self.len {
@@ -1188,7 +1212,10 @@ impl<T> Deque<T> {
     /// ## Returns
     /// - `int` — updated length of `self`
     fn push_back(mut self, mut val: T) -> int {
-        if self.len >= self.cap { self.grow() }
+        if self.len >= self.cap {
+            self.grow()
+            if self.len >= self.cap { return self.len }
+        }
         let tail = (self.head + self.len) & (self.cap - 1)
         self.data[tail] = val
         self.len += 1
@@ -1204,7 +1231,10 @@ impl<T> Deque<T> {
     /// ## Returns
     /// - `int` — updated length of `self`
     fn push_front(mut self, mut val: T) -> int {
-        if self.len >= self.cap { self.grow() }
+        if self.len >= self.cap {
+            self.grow()
+            if self.len >= self.cap { return self.len }
+        }
         self.head = (self.head - 1) & (self.cap - 1)
         self.data[self.head] = val
         self.len += 1
@@ -1413,6 +1443,7 @@ impl<T> Heap<T> {
             mut nc = self.cap * 2
             if nc < 8 { nc = 8 }
             mut nd = array(nc, self.zero)
+            if len(nd) != nc { return self.len }
             if self.len > 0 { array_copy(nd, 0, self.data, 0, self.len) }
             self.data = nd
             self.cap = nc
@@ -1744,10 +1775,12 @@ struct BytesBuf {
 pub fn bytes_buf_with_cap(cap0: int) -> BytesBuf {
     mut cap = cap0
     if cap < 16 { cap = 16 }
+    mut data = u8_buf(cap)
+    let got = len(data)
     return BytesBuf {
-        data: u8_buf(cap),
+        data: data,
         len: 0,
-        cap: cap
+        cap: got
     }
 }
 
@@ -2915,6 +2948,12 @@ pub fn rng_next_u64(mut r: Rng) -> int {
 pub fn rng_range(mut r: Rng, lo: int, hi: int) -> int {
     if hi <= lo { return lo }
     let span = hi - lo
+    if span < 0 {
+        // Wider than half of all integers: at least every second draw fits
+        mut w = rng_next_u64(r)
+        while w < lo || w >= hi { w = rng_next_u64(r) }
+        return w
+    }
     let v = rng_next_u64(r) & 9223372036854775807
     return lo + (v % span)
 }
@@ -3163,6 +3202,29 @@ pub fn str_split_get(s: str, sep: str, idx: int) -> str {
     return ""
 }
 
+/// Splits `s` by `sep` into all its parts in one pass. An empty `sep` gives `s` alone.
+pub fn str_split(s: str, sep: str) -> Vec<str> {
+    mut parts = vec_new("")
+    let ns = len(s)
+    let np = len(sep)
+    if np == 0 { parts.push(s); return parts }
+    mut b = u8_buf(ns + 1)
+    if ns > 0 { u8_write_str(b, 0, s) }
+    mut start = 0
+    mut i = 0
+    while i + np <= ns {
+        if u8_eq(b, i, np, sep) != 0 {
+            parts.push(str_from_u8(b, start, i - start))
+            i += np
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    parts.push(str_from_u8(b, start, ns - start))
+    return parts
+}
+
 /// Pads `s` on the left with `pad_byte` up to byte length `width`.
 pub fn str_pad_left(s: str, width: int, pad_byte: int) -> str {
     let n = len(s)
@@ -3272,46 +3334,62 @@ pub fn csv_field_count(line: str) -> int {
     return cnt
 }
 
+// Reads one field of `b` from `i` and returns the position of the comma after it
+// or `n`. Its text goes to `out` when `keep` is 1.
+fn _csv_field(b: u8_buf, n: int, start: int, mut out: BytesBuf, keep: int) -> int {
+    mut i = start
+    if i < n && (b[i] & 255) == 34 {
+        i += 1
+        while i < n {
+            let c = b[i] & 255
+            if c == 34 {
+                if i + 1 >= n || (b[i + 1] & 255) != 34 { i += 1; break }
+                i += 1
+            }
+            if keep != 0 { bytes_buf_push_u8(out, c) }
+            i += 1
+        }
+        while i < n && (b[i] & 255) != 44 { i += 1 }
+        return i
+    }
+    while i < n && (b[i] & 255) != 44 {
+        if keep != 0 { bytes_buf_push_u8(out, b[i] & 255) }
+        i += 1
+    }
+    return i
+}
+
 /// Extracts the 0-based `idx`-th field from an RFC 4180 CSV line (unquoting `""` -> `"`).
+/// To read all fields use `csv_fields`, which scans the line once.
 pub fn csv_get_field(line: str, idx: int) -> str {
     if idx < 0 { return "" }
     let n = len(line)
     mut b = u8_buf(n + 1)
     if n > 0 { u8_write_str(b, 0, line) }
-    mut cur = 0
+    mut out = bytes_buf_new()
+    mut i = 0
+    for k in 0..idx {
+        i = _csv_field(b, n, i, out, 0) + 1
+        if i > n { return "" }
+    }
+    _csv_field(b, n, i, out, 1)
+    return bytes_buf_to_str(out)
+}
+
+/// Splits an RFC 4180 CSV line into all its fields in one pass (unquoting `""` -> `"`).
+pub fn csv_fields(line: str) -> Vec<str> {
+    let n = len(line)
+    mut b = u8_buf(n + 1)
+    if n > 0 { u8_write_str(b, 0, line) }
+    mut fields = vec_new("")
+    mut out = bytes_buf_new()
     mut i = 0
     while i <= n {
-        mut out = bytes_buf_new()
-        if i < n && (b[i] & 255) == 34 {
-            i += 1
-            while i < n {
-                let c = b[i] & 255
-                if c == 34 {
-                    if i + 1 < n && (b[i + 1] & 255) == 34 {
-                        if cur == idx { bytes_buf_push_u8(out, 34) }
-                        i += 2
-                    } else {
-                        i += 1
-                        break
-                    }
-                } else {
-                    if cur == idx { bytes_buf_push_u8(out, c) }
-                    i += 1
-                }
-            }
-            while i < n && (b[i] & 255) != 44 { i += 1 }
-        } else {
-            while i < n && (b[i] & 255) != 44 {
-                if cur == idx { bytes_buf_push_u8(out, b[i] & 255) }
-                i += 1
-            }
-        }
-        if cur == idx { return bytes_buf_to_str(out) }
-        if i >= n { break }
-        i += 1
-        cur += 1
+        out.len = 0
+        i = _csv_field(b, n, i, out, 1) + 1
+        fields.push(bytes_buf_to_str(out))
     }
-    return ""
+    return fields
 }
 
 // ===========================================================================

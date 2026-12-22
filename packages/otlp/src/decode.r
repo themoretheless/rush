@@ -335,7 +335,12 @@ fn otlp_extract_log_params_json(src: u8_buf, t: JsonTape, lr_obj: int, mut dst: 
     if attrs < 0 || json_tape_kind(t, attrs) != 10 { return 0 }
     mut found = 0
     region {
-        mut pw = jw_new(16384, 8)
+        // An escaped byte takes at most six
+        mut text = 0
+        for i in irange(attrs, t.a[attrs]) {
+            if t.kinds[i] == 6 || t.kinds[i] == 7 { text += t.b[i] }
+        }
+        mut pw = jw_new(16384 + text * 6, 8)
         jw_begin_obj(pw)
         mut kbuf = u8_buf(512)
         mut vbuf = u8_buf(2048)
@@ -350,6 +355,7 @@ fn otlp_extract_log_params_json(src: u8_buf, t: JsonTape, lr_obj: int, mut dst: 
                                      json_tape_str_eq(src, t, k_idx, "exception.stacktrace") != 0 ||
                                      json_tape_str_eq(src, t, k_idx, "code.stacktrace") != 0 { 1 } else { 0 }
                     if is_meta == 0 {
+                        if t.b[k_idx] > len(kbuf) { kbuf = u8_buf(t.b[k_idx]) }
                         let kn = json_tape_copy_str(src, t, k_idx, kbuf, 0)
                         if kn > 0 {
                             let sv = json_tape_obj_get(src, t, v_obj, "stringValue")
@@ -357,6 +363,7 @@ fn otlp_extract_log_params_json(src: u8_buf, t: JsonTape, lr_obj: int, mut dst: 
                             let dv = json_tape_obj_get(src, t, v_obj, "doubleValue")
                             let bv = json_tape_obj_get(src, t, v_obj, "boolValue")
                             if sv >= 0 {
+                                if t.b[sv] > len(vbuf) { vbuf = u8_buf(t.b[sv]) }
                                 let vn = json_tape_copy_str(src, t, sv, vbuf, 0)
                                 jw_key_bytes(pw, kbuf, 0, kn)
                                 jw_str_bytes(pw, vbuf, 0, vn)

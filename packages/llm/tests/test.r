@@ -140,6 +140,25 @@ fn cache_checks() -> int {
   if kv_step_into_ct(ct_kv, f64_buf(6), k, v, ct_out, ct_ok) || ct_kv.length != 1 { return 205 }
   if !kv_step_into_ct(ct_kv, q, k, v, ct_out, ct_ok) || ct_kv.length != 2 { return 206 }
   if kv_step_into_ct(ct_kv, q, k, v, ct_out, ct_ok) || ct_kv.length != 2 { return 207 }
+  // The first query head is computed, the second overflows
+  mut half_kv = kv_cache(2, 2, 2, 1)
+  mut half_q = f64_buf(len(q))
+  for d in irange(len(q) / 2, len(q)) { half_q[d] = exp(700) }
+  mut half_k = f64_buf(len(k)); mut half_v = f64_buf(len(v))
+  for d in irange(0, len(k)) { half_k[d] = exp(100) }
+  for d in irange(0, len(v)) { half_v[d] = 7.0 }
+  buf_fill(ct_out, 3.0)
+  if kv_step_into_ct(half_kv, half_q, half_k, half_v, ct_out, ct_ok) || half_kv.length != 0 { return 215 }
+  for d in irange(0, 4) { if ct_out[d] != 0.0 { return 216 } }
+  buf_fill(ct_out, 3.0)
+  if kv_step_into(half_kv, half_q, half_k, half_v, ct_out) || ct_out[0] != 0.0 { return 217 }
+  mut ct_attn_ref = f64_buf(4)
+  if !kv_attention_into(ct_kv, q, ct_attn_ref) { return 208 }
+  if !kv_attention_into_ct(ct_kv, q, ct_out, ct_ok) { return 209 }
+  for d in irange(0, 4) {
+    if !almost(ct_out[d], ct_attn_ref[d]) { return 210 }
+  }
+  if kv_attention_into_ct(ct_kv, q, ct_out, ct_dead) || ct_kv.length != 2 { return 211 }
   return 0
 }
 
@@ -240,6 +259,40 @@ fn rope_accuracy_checks() -> int {
   return 0
 }
 
+// Cancelled from another thread while the heads are being computed: whatever the
+// moment, the cache is as it was and the output holds no partial result.
+fn cancel_midway_checks() -> int {
+  let heads = 6000
+  mut c = kv_cache(33, 1, 16, 16)
+  mut k = f64_buf(16); mut v = f64_buf(16)
+  for i in irange(0, 16) { k[i] = 0.5; v[i] = 1.0 }
+  for i in irange(0, 32) { if !kv_push(c, k, v) { return 240 } }
+  mut q = f64_buf(heads * 16)
+  buf_fill(q, 0.25)
+  mut out = f64_buf(heads * 16)
+  mut midway = 0
+  for round in irange(0, 200) {
+    mut root = cancel_token(0)
+    let ct = cancel_child(root, 0)
+    buf_fill(out, 3.0)
+    let trigger = spawn { io_sleep(1); cancel_trigger(root) }
+    let done = kv_step_into_ct(c, q, k, v, out, ct)
+    await(trigger)
+    if done {
+      if c.length != 33 || !almost(out[heads * 16 - 1], 1.0) { return 241 }
+      kv_truncate(c, 32)
+    } else {
+      if c.length != 32 { return 242 }
+      let first = out[0]
+      if first != 0.0 && first != 3.0 { return 243 }
+      for i in irange(0, heads * 16) { if out[i] != first { return 244 } }
+      if first == 0.0 { midway += 1 }
+      if midway == 3 { return 0 }
+    }
+  }
+  return 245
+}
+
 fn run_all() -> int {
   mut rc = check_llm()
   if rc != 0 { return rc }
@@ -248,6 +301,8 @@ fn run_all() -> int {
   rc = llm_into_checks()
   if rc != 0 { return rc }
   rc = sample_heap_checks()
+  if rc != 0 { return rc }
+  rc = cancel_midway_checks()
   if rc != 0 { return rc }
   rc = rope_accuracy_checks()
   if rc != 0 { return rc }

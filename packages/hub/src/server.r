@@ -15,6 +15,8 @@ struct HubServer {
     is_tls: int,
     tls_cert_pem: str,
     tls_fingerprint: str,
+    html_cache: u8_buf,
+    html_len: int,
 }
 
 fn hub_str_eq_lit(s: str, lit: str) -> int {
@@ -48,6 +50,8 @@ pub fn hub_server_bind(port: int, mut store: HubStore, mut stack: HubStack) -> H
         is_tls: 0,
         tls_cert_pem: "",
         tls_fingerprint: "",
+        html_cache: u8_buf(0),
+        html_len: 0,
     }
 }
 
@@ -926,8 +930,12 @@ pub fn hub_server_handle_one(mut srv: HubServer, accept_timeout_ms: int) -> int 
                 hub_stack_poll_all(srv.stack, srv.store)
 
                 if method == 1 && path_len == 1 && srv.rbuf[path_off] == 47 {
-                    let hlen = hub_emit_dashboard_html(srv.wbuf)
-                    hub_send_http(c, tls, "200 OK", "text/html; charset=utf-8", srv.wbuf, hlen)
+                    if srv.html_len == 0 {
+                        srv.html_cache = u8_buf(196608)
+                        srv.html_len = hub_emit_dashboard_html(srv.html_cache)
+                    }
+                    buf_copy(srv.wbuf, 0, srv.html_cache, 0, srv.html_len)
+                    hub_send_http(c, tls, "200 OK", "text/html; charset=utf-8", srv.wbuf, srv.html_len)
                 } else if method == 1 && path_len == 14 && u8_eq(srv.rbuf, path_off, 14, "/api/v1/status") != 0 {
                     let total = hub_stack_count(srv.stack)
                     let running = hub_stack_running_count(srv.stack)

@@ -64,6 +64,61 @@ fn test_curve25519_clamping_regression() -> int {
     return 0
 }
 
+// 0 when both passes over the extensions accept them. `hex` holds the
+// extensions themselves; the enclosing SEQUENCE and [3] are added here.
+fn ext_error(hex: str, mut res: i64_buf) -> int {
+    let n = len(hex) / 2
+    mut der = u8_buf(n + 8)
+    der[0] = 163; der[1] = n + 2
+    der[2] = 48; der[3] = n
+    mut i = 0
+    while i < n {
+        mut hi = hex[i * 2]
+        mut lo = hex[i * 2 + 1]
+        if hi > 57 { hi -= 87 } else { hi -= 48 }
+        if lo > 57 { lo -= 87 } else { lo -= 48 }
+        der[4 + i] = hi * 16 + lo
+        i += 1
+    }
+    mut a = u8_buf(256)
+    mut b = u8_buf(256)
+    mut c = u8_buf(256)
+    mut lens = i64_buf(4)
+    buf_fill(res, 0)
+    res[1] = 0 - 1
+    x509_parse_extensions(der, 0, n + 4, a, b, res)
+    if res[5] != 0 { return 1 }
+    x509_parse_ext_rfc5280(der, 0, n + 4, a, b, c, lens)
+    if lens[3] != 0 { return 2 }
+    return 0
+}
+
+fn test_x509_extensions() -> int {
+    mut r = i64_buf(6)
+    // basicConstraints: cA with pathLenConstraint 0, 1, 200, 300, a huge one
+    if ext_error("300f0603551d1304083006" + "0101ff020100", r) != 0 || r[0] != 1 || r[1] != 0 { return 110 }
+    if ext_error("30100603551d1304093007" + "0101ff020200c8", r) != 0 || r[1] != 200 { return 111 }
+    if ext_error("30100603551d1304093007" + "0101ff0202012c", r) != 0 || r[1] != 300 { return 112 }
+    if ext_error("30140603551d13040d300b" + "0101ff0206010000000000", r) != 0 || r[1] != 2147483647 { return 113 }
+    // Zero in two bytes, negative and empty are no limits
+    if ext_error("30100603551d1304093007" + "0101ff02020000", r) != 1 { return 114 }
+    if ext_error("300f0603551d1304083006" + "0101ff0201ff", r) != 1 { return 115 }
+    if ext_error("300e0603551d1304073005" + "0101ff0200", r) != 1 { return 116 }
+    // keyUsage, extendedKeyUsage, key identifiers: whole, then damaged
+    let ku = "300b0603551d0f040403020106"
+    if ext_error(ku, r) != 0 || r[2] != 6 { return 117 }
+    if ext_error("300b0603551d0f040404020106", r) != 1 || ext_error("300a0603551d0f0403030100", r) != 1 { return 118 }
+    if ext_error("30130603551d25040c300a06082b06010505070301", r) != 0 { return 119 }
+    if ext_error("30130603551d25040c300a04082b06010505070301", r) != 2 || ext_error("30090603551d2504023000", r) != 2 { return 120 }
+    if ext_error("300b0603551d0e040404020102", r) != 0 || ext_error("300b0603551d0e040403020102", r) != 2 { return 121 }
+    if ext_error("300d0603551d230406300480020102", r) != 0 || ext_error("300d0603551d230406310480020102", r) != 2 { return 122 }
+    if ext_error("300d0603551d230406300480090102", r) != 2 { return 123 }
+    // The same extension twice
+    let san = "300d0603551d11040630048202" + "6162"
+    if ext_error(ku + san, r) != 0 || ext_error(san + ku + san, r) != 1 || ext_error(ku + ku, r) != 1 { return 124 }
+    return 0
+}
+
 fn test_pem_x509(ed_s1: u8_buf, ed_p1: u8_buf, ed_p2: u8_buf) -> int {
     // PEM + PKCS#8 + SPKI round-trip
     let pkcs8_pem = pkcs8_encode_ed25519_pem(ed_s1)
@@ -109,6 +164,29 @@ fn test_pem_x509(ed_s1: u8_buf, ed_p1: u8_buf, ed_p2: u8_buf) -> int {
     bad_der[leaf_cert.tbs_off + leaf_cert.tbs_len - 1] = bad_der[leaf_cert.tbs_off + leaf_cert.tbs_len - 1] ^ 1
     let bad_cert = x509_parse_der(bad_der, 0, leaf_cert.der_len)
     if x509_verify_signature(bad_cert, ca_cert) != 0 { return 104 }
+
+    // A damaged known extension rejects the certificate: subjectAltName, basicConstraints.
+    // The byte after OID, OCTET STRING tag and length is the tag of the value.
+    mut at = 0
+    mut damaged = 0
+    while at + 8 < leaf_cert.der_len {
+        let known = leaf_cert.der[at] == 6 && leaf_cert.der[at + 1] == 3 && leaf_cert.der[at + 2] == 85 && leaf_cert.der[at + 3] == 29
+        if known && (leaf_cert.der[at + 4] == 17 || leaf_cert.der[at + 4] == 19) {
+            mut q = at + 5
+            if leaf_cert.der[q] == 1 { q += 3 }
+            if leaf_cert.der[q] == 4 {
+                buf_copy(bad_der, 0, leaf_cert.der, 0, leaf_cert.der_len)
+                bad_der[q + 2] = 49
+                let broken = x509_parse_der(bad_der, 0, leaf_cert.der_len)
+                if broken.valid != 0 { return 105 }
+                damaged += 1
+            }
+        }
+        at += 1
+    }
+    if damaged < 1 { return 106 }
+    let rc_ext = test_x509_extensions()
+    if rc_ext != 0 { return rc_ext }
     return 0
 }
 

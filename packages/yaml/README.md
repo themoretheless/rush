@@ -22,7 +22,7 @@
 После однократного создания `YamlTape`, `YamlReader`, `YamlWriter`, `YamlRing4` и `YamlDocStream` горячий путь работает **без кучных аллокаций**:
 
 1. **`YamlTape`** — плоский DOM-буфер (`kinds`, `a`, `b`, `floats`, `scratch`, таблицы якорей) с zero-copy ссылками на исходный `u8_buf`, пропуском поддеревьев за **O(1)** (`yaml_tape_next`) и сбросом за **O(1)** (`yaml_tape_reset`).
-2. **`YamlReader`** — on-demand pull-десериализатор (`yr_next_map_key`, `yr_key_eq`, `yr_next_seq_item`, `yr_i64`, `yr_f64`, `yr_bool`, `yr_str`, `yr_skip_value`) без построения ленты.
+2. **`YamlReader`** — on-demand pull-десериализатор (`yr_next_map_key`, `yr_key_eq`, `yr_next_seq_item`, `yr_i64`, `yr_f64`, `yr_bool`, `yr_str`, `yr_skip_value`) без построения ленты. Вложенная структура в строчной записи `{host: x}` читается через небольшую ленту. Якоря пропускаются, алиас даёт `yaml_err_alias()`: для алиасов нужна `YamlTape`.
 3. **`YamlWriter`** — блочный и flow-сериализатор с автоматическим умным квотингом (`yaml_needs_quotes`), 8-байтовым SWAR-экранированием, `yw_block_str` (`|` / `|-`) и `yw_write_tape`.
 4. **Асинхронный и многоядерный конвейер**:
    - **`YamlRing4`**: 4 независимых слота `Mutex<u8_buf>` + два неблокирующих канала `chan(8)` — продюсер и консьюмер работают на разных ядрах без конкуренции.

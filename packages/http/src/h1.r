@@ -799,10 +799,12 @@ fn http_client_send_inner(
             } else if lease_rc == -1 {
                 let wnow = clock_ns()
                 if wnow >= wait_deadline || wnow >= total_deadline {
-                    ex.meta[1] = -109
+                    mut wait_err = -109
+                    if wnow >= total_deadline { wait_err = -104 }
+                    ex.meta[1] = wait_err
                     ex.meta[7] = attempts
                     ex.meta[8] = wnow - t_start
-                    return -109
+                    return wait_err
                 }
                 io_sleep(1)
             } else {
@@ -891,7 +893,7 @@ fn http_client_send_inner(
                 if cr_post != 0 { ex.meta[19] = cr_post } else { ex.meta[19] = 1 }
             }
         }
-        let is_stale_retry = !is_cancelled && err != 0 && was_reused && ex.exec_tmp[1] != 0 && stale_retried == 0
+        let is_stale_retry = !is_cancelled && err != 0 && was_reused && ex.exec_tmp[1] != 0 && stale_retried == 0 && http_can_retry_method(c, method) != 0
         let keep_alive = !is_cancelled && err == 0 && ex.exec_tmp[0] != 0
         mut cb_out = 0
         if is_cancelled || is_stale_retry {
@@ -1040,7 +1042,7 @@ fn http_client_send_core(
                 ex.meta[1] = -112
                 return -112
             }
-            if c.cfg.rate_limit_wait_ms <= 0 || clock_ns() >= rl_deadline {
+            if c.cfg.rate_limit_wait_ms <= 0 || rnow >= rl_deadline {
                 http_record_metric(c.factory, 12)
                 ex.meta[1] = -111
                 return -111

@@ -57,7 +57,8 @@ struct H2ReaderCtx {
     args: i64_buf,
     pr_tmp: i64_buf,
     sr_tmp: i64_buf,
-    wu_pl: u8_buf
+    wu_pl: u8_buf,
+    hdr_buf: u8_buf    // header block sent in pieces, made for the first one
 }
 
 fn h2_write_u24_be(mut b: u8_buf, p: int, v: int) -> int {
@@ -740,6 +741,7 @@ fn h2_wire_read_exact(conn: Http2Conn, mut buf: u8_buf, off: int, need: int, mut
     return got
 }
 
+// An entry is free once its slot is closed or serves another stream.
 fn h2_sid_map_put_locked(mut st: Http2State, max_streams: int, sid: int, slot: int) -> int {
     let cap = st.sid_mask + 1
     mut idx = (sid >> 1) & st.sid_mask
@@ -747,7 +749,7 @@ fn h2_sid_map_put_locked(mut st: Http2State, max_streams: int, sid: int, slot: i
     while steps < cap {
         let k = st.sid_map[idx * 2]
         let old_slot = st.sid_map[idx * 2 + 1]
-        if k == 0 || k == sid || old_slot < 0 || old_slot >= max_streams || st.stream_meta[old_slot * 8] != 1 {
+        if k == 0 || k == sid || old_slot < 0 || old_slot >= max_streams || st.stream_meta[old_slot * 8] != 1 || st.stream_meta[old_slot * 8 + 1] != k {
             st.sid_map[idx * 2] = sid
             st.sid_map[idx * 2 + 1] = slot
             return 0
@@ -819,7 +821,9 @@ fn h2_handle_headers_payload(conn: Http2Conn, mut rctx: H2ReaderCtx, sid: int, f
     mut hstart = poff
 
     if (flags & 4) == 0 {
-        mut big = u8_buf(65536)
+        // One for the connection: a peer can send any number of split blocks
+        if len(rctx.hdr_buf) == 0 { rctx.hdr_buf = u8_buf(65536) }
+        mut big = rctx.hdr_buf
         if frag_len > 0 { buf_copy(big, 0, rctx.rx_buf, poff, frag_len) }
         mut done_hdr = 0
         mut cont_cnt = 0
@@ -1030,7 +1034,8 @@ fn h2_reader_loop(conn: Http2Conn) -> int {
         args: i64_buf(8),
         pr_tmp: i64_buf(4),
         sr_tmp: i64_buf(4),
-        wu_pl: u8_buf(8)
+        wu_pl: u8_buf(8),
+        hdr_buf: u8_buf(0)
     }
 
     mut dummy = u8_buf(8)

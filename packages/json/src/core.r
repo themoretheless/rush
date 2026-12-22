@@ -387,7 +387,7 @@ fn json_parse_num(src: u8_buf, p0: int, end: int, mut out_num: i64_buf, mut out_
             if d < 0 || d > 9 { break }
             if overflow == 0 {
                 // Max signed int is 9223372036854775807; negative allows ...808
-                if ival > 922337203685477580 {
+                if ival < 0 || ival > 922337203685477580 {
                     overflow = 1
                 } else if ival == 922337203685477580 {
                     if neg == 0 && d > 7 { overflow = 1 }
@@ -484,9 +484,16 @@ fn json_parse_num(src: u8_buf, p0: int, end: int, mut out_num: i64_buf, mut out_
             return 3
         }
         fv = fv * json_pow10(exp10)
+        // Out of range is an error however it is spelled: 1e309 or 1000e306.
+        // Infinity could not be written back as JSON.
+        if fv - fv != 0.0 {
+            out_num[0] = p
+            return 3
+        }
     } else if exp10 < 0 {
         let en = 0 - exp10
-        if en > 324 {
+        // The mantissa has up to 18 digits: 324 + 18
+        if en > 342 {
             fv = 0.0
         } else if en > 308 {
             fv = fv / json_pow10(308) / json_pow10(en - 308)

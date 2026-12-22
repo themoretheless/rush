@@ -34,21 +34,9 @@ fn tm_ascii_lower(ch: int) -> int {
 fn tm_buf_eq_ci(src: u8_buf, off: int, n: int, lit: str) -> int {
     let ln = len(lit)
     if n != ln { return 0 }
-    if ln <= 8 {
-        mut lb = u8_buf(8)
-        u8_write_str(lb, 0, lit)
-        mut i = 0
-        while i < ln {
-            if tm_ascii_lower(src[off + i]) != tm_ascii_lower(lb[i]) { return 0 }
-            i += 1
-        }
-        return 1
-    }
-    mut lb = u8_buf(ln)
-    u8_write_str(lb, 0, lit)
     mut i = 0
     while i < ln {
-        if tm_ascii_lower(src[off + i]) != tm_ascii_lower(lb[i]) { return 0 }
+        if tm_ascii_lower(src[off + i]) != tm_ascii_lower(lit[i]) { return 0 }
         i += 1
     }
     return 1

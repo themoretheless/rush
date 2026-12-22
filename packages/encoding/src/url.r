@@ -124,6 +124,9 @@ pub fn url_decode_into(
     return w - dst_off
 }
 
+// Decodes form data: `+` is a space and a `%` without two hex digits stays as
+// it is. `url_decode` of `std/collections.r` follows RFC 3986 instead: `+` stays
+// and a broken escape is an error.
 pub fn url_decode(s: str) -> str {
     let n = len(s)
     if n <= 0 { return "" }

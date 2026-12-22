@@ -1031,7 +1031,7 @@ pub fn distinct<T>(v: Vec<T>) -> Vec<T> {
     mut i = 0
     while i < n {
         mut item = v.get(i)
-        if seen.insert(item) != 0 { out.push(item) }
+        if seen.insert(item) == 1 { out.push(item) }
         i += 1
     }
     return out
@@ -1058,7 +1058,7 @@ pub fn distinct_by<T, K, F: Fn1<T, K>>(v: Vec<T>, key_fn: F, mut zero_k: K) -> V
     while i < n {
         mut item = v.get(i)
         mut k = key_fn.call(item)
-        if seen.insert(k) != 0 { out.push(item) }
+        if seen.insert(k) == 1 { out.push(item) }
         i += 1
     }
     return out
@@ -1085,13 +1085,13 @@ pub fn union_vec<T>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
     mut i = 0
     while i < na {
         mut item = a.get(i)
-        if seen.insert(item) != 0 { out.push(item) }
+        if seen.insert(item) == 1 { out.push(item) }
         i += 1
     }
     i = 0
     while i < nb {
         mut item = b.get(i)
-        if seen.insert(item) != 0 { out.push(item) }
+        if seen.insert(item) == 1 { out.push(item) }
         i += 1
     }
     return out
@@ -1153,7 +1153,7 @@ pub fn except<T>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
     i = 0
     while i < na {
         mut item = a.get(i)
-        if set_b.insert(item) != 0 { out.push(item) }
+        if set_b.insert(item) == 1 { out.push(item) }
         i += 1
     }
     return out
@@ -1182,13 +1182,13 @@ pub fn union_by<T, K, F: Fn1<T, K>>(a: Vec<T>, b: Vec<T>, key_fn: F, mut zero_k:
     mut i = 0
     while i < na {
         mut item = a.get(i)
-        if seen.insert(key_fn.call(item)) != 0 { out.push(item) }
+        if seen.insert(key_fn.call(item)) == 1 { out.push(item) }
         i += 1
     }
     i = 0
     while i < nb {
         mut item = b.get(i)
-        if seen.insert(key_fn.call(item)) != 0 { out.push(item) }
+        if seen.insert(key_fn.call(item)) == 1 { out.push(item) }
         i += 1
     }
     return out
@@ -1215,7 +1215,7 @@ fn _set_filter_by<T, K, F: Fn1<T, K>>(a: Vec<T>, b: Vec<T>, key_fn: F, mut zero_
         if want_present != 0 {
             if set_b.remove(k) != 0 { out.push(item) }
         } else {
-            if set_b.insert(k) != 0 { out.push(item) }
+            if set_b.insert(k) == 1 { out.push(item) }
         }
         i += 1
     }
@@ -1597,9 +1597,9 @@ comptime fn _gen_order_by_ops(Suffix, KeyTy, BufFn) {
                 let kb = src_keys[b]
                 mut take_a = 0
                 if desc == 0 {
-                    if ka <= kb { take_a = 1 }
+                    if ka <= kb || ka != ka { take_a = 1 }
                 } else {
-                    if ka >= kb { take_a = 1 }
+                    if ka >= kb || kb != kb { take_a = 1 }
                 }
                 if take_a != 0 {
                     dst_arr[dst] = src_arr[a]
@@ -1705,9 +1705,9 @@ comptime fn _gen_order_builder_ops(Suffix, KeyTy, BufFn) {
                     take_a = 1
                 } else if ra == rb {
                     if desc == 0 {
-                        if ka <= kb { take_a = 1 }
+                        if ka <= kb || ka != ka { take_a = 1 }
                     } else {
-                        if ka >= kb { take_a = 1 }
+                        if ka >= kb || kb != kb { take_a = 1 }
                     }
                 }
                 if take_a != 0 {
@@ -1743,7 +1743,10 @@ comptime fn _gen_order_builder_ops(Suffix, KeyTy, BufFn) {
         mut cur_rank = 0
         mut i = 1
         while i < n {
-            if src_ranks[i] != src_ranks[i - 1] || src_keys[i] != src_keys[i - 1] {
+            let k = src_keys[i]
+            let q = src_keys[i - 1]
+            // NaN keys are equal to each other and sort before everything else
+            if src_ranks[i] != src_ranks[i - 1] || (k != q && (k == k || q == q)) {
                 cur_rank += 1
             }
             dst_ranks[i] = cur_rank

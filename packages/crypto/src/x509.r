@@ -71,15 +71,15 @@ fn x509_empty_cert() -> X509Cert {
 }
 
 fn x509_sig_alg_label(oid: str) -> str {
-    if ct_eq_str(oid, "1.3.101.112") == 1 { return "Ed25519" }
-    if ct_eq_str(oid, "1.3.101.113") == 1 { return "Ed448" }
-    if ct_eq_str(oid, "1.2.840.10045.4.3.2") == 1 { return "ECDSA-SHA256" }
-    if ct_eq_str(oid, "1.2.840.10045.4.3.3") == 1 { return "ECDSA-SHA384" }
-    if ct_eq_str(oid, "1.2.840.113549.1.1.11") == 1 { return "RSA-SHA256" }
-    if ct_eq_str(oid, "1.2.840.113549.1.1.12") == 1 { return "RSA-SHA384" }
-    if ct_eq_str(oid, "1.2.840.113549.1.1.13") == 1 { return "RSA-SHA512" }
-    if ct_eq_str(oid, "1.2.643.7.1.1.3.2") == 1 { return "GOST3410-2012-256" }
-    if ct_eq_str(oid, "1.2.643.7.1.1.3.3") == 1 { return "GOST3410-2012-512" }
+    if oid == "1.3.101.112" { return "Ed25519" }
+    if oid == "1.3.101.113" { return "Ed448" }
+    if oid == "1.2.840.10045.4.3.2" { return "ECDSA-SHA256" }
+    if oid == "1.2.840.10045.4.3.3" { return "ECDSA-SHA384" }
+    if oid == "1.2.840.113549.1.1.11" { return "RSA-SHA256" }
+    if oid == "1.2.840.113549.1.1.12" { return "RSA-SHA384" }
+    if oid == "1.2.840.113549.1.1.13" { return "RSA-SHA512" }
+    if oid == "1.2.643.7.1.1.3.2" { return "GOST3410-2012-256" }
+    if oid == "1.2.643.7.1.1.3.3" { return "GOST3410-2012-512" }
     return oid
 }
 
@@ -152,7 +152,7 @@ fn x509_parse_dn(buf: u8_buf, off: int, end: int, mut out_cn: u8_buf, mut out_dn
                 if val_t.ok != 0 {
                     let oid_s = asn1_oid_to_str(buf, oid_t.val_off, oid_t.val_len)
                     mut k = ""
-                    if ct_eq_str(oid_s, "2.5.4.3") == 1 {
+                    if oid_s == "2.5.4.3" {
                         k = "CN="
                         cn_p = 0
                         mut ci = 0
@@ -161,14 +161,14 @@ fn x509_parse_dn(buf: u8_buf, off: int, end: int, mut out_cn: u8_buf, mut out_dn
                             cn_p += 1
                             ci += 1
                         }
-                    } else if ct_eq_str(oid_s, "2.5.4.10") == 1 { k = "O=" }
-                    else if ct_eq_str(oid_s, "2.5.4.11") == 1 { k = "OU=" }
-                    else if ct_eq_str(oid_s, "2.5.4.6") == 1 { k = "C=" }
-                    else if ct_eq_str(oid_s, "1.2.643.3.131.1.1") == 1 { k = "INN=" }
-                    else if ct_eq_str(oid_s, "1.2.643.100.1") == 1 { k = "OGRN=" }
-                    else if ct_eq_str(oid_s, "1.2.643.100.3") == 1 { k = "SNILS=" }
-                    else if ct_eq_str(oid_s, "1.2.643.100.4") == 1 { k = "INNLE=" }
-                    else if ct_eq_str(oid_s, "1.2.643.100.5") == 1 { k = "OGRNIP=" }
+                    } else if oid_s == "2.5.4.10" { k = "O=" }
+                    else if oid_s == "2.5.4.11" { k = "OU=" }
+                    else if oid_s == "2.5.4.6" { k = "C=" }
+                    else if oid_s == "1.2.643.3.131.1.1" { k = "INN=" }
+                    else if oid_s == "1.2.643.100.1" { k = "OGRN=" }
+                    else if oid_s == "1.2.643.100.3" { k = "SNILS=" }
+                    else if oid_s == "1.2.643.100.4" { k = "INNLE=" }
+                    else if oid_s == "1.2.643.100.5" { k = "OGRNIP=" }
                     else { k = "ATTR=" }
                     if dn_p > 0 && dn_p < len(out_dn) { out_dn[dn_p] = 44; dn_p += 1 }
                     if dn_p + len(k) < len(out_dn) {
@@ -221,22 +221,62 @@ pub fn x509_pin_matches(cert_fp_hex: str, expected_pin_hex: str) -> int {
     return ct_eq_str(a, b)
 }
 
+// pathLenConstraint: a non-negative INTEGER in its shortest form, -1 for anything else.
+// Values no chain can reach are all the same.
+fn x509_path_len(der: u8_buf, off: int, n: int) -> int {
+    if n < 1 || (der[off] & 128) != 0 { return -1 }
+    if n > 1 && der[off] == 0 && (der[off + 1] & 128) == 0 { return -1 }
+    if n > 4 { return 2147483647 }
+    mut v = 0
+    mut i = 0
+    while i < n {
+        v = (v << 8) + (der[off + i] & 255)
+        i += 1
+    }
+    return v
+}
+
+// Remembers the OID of an extension in `seen` ([count, offset, length, ...]).
+// Returns 0 when it occurred before (RFC 5280 sec 4.2) or there are absurdly many.
+fn x509_ext_is_new(der: u8_buf, off: int, end: int, mut seen: i64_buf) -> int {
+    let oid = asn1_read_tlv(der, off, end)
+    if oid.ok == 0 || oid.tag != 6 { return 0 }
+    let n = seen[0]
+    if n * 2 + 2 >= len(seen) { return 0 }
+    mut i = 0
+    while i < n {
+        if seen[i * 2 + 2] == oid.val_len {
+            mut k = 0
+            while k < oid.val_len && der[seen[i * 2 + 1] + k] == der[oid.val_off + k] { k += 1 }
+            if k == oid.val_len { return 0 }
+        }
+        i += 1
+    }
+    seen[n * 2 + 1] = oid.val_off
+    seen[n * 2 + 2] = oid.val_len
+    seen[0] = n + 1
+    return 1
+}
+
+// A malformed extension rejects the whole certificate (res[5]): RFC 5280 leaves no safe reading of it.
 fn x509_parse_extensions(der: u8_buf, start_pos: int, tbs_end: int, mut dns_b: u8_buf, mut ip_b: u8_buf, mut res: i64_buf) {
     mut pos = start_pos
+    mut seen = i64_buf(129) // 64 extensions
     while pos < tbs_end {
         let opt = asn1_read_tlv(der, pos, tbs_end)
-        if opt.ok == 0 { break }
+        if opt.ok == 0 { res[5] = 1; return 0 }
         if opt.tag == 163 {
             let exts = asn1_read_tlv(der, opt.val_off, opt.val_off + opt.val_len)
-            if exts.ok != 0 && exts.tag == 48 {
-                mut epos = exts.val_off
-                let eend = exts.val_off + exts.val_len
-                while epos < eend {
-                    let ext = asn1_read_tlv(der, epos, eend)
-                    if ext.ok == 0 || ext.tag != 48 { break }
-                    x509_parse_one_ext(der, ext.val_off, ext.val_off + ext.val_len, dns_b, ip_b, res)
-                    epos = ext.next_off
-                }
+            if exts.ok == 0 || exts.tag != 48 { res[5] = 1; return 0 }
+            mut epos = exts.val_off
+            let eend = exts.val_off + exts.val_len
+            while epos < eend {
+                let ext = asn1_read_tlv(der, epos, eend)
+                if ext.ok == 0 || ext.tag != 48 { res[5] = 1; return 0 }
+                if x509_ext_is_new(der, ext.val_off, ext.val_off + ext.val_len, seen) == 0 { res[5] = 1; return 0 }
+                x509_parse_one_ext(der, ext.val_off, ext.val_off + ext.val_len, dns_b, ip_b, res)
+                if res[5] != 0 { return 0 }
+                epos = ext.next_off
             }
         }
         pos = opt.next_off
@@ -245,18 +285,18 @@ fn x509_parse_extensions(der: u8_buf, start_pos: int, tbs_end: int, mut dns_b: u
 }
 
 fn x509_is_known_ext_oid(oid: str) -> int {
-    if ct_eq_str(oid, "2.5.29.19") == 1 { return 1 } // BasicConstraints
-    if ct_eq_str(oid, "2.5.29.15") == 1 { return 1 } // KeyUsage
-    if ct_eq_str(oid, "2.5.29.17") == 1 { return 1 } // SubjectAltName
-    if ct_eq_str(oid, "2.5.29.37") == 1 { return 1 } // ExtendedKeyUsage
-    if ct_eq_str(oid, "2.5.29.14") == 1 { return 1 } // SubjectKeyIdentifier
-    if ct_eq_str(oid, "2.5.29.35") == 1 { return 1 } // AuthorityKeyIdentifier
+    if oid == "2.5.29.19" { return 1 } // BasicConstraints
+    if oid == "2.5.29.15" { return 1 } // KeyUsage
+    if oid == "2.5.29.17" { return 1 } // SubjectAltName
+    if oid == "2.5.29.37" { return 1 } // ExtendedKeyUsage
+    if oid == "2.5.29.14" { return 1 } // SubjectKeyIdentifier
+    if oid == "2.5.29.35" { return 1 } // AuthorityKeyIdentifier
     return 0
 }
 
 fn x509_parse_one_ext(der: u8_buf, off: int, xe: int, mut dns_b: u8_buf, mut ip_b: u8_buf, mut res: i64_buf) {
     let ex_oid_t = asn1_read_tlv(der, off, xe)
-    if ex_oid_t.ok == 0 || ex_oid_t.tag != 6 { return 0 }
+    if ex_oid_t.ok == 0 || ex_oid_t.tag != 6 { res[5] = 1; return 0 }
     let ex_oid = asn1_oid_to_str(der, ex_oid_t.val_off, ex_oid_t.val_len)
     mut critical = 0
     mut nt = asn1_read_tlv(der, ex_oid_t.next_off, xe)
@@ -264,7 +304,7 @@ fn x509_parse_one_ext(der: u8_buf, off: int, xe: int, mut dns_b: u8_buf, mut ip_
         if nt.val_len > 0 && (der[nt.val_off] & 255) != 0 { critical = 1 }
         nt = asn1_read_tlv(der, nt.next_off, xe)
     }
-    if nt.ok == 0 || nt.tag != 4 { return 0 }
+    if nt.ok == 0 || nt.tag != 4 { res[5] = 1; return 0 }
     // RFC 5280 sec 4.2: reject unknown critical extensions
     if critical != 0 && x509_is_known_ext_oid(ex_oid) == 0 {
         res[5] = 1
@@ -272,34 +312,41 @@ fn x509_parse_one_ext(der: u8_buf, off: int, xe: int, mut dns_b: u8_buf, mut ip_
     }
     let ev_off = nt.val_off
     let ev_end = nt.val_off + nt.val_len
-    if ct_eq_str(ex_oid, "2.5.29.19") == 1 {
+    if ex_oid == "2.5.29.19" {
         let bc = asn1_read_tlv(der, ev_off, ev_end)
-        if bc.ok != 0 && bc.tag == 48 {
+        if bc.ok == 0 || bc.tag != 48 { res[5] = 1; return 0 }
+        if bc.val_len > 0 {
             mut bp = bc.val_off
             let be = bc.val_off + bc.val_len
             if bp < be {
                 let bt = asn1_read_tlv(der, bp, be)
-                if bt.ok != 0 && bt.tag == 1 {
+                if bt.ok == 0 { res[5] = 1; return 0 }
+                if bt.tag == 1 {
                     if bt.val_len > 0 && (der[bt.val_off] & 255) != 0 { res[0] = 1 }
                     bp = bt.next_off
                 }
                 if bp < be {
                     let pt = asn1_read_tlv(der, bp, be)
-                    if pt.ok != 0 && pt.tag == 2 && pt.val_len == 1 { res[1] = der[pt.val_off] & 255 }
+                    if pt.ok == 0 || pt.tag != 2 { res[5] = 1; return 0 }
+                    let limit = x509_path_len(der, pt.val_off, pt.val_len)
+                    if limit < 0 { res[5] = 1; return 0 }
+                    res[1] = limit
                 }
             }
         }
-    } else if ct_eq_str(ex_oid, "2.5.29.15") == 1 {
+    } else if ex_oid == "2.5.29.15" {
         let ku = asn1_read_tlv(der, ev_off, ev_end)
-        if ku.ok != 0 && ku.tag == 3 && ku.val_len >= 2 { res[2] = der[ku.val_off + 1] & 255 }
-    } else if ct_eq_str(ex_oid, "2.5.29.17") == 1 {
+        if ku.ok == 0 || ku.tag != 3 || ku.val_len < 2 { res[5] = 1; return 0 }
+        res[2] = der[ku.val_off + 1] & 255
+    } else if ex_oid == "2.5.29.17" {
         let san = asn1_read_tlv(der, ev_off, ev_end)
-        if san.ok != 0 && san.tag == 48 {
+        if san.ok == 0 || san.tag != 48 || san.val_len == 0 { res[5] = 1; return 0 }
+        if san.val_len > 0 {
             mut sp = san.val_off
             let se = san.val_off + san.val_len
             while sp < se {
                 let gn = asn1_read_tlv(der, sp, se)
-                if gn.ok == 0 { break }
+                if gn.ok == 0 { res[5] = 1; return 0 }
                 // A subjectAltName list that cannot be kept whole rejects the certificate (res[5]).
                 if gn.tag == 130 {
                     res[3] = x509_append_csv(dns_b, res[3], der, gn.val_off, gn.val_len)
@@ -317,6 +364,9 @@ fn x509_parse_one_ext(der: u8_buf, off: int, xe: int, mut dns_b: u8_buf, mut ip_
                         let wn = u8_write_str(tmp, 0, ips)
                         res[4] = x509_append_csv(ip_b, res[4], tmp, 0, wn)
                         if res[4] < 0 { res[4] = 0; res[5] = 1; return 0 }
+                    } else {
+                        res[5] = 1
+                        return 0
                     }
                 }
                 sp = gn.next_off
@@ -327,11 +377,11 @@ fn x509_parse_one_ext(der: u8_buf, off: int, xe: int, mut dns_b: u8_buf, mut ip_
 }
 
 fn x509_eku_label(oid: str) -> str {
-    if ct_eq_str(oid, "1.3.6.1.5.5.7.3.1") == 1 { return "serverAuth" }
-    if ct_eq_str(oid, "1.3.6.1.5.5.7.3.2") == 1 { return "clientAuth" }
-    if ct_eq_str(oid, "1.3.6.1.5.5.7.3.3") == 1 { return "codeSigning" }
-    if ct_eq_str(oid, "1.3.6.1.5.5.7.3.4") == 1 { return "emailProtection" }
-    if ct_eq_str(oid, "1.3.6.1.5.5.7.3.8") == 1 { return "timeStamping" }
+    if oid == "1.3.6.1.5.5.7.3.1" { return "serverAuth" }
+    if oid == "1.3.6.1.5.5.7.3.2" { return "clientAuth" }
+    if oid == "1.3.6.1.5.5.7.3.3" { return "codeSigning" }
+    if oid == "1.3.6.1.5.5.7.3.4" { return "emailProtection" }
+    if oid == "1.3.6.1.5.5.7.3.8" { return "timeStamping" }
     return oid
 }
 
@@ -348,14 +398,15 @@ fn x509_parse_one_ext_rfc5280(
     let ev_off = nt.val_off
     let ev_end = nt.val_off + nt.val_len
 
-    if ct_eq_str(ex_oid, "2.5.29.37") == 1 {
+    if ex_oid == "2.5.29.37" {
         let seq = asn1_read_tlv(der, ev_off, ev_end)
-        if seq.ok != 0 && seq.tag == 48 {
+        if seq.ok == 0 || seq.tag != 48 || seq.val_len == 0 { lens[3] = 1; return 0 }
+        if seq.val_len > 0 {
             mut p = seq.val_off
             let se = seq.val_off + seq.val_len
             while p < se {
                 let ot = asn1_read_tlv(der, p, se)
-                if ot.ok == 0 || ot.tag != 6 { break }
+                if ot.ok == 0 || ot.tag != 6 { lens[3] = 1; return 0 }
                 let lbl = x509_eku_label(asn1_oid_to_str(der, ot.val_off, ot.val_len))
                 mut tb = u8_buf(len(lbl) + 2)
                 let wn = u8_write_str(tb, 0, lbl)
@@ -365,20 +416,22 @@ fn x509_parse_one_ext_rfc5280(
                 p = ot.next_off
             }
         }
-    } else if ct_eq_str(ex_oid, "2.5.29.14") == 1 {
+    } else if ex_oid == "2.5.29.14" {
         let sk = asn1_read_tlv(der, ev_off, ev_end)
-        if sk.ok != 0 && sk.tag == 4 && sk.val_len > 0 {
+        if sk.ok == 0 || sk.tag != 4 { lens[3] = 1; return 0 }
+        if sk.val_len > 0 {
             let hx = crypto_bytes_to_hex(der, sk.val_off, sk.val_len)
             lens[1] = u8_write_str(ski_b, 0, hx)
         }
-    } else if ct_eq_str(ex_oid, "2.5.29.35") == 1 {
+    } else if ex_oid == "2.5.29.35" {
         let ak = asn1_read_tlv(der, ev_off, ev_end)
-        if ak.ok != 0 && ak.tag == 48 {
+        if ak.ok == 0 || ak.tag != 48 { lens[3] = 1; return 0 }
+        if ak.val_len > 0 {
             mut ap = ak.val_off
             let ae = ak.val_off + ak.val_len
             while ap < ae {
                 let f = asn1_read_tlv(der, ap, ae)
-                if f.ok == 0 { break }
+                if f.ok == 0 { lens[3] = 1; return 0 }
                 if f.tag == 128 && f.val_len > 0 {
                     let hx = crypto_bytes_to_hex(der, f.val_off, f.val_len)
                     lens[2] = u8_write_str(aki_b, 0, hx)
@@ -581,7 +634,7 @@ pub fn x509_parse_der(raw_der: u8_buf, off: int, der_len: int) -> X509Cert {
     // its DER length, an iPAddress at most three text bytes per DER byte.
     mut dns_b = u8_buf(der_len + 16)
     mut ip_b = u8_buf(3 * der_len + 16)
-    mut ext_res = i64_buf(6) // [is_ca, path_len, key_usage, dns_p, ip_p, unknown_critical or SAN overflow]
+    mut ext_res = i64_buf(6) // [is_ca, path_len, key_usage, dns_p, ip_p, unknown critical, malformed or SAN overflow]
     ext_res[1] = -1
     x509_parse_extensions(der, pos, tbs_end, dns_b, ip_b, ext_res)
     if ext_res[5] != 0 { return x509_empty_cert() } // reject unknown critical extension
@@ -589,8 +642,9 @@ pub fn x509_parse_der(raw_der: u8_buf, off: int, der_len: int) -> X509Cert {
     mut eku_b = u8_buf(256)
     mut ski_b = u8_buf(128)
     mut aki_b = u8_buf(128)
-    mut rfc_lens = i64_buf(3)
+    mut rfc_lens = i64_buf(4) // [eku, ski, aki, malformed]
     x509_parse_ext_rfc5280(der, pos, tbs_end, eku_b, ski_b, aki_b, rfc_lens)
+    if rfc_lens[3] != 0 { return x509_empty_cert() }
 
     mut dn_spans = i64_buf(4)
     dn_spans[0] = issuer_der_off
@@ -743,18 +797,18 @@ pub fn x509_matches_host(cert: X509Cert, host: str) -> int {
 
 pub fn x509_verify_signature(cert: X509Cert, issuer: X509Cert) -> int {
     if cert.valid == 0 || issuer.valid == 0 { return 0 }
-    if ct_eq_str(cert.sig_alg_oid, "1.3.101.112") == 1 {
-        if ct_eq_str(issuer.pub_key_alg_oid, "1.3.101.112") == 0 { return 0 }
+    if cert.sig_alg_oid == "1.3.101.112" {
+        if issuer.pub_key_alg_oid != "1.3.101.112" { return 0 }
         if issuer.pub_key_len != 32 || cert.sig_len != 64 { return 0 }
         return ed25519_verify(issuer.pub_key, cert.der, cert.tbs_off, cert.tbs_len, cert.der, cert.sig_off)
     }
-    if ct_eq_str(cert.sig_alg_oid, "1.2.840.10045.4.3.2") == 1 || ct_eq_str(cert.sig_alg_oid, "1.2.840.10045.4.3.3") == 1 {
-        if ct_eq_str(issuer.pub_key_alg_oid, "1.2.840.10045.2.1") == 0 { return 0 }
-        if ct_eq_str(issuer.pub_key_param_oid, "1.2.840.10045.3.1.7") == 0 { return 0 }
+    if cert.sig_alg_oid == "1.2.840.10045.4.3.2" || cert.sig_alg_oid == "1.2.840.10045.4.3.3" {
+        if issuer.pub_key_alg_oid != "1.2.840.10045.2.1" { return 0 }
+        if issuer.pub_key_param_oid != "1.2.840.10045.3.1.7" { return 0 }
         if issuer.pub_key_len != 65 { return 0 }
         mut sig64 = u8_buf(64)
         if p256_sig_from_der(cert.der, cert.sig_off, cert.sig_len, sig64) != 64 { return 0 }
-        if ct_eq_str(cert.sig_alg_oid, "1.2.840.10045.4.3.2") == 1 {
+        if cert.sig_alg_oid == "1.2.840.10045.4.3.2" {
             mut d32 = u8_buf(32)
             if sha256_bytes(cert.der, cert.tbs_off, cert.tbs_len, d32, 0) != 32 { return 0 }
             return p256_ecdsa_verify_digest(issuer.pub_key, d32, 32, sig64)
@@ -763,9 +817,9 @@ pub fn x509_verify_signature(cert: X509Cert, issuer: X509Cert) -> int {
         if sha384_bytes(cert.der, cert.tbs_off, cert.tbs_len, d48, 0) != 48 { return 0 }
         return p256_ecdsa_verify_digest(issuer.pub_key, d48, 48, sig64)
     }
-    if ct_eq_str(cert.sig_alg_oid, "1.2.643.7.1.1.3.2") == 1 {
-        if ct_eq_str(issuer.pub_key_alg_oid, "1.2.643.7.1.1.1.1") == 0 { return 0 }
-        if ct_eq_str(issuer.pub_key_param_oid, "1.2.643.7.1.2.1.1.2") == 0 && ct_eq_str(issuer.pub_key_param_oid, "1.2.643.2.2.35.1") == 0 {
+    if cert.sig_alg_oid == "1.2.643.7.1.1.3.2" {
+        if issuer.pub_key_alg_oid != "1.2.643.7.1.1.1.1" { return 0 }
+        if issuer.pub_key_param_oid != "1.2.643.7.1.2.1.1.2" && issuer.pub_key_param_oid != "1.2.643.2.2.35.1" {
             return 0
         }
         if cert.sig_len != 64 { return 0 }
@@ -779,9 +833,9 @@ pub fn x509_verify_signature(cert: X509Cert, issuer: X509Cert) -> int {
         buf_copy(sig64, 0, cert.der, cert.sig_off, 64)
         return gost3410_256_verify(pub64, tbs_b, cert.tbs_len, sig64)
     }
-    if ct_eq_str(cert.sig_alg_oid, "1.2.643.7.1.1.3.3") == 1 {
-        if ct_eq_str(issuer.pub_key_alg_oid, "1.2.643.7.1.1.1.2") == 0 { return 0 }
-        if ct_eq_str(issuer.pub_key_param_oid, "1.2.643.7.1.2.1.2.1") == 0 { return 0 }
+    if cert.sig_alg_oid == "1.2.643.7.1.1.3.3" {
+        if issuer.pub_key_alg_oid != "1.2.643.7.1.1.1.2" { return 0 }
+        if issuer.pub_key_param_oid != "1.2.643.7.1.2.1.2.1" { return 0 }
         if cert.sig_len != 128 { return 0 }
         let oct = asn1_read_tlv(issuer.pub_key, 0, issuer.pub_key_len)
         if oct.ok == 0 || oct.tag != 4 || oct.val_len != 128 { return 0 }

@@ -340,6 +340,26 @@ fn test_log_template_otlp_roundtrip() -> int {
     return 0
 }
 
+// Attributes longer than the first buffers arrive whole
+fn test_long_log_attributes() -> int {
+    let head = "{'resourceLogs':[{'scopeLogs':[{'logRecords':[{'body':{'stringValue':'m'},'attributes':[{'key':'"
+    let mid = "','value':{'stringValue':'"
+    let tail = "'}},{'key':'after','value':{'intValue':'7'}}]}]}]}]}"
+    mut b = u8_buf(8192)
+    mut p = u8_write_str(b, 0, head)
+    for i in 0..513 { b[p] = 107; p += 1 }
+    p += u8_write_str(b, p, mid)
+    for i in 0..3000 { b[p] = 118; p += 1 }
+    p += u8_write_str(b, p, tail)
+    for i in 0..p { if b[i] == 39 { b[i] = 34 } }
+    mut dl = otlp_decoded_logs_new(4)
+    if otlp_decode_logs(b, 0, p, dl) != 1 { return 821 }
+    // The object, two quoted names, a quoted text and a number
+    if dl.extras[7] != 2 + 513 + 3 + 3002 + 1 + 9 { return 822 }
+    if t_has(dl.text, dl.extras[6] + dl.extras[7], "after") == 0 { return 823 }
+    return 0
+}
+
 fn run_all() -> int {
     mut rc = test_traceparent()
     if rc != 0 { return rc }
@@ -356,6 +376,8 @@ fn run_all() -> int {
     rc = test_sentry_dsn_and_async_client()
     if rc != 0 { return rc }
     rc = test_log_template_otlp_roundtrip()
+    if rc != 0 { return rc }
+    rc = test_long_log_attributes()
     if rc != 0 { return rc }
     return 0
 }

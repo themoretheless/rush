@@ -2,6 +2,40 @@
 // Supports 256-bit (n=16 limbs) and 512-bit (n=32 limbs) curves in pure Rush.
 // All products fit in <48 bits so Rush signed 64-bit arithmetic and >> 16 never overflow or sign-extend.
 
+// Working memory of the field operations. A curve is made for each public
+// operation and never shared between tasks, so one set is enough: allocating it
+// in every multiplication cost megabytes per signature.
+struct EccWork {
+    acc: i64_buf,
+    red: i64_buf,
+    b3: i64_buf,
+    t0: i64_buf,
+    t1: i64_buf,
+    t2: i64_buf,
+    t3: i64_buf,
+    t4: i64_buf,
+    t5: i64_buf,
+    x3: i64_buf,
+    y3: i64_buf,
+    z3: i64_buf
+}
+
+fn ecc_work(n: int) -> EccWork {
+    return EccWork {
+        acc: i64_buf(n + 1), red: i64_buf(n), b3: i64_buf(n),
+        t0: i64_buf(n), t1: i64_buf(n), t2: i64_buf(n), t3: i64_buf(n), t4: i64_buf(n), t5: i64_buf(n),
+        x3: i64_buf(n), y3: i64_buf(n), z3: i64_buf(n)
+    }
+}
+
+// Partial results depend on the secret scalar
+fn ecc_work_wipe(mut w: EccWork) -> int {
+    buf_fill(w.acc, 0); buf_fill(w.red, 0); buf_fill(w.b3, 0)
+    buf_fill(w.t0, 0); buf_fill(w.t1, 0); buf_fill(w.t2, 0); buf_fill(w.t3, 0); buf_fill(w.t4, 0); buf_fill(w.t5, 0)
+    buf_fill(w.x3, 0); buf_fill(w.y3, 0); buf_fill(w.z3, 0)
+    return 0
+}
+
 struct EccCurve {
     n: int,
     pm: i64_buf,
@@ -15,7 +49,8 @@ struct EccCurve {
     a_m: i64_buf,
     b_m: i64_buf,
     gx_m: i64_buf,
-    gy_m: i64_buf
+    gy_m: i64_buf,
+    w: EccWork
 }
 
 fn bn_zero(mut dst: i64_buf, n: int) -> int {
@@ -155,99 +190,104 @@ fn bn_mod_reduce(mut a: i64_buf, m: i64_buf, n: int) -> int {
     return 0
 }
 
-fn bn_mod_add(m: i64_buf, a: i64_buf, b: i64_buf, mut out: i64_buf, n: int) -> int {
-    mut s = i64_buf(n)
-    mut d = i64_buf(n)
-    let c = bn_add_raw(a, b, s, n)
-    let br = bn_sub_raw(s, m, d, n)
-    let nb = 1 - br
-    let use_d = c ^ nb ^ (c & nb)
-    return bn_ct_select(out, s, d, use_d, n)
-}
-
-fn bn_mod_sub(m: i64_buf, a: i64_buf, b: i64_buf, mut out: i64_buf, n: int) -> int {
-    mut d = i64_buf(n)
-    mut dm = i64_buf(n)
-    let br = bn_sub_raw(a, b, d, n)
-    bn_add_raw(d, m, dm, n)
-    return bn_ct_select(out, d, dm, br, n)
-}
-
-// CIOS Montgomery multiplication: out = a * b * R^-1 mod m (R = 2^(16*n)).
-// Safe for any odd modulus up to 2^(16*n)-1, including out aliasing a or b.
-fn bn_mont_mul_raw(m: i64_buf, m0_inv: int, n: int, a: i64_buf, b: i64_buf, mut out: i64_buf) -> int {
-    mut acc = i64_buf(n + 2)
-    mut i = 0
-    while i < n {
-        let ai = a[i] & 65535
-        mut c = 0
-        mut j = 0
-        while j < n {
-            let t = acc[j] + ai * (b[j] & 65535) + c
-            acc[j] = t & 65535
-            c = t >> 16
-            j += 1
-        }
-        let s1 = acc[n] + c
-        acc[n] = s1 & 65535
-        acc[n + 1] = s1 >> 16
-
-        let u = (acc[0] * m0_inv) & 65535
-        let t0 = acc[0] + u * (m[0] & 65535)
-        c = t0 >> 16
-        j = 1
-        while j < n {
-            let t = acc[j] + u * (m[j] & 65535) + c
-            acc[j - 1] = t & 65535
-            c = t >> 16
-            j += 1
-        }
-        let s2 = acc[n] + c
-        acc[n - 1] = s2 & 65535
-        acc[n] = (acc[n + 1] + (s2 >> 16)) & 65535
-        acc[n + 1] = 0
-        i += 1
+fn bn_mod_add(mut c: EccCurve, m: i64_buf, a: i64_buf, b: i64_buf, mut out: i64_buf, n: int) -> int {
+    mut s = c.w.acc
+    mut d = c.w.red
+    mut carry = 0
+    mut borrow = 0
+    for i in 0..n {
+        let t = a[i] + b[i] + carry
+        carry = t >> 16
+        s[i] = t & 65535
+        let u = (t & 65535) - m[i] - borrow
+        borrow = (u >> 63) & 1
+        d[i] = u & 65535
     }
-    mut d = i64_buf(n)
-    let br = bn_sub_raw(acc, m, d, n)
-    let c = acc[n] & 1
-    let nb = 1 - br
-    let use_d = c ^ nb ^ (c & nb)
-    return bn_ct_select(out, acc, d, use_d, n)
+    let nb = 1 - borrow
+    return bn_ct_select(out, s, d, carry ^ nb ^ (carry & nb), n)
 }
 
-fn bn_mont_mul_p(c: EccCurve, a: i64_buf, b: i64_buf, mut out: i64_buf) -> int {
-    return bn_mont_mul_raw(c.pm, c.p0_inv, c.n, a, b, out)
+fn bn_mod_sub(mut c: EccCurve, m: i64_buf, a: i64_buf, b: i64_buf, mut out: i64_buf, n: int) -> int {
+    mut d = c.w.acc
+    mut dm = c.w.red
+    mut borrow = 0
+    mut carry = 0
+    for i in 0..n {
+        let t = a[i] - b[i] - borrow
+        borrow = (t >> 63) & 1
+        d[i] = t & 65535
+        let u = (t & 65535) + m[i] + carry
+        carry = u >> 16
+        dm[i] = u & 65535
+    }
+    return bn_ct_select(out, d, dm, borrow, n)
 }
 
-fn bn_mont_mul_q(c: EccCurve, a: i64_buf, b: i64_buf, mut out: i64_buf) -> int {
-    return bn_mont_mul_raw(c.qm, c.q0_inv, c.n, a, b, out)
+// Montgomery multiplication: out = a * b * R^-1 mod m (R = 2^(16*n)).
+// Safe for any odd modulus up to 2^(16*n)-1, including out aliasing a or b. Limbs
+// must be below 2^16, as every function here leaves them.
+// Carries are left in the limbs until the end: each of the n steps adds two
+// products below 2^32 to a limb, so even n = 32 stays below 2^39.
+fn bn_mont_mul_raw(mut w: EccWork, m: i64_buf, m0_inv: int, n: int, a: i64_buf, b: i64_buf, mut out: i64_buf) -> int {
+    mut acc = w.acc
+    mut d = w.red
+    let b0 = b[0]
+    let m0 = m[0]
+    for i in 0..n { acc[i] = 0 }
+    for i in 0..n {
+        let ai = a[i]
+        let t0 = acc[0] + ai * b0
+        let u = ((t0 & 65535) * m0_inv) & 65535
+        let low = (t0 + u * m0) >> 16
+        for j in 1..n { acc[j - 1] = acc[j] + ai * b[j] + u * m[j] }
+        acc[n - 1] = 0
+        acc[0] = acc[0] + low
+    }
+    mut carry = 0
+    mut borrow = 0
+    for i in 0..n {
+        let t = acc[i] + carry
+        carry = t >> 16
+        acc[i] = t & 65535
+        let v = (t & 65535) - m[i] - borrow
+        borrow = (v >> 63) & 1
+        d[i] = v & 65535
+    }
+    let nb = 1 - borrow
+    return bn_ct_select(out, acc, d, carry ^ nb ^ (carry & nb), n)
 }
 
-fn bn_to_mont_p(c: EccCurve, a: i64_buf, mut out: i64_buf) -> int {
-    return bn_mont_mul_raw(c.pm, c.p0_inv, c.n, a, c.pr2, out)
+fn bn_mont_mul_p(mut c: EccCurve, a: i64_buf, b: i64_buf, mut out: i64_buf) -> int {
+    return bn_mont_mul_raw(c.w, c.pm, c.p0_inv, c.n, a, b, out)
 }
 
-fn bn_from_mont_p(c: EccCurve, a: i64_buf, mut out: i64_buf) -> int {
+fn bn_mont_mul_q(mut c: EccCurve, a: i64_buf, b: i64_buf, mut out: i64_buf) -> int {
+    return bn_mont_mul_raw(c.w, c.qm, c.q0_inv, c.n, a, b, out)
+}
+
+fn bn_to_mont_p(mut c: EccCurve, a: i64_buf, mut out: i64_buf) -> int {
+    return bn_mont_mul_raw(c.w, c.pm, c.p0_inv, c.n, a, c.pr2, out)
+}
+
+fn bn_from_mont_p(mut c: EccCurve, a: i64_buf, mut out: i64_buf) -> int {
     mut one = i64_buf(c.n)
     one[0] = 1
-    return bn_mont_mul_raw(c.pm, c.p0_inv, c.n, a, one, out)
+    return bn_mont_mul_raw(c.w, c.pm, c.p0_inv, c.n, a, one, out)
 }
 
-fn bn_to_mont_q(c: EccCurve, a: i64_buf, mut out: i64_buf) -> int {
-    return bn_mont_mul_raw(c.qm, c.q0_inv, c.n, a, c.qr2, out)
+fn bn_to_mont_q(mut c: EccCurve, a: i64_buf, mut out: i64_buf) -> int {
+    return bn_mont_mul_raw(c.w, c.qm, c.q0_inv, c.n, a, c.qr2, out)
 }
 
-fn bn_from_mont_q(c: EccCurve, a: i64_buf, mut out: i64_buf) -> int {
+fn bn_from_mont_q(mut c: EccCurve, a: i64_buf, mut out: i64_buf) -> int {
     mut one = i64_buf(c.n)
     one[0] = 1
-    return bn_mont_mul_raw(c.qm, c.q0_inv, c.n, a, one, out)
+    return bn_mont_mul_raw(c.w, c.qm, c.q0_inv, c.n, a, one, out)
 }
 
 // Montgomery exponentiation: out_m = base_m^exp mod m
-fn bn_mont_pow_raw(m: i64_buf, one_m: i64_buf, m0_inv: int, n: int, base_m: i64_buf, exp: i64_buf, mut out_m: i64_buf) -> int {
+fn bn_mont_pow_raw(mut w: EccWork, m: i64_buf, one_m: i64_buf, m0_inv: int, n: int, base_m: i64_buf, exp: i64_buf, mut out_m: i64_buf) -> int {
     mut res = i64_buf(n)
-    mut tmp = i64_buf(n)
     bn_copy(res, one_m, n)
     mut top = n * 16 - 1
     while top > 0 && bn_get_bit(exp, top) == 0 {
@@ -255,11 +295,9 @@ fn bn_mont_pow_raw(m: i64_buf, one_m: i64_buf, m0_inv: int, n: int, base_m: i64_
     }
     mut bi = top
     while bi >= 0 {
-        bn_mont_mul_raw(m, m0_inv, n, res, res, tmp)
-        bn_copy(res, tmp, n)
+        bn_mont_mul_raw(w, m, m0_inv, n, res, res, res)
         if bn_get_bit(exp, bi) != 0 {
-            bn_mont_mul_raw(m, m0_inv, n, res, base_m, tmp)
-            bn_copy(res, tmp, n)
+            bn_mont_mul_raw(w, m, m0_inv, n, res, base_m, res)
         }
         bi -= 1
     }
@@ -268,25 +306,25 @@ fn bn_mont_pow_raw(m: i64_buf, one_m: i64_buf, m0_inv: int, n: int, base_m: i64_
 }
 
 // Modular inverse mod q via Fermat's Little Theorem: out = a^(q-2) mod q.
-fn bn_mod_inv_q(c: EccCurve, a: i64_buf, mut out: i64_buf) -> int {
+fn bn_mod_inv_q(mut c: EccCurve, a: i64_buf, mut out: i64_buf) -> int {
     let n = c.n
     mut two = i64_buf(n); two[0] = 2
     mut exp = i64_buf(n)
     bn_sub_raw(c.qm, two, exp, n)
     mut am = i64_buf(n); mut inv_m = i64_buf(n)
     bn_to_mont_q(c, a, am)
-    bn_mont_pow_raw(c.qm, c.qone, c.q0_inv, n, am, exp, inv_m)
+    bn_mont_pow_raw(c.w, c.qm, c.qone, c.q0_inv, n, am, exp, inv_m)
     bn_from_mont_q(c, inv_m, out)
     return 0
 }
 
 // Modular inverse mod p of a value already in Montgomery domain.
-fn bn_mont_inv_p(c: EccCurve, a_m: i64_buf, mut out_m: i64_buf) -> int {
+fn bn_mont_inv_p(mut c: EccCurve, a_m: i64_buf, mut out_m: i64_buf) -> int {
     let n = c.n
     mut two = i64_buf(n); two[0] = 2
     mut exp = i64_buf(n)
     bn_sub_raw(c.pm, two, exp, n)
-    return bn_mont_pow_raw(c.pm, c.pone, c.p0_inv, n, a_m, exp, out_m)
+    return bn_mont_pow_raw(c.w, c.pm, c.pone, c.p0_inv, n, a_m, exp, out_m)
 }
 
 // ---------------- Generic Short Weierstrass Jacobian Point Arithmetic ----------------
@@ -314,104 +352,104 @@ fn jac_copy(mut dst: JacPt, src: JacPt, n: int) -> int {
 
 // Zero-branch complete projective doubling (Renes-Costello-Batina 2015, Algorithm 3)
 // Homogeneous projective coordinates (X:Y:Z), affine = (X/Z, Y/Z), infinity = (0:1:0).
-fn ecc_proj_dbl(c: EccCurve, pt: JacPt, mut out: JacPt) -> int {
+fn ecc_proj_dbl(mut c: EccCurve, pt: JacPt, mut out: JacPt) -> int {
     let n = c.n
     let pm = c.pm
-    mut b3 = i64_buf(n)
-    bn_mod_add(pm, c.b_m, c.b_m, b3, n)
-    bn_mod_add(pm, b3, c.b_m, b3, n)
+    mut b3 = c.w.b3
+    bn_mod_add(c, pm, c.b_m, c.b_m, b3, n)
+    bn_mod_add(c, pm, b3, c.b_m, b3, n)
 
-    mut t0 = i64_buf(n); mut t1 = i64_buf(n); mut t2 = i64_buf(n); mut t3 = i64_buf(n)
-    mut x3 = i64_buf(n); mut y3 = i64_buf(n); mut z3 = i64_buf(n)
+    mut t0 = c.w.t0; mut t1 = c.w.t1; mut t2 = c.w.t2; mut t3 = c.w.t3
+    mut x3 = c.w.x3; mut y3 = c.w.y3; mut z3 = c.w.z3
 
     bn_mont_mul_p(c, pt.x, pt.x, t0)
     bn_mont_mul_p(c, pt.y, pt.y, t1)
     bn_mont_mul_p(c, pt.z, pt.z, t2)
     bn_mont_mul_p(c, pt.x, pt.y, t3)
-    bn_mod_add(pm, t3, t3, t3, n)
+    bn_mod_add(c, pm, t3, t3, t3, n)
     bn_mont_mul_p(c, pt.x, pt.z, z3)
-    bn_mod_add(pm, z3, z3, z3, n)
+    bn_mod_add(c, pm, z3, z3, z3, n)
     bn_mont_mul_p(c, c.a_m, z3, x3)
     bn_mont_mul_p(c, b3, t2, y3)
-    bn_mod_add(pm, x3, y3, y3, n)
-    bn_mod_sub(pm, t1, y3, x3, n)
-    bn_mod_add(pm, t1, y3, y3, n)
+    bn_mod_add(c, pm, x3, y3, y3, n)
+    bn_mod_sub(c, pm, t1, y3, x3, n)
+    bn_mod_add(c, pm, t1, y3, y3, n)
     bn_mont_mul_p(c, x3, y3, y3)
     bn_mont_mul_p(c, t3, x3, x3)
     bn_mont_mul_p(c, b3, z3, z3)
     bn_mont_mul_p(c, c.a_m, t2, t2)
-    bn_mod_sub(pm, t0, t2, t3, n)
+    bn_mod_sub(c, pm, t0, t2, t3, n)
     bn_mont_mul_p(c, c.a_m, t3, t3)
-    bn_mod_add(pm, t3, z3, t3, n)
-    bn_mod_add(pm, t0, t0, z3, n)
-    bn_mod_add(pm, z3, t0, t0, n)
-    bn_mod_add(pm, t0, t2, t0, n)
+    bn_mod_add(c, pm, t3, z3, t3, n)
+    bn_mod_add(c, pm, t0, t0, z3, n)
+    bn_mod_add(c, pm, z3, t0, t0, n)
+    bn_mod_add(c, pm, t0, t2, t0, n)
     bn_mont_mul_p(c, t0, t3, t0)
-    bn_mod_add(pm, y3, t0, y3, n)
+    bn_mod_add(c, pm, y3, t0, y3, n)
     bn_mont_mul_p(c, pt.y, pt.z, t2)
-    bn_mod_add(pm, t2, t2, t2, n)
+    bn_mod_add(c, pm, t2, t2, t2, n)
     bn_mont_mul_p(c, t2, t3, t0)
-    bn_mod_sub(pm, x3, t0, out.x, n)
+    bn_mod_sub(c, pm, x3, t0, out.x, n)
     bn_mont_mul_p(c, t2, t1, z3)
-    bn_mod_add(pm, z3, z3, z3, n)
-    bn_mod_add(pm, z3, z3, out.z, n)
+    bn_mod_add(c, pm, z3, z3, z3, n)
+    bn_mod_add(c, pm, z3, z3, out.z, n)
     bn_copy(out.y, y3, n)
     return 0
 }
 
 // Zero-branch complete projective addition (Renes-Costello-Batina 2015, Algorithm 1)
 // Works for all point pairs: O+O, O+P, P+O, P+P, P+(-P), P+Q.
-fn ecc_proj_add(c: EccCurve, p1: JacPt, p2: JacPt, mut out: JacPt) -> int {
+fn ecc_proj_add(mut c: EccCurve, p1: JacPt, p2: JacPt, mut out: JacPt) -> int {
     let n = c.n
     let pm = c.pm
-    mut b3 = i64_buf(n)
-    bn_mod_add(pm, c.b_m, c.b_m, b3, n)
-    bn_mod_add(pm, b3, c.b_m, b3, n)
+    mut b3 = c.w.b3
+    bn_mod_add(c, pm, c.b_m, c.b_m, b3, n)
+    bn_mod_add(c, pm, b3, c.b_m, b3, n)
 
-    mut t0 = i64_buf(n); mut t1 = i64_buf(n); mut t2 = i64_buf(n)
-    mut t3 = i64_buf(n); mut t4 = i64_buf(n); mut t5 = i64_buf(n)
-    mut x3 = i64_buf(n); mut y3 = i64_buf(n); mut z3 = i64_buf(n)
+    mut t0 = c.w.t0; mut t1 = c.w.t1; mut t2 = c.w.t2
+    mut t3 = c.w.t3; mut t4 = c.w.t4; mut t5 = c.w.t5
+    mut x3 = c.w.x3; mut y3 = c.w.y3; mut z3 = c.w.z3
 
     bn_mont_mul_p(c, p1.x, p2.x, t0)
     bn_mont_mul_p(c, p1.y, p2.y, t1)
     bn_mont_mul_p(c, p1.z, p2.z, t2)
-    bn_mod_add(pm, p1.x, p1.y, t3, n)
-    bn_mod_add(pm, p2.x, p2.y, t4, n)
+    bn_mod_add(c, pm, p1.x, p1.y, t3, n)
+    bn_mod_add(c, pm, p2.x, p2.y, t4, n)
     bn_mont_mul_p(c, t3, t4, t3)
-    bn_mod_add(pm, t0, t1, t4, n)
-    bn_mod_sub(pm, t3, t4, t3, n)
-    bn_mod_add(pm, p1.x, p1.z, t4, n)
-    bn_mod_add(pm, p2.x, p2.z, t5, n)
+    bn_mod_add(c, pm, t0, t1, t4, n)
+    bn_mod_sub(c, pm, t3, t4, t3, n)
+    bn_mod_add(c, pm, p1.x, p1.z, t4, n)
+    bn_mod_add(c, pm, p2.x, p2.z, t5, n)
     bn_mont_mul_p(c, t4, t5, t4)
-    bn_mod_add(pm, t0, t2, t5, n)
-    bn_mod_sub(pm, t4, t5, t4, n)
-    bn_mod_add(pm, p1.y, p1.z, t5, n)
-    bn_mod_add(pm, p2.y, p2.z, x3, n)
+    bn_mod_add(c, pm, t0, t2, t5, n)
+    bn_mod_sub(c, pm, t4, t5, t4, n)
+    bn_mod_add(c, pm, p1.y, p1.z, t5, n)
+    bn_mod_add(c, pm, p2.y, p2.z, x3, n)
     bn_mont_mul_p(c, t5, x3, t5)
-    bn_mod_add(pm, t1, t2, x3, n)
-    bn_mod_sub(pm, t5, x3, t5, n)
+    bn_mod_add(c, pm, t1, t2, x3, n)
+    bn_mod_sub(c, pm, t5, x3, t5, n)
     bn_mont_mul_p(c, c.a_m, t4, z3)
     bn_mont_mul_p(c, b3, t2, x3)
-    bn_mod_add(pm, x3, z3, z3, n)
-    bn_mod_sub(pm, t1, z3, x3, n)
-    bn_mod_add(pm, t1, z3, z3, n)
+    bn_mod_add(c, pm, x3, z3, z3, n)
+    bn_mod_sub(c, pm, t1, z3, x3, n)
+    bn_mod_add(c, pm, t1, z3, z3, n)
     bn_mont_mul_p(c, x3, z3, y3)
-    bn_mod_add(pm, t0, t0, t1, n)
-    bn_mod_add(pm, t1, t0, t1, n)
+    bn_mod_add(c, pm, t0, t0, t1, n)
+    bn_mod_add(c, pm, t1, t0, t1, n)
     bn_mont_mul_p(c, c.a_m, t2, t2)
     bn_mont_mul_p(c, b3, t4, t4)
-    bn_mod_add(pm, t1, t2, t1, n)
-    bn_mod_sub(pm, t0, t2, t2, n)
+    bn_mod_add(c, pm, t1, t2, t1, n)
+    bn_mod_sub(c, pm, t0, t2, t2, n)
     bn_mont_mul_p(c, c.a_m, t2, t2)
-    bn_mod_add(pm, t4, t2, t4, n)
+    bn_mod_add(c, pm, t4, t2, t4, n)
     bn_mont_mul_p(c, t1, t4, t0)
-    bn_mod_add(pm, y3, t0, y3, n)
+    bn_mod_add(c, pm, y3, t0, y3, n)
     bn_mont_mul_p(c, t5, t4, t0)
     bn_mont_mul_p(c, t3, x3, x3)
-    bn_mod_sub(pm, x3, t0, out.x, n)
+    bn_mod_sub(c, pm, x3, t0, out.x, n)
     bn_mont_mul_p(c, t3, t1, t0)
     bn_mont_mul_p(c, t5, z3, z3)
-    bn_mod_add(pm, z3, t0, out.z, n)
+    bn_mod_add(c, pm, z3, t0, out.z, n)
     bn_copy(out.y, y3, n)
     return 0
 }
@@ -443,7 +481,7 @@ fn jac_zero(mut p: JacPt, n: int) -> int {
 }
 
 // Zero-branch Montgomery ladder scalar multiplication out = k * (px_m, py_m) using complete projective RCB formulas.
-fn ecc_scalarmult_mont(c: EccCurve, k: i64_buf, px_m: i64_buf, py_m: i64_buf, mut out_x: i64_buf, mut out_y: i64_buf) -> int {
+fn ecc_scalarmult_mont(mut c: EccCurve, k: i64_buf, px_m: i64_buf, py_m: i64_buf, mut out_x: i64_buf, mut out_y: i64_buf) -> int {
     let n = c.n
     mut r0 = jac_inf(n)
     mut r1 = jac_inf(n)
@@ -470,6 +508,7 @@ fn ecc_scalarmult_mont(c: EccCurve, k: i64_buf, px_m: i64_buf, py_m: i64_buf, mu
     jac_zero(r1, n)
     jac_zero(sum, n)
     jac_zero(dbl, n)
+    ecc_work_wipe(c.w)
     if bn_is_zero(r0.z, n) != 0 {
         jac_zero(r0, n)
         return 0
@@ -487,7 +526,7 @@ fn ecc_scalarmult_mont(c: EccCurve, k: i64_buf, px_m: i64_buf, py_m: i64_buf, mu
 }
 
 // Check affine point (x, y) is in [0, p-1] and satisfies y^2 == x^3 + a*x + b (mod p).
-fn ecc_point_on_curve(c: EccCurve, x: i64_buf, y: i64_buf) -> int {
+fn ecc_point_on_curve(mut c: EccCurve, x: i64_buf, y: i64_buf) -> int {
     let n = c.n
     if bn_cmp(x, c.pm, n) >= 0 || bn_cmp(y, c.pm, n) >= 0 { return 0 }
     mut xm = i64_buf(n); mut ym = i64_buf(n)
@@ -498,36 +537,43 @@ fn ecc_point_on_curve(c: EccCurve, x: i64_buf, y: i64_buf) -> int {
     bn_mont_mul_p(c, xm, xm, x2)
     bn_mont_mul_p(c, x2, xm, x3)
     bn_mont_mul_p(c, c.a_m, xm, ax)
-    bn_mod_add(c.pm, x3, ax, rhs, n)
-    bn_mod_add(c.pm, rhs, c.b_m, rhs, n)
+    bn_mod_add(c, c.pm, x3, ax, rhs, n)
+    bn_mod_add(c, c.pm, rhs, c.b_m, rhs, n)
     if bn_cmp(lhs, rhs, n) == 0 { return 1 }
     return 0
 }
 
 // Compute R = k1*G + k2*Q (affine normal domain). Returns 1 if non-infinity, 0 if infinity.
-fn ecc_shamir_mul(c: EccCurve, k1: i64_buf, k2: i64_buf, qx: i64_buf, qy: i64_buf, mut out_x: i64_buf, mut out_y: i64_buf) -> int {
+// Both scalars are read in one pass, adding G, Q or G+Q for each pair of bits. The steps
+// depend on the bits: only for verification, where scalars and points are public.
+fn ecc_shamir_mul(mut c: EccCurve, k1: i64_buf, k2: i64_buf, qx: i64_buf, qy: i64_buf, mut out_x: i64_buf, mut out_y: i64_buf) -> int {
     let n = c.n
-    mut r1x = i64_buf(n); mut r1y = i64_buf(n)
-    mut r2x = i64_buf(n); mut r2y = i64_buf(n)
-    mut qxm = i64_buf(n); mut qym = i64_buf(n)
-    bn_to_mont_p(c, qx, qxm)
-    bn_to_mont_p(c, qy, qym)
-    let ok1 = ecc_scalarmult_mont(c, k1, c.gx_m, c.gy_m, r1x, r1y)
-    let ok2 = ecc_scalarmult_mont(c, k2, qxm, qym, r2x, r2y)
-    if ok1 == 0 && ok2 == 0 { return 0 }
-    if ok1 == 0 { bn_copy(out_x, r2x, n); bn_copy(out_y, r2y, n); return 1 }
-    if ok2 == 0 { bn_copy(out_x, r1x, n); bn_copy(out_y, r1y, n); return 1 }
+    mut g = jac_inf(n)
+    mut q = jac_inf(n)
+    mut both = jac_inf(n)
+    bn_copy(g.x, c.gx_m, n); bn_copy(g.y, c.gy_m, n); bn_copy(g.z, c.pone, n)
+    bn_to_mont_p(c, qx, q.x); bn_to_mont_p(c, qy, q.y); bn_copy(q.z, c.pone, n)
+    ecc_proj_add(c, g, q, both)
 
-    mut p1 = jac_inf(n); mut p2 = jac_inf(n); mut sum = jac_inf(n)
-    bn_to_mont_p(c, r1x, p1.x); bn_to_mont_p(c, r1y, p1.y); bn_copy(p1.z, c.pone, n)
-    bn_to_mont_p(c, r2x, p2.x); bn_to_mont_p(c, r2y, p2.y); bn_copy(p2.z, c.pone, n)
-    ecc_proj_add(c, p1, p2, sum)
-    if bn_is_zero(sum.z, n) != 0 { return 0 }
+    // Projective infinity = (0 : 1 : 0). Both formulas may write over their input.
+    mut r = jac_inf(n)
+    bn_copy(r.y, c.pone, n)
+    mut bi = n * 16 - 1
+    while bi >= 0 {
+        ecc_proj_dbl(c, r, r)
+        let b1 = bn_get_bit(k1, bi)
+        let b2 = bn_get_bit(k2, bi)
+        if b1 != 0 && b2 != 0 { ecc_proj_add(c, r, both, r) }
+        else if b1 != 0 { ecc_proj_add(c, r, g, r) }
+        else if b2 != 0 { ecc_proj_add(c, r, q, r) }
+        bi -= 1
+    }
+    if bn_is_zero(r.z, n) != 0 { return 0 }
 
     mut z_inv = i64_buf(n); mut xm = i64_buf(n); mut ym = i64_buf(n)
-    bn_mont_inv_p(c, sum.z, z_inv)
-    bn_mont_mul_p(c, sum.x, z_inv, xm)
-    bn_mont_mul_p(c, sum.y, z_inv, ym)
+    bn_mont_inv_p(c, r.z, z_inv)
+    bn_mont_mul_p(c, r.x, z_inv, xm)
+    bn_mont_mul_p(c, r.y, z_inv, ym)
     bn_from_mont_p(c, xm, out_x)
     bn_from_mont_p(c, ym, out_y)
     return 1

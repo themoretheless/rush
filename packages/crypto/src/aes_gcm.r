@@ -349,6 +349,7 @@ fn gcm_ctx_init(key: u8_buf, nonce: u8_buf, nonce_len: int) -> GcmCtx {
 fn gcm_ctx_zero(mut ctx: GcmCtx) {
     buf_fill(ctx.rk, 0)
     buf_fill(ctx.j0, 0)
+    buf_fill(ctx.htab, 0)    // multiples of the authentication key
     return 0
 }
 

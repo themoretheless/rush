@@ -213,6 +213,9 @@ fn yaml_tape_lookup_anchor(t: YamlTape, src: u8_buf, aoff: int, alen: int) -> in
     mut i = t.meta[5] - 1
     while i >= 0 {
         if yaml_buf_slice_eq(src, t.anchor_off[i], t.anchor_len[i], src, aoff, alen) != 0 {
+            // An alias inside its own container would make the document endless
+            let node = yaml_tape_resolve(t, t.anchor_idx[i])
+            if (t.kinds[node] == 8 || t.kinds[node] == 10) && t.a[node] == 0 { return -1 }
             return t.anchor_idx[i]
         }
         i -= 1

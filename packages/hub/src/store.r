@@ -72,18 +72,23 @@ pub fn hub_store_new() -> HubStore {
     }
 }
 
-fn hub_arena_put(mut st: HubStore, src: u8_buf, off: int, n: int) -> int {
-    if n <= 0 { return 0 }
+// Copies text into the arena and writes its offset and length to rows[at] and
+// rows[at + 1]. Text that does not fit at all is stored as empty: a length
+// without its bytes would let a report read past the arena.
+fn hub_put_text(mut st: HubStore, mut rows: i64_buf, at: int, src: u8_buf, off: int, n: int) {
+    rows[at] = 0
+    rows[at + 1] = 0
     let cap = st.meta[2]
+    if n <= 0 || n > cap { return 0 }
     mut used = st.meta[1]
-    if n > cap { return 0 }
     if used + n > cap {
         used = 0
         st.meta[11] = st.meta[11] + 1
     }
-    buf_copy(st.text, used, src, off, n)
+    if buf_copy(st.text, used, src, off, n) < 0 { return 0 }
     st.meta[1] = used + n
-    return used
+    rows[at] = used
+    rows[at + 1] = n
 }
 
 pub fn hub_store_span_count(st: HubStore) -> int { return st.meta[3] }
@@ -145,18 +150,15 @@ pub fn hub_store_add_span_ext(mut st: HubStore, src: u8_buf, args: i64_buf, ext:
     mut k = 0
     while k < 6 {
         let s = k * 2
-        st.spans[base + s] = hub_arena_put(st, src, args[s], args[s + 1])
-        st.spans[base + s + 1] = args[s + 1]
+        hub_put_text(st, st.spans, base + s, src, args[s], args[s + 1])
         k += 1
     }
     st.spans[base + 12] = args[12]
     st.spans[base + 13] = args[13]
     st.spans[base + 14] = args[14]
     let eb = idx * 4
-    st.span_extras[eb + 0] = hub_arena_put(st, src, ext[0], ext[1])
-    st.span_extras[eb + 1] = ext[1]
-    st.span_extras[eb + 2] = hub_arena_put(st, src, ext[2], ext[3])
-    st.span_extras[eb + 3] = ext[3]
+    hub_put_text(st, st.span_extras, eb + 0, src, ext[0], ext[1])
+    hub_put_text(st, st.span_extras, eb + 2, src, ext[2], ext[3])
     st.meta[3] = st.meta[3] + 1
     return st.meta[3]
 }
@@ -167,8 +169,7 @@ pub fn hub_store_add_span(mut st: HubStore, src: u8_buf, args: i64_buf) -> int {
     mut k = 0
     while k < 6 {
         let s = k * 2
-        st.spans[base + s] = hub_arena_put(st, src, args[s], args[s + 1])
-        st.spans[base + s + 1] = args[s + 1]
+        hub_put_text(st, st.spans, base + s, src, args[s], args[s + 1])
         k += 1
     }
     st.spans[base + 12] = args[12]
@@ -194,20 +195,15 @@ pub fn hub_store_add_log_ext(mut st: HubStore, src: u8_buf, args: i64_buf, ext: 
     mut k = 0
     while k < 4 {
         let s = k * 2
-        st.logs[base + s] = hub_arena_put(st, src, args[s], args[s + 1])
-        st.logs[base + s + 1] = args[s + 1]
+        hub_put_text(st, st.logs, base + s, src, args[s], args[s + 1])
         k += 1
     }
     st.logs[base + 8] = args[8]
     let eb = idx * 8
-    st.log_extras[eb + 0] = hub_arena_put(st, src, ext[0], ext[1])
-    st.log_extras[eb + 1] = ext[1]
-    st.log_extras[eb + 2] = hub_arena_put(st, src, ext[2], ext[3])
-    st.log_extras[eb + 3] = ext[3]
-    st.log_extras[eb + 4] = hub_arena_put(st, src, ext[4], ext[5])
-    st.log_extras[eb + 5] = ext[5]
-    st.log_extras[eb + 6] = hub_arena_put(st, src, ext[6], ext[7])
-    st.log_extras[eb + 7] = ext[7]
+    hub_put_text(st, st.log_extras, eb + 0, src, ext[0], ext[1])
+    hub_put_text(st, st.log_extras, eb + 2, src, ext[2], ext[3])
+    hub_put_text(st, st.log_extras, eb + 4, src, ext[4], ext[5])
+    hub_put_text(st, st.log_extras, eb + 6, src, ext[6], ext[7])
     st.meta[4] = st.meta[4] + 1
     return st.meta[4]
 }
@@ -218,8 +214,7 @@ pub fn hub_store_add_log(mut st: HubStore, src: u8_buf, args: i64_buf) -> int {
     mut k = 0
     while k < 4 {
         let s = k * 2
-        st.logs[base + s] = hub_arena_put(st, src, args[s], args[s + 1])
-        st.logs[base + s + 1] = args[s + 1]
+        hub_put_text(st, st.logs, base + s, src, args[s], args[s + 1])
         k += 1
     }
     st.logs[base + 8] = args[8]
@@ -242,8 +237,7 @@ pub fn hub_store_add_metric(mut st: HubStore, src: u8_buf, args: i64_buf, val: f
     mut k = 0
     while k < 3 {
         let s = k * 2
-        st.metrics[base + s] = hub_arena_put(st, src, args[s], args[s + 1])
-        st.metrics[base + s + 1] = args[s + 1]
+        hub_put_text(st, st.metrics, base + s, src, args[s], args[s + 1])
         k += 1
     }
     st.metrics[base + 6] = args[6]
@@ -313,15 +307,12 @@ pub fn hub_store_add_test(mut st: HubStore, src: u8_buf, args: i64_buf) -> int {
     let idx = seq % hub_test_cap()
     let base = idx * 28
     hub_test_clear_slot(st, base)
-    st.tests[base + 0] = hub_arena_put(st, src, args[0], args[1])
-    st.tests[base + 1] = args[1]
-    st.tests[base + 2] = hub_arena_put(st, src, args[2], args[3])
-    st.tests[base + 3] = args[3]
+    hub_put_text(st, st.tests, base + 0, src, args[0], args[1])
+    hub_put_text(st, st.tests, base + 2, src, args[2], args[3])
     let status = args[4]
     st.tests[base + 4] = status
     st.tests[base + 5] = args[5]
-    st.tests[base + 6] = hub_arena_put(st, src, args[6], args[7])
-    st.tests[base + 7] = args[7]
+    hub_put_text(st, st.tests, base + 6, src, args[6], args[7])
     st.tests[base + 22] = st.meta[14]
     mut start_ms = io_now_ms() - (args[5] / 1000)
     if start_ms < 0 { start_ms = 0 }
@@ -346,21 +337,14 @@ pub fn hub_store_begin_test(mut st: HubStore, src: u8_buf, args: i64_buf) -> int
     let idx = seq % hub_test_cap()
     let base = idx * 28
     hub_test_clear_slot(st, base)
-    st.tests[base + 0] = hub_arena_put(st, src, args[0], args[1])
-    st.tests[base + 1] = args[1]
-    st.tests[base + 2] = hub_arena_put(st, src, args[2], args[3])
-    st.tests[base + 3] = args[3]
+    hub_put_text(st, st.tests, base + 0, src, args[0], args[1])
+    hub_put_text(st, st.tests, base + 2, src, args[2], args[3])
     st.tests[base + 4] = 3 // pending/running
-    st.tests[base + 8] = hub_arena_put(st, src, args[4], args[5])
-    st.tests[base + 9] = args[5]
-    st.tests[base + 10] = hub_arena_put(st, src, args[6], args[7])
-    st.tests[base + 11] = args[7]
-    st.tests[base + 12] = hub_arena_put(st, src, args[8], args[9])
-    st.tests[base + 13] = args[9]
-    st.tests[base + 14] = hub_arena_put(st, src, args[10], args[11])
-    st.tests[base + 15] = args[11]
-    st.tests[base + 16] = hub_arena_put(st, src, args[12], args[13])
-    st.tests[base + 17] = args[13]
+    hub_put_text(st, st.tests, base + 8, src, args[4], args[5])
+    hub_put_text(st, st.tests, base + 10, src, args[6], args[7])
+    hub_put_text(st, st.tests, base + 12, src, args[8], args[9])
+    hub_put_text(st, st.tests, base + 14, src, args[10], args[11])
+    hub_put_text(st, st.tests, base + 16, src, args[12], args[13])
     mut rid = args[14]
     if rid <= 0 { rid = st.meta[14] }
     st.tests[base + 22] = rid
@@ -380,8 +364,7 @@ pub fn hub_store_finish_test(mut st: HubStore, src: u8_buf, args: i64_buf) -> in
         let status = args[4]
         st.tests[base + 4] = status
         st.tests[base + 5] = args[5]
-        st.tests[base + 6] = hub_arena_put(st, src, args[6], args[7])
-        st.tests[base + 7] = args[7]
+        hub_put_text(st, st.tests, base + 6, src, args[6], args[7])
         if status == 0 {
             st.meta[7] = st.meta[7] + 1
         } else if status == 1 {
@@ -401,8 +384,7 @@ pub fn hub_store_set_test_field(mut st: HubStore, test_seq: int, field_slot: int
     if test_seq < 0 || test_seq >= count || (count > cap && test_seq < count - cap) || n <= 0 { return 0 }
     if field_slot < 0 || field_slot > 20 { return 0 }
     let base = (test_seq % cap) * 28
-    st.tests[base + field_slot] = hub_arena_put(st, src, off, n)
-    st.tests[base + field_slot + 1] = n
+    hub_put_text(st, st.tests, base + field_slot, src, off, n)
     return 1
 }
 
@@ -438,10 +420,8 @@ pub fn hub_store_add_test_detail(mut st: HubStore, test_seq: int, kind: int, src
     let base = (seq % dcap) * 8
     st.test_details[base + 0] = test_seq
     st.test_details[base + 1] = kind
-    st.test_details[base + 2] = hub_arena_put(st, src, k_off, k_len)
-    st.test_details[base + 3] = k_len
-    st.test_details[base + 4] = hub_arena_put(st, src, v_off, v_len)
-    st.test_details[base + 5] = v_len
+    hub_put_text(st, st.test_details, base + 2, src, k_off, k_len)
+    hub_put_text(st, st.test_details, base + 4, src, v_off, v_len)
     st.test_details[base + 6] = io_now_ms()
     st.test_details[base + 7] = 0
     let tbase = (test_seq % tcap) * 28
@@ -468,8 +448,7 @@ pub fn hub_store_add_test_detail(mut st: HubStore, test_seq: int, kind: int, src
 pub fn hub_store_add_launch(mut st: HubStore, src: u8_buf, args: i64_buf) -> int {
     let seq = st.meta[13]
     let base = (seq % hub_launch_cap()) * 16
-    st.launches[base + 0] = hub_arena_put(st, src, args[0], args[1])
-    st.launches[base + 1] = args[1]
+    hub_put_text(st, st.launches, base + 0, src, args[0], args[1])
     st.launches[base + 2] = args[2]
     st.launches[base + 3] = args[3]
     st.launches[base + 4] = args[4]
@@ -480,8 +459,7 @@ pub fn hub_store_add_launch(mut st: HubStore, src: u8_buf, args: i64_buf) -> int
     if tms <= 0 { tms = io_now_ms() }
     st.launches[base + 8] = tms
     st.launches[base + 9] = args[9]
-    st.launches[base + 10] = hub_arena_put(st, src, args[10], args[11])
-    st.launches[base + 11] = args[11]
+    hub_put_text(st, st.launches, base + 10, src, args[10], args[11])
     st.meta[13] = seq + 1
     return seq
 }
@@ -492,10 +470,8 @@ pub fn hub_store_add_launch(mut st: HubStore, src: u8_buf, args: i64_buf) -> int
 pub fn hub_store_add_bench(mut st: HubStore, src: u8_buf, args: i64_buf, vals: f64_buf) -> int {
     let idx = st.meta[10] % hub_bench_cap()
     let base = idx * 8
-    st.benches[base + 0] = hub_arena_put(st, src, args[0], args[1])
-    st.benches[base + 1] = args[1]
-    st.benches[base + 2] = hub_arena_put(st, src, args[2], args[3])
-    st.benches[base + 3] = args[3]
+    hub_put_text(st, st.benches, base + 0, src, args[0], args[1])
+    hub_put_text(st, st.benches, base + 2, src, args[2], args[3])
     st.benches[base + 4] = args[4]
     st.benches[base + 5] = args[5]
     let vbase = idx * 4
@@ -884,12 +860,10 @@ pub fn hub_store_upsert_issue(mut st: HubStore, src: u8_buf, args: i64_buf, ts_m
             st.issues[base + 15] = st.issues[base + 15] + 1
             st.issues[base + 17] = ts_ms
             if args[13] > 0 {
-                st.issues[base + 19] = hub_arena_put(st, src, args[12], args[13])
-                st.issues[base + 20] = args[13]
+                hub_put_text(st, st.issues, base + 19, src, args[12], args[13])
             }
             if args[15] > 0 {
-                st.issues[base + 21] = hub_arena_put(st, src, args[14], args[15])
-                st.issues[base + 22] = args[15]
+                hub_put_text(st, st.issues, base + 21, src, args[14], args[15])
             }
             if st.issues[base + 14] == 1 {
                 st.issues[base + 14] = 0
@@ -913,19 +887,19 @@ pub fn hub_store_upsert_issue(mut st: HubStore, src: u8_buf, args: i64_buf, ts_m
     }
     st.issues[base + 0] = issue_id
     st.issues[base + 1] = fph
-    st.issues[base + 2] = hub_arena_put(st, src, args[0], args[1]); st.issues[base + 3] = args[1]
-    st.issues[base + 4] = hub_arena_put(st, src, args[2], args[3]); st.issues[base + 5] = args[3]
-    st.issues[base + 6] = hub_arena_put(st, src, args[4], args[5]); st.issues[base + 7] = args[5]
-    st.issues[base + 8] = hub_arena_put(st, src, args[6], args[7]); st.issues[base + 9] = args[7]
-    st.issues[base + 10] = hub_arena_put(st, src, args[8], args[9]); st.issues[base + 11] = args[9]
-    st.issues[base + 12] = hub_arena_put(st, src, args[10], args[11]); st.issues[base + 13] = args[11]
+    hub_put_text(st, st.issues, base + 2, src, args[0], args[1])
+    hub_put_text(st, st.issues, base + 4, src, args[2], args[3])
+    hub_put_text(st, st.issues, base + 6, src, args[4], args[5])
+    hub_put_text(st, st.issues, base + 8, src, args[6], args[7])
+    hub_put_text(st, st.issues, base + 10, src, args[8], args[9])
+    hub_put_text(st, st.issues, base + 12, src, args[10], args[11])
     st.issues[base + 14] = 0
     st.issues[base + 15] = 1
     st.issues[base + 16] = ts_ms
     st.issues[base + 17] = ts_ms
     st.issues[base + 18] = 0
-    st.issues[base + 19] = hub_arena_put(st, src, args[12], args[13]); st.issues[base + 20] = args[13]
-    st.issues[base + 21] = hub_arena_put(st, src, args[14], args[15]); st.issues[base + 22] = args[15]
+    hub_put_text(st, st.issues, base + 19, src, args[12], args[13])
+    hub_put_text(st, st.issues, base + 21, src, args[14], args[15])
     st.issues[base + 23] = 0
     st.meta[16] = issue_id
     st.meta[19] = st.meta[19] + 1
@@ -944,8 +918,7 @@ pub fn hub_store_add_event(mut st: HubStore, issue_id: int, src: u8_buf, args: i
     mut k = 0
     while k < 12 {
         let s = k * 2
-        st.events[base + 2 + s] = hub_arena_put(st, src, args[s], args[s + 1])
-        st.events[base + 2 + s + 1] = args[s + 1]
+        hub_put_text(st, st.events, base + 2 + s, src, args[s], args[s + 1])
         k += 1
     }
     st.events[base + 26] = args[24]
@@ -973,9 +946,9 @@ pub fn hub_store_add_event_detail(mut st: HubStore, event_seq: int, kind: int, s
     let ebase = (event_seq % ecap) * 28
     st.event_details[db + 0] = event_seq
     st.event_details[db + 1] = kind
-    st.event_details[db + 2] = hub_arena_put(st, src, dargs[0], dargs[1]); st.event_details[db + 3] = dargs[1]
-    st.event_details[db + 4] = hub_arena_put(st, src, dargs[2], dargs[3]); st.event_details[db + 5] = dargs[3]
-    st.event_details[db + 6] = hub_arena_put(st, src, dargs[4], dargs[5]); st.event_details[db + 7] = dargs[5]
+    hub_put_text(st, st.event_details, db + 2, src, dargs[0], dargs[1])
+    hub_put_text(st, st.event_details, db + 4, src, dargs[2], dargs[3])
+    hub_put_text(st, st.event_details, db + 6, src, dargs[4], dargs[5])
     st.event_details[db + 8] = dargs[6]
     st.event_details[db + 9] = dargs[7]
     st.event_details[db + 10] = st.events[ebase + 27]

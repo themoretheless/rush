@@ -182,6 +182,77 @@ pub fn json_tape_field_f64_buf(src: u8_buf, t: JsonTape, arr_idx: int) -> f64_bu
     return out
 }
 
+// 0 when the node at `idx0` can fill a field of the type, else 9 (type error).
+// A missing node or null leaves the default. Without these a number too large
+// for an integer, or a string, would be read as its position in the tape.
+pub fn json_tape_check_int(src: u8_buf, t: JsonTape, idx0: int) -> int {
+    let idx = idx0
+    if idx < 0 { return 0 }
+    let k = t.kinds[idx]
+    if k == 1 || k == 4 { return 0 }
+    return 9
+}
+
+pub fn json_tape_check_float(src: u8_buf, t: JsonTape, idx0: int) -> int {
+    let idx = idx0
+    if idx < 0 { return 0 }
+    let k = t.kinds[idx]
+    if k == 1 || k == 4 || k == 5 { return 0 }
+    return 9
+}
+
+pub fn json_tape_check_f64(src: u8_buf, t: JsonTape, idx0: int) -> int {
+    let idx = idx0
+    if idx < 0 { return 0 }
+    let k = t.kinds[idx]
+    if k == 1 || k == 4 || k == 5 { return 0 }
+    return 9
+}
+
+pub fn json_tape_check_bool(src: u8_buf, t: JsonTape, idx0: int) -> int {
+    let idx = idx0
+    if idx < 0 { return 0 }
+    let k = t.kinds[idx]
+    if k == 1 || k == 2 || k == 3 { return 0 }
+    return 9
+}
+
+pub fn json_tape_check_str(src: u8_buf, t: JsonTape, idx0: int) -> int {
+    let idx = idx0
+    if idx < 0 { return 0 }
+    let k = t.kinds[idx]
+    if k == 1 || k == 6 || k == 7 { return 0 }
+    return 9
+}
+
+pub fn json_tape_check_i64_buf(src: u8_buf, t: JsonTape, idx0: int) -> int {
+    let idx = idx0
+    if idx < 0 || t.kinds[idx] == 1 { return 0 }
+    if t.kinds[idx] != 10 { return 9 }
+    let end_idx = t.a[idx]
+    mut cur = idx + 1
+    while cur < end_idx {
+        let k = t.kinds[cur]
+        if k != 4 { return 9 }
+        cur = json_tape_next(t, cur)
+    }
+    return 0
+}
+
+pub fn json_tape_check_f64_buf(src: u8_buf, t: JsonTape, idx0: int) -> int {
+    let idx = idx0
+    if idx < 0 || t.kinds[idx] == 1 { return 0 }
+    if t.kinds[idx] != 10 { return 9 }
+    let end_idx = t.a[idx]
+    mut cur = idx + 1
+    while cur < end_idx {
+        let k = t.kinds[cur]
+        if k != 4 && k != 5 { return 9 }
+        cur = json_tape_next(t, cur)
+    }
+    return 0
+}
+
 comptime fn derive_json(T) {
     pub fn json_default_${T}() -> $T {
         return $T {
@@ -231,7 +302,28 @@ comptime fn derive_json(T) {
         return 0
     }
 
-    pub fn ${T}_from_json_tape(src: u8_buf, t: JsonTape, obj_idx: int, mut out: $T) -> int {
+    pub fn json_tape_check_${T}(src: u8_buf, t: JsonTape, obj_idx: int) -> int {
+        if obj_idx < 0 || t.kinds[obj_idx] == 1 { return 0 }
+        if json_tape_kind(t, obj_idx) != 8 { return 9 }
+        let end_idx = t.a[obj_idx]
+        mut cur = obj_idx + 1
+        while cur < end_idx {
+            let vi = cur + 1
+            let klen = t.b[cur]
+            mut matched = 0
+            comptime for f in @fields(T) {
+                if matched == 0 && klen == len("${f.name}") && json_tape_str_eq(src, t, cur, "${f.name}") != 0 {
+                    let bad = json_tape_check_${f.type}(src, t, vi)
+                    if bad != 0 { return bad }
+                    matched = 1
+                }
+            }
+            cur = json_tape_next(t, vi)
+        }
+        return 0
+    }
+
+    fn ${T}_fill_json_tape(src: u8_buf, t: JsonTape, obj_idx: int, mut out: $T) -> int {
         if obj_idx < 0 || json_tape_kind(t, obj_idx) != 8 { return 9 }
         let end_idx = t.a[obj_idx]
         mut cur = obj_idx + 1
@@ -250,6 +342,14 @@ comptime fn derive_json(T) {
         return 0
     }
 
+    // The whole tree is checked before anything is written to `out`
+    pub fn ${T}_from_json_tape(src: u8_buf, t: JsonTape, obj_idx: int, mut out: $T) -> int {
+        if obj_idx < 0 || json_tape_kind(t, obj_idx) != 8 { return 9 }
+        let bad = json_tape_check_${T}(src, t, obj_idx)
+        if bad != 0 { return bad }
+        return ${T}_fill_json_tape(src, t, obj_idx, out)
+    }
+
     pub fn json_write_field_${T}(mut w: JsonWriter, v: $T) -> int {
         return ${T}_to_json(w, v)
     }
@@ -262,7 +362,7 @@ comptime fn derive_json(T) {
 
     pub fn json_tape_field_${T}(src: u8_buf, t: JsonTape, idx: int) -> $T {
         mut res = json_default_${T}()
-        ${T}_from_json_tape(src, t, idx, res)
+        ${T}_fill_json_tape(src, t, idx, res)
         return res
     }
 }

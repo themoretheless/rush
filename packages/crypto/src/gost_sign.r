@@ -34,7 +34,7 @@ fn gost256_curve() -> EccCurve {
     mut gym = i64_buf(16)
     gym[0] = 9717; gym[1] = 18193; gym[2] = 23130; gym[3] = 39668; gym[4] = 63918; gym[5] = 63131; gym[6] = 2314; gym[7] = 31973
     gym[8] = 56806; gym[9] = 58550; gym[10] = 31331; gym[11] = 26465; gym[12] = 55972; gym[13] = 19107; gym[14] = 27445; gym[15] = 1014
-    return EccCurve { n: 16, pm: pm, pr2: pr2, pone: pone, p0_inv: 11055, qm: qm, qr2: qr2, qone: qone, q0_inv: 16005, a_m: am, b_m: bm, gx_m: gxm, gy_m: gym }
+    return EccCurve { n: 16, pm: pm, pr2: pr2, pone: pone, p0_inv: 11055, qm: qm, qr2: qr2, qone: qone, q0_inv: 16005, a_m: am, b_m: bm, gx_m: gxm, gy_m: gym, w: ecc_work(16) }
 }
 
 fn gost512_curve() -> EccCurve {
@@ -88,16 +88,16 @@ fn gost512_curve() -> EccCurve {
     gym[8] = 32765; gym[9] = 40828; gym[10] = 42204; gym[11] = 39693; gym[12] = 3177; gym[13] = 26058; gym[14] = 7423; gym[15] = 55356
     gym[16] = 60488; gym[17] = 18350; gym[18] = 30746; gym[19] = 40032; gym[20] = 49410; gym[21] = 25894; gym[22] = 33851; gym[23] = 44845
     gym[24] = 53504; gym[25] = 3431; gym[26] = 31453; gym[27] = 13105; gym[28] = 37884; gym[29] = 19992; gym[30] = 7096; gym[31] = 5497
-    return EccCurve { n: 32, pm: pm, pr2: pr2, pone: pone, p0_inv: 19465, qm: qm, qr2: qr2, qone: qone, q0_inv: 61987, a_m: am, b_m: bm, gx_m: gxm, gy_m: gym }
+    return EccCurve { n: 32, pm: pm, pr2: pr2, pone: pone, p0_inv: 19465, qm: qm, qr2: qr2, qone: qone, q0_inv: 61987, a_m: am, b_m: bm, gx_m: gxm, gy_m: gym, w: ecc_work(32) }
 }
 
-fn gost_check_scalar(c: EccCurve, s: i64_buf) -> int {
+fn gost_check_scalar(mut c: EccCurve, s: i64_buf) -> int {
     if bn_is_zero(s, c.n) != 0 { return 0 }
     if bn_cmp(s, c.qm, c.n) >= 0 { return 0 }
     return 1
 }
 
-fn gost_det_k(c: EccCurve, priv: u8_buf, digest: u8_buf, bits: int, mut k_out: i64_buf) -> int {
+fn gost_det_k(mut c: EccCurve, priv: u8_buf, digest: u8_buf, bits: int, mut k_out: i64_buf) -> int {
     let blen = bits / 8
     mut seed = u8_buf(blen * 2 + 1)
     buf_copy(seed, 0, priv, 0, blen)
@@ -123,7 +123,7 @@ fn gost_det_k(c: EccCurve, priv: u8_buf, digest: u8_buf, bits: int, mut k_out: i
     return 0
 }
 
-fn gost_public_key_impl(c: EccCurve, priv: u8_buf, blen: int, mut out_pub: u8_buf) -> int {
+fn gost_public_key_impl(mut c: EccCurve, priv: u8_buf, blen: int, mut out_pub: u8_buf) -> int {
     if len(priv) < blen || len(out_pub) < blen * 2 { return -22 }
     mut d = i64_buf(c.n)
     bn_from_be(priv, 0, blen, d, c.n)
@@ -137,7 +137,7 @@ fn gost_public_key_impl(c: EccCurve, priv: u8_buf, blen: int, mut out_pub: u8_bu
     return blen * 2
 }
 
-fn gost_sign_core(c: EccCurve, d: i64_buf, e: i64_buf, k: i64_buf, blen: int, mut sig: u8_buf) -> int {
+fn gost_sign_core(mut c: EccCurve, d: i64_buf, e: i64_buf, k: i64_buf, blen: int, mut sig: u8_buf) -> int {
     let n = c.n
     mut cx = i64_buf(n); mut cy = i64_buf(n)
     if ecc_scalarmult_mont(c, k, c.gx_m, c.gy_m, cx, cy) == 0 { return -5 }
@@ -152,7 +152,7 @@ fn gost_sign_core(c: EccCurve, d: i64_buf, e: i64_buf, k: i64_buf, blen: int, mu
     bn_to_mont_q(c, e, em)
     bn_mont_mul_q(c, rm, dm, rdm)
     bn_mont_mul_q(c, km, em, kem)
-    bn_mod_add(c.qm, rdm, kem, sm, n)
+    bn_mod_add(c, c.qm, rdm, kem, sm, n)
     bn_from_mont_q(c, sm, s)
     bn_zero(dm, n); bn_zero(km, n); bn_zero(rdm, n); bn_zero(kem, n); bn_zero(sm, n)
     if bn_is_zero(s, n) != 0 { return -5 }
@@ -163,7 +163,7 @@ fn gost_sign_core(c: EccCurve, d: i64_buf, e: i64_buf, k: i64_buf, blen: int, mu
     return blen * 2
 }
 
-fn gost_sign_digest_impl(c: EccCurve, priv: u8_buf, digest: u8_buf, bits: int, mut sig: u8_buf) -> int {
+fn gost_sign_digest_impl(mut c: EccCurve, priv: u8_buf, digest: u8_buf, bits: int, mut sig: u8_buf) -> int {
     let blen = bits / 8
     if len(priv) < blen || len(digest) < blen || len(sig) < blen * 2 { return -22 }
     mut d = i64_buf(c.n)
@@ -180,7 +180,7 @@ fn gost_sign_digest_impl(c: EccCurve, priv: u8_buf, digest: u8_buf, bits: int, m
     return r
 }
 
-fn gost_verify_digest_impl(c: EccCurve, pub_le: u8_buf, digest: u8_buf, blen: int, sig: u8_buf) -> int {
+fn gost_verify_digest_impl(mut c: EccCurve, pub_le: u8_buf, digest: u8_buf, blen: int, sig: u8_buf) -> int {
     let n = c.n
     if len(pub_le) < blen * 2 || len(digest) < blen || len(sig) < blen * 2 { return 0 }
     mut qx = i64_buf(n); mut qy = i64_buf(n)
@@ -286,7 +286,7 @@ pub fn gost_vko_256(priv32: u8_buf, peer_pub64: u8_buf, ukm: u8_buf, ukm_len: in
     if len(priv32) < 32 || len(peer_pub64) < 64 || ukm_len <= 0 || ukm_len > 32 || ukm_len > len(ukm) || len(out32) < 32 {
         return -22
     }
-    let c = gost256_curve()
+    mut c = gost256_curve()
     mut d = i64_buf(16)
     bn_from_be(priv32, 0, 32, d, 16)
     if gost_check_scalar(c, d) == 0 { bn_zero(d, 16); return -22 }

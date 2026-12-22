@@ -69,6 +69,16 @@ fn test_core_schema_scalars() -> int {
     if yaml_tape_i64(t, yaml_tape_map_get(b2, t, 0, "max")) != 9223372036854775807 { return 121 }
     if yaml_tape_i64(t, yaml_tape_map_get(b2, t, 0, "min")) != -9223372036854775807 - 1 { return 122 }
 
+    // Values past 64 bits are never a silently wrong integer
+    let s_wide = "dec: -92233720368547758080^hex: 0x10000000000000000^oct: 0o2000000000000000000000^hmax: 0x7fffffffffffffff^omax: 0o777777777777777777777^"
+    let b_wide = tyaml(s_wide)
+    if yaml_parse_tape(b_wide, 0, len(s_wide), t) != 0 { return 131 }
+    if yaml_tape_kind(t, yaml_tape_map_get(b_wide, t, 0, "dec")) == yaml_kind_int() { return 132 }
+    if yaml_tape_kind(t, yaml_tape_map_get(b_wide, t, 0, "hex")) == yaml_kind_int() { return 133 }
+    if yaml_tape_kind(t, yaml_tape_map_get(b_wide, t, 0, "oct")) == yaml_kind_int() { return 134 }
+    if yaml_tape_i64(t, yaml_tape_map_get(b_wide, t, 0, "hmax")) != 9223372036854775807 { return 135 }
+    if yaml_tape_i64(t, yaml_tape_map_get(b_wide, t, 0, "omax")) != 9223372036854775807 { return 136 }
+
     // Floats, scientific, .inf, -.inf, .nan
     let s3 = "pi: 3.14159^half: .5^sci: 2.5e-3^inf: .inf^ninf: -.inf^nan: .NaN^"
     let b3 = tyaml(s3)
@@ -206,6 +216,13 @@ fn reject_yaml(s: str, max_depth: int, expected_err: int) -> int {
     return 0
 }
 
+// Error of the scan-only path over a double-quoted string, 0 when accepted
+fn skip_escape(s: str) -> int {
+    let b = tyaml(s)
+    mut out = i64_buf(2)
+    return yaml_validate_dquote(b, 1, len(s), out)
+}
+
 fn test_rejections() -> int {
     if reject_yaml("", 32, 0) != 0 { return 501 }
     if reject_yaml("# only comment^   ^", 32, 0) != 0 { return 502 }
@@ -223,6 +240,14 @@ fn test_rejections() -> int {
     if reject_yaml("a: @$uD800@", 32, yaml_err_escape()) != 0 { return 507 }
     if reject_yaml("a: *unknown_alias", 32, yaml_err_alias()) != 0 { return 508 }
     if reject_yaml("a: [1, 2", 32, 0) != 0 { return 509 }
+    // A container that contains itself has no finite value
+    if reject_yaml("a: &x^  child: *x^", 32, yaml_err_alias()) != 0 { return 511 }
+    if reject_yaml("a: &x [1, *x]^", 32, yaml_err_alias()) != 0 { return 512 }
+    if reject_yaml("&r {a: {b: *r}}^", 32, yaml_err_alias()) != 0 { return 513 }
+    // Skipping a value accepts exactly the escapes that reading it does
+    if skip_escape("@$q@") == 0 || skip_escape("@$xZZ@") == 0 || skip_escape("@$u12G4@") == 0 { return 514 }
+    if skip_escape("@$uD800@") == 0 || skip_escape("@$U00110000@") == 0 { return 515 }
+    if skip_escape("@$n$x41$u00e9$uD83D$uDE00$0$e@") != 0 { return 516 }
     if reject_yaml("a:^  b:^    c: 1", 2, yaml_err_depth()) != 0 { return 510 }
     return 0
 }
@@ -420,6 +445,22 @@ struct CgYamlService {
 }
 derive_yaml!(CgYamlService)
 
+fn service_error(s: str) -> int {
+    let b = tyaml(s)
+    mut r = yr_new(256, 16)
+    yr_reset(r, 0, len(s))
+    mut out = yaml_default_CgYamlService()
+    return CgYamlService_from_yaml_into(b, r, 0, out)
+}
+
+fn tape_error(s: str) -> int {
+    let b = tyaml(s)
+    mut t = yaml_tape_new(64, 8, 64, 16)
+    if yaml_parse_tape(b, 0, len(s), t) != 0 { return 0 - 1 }
+    mut out = yaml_default_CgYamlService()
+    return CgYamlService_from_yaml_tape(b, t, 0, out)
+}
+
 fn test_comptime_derive_yaml() -> int {
     mut ps = i64_buf(3)
     ps[0] = 80; ps[1] = 443; ps[2] = 8080
@@ -463,8 +504,31 @@ fn test_comptime_derive_yaml() -> int {
     // Pull decode on flow `ports: [7, 8]` + skipped unknown `extra:`
     yr_reset(r, 0, len(custom))
     mut pdec = yaml_default_CgYamlService()
-    if CgYamlService_from_yaml_into(cb, r, 0, pdec) != 0 { return 1011 }
+    // The reader keeps no anchors: the alias is an error, the rest is read
+    if CgYamlService_from_yaml_into(cb, r, 0, pdec) != yaml_err_alias() { return 1011 }
     if pdec.id != 99 || pdec.active || len(pdec.ports) != 2 || pdec.ports[1] != 8 { return 1012 }
+    let inline = "extra: {a: 1}^addr: &a {host: 'x, y', port: 443} # near^id: &n 7^name: &s edge^"
+    yr_reset(r, 0, len(inline))
+    mut idec = yaml_default_CgYamlService()
+    if CgYamlService_from_yaml_into(tyaml(inline), r, 0, idec) != 0 { return 1023 }
+    if idec.addr.port != 443 || len(idec.addr.host) != 4 || idec.id != 7 || len(idec.name) != 4 { return 1024 }
+    if service_error("addr: {host: x, port: 1^id: 2^") == 0 || service_error("addr: {port: 1} x^") != 2 { return 1025 }
+    if service_error("addr: {host: *h}^") != 10 || service_error("name: *a^") != 10 || service_error("id: *a^") != 10 { return 1026 }
+    if service_error("addr: {port: x}^") != 9 || service_error("{id: 1}^") == 0 { return 1027 }
+
+    // The same through the tape
+    if tape_error("id: hello^") != 9 || tape_error("id: 0x10000000000000000^") != 9 { return 1019 }
+    if tape_error("ports: [1, x]^") != 9 || tape_error("active: 5^") != 9 || tape_error("rate: x^") != 9 { return 1020 }
+    if tape_error("addr: [1]^") != 9 || tape_error("addr: {port: x}^") != 9 || tape_error("- 1^") != 9 { return 1021 }
+    if tape_error("id: ~^addr:^rate: 3^") != 0 { return 1022 }
+
+    // Data of another shape is an error, not a value full of defaults
+    if service_error("- item^") != 9 { return 1013 }
+    if service_error("id: 1^addr: {host: x, port: 1}^") != 0 { return 1014 }
+    if service_error("id: 1^addr: 5^") != 9 { return 1015 }
+    if service_error("id: 1^addr:^  - host^") != 9 { return 1016 }
+    if service_error("id: 1^addr: # below^  host: x^  port: 1^") != 0 { return 1017 }
+    if service_error("addr: {}^id: 2^") != 0 || service_error("addr: null^id: 2^") != 0 { return 1018 }
     return 0
 }
 
@@ -495,6 +559,23 @@ fn test_yaml_adversarial() -> int {
     return 0
 }
 
+fn yaml_number_of(s: str) -> float {
+    let b = tyaml(s)
+    mut t = yaml_tape_new(8, 8, 8, 4)
+    if yaml_parse_tape(b, 0, len(s), t) != 0 { return 77.0 }
+    return yaml_tape_f64(t, 0)
+}
+
+// The ends of the number range. YAML has a spelling for infinity, JSON has not.
+fn test_number_range() -> int {
+    let big = yaml_number_of("1e308")
+    if yaml_number_of("1e309") <= big || yaml_number_of("1000e306") <= big { return 1401 }
+    if yaml_number_of("-1e400") >= 0.0 - big { return 1402 }
+    if yaml_number_of("1e-400") != 0.0 || yaml_number_of("123456789012345678e-330") <= 0.0 { return 1403 }
+    if near(yaml_number_of("9223372036854775808") / 9223372036854775807.0, 1.0) == 0 { return 1404 }
+    return 0
+}
+
 fn run_all_tests() -> int {
     mut rc = test_core_schema_scalars()
     if rc != 0 { return rc }
@@ -517,6 +598,8 @@ fn run_all_tests() -> int {
     rc = test_comptime_derive_yaml()
     if rc != 0 { return rc }
     rc = test_yaml_adversarial()
+    if rc != 0 { return rc }
+    rc = test_number_range()
     if rc != 0 { return rc }
     return 0
 }

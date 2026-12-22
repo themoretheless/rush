@@ -382,6 +382,12 @@ fn mime_split_params(val: str, mut out_main: MailBuf, mut keys: MailStrList, mut
 
 // Resolves parameter `target` honoring RFC 2231 (`target*=`, `target*0*=`, `target*1*=`, `target*0=`, `target=`).
 fn mime_get_param_rfc2231(keys: MailStrList, vals: MailStrList, target: str) -> str {
+    // RFC 2231 names contain a `*`. Without one there is nothing to put together.
+    if u8_find_byte(keys.pool.data, 0, keys.pool.len, 42) < 0 {
+        let i = mail_str_list_find_ci(keys, target)
+        if i < 0 { return "" }
+        return mail_rfc2047_decode(mail_str_list_get(vals, i))
+    }
     let ext_key = mail_cat2(target, "*")
     let ei = mail_str_list_find_ci(keys, ext_key)
     if ei >= 0 {

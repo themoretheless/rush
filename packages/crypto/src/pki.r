@@ -176,22 +176,22 @@ pub fn csr_parse_pem(pem: str) -> X509Csr {
 
 pub fn csr_verify(csr: X509Csr) -> int {
     if csr.valid == 0 { return 0 }
-    if ct_eq_str(csr.sig_alg_oid, "1.3.101.112") == 1 {
-        if ct_eq_str(csr.pub_key_alg_oid, "1.3.101.112") == 0 || csr.pub_key_len != 32 || csr.sig_len != 64 { return 0 }
+    if csr.sig_alg_oid == "1.3.101.112" {
+        if csr.pub_key_alg_oid != "1.3.101.112" || csr.pub_key_len != 32 || csr.sig_len != 64 { return 0 }
         return ed25519_verify(csr.pub_key, csr.der, csr.cri_off, csr.cri_len, csr.der, csr.sig_off)
     }
-    if ct_eq_str(csr.sig_alg_oid, "1.2.840.10045.4.3.2") == 1 {
-        if ct_eq_str(csr.pub_key_alg_oid, "1.2.840.10045.2.1") == 0 || csr.pub_key_len != 65 { return 0 }
-        if ct_eq_str(csr.pub_key_param_oid, "1.2.840.10045.3.1.7") == 0 { return 0 }
+    if csr.sig_alg_oid == "1.2.840.10045.4.3.2" {
+        if csr.pub_key_alg_oid != "1.2.840.10045.2.1" || csr.pub_key_len != 65 { return 0 }
+        if csr.pub_key_param_oid != "1.2.840.10045.3.1.7" { return 0 }
         mut sig64 = u8_buf(64)
         if p256_sig_from_der(csr.der, csr.sig_off, csr.sig_len, sig64) != 64 { return 0 }
         mut d32 = u8_buf(32)
         if sha256_bytes(csr.der, csr.cri_off, csr.cri_len, d32, 0) != 32 { return 0 }
         return p256_ecdsa_verify_digest(csr.pub_key, d32, 32, sig64)
     }
-    if ct_eq_str(csr.sig_alg_oid, "1.2.643.7.1.1.3.2") == 1 {
-        if ct_eq_str(csr.pub_key_alg_oid, "1.2.643.7.1.1.1.1") == 0 || csr.sig_len != 64 { return 0 }
-        if ct_eq_str(csr.pub_key_param_oid, "1.2.643.7.1.2.1.1.2") == 0 && ct_eq_str(csr.pub_key_param_oid, "1.2.643.2.2.35.1") == 0 {
+    if csr.sig_alg_oid == "1.2.643.7.1.1.3.2" {
+        if csr.pub_key_alg_oid != "1.2.643.7.1.1.1.1" || csr.sig_len != 64 { return 0 }
+        if csr.pub_key_param_oid != "1.2.643.7.1.2.1.1.2" && csr.pub_key_param_oid != "1.2.643.2.2.35.1" {
             return 0
         }
         let oct = asn1_read_tlv(csr.pub_key, 0, csr.pub_key_len)
@@ -230,11 +230,11 @@ pub fn csr_sign_ed25519(
 
     mut spki = u8_buf(128)
     mut spki_n = 0
-    if ct_eq_str(csr.pub_key_alg_oid, "1.3.101.112") == 1 && csr.pub_key_len == 32 {
+    if csr.pub_key_alg_oid == "1.3.101.112" && csr.pub_key_len == 32 {
         spki_n = spki_encode_ed25519_der(csr.pub_key, spki, 0)
-    } else if ct_eq_str(csr.pub_key_alg_oid, "1.2.840.10045.2.1") == 1 && csr.pub_key_len == 65 {
+    } else if csr.pub_key_alg_oid == "1.2.840.10045.2.1" && csr.pub_key_len == 65 {
         spki_n = spki_encode_p256_der(csr.pub_key, spki, 0)
-    } else if ct_eq_str(csr.pub_key_alg_oid, "1.2.643.7.1.1.1.1") == 1 {
+    } else if csr.pub_key_alg_oid == "1.2.643.7.1.1.1.1" {
         let oct = asn1_read_tlv(csr.pub_key, 0, csr.pub_key_len)
         if oct.ok == 0 || oct.tag != 4 || oct.val_len != 64 { return "" }
         mut pub64 = u8_buf(64); buf_copy(pub64, 0, csr.pub_key, oct.val_off, 64)
@@ -483,7 +483,7 @@ pub fn crl_verify(crl: X509Crl, ca_cert: X509Cert) -> int {
     if x509_der_dn_eq(crl.der, crl.issuer_der_off, crl.issuer_der_len, ca_cert.der, ca_cert.dn_spans[2], ca_cert.dn_spans[3]) == 0 {
         return 0
     }
-    if ct_eq_str(crl.sig_alg_oid, "1.3.101.112") == 1 && ct_eq_str(ca_cert.pub_key_alg_oid, "1.3.101.112") == 1 {
+    if crl.sig_alg_oid == "1.3.101.112" && ca_cert.pub_key_alg_oid == "1.3.101.112" {
         if ca_cert.pub_key_len != 32 || crl.sig_len != 64 { return 0 }
         return ed25519_verify(ca_cert.pub_key, crl.der, crl.tbs_off, crl.tbs_len, crl.der, crl.sig_off)
     }
@@ -876,12 +876,12 @@ pub fn cms_verify_detached(cms: CmsSigned, data: u8_buf, data_len: int) -> int {
     if cert.valid == 0 { return 0 }
 
     if cms.has_signed_attrs != 0 {
-        if ct_eq_str(cms.digest_alg_oid, "1.2.643.7.1.1.2.2") == 1 {
+        if cms.digest_alg_oid == "1.2.643.7.1.1.2.2" {
             if cms.msg_digest_len != 32 { return 0 }
             mut want = u8_buf(32)
             streebog256_bytes(data, 0, data_len, want, 0)
             if ct_eq_buf(want, 0, cms.msg_digest, 0, 32) != 1 { return 0 }
-        } else if ct_eq_str(cms.digest_alg_oid, "2.16.840.1.101.3.4.2.1") == 1 {
+        } else if cms.digest_alg_oid == "2.16.840.1.101.3.4.2.1" {
             if cms.msg_digest_len != 32 { return 0 }
             mut want = u8_buf(32)
             sha256_bytes(data, 0, data_len, want, 0)
@@ -889,12 +889,12 @@ pub fn cms_verify_detached(cms: CmsSigned, data: u8_buf, data_len: int) -> int {
         } else {
             return 0
         }
-        if ct_eq_str(cms.sig_alg_oid, "1.3.101.112") == 1 && ct_eq_str(cert.pub_key_alg_oid, "1.3.101.112") == 1 {
+        if cms.sig_alg_oid == "1.3.101.112" && cert.pub_key_alg_oid == "1.3.101.112" {
             if cert.pub_key_len != 32 || cms.sig_len != 64 { return 0 }
             return ed25519_verify(cert.pub_key, cms.signed_attrs_set, 0, cms.signed_attrs_len, cms.sig, 0)
         }
-        if ct_eq_str(cms.sig_alg_oid, "1.2.643.7.1.1.3.2") == 1 && ct_eq_str(cert.pub_key_alg_oid, "1.2.643.7.1.1.1.1") == 1 {
-            if ct_eq_str(cert.pub_key_param_oid, "1.2.643.7.1.2.1.1.2") == 0 && ct_eq_str(cert.pub_key_param_oid, "1.2.643.2.2.35.1") == 0 {
+        if cms.sig_alg_oid == "1.2.643.7.1.1.3.2" && cert.pub_key_alg_oid == "1.2.643.7.1.1.1.1" {
+            if cert.pub_key_param_oid != "1.2.643.7.1.2.1.1.2" && cert.pub_key_param_oid != "1.2.643.2.2.35.1" {
                 return 0
             }
             if cms.sig_len != 64 { return 0 }
@@ -906,12 +906,12 @@ pub fn cms_verify_detached(cms: CmsSigned, data: u8_buf, data_len: int) -> int {
         return 0
     }
 
-    if ct_eq_str(cms.sig_alg_oid, "1.3.101.112") == 1 && ct_eq_str(cert.pub_key_alg_oid, "1.3.101.112") == 1 {
+    if cms.sig_alg_oid == "1.3.101.112" && cert.pub_key_alg_oid == "1.3.101.112" {
         if cert.pub_key_len != 32 || cms.sig_len != 64 { return 0 }
         return ed25519_verify(cert.pub_key, data, 0, data_len, cms.sig, 0)
     }
-    if ct_eq_str(cms.sig_alg_oid, "1.2.643.7.1.1.3.2") == 1 && ct_eq_str(cert.pub_key_alg_oid, "1.2.643.7.1.1.1.1") == 1 {
-        if ct_eq_str(cert.pub_key_param_oid, "1.2.643.7.1.2.1.1.2") == 0 && ct_eq_str(cert.pub_key_param_oid, "1.2.643.2.2.35.1") == 0 {
+    if cms.sig_alg_oid == "1.2.643.7.1.1.3.2" && cert.pub_key_alg_oid == "1.2.643.7.1.1.1.1" {
+        if cert.pub_key_param_oid != "1.2.643.7.1.2.1.1.2" && cert.pub_key_param_oid != "1.2.643.2.2.35.1" {
             return 0
         }
         if cms.sig_len != 64 { return 0 }

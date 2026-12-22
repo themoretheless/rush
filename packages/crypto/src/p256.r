@@ -32,7 +32,7 @@ fn p256_curve() -> EccCurve {
     mut gym = i64_buf(16)
     gym[0] = 22026; gym[1] = 52885; gym[2] = 21335; gym[3] = 56818; gym[4] = 58460; gym[5] = 47641; gym[6] = 47332; gym[7] = 35658
     gym[8] = 62245; gym[9] = 56609; gym[10] = 34440; gym[11] = 53992; gym[12] = 23941; gym[13] = 9608; gym[14] = 65304; gym[15] = 34161
-    return EccCurve { n: 16, pm: pm, pr2: pr2, pone: pone, p0_inv: 1, qm: qm, qr2: qr2, qone: qone, q0_inv: 48207, a_m: am, b_m: bm, gx_m: gxm, gy_m: gym }
+    return EccCurve { n: 16, pm: pm, pr2: pr2, pone: pone, p0_inv: 1, qm: qm, qr2: qr2, qone: qone, q0_inv: 48207, a_m: am, b_m: bm, gx_m: gxm, gy_m: gym, w: ecc_work(16) }
 }
 
 fn p256_half_n(mut h: i64_buf) -> int {
@@ -42,7 +42,7 @@ fn p256_half_n(mut h: i64_buf) -> int {
     return 0
 }
 
-fn p256_check_priv(c: EccCurve, d: i64_buf) -> int {
+fn p256_check_priv(mut c: EccCurve, d: i64_buf) -> int {
     if bn_is_zero(d, 16) != 0 { return 0 }
     if bn_cmp(d, c.qm, 16) >= 0 { return 0 }
     return 1
@@ -51,7 +51,7 @@ fn p256_check_priv(c: EccCurve, d: i64_buf) -> int {
 // Compute uncompressed P-256 public key (0x04 || X || Y, 65 bytes). Returns 65 or negative error.
 pub fn p256_public_key(priv32: u8_buf, mut out65: u8_buf) -> int {
     if len(priv32) < 32 || len(out65) < 65 { return -22 }
-    let c = p256_curve()
+    mut c = p256_curve()
     mut d = i64_buf(16)
     bn_from_be(priv32, 0, 32, d, 16)
     if p256_check_priv(c, d) == 0 { bn_zero(d, 16); return -22 }
@@ -69,7 +69,7 @@ pub fn p256_public_key(priv32: u8_buf, mut out65: u8_buf) -> int {
 pub fn p256_ecdh(priv32: u8_buf, peer_pub65: u8_buf, mut out32: u8_buf) -> int {
     if len(priv32) < 32 || len(peer_pub65) < 65 || len(out32) < 32 { return -22 }
     if (peer_pub65[0] & 255) != 4 { return -22 }
-    let c = p256_curve()
+    mut c = p256_curve()
     mut d = i64_buf(16)
     bn_from_be(priv32, 0, 32, d, 16)
     if p256_check_priv(c, d) == 0 { bn_zero(d, 16); return -22 }
@@ -90,7 +90,7 @@ pub fn p256_ecdh(priv32: u8_buf, peer_pub65: u8_buf, mut out32: u8_buf) -> int {
 }
 
 // RFC 6979 deterministic nonce generation for P-256 using HMAC-SHA256.
-fn p256_rfc6979_k(c: EccCurve, priv32: u8_buf, z32: u8_buf, mut k_out: i64_buf) -> int {
+fn p256_rfc6979_k(mut c: EccCurve, priv32: u8_buf, z32: u8_buf, mut k_out: i64_buf) -> int {
     mut v = u8_buf(32)
     mut k = u8_buf(32)
     mut i = 0
@@ -133,7 +133,7 @@ fn p256_rfc6979_k(c: EccCurve, priv32: u8_buf, z32: u8_buf, mut k_out: i64_buf) 
 // ECDSA P-256 sign pre-hashed digest (uses first min(dlen, 32) bytes). Writes 64-byte r||s (low-S).
 pub fn p256_ecdsa_sign_digest(priv32: u8_buf, digest: u8_buf, dlen: int, mut sig64: u8_buf) -> int {
     if len(priv32) < 32 || dlen <= 0 || dlen > len(digest) || len(sig64) < 64 { return -22 }
-    let c = p256_curve()
+    mut c = p256_curve()
     mut d = i64_buf(16)
     bn_from_be(priv32, 0, 32, d, 16)
     if p256_check_priv(c, d) == 0 { bn_zero(d, 16); return -22 }
@@ -170,7 +170,7 @@ pub fn p256_ecdsa_sign_digest(priv32: u8_buf, digest: u8_buf, dlen: int, mut sig
     bn_from_mont_q(c, rdm, rd)
     bn_zero(rdm, 16)
     mut num = i64_buf(16)
-    bn_mod_add(c.qm, z, rd, num, 16)
+    bn_mod_add(c, c.qm, z, rd, num, 16)
     bn_zero(rd, 16)
     mut num_m = i64_buf(16); mut ki_m = i64_buf(16); mut sm = i64_buf(16); mut s = i64_buf(16)
     bn_to_mont_q(c, num, num_m)
@@ -209,7 +209,7 @@ pub fn p256_ecdsa_verify_digest(pub65: u8_buf, digest: u8_buf, dlen: int, sig64:
     if len(pub65) < 65 || (pub65[0] & 255) != 4 || dlen <= 0 || dlen > len(digest) || len(sig64) < 64 {
         return 0
     }
-    let c = p256_curve()
+    mut c = p256_curve()
     mut qx = i64_buf(16); mut qy = i64_buf(16)
     bn_from_be(pub65, 1, 32, qx, 16)
     bn_from_be(pub65, 33, 32, qy, 16)

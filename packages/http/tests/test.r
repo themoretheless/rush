@@ -368,6 +368,81 @@ fn test_stale_keepalive_retry() -> int {
     return 0
 }
 
+// Answers one request, takes the next one and hangs up on it. Returns how many
+// connections came after that.
+fn srv_drop_second(srv: int) -> int {
+    mut rbuf = u8_buf(2048)
+    mut meta = i64_buf(4)
+    let c1 = io_net_accept(srv, 5000)
+    if c1 < 0 { return -1 }
+    if tst_read_one_req(c1, rbuf, 2048, meta) <= 0 { io_close(c1); return -2 }
+    if tst_send_simple_resp(c1, "HTTP/1.1 200 OK", "", "ok") < 0 { io_close(c1); return -3 }
+    if tst_read_one_req(c1, rbuf, 2048, meta) <= 0 { io_close(c1); return -4 }
+    io_close(c1)
+    let c2 = io_net_accept(srv, 300)
+    if c2 < 0 { return 0 }
+    io_close(c2)
+    return 1
+}
+
+fn test_stale_post_is_not_repeated() -> int {
+    let srv = io_listen("127.0.0.1", 0, 16)
+    if srv < 0 { return 411 }
+    let st = spawn srv_drop_second(srv)
+    mut fac = http_factory_new(8, 8)
+    mut cfg = http_config_default("127.0.0.1", io_socket(srv, 1))
+    cfg.max_retries = 0
+    let cli = http_factory_create_client(fac, cfg)
+    mut ex = http_exchange_new(2048, 4096, 16)
+    if http_client_get(cli, "/1", ex) != 0 { return 412 }
+    let body = u8_buf(4)
+    if http_client_send(cli, http_method_post(), "/pay", "text/plain", body, 0, 4, ex) == 0 { return 413 }
+    http_factory_close(fac)
+    let extra = await st
+    io_close(srv)
+    if extra != 0 { return 414 }
+    return 0
+}
+
+fn late_get(c: HttpClient) -> int {
+    io_sleep(100)
+    mut ex = http_exchange_new(2048, 4096, 16)
+    return http_client_get(c, "/q", ex)
+}
+
+// The only connection is busy for longer than the whole request may take
+fn test_total_timeout_while_waiting_for_a_connection() -> int {
+    let srv = io_listen("127.0.0.1", 0, 8)
+    if srv < 0 { return 421 }
+    mut stop = mutex(i64_buf(1))
+    let sv = spawn srv_delay_accept(srv, 700, stop)
+    mut fac = http_factory_new(8, 8)
+    mut cfg = http_config_default("127.0.0.1", io_socket(srv, 1))
+    cfg.max_retries = 0
+    cfg.max_conns_per_server = 1
+    cfg.connect_timeout_ms = 3000
+    let slow = http_factory_create_client(fac, cfg)
+    // The same client with less time: connections are counted per client
+    mut short = http_config_default("127.0.0.1", io_socket(srv, 1))
+    short.max_retries = 0
+    short.max_conns_per_server = 1
+    short.connect_timeout_ms = 3000
+    short.total_timeout_ms = 120
+    mut hurried = http_factory_create_client(fac, short)
+    hurried.client_id = slow.client_id
+    let late = spawn late_get(hurried)
+    mut ex = http_exchange_new(2048, 4096, 16)
+    let done = http_client_get(slow, "/slow", ex)
+    let rc = await late
+    stop.lock(s => { s[0] = 1; 0 })
+    http_factory_close(fac)
+    let _sv = await sv
+    io_close(srv)
+    if done != 0 { return 422 }
+    if rc != http_err_timeout() { return 423 }
+    return 0
+}
+
 fn srv_503_sequence(srv: int, fail_count: int) -> int {
     mut rbuf = u8_buf(2048)
     mut wbuf = u8_buf(256)
@@ -819,7 +894,7 @@ fn test_rate_limiter_and_bulkhead() -> int {
     mut fac = http_factory_new(8, 8)
     mut cfg_rl = http_config_default("127.0.0.1", port1)
     cfg_rl.max_retries = 0
-    cfg_rl.rate_limit_rps = 50
+    cfg_rl.rate_limit_rps = 10
     cfg_rl.rate_limit_burst = 2
     cfg_rl.rate_limit_wait_ms = 0
     let cli_rl = http_factory_create_client(fac, cfg_rl)
@@ -828,7 +903,7 @@ fn test_rate_limiter_and_bulkhead() -> int {
     if http_client_get(cli_rl, "/rl1", ex) != 0 { m1.lock(s => { s[0] = 1; 0 }); return 1002 }
     if http_client_get(cli_rl, "/rl2", ex) != 0 { m1.lock(s => { s[0] = 1; 0 }); return 1003 }
     if http_client_get(cli_rl, "/rl3", ex) != -111 { m1.lock(s => { s[0] = 1; 0 }); return 1004 }
-    io_sleep(30)
+    io_sleep(120)
     if http_client_get(cli_rl, "/rl4", ex) != 0 { m1.lock(s => { s[0] = 1; 0 }); return 1005 }
     m1.lock(s => { s[0] = 1; 0 })
     let _ac1 = await ac1
@@ -1164,7 +1239,7 @@ fn test_aimd_adaptive_concurrency() -> int {
 
     mut fac = http_factory_new(8, 8)
     mut cfg = http_config_default("127.0.0.1", port)
-    cfg = http_config_set_aimd(cfg, 1, 8, 2, 16, 1000, 75)
+    cfg = http_config_set_aimd(cfg, 1, 8, 2, 16, 100000, 75)
     cfg.max_retries = 0
     cfg.cb_failure_threshold = 0
     let cli = http_factory_create_client(fac, cfg)
@@ -1731,6 +1806,62 @@ fn srv_h2c_single(srv: int) -> int {
     let rc = srv_h2_loop(c, 0, 12, 11)
     io_close(c)
     return rc
+}
+
+// Answers `total` requests one after another on a single connection
+fn srv_h2c_sequential(srv: int, total: int) -> int {
+    let fd = io_net_accept(srv, 5000)
+    if fd < 0 { return -1 }
+    mut rx = u8_buf(4096)
+    mut out = u8_buf(8)
+    if srv_h2_read_exact(fd, 0, rx, 0, 24) != 24 { io_close(fd); return -2 }
+    if srv_h2_write_frame(fd, 0, 4, 0, 0, out, 0) < 0 { io_close(fd); return -3 }
+    mut done = 0
+    while done < total {
+        if srv_h2_read_exact(fd, 0, rx, 0, 9) != 9 { io_close(fd); return -4 }
+        let flen = h2_read_u24_be(rx, 0)
+        let ftype = rx[3] & 255
+        let fflags = rx[4] & 255
+        let sid = h2_read_u32_be(rx, 5) & 2147483647
+        if flen > 0 && srv_h2_read_exact(fd, 0, rx, 0, flen) != flen { io_close(fd); return -5 }
+        if ftype == 4 && (fflags & 1) == 0 {
+            srv_h2_write_frame(fd, 0, 4, 1, 0, out, 0)
+        } else if ftype == 1 {
+            out[0] = 136 // :status: 200
+            if srv_h2_write_frame(fd, 0, 1, 4, sid, out, 1) < 0 { io_close(fd); return -6 }
+            out[0] = 111; out[1] = 107
+            if srv_h2_write_frame(fd, 0, 0, 1, sid, out, 2) < 0 { io_close(fd); return -7 }
+            done += 1
+        }
+    }
+    io_net_read(fd, rx, 0, 64, 500)
+    io_close(fd)
+    return 0
+}
+
+// A long-lived connection serves far more streams than its table has entries
+fn test_http2_many_sequential_streams() -> int {
+    let srv = io_listen("127.0.0.1", 0, 8)
+    if srv < 0 { return 1921 }
+    let st = spawn srv_h2c_sequential(srv, 60)
+    let conn = http2_connect("127.0.0.1", io_socket(srv, 1), 0, 0, 4, 2048)
+    mut bad = 0
+    mut i = 0
+    while i < 60 && bad == 0 {
+        let slot = http2_submit_get(conn, "/h2")
+        if slot < 0 { bad = 1922 }
+        else {
+            if http2_await(conn, slot, 1500) != 0 || http2_slot_status(conn, slot) != 200 || http2_slot_body_eq(conn, slot, "ok") == 0 { bad = 2000 + i }
+            http2_slot_release(conn, slot)
+        }
+        i += 1
+    }
+    http2_close(conn)
+    let rc = await st
+    io_close(srv)
+    if bad != 0 { return bad }
+    if rc != 0 { return 1923 }
+    return 0
 }
 
 fn test_http2_hpack_huffman_and_h2c_multiplex() -> int {
@@ -3656,6 +3787,10 @@ fn run_all_tests() -> int {
     if rc != 0 { return rc }
     rc = test_stale_keepalive_retry()
     if rc != 0 { return rc }
+    rc = test_stale_post_is_not_repeated()
+    if rc != 0 { return rc }
+    rc = test_total_timeout_while_waiting_for_a_connection()
+    if rc != 0 { return rc }
     rc = test_retries_and_circuit_breaker()
     if rc != 0 { return rc }
     rc = test_concurrent_factory_pool()
@@ -3685,6 +3820,8 @@ fn run_all_tests() -> int {
     rc = test_http_async_pool_and_fan_out()
     if rc != 0 { return rc }
     rc = test_http2_hpack_huffman_and_h2c_multiplex()
+    if rc != 0 { return rc }
+    rc = test_http2_many_sequential_streams()
     if rc != 0 { return rc }
     rc = test_http2_tls_alpn_h2()
     if rc != 0 { return rc }

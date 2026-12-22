@@ -587,6 +587,7 @@ pub fn hub_bridge_otlp_error_to_sentry(mut st: HubStore, src: u8_buf, args: i64_
 
     // Fingerprint: project|type|culprit
     mut fp_p = i64_buf(2)
+    if smeta[0] + proj_p[1] + et_p[1] + cul_p[1] + 4 > smeta[1] { return -1 }
     let f0 = smeta[0]
     buf_copy(scratch, smeta[0], scratch, proj_p[0], proj_p[1]); smeta[0] = smeta[0] + proj_p[1]
     scratch[smeta[0]] = 124; smeta[0] = smeta[0] + 1
@@ -597,11 +598,17 @@ pub fn hub_bridge_otlp_error_to_sentry(mut st: HubStore, src: u8_buf, args: i64_
 
     mut title_p = i64_buf(2)
     let t0 = smeta[0]
+    mut vl = 0
+    mut sep = 0
+    if em_p[1] > 0 {
+        vl = em_p[1]
+        if vl > 160 { vl = 160 }
+        sep = 2
+    }
+    if t0 + et_p[1] + sep + vl > smeta[1] { return -1 }
     buf_copy(scratch, smeta[0], scratch, et_p[0], et_p[1]); smeta[0] = smeta[0] + et_p[1]
     if em_p[1] > 0 {
         scratch[smeta[0]] = 58; scratch[smeta[0] + 1] = 32; smeta[0] = smeta[0] + 2
-        mut vl = em_p[1]
-        if vl > 160 { vl = 160 }
         buf_copy(scratch, smeta[0], scratch, em_p[0], vl); smeta[0] = smeta[0] + vl
     }
     title_p[0] = t0; title_p[1] = smeta[0] - t0

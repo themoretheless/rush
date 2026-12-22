@@ -211,6 +211,13 @@ pub fn kv_output_size(c: KVCache, query: f64_buf) -> int {
   return n*c.value_dim
 }
 
+// A step that failed or was cancelled midway leaves zeros, not the heads that
+// were ready. Returns 0 for the caller to pass on.
+fn kv_discard(mut out: f64_buf) -> int {
+  buf_fill(out,0.0)
+  return 0
+}
+
 /// Runs grouped-query attention over live cache tokens writing results into `out`.
 ///
 /// ## Params
@@ -234,14 +241,41 @@ pub fn kv_attention_into(mut c: KVCache, query: f64_buf, mut out: f64_buf) -> in
   buf_fill(out,0.0)
   for h in irange(0,heads) {
     let selected=h/group
-    if !kv_scores(c,query,h*c.key_dim,selected,scale) {return 0}
+    if !kv_scores(c,query,h*c.key_dim,selected,scale) {return kv_discard(out)}
     let dst=h*width
     for i in irange(0,c.length) {
       let start=(i*c.heads+selected)*width
       let weight=c.scores[i]
       for j in irange(0,width) {out[dst+j]=out[dst+j]+weight*values[start+j]}
     }
-    for k in irange(0,width) {if !finite(out[dst+k]) {return 0}}
+    for k in irange(0,width) {if !finite(out[dst+k]) {return kv_discard(out)}}
+  }
+  return 1
+}
+
+/// Runs grouped-query attention into `out`, checking `ct` before each query head.
+/// Returns `1` on success, `0` on invalid input, non-finite output, or cancellation.
+pub fn kv_attention_into_ct(mut c: KVCache, query: f64_buf, mut out: f64_buf, ct: CancelToken) -> int {
+  if cancel_check(ct) != 0 { return 0 }
+  let size = kv_output_size(c, query)
+  if !size || !c.length || len(out) != size || query == out || kv_private(c, out) { return 0 }
+  let heads = size / c.value_dim
+  let group = heads / c.heads
+  let scale = 1.0 / sqrt(float(c.key_dim))
+  let values = c.values.data
+  let width = c.value_dim
+  buf_fill(out, 0.0)
+  for h in irange(0, heads) {
+    if cancel_check(ct) != 0 { return kv_discard(out) }
+    let selected = h / group
+    if !kv_scores(c, query, h * c.key_dim, selected, scale) { return kv_discard(out) }
+    let dst = h * width
+    for i in irange(0, c.length) {
+      let start = (i * c.heads + selected) * width
+      let weight = c.scores[i]
+      for j in irange(0, width) { out[dst + j] = out[dst + j] + weight * values[start + j] }
+    }
+    for k in irange(0, width) { if !finite(out[dst + k]) { return kv_discard(out) } }
   }
   return 1
 }
@@ -291,10 +325,10 @@ pub fn kv_step_into_ct(mut c: KVCache, query: f64_buf, key: f64_buf, value: f64_
   if cancel_check(ct) != 0 { return 0 }
   let previous = c.length
   if !kv_push(c, key, value) { return 0 }
-  if kv_attention_into(c, query, out) {
+  if kv_attention_into_ct(c, query, out, ct) {
     if cancel_check(ct) != 0 {
       kv_truncate(c, previous)
-      return 0
+      return kv_discard(out)
     }
     return 1
   }
