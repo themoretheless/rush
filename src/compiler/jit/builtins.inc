@@ -893,6 +893,16 @@
 17:
     TOK_EQ_X20 .Ls_len, 3
     cbz w0, 18f
+    bl .Lpipe_view_kind
+    cbz w0, 170f
+    bl .Lpeek_next_kind
+    cmp w0, #TOK_RPAREN
+    b.ne 170f
+    bl .Ladvance                // exact len(batch)
+    bl .Ladvance
+    EMIT 0xF85F83A0             // ldur x0, [x29, #-8]
+    b 172f
+170:
     bl .Lparse_expr
     mov w21, w0
     mov w0, #TOK_RPAREN

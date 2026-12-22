@@ -1118,7 +1118,8 @@ LxVariable:
     jne LxArgument
     cmpl $TOK_LPAREN,(%r14)
     je LxCall
-    callq Llookup
+    // LxBuffer declines virtual batches. Keep the checked scalar loop.
+    callq LlookupValue
     testl %eax,%eax
     js Lx_bail
     btq %rax,MOVED(%rbp)
@@ -1440,7 +1441,7 @@ LxLength:
     X_NEXT_IS(TOK_LPAREN)
     movq 8(%r14),%rax
     X_NEXT_IS(TOK_IDENT)
-    callq Llookup
+    callq LlookupValue
     testl %eax,%eax
     js Lx_bail
     btq %rax,MOVED(%rbp)

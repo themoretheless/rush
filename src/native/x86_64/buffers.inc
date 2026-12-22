@@ -318,7 +318,10 @@ LbufferLiteral:
     movl 16(%rsp),%r12d
     callq LtrackedTyped
     jmp 2f
-1:  callq LallocateBuffer
+1:  // At most 4095 elements. Patch the checked reservation's count
+    // directly, including both header cells for an untracked buffer.
+    callq Lreserve
+    callq LbufferHeader
 2:  BEGIN
     pushq %rax
     END
@@ -355,6 +358,12 @@ LliteralElement:
 3:  REQUIRE(TOK_RBRACKET)
     popq %rax
     movl %ebx,(%rax)
+    testl $RX_TRACK,FEATURES(%r13)
+    jnz 4f
+    addl $2,(%rax)
+    leal 24(,%rbx,8),%eax
+    callq LaccountReserve
+4:
     popq %rbx
     popq %r12
     BEGIN

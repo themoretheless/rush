@@ -4,6 +4,7 @@
 #include "periodic.inc"
 
 #define PIPE_RETS               3232
+#include "pipeline_windows.inc"
 
 .section __TEXT,__cstring,cstring_literals
 .Ls_pipe_cancel_type: .asciz "CancelToken"
@@ -126,6 +127,7 @@
     csel x1, x1, xzr, eq
     str x1, [sp, #216]
     str x21, [sp, #224]
+    str wzr, [sp, #PIPE_WINDOW]
     str wzr, [sp, #240]         // src_kind = 0 (range_iter)
     str wzr, [sp, #244]         // dst_ty = 0
     str wzr, [sp, #248]         // has_par = 0
@@ -160,31 +162,16 @@
     mov x0, #-1
     str x0, [sp, #3216]
 
+    str wzr, [sp, #PIPE_WINDOW]
     bl .Lpipe_arg               // w0 = source type
     cbz w20, 5f
     bl .Lpipe_tensor_type
     cbz w0, .Lpipe_err
     b 4f
 5:
-    bic w0, w0, #TY_CONST
-    cmp w0, #TY_I64_BUF
-    b.ne 1f
-    mov w20, #1
-    b 4f
-1:
-    cmp w0, #TY_F64_BUF
-    b.ne 2f
-    mov w20, #2
-    b 4f
-2:
-    cmp w0, #TY_U8_BUF
-    b.ne 3f
-    mov w20, #3
-    b 4f
-3:
-    cmp w0, #TY_F32_BUF
-    b.ne .Lpipe_err
-    mov w20, #4
+    bl .Lpipe_buffer_kind
+    cbz w0, .Lpipe_type_err
+    mov w20, w0
 4:
     str w20, [sp, #240]         // src_kind: 1=i64_buf, 2=f64_buf, 3=u8_buf, 4=f32_buf
     mov w0, #TOK_RPAREN
@@ -206,7 +193,7 @@
     mov x20, #0                 // nstages
     mov x21, #0                 // par_flag
     mov x22, #0                 // term_kind
-    b .Lpipe_stage_loop
+    b .Lpipe_window_begin
 
 // Check if token x0 is one of the 17 lazy pipeline stage identifiers -> w0 = 1/0
 .Lis_pipe_stage_name:
@@ -345,6 +332,7 @@
     str wzr, [sp, #3208]
     mov x0, #-1
     str x0, [sp, #3216]
+    str wzr, [sp, #PIPE_WINDOW]
     mov w20, #5
     str w20, [sp, #240]         // src_kind = 5 (Range)
 
@@ -708,6 +696,7 @@
     mov x25, x0                 // lambda param tok
     mov w0, #TOK_IDENT
     bl .Lexpect
+.Lpipe_lambda_arrow:
     mov w0, #TOK_FAT_ARROW
     bl .Lexpect
     ldr x26, [x19, #COMP_POS]   // body start tok idx
@@ -753,6 +742,12 @@
     mov w0, #TOK_RPAREN
     bl .Lexpect
 .Lpipe_term_after_rparen:
+    ldr w0, [sp, #PIPE_WINDOW]
+    cbz w0, 1f
+    cbnz x21, .Lpipe_err
+    ldr w0, [sp, #248]
+    cbnz w0, .Lpipe_err
+1:
     ldr x2, [x19, #COMP_NSPECS]
     cmp x2, #MAX_SPECS
     b.hs .Lpipe_err
@@ -804,6 +799,12 @@
     mov w3, #-1
     str w3, [x2, #0]            // cap 0: parent_slot = 0xFFFFFFFF (src data ptr)
     mov x3, #1
+    ldr w4, [sp, #PIPE_WINDOW]
+    cbz w4, 4f
+    mov w4, #-4
+    str w4, [x2, #16]           // cap 1: zip data or batch width
+    mov x3, #2
+4:
     str x3, [x19, #COMP_CAP_N]
 1:
     cmp x22, #7
@@ -881,6 +882,21 @@
     mov x0, #0
     mov w1, #TY_INT
     bl .Ladd_local              // slot 1
+    ldr w0, [sp, #PIPE_WINDOW]
+    cbz w0, 17f
+    cmp w0, #PIPE_BATCH
+    b.ne 16f
+    mov x0, #0                  // unnameable batch data
+    mov w1, #TY_INT
+    b 15f
+16:
+    cmp w0, #2
+    ccmp w0, #4, #4, ne
+    cset w1, eq                 // TY_FLOAT for f64/f32, TY_INT otherwise
+    ldr x0, [sp, #PIPE_ZIP_NAME]
+15:
+    bl .Ladd_local              // slot 2
+17:
     // Zero float_acc slot 1 once before loop: stur xzr, [x29, #-16] = 0xF81F03BF
     EMIT 0xF81F03BF
     cmp x22, #8
@@ -916,7 +932,15 @@
     str x0, [sp, #3216]
     EMIT 0x14000000             // b loop_end
 21:
-
+    ldr w0, [sp, #PIPE_WINDOW]
+    cbz w0, 22f
+    cmp w0, #PIPE_BATCH
+    b.eq .Lpipe_batch_item
+    EMIT 0xF9400689             // ldr x9, [x20, #8] (zip data)
+    ldr w0, [sp, #PIPE_WINDOW]
+    mov w1, #2
+    bl .Lpipe_load_buffer
+22:
     ldr w0, [sp, #240]
     cbnz w0, 1f
     // elem (slot 0) = x21: stur x21, [x29, #-8] = 0xF81F83B5
@@ -946,36 +970,14 @@
     mov w27, #TY_INT
     b 3f
 15:
-    cmp w0, #3
-    b.ne 2f
-    // ldrb w0, [x9, x21] = 0x38756920
-    EMIT 0x38756920
-    mov w27, #TY_INT
-    b 3f
-2:
-    cmp w0, #4
-    b.ne 21f
-    // ldr s0, [x9, x21, lsl #2] = 0xBC757920
-    EMIT 0xBC757920
-    // fcvt d0, s0 = 0x1E22C000
-    EMIT 0x1E22C000
-    // stur d0, [x29, #-8] = 0xFC1F83A0
-    EMIT 0xFC1F83A0
-    mov w27, #TY_FLOAT
+    mov w1, #0
+    bl .Lpipe_load_buffer
     b 4f
-21:
-    // ldr x0, [x9, x21, lsl #3] = 0xF8757920
-    EMIT 0xF8757920
-    ldr w0, [sp, #240]
-    cmp w0, #2
-    mov w0, #TY_INT
-    mov w1, #TY_FLOAT
-    csel w27, w1, w0, eq
 3:
     // stur x0, [x29, #-8] = 0xF81F83A0
     EMIT 0xF81F83A0
 4:
-
+.Lpipe_item_ready:
     mov x28, #0                 // n_filter_skips
     mov x0, #-1
     str x0, [sp, #232]          // early_exit_patch = -1
@@ -1002,6 +1004,15 @@
     str x5, [x3, #LOC_PTR_OFF]
     str w6, [x3, #LOC_LEN_OFF]
     str w27, [x3, #LOC_TY_OFF]
+    cbnz w0, 1f
+    ldr w4, [sp, #PIPE_WINDOW]
+    cmp w4, #PIPE_BATCH
+    b.ne 1f
+    ldr w4, [sp, #240]
+    mov w5, #(PIPE_VIEW_MARK | LOC_MOVED_BIT)
+    orr w5, w5, w4, lsl #4
+    str w5, [x3, #LOC_MUT_OFF]
+1:
 
     ldr x4, [x2, #STG_BODY_TOK_OFF]
     str x4, [x19, #COMP_POS]
@@ -1038,6 +1049,24 @@
     str w0, [sp, #3144]
     add x0, sp, #PIPE_RETS
     bl .Lland_returns_inside
+    ldr w0, [sp, #192]
+    cbnz w0, 1f
+    ldr w0, [sp, #PIPE_WINDOW]
+    cbz w0, 1f
+    // Both adapter parameters end here, even for a following fold.
+    ldr x3, [x19, #COMP_SCOPE_PTR]
+    str wzr, [x3, #LOC_MUT_OFF]
+    mov x4, #1
+    str x4, [x3, #(2*LOC_SIZE+LOC_HASH_OFF)]
+    str wzr, [x3, #(2*LOC_SIZE+LOC_LEN_OFF)]
+    bl .Lpeek_kind
+    cmp w0, #TOK_RPAREN
+    b.ne 2f
+    ldr w0, [sp, #3144]
+    cmp w0, #TY_FLOAT
+    b.ls 1f
+2:  RUSH_ERR ERR_TYPE_MISMATCH
+1:
     ldr w3, [sp, #3144]
     ldr x4, [sp, #200]
     cmp x4, #1                  // STG_MAP
@@ -1411,10 +1440,19 @@
 4:
     ldr w0, [sp, #240]
     cbz w0, 1f
+    ldr w0, [sp, #PIPE_WINDOW]
+    cbz w0, 2f
+    EMIT 0xA8C123E5             // ldp x5, x8, [sp], #16 (source, window)
+    ldr w0, [sp, #PIPE_WINDOW]
+    cmp w0, #PIPE_BATCH
+    b.eq 1f                     // retain descriptor to compute batch tails
+    b 3f
+2:
     EMIT 0xF84107E5             // ldr x5, [sp], #16 (src buf or range)
     ldr w0, [sp, #240]
     cmp w0, #5
     b.hs 1f                     // Range and Tensor descriptors
+3:
     EMIT 0xF94000A5             // ldr x5, [x5, #0] (buf.data)
 1:
 
@@ -1462,6 +1500,11 @@
     bl .Lemit
     b 7f
 9:
+    cmn w4, #4
+    b.ne 10f
+    EMIT 0xF90007E8             // str x8, [sp, #8] (window always cap 1)
+    b 7f
+10:
     add x2, x2, x3
     ldp w0, w2, [x2]            // slot and type in the parent
     mov w1, #9

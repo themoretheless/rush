@@ -1,0 +1,149 @@
+=== prefix: seq
+let a=i64_buf[1,2,4,8,16]
+=== prefix: packed
+mut bytes=u8_buf(32)
+mut a=u8_as_f32(bytes,0,3)
+a[0]=1.5
+a[1]=2.0
+a[2]=3.25
+=== case: zip_shorter_right | mode: jit_aot | prefix: seq | expect: 33
+buf_iter(a) | zip(i64_buf[10,20]) | map((x,y)=>x+y) | sum()
+=== case: zip_shorter_left | mode: jit_aot | prefix: seq | expect: 1
+mut dst=i64_buf[9,9,9]
+let n=buf_iter(i64_buf[5,8]) | zip(a) | map((x,y)=>x-y) | collect_into(dst)
+n==2 && dst[0]==4 && dst[1]==6 && dst[2]==9
+=== case: zip_empty | mode: jit_aot | prefix: seq | expect: 0
+let left=buf_iter(i64_buf(0)) | zip(a) | map((x,y)=>x+y) | count()
+let right=buf_iter(a) | zip(i64_buf(0)) | map((x,y)=>x+y) | count()
+left+right
+=== case: zip_mixed | mode: jit_aot | prefix: seq | expect: 13
+int(2.0*(buf_iter(a) | zip(f64_buf[1.5,2.0]) | map((x,y)=>x+y) | sum()))
+=== case: zip_packed_f32 | mode: jit_aot | prefix: packed | expect: 27
+int(2.0*(buf_iter(a) | zip(a) | map((x,y)=>x+y) | sum()))
+=== case: zip_bytes | mode: jit_aot | expect: 263
+buf_iter(u8_buf[1,2]) | zip(u8_buf[5,255]) | map((i,j)=>i+j) | sum()
+=== case: zip_capture_filter_fold | mode: jit_aot | prefix: seq | expect: 1
+let k=2
+let n=buf_iter(a) | zip(a) | map((x,y)=>x*k+y) | filter(v=>v>10) | fold(1,(s,x)=>s+x)
+n==85
+=== case: zip_shadow | mode: jit_aot | prefix: seq | expect: 102
+let y=40
+let n=buf_iter(a) | zip(a) | map((x,y)=>{let z=x+y;return z}) | sum()
+n+y
+=== case: zip_region | mode: jit_aot | expect: 14
+region {let a=i64_buf[1,2,4];buf_iter(a) | zip(a) | map((x,y)=>x+y) | sum()}
+=== case: zip_source_order | mode: jit_aot | expect: 1212
+fn src(mut log:i64_buf,k:int)->i64_buf {log[0]=log[0]*10+k;return i64_buf[1,2,3]}
+mut log=i64_buf(1)
+let n=buf_iter(src(log,1)) | zip(src(log,2)) | map((x,y)=>x+y) | sum()
+log[0]*100+n
+=== case: zip_first_effects | mode: jit_aot | prefix: seq | expect: 21
+mut log=i64_buf(1)
+let n=buf_iter(a) | zip(a) | map((x,y)=>{log[0]+=x+y;return x}) | first()
+log[0]*10+n
+=== case: windows_cancel | mode: jit_aot | expect: 42
+use math
+let ct=cancel_timeout(0)
+let a=i64_buf[1,2,3]
+let n=buf_iter(a) | zip(a) | map((x,y)=>x+y) | cancel(ct) | sum()
+let m=buf_iter(a) | batch(2) | map(b=>len(b)) | cancel(ct) | fold(42,(acc,x)=>acc+x)
+m+n
+=== case: batch_empty | mode: jit_aot | expect: 0
+buf_iter(i64_buf(0)) | batch(2) | map(b=>len(b)) | count()
+=== case: batch_tail | mode: jit_aot | prefix: seq | expect: 1
+mut dst=i64_buf[99,99,99,99]
+let n=buf_iter(a) | batch(2) | map(b=>len(b)*100+b[0]+b[1]) | collect_into(dst)
+n==3 && dst[0]==203 && dst[1]==212 && dst[2]==116 && dst[3]==99
+=== case: batch_dynamic_once | mode: jit_aot | expect: 15
+fn width(mut log:i64_buf)->int {log[0]+=1;return 2}
+mut log=i64_buf(1)
+let a=i64_buf[1,2,4]
+let n=buf_iter(a) | batch(width(log)) | map(b=>b[0]) | sum()
+log[0]*10+n
+=== case: batch_zero_negative | mode: jit_aot | prefix: seq | expect: 0
+let x=buf_iter(a) | batch(0) | map(b=>b[0]) | count()
+let y=buf_iter(a) | batch(-9223372036854775808) | map(b=>len(b)) | count()
+x+y
+=== case: batch_max_width | mode: jit_aot | prefix: seq | expect: 21
+buf_iter(a) | batch(9223372036854775807) | map(b=>len(b)+b[4]) | sum()
+=== case: batch_checked_index | mode: jit_aot | prefix: seq | expect: 0
+buf_iter(a) | batch(2) | map(b=>b[len(b)]+b[-1]+b[9223372036854775807]+b[-9223372036854775808]) | sum()
+=== case: batch_dynamic_index | mode: jit_aot | prefix: seq | expect: 26
+buf_iter(a) | batch(2) | map(b=>b[len(b)-1]) | sum()
+=== case: batch_loop | mode: jit_aot | prefix: seq | expect: 31
+buf_iter(a) | batch(2) | map(b=>{mut n=0;for i in 0..len(b){n+=b[i]} return n}) | sum()
+=== case: batch_width_one | mode: jit_aot | prefix: seq | expect: 62
+buf_iter(a) | batch(1) | map(b=>b[0]) | map(i=>i*2) | sum()
+=== case: batch_first_effects | mode: jit_aot | prefix: seq | expect: 21
+mut log=i64_buf(1)
+let n=buf_iter(a) | batch(2) | map(b=>{log[0]+=len(b);return b[0]}) | first()
+log[0]*10+n
+=== case: batch_packed_f32 | mode: jit_aot | prefix: packed | expect: 27
+int(4.0*(buf_iter(a) | batch(2) | map(b=>b[0]+b[1]) | sum()))
+=== case: batch_f64 | mode: jit_aot | expect: 9
+int(2.0*(buf_iter(f64_buf[1.0,2.0,3.5]) | batch(2) | map(b=>b[0]) | sum()))
+=== case: batch_bytes | mode: jit_aot | expect: 260
+buf_iter(u8_buf[255,1,5]) | batch(2) | map(b=>b[0]) | sum()
+=== case: batch_shadow | mode: jit_aot | prefix: seq | expect: 63
+buf_iter(a) | batch(2) | map(b=>buf_iter(a) | batch(2) | map(b=>b[0]) | sum()) | sum()
+=== case: batch_outer_name | mode: jit_aot | prefix: seq | expect: 61
+let b=40
+let n=buf_iter(a) | batch(2) | map(b=>b[0]) | sum()
+b+n
+=== case: batch_terminals | mode: jit_aot | prefix: seq | expect: 1
+let lo=buf_iter(a) | batch(2) | map(b=>b[0]) | min()
+let hi=buf_iter(a) | batch(2) | map(b=>b[0]) | max()
+let fst=buf_iter(a) | batch(2) | map(b=>b[0]) | first()
+let n=buf_iter(a) | batch(2) | map(b=>b[0]) | filter(x=>x>1) | count()
+lo==1 && hi==16 && fst==1 && n==2
+=== case: batch_region | mode: jit_aot | expect: 5
+region {let a=i64_buf[1,2,4];buf_iter(a) | batch(2) | map(b=>b[0]) | sum()}
+=== case: zip_not_buffer | mode: fail_both | prefix: seq
+buf_iter(a) | zip(3) | map((x,y)=>x+y) | sum()
+=== case: zip_duplicate_name | mode: fail_both | prefix: seq
+buf_iter(a) | zip(a) | map((x,x)=>x+x) | sum()
+=== case: zip_missing_map | mode: fail_both | prefix: seq
+buf_iter(a) | zip(a) | count()
+=== case: zip_single_name | mode: fail_both | prefix: seq
+buf_iter(a) | zip(a) | map(x=>x) | sum()
+=== case: zip_leak | mode: fail_both | prefix: seq
+buf_iter(a) | zip(a) | map((x,y)=>x+y) | map(z=>z+y) | sum()
+=== case: zip_bad_source | mode: fail_both | prefix: seq
+range_iter(0,3) | zip(a) | map((x,y)=>x+y) | sum()
+=== case: batch_bad_width | mode: fail_both | prefix: seq
+buf_iter(a) | batch(2.5) | map(b=>b[0]) | sum()
+=== case: batch_missing_map | mode: fail_both | prefix: seq
+buf_iter(a) | batch(2) | count()
+=== case: batch_return | mode: fail_both | prefix: seq
+buf_iter(a) | batch(2) | map(b=>{return b}) | count()
+=== case: batch_alias | mode: fail_both | prefix: seq
+buf_iter(a) | batch(2) | map(b=>{let escaped=b;return 1}) | sum()
+=== case: batch_slice | mode: fail_both | prefix: seq
+buf_iter(a) | batch(2) | map(b=>b[0..1]) | sum()
+=== case: batch_write | mode: fail_both | prefix: seq
+buf_iter(a) | batch(2) | map(b=>{b[0]=7;return 1}) | sum()
+=== case: batch_closure | mode: fail_both | prefix: seq
+buf_iter(a) | batch(2) | map(b=>{let f=()=>b[0];return f()}) | sum()
+=== case: batch_closure_len | mode: fail_both | prefix: seq
+buf_iter(a) | batch(2) | map(b=>{let f=()=>len(b);return f()}) | sum()
+=== case: batch_call | mode: fail_both
+fn consume(a:i64_buf)->int {return len(a)}
+buf_iter(i64_buf(4)) | batch(2) | map(b=>consume(b)) | sum()
+=== case: batch_bad_index | mode: fail_both | prefix: seq
+buf_iter(a) | batch(2) | map(b=>b[2.75]) | sum()
+=== case: batch_end_index | mode: fail_both | prefix: seq
+buf_iter(a) | batch(2) | map(b=>b[^1]) | sum()
+=== case: batch_combined | mode: fail_both | prefix: seq
+buf_iter(a) | batch(2) | zip(a) | map((i,j)=>i+j) | sum()
+=== case: batch_parallel | mode: fail_both | prefix: seq
+buf_iter(a) | batch(2) | map(b=>b[0]) | par_sum()
+=== case: zip_parallel | mode: fail_both | prefix: seq
+buf_iter(a) | zip(a) | map((x,y)=>x+y) | par(2,2) | count()
+=== case: zip_late_skip | mode: fail_both | prefix: seq
+buf_iter(a) | zip(a) | map((x,y)=>x+y) | skip(1) | sum()
+=== case: batch_late_take | mode: fail_both | prefix: seq
+buf_iter(a) | batch(2) | map(b=>b[0]) | take(1) | sum()
+=== case: batch_nested_capture | mode: fail_both | prefix: seq
+buf_iter(a) | batch(2) | map(b=>buf_iter(a) | batch(2) | map(c=>b[0]+c[0]) | sum()) | sum()
+=== case: batch_extra_expression | mode: fail_both | prefix: seq
+buf_iter(a) | batch(2) | map(b=>b[0],42) | sum()

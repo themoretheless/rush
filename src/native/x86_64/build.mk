@@ -128,6 +128,12 @@ test-alloc: $(BUILD)/bench-arena
 	check_allocations 'range_iter(0,42) | par_count()' 0; \
 	check_allocations 'let r=(0..84).step(2).rev();len(r)' 0; \
 	check_allocations '(0..84).step(2) | count()' 0; \
+	check_allocations 'let a=i64_buf[41,1];a[0]+a[1]' 0; \
+	check_allocations 'mut a=i64_buf(8);let b=i64_buf[a[2]+31,11];b[0]+b[1]' 0; \
+	check_allocations 'let a=i64_buf[10,20,30];let b=i64_buf[5,7];buf_iter(a)|zip(b)|map((x,y)=>x+y)|sum()' 0; \
+	check_allocations 'let a=i64_buf[10,17,29];buf_iter(a)|batch(2)|map(b=>len(b)+b[0])|sum()' 0; \
+	check_allocations 'let a=i64_buf[11,31];buf_iter(a)|batch(1)|map(x=>{let b=i64_buf[x[0]];return b[0]})|sum()' 8; \
+	check_allocations 'let a=i64_buf[11,31];buf_iter(a)|zip(a)|map((x,y)=>{mut b=i64_buf(1);b[0]=y;return b[0]})|sum()' 8; \
 	check_allocations '$(SCALAR_EXPR)' 0; \
 	check_allocations 'mut a=i64_buf(14);a[13]=a[13]+42;a[13]' 0; \
 	check_allocations 'mut a=i64_buf(15);a[14]=a[14]+42;a[14]' 0; \

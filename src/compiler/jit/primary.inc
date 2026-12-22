@@ -406,6 +406,8 @@
     b .Lp_user_call_resolved
 
 .Lp_ident_bracket:
+    bl .Lpipe_view_kind
+    cbnz w0, .Lpipe_view_index
     // Local variable indexing (e.g. arr[0]) takes precedence over buffer literals
     mov x0, x20
     bl .Lresolve_local

@@ -2,21 +2,31 @@
 // sides of a branch. Unknown counts and nested loops revoke the fast
 // path. Runtime reserve instructions always check the actual bound too.
 LboundedReserve:
+    callq LaccountReserve
+    jmp Lreserve
+
+// eax = bytes, including the descriptor. Buffer literals know this count
+// only at their closing bracket, after they have emitted Lreserve.
+LaccountReserve:
     testl $RX_LOCAL,FEATURES(%r13)
-    jz Lreserve
+    jz 2f
+    cmpl $0,STAGE_DEPTH(%rbp)  // a callback can run once per element
+    jne 3f
     movl LOCAL_TRIPS(%rbp),%ecx
     testl %ecx,%ecx
     jz 1f
     imull %ecx,%eax
-    jo Lallocate
+    jo 3f
 1:  addl %eax,LOCAL_BYTES(%rbp)
-    jc Lallocate
+    jc 3f
     cmpl $(LOCAL_SIZE-ARENA_DATA),LOCAL_BYTES(%rbp)
-    jbe Lreserve
+    jbe 2f
     cmpl $(LOCAL_EXTENT-ARENA_DATA),LOCAL_BYTES(%rbp)
-    ja Lallocate
+    ja 3f
     orl $RX_EXTENDED,FEATURES(%r13)
-    jmp Lreserve
+2:  retq
+3:  andl $~RX_LOCAL,FEATURES(%r13)
+    retq
 
 // Match the exact, half-open literal form accepted by Lfor. Only the
 // body repeats. The slot is armed after emitting the increment itself.

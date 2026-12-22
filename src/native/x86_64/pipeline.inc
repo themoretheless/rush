@@ -56,7 +56,6 @@ LrangePipeline:
     movl $TY_RANGE,%r12d
     jmp LpipelinePlan
 Lpipeline:
-    andl $~RX_LOCAL,FEATURES(%r13)
     GUARD
     pushq %rbx
     pushq LIVE(%rbp)
@@ -66,6 +65,7 @@ Lpipeline:
     addl $3,NSLOTS(%rbp)
     cmpl $TOK_IDENT,-STEP(%r14)
     je LpipelineBuffer
+    andl $~RX_LOCAL,FEATURES(%r13)
     // Literal-bounds compile-time periodic folding (zero loop emitted).
     cmpl $TOK_LPAREN,(%r14)
     jne 5f
@@ -138,8 +138,10 @@ LpipelineBuffer:
     REQUIRE(TOK_LPAREN)
     // LstdBuiltin matched the entire interned name before borrowing.
     cmpb $116,(%rdx)           // tensor_iter
-    je LtensorPipeline
-    callq Lexpr
+    jne 1f
+    andl $~RX_LOCAL,FEATURES(%r13)
+    jmp LtensorPipeline
+1:  callq Lexpr
     REQUIRE(TOK_RPAREN)
     andl $~TY_CONST,%r12d
     callq LpipelineValidateBuffer
@@ -313,6 +315,8 @@ Lstage:
     jb 3f
     cmpl $7,%eax
     ja 3f
+    testl $PIPE_WINDOW,48(%rsp)
+    jnz _rx_reject
     testl $PIPE_CONTROLS,48(%rsp)
     jnz LconfigStage
 3:
@@ -340,7 +344,12 @@ Lstage:
     jmp Lreduce
 1:
 LpipelineLambda:
-    andl $~RX_LOCAL,FEATURES(%r13) // callbacks may allocate per item
+    // Window loops have scalar stages only. LaccountReserve revokes
+    // RX_LOCAL on any per-item allocation under STAGE_DEPTH.
+    testl $PIPE_WINDOW,48(%rsp)
+    jnz 1f
+    andl $~RX_LOCAL,FEATURES(%r13)
+1:
     pushq %rax
     movq 8(%r14),%rax
     REQUIRE(TOK_IDENT)
@@ -388,6 +397,7 @@ LpipelineLambdaBody:
 LpipelineParameter:
     movq %rax,%rdx
     callq LstagePrivate
+LpipelineBinding:
     btsq %rax,LIVE(%rbp)
     movl %eax,%edi
     shll $4,%edi

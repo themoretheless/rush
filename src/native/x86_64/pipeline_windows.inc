@@ -60,7 +60,8 @@ LprepareWindow:
 2:
     END
     jmp LwindowBound
-9:  retq
+9:  andl $~RX_LOCAL,FEATURES(%r13)
+    retq
 LzipSource:
     callq Lexpr
     REQUIRE(TOK_RPAREN)
@@ -145,6 +146,12 @@ LbatchMap:
     REQUIRE(TOK_FAT_ARROW)
     // Only the scalar length occupies the named row. The negative type
     // tag prohibits treating it as a value, capture, or writable binding.
+    // Keep the owning stage depth in bits 16..30, so another pipeline
+    // lambda in this same compiler frame cannot capture the window.
+    movl STAGE_DEPTH(%rbp),%ecx
+    incl %ecx
+    shll $16,%ecx
+    orl %ecx,%r12d
     callq LpipelineParameter
     movq %rax,%rdx
     xchgq %rdx,(%rsp)
@@ -177,11 +184,20 @@ LbatchMap:
     callq Lstore
     jmp LpipelineLambdaBody
 
+LbatchScope:
+    movl SLOTS+TYPE(%rbp,%rdx),%edx
+    shrl $16,%edx
+    andl $0x7fff,%edx
+    cmpl STAGE_DEPTH(%rbp),%edx
+    jne _rx_reject
+    retq
 LbatchLength:
+    callq LbatchScope
     addq $(2*STEP),%r14
     xorl %r12d,%r12d
     jmp LloadSlot
 LbatchIndex:
+    callq LbatchScope
     REQUIRE(TOK_LBRACKET)
     pushq %rcx
     pushq %rax

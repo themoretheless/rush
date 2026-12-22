@@ -38,7 +38,10 @@ LstagePrivate:
     retq
 
 LstatefulStage:
+    testl $PIPE_WINDOW,48(%rsp)
+    jnz 1f
     andl $~RX_LOCAL,FEATURES(%r13)
+1:
     cmpl $TY_FLOAT,%r12d
     ja _rx_reject
     pushq %rax
@@ -136,7 +139,17 @@ LfoldStage:
     callq Lstore
     REQUIRE(TOK_RPAREN)
     REQUIRE(TOK_FAT_ARROW)
+    // A fold lambda nested in a stage has its own capture boundary.
+    pushq STAGE_DEPTH(%rbp)
+    testl $PIPE_WINDOW,72(%rsp)
+    jnz 2f
+    cmpl $0,STAGE_DEPTH(%rbp)
+    je 1f
+2:
+    incl STAGE_DEPTH(%rbp)
+1:
     callq Lexpr
+    popq STAGE_DEPTH(%rbp)
     REQUIRE(TOK_RPAREN)
     addq $8,%rsp
     popq %rax
@@ -147,12 +160,7 @@ LfoldStage:
 LstageBinding:
     movq 8(%r14),%rdx
     REQUIRE(TOK_IDENT)
-    btsq %rax,LIVE(%rbp)
-    movl %eax,%edi
-    shll $4,%edi
-    movq %rdx,SLOTS(%rbp,%rdi)
-    movl %r12d,SLOTS+TYPE(%rbp,%rdi)
-    retq
+    jmp LpipelineBinding
 
 // Use a separate seen bit instead of a numeric sentinel. The first
 // surviving item initializes the accumulator and empty inputs return zero.

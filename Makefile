@@ -305,6 +305,7 @@ test-x64: all
 test-pipelines: all
 	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/tensor_pipeline.cases
 	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/pipeline_par.cases
+	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/pipeline_windows.cases
 	$(BUILD)/rush --io tests/rush/harness.r -- $(BUILD) tests/cases/parallel_config.cases
 
 test-std: all $(LIBEXEC)/pkg $(LIBEXEC)/cabi test-pipelines
