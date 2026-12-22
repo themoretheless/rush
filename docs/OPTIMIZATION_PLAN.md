@@ -25,7 +25,7 @@
 | `std/` | Встроенные модули Rush (math, collections, linq, json, result) | аудит завершён (п.3.10-3.11) |
 | `packages/llm/` | LLM inference, attention, KV, sampling, RoPE | аудит завершён (п.3.3, 3.4, 3.5, 3.8, 3.9) |
 | `packages/gfx/` | 2D/3D графика, растризация, меши | аудит завершён (п.3.12) |
-| `packages/*` (http, json, yaml, serde, log, otlp, hub, airbug) | Прикладные библиотеки | не аудированы |
+| `packages/*` (http, json, yaml, serde, log, otlp, hub, airbug) | Прикладные библиотеки | [аудит N-26b](audit/rush/packages-2026-12-22.md), 8 пакетов |
 | `bench/` | Нативныеベンчи, Rust-stand, результаты | аудит пробелов завершён (раздел 5) |
 | `tools/pkg/` | Пакетный менеджер на Rust | не аудирован |
 | `include/rush.h` | Публичный C-ABI | не аудирован |
