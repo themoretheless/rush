@@ -21,7 +21,7 @@
 .Ls_e_thread:   .asciz "pthread_create or pthread_join failed\n"
 .Ls_e_heap:     .asciz "heap blocks left behind after dlclose\n"
 .Ls_e_keys:     .asciz "thread keys left behind after dlclose\n"
-.Ls_summary:    .asciz "40 reloads after warm-up: peak RSS grew by %.2f MiB, heap by %.2f MiB, thread keys by %lld\n"
+.Ls_summary:    .asciz "40 reloads after warm-up: peak RSS grew by %.2f MiB, heap by %lld blocks and %.2f MiB, thread keys by %lld\n"
 
 .section __TEXT,__const
 .align 2
@@ -233,15 +233,16 @@
     ldp x29, x30, [sp], #32
     ret
 
-// -> x0 = bytes the process holds in heap blocks. Resident memory does not
-// show a block that nobody has written to.
-.Lheap_bytes:
+// -> x0 = bytes and x1 = blocks the process holds in the heap. Resident memory
+// does not show a block that nobody has written to.
+.Lheap_use:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     mov x0, #0                     // all zones
     add x1, sp, #16                // malloc_statistics_t
     bl _malloc_zone_statistics
     ldr x0, [sp, #24]              // size_in_use
+    ldr w1, [sp, #16]              // blocks_in_use
     ldp x29, x30, [sp], #48
     ret
 
@@ -267,6 +268,7 @@ _main:
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #192]
+    str x25, [sp, #208]
 
     cmp w0, #2
     b.ge 1f
@@ -285,8 +287,9 @@ _main:
     b.ne .Lwarm
     mov x0, x19
     bl .Lthread_once
-    bl .Lheap_bytes
+    bl .Lheap_use
     mov x23, x0
+    mov x25, x1
     bl .Lnext_key
     mov x24, x0
 
@@ -306,9 +309,11 @@ _main:
     b.ne .Lmeas
     mov x0, x19
     bl .Lthread_once
-    bl .Lheap_bytes
+    bl .Lheap_use
     subs x23, x0, x23
     csel x23, xzr, x23, mi
+    subs x25, x1, x25
+    csel x25, xzr, x25, mi
     bl .Lnext_key
     sub x24, x0, x24
 
@@ -333,15 +338,17 @@ _main:
     add x0, x0, .Ls_summary@PAGEOFF
     // Apple arm64 passes every variadic argument on the stack
     sub sp, sp, #32
-    stp d0, d2, [sp]
-    str x24, [sp, #16]
+    str d0, [sp]
+    str x25, [sp, #8]
+    str d2, [sp, #16]
+    str x24, [sp, #24]
     bl _printf
     add sp, sp, #32
 
-    // One mebibyte over 40 reloads is less than any block kept per reload
-    // that would matter
-    cmp x23, #0x100, lsl #12
-    b.hi .Lerr_heap
+    // A block kept by every reload makes 40 of them, whatever its size. The
+    // allocator and the loader may hold on to a few of their own.
+    cmp x25, #20
+    b.hs .Lerr_heap
     cbnz x24, .Lerr_keys
 
     // Check growth <= 16 MiB (16777216)
@@ -350,6 +357,7 @@ _main:
     b.gt .Lerr_leak
 
     mov w0, #0
+    ldr x25, [sp, #208]
     ldp x23, x24, [sp, #192]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
