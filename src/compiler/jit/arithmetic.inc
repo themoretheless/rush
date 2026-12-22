@@ -218,6 +218,9 @@
 
     orr w9, w20, w21
     cmp w9, #TY_FLOAT
+    ccmp w2, #2, #0, eq
+    b.eq 92f                    // a remainder takes integers, as '%=' does
+    cmp w9, #TY_FLOAT
     b.ls 9f
     cbnz w2, 8f
     bic w9, w20, #TY_CONST

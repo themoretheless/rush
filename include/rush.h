@@ -62,6 +62,16 @@ typedef struct RushVec4Dot4 {
     double d3;
 } RushVec4Dot4;
 
+#if defined(__cplusplus)
+static_assert(sizeof(RushAsmResult) == 32, "RushAsmResult must be 32 bytes");
+static_assert(sizeof(RushAsmStr) == 8, "RushAsmStr header must be 8 bytes");
+static_assert(sizeof(RushVec4Dot4) == 32, "RushVec4Dot4 must be 32 bytes");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(RushAsmResult) == 32, "RushAsmResult must be 32 bytes");
+_Static_assert(sizeof(RushAsmStr) == 8, "RushAsmStr header must be 8 bytes");
+_Static_assert(sizeof(RushVec4Dot4) == 32, "RushVec4Dot4 must be 32 bytes");
+#endif
+
 /* Host callback signature for --code-mode tool dispatch. */
 typedef RushAsmStr *(*RushCodeModeHandler)(const char *tool,
                                            size_t      tool_len,
@@ -86,6 +96,9 @@ RushSession *rush_asm_session_new(const char *source, size_t len);
 int          rush_asm_session_run(RushSession *session, int64_t arg, int64_t *out);
 int          rush_asm_session_run_str(RushSession *session, const RushAsmStr *key, int64_t *out);
 void         rush_asm_session_free(RushSession *session);
+
+/* RUSH_ABI_VERSION of the linked library: compare it with the header's. */
+int          rush_abi_version(void);
 
 /* NEON / FMA f64x4 dot-product kernels. */
 double       rush_simd_vec4_dot(const double a[4], const double b[4]);

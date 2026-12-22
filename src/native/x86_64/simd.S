@@ -53,6 +53,12 @@ _rx_fma_call:
     vfmadd213sd %xmm2,%xmm1,%xmm0
     retq
 
+// int rush_abi_version(void): RUSH_ABI_VERSION of include/rush.h
+.globl _rush_abi_version
+_rush_abi_version:
+    movl $1,%eax
+    retq
+
 .globl _rush_simd_vec4_dot
 _rush_simd_vec4_dot:
     movl LfmaState(%rip),%eax

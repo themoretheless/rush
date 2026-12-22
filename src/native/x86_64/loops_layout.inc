@@ -67,7 +67,22 @@
 #define X_REG (X_WEIGHT + 4*V_COUNT)
 #define X_PREFER (X_REG + V_COUNT)       // register + 1 a result is wanted in
 #define X_PREFER_FLOAT (X_PREFER + 4)
-#define X_END (X_PREFER + 8)
+#define X_PINS (X_PREFER + 8)            // temporaries that hold arguments
+#define X_PINS_FLOAT (X_PINS + 4)
+// A function written out in place of its call. Its parameters are operands.
+#define X_INLINE (X_PINS + 8)            // parameters + 1 while its body is read
+#define X_ARGS (X_INLINE + 8)
+#define ARG_LIMIT 4
+#define ARG_NAME 0
+#define ARG_KIND 8
+#define ARG_TYPE 12
+#define ARG_VALUE 16
+#define ARG_SIZE 24
+#define X_CALLS (X_ARGS + ARG_LIMIT*ARG_SIZE)   // 1 = a function was written out
+#define X_FUSED_CODE (X_CALLS + 4)       // 1 = the code needs FMA3
+#define X_FIXUPS (X_CALLS + 8)           // relocations in front of the loop
+#define X_REFS (X_CALLS + 16)            // slots whose references are checked
+#define X_END (X_CALLS + 24)
 #define X_SIZE ((X_END + 15) & -16)
 #define O_KIND 0
 #define O_TYPE 4

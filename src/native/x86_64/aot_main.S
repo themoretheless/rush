@@ -14,6 +14,11 @@ _main:
     cmpl $(RUSH_MAX_WORKERS-1),%ecx
     ja Lerror
     movl %eax,_rx_workers(%rip)
+    pushq %rdi
+    pushq %rsi
+    callq _rx_fma_state         // loops choose their version by it
+    popq %rsi
+    popq %rdi
     // Match the ARM64 startup even when invoked via PATH or a symlink.
     // Use process-owned storage for the canonical executable name.
     movl %edi,8(%rsp)

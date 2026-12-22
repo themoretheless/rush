@@ -456,12 +456,14 @@ LxFuse:
     cmpl $TOK_MINUS,%eax
     jne 8f
     // Without the instruction the first version stays. An ahead-of-time
-    // program finds out where it runs, so it stays there as well.
-1:  testl $RX_EMIT,FEATURES(%r13)
-    jnz Lx_bail
+    // program keeps both and finds out where it runs (LxSelect).
+1:  movl $1,X_FUSED_CODE(%rbx)
+    testl $RX_EMIT,FEATURES(%r13)
+    jnz 1f
     callq _rx_fma_state
     cmpl $2,%eax
     jne Lx_bail
+1:
     movq X_PSTART(%rbx),%r15
     movl X_PMASK(%rbx),%eax
     movl %eax,X_FFREE(%rbx)
@@ -1102,6 +1104,10 @@ LxGroup:
 
 LxVariable:
     movq -8(%r14),%rax
+    cmpl $0,X_INLINE(%rbx)
+    jne LxArgument
+    cmpl $TOK_LPAREN,(%r14)
+    je LxCall
     callq Llookup
     testl %eax,%eax
     js Lx_bail
@@ -1112,6 +1118,8 @@ LxVariable:
     movl SLOTS+TYPE(%rbp,%rdx),%r12d
     cmpl $TY_FLOAT,%r12d
     jbe LxSlot
+    cmpl $TOK_DOT,(%r14)
+    je LxReadField
     cmpl $TOK_LBRACKET,(%r14)
     jne Lx_bail
     NEXT
@@ -1122,11 +1130,279 @@ LxVariable:
     popq %rcx
     popq %rdi
     jmp LxReadElement
-// eax = slot of type r12d: a plain buffer that was there before the loop,
-// whose data and length therefore never change in it. r12d loses TY_CONST.
+// rax = a name in a function written out in place: one of its parameters
+LxArgument:
+    movl X_INLINE(%rbx),%ecx
+    leaq X_ARGS(%rbx),%rsi
+1:  decl %ecx
+    jz Lx_bail
+    cmpq %rax,ARG_NAME(%rsi)
+    je 2f
+    addq $ARG_SIZE,%rsi
+    jmp 1b
+2:  movl ARG_KIND(%rsi),%eax
+    movl ARG_TYPE(%rsi),%r12d
+    movq ARG_VALUE(%rsi),%rdx
+    cmpl $K_MEM,%eax
+    jne 3f
+    pushq %rdx
+    movl %edx,%eax
+    callq LxTouch
+    popq %rdx
+    movl $K_MEM,%eax
+3:  retq
+
+// A call of a function that is nothing but one expression over parameters
+// of declared types int and float: the expression takes its place. rax =
+// the name, cursor at the parenthesis.
+#define CALL_COUNT (ARG_LIMIT*ARG_SIZE)
+#define CALL_FN (CALL_COUNT+8)
+#define CALL_PARAM (CALL_FN+8)
+#define CALL_SIZE (CALL_PARAM+8)
+LxCall:
+    cmpq STACK_FLOOR(%r13),%rsp
+    jbe Lx_bail
+    movq %rax,%rdx
+    callq Llookup
+    testl %eax,%eax
+    jns Lx_bail
+    movq -8(%r14),%rdx
+    callq LfindFn
+    testq %rax,%rax
+    jz Lx_bail
+    movzbl F_ASYNC(%rax),%ecx
+    orb F_LAMBDA(%rax),%cl
+    orb F_VIRTUAL(%rax),%cl
+    orq F_TPARAMS(%rax),%rcx
+    jnz Lx_bail
+    movl $1,X_CALLS(%rbx)
+    subq $CALL_SIZE,%rsp
+    movq %rax,CALL_FN(%rsp)
+    movq $0,CALL_COUNT(%rsp)
+    NEXT
+    cmpl $TOK_RPAREN,(%r14)
+    je 2f
+1:  cmpq $ARG_LIMIT,CALL_COUNT(%rsp)
+    jae Lx_bail
+    callq LxExpr
+    callq LxValue
+    imulq $ARG_SIZE,CALL_COUNT(%rsp),%rcx
+    movl %eax,ARG_KIND(%rsp,%rcx)
+    movl %r12d,ARG_TYPE(%rsp,%rcx)
+    movq %rdx,ARG_VALUE(%rsp,%rcx)
+    incq CALL_COUNT(%rsp)
+    cmpl $TOK_COMMA,(%r14)
+    jne 2f
+    NEXT
+    jmp 1b
+2:  X_NEXT_IS(TOK_RPAREN)
+    movq CALL_FN(%rsp),%rax
+    movzwl F_COUNT(%rax),%ecx
+    cmpq CALL_COUNT(%rsp),%rcx
+    jne Lx_bail
+    movq F_PARAMS(%rax),%rax
+    movq %rax,CALL_PARAM(%rsp)
+    // Names and types: name ':' int or float, then ',' or ')'
+    xorl %ecx,%ecx
+3:  cmpq CALL_COUNT(%rsp),%rcx
+    je 6f
+    pushq %rcx
+    movq CALL_PARAM+8(%rsp),%rdi
+    addq $(4*STEP),CALL_PARAM+8(%rsp)
+    imulq $ARG_SIZE,%rcx,%rcx
+    leaq 8(%rsp,%rcx),%rsi
+    cmpl $TOK_IDENT,(%rdi)
+    jne Lx_bail
+    cmpl $TOK_COLON,STEP(%rdi)
+    jne Lx_bail
+    movq 8(%rdi),%rax
+    movq %rax,ARG_NAME(%rsi)
+    movl (3*STEP)(%rdi),%eax
+    cmpl $TOK_COMMA,%eax
+    je 4f
+    cmpl $TOK_RPAREN,%eax
+    jne Lx_bail
+4:  movl (2*STEP)(%rdi),%ecx
+    subl $TK_INT_CAST,%ecx
+    cmpl $1,%ecx
+    ja Lx_bail
+    cmpl ARG_TYPE(%rsi),%ecx
+    je 5f
+    testl %ecx,%ecx
+    jz Lx_bail
+    movl ARG_KIND(%rsi),%eax
+    movq ARG_VALUE(%rsi),%rdx
+    xorl %r12d,%r12d
+    pushq %rsi
+    callq LxToFloat
+    popq %rsi
+    movl %eax,ARG_KIND(%rsi)
+    movl %r12d,ARG_TYPE(%rsi)
+    movq %rdx,ARG_VALUE(%rsi)
+5:  popq %rcx
+    incq %rcx
+    jmp 3b
+    // The temporaries among them are not to be computed in
+6:  xorl %r8d,%r8d
+    leaq X_ARGS(%rbx),%rdi
+    movq %rsp,%rsi
+    movl $(ARG_LIMIT*ARG_SIZE/8),%ecx
+    rep movsq
+    leaq X_ARGS(%rbx),%rsi
+7:  cmpq CALL_COUNT(%rsp),%r8
+    je 9f
+    movl ARG_KIND(%rsi),%eax
+    movl ARG_TYPE(%rsi),%ecx
+    movq ARG_VALUE(%rsi),%rdx
+    callq LxIsTemp
+    jnc 8f
+    shll $2,%ecx                // integers, or floats four bytes on
+    btrl %edx,X_ITEMPS(%rbx,%rcx)
+    btsl %edx,X_PINS(%rbx,%rcx)
+8:  addq $ARG_SIZE,%rsi
+    incl %r8d
+    jmp 7b
+9:  incl %r8d
+    movl %r8d,X_INLINE(%rbx)
+    movq CALL_FN(%rsp),%rax
+    pushq %r14
+    movq F_BODY(%rax),%r14
+    X_NEXT_IS(TOK_LBRACE)
+    cmpl $TOK_KW_RETURN,(%r14)
+    jne 1f
+    NEXT
+1:  callq LxExpr
+    callq LxValue
+    cmpl $TOK_SEMI,(%r14)
+    jne 2f
+    NEXT
+2:  cmpl $TOK_RBRACE,(%r14)
+    jne Lx_bail
+    popq %r14
+    movl $0,X_INLINE(%rbx)
+    movq CALL_FN(%rsp),%rcx
+    movl F_DECLARED(%rcx),%ecx
+    cmpl $-1,%ecx
+    je 3f
+    cmpl %r12d,%ecx
+    je 3f
+    cmpl $TY_FLOAT,%ecx
+    jne Lx_bail
+    callq LxToFloat
+    // Give the arguments back, except for one that is the result
+3:  movq CALL_COUNT(%rsp),%r8
+    movq %rsp,%rsi
+4:  decl %r8d
+    js 6f
+    cmpl $K_REG,ARG_KIND(%rsi)
+    jne 5f
+    movl ARG_TYPE(%rsi),%ecx
+    movq ARG_VALUE(%rsi),%rdi
+    shll $2,%ecx
+    btrl %edi,X_PINS(%rbx,%rcx)
+    jnc 5f
+    btsl %edi,X_ITEMPS(%rbx,%rcx)
+    btsl %edi,X_IFREE(%rbx,%rcx)
+    cmpl $K_REG,%eax
+    jne 5f
+    cmpl %edi,%edx
+    jne 5f
+    cmpl %r12d,ARG_TYPE(%rsi)
+    jne 5f
+    btrl %edi,X_IFREE(%rbx,%rcx)
+5:  addq $ARG_SIZE,%rsi
+    jmp 4b
+6:  addq $CALL_SIZE,%rsp
+    retq
+
+// A number in a structure that was there before the loop. The structure
+// stays where it is and its fields stay in memory: another variable may
+// refer to the same one.
+LxReadField:
+    callq LxField
+    pushq %rdi
+    pushq %r9
+    testl %r12d,%r12d
+    jnz 1f
+    callq LxTemp
+    movl $OP_LOAD,%r8d
+    jmp 2f
+1:  callq LxTempFloat
+    movl $OP_FLOAD,%r8d
+2:  movl %eax,%esi
+    popq %r9
+    popq %rax
+    callq LxStructure
+    callq LxFieldOp
+    movl %esi,%edx
+    movl $K_REG,%eax
+    retq
+// eax = slot of a structure of type r12d, cursor at the dot -> edi = the
+// slot, r9d = offset of the field, r12d = its type, int or float
+LxField:
+    btq %rax,X_LIVE(%rbx)
+    jnc Lx_bail
+    btsq %rax,X_REFS(%rbx)
+    pushq %rax
+    NEXT
+    cmpl $TOK_IDENT,(%r14)
+    jne Lx_bail
+    movl %r12d,%edi
+    andl $~TY_CONST,%edi
+    subl $TY_STRUCT_BASE,%edi
+    cmpl NSTRUCTS(%r13),%edi
+    jae Lx_bail
+    imull $STRUCT_SIZE,%edi,%edi
+    leaq STRUCTS(%r13,%rdi),%rdi
+    cmpl $0,ST_KIND(%rdi)
+    jne Lx_bail
+    movq 8(%r14),%rdx
+    NEXT
+    // Anything but a field, such as a method, is left to the first version
+    xorl %eax,%eax
+1:  cmpl ST_COUNT(%rdi),%eax
+    jae Lx_bail
+    movl %eax,%ecx
+    shll $4,%ecx
+    cmpq ST_FIELDS(%rdi,%rcx),%rdx
+    je 2f
+    incl %eax
+    jmp 1b
+2:  movl ST_FIELDS+8(%rdi,%rcx),%r12d
+    cmpl $TY_FLOAT,%r12d
+    ja Lx_bail
+    leal 8(,%rax,8),%r9d
+    popq %rdi
+    retq
+// eax = slot of a structure -> edi = register that points to it. Keeps esi,
+// r8d and r9d.
+LxStructure:
+    pushq %rsi
+    pushq %r8
+    callq LxSlot
+    movl %edx,%edi
+    cmpl $K_REG,%eax
+    je 1f
+    movl $2,%esi
+    pushq %r9
+    callq LxLoad
+    popq %r9
+    movl $2,%edi
+1:  popq %r8
+    popq %rsi
+    retq
+// eax = slot of type r12d: a buffer, string or array of numbers that was
+// there before the loop, whose data and length therefore never change in
+// it. r12d loses TY_CONST.
 LxBuffer:
     andl $~TY_CONST,%r12d
     cmpl $TY_F32_BUF,%r12d
+    je 1f
+    cmpl $TY_STR,%r12d
+    je 1f
+    cmpl $ARRAY_BASE,%r12d
+    je 1f
+    cmpl $(ARRAY_BASE+TY_FLOAT),%r12d
     je 1f
     cmpl $TY_I64_BUF,%r12d
     jb Lx_bail
@@ -1134,6 +1410,7 @@ LxBuffer:
     ja Lx_bail
 1:  btq %rax,X_LIVE(%rbx)
     jnc Lx_bail
+    btsq %rax,X_REFS(%rbx)
     pushq %rax
     addl $V_DATA,%eax
     callq LxTouch
@@ -1148,6 +1425,8 @@ LxIndex:
     X_NEXT_IS(TOK_RBRACKET)
     retq
 LxLength:
+    cmpl $0,X_INLINE(%rbx)
+    jne Lx_bail
     X_NEXT_IS(TOK_LPAREN)
     movq 8(%r14),%rax
     X_NEXT_IS(TOK_IDENT)
@@ -1199,6 +1478,7 @@ LxHeaderOp:
 // jump past the access if it is out of range. -> edi = register of the
 // data, eax = the short jump. Uses rcx and rdx of the generated code.
 LxCheck:
+    movl %edi,%r11d
     movzbl X_REG+V_LEN(%rbx,%rdi),%edx
     cmpl $V_NONE,%edx
     je 1f
@@ -1218,14 +1498,28 @@ LxCheck:
     movl $(OP_W|0x3b),%r8d
     callq LxHeaderOp
     pushq %rsi
-    BEGIN
-    movq BUF_DATA(%rdx),%rdx
-    END
+    callq LxData
     popq %rsi
     movl $2,%edi
 2:  movb $0x73,(%r15)
     addq $2,%r15
     movq %r15,%rax
+    retq
+// rdx = header of the buffer in slot r11d -> its first element. The flags
+// of the bounds check have to survive this.
+LxData:
+    shll $4,%r11d
+    movl SLOTS+TYPE(%rbp,%r11),%r11d
+    andl $~TY_CONST,%r11d
+    cmpl $TY_STR,%r11d
+    je 1f
+    BEGIN
+    movq BUF_DATA(%rdx),%rdx
+    END
+    retq
+1:  BEGIN
+    leaq 8(%rdx),%rdx           // a string follows its length
+    END
     retq
 // The short jump rax ends here
 LxPast:
@@ -1251,6 +1545,8 @@ LxReadElement:
     cmpl $TY_F64_BUF,%ecx
     je 1f
     cmpl $TY_F32_BUF,%ecx
+    je 1f
+    cmpl $(ARRAY_BASE+TY_FLOAT),%ecx
     je 1f
     callq LxTemp
     pushq %rax
@@ -1281,7 +1577,27 @@ LxReadElement:
     pushq %rax
     callq LxElementOp
     popq %rax
+    cmpl $ARRAY_BASE,16(%rsp)
+    jb 3f
+    // Out of range an array gives the value it was made with
+    movb $0xeb,(%r15)
+    addq $2,%r15
+    pushq %r15
     callq LxPast
+    movl 16(%rsp),%edx
+    movl $K_MEM,%eax
+    movl $2,%esi
+    callq LxLoad
+    movl $2,%edi
+    movl 8(%rsp),%esi
+    movl $BUF_INIT,%r9d
+    movl $OP_LOAD,%r8d
+    testl %r12d,%r12d
+    jz 25f
+    movl $OP_FLOAD,%r8d
+25: callq LxFieldOp
+    popq %rax
+3:  callq LxPast
     popq %rsi
     addq $16,%rsp
     popq %rdx

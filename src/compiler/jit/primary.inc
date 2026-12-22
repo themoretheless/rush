@@ -13,58 +13,37 @@
     str x28, [sp, #80]
 
     bl .Lpeek_kind
+    // A number. Letters right after its last digit are a unit it cannot have.
     cmp w0, #TOK_INT
-    b.ne 1f
+    ccmp w0, #TOK_FLOAT, #4, ne
+    b.ne 2f
+    mov w22, w0
     bl .Lcur_tok
     mov x21, x0
-    ldr x20, [x0, #TOK_VAL_OFF]
+    ldr x20, [x0, #TOK_VAL_OFF] // the integer, or ieee754 bits
     bl .Ladvance
     bl .Lcur_tok
     ldr w9, [x0, #TOK_KIND_OFF]
     cmp w9, #TOK_IDENT
-    b.ne .Lp_int_ok
+    b.ne 1f
     ldr x10, [x21, #TOK_PTR_OFF]
     ldr w11, [x21, #TOK_LEN_OFF]
     add x10, x10, x11
     ldr x12, [x0, #TOK_PTR_OFF]
     cmp x10, x12
-    b.ne .Lp_int_ok
+    b.ne 1f
     RUSH_ERR ERR_NUM_SUFFIX
-    mov w0, #TY_INT
-    mov w1, #0
-    b .Lp_done
-.Lp_int_ok:
-    mov w0, #0                  // x0
-    mov x1, x20
-    bl .Lemit_mov64
     mov w0, #TY_INT
     mov w1, #0
     b .Lp_done
 1:
-    cmp w0, #TOK_FLOAT
-    b.ne 2f
-    bl .Lcur_tok
-    mov x21, x0
-    ldr x20, [x0, #TOK_VAL_OFF] // ieee754 bits
-    bl .Ladvance
-    bl .Lcur_tok
-    ldr w9, [x0, #TOK_KIND_OFF]
-    cmp w9, #TOK_IDENT
-    b.ne .Lp_flt_ok
-    ldr x10, [x21, #TOK_PTR_OFF]
-    ldr w11, [x21, #TOK_LEN_OFF]
-    add x10, x10, x11
-    ldr x12, [x0, #TOK_PTR_OFF]
-    cmp x10, x12
-    b.ne .Lp_flt_ok
-    RUSH_ERR ERR_NUM_SUFFIX
-    mov w0, #TY_FLOAT
-    mov w1, #0
-    b .Lp_done
-.Lp_flt_ok:
-    mov w0, #0
+    mov w0, #0                  // x0
     mov x1, x20
     bl .Lemit_mov64
+    cmp w22, #TOK_INT
+    mov w0, #TY_INT
+    mov w1, #0
+    b.eq .Lp_done
     // fmov d0, x0 = 0x9E670000
     EMIT 0x9E670000
     mov w0, #TY_FLOAT

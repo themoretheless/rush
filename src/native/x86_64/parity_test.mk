@@ -41,6 +41,9 @@ LINK_PARITY_IMAGE = \
 
 # The default gate checks acceptance. The longer replay also verifies the
 # reviewed source hash before running the recorded JIT and AOT programs.
+# After editing a recorded test, `make ARCH=x86_64 test-parity-files
+# ACCEPT_SOURCES=1` runs all of them and stores the new hashes if they pass.
+ACCEPT_SOURCES ?= 0
 .PHONY: test-parity test-parity-exec test-parity-files
 test-all: test-parity
 test-parity test-parity-exec test-parity-files: $(BUILD)/rush docs/audit/rush/x86_64-parity.tsv $(BUILD)/aot_main.o $(BUILD)/librush_asm.a
@@ -60,7 +63,9 @@ test-parity test-parity-exec test-parity-files: $(BUILD)/rush docs/audit/rush/x8
 	    fi; \
 	    test "$@" != test-parity || continue; \
 	    case "$$run" in jit|jit+aot) ;; *) echo "Unverified $$name"; exit 1;; esac; \
-	    printf '%s  %s\n' "$$sha" "$$src" | shasum -a 256 -c -s || { echo "Source changed in $$suite $$name"; exit 1; }; \
+	    printf '%s  %s\n' "$$sha" "$$src" | shasum -a 256 -c -s || { \
+	        test "$(ACCEPT_SOURCES)" = 1 || { echo "Source changed in $$suite $$name: see ACCEPT_SOURCES in $(XDIR)/parity_test.mk"; exit 1; }; \
+	        printf '%s\t%s\t%s\n' "$$suite" "$$name" "$$(shasum -a 256 <"$$src" | cut -d' ' -f1)" >>"$$dir/accepted"; }; \
 	    if test -s "$$dir/args"; then set -- "$$@" -- $$(cat "$$dir/args"); fi; \
 	    rc=0; "$<" $$flags "$$@" </dev/null >"$$dir/out" 2>"$$dir/error" || rc=$$?; \
 	    if test "$$rc" != "$$(cat "$$dir/rc")" || ! cmp -s "$$dir/expected" "$$dir/out"; then \
@@ -78,6 +83,11 @@ test-parity test-parity-exec test-parity-files: $(BUILD)/rush docs/audit/rush/x8
 	    fi; aot=$$((aot+1)); if test "$$flags" = --code-mode; then unset RUSH_CODE_INPUT RUSH_TOOL_MOCK; fi; \
 	done <"$$dir/list"; test "$$total" -gt 0; \
 	if test "$@" != test-parity; then test "$$jit" = "$$total"; test "$$aot" = "$$total"; echo "Native x86_64 verified $$jit JIT and $$aot AOT results"; fi; \
+	if test -s "$$dir/accepted"; then \
+	    awk -F '\t' -v OFS='\t' 'NR==FNR { sum[$$1 FS $$2]=$$3; next } ($$1 FS $$2) in sum { $$6=sum[$$1 FS $$2] } { print }' \
+	        "$$dir/accepted" docs/audit/rush/x86_64-parity.tsv >"$$dir/table"; \
+	    cp "$$dir/table" docs/audit/rush/x86_64-parity.tsv; cut -f1,2 "$$dir/accepted" | sed 's/^/Accepted /'; \
+	fi; \
 	echo "Native x86_64 --check accepted $$ok/$$total positive cases including standalone checks"
 
 .PHONY: test-workspace

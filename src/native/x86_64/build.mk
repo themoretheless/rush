@@ -150,8 +150,8 @@ $(BUILD)/short-runtime.o: $(XDIR)/runtime.S | $(BUILD)
 	$(XCC) -Isrc/compiler -MMD -MP -DSHORT_CODE=4096 -DSHORT_FNS=2 -c $< -o $@
 $(BUILD)/rush-small: $(subst $(BUILD)/runtime.o,$(BUILD)/short-runtime.o,$(CLI_OBJECTS))
 	$(XCC) -Wl,-dead_strip $^ -o $@
-.PHONY: test-code-window test-explain
-test-all: test-code-window test-explain
+.PHONY: test-code-window
+test-all: test-code-window test-explain test-tables test-comptime-scan
 test-code-window: $(BUILD)/rush $(BUILD)/rush-small
 	@set -eu; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
 	body=$$(awk 'BEGIN {for(i=0;i<185;i++)printf "b[0];"}'); \
@@ -162,12 +162,7 @@ test-code-window: $(BUILD)/rush $(BUILD)/rush-small
 	    cmp "$$dir/full" "$$dir/short"; \
 	done
 
-test-explain: $(BUILD)/rush
-	@set -eu; for code in $$(awk '/^\.Ld_c_e/ { gsub(/"/,"",$$3); print $$3 }' src/compiler/diagnostic_strings.inc); do \
-	    "$<" --explain "$$code" | grep -qF "error[$$code]:"; \
-	done; \
-	rc=0; "$<" --explain E999 >/dev/null 2>&1 || rc=$$?; test "$$rc" = 1
-
+include $(XDIR)/shared_test.mk
 include $(XDIR)/parity_test.mk
 include $(XDIR)/cross_parity.mk
 include $(XDIR)/package.mk

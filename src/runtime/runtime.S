@@ -51,6 +51,10 @@ _g_arena_ovf_dirty:  .quad 0
 _g_arena_ovf_list:   .quad 0
 _g_arena_ovf_pool:   .quad 0
 _g_arena_ovf_pool_n: .quad 0
+.p2align 3
+_g_scope_pool_head:  .quad 0
+_g_scope_pool_cnt:   .long 0
+_g_scope_pool_lock:  .long 0
 .p2align 4
 _g_empty_buf_zero:  .quad 0, 0
 _g_empty_buf:       .quad _g_empty_buf_zero, 0, 0, 0
@@ -753,6 +757,7 @@ _rush_pool_shutdown:
 .Lps_free:
     bl _rush_fiber_pool_shutdown
     bl _rush_arena_ovf_shutdown
+    bl _rush_scope_pool_shutdown
     adrp x9, _g_deques_ptr@PAGE
     ldr x0, [x9, _g_deques_ptr@PAGEOFF]
     bl _free
@@ -940,9 +945,33 @@ _rush_scope_enter:
     mov x29, sp
     stp x19, x20, [sp, #16]
     mov x19, x0                 // prev_group
+    adrp x0, _g_scope_pool_lock@PAGE
+    add x0, x0, _g_scope_pool_lock@PAGEOFF
+    bl _os_unfair_lock_lock
+    adrp x9, _g_scope_pool_head@PAGE
+    add x9, x9, _g_scope_pool_head@PAGEOFF
+    ldr x20, [x9]
+    cbz x20, .Lse_miss
+    ldr x10, [x20, #0]
+    str x10, [x9]
+    adrp x9, _g_scope_pool_cnt@PAGE
+    add x9, x9, _g_scope_pool_cnt@PAGEOFF
+    ldr w10, [x9]
+    sub w10, w10, #1
+    str w10, [x9]
+    adrp x0, _g_scope_pool_lock@PAGE
+    add x0, x0, _g_scope_pool_lock@PAGEOFF
+    bl _os_unfair_lock_unlock
+    b .Lse_init
+.Lse_miss:
+    adrp x0, _g_scope_pool_lock@PAGE
+    add x0, x0, _g_scope_pool_lock@PAGEOFF
+    bl _os_unfair_lock_unlock
     mov x0, #GRP_SIZE
     bl _malloc
     mov x20, x0
+.Lse_init:
+    mov x0, x20
     bl _rush_group_init
     str x19, [x20, #GRP_PREV_OFF]
     mov x0, x20
@@ -961,9 +990,63 @@ _rush_scope_leave:
     mov x0, x19
     bl _rush_group_free_tasks
     ldr x20, [x19, #GRP_PREV_OFF]
+    adrp x0, _g_scope_pool_lock@PAGE
+    add x0, x0, _g_scope_pool_lock@PAGEOFF
+    bl _os_unfair_lock_lock
+    adrp x9, _g_scope_pool_cnt@PAGE
+    add x9, x9, _g_scope_pool_cnt@PAGEOFF
+    ldr w10, [x9]
+    cmp w10, #64
+    b.hs .Lsl_free
+    add w10, w10, #1
+    str w10, [x9]
+    adrp x9, _g_scope_pool_head@PAGE
+    add x9, x9, _g_scope_pool_head@PAGEOFF
+    ldr x10, [x9]
+    str x10, [x19, #0]
+    str x19, [x9]
+    adrp x0, _g_scope_pool_lock@PAGE
+    add x0, x0, _g_scope_pool_lock@PAGEOFF
+    bl _os_unfair_lock_unlock
+    b .Lsl_ret
+.Lsl_free:
+    adrp x0, _g_scope_pool_lock@PAGE
+    add x0, x0, _g_scope_pool_lock@PAGEOFF
+    bl _os_unfair_lock_unlock
     mov x0, x19
     bl _free
+.Lsl_ret:
     mov x0, x20
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+.globl _rush_scope_pool_shutdown
+_rush_scope_pool_shutdown:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    adrp x0, _g_scope_pool_lock@PAGE
+    add x0, x0, _g_scope_pool_lock@PAGEOFF
+    bl _os_unfair_lock_lock
+    adrp x9, _g_scope_pool_head@PAGE
+    add x9, x9, _g_scope_pool_head@PAGEOFF
+    ldr x19, [x9]
+    str xzr, [x9]
+    adrp x9, _g_scope_pool_cnt@PAGE
+    add x9, x9, _g_scope_pool_cnt@PAGEOFF
+    str wzr, [x9]
+    adrp x0, _g_scope_pool_lock@PAGE
+    add x0, x0, _g_scope_pool_lock@PAGEOFF
+    bl _os_unfair_lock_unlock
+.Lsps_loop:
+    cbz x19, .Lsps_done
+    ldr x20, [x19, #0]
+    mov x0, x19
+    bl _free
+    mov x19, x20
+    b .Lsps_loop
+.Lsps_done:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
@@ -3770,3 +3853,4 @@ _rush_asm_u8_write_int:
 .section __DATA,__mod_term_func,mod_term_funcs
 .p2align 3
     .quad _rush_arena_ovf_shutdown
+    .quad _rush_scope_pool_shutdown

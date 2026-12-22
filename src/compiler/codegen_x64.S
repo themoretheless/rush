@@ -2280,6 +2280,16 @@
     bl .Lx_puts
     b 1b
 
+// Shifts and '&' take integers: a float here is an error, not its bits
+.Lx_int_only:
+    ldr x9, [x19, #XG_LAST_SID]
+    cmp x9, #XG_F64
+    b.ne 1f
+    mov x9, #1
+    str x9, [x19, #XG_ERR]
+1:
+    ret
+
 .Lx_parse_shift:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
@@ -2296,6 +2306,7 @@
     ret
 2:
     mov w20, w0
+    bl .Lx_int_only
     bl .Lx_adv
     mov w0, #2
     bl .Lx_peek_imm32
@@ -2329,6 +2340,7 @@
     add x0, x0, .Lx_push_rax@PAGEOFF
     bl .Lx_puts
     bl .Lx_parse_add
+    bl .Lx_int_only
     mov x9, #-1
     str x9, [x19, #XG_LAST_SID]
     cmp w20, #TOK_SHL
@@ -2352,6 +2364,7 @@
     mov w0, #TOK_AMP
     bl .Lx_match
     cbz w0, 9f
+    bl .Lx_int_only
     mov w0, #2
     bl .Lx_peek_imm32
     cbz w0, 15f
@@ -2390,6 +2403,7 @@
     add x0, x0, .Lx_push_rax@PAGEOFF
     bl .Lx_puts
     bl .Lx_parse_shift
+    bl .Lx_int_only
     adrp x0, .Lx_pop_rcx@PAGE
     add x0, x0, .Lx_pop_rcx@PAGEOFF
     bl .Lx_puts

@@ -263,7 +263,7 @@ Lpack:
 Lcompare:
     subl $TOK_EQEQ,%eax
     cmpl $5,%eax
-    ja _rx_reject
+    ja LtypeError               // % & ^ << >> take integers
     movzbl (%rdx,%rax),%edx
     BEGIN
     .byte 0x0f

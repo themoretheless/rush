@@ -487,9 +487,7 @@ LloopBody:
     popq %rax
     testq %rdi,%rdi
     jz 4f
-    cmpl FIXUP_COUNT(%r13),%eax
-    jne 4f
-    callq LxReplace
+    callq LxReplace             // eax = relocations in front of the loop
 4:  xorl %eax,%eax
     callq Lint
     movl $0,DEAD(%rbp)

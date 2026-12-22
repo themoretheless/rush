@@ -91,8 +91,40 @@ LlexDone:
     xorl %eax,%eax
     leave
     retq
+// rbx = first letter of the suffix. Give it a token of its own, so that
+// the report points at it.
 LnumSuffixError:
     movl $ERR_NUM_SUFFIX,ERR_CODE(%r13)
+    cmpq $0,STD_TOKENS(%r13)
+    jne LlexError
+    cmpq %r15,%r14
+    jae LlexError
+    movq %rbx,%rax
+    subq SOURCE(%r13),%rax
+    xorl %edx,%edx
+1:  movzbl (%rbx,%rdx),%ecx
+    leal -48(%rcx),%esi
+    cmpl $9,%esi
+    jbe 2f
+    cmpl $95,%ecx
+    je 2f
+    orl $32,%ecx
+    subl $97,%ecx
+    cmpl $25,%ecx
+    ja 3f
+2:  incl %edx
+    cmpl $257,%edx
+    jb 1b
+3:  shll $SOURCE_BITS,%edx
+    orl %eax,%edx
+    movq %r14,%rcx
+    subq TOKENS(%r13),%rcx
+    shrq $1,%rcx
+    addq SPANS(%r13),%rcx
+    movl %edx,(%rcx)
+    movl $0,4(%rcx)
+    movl $TOK_IDENT,(%r14)
+    movq %r14,ERR_TOKEN(%r13)
     jmp LlexError
 LlexError:
     movl $-1,%eax

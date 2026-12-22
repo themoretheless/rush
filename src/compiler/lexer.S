@@ -553,13 +553,17 @@ _rush_lex:
     b.eq 1f
     sub w13, w12, #'0'
     cmp w13, #1
-    b.hi .Lnum_rad_done
+    b.hi 2f
     lsl x10, x10, #1
     orr x10, x10, x13
     add x14, x14, #1
 1:
     add x9, x9, #1
     b .Lnum_bin_loop
+2:
+    cmp w13, #9
+    b.ls .Llex_err_free
+    b .Lnum_rad_done
 
 .Lnum_hex:
     // Hexadecimal integer literal: 0x[0-9a-fA-F_]+

@@ -108,6 +108,28 @@ LxElementOp:
     incq %r15
 1:  retq
 
+// The same on the word at [edi + r9d]
+LxFieldOp:
+    callq LxRoom
+    callq LxPrefixes
+    cmpl $8,%edi
+    jb 1f
+    orl $1,%ecx
+1:  callq LxOpcode
+    movl %esi,%ecx
+    andl $7,%ecx
+    andl $7,%edi
+    leal 0x80(%rdi,%rcx,8),%ecx
+    movb %cl,(%r15)
+    incq %r15
+    cmpl $4,%edi                // rsp and r12 need a second byte
+    jne 2f
+    movb $0x24,(%r15)
+    incq %r15
+2:  movl %r9d,(%r15)
+    addq $4,%r15
+    retq
+
 // Integer operation esi (ALU_*) with the constant r9d on operand eax:edx
 LxAluConst:
     movslq %r9d,%rcx
@@ -216,7 +238,10 @@ LxTemp:
 3:
     btrl %eax,%ecx
     movl %ecx,X_IFREE(%rbx)
-    xorl X_ITEMPS(%rbx),%ecx
+    notl %ecx
+    movl X_ITEMPS(%rbx),%edx
+    orl X_PINS(%rbx),%edx
+    andl %edx,%ecx
     popcntl %ecx,%ecx
     cmpl X_IUSED(%rbx),%ecx
     jbe 1f
@@ -234,7 +259,10 @@ LxTempFloat:
 3:
     btrl %eax,%ecx
     movl %ecx,X_FFREE(%rbx)
-    xorl X_FTEMPS(%rbx),%ecx
+    notl %ecx
+    movl X_FTEMPS(%rbx),%edx
+    orl X_PINS_FLOAT(%rbx),%edx
+    andl %edx,%ecx
     popcntl %ecx,%ecx
     cmpl X_FUSED(%rbx),%ecx
     jbe 1f

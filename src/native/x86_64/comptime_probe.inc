@@ -1,9 +1,12 @@
 // A false positive in comments only reserves space. The expander
 // recognizes complete tokens. Never read beyond the caller's span.
+// Precondition: r12 >= 8 (the sole caller guards with `cmpq $8,%r12`
+// in runtime.S before calling); the -7 end pointer below relies on it.
 .const
 .p2align 4
-// 'c' xor 'm' = 0x0e and 'd' xor 'r' = 0x16. Mask the two
-// differing bits before testing all sixteen possible starting bytes.
+// 'c' xor 'm' = 0x0e and 'd' xor 'r' = 0x16; those two XORs differ in
+// bits 0x18, so mask 0xe7 (~0x18) clears exactly the differing bits and
+// the shared value 0x0e & 0xe7 = 0x06 matches both candidates.
 LctMask:  .fill 16,1,0xe7
 LctValue: .fill 16,1,0x06
 .text

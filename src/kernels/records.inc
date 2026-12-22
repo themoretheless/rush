@@ -357,13 +357,60 @@ _rush_asm_u8_count_records:
 
 .Lrc_empty:
     ldr x4, [x0, #BUF_DATA_OFF]
+    add x16, x4, x1
+    dup v16.16b, w2
     mov x0, #0
-.Lrc_delim:
+    cmp x1, #64
+    b.lo .Lrc_empty_small
+    .p2align 4
+.Lrc_empty64:
+    ldr q17, [x4]
+    ldr q18, [x4, #16]
+    ldr q19, [x4, #32]
+    ldr q20, [x4, #48]
+    add x4, x4, #64
+    cmeq v17.16b, v17.16b, v16.16b
+    cmeq v18.16b, v18.16b, v16.16b
+    cmeq v19.16b, v19.16b, v16.16b
+    cmeq v20.16b, v20.16b, v16.16b
+    ushr v17.16b, v17.16b, #7
+    ushr v18.16b, v18.16b, #7
+    add v17.16b, v17.16b, v18.16b
+    ushr v19.16b, v19.16b, #7
+    ushr v20.16b, v20.16b, #7
+    add v17.16b, v17.16b, v19.16b
+    add v17.16b, v17.16b, v20.16b
+    addv b17, v17.16b
+    umov w7, v17.b[0]
+    add x0, x0, x7
+    sub x1, x1, #64
+    cmp x1, #64
+    b.hs .Lrc_empty64
+    b .Lrc_empty_small
+.Lrc_empty_small:
+    cmp x1, #16
+    b.lo .Lrc_empty_tail
+.Lrc_empty16:
+    ldr q17, [x4], #16
+    cmeq v17.16b, v17.16b, v16.16b
+    ushr v17.16b, v17.16b, #7
+    addv b17, v17.16b
+    umov w7, v17.b[0]
+    add x0, x0, x7
+    sub x1, x1, #16
+    cmp x1, #16
+    b.hs .Lrc_empty16
+    b .Lrc_empty_tail
+.Lrc_empty_tail:
+    cbz x1, .Lrc_empty_end
+.Lrc_empty_byte:
     ldrb w5, [x4], #1
     cmp w5, w2
     cinc x0, x0, eq
     subs x1, x1, #1
-    b.ne .Lrc_delim
+    b.ne .Lrc_empty_byte
+.Lrc_empty_end:
+    ldrb w5, [x16, #-1]
     cmp w5, w2
     cinc x0, x0, ne
     ret

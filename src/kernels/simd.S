@@ -150,6 +150,13 @@ _rush_simd_scan_ident:
     mov x0, x2
     ret
 
+// int rush_abi_version(void): RUSH_ABI_VERSION of include/rush.h
+.globl _rush_abi_version
+.p2align 2
+_rush_abi_version:
+    mov w0, #1
+    ret
+
 // double _rush_simd_vec4_dot(const double *a, const double *b)
 .globl _rush_simd_vec4_dot
 _rush_simd_vec4_dot:
