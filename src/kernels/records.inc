@@ -1,3 +1,4 @@
+#include "object_format.inc"
 #include "buffer_ranges.inc"
 // u8_count_records(buf, end, separator, needle) counts records containing the
 // needle, once per record, over buf[0..min(end, buf.len)]. A separator ends
@@ -5,8 +6,7 @@
 // Keys containing the separator cannot match. Empty keys match every record.
 
 .p2align 4
-.globl _rush_asm_u8_count_records
-_rush_asm_u8_count_records:
+RUSH_ENTRY(rush_asm_u8_count_records)
     IO_SPAN .Lrc_invalid, x0, x9, x4, 0, x0
     cmp x3, #0
     b.le .Lrc_invalid

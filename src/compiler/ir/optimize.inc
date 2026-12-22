@@ -3,7 +3,7 @@
 // give every floating node the cheapest block that still dominates its uses.
 // =========================================================================
 
-// x0 = node address -> x0 = the (up to four) values it reads, packed as u16.
+// x0 = node address -> x0 = the first four values it reads, packed as u16.
 // A select reads the operands of its compare: flags never outlive one node.
 // A call writes constants into the argument registers itself. Phi operands
 // belong to the edges and are not listed. Gaps are zero. Uses x9, x10.
@@ -11,14 +11,14 @@
     ldrb w9, [x0, #N_OP]
     ldr x10, [x0, #N_A]
     cmp w9, #IR_PHI
-    b.eq 1f
+    b.eq .Lir_no_operands
     cmp w9, #IR_CALL
-    b.eq 3f
+    b.eq .Lir_call_operands
     cmp w9, #IR_SELECT
     mov x0, x10
     b.eq 2f
     ret
-1:
+.Lir_no_operands:
     mov x0, #0
     ret
 2:
@@ -28,7 +28,12 @@
     lsr x10, x10, #16
     orr x0, x9, x10, lsl #32
     ret
-3:
+
+// Argument positions 5..8 are zero unless this is a wide call.
+.Lir_call_tail:
+    ldr x10, [x0, #N_E]
+    cbz x10, .Lir_no_operands
+.Lir_call_operands:
     mov w0, #4
 4:
     and x9, x10, #0xFFFF
@@ -42,15 +47,6 @@
     subs w0, w0, #1
     b.ne 4b
     mov x0, x10
-    ret
-
-// x0 = node address -> x0 = its fifth operand unless that is a constant
-.Lir_operand5:
-    ldrh w9, [x0, #N_E]
-    IR_NODE x10, x9
-    ldrb w10, [x10, #N_OP]
-    cmp w10, #IR_FCONST
-    csel x0, xzr, x9, ls
     ret
 
 // Same for the terminator of the block at x0; constants to return need no register
@@ -150,13 +146,7 @@
     bl .Lir_resolve
     strh w0, [x22, x23]
 81:
-    add w23, w23, #2
-    cmp w23, #N_D
-    b.ls 8b
-    ldrh w0, [x22, #N_E]
-    cbz w0, 9f
-    bl .Lir_resolve
-    strh w0, [x22, #N_E]
+    IR_NEXT_OPERAND w23, x22, 8b, 9f
 9:
     add w20, w20, #1
     b 7b
@@ -294,7 +284,7 @@
     mov x20, x0
     bl .Lir_use_packed
     mov x0, x22
-    bl .Lir_operand5
+    bl .Lir_call_tail
     mov x20, x0
     bl .Lir_use_packed
     b 8b
@@ -421,7 +411,7 @@
     bl .Lir_among
     b.eq 9f
     mov x0, x23
-    bl .Lir_operand5
+    bl .Lir_call_tail
     bl .Lir_among
     b.eq 9f
     b 1b
@@ -1031,7 +1021,7 @@
     mov x24, x0
     bl .Lir_need_packed
     mov x0, x21
-    bl .Lir_operand5
+    bl .Lir_call_tail
     mov x24, x0
     bl .Lir_need_packed
     b 12b

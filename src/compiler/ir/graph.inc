@@ -4,7 +4,8 @@
 // the block later.
 // =========================================================================
 
-// New node: w0 = first word (op | ty << 8 | aux << 16), x1 = operands, x2 = imm -> w0 = id
+// New node: w0 = first word (op | ty << 8 | aux << 16), x1 = operands, x2 = imm
+// -> w0 = id, x11 = node address
 .Lir_node:
     ldr x9, [x28, #IR_NNODES]
     cmp x9, #IR_MAX_NODES
@@ -16,8 +17,7 @@
     str wzr, [x11, #N_BLK]
     stp x1, x2, [x11, #N_A]
     stp xzr, xzr, [x11, #N_HNEXT]
-    stp xzr, xzr, [x11, #N_START]
-    strh wzr, [x11, #N_E]
+    stp xzr, xzr, [x11, #N_START] // interval and second operand word
     mov w0, w9
     ret
 

@@ -5,6 +5,89 @@
 
 #define PIPE_RETS               3232
 
+.section __TEXT,__cstring,cstring_literals
+.Ls_pipe_cancel_type: .asciz "CancelToken"
+.section __TEXT,__text,regular,pure_instructions
+.p2align 2
+
+// Native code dereferences fields at fixed offsets. Require the embedded
+// std type, its field layout and the exact recursive parent type.
+.Lpipe_cancel_type:
+    mov w5, #6
+    b .Lpipe_std_type
+.Lpipe_tensor_type:
+    mov w5, #5
+.Lpipe_std_type:
+    bic w6, w0, #TY_CONST
+    sub w0, w6, #TY_STRUCT_BASE
+    ldr x1, [x19, #COMP_NSTRUCTS]
+    cmp x0, x1
+    b.hs 9f
+    add x2, x19, #COMP_STRUCTS_OFF
+    add x2, x2, x0, lsl #11
+    ldr x3, [x2, #SDEF_BODY_TOK_OFF]
+    ldr x4, [x19, #COMP_USER_TOK]
+    cmp x3, x4
+    b.hs 9f
+    ldr w3, [x2, #SDEF_NFIELDS_OFF]
+    cmp w3, w5
+    b.ne 9f
+#define PIPE_FIELD(index, ty) \
+    ldr w3, [x2, #(SDEF_FIELDS_OFF + (index)*SFLD_SIZE + SFLD_TY_OFF)] ; \
+    bic w3, w3, #TY_CONST ; cmp w3, ty ; b.ne 9f
+    cmp w5, #6
+    b.eq 1f
+    ldr w3, [x2, #SDEF_IS_CONST_OFF]
+    cbz w3, 9f
+    PIPE_FIELD(0, TY_F64_BUF)
+    PIPE_FIELD(1, TY_I64_BUF)
+    PIPE_FIELD(2, TY_I64_BUF)
+    PIPE_FIELD(3, TY_INT)
+    PIPE_FIELD(4, TY_INT)
+    ldr w3, [x2, #SDEF_LEN_OFF]
+    cmp w3, #6
+    b.ne 9f
+    ldr x0, [x2, #SDEF_PTR_OFF]
+    adrp x1, .Ls_tensor_type@PAGE
+    add x1, x1, .Ls_tensor_type@PAGEOFF
+    mov x2, #6
+    b .Lbytes_eq
+1:
+    PIPE_FIELD(0, TY_INT)
+    PIPE_FIELD(1, TY_INT)
+    PIPE_FIELD(2, TY_INT)
+    PIPE_FIELD(3, w6)
+    PIPE_FIELD(4, TY_INT)
+    PIPE_FIELD(5, TY_INT)
+#undef PIPE_FIELD
+    ldr w3, [x2, #SDEF_LEN_OFF]
+    cmp w3, #11
+    b.ne 9f
+    ldr x0, [x2, #SDEF_PTR_OFF]
+    adrp x1, .Ls_pipe_cancel_type@PAGE
+    add x1, x1, .Ls_pipe_cancel_type@PAGEOFF
+    mov x2, #11
+    b .Lbytes_eq
+9:  mov w0, #0
+    ret
+
+// An outer break/continue would skip the pops of live pipeline operands.
+// Nested loops still install their own targets. A return unwinds the frame.
+.Lpipe_arg:
+    ldr x9, [x19, #COMP_LOOP_PATCH_PTR]
+    cbz x9, .Lparse_expr
+    stp x9, x30, [sp, #-16]!
+    str xzr, [x19, #COMP_LOOP_PATCH_PTR]
+    bl .Lparse_expr
+    ldp x9, x30, [sp], #16
+    str x9, [x19, #COMP_LOOP_PATCH_PTR]
+    ret
+
+.Lpipe_bound_type:
+    RUSH_ERR ERR_TYPE_MISMATCH
+    mov w0, #TY_INT
+    b .Lpipe_source_done       // the stage frame has not been allocated yet
+
 .Lparse_pipeline_after_range:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
@@ -14,15 +97,15 @@
     ldr x20, [x19, #COMP_POS]
     ldr x21, [x19, #COMP_MAIN_LEN]
     // Parse start, end and push onto stack
-    bl .Lparse_expr
+    bl .Lpipe_arg
     bl .Lemit_auto_await
-    mov w0, #TY_INT
+    cbnz w0, .Lpipe_bound_type
     bl .Lemit_push
     mov w0, #TOK_COMMA
     bl .Lexpect
-    bl .Lparse_expr
+    bl .Lpipe_arg
     bl .Lemit_auto_await
-    mov w0, #TY_INT
+    cbnz w0, .Lpipe_bound_type
     bl .Lemit_push
     mov w0, #TOK_RPAREN
     bl .Lexpect
@@ -45,9 +128,9 @@
     str x21, [sp, #224]
     str wzr, [sp, #240]         // src_kind = 0 (range_iter)
     str wzr, [sp, #244]         // dst_ty = 0
-    str xzr, [sp, #248]         // par_tok = 0
+    str wzr, [sp, #248]         // has_par = 0
     str wzr, [sp, #252]         // dst_cap_slot = 0
-    str xzr, [sp, #3200]        // ct_tok = 0
+    str xzr, [sp, #3200]        // has_cancel = 0
     str wzr, [sp, #3208]        // ct_cap_slot = 0
     mov x0, #-1
     str x0, [sp, #3216]         // ct_exit_patch = -1
@@ -60,6 +143,7 @@
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x20, x21, [sp, #16]
+    mov w20, w0                 // 6 for Tensor, 0 for a typed buffer
     sub sp, sp, #PIPE_RETS
     sub sp, sp, #RETS_SIZE
     stp x22, x23, [sp, #0]
@@ -69,14 +153,19 @@
 
     str xzr, [sp, #216]
     str wzr, [sp, #244]
-    str xzr, [sp, #248]
+    str wzr, [sp, #248]
     str wzr, [sp, #252]
     str xzr, [sp, #3200]
     str wzr, [sp, #3208]
     mov x0, #-1
     str x0, [sp, #3216]
 
-    bl .Lparse_expr             // w0 = buf ty
+    bl .Lpipe_arg               // w0 = source type
+    cbz w20, 5f
+    bl .Lpipe_tensor_type
+    cbz w0, .Lpipe_err
+    b 4f
+5:
     bic w0, w0, #TY_CONST
     cmp w0, #TY_I64_BUF
     b.ne 1f
@@ -101,6 +190,8 @@
     mov w0, #TOK_RPAREN
     bl .Lexpect
 
+    cmp w20, #6
+    b.eq .Lpipe_descriptor
     // Push buf, start=0, end=buf.len onto JIT stack
     mov w0, #TY_INT
     bl .Lemit_push
@@ -248,7 +339,7 @@
 
     str xzr, [sp, #216]
     str wzr, [sp, #244]
-    str xzr, [sp, #248]
+    str wzr, [sp, #248]
     str wzr, [sp, #252]
     str xzr, [sp, #3200]
     str wzr, [sp, #3208]
@@ -257,15 +348,23 @@
     mov w20, #5
     str w20, [sp, #240]         // src_kind = 5 (Range)
 
-    // Push r, start=0, end=range_len(r) onto JIT stack
+.Lpipe_descriptor:
+    // Both sources keep the original descriptor in capture zero.
+    // Compute the exclusive bound once, before any parallel dispatch.
     mov w0, #TY_INT
     bl .Lemit_push
     EMIT 0xD2800000             // mov x0, #0
     mov w0, #TY_INT
     bl .Lemit_push
     EMIT 0xF9400BE0             // ldr x0, [sp, #16] (r)
-    adrp x0, _rush_jit_range_len@GOTPAGE
+    cmp w20, #6
+    b.ne 1f
+    adrp x0, _rush_jit_tensor_count@GOTPAGE
+    ldr x0, [x0, _rush_jit_tensor_count@GOTPAGEOFF]
+    b 2f
+1:  adrp x0, _rush_jit_range_len@GOTPAGE
     ldr x0, [x0, _rush_jit_range_len@GOTPAGEOFF]
+2:
     bl .Lemit_pure_call_abs
     mov w0, #TY_INT
     bl .Lemit_push
@@ -427,25 +526,38 @@
     mov w2, #3
     bl .Ltok_eq
     cbz w0, 140f
-    ldr x0, [x19, #COMP_POS]
-    str x0, [sp, #248]          // par_tok
-    str xzr, [sp, #216]
-    mov w27, #1                 // paren depth
+    // Parse configuration in source order, even for serial terminals.
+    // The two 16-byte bound slots each have a spare word. skip/take
+    // change only the bounds. A preceding cancel adds one slot above them.
+    ldr w0, [sp, #248]
+    cbnz w0, .Lpipe_err
+    mov w0, #1
+    str w0, [sp, #248]
+    str xzr, [sp, #216]         // never fold away argument effects
+    bl .Lpipe_arg               // threads
+    cbnz w0, .Lpipe_type_err
+    bl .Lemit_push
+    mov w0, #TOK_COMMA
+    bl .Lexpect
+    cbnz w0, .Lpipe_err
+    bl .Lpipe_arg               // chunk
+    cbnz w0, .Lpipe_type_err
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    cbnz w0, .Lpipe_err
+    EMIT 0xF84107E1             // ldr x1, [sp], #16 (threads)
+    ldr x0, [sp, #3200]
+    cbnz x0, 141f
+    EMIT 0xF90007E1             // str x1, [sp, #8]
+    EMIT 0xF9000FE0             // str x0, [sp, #24]
+    b .Lpipe_stage_loop
 141:
-    cbz w27, .Lpipe_stage_loop
-    bl .Lpeek_kind
-    cbz w0, .Lpipe_err
-    cmp w0, #TOK_LPAREN
-    b.ne 142f
-    add w27, w27, #1
-    b 143f
-142:
-    cmp w0, #TOK_RPAREN
-    b.ne 143f
-    sub w27, w27, #1
-143:
-    bl .Ladvance
-    b 141b
+    EMIT 0xF9000FE1             // str x1, [sp, #24]
+    EMIT 0xF90017E0             // str x0, [sp, #40]
+    b .Lpipe_stage_loop
+.Lpipe_type_err:
+    RUSH_ERR ERR_TYPE_MISMATCH
+    b .Lpipe_err
 140:
     mov x0, x23
     adrp x1, .Ls_cancel@PAGE
@@ -453,11 +565,25 @@
     mov w2, #6
     bl .Ltok_eq
     cbz w0, 147f
-    ldr x0, [x19, #COMP_POS]
-    str x0, [sp, #3200]         // ct_tok
+    // Preserve the order of cancel(expr) and par(expr,expr). The last
+    // cancellation token remains active if the stage is repeated.
     str xzr, [sp, #216]
-    mov w27, #1
-    b 141b
+    bl .Lpipe_arg
+    bl .Lpipe_cancel_type
+    cbz w0, .Lpipe_type_err
+    mov w0, #TOK_RPAREN
+    bl .Lexpect
+    cbnz w0, .Lpipe_err
+    ldr x0, [sp, #3200]
+    cbnz x0, 142f
+    mov x0, #1
+    str x0, [sp, #3200]
+    mov w0, #TY_INT
+    bl .Lemit_push
+    b .Lpipe_stage_loop
+142:
+    EMIT 0xF90003E0             // str x0, [sp] (replace cancellation token)
+    b .Lpipe_stage_loop
 147:
     mov x0, x23
     adrp x1, .Ls_fold@PAGE
@@ -467,7 +593,7 @@
     cbz w0, 1470f
     cmp x20, #8
     b.hs .Lpipe_err
-    bl .Lparse_expr             // init
+    bl .Lpipe_arg               // init
     cmp w0, #TY_INT
     b.eq 1480f
     cmp w0, #TY_FLOAT
@@ -520,7 +646,7 @@
     mov w2, #12
     bl .Ltok_eq
     cbz w0, .Lpipe_err
-    bl .Lparse_expr             // dst buf
+    bl .Lpipe_arg               // dst buf
     cmp w0, #TY_I64_BUF
     b.eq 15f
     cmp w0, #TY_F64_BUF
@@ -540,28 +666,39 @@
 
 .Lpipe_skip_take:
     cbnz x20, .Lpipe_err        // must appear before map/filter
-    bl .Lparse_expr
+    bl .Lpipe_arg
+    cbnz w0, .Lpipe_type_err
     mov w0, #TOK_RPAREN
     bl .Lexpect
+    cbnz w0, .Lpipe_err
     str xzr, [sp, #216]         // disable literal range folding
+    ldr x0, [sp, #3200]
+    cbz x0, 7f
+    EMIT 0xF84107E3             // ldr x3, [sp], #16 (temporarily lift cancel)
+7:
     // Clamp x0 = max(x0, 0): cmp x0, #0; csel x0, x0, xzr, gt
     EMIT 0xF100001F
     EMIT 0x9A9FC000
     // ldr x1, [sp, #0] (end); ldr x2, [sp, #16] (start)
     EMIT 0xF94003E1
     EMIT 0xF9400BE2
-    // add x2, x2, x0; cmp x2, x1
-    EMIT 0x8B000042
-    EMIT 0xEB01005F
+    // Adding a nonnegative count may exceed INT64_MAX. Force LT false
+    // on overflow so both operations clamp to end, never a negative index.
+    EMIT 0xAB000042             // adds x2, x2, x0
+    EMIT 0xFA417040             // ccmp x2, x1, #0, vc
     cbnz w24, 8f
     // skip: csel x2, x2, x1, lt; str x2, [sp, #16]
     EMIT 0x9A81B042
     EMIT 0xF9000BE2
-    b .Lpipe_stage_loop
+    b 9f
 8:
     // take: csel x1, x2, x1, lt; str x1, [sp, #0]
     EMIT 0x9A81B041
     EMIT 0xF90003E1
+9:
+    ldr x0, [sp, #3200]
+    cbz x0, .Lpipe_stage_loop
+    EMIT 0xF81F0FE3             // str x3, [sp, #-16]! (restore cancel)
     b .Lpipe_stage_loop
 
 .Lpipe_capture_lambda:
@@ -790,6 +927,16 @@
     // ldr x9, [x20, #0] = 0xF9400289 (env[0] = buf.data or RushAsmRange*)
     EMIT 0xF9400289
     ldr w0, [sp, #240]
+    cmp w0, #6
+    b.ne 16f
+    EMIT 0xAA0903E0             // mov x0, x9 (Tensor)
+    EMIT 0xAA1503E1             // mov x1, x21 (logical index)
+    adrp x0, _rush_jit_tensor_at@GOTPAGE
+    ldr x0, [x0, _rush_jit_tensor_at@GOTPAGEOFF]
+    bl .Lemit_pure_call_abs     // raw f64 bits in x0
+    mov w27, #TY_FLOAT
+    b 3f
+16:
     cmp w0, #5
     b.ne 15f
     // src_kind == 5: elem = r.start + x21 * r.step
@@ -1232,74 +1379,45 @@
     ldr x2, [sp, #3176]
     str x2, [x19, #COMP_LOOP_OUTER_MASK]
 
-    ldr x0, [sp, #3200]
-    cbz x0, 148f
-    ldr x1, [x19, #COMP_POS]
-    str x1, [sp, #192]
-    str x0, [x19, #COMP_POS]
-    bl .Lparse_expr
-    tbnz w0, #15, .Lpipe_err
-    cmp w0, #TY_STRUCT_BASE
-    b.lt .Lpipe_err
-    mov w0, #TY_INT
-    bl .Lemit_push
-    mov w0, #TOK_RPAREN
-    bl .Lexpect
-    ldr x1, [sp, #192]
-    str x1, [x19, #COMP_POS]
-148:
-    ldr x0, [sp, #248]
-    cbz x0, 144f
-    cmp x22, #1
-    b.hi 144f
-    ldr x1, [x19, #COMP_POS]
-    str x1, [sp, #192]
-    str x0, [x19, #COMP_POS]
-    bl .Lparse_expr             // threads
-    mov w0, #TY_INT
-    bl .Lemit_push
-    mov w0, #TOK_COMMA
-    bl .Lexpect
-    bl .Lparse_expr             // chunk
-    mov w0, #TY_INT
-    bl .Lemit_push
-    mov w0, #TOK_RPAREN
-    bl .Lexpect
-    ldr x1, [sp, #192]
-    str x1, [x19, #COMP_POS]
-    EMIT 0xF84107E7             // ldr x7, [sp], #16 (chunk)
-    EMIT 0xF84107E6             // ldr x6, [sp], #16 (threads)
-    mov x21, #1
-144:
-    ldr x0, [sp, #3200]
-    cbz x0, 149f
-    EMIT 0xF84107EA             // ldr x10, [sp], #16 (ct)
-149:
-
-    // In caller: pop end -> x4, start -> x3 (Wait: build env on stack if caps > 0!)
-    // Emit ldr x4, [sp], #16 (end) = 0xF84107E4
-    //      ldr x3, [sp], #16 (start) = 0xF84107E3
-    // If ncaps > 0: allocate stack env (ncaps*8 + 15) & ~15 bytes, populate captured slots, mov x2, sp!
-    // Wait: pop end & start FIRST before touching sp for env!
+    // Pop in reverse order: terminal operand, cancellation, bounds.
     cmp x22, #7
-    b.eq 01f
-    cmp x22, #8
-    b.ne 0f
-01:
+    b.lo 1f
     EMIT 0xF84107E6             // ldr x6, [sp], #16 (dst buf / fold init)
-0:
+1:
+    ldr x0, [sp, #3200]
+    cbz x0, 2f
+    EMIT 0xF84107EA             // ldr x10, [sp], #16 (ct)
+2:
+    mov x26, #0                 // bytes to release after the call
+    cmp x22, #1                 // only sum and count dispatch in parallel
+    b.hi 3f
+    ldr w0, [sp, #248]
+    cbz w0, 3f
+    mov x21, #1
+    cbnz x25, 5f
+    // The periodic reducer can clobber x6/x7 on fallback. With no
+    // captures keep both bound slots live across that call.
+    mov x26, #32
+    EMIT 0xF94003E4             // ldr x4, [sp] (end)
+    EMIT 0xF9400BE3             // ldr x3, [sp, #16] (start)
+    b 4f
+5:
+    EMIT 0xA8C11BE4             // ldp x4, x6, [sp], #16 (end, threads)
+    EMIT 0xA8C11FE3             // ldp x3, x7, [sp], #16 (start, chunk)
+    b 4f
+3:
     EMIT 0xF84107E4             // ldr x4, [sp], #16 (end)
     EMIT 0xF84107E3             // ldr x3, [sp], #16 (start)
+4:
     ldr w0, [sp, #240]
     cbz w0, 1f
     EMIT 0xF84107E5             // ldr x5, [sp], #16 (src buf or range)
     ldr w0, [sp, #240]
     cmp w0, #5
-    b.eq 1f
+    b.hs 1f                     // Range and Tensor descriptors
     EMIT 0xF94000A5             // ldr x5, [x5, #0] (buf.data)
 1:
 
-    mov x26, #0                 // env stack bytes to free after call
     mov x28, #-1                // no reduction branch yet
     cbz x25, .Lpipe_no_env
     lsl x26, x25, #3
@@ -1361,7 +1479,9 @@
     EMIT 0x910003E2
     b .Lpipe_emit_call
 .Lpipe_no_env:
-    // Reduce a pure periodic range before scheduling any parallel work.
+    // The reducer's flags encode sum and count only.
+    cmp x22, #1
+    b.hi 1f
     add x0, sp, #256
     ldr x1, [sp, #216]
     ldr x2, [sp, #224]
@@ -1369,6 +1489,10 @@
     cmn x0, #2
     b.eq .Lpipe_ret_int         // folded result is already in JIT x0
     mov x28, x0
+    cbz x26, 1f
+    EMIT 0xF94007E6             // ldr x6, [sp, #8] (threads)
+    EMIT 0xF9400FE7             // ldr x7, [sp, #24] (chunk)
+1:
     // mov x2, #0 = 0xD2800002
     EMIT 0xD2800002
 
@@ -1396,8 +1520,8 @@
     movk w0, #0x0005
     orr w0, w0, w5, lsl #5
     bl .Lemit
-    ldr x0, [sp, #248]
-    cbnz x0, 145f
+    ldr w0, [sp, #248]
+    cbnz w0, 145f
     adrp x0, _rush_par_range_exec@GOTPAGE
     ldr x0, [x0, _rush_par_range_exec@GOTPAGEOFF]
     b 146f
@@ -1471,6 +1595,7 @@
     ldp x22, x23, [sp, #0]
     add sp, sp, #PIPE_RETS
     add sp, sp, #RETS_SIZE
+.Lpipe_source_done:
     ldp x20, x21, [sp, #16]
     ldp x29, x30, [sp], #32
     ret

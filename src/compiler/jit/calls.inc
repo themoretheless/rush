@@ -322,6 +322,7 @@
     strh w25, [x11, #HINT_RET]
     stp w12, w13, [x11, #HINT_SEQ]
 
+    cbz w22, .Lp_uc_literal
     cmp w22, #1
     b.ne .Lp_uc_sync
     cbnz w23, .Lp_uc_sync
@@ -331,6 +332,81 @@
     cbz w0, .Lp_uc_sync
     bl .Lemit
     b .Lp_uc_result
+
+// x2 = resolved FnDef. Only fold a completed, named integer function.
+// Keep specialization, access checks and loop hints on the usual path.
+.Lp_uc_literal:
+    cbnz w25, .Lp_uc_sync
+    ldr x9, [x19, #COMP_DEBUG]
+    cbnz x9, .Lp_uc_sync
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, .Lp_uc_sync
+    ldr x9, [x2, #FNDEF_HASH_OFF]
+    cbz x9, .Lp_uc_sync
+    ldp w9, w10, [x2, #FNDEF_NTPARAMS_OFF] // type parameters and receiver
+    orr w9, w9, w10
+    cbnz w9, .Lp_uc_sync
+    mov x9, #COMP_SPECS_OFF
+    add x9, x19, x9
+    add x9, x9, x24, lsl #5
+    ldr x9, [x9, #FNSPEC_END_OFF]
+    cbz x9, .Lp_uc_sync
+
+    // name ( ) [-> type] { return [-] INT [;] }
+    // x10 counts the remaining tokens, including the mandatory seven.
+    ldr x9, [x2, #FNDEF_TOK_OFF]
+    ldr x10, [x19, #COMP_TOK_CNT]
+    subs x10, x10, x9
+    b.lo .Lp_uc_sync
+    cmp x10, #7
+    b.lo .Lp_uc_sync
+    ldr x11, [x19, #COMP_TOKS]
+    add x11, x11, x9, lsl #5
+    ldr w3, [x11, #TOK_SIZE]
+    ldr w4, [x11, #(2 * TOK_SIZE)]
+    cmp w3, #TOK_LPAREN
+    ccmp w4, #TOK_RPAREN, #0, eq
+    b.ne .Lp_uc_sync
+    ldr w3, [x11, #(3 * TOK_SIZE)]
+    cmp w3, #TOK_ARROW
+    b.ne 1f
+    sub x10, x10, #2
+    cmp x10, #7
+    b.lo .Lp_uc_sync
+    ldr w3, [x11, #(4 * TOK_SIZE)]
+    cmp w3, #TOK_IDENT
+    b.ne .Lp_uc_sync
+    add x11, x11, #(2 * TOK_SIZE)
+    ldr w3, [x11, #(3 * TOK_SIZE)]
+1:  ldr w4, [x11, #(4 * TOK_SIZE)]
+    cmp w3, #TOK_LBRACE
+    ccmp w4, #TOK_KW_RETURN, #0, eq
+    b.ne .Lp_uc_sync
+    ldr w5, [x11, #(5 * TOK_SIZE)]
+    cmp w5, #TOK_MINUS
+    b.ne 2f
+    sub x10, x10, #1
+    cmp x10, #7
+    b.lo .Lp_uc_sync
+    add x11, x11, #TOK_SIZE
+2:  ldr w3, [x11, #(5 * TOK_SIZE)]
+    cmp w3, #TOK_INT
+    b.ne .Lp_uc_sync
+    ldr w3, [x11, #(6 * TOK_SIZE)]
+    cmp w3, #TOK_SEMI
+    b.ne 3f
+    cmp x10, #8
+    b.lo .Lp_uc_sync
+    ldr w3, [x11, #(7 * TOK_SIZE)]
+3:  cmp w3, #TOK_RBRACE
+    b.ne .Lp_uc_sync
+    ldr x1, [x11, #(5 * TOK_SIZE + TOK_VAL_OFF)]
+    cmp w5, #TOK_MINUS
+    cneg x1, x1, eq
+    mov w0, #0
+    bl .Lemit_mov64
+    b .Lp_uc_result
+
 .Lp_uc_sync:
     // Synchronous call: bl 0 + reloc
     bl .Lcur_word

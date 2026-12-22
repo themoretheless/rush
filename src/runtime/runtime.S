@@ -89,6 +89,7 @@ _g_wake_cv:         .space 64
 #include "execution_arena.inc"
 #include "jit_values.inc"
 #include "range_ops.inc"
+#include "tensor_ops.inc"
 #include "range_slices.inc"
 #include "arena_serial.inc"
 

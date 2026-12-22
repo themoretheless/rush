@@ -551,7 +551,7 @@
     ret
 
 // The call x21. What must outlast it waits on the stack, 16 bytes each to
-// keep sp aligned. The arguments go to x0..x3 as if at once, a float as its
+// keep sp aligned. The arguments go to x0..x7 as if at once, a float as its
 // bits; the result comes back in x0, a float one in d0 as well.
 .Lia_call:
     IR_ENTER
@@ -664,10 +664,10 @@
 // is a float in a register. Leaf.
 .Lia_arg:
     add x9, x21, #N_A
-    ldrh w1, [x9, x20, lsl #1]
-    ldrh w10, [x21, #N_E]
+    add x10, x21, #(N_E - 8)    // index 4 starts the second word
     cmp w20, #4
-    csel w1, w1, w10, lo
+    csel x9, x9, x10, lo
+    ldrh w1, [x9, x20, lsl #1]
     IR_NODE x9, x1
     ldrb w10, [x9, #N_OP]
     ldrb w11, [x9, #N_TY]

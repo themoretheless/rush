@@ -90,6 +90,7 @@
     .asciz ".globl _rush_entry\n_rush_entry:\n    pushq %rbp\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    pushq %r14\n    pushq %r15\n    movq %rsp, %rbp\n    subq $536, %rsp\n"
 .Lx_epi:
     .asciz "    movq %rbp, %rsp\n    popq %r15\n    popq %r14\n    popq %r13\n    popq %r12\n    popq %rbx\n    popq %rbp\n    ret\n"
+.Lx_pub:        .asciz "pub"
 .Lx_fn_pre:     .asciz "\n.p2align 4\n_rush_fn_"
 .Lx_lam_pre:    .asciz "\n.p2align 4\n_rush_lam_"
 .Lx_colon_nl:   .asciz ":\n    pushq %rbp\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    pushq %r14\n    pushq %r15\n    movq %rsp, %rbp\n    subq $536, %rsp\n"
@@ -3761,6 +3762,26 @@ _rush_x64_emit_fd:
     bl .Lx_skip_semis
     bl .Lx_peek_kind
     cbz w0, .Lxg_main_done
+    // Both declaration passes already start at 'fn'. In the main pass
+    // only a top-level 'pub fn' has a visibility prefix. Do not consume
+    // an ordinary identifier named pub or read beyond its spelling.
+    cmp w0, #TOK_IDENT
+    b.ne .Lxg_main_stmt
+    bl .Lx_peek_next_kind
+    cmp w0, #TOK_KW_FN
+    b.ne .Lxg_main_stmt
+    bl .Lx_cur_tok
+    ldr w9, [x0, #TOK_LEN_OFF]
+    cmp w9, #3
+    b.ne .Lxg_main_stmt
+    ldr x0, [x0, #TOK_PTR_OFF]
+    adrp x1, .Lx_pub@PAGE
+    add x1, x1, .Lx_pub@PAGEOFF
+    mov w2, #3
+    bl _memcmp
+    cbnz w0, .Lxg_main_stmt
+    bl .Lx_adv
+.Lxg_main_stmt:
     bl .Lx_stmt
     ldr x0, [x19, #XG_ERR]
     cbnz x0, .Lxg_main_done

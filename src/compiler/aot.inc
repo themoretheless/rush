@@ -122,6 +122,8 @@ Laot_names:
     AOT_HELPER jit_arr_slice_range
     AOT_HELPER jit_range_new
     AOT_HELPER jit_range_len
+    AOT_HELPER jit_tensor_count
+    AOT_HELPER jit_tensor_at
     AOT_HELPER jit_range_contains
     AOT_HELPER jit_range_step
     AOT_HELPER jit_range_rev

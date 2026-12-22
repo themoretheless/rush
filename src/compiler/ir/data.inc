@@ -72,7 +72,7 @@
 #define IR_PUSHED               2016    // words a call has pushed below the stack slots
 #define IR_CUR                  2048    // u16[80]: value of every slot at this point
 #define IR_CALLS                2304    // u16[IR_MAX_CALLS]: the calls of the nest
-#define IR_ARGS                 3328    // LocalEntry[4] of those parameters; LOC_SLOT_OFF = the argument's node
+#define IR_ARGS                 3328    // LocalEntry[IR_MAX_ARGS]; LOC_SLOT_OFF = the argument's node
 
 #define IR_NODES                0x1000
 #define IR_BLOCKS               0x41000
@@ -97,6 +97,7 @@
 #define IR_MAX_STUBS            1024
 #define IR_MAX_MOVES            96
 #define IR_MAX_CALLS            512
+#define IR_MAX_ARGS             8       // x0..x7, two words of u16 node ids or type tags
 #define IR_INLINE_TOKENS        48      // longest expression written out in place of a call
 #define IR_HASH_SIZE            2048
 #define IR_SNAP_SIZE            160
@@ -129,7 +130,8 @@
 #define N_LATE                  36      // u16
 #define N_START                 40      // u32 live interval
 #define N_END                   44      // u32
-#define N_E                     48      // u16 fifth argument of a call
+#define N_E                     48      // u16 arguments 5..8 of a call, zero for every other node
+#define N_H                     (N_E + 6)
 #define N_SIZE_LOG2             6
 
 #define NF_LIVE                 1
@@ -223,7 +225,7 @@
 #define IR_PUT                  27      // A structure, B value, aux number, imm memory before
 #define IR_NULLCHK              28      // A pointer, imm next check
 #define IR_DIVCHK               29      // A = divisor
-#define IR_CALL                 30      // A..E = arguments, aux = how many, imm = specialization
+#define IR_CALL                 30      // A..H = arguments, aux = how many, imm = specialization
 #define IR_CALL_NEW             0x8000000000000000  // in imm: allocate a structure of imm fields instead
 #define IR_CALL_LEAF            0x4000000000000000  // in imm: row imm of .Lleaves (ir/leaf.inc)
 #define IR_FADD                 31
@@ -303,6 +305,21 @@
 // \ptr = address of node / block \id, an x register with a clean high half
 .macro IR_NODE ptr, id
     add \ptr, x27, \id, lsl #N_SIZE_LOG2
+.endm
+
+// Visit both operand words in order when rewriting node ids. Uses x11.
+.macro IR_NEXT_OPERAND off, ptr, again, done
+    add \off, \off, #2
+    cmp \off, #N_D
+    b.ls \again
+    cmp \off, #(N_D + 2)
+    b.ne 97f
+    ldr x11, [\ptr, #N_E]
+    cbz x11, \done
+    mov \off, #N_E
+97:
+    cmp \off, #N_H
+    b.ls \again
 .endm
 
 .macro IR_BLOCK ptr, id

@@ -343,12 +343,9 @@ _rush_asm_compile:
     mov w2, #0
     b 32f
 310:
-    // ADR has a signed 21-bit byte displacement. A larger program can
-    // still use direct BL calls, but a thunk must fit the ADR instruction.
-    sub x9, x1, x0
-    add x9, x9, #262144
-    cmp x9, #524288
-    b.hs .Lcmp_jit_err
+    // A distant thunk uses the same branch islands as B.cond.
+    cmp w7, #RELOC_ADR_X0
+    b.hi .Lcmp_jit_err
     mov w2, #3
 32:
     stp x2, x3, [sp, #-16]!
@@ -358,6 +355,9 @@ _rush_asm_compile:
     add x3, x3, #1
     b 3b
 4:
+    // A full island leaves an unresolved address. Never optimize or publish it.
+    ldr x9, [x19, #COMP_ERR]
+    cbnz x9, .Lcmp_jit_err
     bl .Lreduce_recurrences
     ldr x9, [x19, #COMP_ERR]
     cbnz x9, .Lcmp_jit_err

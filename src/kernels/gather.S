@@ -1,3 +1,4 @@
+#include "object_format.inc"
 #include "defs.inc"
 
 #include "buffer_ranges.inc"
@@ -40,10 +41,9 @@
 // span word packs byte offset in the high u32 and byte length in the low.
 // Copy the prefix once, then each selected row. Return byte count or -22.
 // An error may leave a partial copy, but never an out-of-bounds write.
-.section __TEXT,__text,regular,pure_instructions
+.text
 .p2align 4
-.globl _rush_io_gather8
-_rush_io_gather8:
+RUSH_ENTRY(rush_io_gather8)
     // Keep the same-descriptor rejection even for empty buffers.
     cmp x0, x5
     ccmp x1, x5, #4, ne
@@ -210,8 +210,7 @@ Lg_bad:
 // Write a possibly repeating arithmetic progression, wrapping as i64.
 // ramp64(out, start, count, value, step, period). Zero period = no repeat.
 .p2align 4
-.globl _rush_io_ramp64
-_rush_io_ramp64:
+RUSH_ENTRY(rush_io_ramp64)
     IO_SPAN Lg_bad, x0, x8, x9, 3, x0
     sub x9, x9, x8
     lsr x9, x9, #3
@@ -278,8 +277,7 @@ Lramp_short:
 // the supplied byte offset. All descriptors and source spans are checked.
 // Return final byte offset or -22 after a possibly partial copy.
 .p2align 4
-.globl _rush_io_concat8
-_rush_io_concat8:
+RUSH_ENTRY(rush_io_concat8)
     cmp x0, x2
     ccmp x0, x3, #4, ne
     b.eq Lg_bad
@@ -360,8 +358,7 @@ Lconcat_done:
 // whitespace-delimited token. Return -1 when Unicode handling is needed,
 // -22 for invalid spans or an empty needle. No access past the slice.
 .p2align 4
-.globl _rush_io_token8
-_rush_io_token8:
+RUSH_ENTRY(rush_io_token8)
     IO_SPAN Lg_bad, x0, x8, x9, 0, x0
     IO_SPAN Lg_bad, x3, x10, x11, 0, x3
     sub x9, x9, x8
@@ -453,8 +450,7 @@ Lt8_other:
 // Skip longer terms. Non-ASCII requires the full Unicode tokenizer (-1).
 // Return -22 on bad bounds or insufficient destination capacity.
 .p2align 4
-.globl _rush_io_words8
-_rush_io_words8:
+RUSH_ENTRY(rush_io_words8)
     cmp x0, x3
     b.eq Lg_bad
     IO_SPAN Lg_bad, x0, x8, x9, 0, x0,x3

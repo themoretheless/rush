@@ -128,40 +128,11 @@
     ldr x3, [x19, #COMP_CODE]
     ldr w4, [x3, x0, lsl #2]
     sub x5, x1, x0              // word delta
-    cbz w2, .Lpw_b
-    cmp w2, #1
-    b.eq .Lpw_imm19
-    cmp w2, #2
-    b.eq .Lpw_bl
-    // w2 == 3: ADR byte delta = delta * 4
-    lsl x5, x5, #2
-    and x6, x5, #3              // immlo
-    lsl x6, x6, #29
-    asr x7, x5, #2
-    mov x8, #0x7FFFF
-    and x7, x7, x8
-    lsl x7, x7, #5
-    movz w8, #0x001F
-    and w4, w4, w8              // keep rd
-    movz w8, #0x1000, lsl #16
-    orr w4, w4, w8
-    orr w4, w4, w6
-    orr w4, w4, w7
-    str w4, [x3, x0, lsl #2]
-    ret
-.Lpw_b:
-    movz w6, #0x03FF, lsl #16
-    movk w6, #0xFFFF
-    and w5, w5, w6
+    tbnz w2, #0, .Lpw_imm19
+    // B (kind 0) and BL (kind 2) differ only in the link bit.
+    and w5, w5, #0x03FFFFFF
     movz w7, #0x1400, lsl #16
-    orr w4, w7, w5
-    str w4, [x3, x0, lsl #2]
-    ret
-.Lpw_bl:
-    movz w6, #0x03FF, lsl #16
-    movk w6, #0xFFFF
-    and w5, w5, w6
-    movz w7, #0x9400, lsl #16
+    orr w7, w7, w2, lsl #30
     orr w4, w7, w5
     str w4, [x3, x0, lsl #2]
     ret
@@ -169,9 +140,22 @@
     sbfx x6, x5, #0, #19
     cmp x6, x5
     b.eq .Lpw_short
-    // CBZ, CBNZ and B.cond have a signed 19-bit word displacement.
-    // Retarget to a reachable B instruction, which can span the mapping.
-    // Never silently truncate a branch when a pool is exhausted.
+    // A word-aligned ADR has immlo = 0 and the same signed imm19 in
+    // bits 23:5 as CBZ, CBNZ and B.cond. All ADR relocations name callable
+    // thunks, so a reachable B can forward the call without touching LR.
+    // For AOT from main, both the target and the island move by the gap
+    // removed between main and functions. Keep the raw slot for the store.
+    mov x8, #0
+    cmp w2, #3
+    b.ne 0f
+    cmp x0, #FN_REGION_START_WORD
+    b.hs 0f
+    ldr x9, [x19, #COMP_AOT]
+    cbz x9, 0f
+    ldr x9, [x19, #COMP_MAIN_LEN]
+    mov x8, #FN_REGION_START_WORD
+    sub x8, x8, x9
+0:
     ldr x9, [x19, #COMP_ISLAND_COUNT]
     add x10, x19, #COMP_ISLANDS
 1:
@@ -179,11 +163,12 @@
     ldp w11, w12, [x10]
     cmp w11, w12
     b.hs 2f
-    sub x5, x11, x0
-    sbfx x6, x5, #0, #19
-    cmp x6, x5
+    sub x6, x11, x8
+    sub x5, x6, x0
+    sbfx x7, x5, #0, #19
+    cmp x7, x5
     b.ne 2f
-    sub w6, w1, w11
+    sub w6, w1, w6
     and w6, w6, #0x03FFFFFF
     movz w7, #0x1400, lsl #16
     orr w6, w6, w7

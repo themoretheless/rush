@@ -1,4 +1,5 @@
 #include "defs.inc"
+#include "lexer/literals.inc"
 .section __TEXT,__text,regular,pure_instructions
 .p2align 2
 #include "lexer/keywords.inc"
@@ -174,10 +175,10 @@ _rush_lex:
     b.ls .Llex_number
 
     // String literal "\""
-    cmp w9, #'"'
+    cmp w9, #LEX_QUOTE
     b.eq .Llex_string
 
-    // Two-character or single-character punctuation/operators
+    // Read the second byte only when present. A chain guards its third.
     add x10, x21, #1
     mov w11, #0
     cmp x10, x20
@@ -185,218 +186,7 @@ _rush_lex:
     ldrb w11, [x19, x10]
 
 .Llex_one_ch:
-    cmp w9, #'('
-    b.ne .Lp_rparen
-    mov w0, #TOK_LPAREN
-    b .Lemit_punct1
-.Lp_rparen:
-    cmp w9, #')'
-    b.ne .Lp_lbrace
-    mov w0, #TOK_RPAREN
-    b .Lemit_punct1
-.Lp_lbrace:
-    cmp w9, #'{'
-    b.ne .Lp_rbrace
-    mov w0, #TOK_LBRACE
-    b .Lemit_punct1
-.Lp_rbrace:
-    cmp w9, #'}'
-    b.ne .Lp_lbrack
-    mov w0, #TOK_RBRACE
-    b .Lemit_punct1
-.Lp_lbrack:
-    cmp w9, #'['
-    b.ne .Lp_rbrack
-    mov w0, #TOK_LBRACKET
-    b .Lemit_punct1
-.Lp_rbrack:
-    cmp w9, #']'
-    b.ne .Lp_comma
-    mov w0, #TOK_RBRACKET
-    b .Lemit_punct1
-.Lp_comma:
-    cmp w9, #','
-    b.ne .Lp_semi
-    mov w0, #TOK_COMMA
-    b .Lemit_punct1
-.Lp_semi:
-    cmp w9, #';'
-    b.ne .Lp_colon
-    mov w0, #TOK_SEMI
-    b .Lemit_punct1
-.Lp_colon:
-    cmp w9, #':'
-    b.ne .Lp_question
-    mov w0, #TOK_COLON
-    b .Lemit_punct1
-.Lp_question:
-    cmp w9, #'?'
-    b.ne .Lp_pipe
-    mov w0, #TOK_QUESTION
-    b .Lemit_punct1
-.Lp_pipe:
-    cmp w9, #'|'
-    b.ne .Lp_plus
-    cmp w11, #'|'
-    b.eq .Lemit_or
-    cmp w11, #'='
-    mov w0, #TOK_PIPE_EQ
-    b.eq .Lemit_punct2
-    mov w0, #TOK_PIPE
-    b .Lemit_punct1
-.Lemit_or:
-    mov w0, #TOK_OR
-    b .Lemit_punct2
-
-.Lp_plus:
-    cmp w9, #'+'
-    b.ne .Lp_minus
-    cmp w11, #'='
-    mov w0, #TOK_PLUS_EQ
-    b.eq .Lemit_punct2
-    mov w0, #TOK_PLUS
-    b .Lemit_punct1
-.Lp_minus:
-    cmp w9, #'-'
-    b.ne .Lp_star
-    cmp w11, #'='
-    mov w0, #TOK_MINUS_EQ
-    b.eq .Lemit_punct2
-    cmp w11, #'>'
-    mov w0, #TOK_ARROW
-    b.eq .Lemit_punct2
-    mov w0, #TOK_MINUS
-    b .Lemit_punct1
-.Lp_star:
-    cmp w9, #'*'
-    b.ne .Lp_slash
-    cmp w11, #'='
-    mov w0, #TOK_STAR_EQ
-    b.eq .Lemit_punct2
-    mov w0, #TOK_STAR
-    b .Lemit_punct1
-.Lp_slash:
-    cmp w9, #'/'
-    b.ne .Lp_pct
-    cmp w11, #'='
-    mov w0, #TOK_SLASH_EQ
-    b.eq .Lemit_punct2
-    mov w0, #TOK_SLASH
-    b .Lemit_punct1
-.Lp_pct:
-    cmp w9, #'%'
-    b.ne .Lp_eq
-    cmp w11, #'='
-    mov w0, #TOK_PERCENT_EQ
-    b.eq .Lemit_punct2
-    mov w0, #TOK_PERCENT
-    b .Lemit_punct1
-.Lp_eq:
-    cmp w9, #'='
-    b.ne .Lp_bang
-    cmp w11, #'='
-    mov w0, #TOK_EQEQ
-    b.eq .Lemit_punct2
-    cmp w11, #'>'
-    mov w0, #TOK_FAT_ARROW
-    b.eq .Lemit_punct2
-    mov w0, #TOK_EQ
-    b .Lemit_punct1
-.Lp_bang:
-    cmp w9, #'!'
-    b.ne .Lp_lt
-    cmp w11, #'='
-    mov w0, #TOK_NEQ
-    b.eq .Lemit_punct2
-    mov w0, #TOK_BANG
-    b .Lemit_punct1
-.Lp_lt:
-    cmp w9, #'<'
-    b.ne .Lp_gt
-    cmp w11, #'='
-    mov w0, #TOK_LE
-    b.eq .Lemit_punct2
-    cmp w11, #'<'
-    b.ne 1f
-    add x13, x21, #2
-    cmp x13, x20
-    b.hs 2f
-    ldrb w12, [x19, x13]
-    cmp w12, #'='
-    b.ne 2f
-    mov w0, #TOK_SHL_EQ
-    b .Lemit_punct3
-2:
-    mov w0, #TOK_SHL
-    b .Lemit_punct2
-1:
-    mov w0, #TOK_LT
-    b .Lemit_punct1
-.Lp_gt:
-    cmp w9, #'>'
-    b.ne .Lp_amp
-    cmp w11, #'='
-    mov w0, #TOK_GE
-    b.eq .Lemit_punct2
-    cmp w11, #'>'
-    b.ne 1f
-    add x13, x21, #2
-    cmp x13, x20
-    b.hs 2f
-    ldrb w12, [x19, x13]
-    cmp w12, #'='
-    b.ne 2f
-    mov w0, #TOK_SHR_EQ
-    b .Lemit_punct3
-2:
-    mov w0, #TOK_SHR
-    b .Lemit_punct2
-1:
-    mov w0, #TOK_GT
-    b .Lemit_punct1
-.Lp_amp:
-    cmp w9, #'&'
-    b.ne .Lp_caret
-    cmp w11, #'&'
-    mov w0, #TOK_AND
-    b.eq .Lemit_punct2
-    cmp w11, #'='
-    mov w0, #TOK_AMP_EQ
-    b.eq .Lemit_punct2
-    mov w0, #TOK_AMP
-    b .Lemit_punct1
-.Lp_caret:
-    cmp w9, #'^'
-    b.ne .Lp_dot
-    cmp w11, #'='
-    mov w0, #TOK_CARET_EQ
-    b.eq .Lemit_punct2
-    mov w0, #TOK_CARET
-    b .Lemit_punct1
-.Lp_dot:
-    cmp w9, #'.'
-    b.ne .Lp_tilde
-    cmp w11, #'.'
-    b.ne 1f
-    add x13, x21, #2
-    cmp x13, x20
-    b.hs 2f
-    ldrb w12, [x19, x13]
-    cmp w12, #'='
-    b.ne 2f
-    mov w0, #TOK_DOTDOT_EQ
-    b .Lemit_punct3
-2:
-    mov w0, #TOK_DOTDOT
-    b .Lemit_punct2
-1:
-    mov w0, #TOK_DOT
-    b .Lemit_punct1
-.Lp_tilde:
-    cmp w9, #'~'
-    b.ne .Llex_err_free
-    mov w0, #TOK_TILDE
-    b .Lemit_punct1
+#include "lexer/punctuation.inc"
 
 .Lemit_punct1:
     mov w1, #1
@@ -423,33 +213,36 @@ _rush_lex:
     add x9, x21, #1             // start of chars
     mov x10, x9                 // cur
     mov x12, #0                 // raw newlines inside literal
-.Lstr_loop:
+.macro lex_string_read
     cmp x10, x20
     b.hs .Llex_err_free
     ldrb w11, [x19, x10]
-    cmp w11, #'"'
-    b.eq .Lstr_end
-    cmp w11, #'\\'
-    b.ne .Lstr_chk_nl
     add x10, x10, #1
-    cmp x10, x20
-    b.hs .Llex_err_free
-    ldrb w11, [x19, x10]
-    cmp w11, #'\n'
+.endm
+.macro lex_string_end byte, label
+    cmp w11, #\byte
+    b.eq \label
+.endm
+.macro lex_string_plain byte, label
+    cmp w11, #\byte
+    b.ne \label
+.endm
+.macro lex_string_save
+.endm
+.macro lex_string_append
+    cmp w11, #10
     cinc x12, x12, eq
-    add x10, x10, #1
-    b .Lstr_loop
-.Lstr_chk_nl:
-    cmp w11, #'\n'
-    cinc x12, x12, eq
-    add x10, x10, #1
-    b .Lstr_loop
-.Lstr_end:
+.endm
+.macro lex_string_repeat label
+    b \label
+.endm
+#include "lexer/quoted.inc"
     mov w0, #TOK_STRING
-    sub x1, x10, x9             // len (w1)
+    sub x1, x10, x9
+    sub x1, x1, #1              // exclude closing quote
     add x2, x19, x9             // ptr
     mov x3, #0
-    add x21, x10, #1            // advance past closing quote
+    mov x21, x10
     cmp x23, x24
     b.hs 1f
     store_token
@@ -537,61 +330,44 @@ _rush_lex:
     b.ne .Lnum_dec
     ldrb w12, [x19, x14]
     orr w15, w12, #0x20
-    cmp w15, #'x'
-    b.eq .Lnum_hex
-    cmp w15, #'b'
-    b.ne .Lnum_dec
-    // Binary integer literal: 0b[01_]+
-    add x9, x21, #2
-    mov x10, #0
-    mov x14, #0                 // digit count
-.Lnum_bin_loop:
-    cmp x9, x20
-    b.hs .Lnum_rad_done
-    ldrb w12, [x19, x9]
-    cmp w12, #'_'
-    b.eq 1f
-    sub w13, w12, #'0'
-    cmp w13, #1
-    b.hi 2f
-    lsl x10, x10, #1
-    orr x10, x10, x13
-    add x14, x14, #1
-1:
-    add x9, x9, #1
-    b .Lnum_bin_loop
-2:
-    cmp w13, #9
-    b.ls .Llex_err_free
-    b .Lnum_rad_done
+.macro lex_radix_prefix suffix, base, shift
+    cmp w15, #\suffix
+    b.eq .Lnum_radix_\base
+.endm
+    lex_radices lex_radix_prefix
+    b .Lnum_dec
 
-.Lnum_hex:
-    // Hexadecimal integer literal: 0x[0-9a-fA-F_]+
+.macro lex_radix_body suffix, base, shift
+.Lnum_radix_\base:
     add x9, x21, #2
     mov x10, #0
-    mov x14, #0                 // digit count
-.Lnum_hex_loop:
-    cmp x9, x20
+    mov x14, #0                 // separators do not count as digits
+1:  cmp x9, x20
     b.hs .Lnum_rad_done
     ldrb w12, [x19, x9]
-    cmp w12, #'_'
+    cmp w12, #LEX_SEPARATOR
     b.eq 3f
     sub w13, w12, #'0'
     cmp w13, #9
-    b.ls 2f
-    orr w15, w12, #0x20
-    sub w13, w15, #'a'
-    cmp w13, #5
-    b.hi .Lnum_rad_done
-    add w13, w13, #10
-2:
-    lsl x10, x10, #4
+    .if \base == 16
+        b.ls 2f
+        orr w15, w12, #0x20
+        sub w13, w15, #'a'
+        cmp w13, #5
+        b.hi .Lnum_rad_done
+        add w13, w13, #10
+    .else
+        b.hi .Lnum_rad_done
+        cmp w13, #\base
+        b.hs .Llex_err_free
+    .endif
+2:  lsl x10, x10, #\shift
     orr x10, x10, x13
     add x14, x14, #1
-3:
-    add x9, x9, #1
-    b .Lnum_hex_loop
-
+3:  add x9, x9, #1
+    b 1b
+.endm
+    lex_radices lex_radix_body
 .Lnum_rad_done:
     cbz x14, .Llex_err_free
     b .Lnum_int_done
@@ -603,7 +379,7 @@ _rush_lex:
     cmp x9, x20
     b.hs .Lnum_int_done
     ldrb w12, [x19, x9]
-    cmp w12, #'_'
+    cmp w12, #LEX_SEPARATOR
     b.ne 1f
     add x9, x9, #1
     b .Lnum_int_loop
@@ -630,7 +406,7 @@ _rush_lex:
     cmp x9, x20
     b.hs .Lnum_parse_f64
     ldrb w12, [x19, x9]
-    cmp w12, #'_'
+    cmp w12, #LEX_SEPARATOR
     b.ne 1f
     add x9, x9, #1
     b .Lnum_frac_loop
@@ -647,7 +423,7 @@ _rush_lex:
     mov w15, #1
 .Lnum_try_exp:
     orr w13, w12, #0x20
-    cmp w13, #'e'
+    cmp w13, #LEX_EXPONENT
     b.ne .Lnum_exp_fail
     add x14, x9, #1
     cmp x14, x20
@@ -671,7 +447,7 @@ _rush_lex:
     cmp x9, x20
     b.hs .Lnum_parse_f64
     ldrb w12, [x19, x9]
-    cmp w12, #'_'
+    cmp w12, #LEX_SEPARATOR
     b.eq 2f
     sub w13, w12, #'0'
     cmp w13, #9
@@ -684,7 +460,7 @@ _rush_lex:
     b .Lnum_int_done
 .Lnum_parse_f64:
     sub x28, x9, x21            // slen
-    cmp x28, #63
+    cmp x28, #LEX_FLOAT_MAX
     b.hi .Llex_err_free
 #ifndef RUSH_CROSS_X64
     // Exact IEEE-754 fast path for decimal literals without exponent (<= 15 digits).
@@ -703,7 +479,7 @@ _rush_lex:
     add x15, x21, x13
     ldrb w16, [x19, x15]
     add x13, x13, #1
-    cmp w16, #'_'
+    cmp w16, #LEX_SEPARATOR
     b.eq .Lnum_fast_loop
     cmp w16, #'.'
     b.ne 1f
@@ -739,7 +515,7 @@ _rush_lex:
     b.hs .Lnum_copy_done
     add x12, x21, x10
     ldrb w13, [x19, x12]
-    cmp w13, #'_'
+    cmp w13, #LEX_SEPARATOR
     b.eq 1f
     strb w13, [sp, x11]
     add x11, x11, #1

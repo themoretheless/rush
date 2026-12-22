@@ -309,6 +309,7 @@ _rush_ct_is_cancelled:
     ldr x12, [x19, #32]
     cbz x12, .Lct_no
     ldr x19, [x19, #24]
+    cbz x19, .Lct_yes           // a required parent is missing
     subs x20, x20, #1
     b.ne .Lct_hop
 .Lct_yes:

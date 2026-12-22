@@ -57,82 +57,49 @@
     tbz w11, #0, .Lkw_ident
 .endm
 
-.Lkw_2:
-    ldrh w9, [x0]
-    kw_first 0x121
-    KW_2(TOK_KW_FN,'f','n')
-    KW_2(TOK_KW_IF,'i','f')
-    KW_2(TOK_KW_IN,'i','n')
-    KW_2(TOK_KW_AS,'a','s')
-    KW_2(TOK_KW_IS,'i','s')
-    mov w0, #TOK_IDENT
-9:
-    ret
+// Derive each first-letter filter from the same bytes as the comparison.
+// No table reads or mask maintenance when adding a reserved word.
+#define LEX_GROUP(n) .set .Lkw_mask_##n,0
+#define LEX_WORD(n,k,a,...) .set .Lkw_mask_##n,.Lkw_mask_##n | (1 << ((a) - 'a'))
+#define LEX_END()
+#include "words.inc"
+#undef LEX_GROUP
+#undef LEX_WORD
+#undef LEX_END
 
-.Lkw_3:
-    ldrh w9, [x0]
-    ldrb w10, [x0, #2]
-    orr w9, w9, w10, lsl #16
-    kw_first 0x1828
-    KW_3(TOK_KW_LET,'l','e','t')
-    KW_3(TOK_KW_MUT,'m','u','t')
-    KW_3(TOK_KW_FOR,'f','o','r')
-    KW_3(TOK_KW_DYN,'d','y','n')
+.macro kw_load n,mask
+    .if \n == 8
+        ldr x9, [x0]
+    .elseif \n >= 4
+        ldr w9, [x0]
+        .if \n == 5
+            ldrb w10, [x0, #4]
+            orr x9, x9, x10, lsl #32
+        .elseif \n == 6
+            ldrh w10, [x0, #4]
+            orr x9, x9, x10, lsl #32
+        .endif
+    .else
+        ldrh w9, [x0]
+        .if \n == 3
+            ldrb w10, [x0, #2]
+            orr w9, w9, w10, lsl #16
+        .endif
+    .endif
+    kw_first \mask
+.endm
+.macro kw_end
     mov w0, #TOK_IDENT
 9:
     ret
-
-.Lkw_4:
-    ldr w9, [x0]
-    kw_first 0x80910
-    KW_4(TOK_KW_ELSE,'e','l','s','e')
-    KW_4(TOK_KW_TRUE,'t','r','u','e')
-    KW_4(TOK_KW_ENUM,'e','n','u','m')
-    KW_4(TOK_KW_IMPL,'i','m','p','l')
-    KW_4(TOK_KW_TYPE,'t','y','p','e')
-    KW_4(TOK_KW_LOOP,'l','o','o','p')
-    mov w0, #TOK_IDENT
-9:
-    ret
-
-.Lkw_5:
-    ldr w9, [x0]
-    ldrb w10, [x0, #4]
-    orr x9, x9, x10, lsl #32
-    kw_first 0x4C1023
-    KW_5(TOK_KW_ASYNC,'a','s','y','n','c')
-    KW_5(TOK_KW_AWAIT,'a','w','a','i','t')
-    KW_5(TOK_KW_SPAWN,'s','p','a','w','n')
-    KW_5(TOK_KW_WHILE,'w','h','i','l','e')
-    KW_5(TOK_KW_BREAK,'b','r','e','a','k')
-    KW_5(TOK_KW_FALSE,'f','a','l','s','e')
-    KW_5(TOK_KW_MATCH,'m','a','t','c','h')
-    KW_5(TOK_KW_SCOPE,'s','c','o','p','e')
-    KW_5(TOK_KW_TRAIT,'t','r','a','i','t')
-    mov w0, #TOK_IDENT
-9:
-    ret
-
-.Lkw_6:
-    ldr w9, [x0]
-    ldrh w10, [x0, #4]
-    orr x9, x9, x10, lsl #32
-    kw_first 0x60000
-    KW_6(TOK_KW_RETURN,'r','e','t','u','r','n')
-    KW_6(TOK_KW_STRUCT,'s','t','r','u','c','t')
-    KW_6(TOK_KW_REGION,'r','e','g','i','o','n')
-    mov w0, #TOK_IDENT
-9:
-    ret
-
-.Lkw_8:
-    ldr x9, [x0]
-    kw_first 0x20004
-    KW_8(TOK_KW_READONLY,'r','e','a','d','o','n','l','y')
-    KW_8(TOK_KW_CONTINUE,'c','o','n','t','i','n','u','e')
-    mov w0, #TOK_IDENT
-9:
-    ret
+.endm
+#define LEX_GROUP(n) .Lkw_##n: kw_load n,.Lkw_mask_##n
+#define LEX_WORD(n,k,...) KW_##n(k,__VA_ARGS__)
+#define LEX_END() kw_end
+#include "words.inc"
+#undef LEX_GROUP
+#undef LEX_WORD
+#undef LEX_END
 
 #undef KW_8
 #undef KW_6

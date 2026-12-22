@@ -73,7 +73,7 @@
     bl .Lir_operands
     bl .Lsp_weigh
     mov x0, x23
-    bl .Lir_operand5
+    bl .Lir_call_tail
     bl .Lsp_weigh
     b 3b
 4:
@@ -397,12 +397,7 @@
     IR_NODE x9, x25
     strh w0, [x9, x21]
 8:
-    add w21, w21, #2
-    cmp w21, #N_D
-    b.ls 7b
-    cmp w21, #(N_D + 2)
-    mov w21, #N_E
-    b.eq 7b
+    IR_NEXT_OPERAND w21, x9, 7b, 9f
 9:
     mov w24, w25
     IR_NODE x9, x25

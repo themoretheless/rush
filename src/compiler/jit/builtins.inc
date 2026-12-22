@@ -11,6 +11,13 @@
 1:
     TOK_EQ_X20 .Ls_buf_iter, 8
     cbz w0, 2f
+    mov w0, #0
+    b 3f
+2:
+    TOK_EQ_X20 .Ls_tensor_iter, 11
+    cbz w0, 2f
+    mov w0, #6
+3:
     bl .Lparse_pipeline_after_buf
     mov w1, #0
     b .Lp_done

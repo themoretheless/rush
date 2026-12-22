@@ -281,6 +281,8 @@
 .align 2
 .Ls_range_iter:     .asciz "range_iter"
 .Ls_buf_iter:       .asciz "buf_iter"
+.Ls_tensor_iter:    .asciz "tensor_iter"
+.Ls_tensor_type:    .asciz "Tensor"
 .Ls_call_tool:      .asciz "call_tool"
 .Ls_tool_input:     .asciz "tool_input"
 .Ls_str_from_u8:    .asciz "str_from_u8"

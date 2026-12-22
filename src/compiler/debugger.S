@@ -18,7 +18,7 @@
 #define DSITE_FN_OFF        8
 #define DSITE_NLOC_OFF      16
 #define DSITE_LOCS_OFF      24
-#define DSITE_FLAGS_OFF     32
+#define DSITE_PC_FLAGS      32  // aligned hook return PC, bit 0 = breakpoint
 #define DSITE_GEN_OFF       40
 #define DSITE_SIZE          48
 
@@ -490,7 +490,7 @@ _rush_dbg_add_site:
     madd x26, x25, x10, x9      // site*
 
     str x19, [x26, #DSITE_LINE_OFF]
-    str x24, [x26, #DSITE_FLAGS_OFF]
+    str x24, [x26, #DSITE_PC_FLAGS]
     adrp x9, _g_dbg_gen@PAGE
     ldr x9, [x9, _g_dbg_gen@PAGEOFF]
     str x9, [x26, #DSITE_GEN_OFF]
@@ -1385,6 +1385,42 @@ _rush_dbg_merge_symtab:
     ldp x29, x30, [sp], #48
     ret
 
+// x0 = caller instruction PC, x1 = containing RushSymEntry.
+// Use the nearest preceding statement in this code range. A hot reload
+// may leave several versions with the same name but different addresses.
+// An uninstrumented caller falls back to its declaration line.
+.Ldbg_write_caller_line:
+    ldr x3, [x1, #16]           // symbol name
+    ldr x2, [x1]                // symbol start
+    ldr x1, [x1, #24]           // fallback
+    adrp x9, _g_dbg_site_cnt@PAGE
+    ldr x9, [x9, _g_dbg_site_cnt@PAGEOFF]
+    cbz x9, 2f
+    adrp x10, _g_dbg_sites@PAGE
+    ldr x10, [x10, _g_dbg_sites@PAGEOFF]
+1:  ldr x11, [x10, #DSITE_PC_FLAGS]
+    and x11, x11, #-4
+    cmp x11, x2
+    b.lo 3f
+    cmp x11, x0
+    b.hi 3f
+    // A callee can be emitted inside its caller's instruction range.
+    // Site and symbol names live in separate, NUL-terminated pools.
+    ldr x4, [x10, #DSITE_FN_OFF]
+    mov x5, x3
+4:  ldrb w6, [x4], #1
+    ldrb w7, [x5], #1
+    cmp w6, w7
+    b.ne 3f
+    cbnz w6, 4b
+    mov x2, x11
+    ldr x1, [x10, #DSITE_LINE_OFF]
+3:  add x10, x10, #DSITE_SIZE
+    subs x9, x9, #1
+    b.ne 1b
+2:  mov w0, #1
+    b _rush_write_u64
+
 // Emit backtrace for x0=site, x1=fp
 .Ldbg_emit_bt:
     stp x29, x30, [sp, #-64]!
@@ -1460,9 +1496,9 @@ _rush_dbg_merge_symtab:
     adrp x1, .Lds_j_bt_f1@PAGE
     add x1, x1, .Lds_j_bt_f1@PAGEOFF
     bl _rush_write_cstr
-    mov w0, #1
-    ldr x1, [x23, #24]
-    bl _rush_write_u64
+    ldr x0, [sp, x22, lsl #3]
+    mov x1, x23
+    bl .Ldbg_write_caller_line
     mov w0, #1
     adrp x1, .Lds_j_rbr@PAGE
     add x1, x1, .Lds_j_rbr@PAGEOFF
@@ -1531,9 +1567,9 @@ _rush_dbg_merge_symtab:
     adrp x1, .Lds_h_bt_line0@PAGE
     add x1, x1, .Lds_h_bt_line0@PAGEOFF
     bl _rush_write_cstr
-    mov w0, #1
-    ldr x1, [x23, #24]
-    bl _rush_write_u64
+    ldr x0, [sp, x22, lsl #3]
+    mov x1, x23
+    bl .Ldbg_write_caller_line
     mov w0, #1
     adrp x1, .Lds_h_bt_line1@PAGE
     add x1, x1, .Lds_h_bt_line1@PAGEOFF
@@ -2851,9 +2887,14 @@ _rush_dbg_hook:
     mov x10, #DSITE_SIZE
     madd x22, x19, x10, x9      // x22 = site*
 
-    // Decide whether we must stop
-    ldr x9, [x22, #DSITE_FLAGS_OFF]
-    tbnz x9, #0, .Ldh_stop_bp
+    // Each JIT site has one BLR. Cache its aligned return PC on the
+    // first visit, before any call changes LR. Keep the breakpoint bit.
+    ldr x9, [x22, #DSITE_PC_FLAGS]
+    tst x9, #-4
+    b.ne 1f
+    orr x9, x9, x30
+    str x9, [x22, #DSITE_PC_FLAGS]
+1:  tbnz x9, #0, .Ldh_stop_bp
 
     ldr x0, [x22, #DSITE_LINE_OFF]
     bl .Ldbg_has_bp

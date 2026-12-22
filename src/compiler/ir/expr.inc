@@ -867,7 +867,7 @@
 // very call a moment ago and left the specialization it chose. Whatever it
 // did beyond passing plain values shows here as a difference and ends the
 // attempt: default or generic arguments, a task, an argument it awaited or
-// converted. Up to four arguments travel in x0..x3, floats as their bits.
+// converted. Up to eight arguments travel in x0..x7, floats as their bits.
 .Lipp_user:
     ldr x9, [x28, #IR_NARGS]
     cbnz x9, .Lir_bail          // the first pass left no note for calls in another body
@@ -881,7 +881,7 @@
     b.ne .Lir_bail
     tst w10, #FNDEF_HAS_DEF_BIT
     ccmp w11, #0, #0, eq
-    ccmp w24, #4, #2, eq
+    ccmp w24, #IR_MAX_ARGS, #2, eq
     b.hi .Lir_bail
     ldr x9, [x19, #COMP_TOKS]
     sub x9, x20, x9
@@ -910,7 +910,7 @@
     b.ne .Lir_bail
     bl .Ladvance
     bl .Ladvance
-    mov x20, #0                 // arguments
+    stp xzr, xzr, [sp, #-16]!   // u16 node ids, private to this nested call
     mov w25, #0
 1:
     cmp w25, w24
@@ -923,16 +923,11 @@
     bl .Lirp_value
     add x9, x19, #COMP_MASKS_OFF
     add x9, x9, x23, lsl #4
-    ldr x9, [x9]
-    lsl w10, w25, #4
-    lsr x9, x9, x10
-    and w9, w9, #0xFFFF
+    ldrh w9, [x9, x25, lsl #1]
     bic w9, w9, #TY_CONST
     cmp w9, w1                  // the type the first pass passed
     b.ne .Lir_bail
-    mov w0, w0
-    lsl x0, x0, x10
-    orr x20, x20, x0
+    strh w0, [sp, x25, lsl #1]
     add w25, w25, #1
     b 1b
 3:
@@ -940,10 +935,11 @@
     bl .Lirp_expect
     mov w0, w21
     mov w1, w24
-    mov x2, x20
+    mov x2, sp
     mov w3, w22
     mov x4, x23
     bl .Lir_inline
+    ldp x20, x25, [sp], #16
     cbz w0, 35f
     mov w22, w1
     b .Lipp_done
@@ -983,6 +979,7 @@
     mov x1, x20
     mov x2, x23
     bl .Lir_node
+    str x25, [x11, #N_E]
     bl .Lir_pin
     // It may have written anything it can reach
     add x9, x28, #IR_CUR
@@ -1011,7 +1008,7 @@
     ret
 
 // A call of function w0, specialization x4, result of type w3, with the w1
-// argument nodes packed in x2. A function that is nothing but
+// argument nodes in a u16 array at x2. A function that is nothing but
 //
 //     fn name(a, b: type, ..) -> type { return <expression> }
 //
@@ -1186,15 +1183,11 @@
     mov x10, #COMP_MASKS_OFF
     add x10, x19, x10
     add x10, x10, x9, lsl #4
-    ldr x10, [x10]
-    lsl w9, w24, #4
-    lsr x10, x10, x9
-    and w1, w10, #0xFFFF
+    ldrh w1, [x10, x24, lsl #1]
     bic w1, w1, #TY_CONST       // the type the first pass passed
     tst w1, #(TY_ARRAY | TY_TASK)
     b.ne .Linl_no               // nothing an expression here can take apart
-    lsr x0, x21, x9
-    and w0, w0, #0xFFFF
+    ldrh w0, [x21, x24, lsl #1]
     ldr w9, [x25, #LOC_SLOT_OFF]
     cbz w9, 12f
     cbnz w1, 12f

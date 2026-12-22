@@ -158,7 +158,7 @@
     mov x24, x0
     bl .Lir_touch_packed
     mov x0, x23
-    bl .Lir_operand5
+    bl .Lir_call_tail
     mov x24, x0
     bl .Lir_touch_packed
     b 2b
