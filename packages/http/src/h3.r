@@ -249,7 +249,7 @@ fn h3_qpack_encode_req(
             while pv > 0 { plen += 1; pv = pv / 10 }
         }
         let w = ap + 1 + plen
-        if p + 4 + w > len(dst) { return -106 }
+        if p + 4 + w > len(dst) { return http_err_cap() }
         p = h2_hpack_write_int(dst, p, 0, 7, w)
         if ap > 0 { p += u8_write_str(dst, p, host) }
         dst[p] = 58
@@ -283,7 +283,7 @@ fn h3_qpack_read_pref_str(
         olen = h2_huffman_decode(trie, src, dpos, slen, dst, doff, dcap)
         if olen < 0 { return -1 }
     } else {
-        if slen > dcap { return -106 }
+        if slen > dcap { return http_err_cap() }
         if slen > 0 { buf_copy(dst, doff, src, dpos, slen) }
     }
     out_meta[2] = olen
@@ -317,12 +317,12 @@ fn h3_qpack_decode_block(
     hdr_wp_in: int
 ) -> int {
     let end = off + flen
-    if flen < 2 { return -105 }
+    if flen < 2 { return http_err_proto() }
     mut pr = ex.rel_tmp
-    if h2_hpack_read_int(src, off, end, 8, pr) != 0 { return -105 }
-    if pr[0] != 0 { return -105 }
+    if h2_hpack_read_int(src, off, end, 8, pr) != 0 { return http_err_proto() }
+    if pr[0] != 0 { return http_err_proto() }
     mut p = pr[1]
-    if h2_hpack_read_int(src, p, end, 7, pr) != 0 { return -105 }
+    if h2_hpack_read_int(src, p, end, 7, pr) != 0 { return http_err_proto() }
     p = pr[1]
 
     mut wp = hdr_wp_in
@@ -331,47 +331,47 @@ fn h3_qpack_decode_block(
     while p < end {
         let b = src[p] & 255
         if (b & 128) != 0 {
-            if (b & 64) == 0 { return -105 }
-            if h2_hpack_read_int(src, p, end, 6, pr) != 0 { return -105 }
+            if (b & 64) == 0 { return http_err_proto() }
+            if h2_hpack_read_int(src, p, end, 6, pr) != 0 { return http_err_proto() }
             let idx = pr[0]
             p = pr[1]
             let sn = h3_qpack_static_name(idx)
             let sv = h3_qpack_static_val(idx)
             let nl = len(sn)
             let vl = len(sv)
-            if wp + nl + vl > ex.resp_cap { return -106 }
+            if wp + nl + vl > ex.resp_cap { return http_err_cap() }
             if nl > 0 { let _wn = u8_write_str(ex.resp_buf, wp, sn) }
             if vl > 0 { let _wv = u8_write_str(ex.resp_buf, wp + nl, sv) }
             wp = h3_qpack_record_hdr(ex, wp, nl, vl)
         } else if (b & 192) == 64 {
-            if (b & 16) == 0 { return -105 }
-            if h2_hpack_read_int(src, p, end, 4, pr) != 0 { return -105 }
+            if (b & 16) == 0 { return http_err_proto() }
+            if h2_hpack_read_int(src, p, end, 4, pr) != 0 { return http_err_proto() }
             let nidx = pr[0]
             p = pr[1]
             let sn = h3_qpack_static_name(nidx)
             let nl = len(sn)
-            if wp + nl > ex.resp_cap { return -106 }
+            if wp + nl > ex.resp_cap { return http_err_cap() }
             if nl > 0 { let _wn = u8_write_str(ex.resp_buf, wp, sn) }
             sm[0] = wp + nl
             sm[1] = ex.resp_cap - (wp + nl)
-            if h3_qpack_read_pref_str(trie, 7, 7, src, p, end, ex.resp_buf, sm) != 0 { return -105 }
+            if h3_qpack_read_pref_str(trie, 7, 7, src, p, end, ex.resp_buf, sm) != 0 { return http_err_proto() }
             let vl = sm[2]
             p = sm[3]
             wp = h3_qpack_record_hdr(ex, wp, nl, vl)
         } else if (b & 224) == 32 {
             sm[0] = wp
             sm[1] = ex.resp_cap - wp
-            if h3_qpack_read_pref_str(trie, 3, 3, src, p, end, ex.resp_buf, sm) != 0 { return -105 }
+            if h3_qpack_read_pref_str(trie, 3, 3, src, p, end, ex.resp_buf, sm) != 0 { return http_err_proto() }
             let nl = sm[2]
             p = sm[3]
             sm[0] = wp + nl
             sm[1] = ex.resp_cap - (wp + nl)
-            if h3_qpack_read_pref_str(trie, 7, 7, src, p, end, ex.resp_buf, sm) != 0 { return -105 }
+            if h3_qpack_read_pref_str(trie, 7, 7, src, p, end, ex.resp_buf, sm) != 0 { return http_err_proto() }
             let vl = sm[2]
             p = sm[3]
             wp = h3_qpack_record_hdr(ex, wp, nl, vl)
         } else {
-            return -105
+            return http_err_proto()
         }
     }
     return wp
@@ -442,9 +442,9 @@ fn h3_qpack_dyn_insert(
     voff: int,
     vl: int
 ) -> int {
-    if nl < 0 || vl < 0 || nl > 128 || vl > 256 { return -106 }
+    if nl < 0 || vl < 0 || nl > 128 || vl > 256 { return http_err_cap() }
     let esz = nl + vl + 32
-    if esz > d.cap { return -105 }
+    if esz > d.cap { return http_err_proto() }
     let _ev = h3_qpack_dyn_evict_to(d, d.cap - esz)
     if d.inserted - d.dropped >= d.ring_cap {
         let oldest = d.dropped % d.ring_cap
@@ -474,22 +474,22 @@ pub fn h3_qpack_feed_encoder(mut d: H3QpackDyn, src: u8_buf, off: int, n: int) -
         if (b & 128) != 0 {
             // Insert With Name Reference (1Txxxxxx, 6-bit prefix)
             let is_stat = (b & 64) != 0
-            if h2_hpack_read_int(src, p, end, 6, pr) != 0 { return -105 }
+            if h2_hpack_read_int(src, p, end, 6, pr) != 0 { return http_err_proto() }
             let idx = pr[0]
             p = pr[1]
             sm[0] = 0; sm[1] = 256
-            if h3_qpack_read_pref_str(d.huff_trie, 7, 7, src, p, end, vtmp, sm) != 0 { return -105 }
+            if h3_qpack_read_pref_str(d.huff_trie, 7, 7, src, p, end, vtmp, sm) != 0 { return http_err_proto() }
             let vl = sm[2]
             p = sm[3]
             mut nl = 0
             if is_stat {
                 let sn = h3_qpack_static_name(idx)
                 nl = len(sn)
-                if nl > 128 { return -106 }
+                if nl > 128 { return http_err_cap() }
                 if nl > 0 { let _wn = u8_write_str(ntmp, 0, sn) }
             } else {
                 let abs = d.inserted - 1 - idx
-                if abs < d.dropped || abs >= d.inserted { return -105 }
+                if abs < d.dropped || abs >= d.inserted { return http_err_proto() }
                 let sl = abs % d.ring_cap
                 nl = d.n_len[sl]
                 if nl > 0 { buf_copy(ntmp, 0, d.names, sl * 128, nl) }
@@ -499,29 +499,29 @@ pub fn h3_qpack_feed_encoder(mut d: H3QpackDyn, src: u8_buf, off: int, n: int) -
         } else if (b & 192) == 64 {
             // Insert With Literal Name (01Hxxxxx, 5-bit prefix name + 7-bit prefix val)
             sm[0] = 0; sm[1] = 128
-            if h3_qpack_read_pref_str(d.huff_trie, 5, 5, src, p, end, ntmp, sm) != 0 { return -105 }
+            if h3_qpack_read_pref_str(d.huff_trie, 5, 5, src, p, end, ntmp, sm) != 0 { return http_err_proto() }
             let nl = sm[2]
             p = sm[3]
             sm[0] = 0; sm[1] = 256
-            if h3_qpack_read_pref_str(d.huff_trie, 7, 7, src, p, end, vtmp, sm) != 0 { return -105 }
+            if h3_qpack_read_pref_str(d.huff_trie, 7, 7, src, p, end, vtmp, sm) != 0 { return http_err_proto() }
             let vl = sm[2]
             p = sm[3]
             let rc = h3_qpack_dyn_insert(d, ntmp, 0, nl, vtmp, 0, vl)
             if rc != 0 { return rc }
         } else if (b & 224) == 32 {
             // Set Dynamic Table Capacity (001xxxxx, 5-bit prefix)
-            if h2_hpack_read_int(src, p, end, 5, pr) != 0 { return -105 }
+            if h2_hpack_read_int(src, p, end, 5, pr) != 0 { return http_err_proto() }
             let ncap = pr[0]
             p = pr[1]
-            if ncap < 0 || ncap > d.max_cap { return -105 }
+            if ncap < 0 || ncap > d.max_cap { return http_err_proto() }
             let _ev = h3_qpack_dyn_evict_to(d, ncap)
             d.cap = ncap
         } else {
             // Duplicate (000xxxxx, 5-bit prefix)
-            if h2_hpack_read_int(src, p, end, 5, pr) != 0 { return -105 }
+            if h2_hpack_read_int(src, p, end, 5, pr) != 0 { return http_err_proto() }
             let abs = d.inserted - 1 - pr[0]
             p = pr[1]
-            if abs < d.dropped || abs >= d.inserted { return -105 }
+            if abs < d.dropped || abs >= d.inserted { return http_err_proto() }
             let sl = abs % d.ring_cap
             let nl = d.n_len[sl]
             let vl = d.v_len[sl]
@@ -542,9 +542,9 @@ pub fn h3_qpack_decode_block_dyn(
     mut ex: HttpExchange
 ) -> int {
     let end = off + flen
-    if flen < 2 || off < 0 || end > len(src) { return -105 }
+    if flen < 2 || off < 0 || end > len(src) { return http_err_proto() }
     mut pr = ex.rel_tmp
-    if h2_hpack_read_int(src, off, end, 8, pr) != 0 { return -105 }
+    if h2_hpack_read_int(src, off, end, 8, pr) != 0 { return http_err_proto() }
     let eic = pr[0]
     mut p = pr[1]
     mut ric = 0
@@ -552,24 +552,24 @@ pub fn h3_qpack_decode_block_dyn(
         mut max_e = d.max_cap / 32
         if max_e <= 0 { max_e = 1 }
         let full_r = 2 * max_e
-        if eic > full_r { return -105 }
+        if eic > full_r { return http_err_proto() }
         let max_v = d.inserted + max_e
         let max_w = (max_v / full_r) * full_r
         ric = max_w + eic - 1
         if ric > max_v {
-            if ric <= full_r { return -105 }
+            if ric <= full_r { return http_err_proto() }
             ric -= full_r
         }
-        if ric <= 0 || ric > d.inserted { return -105 }
+        if ric <= 0 || ric > d.inserted { return http_err_proto() }
     }
-    if p >= end { return -105 }
+    if p >= end { return http_err_proto() }
     let sign = (src[p] & 128) != 0
-    if h2_hpack_read_int(src, p, end, 7, pr) != 0 { return -105 }
+    if h2_hpack_read_int(src, p, end, 7, pr) != 0 { return http_err_proto() }
     let delta = pr[0]
     p = pr[1]
     mut base = ric + delta
     if sign {
-        if delta >= ric { return -105 }
+        if delta >= ric { return http_err_proto() }
         base = ric - delta - 1
     }
 
@@ -581,85 +581,85 @@ pub fn h3_qpack_decode_block_dyn(
         if (b & 128) != 0 {
             // Indexed Field Line: 1Txxxxxx (6-bit prefix)
             let is_stat = (b & 64) != 0
-            if h2_hpack_read_int(src, p, end, 6, pr) != 0 { return -105 }
+            if h2_hpack_read_int(src, p, end, 6, pr) != 0 { return http_err_proto() }
             let idx = pr[0]
             p = pr[1]
             if is_stat {
-                if idx < 0 || idx > 98 { return -105 }
+                if idx < 0 || idx > 98 { return http_err_proto() }
                 let sn = h3_qpack_static_name(idx)
                 let sv = h3_qpack_static_val(idx)
                 let nl = len(sn); let vl = len(sv)
-                if wp + nl + vl > ex.resp_cap { return -106 }
+                if wp + nl + vl > ex.resp_cap { return http_err_cap() }
                 if nl > 0 { let _wn = u8_write_str(ex.resp_buf, wp, sn) }
                 if vl > 0 { let _wv = u8_write_str(ex.resp_buf, wp + nl, sv) }
                 wp = h3_qpack_record_hdr(ex, wp, nl, vl)
             } else {
                 let abs = base - 1 - idx
-                if ric == 0 || abs < d.dropped || abs >= ric || abs >= d.inserted { return -105 }
+                if ric == 0 || abs < d.dropped || abs >= ric || abs >= d.inserted { return http_err_proto() }
                 let sl = abs % d.ring_cap
                 let nl = d.n_len[sl]; let vl = d.v_len[sl]
-                if wp + nl + vl > ex.resp_cap { return -106 }
+                if wp + nl + vl > ex.resp_cap { return http_err_cap() }
                 if nl > 0 { buf_copy(ex.resp_buf, wp, d.names, sl * 128, nl) }
                 if vl > 0 { buf_copy(ex.resp_buf, wp + nl, d.vals, sl * 256, vl) }
                 wp = h3_qpack_record_hdr(ex, wp, nl, vl)
             }
         } else if (b & 240) == 16 {
             // Indexed With Post-Base Index: 0001xxxx (4-bit prefix)
-            if h2_hpack_read_int(src, p, end, 4, pr) != 0 { return -105 }
+            if h2_hpack_read_int(src, p, end, 4, pr) != 0 { return http_err_proto() }
             let abs = base + pr[0]
             p = pr[1]
-            if ric == 0 || abs < d.dropped || abs >= ric || abs >= d.inserted { return -105 }
+            if ric == 0 || abs < d.dropped || abs >= ric || abs >= d.inserted { return http_err_proto() }
             let sl = abs % d.ring_cap
             let nl = d.n_len[sl]; let vl = d.v_len[sl]
-            if wp + nl + vl > ex.resp_cap { return -106 }
+            if wp + nl + vl > ex.resp_cap { return http_err_cap() }
             if nl > 0 { buf_copy(ex.resp_buf, wp, d.names, sl * 128, nl) }
             if vl > 0 { buf_copy(ex.resp_buf, wp + nl, d.vals, sl * 256, vl) }
             wp = h3_qpack_record_hdr(ex, wp, nl, vl)
         } else if (b & 192) == 64 {
             // Literal With Name Reference: 01NTxxxx (4-bit prefix)
             let is_stat = (b & 16) != 0
-            if h2_hpack_read_int(src, p, end, 4, pr) != 0 { return -105 }
+            if h2_hpack_read_int(src, p, end, 4, pr) != 0 { return http_err_proto() }
             let idx = pr[0]
             p = pr[1]
             mut nl = 0
             if is_stat {
                 let sn = h3_qpack_static_name(idx)
                 nl = len(sn)
-                if wp + nl > ex.resp_cap { return -106 }
+                if wp + nl > ex.resp_cap { return http_err_cap() }
                 if nl > 0 { let _wn = u8_write_str(ex.resp_buf, wp, sn) }
             } else {
                 let abs = base - 1 - idx
-                if abs < d.dropped || abs >= d.inserted { return -105 }
+                if abs < d.dropped || abs >= d.inserted { return http_err_proto() }
                 let sl = abs % d.ring_cap
                 nl = d.n_len[sl]
-                if wp + nl > ex.resp_cap { return -106 }
+                if wp + nl > ex.resp_cap { return http_err_cap() }
                 if nl > 0 { buf_copy(ex.resp_buf, wp, d.names, sl * 128, nl) }
             }
             sm[0] = wp + nl; sm[1] = ex.resp_cap - (wp + nl)
-            if h3_qpack_read_pref_str(d.huff_trie, 7, 7, src, p, end, ex.resp_buf, sm) != 0 { return -105 }
+            if h3_qpack_read_pref_str(d.huff_trie, 7, 7, src, p, end, ex.resp_buf, sm) != 0 { return http_err_proto() }
             p = sm[3]
             wp = h3_qpack_record_hdr(ex, wp, nl, sm[2])
         } else if (b & 240) == 0 {
             // Literal With Post-Base Name Reference: 0000Nxxx (3-bit prefix)
-            if h2_hpack_read_int(src, p, end, 3, pr) != 0 { return -105 }
+            if h2_hpack_read_int(src, p, end, 3, pr) != 0 { return http_err_proto() }
             let abs = base + pr[0]
             p = pr[1]
-            if abs < d.dropped || abs >= d.inserted { return -105 }
+            if abs < d.dropped || abs >= d.inserted { return http_err_proto() }
             let sl = abs % d.ring_cap
             let nl = d.n_len[sl]
-            if wp + nl > ex.resp_cap { return -106 }
+            if wp + nl > ex.resp_cap { return http_err_cap() }
             if nl > 0 { buf_copy(ex.resp_buf, wp, d.names, sl * 128, nl) }
             sm[0] = wp + nl; sm[1] = ex.resp_cap - (wp + nl)
-            if h3_qpack_read_pref_str(d.huff_trie, 7, 7, src, p, end, ex.resp_buf, sm) != 0 { return -105 }
+            if h3_qpack_read_pref_str(d.huff_trie, 7, 7, src, p, end, ex.resp_buf, sm) != 0 { return http_err_proto() }
             p = sm[3]
             wp = h3_qpack_record_hdr(ex, wp, nl, sm[2])
         } else {
             // Literal With Literal Name: 001NHxxx (3-bit prefix)
             sm[0] = wp; sm[1] = ex.resp_cap - wp
-            if h3_qpack_read_pref_str(d.huff_trie, 3, 3, src, p, end, ex.resp_buf, sm) != 0 { return -105 }
+            if h3_qpack_read_pref_str(d.huff_trie, 3, 3, src, p, end, ex.resp_buf, sm) != 0 { return http_err_proto() }
             let nl = sm[2]; p = sm[3]
             sm[0] = wp + nl; sm[1] = ex.resp_cap - (wp + nl)
-            if h3_qpack_read_pref_str(d.huff_trie, 7, 7, src, p, end, ex.resp_buf, sm) != 0 { return -105 }
+            if h3_qpack_read_pref_str(d.huff_trie, 7, 7, src, p, end, ex.resp_buf, sm) != 0 { return http_err_proto() }
             p = sm[3]
             wp = h3_qpack_record_hdr(ex, wp, nl, sm[2])
         }
@@ -756,14 +756,14 @@ fn h3_quic_read_ct(
     cts: HttpCts,
     mut ex: HttpExchange
 ) -> int {
-    if max_len <= 0 { return -106 }
+    if max_len <= 0 { return http_err_cap() }
     while 1 {
         let cr = http_cts_reason(cts)
-        if cr != 0 { ex.meta[19] = cr; return -110 }
+        if cr != 0 { ex.meta[19] = cr; return http_err_cancelled() }
         mut slice = 20
         if dl_ns > 0 {
             let rem_ns = dl_ns - clock_ns()
-            if rem_ns <= 0 { return -104 }
+            if rem_ns <= 0 { return http_err_timeout() }
             let rem_ms = (rem_ns + 999999) / 1000000
             if rem_ms < slice { slice = rem_ms }
             if slice <= 0 { slice = 1 }
@@ -771,13 +771,13 @@ fn h3_quic_read_ct(
         let nr = io_quic_read(strm, buf, off, max_len, slice)
         if nr > 0 {
             let bcr = http_cts_charge_bytes_depth(cts, nr, 0)
-            if bcr != 0 { ex.meta[19] = bcr; return -110 }
+            if bcr != 0 { ex.meta[19] = bcr; return http_err_cancelled() }
             return nr
         }
         if nr == 0 { return 0 }
-        if nr != -60 { return -103 }
+        if nr != -60 { return http_err_read() }
     }
-    return -103
+    return http_err_read()
 }
 
 fn h3_ensure_bytes(
@@ -791,7 +791,7 @@ fn h3_ensure_bytes(
 ) -> int {
     // state[0]=rx_pos, state[1]=rx_avail, state[2]=dl_ns, state[3]=eof
     while state[1] - state[0] < need {
-        if state[3] != 0 { return -105 }
+        if state[3] != 0 { return http_err_proto() }
         let rp = state[0]
         let ra = state[1]
         if rp > 0 {
@@ -800,7 +800,7 @@ fn h3_ensure_bytes(
             state[0] = 0
             state[1] = rem
         }
-        if cap - state[1] <= 0 { return -106 }
+        if cap - state[1] <= 0 { return http_err_cap() }
         let nr = h3_quic_read_ct(strm, rx, state[1], cap - state[1], state[2], cts, ex)
         if nr < 0 { return nr }
         if nr == 0 { state[3] = 1 }
@@ -831,7 +831,7 @@ fn h3_read_stream_varint(
     let er = h3_ensure_bytes(strm, rx, cap, state, nbytes, cts, ex)
     if er != 0 { return er }
     let nextp = h3_read_varint(rx, state[0], state[1], out_v)
-    if nextp < 0 { return -105 }
+    if nextp < 0 { return http_err_proto() }
     state[0] = nextp
     return 0
 }
@@ -862,7 +862,7 @@ fn h3_write_req_frames(
 
     if body_len <= 0 {
         if io_quic_write(strm, ex.req_buf, hdr_start, hdr_frame_len, 1, conn.timeout_ms) != hdr_frame_len {
-            return -102
+            return http_err_write()
         }
         return 0
     }
@@ -875,18 +875,18 @@ fn h3_write_req_frames(
         buf_copy(ex.req_buf, dp, body, body_off, body_len)
         let tot_w = (dp + body_len) - hdr_start
         if io_quic_write(strm, ex.req_buf, hdr_start, tot_w, 1, conn.timeout_ms) != tot_w {
-            return -102
+            return http_err_write()
         }
         return 0
     }
 
     if io_quic_write(strm, ex.req_buf, hdr_start, hdr_frame_len, 0, conn.timeout_ms) != hdr_frame_len {
-        return -102
+        return http_err_write()
     }
     ex.req_buf[0] = 0
     let df_len = h3_write_varint(ex.req_buf, 1, body_len)
-    if io_quic_write(strm, ex.req_buf, 0, df_len, 0, conn.timeout_ms) != df_len { return -102 }
-    if io_quic_write(strm, body, body_off, body_len, 1, conn.timeout_ms) != body_len { return -102 }
+    if io_quic_write(strm, ex.req_buf, 0, df_len, 0, conn.timeout_ms) != df_len { return http_err_write() }
+    if io_quic_write(strm, body, body_off, body_len, 1, conn.timeout_ms) != body_len { return http_err_write() }
     return 0
 }
 
@@ -902,9 +902,9 @@ fn h3_write_data_chunk(
     let df_len = h3_write_varint(ex.req_buf, 1, n)
     mut df_fin = 0
     if n == 0 && fin != 0 { df_fin = 1 }
-    if io_quic_write(strm, ex.req_buf, 0, df_len, df_fin, timeout_ms) != df_len { return -102 }
+    if io_quic_write(strm, ex.req_buf, 0, df_len, df_fin, timeout_ms) != df_len { return http_err_write() }
     if n > 0 {
-        if io_quic_write(strm, src, 0, n, fin, timeout_ms) != n { return -102 }
+        if io_quic_write(strm, src, 0, n, fin, timeout_ms) != n { return http_err_write() }
     }
     return 0
 }
@@ -916,7 +916,7 @@ fn h3_upload_stream_core(
     spec: HttpUploadStreamSpec,
     timeout_ms: int
 ) -> int {
-    if atomic_load(conn.open_flag) == 0 { return -103 }
+    if atomic_load(conn.open_flag) == 0 { return http_err_read() }
     let f_fd = io_open(spec.file_path, 0)
     if f_fd < 0 { return http_err_io() }
     if len(spec.ct) > 0 {
@@ -925,8 +925,8 @@ fn h3_upload_stream_core(
     let strm = io_quic_stream(conn.qconn, 0)
     if strm < 0 {
         io_close(f_fd)
-        ex.meta[1] = -102
-        return -102
+        ex.meta[1] = http_err_write()
+        return http_err_write()
     }
 
     mut qlen = h3_qpack_encode_req(conn.host, conn.port, spec.method, spec.path, ex.req_buf, 16)
@@ -948,8 +948,8 @@ fn h3_upload_stream_core(
     if io_quic_write(strm, ex.req_buf, hdr_start, hdr_frame_len, 0, conn.timeout_ms) != hdr_frame_len {
         io_close(f_fd)
         io_quic_close(strm)
-        ex.meta[1] = -102
-        return -102
+        ex.meta[1] = http_err_write()
+        return http_err_write()
     }
 
     mut err = 0
@@ -1006,7 +1006,7 @@ fn h3_drain_unknown_frame(
             state[1] = 0
             let nr = h3_quic_read_ct(strm, ex.req_buf, 0, chunk, state[2], cts, ex)
             if nr < 0 { return nr }
-            if nr == 0 { return -105 }
+            if nr == 0 { return http_err_proto() }
             rem -= nr
         }
     }
@@ -1056,13 +1056,13 @@ fn h3_read_resp_frames(
 
         let rl = h3_read_stream_varint(strm, ex.req_buf, ex.req_cap, state, iv, cts, ex)
         if rl != 0 {
-            if rl > 0 { err = -105 } else { err = rl }
+            if rl > 0 { err = http_err_proto() } else { err = rl }
             break
         }
         let flen = iv[0]
 
         if ftype == 1 {
-            if flen > ex.req_cap { err = -106; break }
+            if flen > ex.req_cap { err = http_err_cap(); break }
             let eh = h3_ensure_bytes(strm, ex.req_buf, ex.req_cap, state, flen, cts, ex)
             if eh != 0 { err = eh; break }
             if body_started != 0 {
@@ -1089,7 +1089,7 @@ fn h3_read_resp_frames(
             if have > 0 && rem > 0 {
                 mut take = rem
                 if have < take { take = have }
-                if body_wp + take > ex.resp_cap { err = -106; break }
+                if body_wp + take > ex.resp_cap { err = http_err_cap(); break }
                 buf_copy(ex.resp_buf, body_wp, ex.req_buf, state[0], take)
                 state[0] = state[0] + take
                 body_wp += take
@@ -1097,12 +1097,12 @@ fn h3_read_resp_frames(
             }
             while rem > 0 {
                 let space = ex.resp_cap - body_wp
-                if space <= 0 { err = -106; break }
+                if space <= 0 { err = http_err_cap(); break }
                 mut want = rem
                 if want > space { want = space }
                 let nr = h3_quic_read_ct(strm, ex.resp_buf, body_wp, want, state[2], cts, ex)
                 if nr < 0 { err = nr; break }
-                if nr == 0 { err = -105; break }
+                if nr == 0 { err = http_err_proto(); break }
                 body_wp += nr
                 rem -= nr
             }
@@ -1151,12 +1151,12 @@ fn h3_open_async_stream(
     mut ex: HttpExchange,
     cts: HttpCts
 ) -> int {
-    if atomic_load(conn.open_flag) == 0 || conn.qconn < 0 || atomic_load(conn.goaway_id) >= 0 { return -103 }
+    if atomic_load(conn.open_flag) == 0 || conn.qconn < 0 || atomic_load(conn.goaway_id) >= 0 { return http_err_read() }
     let cr0 = http_cts_reason(cts)
-    if cr0 != 0 { return -110 }
-    if http_cts_charge_attempt_depth(cts, 0) != 0 { return -110 }
+    if cr0 != 0 { return http_err_cancelled() }
+    if http_cts_charge_attempt_depth(cts, 0) != 0 { return http_err_cancelled() }
     let strm = io_quic_stream(conn.qconn, 0)
-    if strm < 0 { return -102 }
+    if strm < 0 { return http_err_write() }
     let wrc = h3_write_req_frames(conn, strm, method, path, body, packed_ob, ex)
     if wrc != 0 {
         io_quic_close(strm)
@@ -1204,13 +1204,13 @@ fn h3_stream_open_core(
 
         let rl = h3_read_stream_varint(strm, ex.req_buf, ex.req_cap, state, iv, cts, ex)
         if rl != 0 {
-            if rl > 0 { err = -105 } else { err = rl }
+            if rl > 0 { err = http_err_proto() } else { err = rl }
             break
         }
         let flen = iv[0]
 
         if ftype == 1 {
-            if flen > ex.req_cap { err = -106; break }
+            if flen > ex.req_cap { err = http_err_cap(); break }
             let eh = h3_ensure_bytes(strm, ex.req_buf, ex.req_cap, state, flen, cts, ex)
             if eh != 0 { err = eh; break }
             if ex.meta[0] >= 100 && ex.meta[0] < 200 {
@@ -1224,7 +1224,7 @@ fn h3_stream_open_core(
             if ex.meta[0] == 0 || ex.meta[0] >= 200 { got_final = 1 }
         } else if ftype == 0 {
             // Reached DATA unexpectedly before final headers; treat malformed
-            err = -105
+            err = http_err_proto()
             break
         } else if ftype == 7 {
             if flen > 0 && flen <= ex.req_cap {
@@ -1273,7 +1273,7 @@ fn h3_stream_read_core(
     off: int,
     max_len: int
 ) -> int {
-    if st[0] != 3 { return -105 }
+    if st[0] != 3 { return http_err_proto() }
     if st[7] != 0 { return st[7] }
     if st[5] != 0 { return 0 }
     if max_len <= 0 { return 0 }
@@ -1304,7 +1304,7 @@ fn h3_stream_read_core(
                 if want > st[4] { want = st[4] }
                 let nr = h3_quic_read_ct(strm, dst, off + written, want, state[2], cts, ex)
                 if nr < 0 { st[7] = nr; ex.meta[1] = nr; return nr }
-                if nr == 0 { st[7] = -105; ex.meta[1] = -105; return -105 }
+                if nr == 0 { st[7] = http_err_proto(); ex.meta[1] = http_err_proto(); return http_err_proto() }
                 st[4] = st[4] - nr
                 st[12] = st[12] + nr
                 written += nr
@@ -1320,7 +1320,7 @@ fn h3_stream_read_core(
 
             let rl = h3_read_stream_varint(strm, ex.req_buf, ex.req_cap, state, iv, cts, ex)
             if rl != 0 {
-                mut err = -105
+                mut err = http_err_proto()
                 if rl < 0 { err = rl }
                 st[7] = err
                 ex.meta[1] = err
@@ -1370,26 +1370,26 @@ pub fn http3_send_tok(
     let t0 = clock_ns()
     http_exchange_reset(ex)
     if atomic_load(conn.open_flag) == 0 || conn.qconn < 0 || atomic_load(conn.goaway_id) >= 0 {
-        ex.meta[1] = -103
-        return -103
+        ex.meta[1] = http_err_read()
+        return http_err_read()
     }
     let cts = tok.cts
     let cr0 = http_cts_reason(cts)
     if cr0 != 0 {
-        ex.meta[1] = -110
+        ex.meta[1] = http_err_cancelled()
         ex.meta[19] = cr0
-        return -110
+        return http_err_cancelled()
     }
     let acr = http_cts_charge_attempt_depth(cts, 0)
     if acr != 0 {
-        ex.meta[1] = -110
+        ex.meta[1] = http_err_cancelled()
         ex.meta[19] = acr
-        return -110
+        return http_err_cancelled()
     }
     let strm = io_quic_stream(conn.qconn, 0)
     if strm < 0 {
-        ex.meta[1] = -102
-        return -102
+        ex.meta[1] = http_err_write()
+        return http_err_write()
     }
     let packed = (body_off << 24) + (body_len & 16777215)
     let wrc = h3_write_req_frames(conn, strm, method, path, body, packed, ex)

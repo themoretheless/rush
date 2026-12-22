@@ -1034,7 +1034,7 @@ impl Http {
     }
 
     fn await_req_raw(mut self, req_id: int) -> int {
-        if self.is_open_flag == 0 { return -103 }
+        if self.is_open_flag == 0 { return http_err_read() }
         if req_id < 0 { return req_id }
         let tok = http_cts_token(self.cts)
         if self.version == 1 {
@@ -1044,19 +1044,19 @@ impl Http {
         }
         if self.version == 2 {
             let rc = http2_await_tok(self.h2, req_id, self.timeout_ms, tok)
-            if rc == -110 {
+            if rc == http_err_cancelled() {
                 http_exchange_reset(self.ex)
-                self.ex.meta[1] = -110
+                self.ex.meta[1] = http_err_cancelled()
                 self.ex.meta[19] = http_cts_reason(self.cts)
                 http2_slot_release(self.h2, req_id)
-                return -110
+                return http_err_cancelled()
             }
-            if rc == -104 {
+            if rc == http_err_timeout() {
                 http_exchange_reset(self.ex)
-                self.ex.meta[1] = -104
+                self.ex.meta[1] = http_err_timeout()
                 let _cs = http2_cancel_stream(self.h2, req_id)
                 http2_slot_release(self.h2, req_id)
-                return -104
+                return http_err_timeout()
             }
             let _cp = http2_slot_to_exchange(self.h2, req_id, self.ex)
             http2_slot_release(self.h2, req_id)
@@ -1065,9 +1065,9 @@ impl Http {
             }
             return self.ex.meta[1]
         }
-        if req_id >= self.max_streams { return -105 }
+        if req_id >= self.max_streams { return http_err_proto() }
         let strm = self.h3_slots[req_id]
-        if strm < 0 { return -105 }
+        if strm < 0 { return http_err_proto() }
         self.h3_slots[req_id] = -1
         http_exchange_reset(self.ex)
         return h3_read_resp_frames(self.h3, strm, clock_ns() + self.timeout_ms * 1000000, self.cts, self.ex)
@@ -1095,7 +1095,7 @@ impl Http {
     // --- Non-blocking Async Requests (0 allocations on hot path) ---
 
     pub fn send_async(mut self, method: int, path: str, body: u8_buf, off: int, n: int) -> int {
-        if self.is_open_flag == 0 { return -103 }
+        if self.is_open_flag == 0 { return http_err_read() }
         let _ch = http_req_clear_headers(self.ex)
         mut eff_path = path
         mut eff_method = method
@@ -1153,7 +1153,7 @@ impl Http {
             if self.h3_slots[i] < 0 { slot = i; break }
             i += 1
         }
-        if slot < 0 { let _ch2 = http_req_clear_headers(self.ex); return -109 }
+        if slot < 0 { let _ch2 = http_req_clear_headers(self.ex); return http_err_pool_busy() }
         let packed = (eff_off << 24) + (eff_n & 16777215)
         let strm = h3_open_async_stream(self.h3, eff_method, eff_path, body, packed, self.ex, self.cts)
         let _ch2 = http_req_clear_headers(self.ex)
@@ -1172,13 +1172,13 @@ impl Http {
 
     pub fn post_async(mut self, path: str, body: str) -> int {
         let bl = len(body)
-        if bl > len(self.post_buf) { return -106 }
+        if bl > len(self.post_buf) { return http_err_cap() }
         if bl > 0 { let _w = u8_write_str(self.post_buf, 0, body) }
         return self.send_async(2, path, self.post_buf, 0, bl)
     }
 
     pub fn await_req(mut self, req_id: int) -> int {
-        if self.is_open_flag == 0 { return -103 }
+        if self.is_open_flag == 0 { return http_err_read() }
         if req_id == 9999 && self.ctx_meta[12] != 0 {
             self.ctx_meta[12] = 0
             return self.ctx_meta[3]
@@ -1253,8 +1253,8 @@ impl Http {
         ce: str
     ) -> int {
         if self.is_open_flag == 0 {
-            self.ex.meta[1] = -103
-            return -103
+            self.ex.meta[1] = http_err_read()
+            return http_err_read()
         }
         if n + 2048 > self.ex.req_cap {
             let ncap = n + 2048
@@ -1326,8 +1326,8 @@ impl Http {
                     })
                     if hop.is_open() == 0 {
                         hop.close()
-                        self.ex.meta[1] = -101
-                        self.ctx_meta[3] = -101
+                        self.ex.meta[1] = http_err_dial()
+                        self.ctx_meta[3] = http_err_dial()
                     } else {
                         let chl = self.ex.meta[5]
                         if chl > 0 {
@@ -1387,21 +1387,21 @@ impl Http {
 
     pub fn post(mut self, path: str, body: str) -> int {
         let bl = len(body)
-        if bl > len(self.post_buf) { return -106 }
+        if bl > len(self.post_buf) { return http_err_cap() }
         if bl > 0 { let _w = u8_write_str(self.post_buf, 0, body) }
         return self.send(2, path, self.post_buf, 0, bl)
     }
 
     pub fn put(mut self, path: str, body: str) -> int {
         let bl = len(body)
-        if bl > len(self.post_buf) { return -106 }
+        if bl > len(self.post_buf) { return http_err_cap() }
         if bl > 0 { let _w = u8_write_str(self.post_buf, 0, body) }
         return self.send(3, path, self.post_buf, 0, bl)
     }
 
     pub fn patch(mut self, path: str, body: str) -> int {
         let bl = len(body)
-        if bl > len(self.post_buf) { return -106 }
+        if bl > len(self.post_buf) { return http_err_cap() }
         if bl > 0 { let _w = u8_write_str(self.post_buf, 0, body) }
         return self.send(6, path, self.post_buf, 0, bl)
     }
@@ -1463,7 +1463,7 @@ impl Http {
     }
 
     pub fn upload_file_chunked(mut self, path: str, file_path: str) -> int {
-        if self.is_open_flag == 0 { return -103 }
+        if self.is_open_flag == 0 { return http_err_read() }
         let _ch = http_req_clear_headers(self.ex)
         mut eff_path = path
         let has_h = atomic_load(self.fac_h_count) + atomic_load(self.cli_h_count)
@@ -1498,7 +1498,7 @@ impl Http {
     }
 
     pub fn upload_file_multipart_stream(mut self, path: str, field_name: str, file_path: str) -> int {
-        if self.is_open_flag == 0 { return -103 }
+        if self.is_open_flag == 0 { return http_err_read() }
         let _ch = http_req_clear_headers(self.ex)
         mut eff_path = path
         let has_h = atomic_load(self.fac_h_count) + atomic_load(self.cli_h_count)
@@ -1718,7 +1718,7 @@ impl Http {
         range_start: int,
         skip_ae: int
     ) -> int {
-        if self.is_open_flag == 0 { return -103 }
+        if self.is_open_flag == 0 { return http_err_read() }
         if self.stream_st[14] != 0 { let _sc = self.stream_close() }
         let _ch = http_req_clear_headers(self.ex)
         if range_start >= 0 {
@@ -1803,7 +1803,7 @@ impl Http {
 
     pub fn stream_read(mut self, mut dst: u8_buf, off: int, max_len: int) -> int {
         let p = self.stream_st[14]
-        if p == 0 { return -105 }
+        if p == 0 { return http_err_proto() }
         if p == 1 {
             return http_stream_read_core(self.ex, self.cts, self.stream_st, dst, off, max_len)
         }

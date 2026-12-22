@@ -116,6 +116,29 @@ fn t_async_err_inner(al: AsyncLogger) -> int {
     return async_log_error_traced(al, "async boom", "11112222333344445555666677778888", "aaaabbbbccccdddd")
 }
 
+// The first queued record owns only bytes 0..639 of its 1024-byte slot.
+fn test_async_slot_bounds() -> int {
+    let al = async_logger_start("bounds", log_level_info(), log_fmt_text(), -1, 8, 5)
+    mut text = u8_buf(1025)
+    mut i = 0
+    while i < len(text) {
+        text[i] = 65
+        i += 1
+    }
+    let s = io_string(text, 0, len(text))
+    let sent = async_log_emit(al, log_level_info(), s, s, s, 0)
+    let flushed = async_logger_flush(al, 2000)
+    let closed = async_logger_close(al)
+    if sent != 1 || flushed != 1 || closed != 1 { return 617 }
+    return al.arena.lock(a => {
+        mut rc = 0
+        if a.slot_meta[2] != 512 || a.slot_meta[3] != 64 || a.slot_meta[4] != 64 { rc = 618 }
+        if a.slot_text[511] != 65 || a.slot_text[575] != 65 || a.slot_text[639] != 65 { rc = 619 }
+        if a.slot_text[640] != 0 || a.slot_text[1024] != 0 { rc = 620 }
+        rc
+    })
+}
+
 fn test_async_logger() -> int {
     let al = async_logger_start("async_svc", log_level_info(), log_fmt_json(), -1, 16, 20)
     if async_log_info(al, "started ok") != 1 { return 601 }
@@ -209,6 +232,8 @@ fn run_all() -> int {
     rc = test_from_env()
     if rc != 0 { return rc }
     rc = test_sync_stack_field()
+    if rc != 0 { return rc }
+    rc = test_async_slot_bounds()
     if rc != 0 { return rc }
     rc = test_async_logger()
     if rc != 0 { return rc }

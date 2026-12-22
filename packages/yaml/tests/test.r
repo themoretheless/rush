@@ -576,7 +576,105 @@ fn test_number_range() -> int {
     return 0
 }
 
+// Check the field codec contract independently of the generated object codecs.
+fn test_field_codecs() -> int {
+    if yaml_default_int() != 0 || yaml_default_float() != 0.0 || yaml_default_f64() != 0.0 { return 1201 }
+    if yaml_default_bool() || yaml_default_str() != "" { return 1202 }
+    if len(yaml_default_i64_buf()) != 0 || len(yaml_default_f64_buf()) != 0 { return 1203 }
+    if yaml_kind_map_end() != 9 || yaml_kind_seq_end() != 11 { return 1204 }
+    if yaml_kind_str_esc() != 7 || yaml_kind_alias() != 12 { return 1205 }
+    if yaml_err_string() != 4 || yaml_err_trailing() != 7 { return 1206 }
+    mut w = yw_new(512, 8)
+    mut r = yr_new(128, 8)
+    mut t = yaml_tape_new(32, 16, 128, 8)
+
+    if yaml_write_field_int(w, -17) != 0 { return 1207 }
+    if yaml_parse_tape(w.buf, 0, yw_len(w), t) != 0 || yaml_tape_check_int(w.buf, t, 0) != 0 { return 1208 }
+    yr_reset(r, 0, yw_len(w))
+    if yaml_read_field_int(w.buf, r, 0) != -17 { return 1209 }
+    if yaml_tape_field_int(w.buf, t, 0) != -17 { return 1210 }
+    if yr_err(r) != 0 { return 1211 }
+
+    yw_reset(w)
+    if yaml_write_field_float(w, -2.5) != 0 { return 1212 }
+    if yaml_parse_tape(w.buf, 0, yw_len(w), t) != 0 || yaml_tape_check_float(w.buf, t, 0) != 0 { return 1213 }
+    if yaml_tape_kind(t, 0) != yaml_kind_float() { return 1214 }
+    yr_reset(r, 0, yw_len(w))
+    if yaml_read_field_float(w.buf, r, 0) != -2.5 { return 1215 }
+    if yaml_tape_field_float(w.buf, t, 0) != -2.5 { return 1216 }
+    if yr_err(r) != 0 { return 1217 }
+
+    yw_reset(w)
+    if yaml_write_field_f64(w, 1.25) != 0 { return 1218 }
+    if yaml_parse_tape(w.buf, 0, yw_len(w), t) != 0 || yaml_tape_check_f64(w.buf, t, 0) != 0 { return 1219 }
+    yr_reset(r, 0, yw_len(w))
+    if yaml_read_field_f64(w.buf, r, 0) != 1.25 { return 1220 }
+    if yaml_tape_field_f64(w.buf, t, 0) != 1.25 { return 1221 }
+    if yr_err(r) != 0 { return 1222 }
+
+    yw_reset(w)
+    if yaml_write_field_bool(w, true) != 0 { return 1223 }
+    if yaml_parse_tape(w.buf, 0, yw_len(w), t) != 0 || yaml_tape_check_bool(w.buf, t, 0) != 0 { return 1224 }
+    if yaml_tape_kind(t, 0) != yaml_kind_true() { return 1225 }
+    yr_reset(r, 0, yw_len(w))
+    if yaml_read_field_bool(w.buf, r, 0) != true { return 1226 }
+    if yaml_tape_field_bool(w.buf, t, 0) != true { return 1227 }
+    if yr_err(r) != 0 { return 1228 }
+
+    yw_reset(w)
+    if yaml_write_field_str(w, "word") != 0 { return 1229 }
+    if yaml_parse_tape(w.buf, 0, yw_len(w), t) != 0 || yaml_tape_check_str(w.buf, t, 0) != 0 { return 1230 }
+    yr_reset(r, 0, yw_len(w))
+    if yaml_read_field_str(w.buf, r, 0) != "word" { return 1231 }
+    if yaml_tape_field_str(w.buf, t, 0) != "word" { return 1232 }
+    if yr_err(r) != 0 { return 1233 }
+
+    mut is_in = i64_buf(2)
+    is_in[1] = -77
+    yw_reset(w)
+    yw_begin_map(w)
+    yw_key_raw(w, "integers")
+    if yaml_write_field_i64_buf(w, is_in) != 0 { return 1234 }
+    if yw_end_map(w) != 0 { return 1250 }
+    if yaml_parse_tape(w.buf, 0, yw_len(w), t) != 0 { return 1235 }
+    let integers = yaml_tape_map_get(w.buf, t, 0, "integers")
+    if integers < 0 || yaml_tape_check_i64_buf(w.buf, t, integers) != 0 { return 1251 }
+    yr_reset(r, 0, yw_len(w))
+    if yr_next_map_key(w.buf, r, 0) != 1 || !yr_key_eq(w.buf, r, "integers") { return 1252 }
+    let direct_i = yaml_read_field_i64_buf(w.buf, r, 0)
+    if len(direct_i) != 2 || direct_i[1] != -77 { return 1236 }
+    let taped_i = yaml_tape_field_i64_buf(w.buf, t, integers)
+    if len(taped_i) != 2 || taped_i[1] != -77 { return 1237 }
+    if yr_err(r) != 0 { return 1238 }
+
+    mut fs_in = f64_buf(2)
+    fs_in[1] = 3.25
+    yw_reset(w)
+    yw_begin_map(w)
+    yw_key_raw(w, "floats")
+    if yaml_write_field_f64_buf(w, fs_in) != 0 { return 1239 }
+    if yw_end_map(w) != 0 { return 1260 }
+    if yaml_parse_tape(w.buf, 0, yw_len(w), t) != 0 { return 1240 }
+    let floats = yaml_tape_map_get(w.buf, t, 0, "floats")
+    if floats < 0 || yaml_tape_check_f64_buf(w.buf, t, floats) != 0 { return 1261 }
+    yr_reset(r, 0, yw_len(w))
+    if yr_next_map_key(w.buf, r, 0) != 1 || !yr_key_eq(w.buf, r, "floats") { return 1262 }
+    let direct_f = yaml_read_field_f64_buf(w.buf, r, 0)
+    if len(direct_f) != 2 || direct_f[1] != 3.25 { return 1241 }
+    let taped_f = yaml_tape_field_f64_buf(w.buf, t, floats)
+    if len(taped_f) != 2 || taped_f[1] != 3.25 { return 1242 }
+    if yr_err(r) != 0 { return 1243 }
+
+    mut stream = yaml_doc_stream_new(64, 16, 64)
+    let one = tyaml("123")
+    if yaml_doc_stream_feed_chunk(stream, one, 3) != 0 || yaml_doc_stream_finish(stream) != 0 { return 1244 }
+    if yaml_doc_stream_bytes(stream) != 3 || yaml_doc_stream_err(stream) != 0 { return 1245 }
+    return 0
+}
+
 fn run_all_tests() -> int {
+    let codecs = test_field_codecs()
+    if codecs != 0 { return codecs }
     mut rc = test_core_schema_scalars()
     if rc != 0 { return rc }
     rc = test_strings_quoted_and_blocks()

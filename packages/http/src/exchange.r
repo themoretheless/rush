@@ -85,12 +85,12 @@ pub fn http_req_clear_headers(mut ex: HttpExchange) -> int {
 pub fn http_req_add_header(mut ex: HttpExchange, name: str, val: str) -> int {
     let nlen = len(name)
     let vlen = len(val)
-    if nlen <= 0 || vlen < 0 { return -105 }
-    if http_has_ctl_or_sp(name) != 0 || http_has_ctl(val) != 0 { return -105 }
+    if nlen <= 0 || vlen < 0 { return http_err_proto() }
+    if http_has_ctl_or_sp(name) != 0 || http_has_ctl(val) != 0 { return http_err_proto() }
     let p = ex.meta[5]
-    if p < 0 || nlen > ex.custom_hdr_cap - p || vlen > ex.custom_hdr_cap - p - nlen - 4 { return -106 }
+    if p < 0 || nlen > ex.custom_hdr_cap - p || vlen > ex.custom_hdr_cap - p - nlen - 4 { return http_err_cap() }
     let w1 = u8_write_str(ex.custom_hdrs, p, name)
-    if u8_find_byte(ex.custom_hdrs, p, p + w1, 58) >= 0 { return -105 }
+    if u8_find_byte(ex.custom_hdrs, p, p + w1, 58) >= 0 { return http_err_proto() }
     ex.custom_hdrs[p + w1] = 58
     ex.custom_hdrs[p + w1 + 1] = 32
     let w2 = u8_write_str(ex.custom_hdrs, p + w1 + 2, val)

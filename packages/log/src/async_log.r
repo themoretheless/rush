@@ -380,6 +380,22 @@ pub fn async_logger_start(service: str, min_level: int, fmt: int, fd: int, cap0:
     }
 }
 
+// u8_write_str writes the entire string. A long input must stop at
+// this field's boundary even when there is room in the next slot.
+fn _al_store_text(mut dst: u8_buf, off: int, cap: int, s: str) -> int {
+    let n = len(s)
+    if n <= cap {
+        if n > 0 { u8_write_str(dst, off, s) }
+        return n
+    }
+    mut i = 0
+    while i < cap {
+        dst[off + i] = s[i]
+        i += 1
+    }
+    return cap
+}
+
 // Non-blocking producer emit. Never blocks on full queue or slow I/O.
 // Returns 1 if enqueued, 0 if filtered/closed/dropped (incrementing dropped on full queue).
 pub fn async_log_emit(al: AsyncLogger, level: int, msg: str, trace_id: str, span_id: str, with_stack: int) -> int {
@@ -390,29 +406,29 @@ pub fn async_log_emit(al: AsyncLogger, level: int, msg: str, trace_id: str, span
         al.dropped.add(1)
         return 0
     }
+    // A lock is a stack-walk boundary on x86_64. Capture first, then
+    // copy into the reserved slot before publishing it to the consumer.
     mut pc_n = 0
-    mut pcs = i64_buf(24)
     if with_stack != 0 {
-        pc_n = capture_pcs(pcs, 0, 24)
+        region {
+            mut pcs = i64_buf(24)
+            pc_n = capture_pcs(pcs, 0, 24)
+            al.arena.lock(a => {
+                mut pi = 0
+                while pi < pc_n {
+                    a.slot_pcs[slot * 24 + pi] = pcs[pi]
+                    pi += 1
+                }
+                0
+            })
+        }
     }
     let now_ms = io_now_ms()
-    mut mn = len(msg)
-    if mn > 512 { mn = 512 }
-    mut tn = len(trace_id)
-    if tn > 64 { tn = 64 }
-    mut sn = len(span_id)
-    if sn > 64 { sn = 64 }
-
     al.arena.lock(a => {
         let tb = slot * 1024
-        if mn > 0 { u8_write_str(a.slot_text, tb, msg) }
-        if tn > 0 { u8_write_str(a.slot_text, tb + 512, trace_id) }
-        if sn > 0 { u8_write_str(a.slot_text, tb + 576, span_id) }
-        mut pi = 0
-        while pi < pc_n {
-            a.slot_pcs[slot * 24 + pi] = pcs[pi]
-            pi += 1
-        }
+        let mn = _al_store_text(a.slot_text, tb, 512, msg)
+        let tn = _al_store_text(a.slot_text, tb + 512, 64, trace_id)
+        let sn = _al_store_text(a.slot_text, tb + 576, 64, span_id)
         let mb = slot * 8
         a.slot_meta[mb + 0] = level
         a.slot_meta[mb + 1] = now_ms

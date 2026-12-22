@@ -338,14 +338,14 @@ fn http_req_append_custom_line(
     let nlen = len(name)
     let plen = len(prefix)
     let vlen = len(val)
-    if nlen <= 0 || http_has_ctl_or_sp(name) != 0 { return -105 }
-    if http_has_ctl(prefix) != 0 || (use_int == 0 && http_has_ctl(val) != 0) { return -105 }
+    if nlen <= 0 || http_has_ctl_or_sp(name) != 0 { return http_err_proto() }
+    if http_has_ctl(prefix) != 0 || (use_int == 0 && http_has_ctl(val) != 0) { return http_err_proto() }
     let p = ex.meta[5]
     if p < 0 || nlen > ex.custom_hdr_cap - p || plen > ex.custom_hdr_cap - p - nlen || vlen > ex.custom_hdr_cap - p - nlen - plen - 32 {
-        return -106
+        return http_err_cap()
     }
     mut q = p + u8_write_str(ex.custom_hdrs, p, name)
-    if u8_find_byte(ex.custom_hdrs, p, q, 58) >= 0 { return -105 }
+    if u8_find_byte(ex.custom_hdrs, p, q, 58) >= 0 { return http_err_proto() }
     ex.custom_hdrs[q] = 58
     ex.custom_hdrs[q + 1] = 32
     q += 2
@@ -369,16 +369,16 @@ fn http_req_append_custom_bytes(
 ) -> int {
     let nlen = len(name)
     let plen = len(prefix)
-    if nlen <= 0 || n < 0 || off < 0 || off > len(src) || n > len(src) - off { return -105 }
+    if nlen <= 0 || n < 0 || off < 0 || off > len(src) || n > len(src) - off { return http_err_proto() }
     if http_has_ctl_or_sp(name) != 0 || http_has_ctl(prefix) != 0 || http_has_ctl_buf(src, off, n) != 0 {
-        return -105
+        return http_err_proto()
     }
     let p = ex.meta[5]
     if p < 0 || nlen > ex.custom_hdr_cap - p || plen > ex.custom_hdr_cap - p - nlen || n > ex.custom_hdr_cap - p - nlen - plen - 8 {
-        return -106
+        return http_err_cap()
     }
     mut q = p + u8_write_str(ex.custom_hdrs, p, name)
-    if u8_find_byte(ex.custom_hdrs, p, q, 58) >= 0 { return -105 }
+    if u8_find_byte(ex.custom_hdrs, p, q, 58) >= 0 { return http_err_proto() }
     ex.custom_hdrs[q] = 58
     ex.custom_hdrs[q + 1] = 32
     q += 2
@@ -442,7 +442,7 @@ impl HttpContext {
 
     pub fn set_path(mut self, p: str) -> int {
         let n = len(p)
-        if n > 1024 { return -106 }
+        if n > 1024 { return http_err_cap() }
         if n > 0 { let _w = u8_write_str(self.path_buf, 0, p) }
         self.meta[10] = 1
         self.meta[11] = n
@@ -453,7 +453,7 @@ impl HttpContext {
         let cur = self.path()
         let pl = len(prefix)
         let cl = len(cur)
-        if pl + cl > 1024 { return -106 }
+        if pl + cl > 1024 { return http_err_cap() }
         mut tmp = u8_buf(1024)
         mut wp = 0
         if pl > 0 { wp += u8_write_str(tmp, wp, prefix) }
@@ -517,7 +517,7 @@ impl HttpContext {
 
     pub fn respond(mut self, status: int, body: str) -> int {
         let bl = len(body)
-        if bl > self.ex.resp_cap { return -106 }
+        if bl > self.ex.resp_cap { return http_err_cap() }
         http_exchange_reset(self.ex)
         if bl > 0 { let _w = u8_write_str(self.ex.resp_buf, 0, body) }
         self.ex.meta[0] = status
@@ -530,7 +530,7 @@ impl HttpContext {
     }
 
     pub fn respond_bytes(mut self, status: int, src: u8_buf, off: int, n: int) -> int {
-        if n > self.ex.resp_cap { return -106 }
+        if n > self.ex.resp_cap { return http_err_cap() }
         http_exchange_reset(self.ex)
         if n > 0 { buf_copy(self.ex.resp_buf, 0, src, off, n) }
         self.ex.meta[0] = status
@@ -558,7 +558,7 @@ impl HttpContext {
 
     pub fn replace_body_bytes(mut self, src: u8_buf, off: int, n: int) -> int {
         let boff = self.ex.meta[2]
-        if boff + n > self.ex.resp_cap { return -106 }
+        if boff + n > self.ex.resp_cap { return http_err_cap() }
         if n > 0 { buf_copy(self.ex.resp_buf, boff, src, off, n) }
         self.ex.meta[3] = n
         return 0

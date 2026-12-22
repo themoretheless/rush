@@ -223,7 +223,7 @@ fn http_cookie_upsert_locked(
     if st.arena_pos + need > len(st.arena) {
         if match_slot >= 0 { st.used[match_slot] = 0 }
         let _cp = http_cookie_compact_locked(st)
-        if st.arena_pos + need > len(st.arena) { return -106 }
+        if st.arena_pos + need > len(st.arena) { return http_err_cap() }
     }
 
     mut wp = st.arena_pos
@@ -429,7 +429,7 @@ fn http_cookie_parse_set_locked(
     // Copy domain(0..d_len), path(1024..), name(src), val(src) into tmp_buf[2048..]
     mut pack = st.pack
     mut cp = 2048
-    if cp + d_len + p_len + n_l + v_l > len(st.tmp_buf) { return -106 }
+    if cp + d_len + p_len + n_l + v_l > len(st.tmp_buf) { return http_err_cap() }
     buf_copy(st.tmp_buf, cp, st.tmp_buf, 0, d_len)
     pack[0] = cp
     pack[1] = d_len
@@ -596,11 +596,11 @@ fn http_cookie_set_manual_locked(
     mut pstr = path
     if len(pstr) == 0 { pstr = "/" }
     if http_has_ctl(dom) != 0 || http_has_ctl(pstr) != 0 || http_has_ctl(name) != 0 || http_has_ctl(val) != 0 {
-        return -105
+        return http_err_proto()
     }
     let pl = len(pstr)
     let p_off = wp
-    if wp + pl + len(name) + len(val) > len(st.tmp_buf) { return -106 }
+    if wp + pl + len(name) + len(val) > len(st.tmp_buf) { return http_err_cap() }
     let _wp = u8_write_str(st.tmp_buf, p_off, pstr)
     wp += pl
 
@@ -661,7 +661,7 @@ fn http_cookie_get_locked(
     mut pstr = path
     if len(pstr) == 0 { pstr = "/" }
     if http_has_ctl(dom) != 0 || http_has_ctl(pstr) != 0 || http_has_ctl(name) != 0 {
-        return -105
+        return http_err_proto()
     }
     let pl = len(pstr)
     let nl = len(name)

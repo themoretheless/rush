@@ -157,7 +157,7 @@ pub fn h2_huffman_decode(
             let sym = trie[cur * 3 + 2]
             if sym >= 0 {
                 if sym == 256 { return -1 }
-                if out_n >= dst_cap { return -106 }
+                if out_n >= dst_cap { return http_err_cap() }
                 dst[dst_off + out_n] = sym
                 out_n += 1
                 cur = 0
@@ -397,7 +397,7 @@ fn h2_hpack_read_str(
         out_len = h2_huffman_decode(rctx.huff_trie, src, dpos, slen, dst, dst_off, dst_cap)
         if out_len < 0 { return -1 }
     } else {
-        if slen > dst_cap { return -106 }
+        if slen > dst_cap { return http_err_cap() }
         if slen > 0 { buf_copy(dst, dst_off, src, dpos, slen) }
     }
     out_pair[0] = out_len
@@ -429,15 +429,15 @@ fn h2_hpack_encode_req(
     }
     if conn.is_tls != 0 { dst[p] = 135 } else { dst[p] = 134 }
     p += 1
-    if http_has_ctl_or_sp(path) != 0 || http_has_ctl_or_sp(conn.host) != 0 { return -105 }
+    if http_has_ctl_or_sp(path) != 0 || http_has_ctl_or_sp(conn.host) != 0 { return http_err_proto() }
     if path == "/" || len(path) == 0 {
         dst[p] = 132; p += 1
     } else {
-        if p + 8 + len(path) > len(dst) { return -106 }
+        if p + 8 + len(path) > len(dst) { return http_err_cap() }
         dst[p] = 4; p += 1
         p = h2_hpack_write_str(dst, p, path)
     }
-    if p + 8 + len(conn.host) > len(dst) { return -106 }
+    if p + 8 + len(conn.host) > len(dst) { return http_err_cap() }
     dst[p] = 1; p += 1
     if (conn.is_tls == 0 && conn.port == 80) || (conn.is_tls != 0 && conn.port == 443) {
         p = h2_hpack_write_str(dst, p, conn.host)
@@ -450,7 +450,7 @@ fn h2_hpack_encode_req(
             while pv > 0 { plen += 1; pv = pv / 10 }
         }
         let w = ap + 1 + plen
-        if p + 4 + w > len(dst) { return -106 }
+        if p + 4 + w > len(dst) { return http_err_cap() }
         p = h2_hpack_write_int(dst, p, 0, 7, w)
         if ap > 0 { p += u8_write_str(dst, p, conn.host) }
         dst[p] = 58
@@ -483,7 +483,7 @@ fn http_append_custom_hdrs_wire(
             mut vs = colon + 1
             while vs < lend && (custom[vs] == 32 || custom[vs] == 9) { vs += 1 }
             let vlen = lend - vs
-            if p + nlen + vlen + 16 > cap { return -106 }
+            if p + nlen + vlen + 16 > cap { return http_err_cap() }
             if is_qpack != 0 {
                 p = h2_hpack_write_int(dst, p, 32, 3, nlen)
             } else {
@@ -564,10 +564,10 @@ fn h2_decode_headers_locked(mut st: Http2State, mut rctx: H2ReaderCtx, src: u8_b
     while p < end {
         let b = src[p] & 255
         if (b & 128) != 0 {
-            if h2_hpack_read_int(src, p, end, 7, pr) != 0 { err = -105; break }
+            if h2_hpack_read_int(src, p, end, 7, pr) != 0 { err = http_err_proto(); break }
             let idx = pr[0]
             p = pr[1]
-            if idx <= 0 { err = -105; break }
+            if idx <= 0 { err = http_err_proto(); break }
             let cur_used = st.stream_meta[sm + 6]
             mut nlen = 0
             mut vlen = 0
@@ -576,25 +576,25 @@ fn h2_decode_headers_locked(mut st: Http2State, mut rctx: H2ReaderCtx, src: u8_b
                 let sv = h2_static_val(idx)
                 nlen = len(sn)
                 vlen = len(sv)
-                if cur_used + nlen + vlen > ha_cap { err = -106; break }
+                if cur_used + nlen + vlen > ha_cap { err = http_err_cap(); break }
                 if nlen > 0 { let _wn = u8_write_str(st.hdr_arena, ha_base + cur_used, sn) }
                 if vlen > 0 { let _wv = u8_write_str(st.hdr_arena, ha_base + cur_used + nlen, sv) }
             } else {
                 let di = idx - 62
                 let dcnt = rctx.hpack_dyn_meta[3] - rctx.hpack_dyn_meta[2]
-                if di >= dcnt { err = -105; break }
+                if di >= dcnt { err = http_err_proto(); break }
                 let dslot = ((rctx.hpack_dyn_meta[3] - 1 - di) & 127) * 4 + 8
                 nlen = rctx.hpack_dyn_meta[dslot + 1]
                 vlen = rctx.hpack_dyn_meta[dslot + 3]
-                if cur_used + nlen + vlen > ha_cap { err = -106; break }
+                if cur_used + nlen + vlen > ha_cap { err = http_err_cap(); break }
                 if nlen > 0 { buf_copy(st.hdr_arena, ha_base + cur_used, rctx.hpack_dyn_buf, rctx.hpack_dyn_meta[dslot], nlen) }
                 if vlen > 0 { buf_copy(st.hdr_arena, ha_base + cur_used + nlen, rctx.hpack_dyn_buf, rctx.hpack_dyn_meta[dslot + 2], vlen) }
             }
             h2_decode_slot_hdr_entry(st, slot, ha_base, max_hdrs, cur_used, nlen, vlen)
         } else if (b & 224) == 32 {
-            if h2_hpack_read_int(src, p, end, 5, pr) != 0 { err = -105; break }
+            if h2_hpack_read_int(src, p, end, 5, pr) != 0 { err = http_err_proto(); break }
             let nsz = pr[0]
-            if nsz < 0 || nsz > 4096 || st.stream_meta[sm + 2] > 0 { err = -105; break }
+            if nsz < 0 || nsz > 4096 || st.stream_meta[sm + 2] > 0 { err = http_err_proto(); break }
             rctx.hpack_dyn_meta[0] = nsz
             h2_dyn_evict_to(rctx, nsz)
             p = pr[1]
@@ -602,30 +602,30 @@ fn h2_decode_headers_locked(mut st: Http2State, mut rctx: H2ReaderCtx, src: u8_b
             let inc_idx = (b & 64) != 0
             mut pbits = 4
             if inc_idx { pbits = 6 }
-            if h2_hpack_read_int(src, p, end, pbits, pr) != 0 { err = -105; break }
+            if h2_hpack_read_int(src, p, end, pbits, pr) != 0 { err = http_err_proto(); break }
             let nidx = pr[0]
             p = pr[1]
             let cur_used = st.stream_meta[sm + 6]
             mut nlen = 0
             if nidx == 0 {
-                if h2_hpack_read_str(rctx, src, p, end, st.hdr_arena, ha_base + cur_used, ha_cap - cur_used, sr) != 0 { err = -105; break }
+                if h2_hpack_read_str(rctx, src, p, end, st.hdr_arena, ha_base + cur_used, ha_cap - cur_used, sr) != 0 { err = http_err_proto(); break }
                 nlen = sr[0]
                 p = sr[1]
             } else if nidx <= 61 {
                 let sn = h2_static_name(nidx)
                 nlen = len(sn)
-                if cur_used + nlen > ha_cap { err = -106; break }
+                if cur_used + nlen > ha_cap { err = http_err_cap(); break }
                 if nlen > 0 { let _wn = u8_write_str(st.hdr_arena, ha_base + cur_used, sn) }
             } else {
                 let di = nidx - 62
                 let dcnt = rctx.hpack_dyn_meta[3] - rctx.hpack_dyn_meta[2]
-                if di >= dcnt { err = -105; break }
+                if di >= dcnt { err = http_err_proto(); break }
                 let dslot = ((rctx.hpack_dyn_meta[3] - 1 - di) & 127) * 4 + 8
                 nlen = rctx.hpack_dyn_meta[dslot + 1]
-                if cur_used + nlen > ha_cap { err = -106; break }
+                if cur_used + nlen > ha_cap { err = http_err_cap(); break }
                 if nlen > 0 { buf_copy(st.hdr_arena, ha_base + cur_used, rctx.hpack_dyn_buf, rctx.hpack_dyn_meta[dslot], nlen) }
             }
-            if h2_hpack_read_str(rctx, src, p, end, st.hdr_arena, ha_base + cur_used + nlen, ha_cap - cur_used - nlen, sr) != 0 { err = -105; break }
+            if h2_hpack_read_str(rctx, src, p, end, st.hdr_arena, ha_base + cur_used + nlen, ha_cap - cur_used - nlen, sr) != 0 { err = http_err_proto(); break }
             let vlen = sr[0]
             p = sr[1]
             if inc_idx {
@@ -659,7 +659,7 @@ fn h2_decode_headers_locked(mut st: Http2State, mut rctx: H2ReaderCtx, src: u8_b
 fn h2_wire_write_raw(conn: Http2Conn, mut buf: u8_buf, off: int, n: int) -> int {
     mut sent = 0
     while sent < n {
-        if atomic_load(conn.stop_flag) != 0 { return -110 }
+        if atomic_load(conn.stop_flag) != 0 { return http_err_cancelled() }
         mut wn = 0
         if conn.tls > 0 {
             wn = conn.tls_io_mu.lock(m => io_tls_net(conn.tls, 2, buf, off + sent, n - sent, 2000))
@@ -667,7 +667,7 @@ fn h2_wire_write_raw(conn: Http2Conn, mut buf: u8_buf, off: int, n: int) -> int 
             wn = io_net_write(conn.fd, buf, off + sent, n - sent, 2000)
         }
         if wn > 0 { sent += wn }
-        else if wn != -60 { return -102 }
+        else if wn != -60 { return http_err_write() }
     }
     return sent
 }
@@ -681,12 +681,12 @@ fn h2_wire_write_frame(
     poff: int,
     plen: int
 ) -> int {
-    if plen < 0 || plen > 16777215 || poff < 0 { return -106 }
+    if plen < 0 || plen > 16777215 || poff < 0 { return http_err_cap() }
     let meta_a = (plen << 16) + ((flags & 255) << 8) + (ftype & 255)
     let meta_b = (poff << 32) + (sid & 2147483647)
     return conn.write_mu.lock(tx_buf => {
         let len_p = meta_a >> 16
-        mut rc = -106
+        mut rc = http_err_cap()
         if 9 + len_p <= len(tx_buf) {
             h2_write_u24_be(tx_buf, 0, len_p)
             tx_buf[3] = meta_a & 255
@@ -704,7 +704,7 @@ fn h2_wire_write_frame(
 fn h2_wire_write_u32_frame(conn: Http2Conn, ftype: int, flags: int, sid: int, val: int) -> int {
     let meta_a = ((flags & 255) << 8) + (ftype & 255)
     return conn.write_mu.lock(tx_buf => {
-        mut rc = -106
+        mut rc = http_err_cap()
         if 13 <= len(tx_buf) {
             h2_write_u24_be(tx_buf, 0, 4)
             tx_buf[3] = meta_a & 255
@@ -720,7 +720,7 @@ fn h2_wire_write_u32_frame(conn: Http2Conn, ftype: int, flags: int, sid: int, va
 fn h2_wire_read_exact(conn: Http2Conn, mut buf: u8_buf, off: int, need: int, mut pfd: u8_buf) -> int {
     mut got = 0
     while got < need {
-        if atomic_load(conn.stop_flag) != 0 { return -110 }
+        if atomic_load(conn.stop_flag) != 0 { return http_err_cancelled() }
         mut nr = 0
         if conn.tls > 0 {
             nr = conn.tls_io_mu.lock(m => io_tls_net(conn.tls, 1, buf, off + got, need - got, 1))
@@ -735,7 +735,7 @@ fn h2_wire_read_exact(conn: Http2Conn, mut buf: u8_buf, off: int, need: int, mut
         } else if nr == 0 {
             return 0
         } else if nr != -60 {
-            return -103
+            return http_err_read()
         }
     }
     return got
@@ -807,7 +807,7 @@ fn h2_handle_headers_payload(conn: Http2Conn, mut rctx: H2ReaderCtx, sid: int, f
     mut poff = 0
     mut pad = 0
     if (flags & 8) != 0 {
-        if hlen < 1 { return -105 }
+        if hlen < 1 { return http_err_proto() }
         pad = rctx.rx_buf[0] & 255
         poff += 1
     }
@@ -815,7 +815,7 @@ fn h2_handle_headers_payload(conn: Http2Conn, mut rctx: H2ReaderCtx, sid: int, f
         poff += 5
     }
     mut frag_len = hlen - poff - pad
-    if frag_len < 0 { return -105 }
+    if frag_len < 0 { return http_err_proto() }
     mut hbuf = rctx.rx_buf
     mut htot = frag_len
     mut hstart = poff
@@ -829,17 +829,17 @@ fn h2_handle_headers_payload(conn: Http2Conn, mut rctx: H2ReaderCtx, sid: int, f
         mut cont_cnt = 0
         while done_hdr == 0 {
             cont_cnt += 1
-            if cont_cnt > 16 { return -105 }
-            if h2_wire_read_exact(conn, rctx.rx_buf, 0, 9, rctx.pfd) <= 0 { return -103 }
+            if cont_cnt > 16 { return http_err_proto() }
+            if h2_wire_read_exact(conn, rctx.rx_buf, 0, 9, rctx.pfd) <= 0 { return http_err_read() }
             let clen = h2_read_u24_be(rctx.rx_buf, 0)
             let ctype = rctx.rx_buf[3] & 255
             let cflags = rctx.rx_buf[4] & 255
             let csid = h2_read_u32_be(rctx.rx_buf, 5) & 2147483647
-            if ctype != 9 || csid != sid || clen > len(rctx.rx_buf) { return -105 }
-            if clen == 0 && (cflags & 4) == 0 { return -105 }
+            if ctype != 9 || csid != sid || clen > len(rctx.rx_buf) { return http_err_proto() }
+            if clen == 0 && (cflags & 4) == 0 { return http_err_proto() }
             if clen > 0 {
-                if h2_wire_read_exact(conn, rctx.rx_buf, 0, clen, rctx.pfd) <= 0 { return -103 }
-                if htot + clen > len(big) { return -106 }
+                if h2_wire_read_exact(conn, rctx.rx_buf, 0, clen, rctx.pfd) <= 0 { return http_err_read() }
+                if htot + clen > len(big) { return http_err_cap() }
                 buf_copy(big, htot, rctx.rx_buf, 0, clen)
                 htot += clen
             }
@@ -911,7 +911,7 @@ fn h2_append_data_locked(
 
     if cur_bl + plen > resp_cap {
         st.stream_meta[sm] = 3
-        st.stream_meta[sm + 3] = -106
+        st.stream_meta[sm + 3] = http_err_cap()
         http_ring_push(st.done_q, slot)
         rctx.args[4] = 1
         return slot
@@ -934,12 +934,12 @@ fn h2_handle_data_payload(conn: Http2Conn, mut rctx: H2ReaderCtx, sid: int, flag
     mut poff = 0
     mut pad = 0
     if (flags & 8) != 0 {
-        if dlen < 1 { return -105 }
+        if dlen < 1 { return http_err_proto() }
         pad = rctx.rx_buf[0] & 255
         poff += 1
     }
     let plen = dlen - poff - pad
-    if plen < 0 { return -105 }
+    if plen < 0 { return http_err_proto() }
 
     rctx.args[0] = sid
     rctx.args[1] = poff
@@ -952,7 +952,7 @@ fn h2_handle_data_payload(conn: Http2Conn, mut rctx: H2ReaderCtx, sid: int, flag
     while 1 {
         slot = conn.state.lock(st => h2_append_data_locked(st, ms, rcap, rctx))
         if rctx.args[4] == -2 {
-            if atomic_load(conn.stop_flag) != 0 { return -110 }
+            if atomic_load(conn.stop_flag) != 0 { return http_err_cancelled() }
             io_sleep(1)
         } else {
             if rctx.args[4] > 0 {
@@ -1006,7 +1006,7 @@ fn h2_goaway_locked(mut st: Http2State, max_streams: int, last_id: int) -> int {
         let sm = i * 8
         if st.stream_meta[sm] == 1 && st.stream_meta[sm + 1] > last_id {
             st.stream_meta[sm] = 3
-            st.stream_meta[sm + 3] = -103
+            st.stream_meta[sm + 3] = http_err_read()
             http_ring_push(st.done_q, i)
             woken += 1
         }
@@ -1100,7 +1100,7 @@ fn h2_reader_loop(conn: Http2Conn) -> int {
                 mut woke = 0
                 if s >= 0 {
                     st.stream_meta[s * 8] = 3
-                    st.stream_meta[s * 8 + 3] = -105
+                    st.stream_meta[s * 8 + 3] = http_err_proto()
                     http_ring_push(st.done_q, s)
                     woke = 1
                 }
@@ -1123,7 +1123,7 @@ fn h2_reader_loop(conn: Http2Conn) -> int {
         }
     }
 
-    let nw = conn.state.lock(st => h2_fail_all_open_locked(st, ms, -103))
+    let nw = conn.state.lock(st => h2_fail_all_open_locked(st, ms, http_err_read()))
     if nw > 0 {
         let _inc = atomic_add(conn.done_cnt, nw)
     }
@@ -1166,7 +1166,7 @@ fn h2_init_wire_write(fd: int, tls: int, mut buf: u8_buf, n: int) -> int {
         if tls > 0 { wn = io_tls_net(tls, 2, buf, sent, n - sent, 2000) }
         else { wn = io_net_write(fd, buf, sent, n - sent, 2000) }
         if wn > 0 { sent += wn }
-        else if wn != -60 { return -102 }
+        else if wn != -60 { return http_err_write() }
     }
     return sent
 }
@@ -1417,9 +1417,9 @@ fn h2_submit_headers_locked(
     let rcap = conn.resp_cap
     mut out_ids = sub.out_ids
     let alloc_rc = conn.state.lock(st => {
-        mut res = -109
+        mut res = http_err_pool_busy()
         if st.meta[0] == 0 {
-            res = -103
+            res = http_err_read()
         } else {
             mut i = 0
             while i < ms {
@@ -1461,7 +1461,7 @@ fn h2_submit_headers_locked(
     }
     if h2_wire_write_frame(conn, 1, hflags, sid, sub.hdr_b, 0, hlen) < 0 {
         conn.state.lock(st => { st.stream_meta[slot * 8] = 0; 0 })
-        return -102
+        return http_err_write()
     }
     return (sid << 16) + slot
 }
@@ -1498,7 +1498,7 @@ fn http2_submit_core(
             if sent + chunk >= body_len { dflags = 1 }
             if h2_wire_write_frame(conn, 0, dflags, sid, body, body_off + sent, chunk) < 0 {
                 conn.state.lock(st => { st.stream_meta[slot * 8] = 0; 0 })
-                return -102
+                return http_err_write()
             }
             sent += chunk
         }
@@ -1552,7 +1552,7 @@ pub fn http2_cancel_stream(conn: Http2Conn, slot: int) -> int {
         mut out = -1
         if st.stream_meta[sm] == 1 {
             st.stream_meta[sm] = 3
-            st.stream_meta[sm + 3] = -110
+            st.stream_meta[sm + 3] = http_err_cancelled()
             http_ring_push(st.done_q, slot)
             out = st.stream_meta[sm + 1]
         }
@@ -1565,7 +1565,7 @@ pub fn http2_cancel_stream(conn: Http2Conn, slot: int) -> int {
 }
 
 pub fn http2_await(conn: Http2Conn, slot: int, timeout_ms: int) -> int {
-    if slot < 0 || slot >= conn.max_streams { return -105 }
+    if slot < 0 || slot >= conn.max_streams { return http_err_proto() }
     let dl = clock_ns() + timeout_ms * 1000000
     mut spins = 0
     while 1 {
@@ -1583,10 +1583,10 @@ pub fn http2_await(conn: Http2Conn, slot: int, timeout_ms: int) -> int {
             if hit == 2 { let _dec = atomic_add(conn.done_cnt, -1) }
             return conn.state.lock(st => st.stream_meta[slot * 8 + 3])
         }
-        if timeout_ms > 0 && clock_ns() >= dl { return -104 }
+        if timeout_ms > 0 && clock_ns() >= dl { return http_err_timeout() }
         spins = http_idle_step(spins)
     }
-    return -105
+    return http_err_proto()
 }
 
 pub fn http2_await_any(conn: Http2Conn, timeout_ms: int) -> int {
@@ -1613,7 +1613,7 @@ pub fn http2_await_any(conn: Http2Conn, timeout_ms: int) -> int {
             if s2 >= 0 { return s2 }
             return -1
         }
-        if timeout_ms > 0 && clock_ns() >= dl { return -104 }
+        if timeout_ms > 0 && clock_ns() >= dl { return http_err_timeout() }
         spins = http_idle_step(spins)
     }
     return -1
@@ -1631,7 +1631,7 @@ pub fn http2_slot_status(conn: Http2Conn, slot: int) -> int {
     return conn.state.lock(st => st.stream_meta[slot * 8 + 2])
 }
 pub fn http2_slot_err(conn: Http2Conn, slot: int) -> int {
-    if slot < 0 || slot >= conn.max_streams { return -105 }
+    if slot < 0 || slot >= conn.max_streams { return http_err_proto() }
     return conn.state.lock(st => st.stream_meta[slot * 8 + 3])
 }
 pub fn http2_slot_body_len(conn: Http2Conn, slot: int) -> int {
@@ -1759,12 +1759,12 @@ fn http2_copy_slot_to_ex_locked(
     out_ex.meta[3] = bcpy
     out_ex.meta[4] = hc
     out_ex.meta[7] = 1
-    if err == -110 { out_ex.meta[19] = 1 }
+    if err == http_err_cancelled() { out_ex.meta[19] = 1 }
     return err
 }
 
 pub fn http2_slot_to_exchange(conn: Http2Conn, slot: int, mut out_ex: HttpExchange) -> int {
-    if slot < 0 || slot >= conn.max_streams { return -105 }
+    if slot < 0 || slot >= conn.max_streams { return http_err_proto() }
     let rcap = conn.resp_cap
     let mh = conn.max_hdrs
     return conn.state.lock(st => http2_copy_slot_to_ex_locked(st, slot, rcap, mh, out_ex))
@@ -1807,12 +1807,12 @@ fn http2_copy_hdrs_to_ex_locked(
     out_ex.meta[3] = 0
     out_ex.meta[4] = hc
     out_ex.meta[7] = 1
-    if err == -110 { out_ex.meta[19] = 1 }
+    if err == http_err_cancelled() { out_ex.meta[19] = 1 }
     return err
 }
 
 fn http2_copy_hdrs_to_ex(conn: Http2Conn, slot: int, mut out_ex: HttpExchange) -> int {
-    if slot < 0 || slot >= conn.max_streams { return -105 }
+    if slot < 0 || slot >= conn.max_streams { return http_err_proto() }
     let mh = conn.max_hdrs
     return conn.state.lock(st => http2_copy_hdrs_to_ex_locked(st, slot, mh, out_ex))
 }
@@ -1832,7 +1832,7 @@ fn http2_stream_read_step_locked(
     meta[6] = st.stream_meta[sm + 3]
     meta[7] = 0
     if sstate == 0 {
-        meta[6] = -105
+        meta[6] = http_err_proto()
         return -1
     }
     let off = meta[0]
@@ -1866,12 +1866,12 @@ fn http2_stream_read_core(
     off: int,
     max_len: int
 ) -> int {
-    if st_arr[14] != 2 { return -105 }
+    if st_arr[14] != 2 { return http_err_proto() }
     if st_arr[7] != 0 { return st_arr[7] }
     if st_arr[5] != 0 { return 0 }
     if max_len <= 0 { return 0 }
     let slot = st_arr[1]
-    if slot < 0 || slot >= conn.max_streams { return -105 }
+    if slot < 0 || slot >= conn.max_streams { return http_err_proto() }
     let dl = st_arr[8]
     let tok = http_cts_token(cts)
     mut meta = ex.q_tmp
@@ -1902,7 +1902,7 @@ fn http2_stream_read_core(
         }
         if step < 0 {
             mut rerr = meta[6]
-            if rerr == 0 { rerr = -105 }
+            if rerr == 0 { rerr = http_err_proto() }
             st_arr[5] = 1
             st_arr[7] = rerr
             http2_slot_release(conn, slot)
@@ -1913,21 +1913,21 @@ fn http2_stream_read_core(
             let _cs = http2_cancel_stream(conn, slot)
             http2_slot_release(conn, slot)
             st_arr[5] = 1
-            st_arr[7] = -110
+            st_arr[7] = http_err_cancelled()
             st_arr[1] = -1
-            return -110
+            return http_err_cancelled()
         }
         if dl > 0 && clock_ns() >= dl {
             let _cs = http2_cancel_stream(conn, slot)
             http2_slot_release(conn, slot)
             st_arr[5] = 1
-            st_arr[7] = -104
+            st_arr[7] = http_err_timeout()
             st_arr[1] = -1
-            return -104
+            return http_err_timeout()
         }
         spins = http_idle_step(spins)
     }
-    return -105
+    return http_err_proto()
 }
 
 fn http2_write_data_chunked(conn: Http2Conn, sid: int, src: u8_buf, len_in: int, fin: int, maxf: int) -> int {
@@ -1943,7 +1943,7 @@ fn http2_write_data_chunked(conn: Http2Conn, sid: int, src: u8_buf, len_in: int,
         if ch > maxf { ch = maxf }
         mut fl = 0
         if fin != 0 && sent + ch >= len_in { fl = 1 }
-        if h2_wire_write_frame(conn, 0, fl, sid, src, sent, ch) < 0 { return -102 }
+        if h2_wire_write_frame(conn, 0, fl, sid, src, sent, ch) < 0 { return http_err_write() }
         sent += ch
     }
     return 0
@@ -1985,7 +1985,7 @@ fn http2_upload_stream_core(
             let nr = io_read(f_fd, rbuf, 0, 16384)
             if nr < 0 { err = http_err_io(); break }
             if nr == 0 { break }
-            if http2_write_data_chunked(conn, sid, rbuf, nr, 0, maxf) < 0 { err = -102; break }
+            if http2_write_data_chunked(conn, sid, rbuf, nr, 0, maxf) < 0 { err = http_err_write(); break }
         }
     }
     io_close(f_fd)
@@ -1993,7 +1993,7 @@ fn http2_upload_stream_core(
         if spec.post_len > 0 {
             err = http2_write_data_chunked(conn, sid, spec.post, spec.post_len, 1, maxf)
         } else {
-            if h2_wire_write_frame(conn, 0, 1, sid, rbuf, 0, 0) < 0 { err = -102 }
+            if h2_wire_write_frame(conn, 0, 1, sid, rbuf, 0, 0) < 0 { err = http_err_write() }
         }
     }
     if err != 0 {
@@ -2005,10 +2005,10 @@ fn http2_upload_stream_core(
 
     let tok = http_cts_token(cts)
     let rc = http2_await_tok(conn, slot, timeout_ms, tok)
-    if rc == -110 || rc == -104 {
+    if rc == http_err_cancelled() || rc == http_err_timeout() {
         http_exchange_reset(ex)
         ex.meta[1] = rc
-        if rc == -104 { let _cs = http2_cancel_stream(conn, slot) }
+        if rc == http_err_timeout() { let _cs = http2_cancel_stream(conn, slot) }
         http2_slot_release(conn, slot)
         return rc
     }
@@ -2018,7 +2018,7 @@ fn http2_upload_stream_core(
 }
 
 pub fn http2_await_tok(conn: Http2Conn, slot: int, timeout_ms: int, tok: HttpToken) -> int {
-    if slot < 0 || slot >= conn.max_streams { return -105 }
+    if slot < 0 || slot >= conn.max_streams { return http_err_proto() }
     let dl = clock_ns() + timeout_ms * 1000000
     mut spins = 0
     while 1 {
@@ -2038,12 +2038,12 @@ pub fn http2_await_tok(conn: Http2Conn, slot: int, timeout_ms: int, tok: HttpTok
         }
         if http_tok_reason(tok) != 0 {
             let _cs = http2_cancel_stream(conn, slot)
-            return -110
+            return http_err_cancelled()
         }
-        if timeout_ms > 0 && clock_ns() >= dl { return -104 }
+        if timeout_ms > 0 && clock_ns() >= dl { return http_err_timeout() }
         spins = http_idle_step(spins)
     }
-    return -105
+    return http_err_proto()
 }
 
 fn http2_await_into_locked(
@@ -2067,7 +2067,7 @@ fn http2_await_into_locked(
 }
 
 pub fn http2_await_into(conn: Http2Conn, slot: int, timeout_ms: int, mut out_ex: HttpExchange) -> int {
-    if slot < 0 || slot >= conn.max_streams { return -105 }
+    if slot < 0 || slot >= conn.max_streams { return http_err_proto() }
     let rcap = conn.resp_cap
     let mh = conn.max_hdrs
     let dl = clock_ns() + timeout_ms * 1000000
@@ -2078,10 +2078,10 @@ pub fn http2_await_into(conn: Http2Conn, slot: int, timeout_ms: int, mut out_ex:
             if hit == 2 { let _dec = atomic_add(conn.done_cnt, -1) }
             return out_ex.meta[1]
         }
-        if timeout_ms > 0 && clock_ns() >= dl { return -104 }
+        if timeout_ms > 0 && clock_ns() >= dl { return http_err_timeout() }
         spins = http_idle_step(spins)
     }
-    return -105
+    return http_err_proto()
 }
 
 fn http2_await_any_into_locked(
@@ -2116,7 +2116,7 @@ pub fn http2_await_any_into(conn: Http2Conn, timeout_ms: int, mut out_ex: HttpEx
             if s2 >= 0 { return s2 }
             return -1
         }
-        if timeout_ms > 0 && clock_ns() >= dl { return -104 }
+        if timeout_ms > 0 && clock_ns() >= dl { return http_err_timeout() }
         spins = http_idle_step(spins)
     }
     return -1
@@ -2220,7 +2220,7 @@ pub fn http2_batch_get_tok(
                     inflight += 1
                 }
             }
-        } else if sl != -104 {
+        } else if sl != http_err_timeout() {
             break
         }
     }

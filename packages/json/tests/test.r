@@ -524,7 +524,93 @@ fn test_rfc8259_adversarial() -> int {
     return 0
 }
 
+// Check the field codec contract independently of the generated object codecs.
+fn test_field_codecs() -> int {
+    if json_default_int() != 0 || json_default_float() != 0.0 || json_default_f64() != 0.0 { return 1201 }
+    if json_default_bool() || json_default_str() != "" { return 1202 }
+    if len(json_default_i64_buf()) != 0 || len(json_default_f64_buf()) != 0 { return 1203 }
+    if json_kind_obj_start() != 8 || json_kind_obj_end() != 9 { return 1204 }
+    if json_kind_arr_start() != 10 || json_kind_arr_end() != 11 { return 1205 }
+    if json_err_number() != 3 || json_err_string() != 4 || json_err_escape() != 5 { return 1206 }
+    if json_err_trailing() != 7 || json_err_type() != 9 { return 1207 }
+    mut w = jw_new(512, 8)
+    mut r = jr_new(128, 8)
+    mut t = json_tape_new(32, 16, 128, 8)
+
+    if json_write_field_int(w, -17) != 0 { return 1208 }
+    if json_parse_tape(w.buf, 0, jw_len(w), t) != 0 || json_tape_check_int(w.buf, t, 0) != 0 { return 1209 }
+    jr_reset(r, 0, jw_len(w))
+    if json_read_field_int(w.buf, r) != -17 { return 1210 }
+    if json_tape_field_int(w.buf, t, 0) != -17 { return 1211 }
+    if jr_err(r) != 0 { return 1212 }
+
+    jw_reset(w)
+    if json_write_field_float(w, -2.5) != 0 { return 1213 }
+    if json_parse_tape(w.buf, 0, jw_len(w), t) != 0 || json_tape_check_float(w.buf, t, 0) != 0 { return 1214 }
+    if json_tape_kind(t, 0) != json_kind_float() { return 1215 }
+    jr_reset(r, 0, jw_len(w))
+    if json_read_field_float(w.buf, r) != -2.5 { return 1216 }
+    if json_tape_field_float(w.buf, t, 0) != -2.5 { return 1217 }
+    if jr_err(r) != 0 { return 1218 }
+
+    jw_reset(w)
+    if json_write_field_f64(w, 1.25) != 0 { return 1219 }
+    if json_parse_tape(w.buf, 0, jw_len(w), t) != 0 || json_tape_check_f64(w.buf, t, 0) != 0 { return 1220 }
+    jr_reset(r, 0, jw_len(w))
+    if json_read_field_f64(w.buf, r) != 1.25 { return 1221 }
+    if json_tape_field_f64(w.buf, t, 0) != 1.25 { return 1222 }
+    if jr_err(r) != 0 { return 1223 }
+
+    jw_reset(w)
+    if json_write_field_bool(w, true) != 0 { return 1224 }
+    if json_parse_tape(w.buf, 0, jw_len(w), t) != 0 || json_tape_check_bool(w.buf, t, 0) != 0 { return 1225 }
+    jr_reset(r, 0, jw_len(w))
+    if json_read_field_bool(w.buf, r) != true { return 1226 }
+    if json_tape_field_bool(w.buf, t, 0) != true { return 1227 }
+    if jr_err(r) != 0 { return 1228 }
+
+    jw_reset(w)
+    if json_write_field_str(w, "word") != 0 { return 1229 }
+    if json_parse_tape(w.buf, 0, jw_len(w), t) != 0 || json_tape_check_str(w.buf, t, 0) != 0 { return 1230 }
+    jr_reset(r, 0, jw_len(w))
+    if json_read_field_str(w.buf, r) != "word" { return 1231 }
+    if json_tape_field_str(w.buf, t, 0) != "word" { return 1232 }
+    if jr_err(r) != 0 { return 1233 }
+
+    mut is_in = i64_buf(2)
+    is_in[1] = -77
+    jw_reset(w)
+    if json_write_field_i64_buf(w, is_in) != 0 { return 1234 }
+    if json_parse_tape(w.buf, 0, jw_len(w), t) != 0 || json_tape_check_i64_buf(w.buf, t, 0) != 0 { return 1235 }
+    jr_reset(r, 0, jw_len(w))
+    let direct_i = json_read_field_i64_buf(w.buf, r)
+    if len(direct_i) != 2 || direct_i[1] != -77 { return 1236 }
+    let taped_i = json_tape_field_i64_buf(w.buf, t, 0)
+    if len(taped_i) != 2 || taped_i[1] != -77 { return 1237 }
+    if jr_err(r) != 0 { return 1238 }
+
+    mut fs_in = f64_buf(2)
+    fs_in[1] = 3.25
+    jw_reset(w)
+    if json_write_field_f64_buf(w, fs_in) != 0 { return 1239 }
+    if json_parse_tape(w.buf, 0, jw_len(w), t) != 0 || json_tape_check_f64_buf(w.buf, t, 0) != 0 { return 1240 }
+    jr_reset(r, 0, jw_len(w))
+    let direct_f = json_read_field_f64_buf(w.buf, r)
+    if len(direct_f) != 2 || direct_f[1] != 3.25 { return 1241 }
+    let taped_f = json_tape_field_f64_buf(w.buf, t, 0)
+    if len(taped_f) != 2 || taped_f[1] != 3.25 { return 1242 }
+    if jr_err(r) != 0 { return 1243 }
+
+    mut stream = json_ndjson_stream_new(64, 64)
+    let one = tjson("123")
+    if json_ndjson_feed_chunk(stream, one, 3) != 0 || json_ndjson_finish(stream) != 0 { return 1244 }
+    if json_ndjson_bytes(stream) != 3 || json_ndjson_err(stream) != 0 { return 1245 }
+    return 0
+}
+
 fn run_all_tests() -> int {
+    let codecs = test_field_codecs()
+    if codecs != 0 { return codecs }
     mut rc = test_primitives()
     if rc != 0 { return rc }
     rc = test_strings_and_escapes()

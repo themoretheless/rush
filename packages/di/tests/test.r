@@ -32,7 +32,17 @@ fn test_builder_api_and_emit() -> int {
     if b_sms < 0 { return 108 }
 
     if di_arg_count(sp) != 1 || di_binding_count(sp) != 4 || di_root_count(sp) != 2 { return 109 }
+    if di_dep_count(sp) != 4 || sp.deps.target_kind[0] != di_target_none() { return 125 }
     if di_resolve(sp) != 0 { return 110 }
+    if di_err(sp) != di_ok() || sp.deps.target_kind[0] != di_target_binding() { return 126 }
+    if sp.deps.target_kind[1] != di_target_arg() { return 127 }
+
+    mut inject = di_spec_new(4, 8, 4)
+    for i in 0..8 {
+        if di_add_inject(inject, "T", "cfg", "") != i { return 128 }
+    }
+    if di_add_inject(inject, "T", "cfg", "") != -di_err_cap() { return 129 }
+    if di_err(inject) != di_err_cap() || di_err_idx(inject) != 8 || di_err_pos(inject) != 0 { return 130 }
 
     mut out = u8_buf(32768)
     let n = di_emit(sp, out, 32768)

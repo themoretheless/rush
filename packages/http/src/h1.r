@@ -19,9 +19,9 @@ fn http_wire_write_ex_ct(
     mut sent = 0
     while sent < n {
         let cr = http_cts_cancel_reason_with_native(cts, ct)
-        if cr != 0 { ex.meta[19] = cr; return -110 }
+        if cr != 0 { ex.meta[19] = cr; return http_err_cancelled() }
         let rem_ms = (deadline_ns - clock_ns()) / 1000000
-        if rem_ms <= 0 { return -104 }
+        if rem_ms <= 0 { return http_err_timeout() }
         mut sl = rem_ms
         if sl > 25 { sl = 25 }
         mut wn = 0
@@ -34,7 +34,7 @@ fn http_wire_write_ex_ct(
             sent += wn
         } else if wn != -60 {
             let cr2 = http_cts_cancel_reason_with_native(cts, ct)
-            if cr2 != 0 { ex.meta[19] = cr2; return -110 }
+            if cr2 != 0 { ex.meta[19] = cr2; return http_err_cancelled() }
             if wn == 0 { return -32 }
             return wn
         }
@@ -54,9 +54,9 @@ fn http_wire_read_ex_ct(
     let deadline_ns = ex.meta[20]
     while 1 {
         let cr = http_cts_cancel_reason_with_native(cts, ct)
-        if cr != 0 { ex.meta[19] = cr; return -110 }
+        if cr != 0 { ex.meta[19] = cr; return http_err_cancelled() }
         let rem_ms = (deadline_ns - clock_ns()) / 1000000
-        if rem_ms <= 0 { return -104 }
+        if rem_ms <= 0 { return http_err_timeout() }
         mut sl = rem_ms
         if atomic_load(cts.active_flag) != 0 && atomic_load(cts.has_native) == 0 && atomic_load(cts.deadline_ns) == 0 {
             if sl > 200 { sl = 200 }
@@ -70,18 +70,18 @@ fn http_wire_read_ex_ct(
             nr = io_net_read(fd, ex.resp_buf, off, cap, sl)
         }
         if nr > 0 {
-            if !ct.cancel_charge(nr) { ex.meta[19] = 3; return -110 }
+            if !ct.cancel_charge(nr) { ex.meta[19] = 3; return http_err_cancelled() }
             let br = http_cts_charge_bytes_depth(cts, nr, 0)
-            if br != 0 { ex.meta[19] = br; return -110 }
+            if br != 0 { ex.meta[19] = br; return http_err_cancelled() }
             return nr
         }
         if nr != -60 {
             let cr2 = http_cts_cancel_reason_with_native(cts, ct)
-            if cr2 != 0 { ex.meta[19] = cr2; return -110 }
+            if cr2 != 0 { ex.meta[19] = cr2; return http_err_cancelled() }
             return nr
         }
     }
-    return -103
+    return http_err_read()
 }
 
 fn http_sleep_cts(ms: int, mut ct: CancelToken, cts: HttpCts) -> int {
@@ -126,8 +126,8 @@ fn http_build_request(
     mut ex: HttpExchange
 ) -> int {
     let mstr = http_method_str(method)
-    if http_has_ctl_or_sp(path) != 0 || http_has_ctl_or_sp(c.cfg.host) != 0 { return -105 }
-    if http_has_ctl(c.cfg.user_agent) != 0 || http_has_ctl(c.cfg.proxy.auth) != 0 || http_has_ctl(content_type) != 0 { return -105 }
+    if http_has_ctl_or_sp(path) != 0 || http_has_ctl_or_sp(c.cfg.host) != 0 { return http_err_proto() }
+    if http_has_ctl(c.cfg.user_agent) != 0 || http_has_ctl(c.cfg.proxy.auth) != 0 || http_has_ctl(content_type) != 0 { return http_err_proto() }
     let plen = len(path)
     let hlen = len(c.cfg.host)
     let ualen = len(c.cfg.user_agent)
@@ -138,7 +138,7 @@ fn http_build_request(
     mut proxy_extra = 0
     if use_fwd_proxy { proxy_extra = hlen + len(c.cfg.proxy.auth) + 64 }
     let header_est = len(mstr) + plen + hlen + ualen + chlen + ctlen + proxy_extra + 160
-    if header_est + body_len > ex.req_cap { return -106 }
+    if header_est + body_len > ex.req_cap { return http_err_cap() }
 
     mut p = u8_write_str(ex.req_buf, 0, mstr)
     if use_fwd_proxy {
@@ -207,7 +207,7 @@ fn http_build_request(
 
 fn http_parse_response_headers(mut ex: HttpExchange, hdr_end: int) -> int {
     let st = http_parse_status(ex.resp_buf, hdr_end)
-    if st < 0 { return -105 }
+    if st < 0 { return http_err_proto() }
     ex.meta[0] = st
     ex.meta[11] = -1
     ex.meta[12] = 0
@@ -308,7 +308,7 @@ fn http_read_chunked_inplace_ct(
 
     while 1 {
         let cr = http_cts_cancel_reason_with_native(cts, ct)
-        if cr != 0 { ex.meta[19] = cr; return -110 }
+        if cr != 0 { ex.meta[19] = cr; return http_err_cancelled() }
         // Ensure we have `<hex>\r\n` size line at `rp`
         mut sz_eol = http_find_crlf(ex.resp_buf, rp, avail)
         while sz_eol < 0 {
@@ -319,18 +319,18 @@ fn http_read_chunked_inplace_ct(
                     rp = wp
                     avail = wp + tail
                 }
-                if avail >= ex.resp_cap { return -106 }
+                if avail >= ex.resp_cap { return http_err_cap() }
             }
             let nr = http_wire_read_ex_ct(fd, tls, ex, avail, ex.resp_cap - avail, ct, cts)
-            if nr == -110 || nr == -104 { return nr }
-            if nr < 0 { return -103 }
-            if nr == 0 { return -105 }
+            if nr == http_err_cancelled() || nr == http_err_timeout() { return nr }
+            if nr < 0 { return http_err_read() }
+            if nr == 0 { return http_err_proto() }
             avail += nr
             sz_eol = http_find_crlf(ex.resp_buf, rp, avail)
         }
 
         let chunk_sz = http_parse_hex_line(ex.resp_buf, rp, sz_eol - rp)
-        if chunk_sz < 0 { return -105 }
+        if chunk_sz < 0 { return http_err_proto() }
         rp = sz_eol + 2
 
         if chunk_sz == 0 {
@@ -367,10 +367,10 @@ fn http_read_chunked_inplace_ct(
                     ex.meta[3] = wp - body_start
                     return 0
                 }
-                if avail >= ex.resp_cap { return -106 }
+                if avail >= ex.resp_cap { return http_err_cap() }
                 let nr = http_wire_read_ex_ct(fd, tls, ex, avail, ex.resp_cap - avail, ct, cts)
-                if nr == -110 || nr == -104 { return nr }
-                if nr <= 0 { return -105 }
+                if nr == http_err_cancelled() || nr == http_err_timeout() { return nr }
+                if nr <= 0 { return http_err_proto() }
                 avail += nr
             }
         }
@@ -390,23 +390,23 @@ fn http_read_chunked_inplace_ct(
                 rp = wp
                 avail = wp
                 let space = ex.resp_cap - avail
-                if space <= 0 { return -106 }
+                if space <= 0 { return http_err_cap() }
                 let nr = http_wire_read_ex_ct(fd, tls, ex, avail, space, ct, cts)
-                if nr == -110 || nr == -104 { return nr }
-                if nr < 0 { return -103 }
-                if nr == 0 { return -105 }
+                if nr == http_err_cancelled() || nr == http_err_timeout() { return nr }
+                if nr < 0 { return http_err_read() }
+                if nr == 0 { return http_err_proto() }
                 avail += nr
             }
         }
 
         while avail - rp < 2 {
-            if avail >= ex.resp_cap { return -106 }
+            if avail >= ex.resp_cap { return http_err_cap() }
             let nr = http_wire_read_ex_ct(fd, tls, ex, avail, ex.resp_cap - avail, ct, cts)
-            if nr == -110 || nr == -104 { return nr }
-            if nr <= 0 { return -105 }
+            if nr == http_err_cancelled() || nr == http_err_timeout() { return nr }
+            if nr <= 0 { return http_err_proto() }
             avail += nr
         }
-        if ex.resp_buf[rp] != 13 || ex.resp_buf[rp + 1] != 10 { return -105 }
+        if ex.resp_buf[rp] != 13 || ex.resp_buf[rp + 1] != 10 { return http_err_proto() }
         rp += 2
     }
     return 0
@@ -427,9 +427,9 @@ fn http_wire_write_span_ct(
     mut sent = 0
     while sent < n {
         let cr = http_cts_cancel_reason_with_native(cts, ct)
-        if cr != 0 { ex.meta[19] = cr; return -110 }
+        if cr != 0 { ex.meta[19] = cr; return http_err_cancelled() }
         let rem_ms = (deadline_ns - clock_ns()) / 1000000
-        if rem_ms <= 0 { return -104 }
+        if rem_ms <= 0 { return http_err_timeout() }
         mut sl = rem_ms
         if sl > 25 { sl = 25 }
         mut wn = 0
@@ -445,7 +445,7 @@ fn http_wire_write_span_ct(
         } else if wn == 0 {
             return -32
         } else {
-            return -102
+            return http_err_write()
         }
     }
     return sent
@@ -500,25 +500,25 @@ fn http_execute_attempt_ct(
         let hdr_part = req_len - blen
         let wn0 = http_wire_write_ex_ct(fd, tls, ex, hdr_part, ct, cts)
         if wn0 < 0 {
-            if wn0 == -110 { return -110 }
+            if wn0 == http_err_cancelled() { return http_err_cancelled() }
             ex.exec_tmp[1] = 1
-            if wn0 == -104 { return -104 }
-            return -102
+            if wn0 == http_err_timeout() { return http_err_timeout() }
+            return http_err_write()
         }
         mut wait_100 = clock_ns() + 1000000000
         if attempt_deadline < wait_100 { wait_100 = attempt_deadline }
         ex.meta[20] = wait_100
         mut send_body = 1
         while 1 {
-            if total >= ex.resp_cap { ex.meta[20] = attempt_deadline; return -106 }
+            if total >= ex.resp_cap { ex.meta[20] = attempt_deadline; return http_err_cap() }
             let nr = http_wire_read_ex_ct(fd, tls, ex, total, ex.resp_cap - total, ct, cts)
-            if nr == -110 { ex.meta[20] = attempt_deadline; return -110 }
-            if nr == -104 { break }
-            if nr < 0 { ex.meta[20] = attempt_deadline; return -103 }
+            if nr == http_err_cancelled() { ex.meta[20] = attempt_deadline; return http_err_cancelled() }
+            if nr == http_err_timeout() { break }
+            if nr < 0 { ex.meta[20] = attempt_deadline; return http_err_read() }
             if nr == 0 {
                 ex.meta[20] = attempt_deadline
-                if total == 0 { ex.exec_tmp[1] = 1; return -103 }
-                return -105
+                if total == 0 { ex.exec_tmp[1] = 1; return http_err_read() }
+                return http_err_proto()
             }
             mut sf = total - 3
             if sf < 0 { sf = 0 }
@@ -547,18 +547,18 @@ fn http_execute_attempt_ct(
         if send_body != 0 {
             let wn1 = http_wire_write_span_ct(fd, tls, ex.req_buf, (hdr_part << 32) + blen, ex, ct, cts)
             if wn1 < 0 {
-                if wn1 == -110 { return -110 }
-                if wn1 == -104 { return -104 }
-                return -102
+                if wn1 == http_err_cancelled() { return http_err_cancelled() }
+                if wn1 == http_err_timeout() { return http_err_timeout() }
+                return http_err_write()
             }
         }
     } else {
         let wn = http_wire_write_ex_ct(fd, tls, ex, req_len, ct, cts)
         if wn < 0 {
-            if wn == -110 { return -110 }
+            if wn == http_err_cancelled() { return http_err_cancelled() }
             ex.exec_tmp[1] = 1
-            if wn == -104 { return -104 }
-            return -102
+            if wn == http_err_timeout() { return http_err_timeout() }
+            return http_err_write()
         }
     }
 
@@ -566,17 +566,17 @@ fn http_execute_attempt_ct(
         if hdr_end < 0 {
             if total > 0 { hdr_end = http_find_crlfcrlf(ex.resp_buf, 0, total) }
             while hdr_end < 0 {
-                if total >= ex.resp_cap { return -106 }
+                if total >= ex.resp_cap { return http_err_cap() }
                 let nr = http_wire_read_ex_ct(fd, tls, ex, total, ex.resp_cap - total, ct, cts)
                 if nr < 0 {
-                    if nr == -110 { return -110 }
+                    if nr == http_err_cancelled() { return http_err_cancelled() }
                     if total == 0 { ex.exec_tmp[1] = 1 }
-                    if nr == -104 { return -104 }
-                    return -103
+                    if nr == http_err_timeout() { return http_err_timeout() }
+                    return http_err_read()
                 }
                 if nr == 0 {
-                    if total == 0 { ex.exec_tmp[1] = 1; return -103 }
-                    return -105
+                    if total == 0 { ex.exec_tmp[1] = 1; return http_err_read() }
+                    return http_err_proto()
                 }
                 mut scan_from = total - 3
                 if scan_from < 0 { scan_from = 0 }
@@ -619,12 +619,12 @@ fn http_execute_attempt_ct(
 
     let cl = ex.meta[11]
     if cl >= 0 {
-        if body_start + cl > ex.resp_cap { return -106 }
+        if body_start + cl > ex.resp_cap { return http_err_cap() }
         while total < body_start + cl {
             let nr = http_wire_read_ex_ct(fd, tls, ex, total, ex.resp_cap - total, ct, cts)
-            if nr == -110 || nr == -104 { return nr }
-            if nr < 0 { return -103 }
-            if nr == 0 { return -105 }
+            if nr == http_err_cancelled() || nr == http_err_timeout() { return nr }
+            if nr < 0 { return http_err_read() }
+            if nr == 0 { return http_err_proto() }
             total += nr
         }
         ex.meta[2] = body_start
@@ -635,8 +635,8 @@ fn http_execute_attempt_ct(
 
     while total < ex.resp_cap {
         let nr = http_wire_read_ex_ct(fd, tls, ex, total, ex.resp_cap - total, ct, cts)
-        if nr == -110 || nr == -104 { return nr }
-        if nr < 0 { return -103 }
+        if nr == http_err_cancelled() || nr == http_err_timeout() { return nr }
+        if nr < 0 { return http_err_read() }
         if nr == 0 { break }
         total += nr
     }
@@ -669,11 +669,11 @@ fn http_proxy_connect_tunnel(
     timeout_ms: int
 ) -> int {
     // The target host and proxy credentials are written into the CONNECT request as given.
-    if len(target_host) == 0 || http_has_ctl_or_sp(target_host) != 0 || http_has_ctl(proxy.auth) != 0 { return -105 }
+    if len(target_host) == 0 || http_has_ctl_or_sp(target_host) != 0 || http_has_ctl(proxy.auth) != 0 { return http_err_proto() }
     mut tmo = timeout_ms
     if tmo <= 0 { tmo = 5000 }
     let fd = io_net_dial(proxy.host, proxy.port, tmo)
-    if fd < 0 { return -101 }
+    if fd < 0 { return http_err_dial() }
 
     mut req = u8_buf(len(target_host) * 2 + len(proxy.auth) + 128)
     mut p = u8_write_str(req, 0, "CONNECT ")
@@ -697,7 +697,7 @@ fn http_proxy_connect_tunnel(
     mut sent = 0
     while sent < p {
         let wn = io_net_write(fd, req, sent, p - sent, tmo)
-        if wn <= 0 { io_close(fd); return -102 }
+        if wn <= 0 { io_close(fd); return http_err_write() }
         sent += wn
     }
 
@@ -706,7 +706,7 @@ fn http_proxy_connect_tunnel(
     mut rp = 0
     while rp < 2048 {
         let nr = io_net_read(fd, rb, rp, 1, tmo)
-        if nr <= 0 { io_close(fd); return -103 }
+        if nr <= 0 { io_close(fd); return http_err_read() }
         rp += nr
         if rp >= 4 && rb[rp - 4] == 13 && rb[rp - 3] == 10 && rb[rp - 2] == 13 && rb[rp - 1] == 10 {
             break
@@ -715,7 +715,7 @@ fn http_proxy_connect_tunnel(
     let st = http_parse_status(rb, rp)
     if st < 200 || st >= 300 {
         io_close(fd)
-        return -101
+        return http_err_dial()
     }
     return fd
 }
@@ -765,18 +765,18 @@ fn http_client_send_inner(
         let cr0 = http_cts_cancel_reason_with_native(cts, ct)
         if cr0 != 0 {
             http_record_metric(c.factory, 14)
-            ex.meta[1] = -110
+            ex.meta[1] = http_err_cancelled()
             ex.meta[19] = cr0
             ex.meta[7] = attempts
             ex.meta[8] = clock_ns() - t_start
-            return -110
+            return http_err_cancelled()
         }
         let now = clock_ns()
         if now >= total_deadline {
-            ex.meta[1] = -104
+            ex.meta[1] = http_err_timeout()
             ex.meta[7] = attempts
             ex.meta[8] = now - t_start
-            return -104
+            return http_err_timeout()
         }
 
         let wait_deadline = now + c.cfg.connect_timeout_ms * 1000000
@@ -785,11 +785,11 @@ fn http_client_send_inner(
             let cr1 = http_cts_cancel_reason_with_native(cts, ct)
             if cr1 != 0 {
                 http_record_metric(c.factory, 14)
-                ex.meta[1] = -110
+                ex.meta[1] = http_err_cancelled()
                 ex.meta[19] = cr1
                 ex.meta[7] = attempts
                 ex.meta[8] = clock_ns() - t_start
-                return -110
+                return http_err_cancelled()
             }
             let lnow = clock_ns()
             lease_rc = c.factory.pool.lock(st => http_pool_lease_step_locked(st, c, lnow, count_first_req, lease_out))
@@ -799,8 +799,8 @@ fn http_client_send_inner(
             } else if lease_rc == -1 {
                 let wnow = clock_ns()
                 if wnow >= wait_deadline || wnow >= total_deadline {
-                    mut wait_err = -109
-                    if wnow >= total_deadline { wait_err = -104 }
+                    mut wait_err = http_err_pool_busy()
+                    if wnow >= total_deadline { wait_err = http_err_timeout() }
                     ex.meta[1] = wait_err
                     ex.meta[7] = attempts
                     ex.meta[8] = wnow - t_start
@@ -813,10 +813,10 @@ fn http_client_send_inner(
         }
 
         if lease_rc == -2 {
-            ex.meta[1] = -107
+            ex.meta[1] = http_err_circuit_open()
             ex.meta[7] = attempts
             ex.meta[8] = clock_ns() - t_start
-            return -107
+            return http_err_circuit_open()
         }
 
         mut fd = ex.lease_tmp[0]
@@ -830,35 +830,35 @@ fn http_client_send_inner(
         mut err = 0
         if att_ovr != 0 {
             ex.meta[19] = att_ovr
-            err = -110
+            err = http_err_cancelled()
         } else if fd < 0 {
             let cmo = http_rem_timeout_ms(total_deadline, c.cfg.connect_timeout_ms)
             if cmo <= 0 {
-                err = -104
+                err = http_err_timeout()
             } else {
                 fd = http_dial_origin_or_proxy(c, cmo)
                 if fd < 0 {
-                    err = -101
+                    err = http_err_dial()
                 } else {
                     let ar0 = http_cts_attach_fd_depth(cts, fd, 0)
                     if ar0 != 0 {
                         ex.meta[19] = ar0
-                        err = -110
+                        err = http_err_cancelled()
                     } else if c.cfg.is_tls != 0 {
                         if c.factory.tls_ctx <= 0 {
-                            err = -108
+                            err = http_err_tls()
                         } else {
                             tls = io_tls_start(c.factory.tls_ctx, fd, c.cfg.host)
                             if tls <= 0 {
-                                err = -108
+                                err = http_err_tls()
                             } else {
                                 let hmo = http_rem_timeout_ms(total_deadline, c.cfg.connect_timeout_ms)
                                 let hs = io_tls_net(tls, 0, ex.req_buf, 0, 0, hmo)
-                                if hs != 1 { err = -108 }
-                                if err == 0 && http_verify_tls_pin(tls, c.factory.pin_sha256) == 0 { err = -108 }
+                                if hs != 1 { err = http_err_tls() }
+                                if err == 0 && http_verify_tls_pin(tls, c.factory.pin_sha256) == 0 { err = http_err_tls() }
                                 if err == 0 {
                                     let cr_tls = http_cts_cancel_reason_with_native(cts, ct)
-                                    if cr_tls != 0 { ex.meta[19] = cr_tls; err = -110 }
+                                    if cr_tls != 0 { ex.meta[19] = cr_tls; err = http_err_cancelled() }
                                 }
                             }
                         }
@@ -869,11 +869,11 @@ fn http_client_send_inner(
             let ar1 = http_cts_attach_fd_depth(cts, fd, 0)
             if ar1 != 0 {
                 ex.meta[19] = ar1
-                err = -110
+                err = http_err_cancelled()
             }
         }
 
-        if err != -110 { attempts += 1 }
+        if err != http_err_cancelled() { attempts += 1 }
         if err == 0 {
             ex.meta[20] = total_deadline
             err = http_execute_attempt_ct(c, fd, tls, method, req_len, ex, ct, cts)
@@ -886,9 +886,9 @@ fn http_client_send_inner(
         }
 
         let cr_post = http_cts_cancel_reason_with_native(cts, ct)
-        let is_cancelled = err == -110 || cr_post != 0
+        let is_cancelled = err == http_err_cancelled() || cr_post != 0
         if is_cancelled {
-            err = -110
+            err = http_err_cancelled()
             if ex.meta[19] == 0 {
                 if cr_post != 0 { ex.meta[19] = cr_post } else { ex.meta[19] = 1 }
             }
@@ -917,10 +917,10 @@ fn http_client_send_inner(
 
         if is_cancelled {
             http_record_metric(c.factory, 14)
-            ex.meta[1] = -110
+            ex.meta[1] = http_err_cancelled()
             ex.meta[7] = attempts
             ex.meta[8] = clock_ns() - t_start
-            return -110
+            return http_err_cancelled()
         }
 
         if is_stale_retry {
@@ -935,7 +935,7 @@ fn http_client_send_inner(
                 return 0
             }
 
-            let can_retry = http_can_retry_method(c, method) != 0 && err != -106 && err != -105 && attempt_idx < c.cfg.max_retries
+            let can_retry = http_can_retry_method(c, method) != 0 && err != http_err_cap() && err != http_err_proto() && attempt_idx < c.cfg.max_retries
             let rnow = clock_ns()
             if can_retry == 0 || rnow >= total_deadline {
                 ex.meta[1] = err
@@ -987,11 +987,11 @@ fn http_client_send_inner(
             let sl_cr = http_sleep_cts(sl, ct, cts)
             if sl_cr != 0 {
                 http_record_metric(c.factory, 14)
-                ex.meta[1] = -110
+                ex.meta[1] = http_err_cancelled()
                 ex.meta[19] = sl_cr
                 ex.meta[7] = attempts
                 ex.meta[8] = clock_ns() - t_start
-                return -110
+                return http_err_cancelled()
             }
             attempt_idx += 1
         }
@@ -1013,9 +1013,9 @@ fn http_client_send_core(
     let pre_cr = http_cts_cancel_reason_with_native(cts, ct)
     if pre_cr != 0 {
         http_record_metric(c.factory, 14)
-        ex.meta[1] = -110
+        ex.meta[1] = http_err_cancelled()
         ex.meta[19] = pre_cr
-        return -110
+        return http_err_cancelled()
     }
 
     mut gate_held = 0
@@ -1028,9 +1028,9 @@ fn http_client_send_core(
             let cr = http_cts_cancel_reason_with_native(cts, ct)
             if cr != 0 {
                 http_record_metric(c.factory, 14)
-                ex.meta[1] = -110
+                ex.meta[1] = http_err_cancelled()
                 ex.meta[19] = cr
-                return -110
+                return http_err_cancelled()
             }
             let rnow = clock_ns()
             let gate = c.factory.pool.lock(st => http_resilience_enter_locked(st, c, rnow))
@@ -1038,21 +1038,21 @@ fn http_client_send_core(
                 if c.cfg.bulkhead_max_concurrent > 0 || ac_cfg.enabled != 0 { gate_held = 1 }
                 break
             }
-            if gate == -112 {
-                ex.meta[1] = -112
-                return -112
+            if gate == http_err_bulkhead() {
+                ex.meta[1] = http_err_bulkhead()
+                return http_err_bulkhead()
             }
             if c.cfg.rate_limit_wait_ms <= 0 || rnow >= rl_deadline {
                 http_record_metric(c.factory, 12)
-                ex.meta[1] = -111
-                return -111
+                ex.meta[1] = http_err_rate_limited()
+                return http_err_rate_limited()
             }
             let sl_cr = http_sleep_cts(5, ct, cts)
             if sl_cr != 0 {
                 http_record_metric(c.factory, 14)
-                ex.meta[1] = -110
+                ex.meta[1] = http_err_cancelled()
                 ex.meta[19] = sl_cr
-                return -110
+                return http_err_cancelled()
             }
         }
     }
@@ -1330,9 +1330,9 @@ pub fn http_client_get_hedged_tok(
     let r0 = http_tok_reason(tok)
     if r0 != 0 {
         http_record_metric(c.factory, 14)
-        ex_out.meta[1] = -110
+        ex_out.meta[1] = http_err_cancelled()
         ex_out.meta[19] = r0
-        return -110
+        return http_err_cancelled()
     }
     runner.m_ex1.lock(s => http_exchange_copy_req_hdrs(ex_out, s))
     let ch = chan(4)
@@ -1356,10 +1356,10 @@ pub fn http_client_get_hedged_tok(
             http_cts_cancel(cts1)
             let _r1 = await t1
             http_record_metric(c.factory, 14)
-            ex_out.meta[1] = -110
+            ex_out.meta[1] = http_err_cancelled()
             ex_out.meta[19] = cr
             ch.close()
-            return -110
+            return http_err_cancelled()
         }
         let v = ch.try_recv()
         if v != -1 {
@@ -1401,10 +1401,10 @@ pub fn http_client_get_hedged_tok(
             let _a1 = await t1
             let _a2 = await t2
             http_record_metric(c.factory, 14)
-            ex_out.meta[1] = -110
+            ex_out.meta[1] = http_err_cancelled()
             ex_out.meta[19] = cr
             ch.close()
-            return -110
+            return http_err_cancelled()
         }
         let msg = ch.try_recv()
         if msg == -1 {
@@ -1467,10 +1467,10 @@ pub fn http_client_get_with_fallback_tok(
         return 0
     }
     let cr = http_tok_reason(tok)
-    if rc1 == -110 || cr != 0 {
-        ex.meta[1] = -110
+    if rc1 == http_err_cancelled() || cr != 0 {
+        ex.meta[1] = http_err_cancelled()
         if ex.meta[19] == 0 && cr != 0 { ex.meta[19] = cr }
-        return -110
+        return http_err_cancelled()
     }
     http_record_metric(primary.factory, 19)
     let rc2 = http_client_get_tok(fallback, path, ex, tok)
@@ -1490,9 +1490,9 @@ pub fn http_client_get_with_fallback_ct(
         ex.meta[17] = 0
         return 0
     }
-    if rc1 == -110 || ct.cancel_check() {
-        ex.meta[1] = -110
-        return -110
+    if rc1 == http_err_cancelled() || ct.cancel_check() {
+        ex.meta[1] = http_err_cancelled()
+        return http_err_cancelled()
     }
     http_record_metric(primary.factory, 19)
     let rc2 = http_client_get_ct(fallback, path, ex, ct)

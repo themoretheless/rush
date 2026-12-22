@@ -72,6 +72,8 @@ fn test_traces_roundtrip() -> int {
     if dec.items[b2 + 9] != 0 { return 211 }
     if dec.items[b2 + 14] != 1 { return 212 }
     if t_eq(dec.text, dec.items[b2 + 10], dec.items[b2 + 11], "POST /pay") == 0 { return 213 }
+    otel_tracer_clear(tr)
+    if otel_tracer_count(tr) != 0 { return 219 }
     return 0
 }
 
@@ -99,6 +101,8 @@ fn test_logs_roundtrip() -> int {
     if t_eq(dec.text, dec.items[b1 + 6], dec.items[b1 + 7], "payment failed") == 0 { return 308 }
     if dec.items[b1 + 9] != 17 { return 309 }
     if t_eq(dec.text, dec.items[b1 + 10], dec.items[b1 + 11], tid) == 0 { return 310 }
+    otel_log_batch_clear(lb)
+    if otel_log_batch_count(lb) != 0 { return 319 }
     return 0
 }
 
@@ -125,10 +129,19 @@ fn test_metrics_roundtrip() -> int {
     if t_eq(dec.text, dec.items[b1 + 2], dec.items[b1 + 3], "http_requests") == 0 { return 409 }
     if dec.items[b1 + 7] != 2 { return 410 }
     if dec.vals[1] < 6.9 || dec.vals[1] > 7.1 { return 411 }
+    otel_meter_clear(m)
+    if otel_meter_count(m) != 0 { return 419 }
     return 0
 }
 
 fn test_endpoint_and_errors() -> int {
+    let configured = otel_endpoint_from_env()
+    let primary = io_env("OTEL_EXPORTER_OTLP_ENDPOINT")
+    let fallback = io_env("RUSH_HUB_URL")
+    let expected = otel_parse_endpoint(if len(primary) > 0 { primary } else { fallback })
+    if configured.valid != expected.valid || configured.port != expected.port { return 510 }
+    if configured.host != expected.host || configured.base_path != expected.base_path { return 511 }
+
     let ep1 = otel_parse_endpoint("http://127.0.0.1:4318")
     if ep1.valid != 1 || ep1.port != 4318 || t_eq_str(ep1.host, "127.0.0.1") == 0 || len(ep1.base_path) != 0 { return 501 }
 
@@ -290,6 +303,7 @@ fn test_sentry_dsn_and_async_client() -> int {
     mut sc = sentry_scope_new("v1.2.3", "prod")
     sentry_scope_set_user(sc, "u-42", "alice@example.com", "alice")
     sentry_scope_set_tag(sc, "region", "eu-west")
+    if sentry_scope_set_server(sc, "local") != 1 || sc.server_name != "local" { return 716 }
     sentry_scope_set_extra(sc, "attempt", "3")
     sentry_scope_add_breadcrumb(sc, "http", "POST /pay", "info")
 
@@ -302,6 +316,10 @@ fn test_sentry_dsn_and_async_client() -> int {
     if otel_async_span_error(cl, sp, "DbError", "reset") != 1 { return 708 }
     if sentry_flush(cl, 3000) != 1 { return 709 }
     let _cl = sentry_close(cl)
+    // A closed client refuses new envelopes without contacting the receiver.
+    if sentry_capture_fingerprint(cl, sc, "DbError", "reset", "db", tid, sid) != 0 { return 717 }
+    if sentry_capture_message(cl, sc, "closed", "warning", tid, sid) != 0 { return 718 }
+    if sentry_failed_count(cl) != 0 { return 719 }
 
     mut w = 0
     while done.load() == 0 && w < 3000 { io_sleep(1); w += 1 }

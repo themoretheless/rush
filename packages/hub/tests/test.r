@@ -446,6 +446,12 @@ fn test_allure_testops_and_dot_tests() -> int {
 fn test_hub_https_and_mtls() -> int {
     mut st = hub_store_new()
     mut stack = hub_stack_new(0)
+    if hub_store_detail_count(st) != 0 || hub_store_launch_count(st) != 0 { return 714 }
+    if hub_stack_start_all(stack, st, 0) != 0 || hub_stack_stop_all(stack) != 0 { return 715 }
+    if hub_wait_healthy(stack, st, 0, -1) != 0 { return 716 }
+    mut invalid = hub_server_bind_tls(0, "", "", st, stack)
+    if hub_server_fd(invalid) >= 0 { hub_server_close(invalid); return 717 }
+    if hub_server_serve_forever(invalid) != 0 { return 718 }
     mut srv = hub_server_bind_tls_auto(0, st, stack)
     if hub_server_fd(srv) < 0 || srv.is_tls == 0 { return 701 }
     let port = hub_server_port(srv)

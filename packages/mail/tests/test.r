@@ -294,6 +294,9 @@ fn test_auth_security_rfcs() -> int {
     let raw_s = mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2(mail_cat2("From: alice@example.com", mail_crlf()), "To: bob@example.org"), mail_crlf()), "Subject: Signed Hello"), mail_crlf()), "Date: Thu, 17 Dec 2026 14:24:43 +0000"), mail_crlf()), "Message-ID: <1@example.com>"), mail_crlf()), mail_crlf()), "Hello world!   "), mail_crlf()), mail_crlf())
     mut raw = mail_str_to_buf(raw_s)
 
+    let envelope = mail_parse_message(raw.data, 0, raw.len)
+    if mail_parsed_from(envelope) != "alice@example.com" || mail_parsed_date_unix(envelope) != 1797517483 { return 2189 }
+
     // 7a. DKIM Ed25519 (RFC 8463)
     mut seed = u8_buf(32); buf_fill(seed, 42)
     mut pub32 = u8_buf(32); ed25519_public_key(seed, pub32)
@@ -498,11 +501,15 @@ fn test_live_smtp() -> int {
     mut c3 = smtp_connect(o3)
     mut ok3 = 0
     if c3.err == 0 && c3.tls_active == 1 && c3.authenticated == 1 { ok3 = 1 }
+    mut extra = 0
+    if ok3 != 0 { extra = test_smtp_commands(c3, mb) }
     if ok3 != 0 { let _q3 = smtp_quit(c3) }
     let _j3 = await t3
     io_close(lis3)
+    if extra == 0 { extra = test_mail_tls_info(sctx, ca_pem, srv_parsed.fingerprint_sha256) }
     io_tls_free(mctx)
     io_tls_free(sctx)
+    if extra != 0 { return extra }
     if ok3 == 0 { return 807 }
 
     // 8d. LMTP (RFC 2033) per-recipient partial status (250 accepted, 550 rejected)
@@ -709,6 +716,14 @@ fn srv_pop3_mock(lis: int, sctx: int) -> int {
         } else if mail_str_eq(u, "STLS") != 0 {
             let _w = mail_conn_write_line(c, "+OK Begin TLS")
             if mail_conn_accept_tls(c, sctx) != 0 { break }
+        } else if u == "UTF8" || u == "NOOP" || u == "USER ALICE" {
+            mail_conn_write_line(c, "+OK")
+        } else if u == "PASS WRONG" || mail_buf_to_str(line) == "AUTH PLAIN AGFsaWNlAHdyb25n" {
+            mail_conn_write_line(c, "-ERR authentication failed")
+        } else if u == "LIST 1" {
+            mail_conn_write_line(c, "+OK 1 120")
+        } else if u == "UIDL 1" {
+            mail_conn_write_line(c, "+OK 1 uid-abc-123")
         } else if mail_str_starts_ci(u, "APOP ") != 0 {
             let _w = mail_conn_write_line(c, "+OK mailbox locked")
         } else if mail_str_eq(u, "STAT") != 0 {
@@ -758,10 +773,15 @@ fn test_live_pop3() -> int {
     opts.ca_is_mem = 1
     mut pc = pop3_connect(opts)
     if pc.err != 0 { io_close(lis); io_tls_free(sctx); return 1001 }
+    if pop3_utf8(pc) != 0 { return 2193 }
+    if pop3_user_pass(pc, "alice", "wrong") != mail_err_auth() || pc.last_reply.text != "authentication failed" { return 2194 }
+    if pop3_auth(pc, sasl_mech_plain(), "alice", "wrong") != mail_err_auth() || pc.last_reply.text != "authentication failed" { return 2195 }
     if pop3_apop(pc, "alice", "secret") != 0 { io_close(lis); io_tls_free(sctx); return 1002 }
 
     mut cs = i64_buf(2)
     if pop3_stat(pc, cs) != 0 || cs[0] != 1 || cs[1] != 120 { io_close(lis); io_tls_free(sctx); return 1003 }
+    if pop3_noop(pc) != 0 || pop3_list_one(pc, 1) != 120 || pop3_uidl_one(pc, 1) != "uid-abc-123" { return 2196 }
+    if pop3_list_one(pc, 2) != mail_err_server() || pop3_uidl_one(pc, 2) != "" { return 2197 }
     let lst = pop3_list(pc)
     if lst.count != 1 { io_close(lis); io_tls_free(sctx); return 1004 }
     let uids = pop3_uidl(pc)
@@ -963,6 +983,8 @@ fn test_maildir() -> int {
     let cur_name2 = maildir_set_flags(root, cur_name, "FSD")
     if mail_str_eq(maildir_get_flags(cur_name2), "DFS") == 0 { return 1406 }
 
+    let current = maildir_list_cur(root)
+    if current.count != 1 || mail_str_list_get(current, 0) != cur_name2 || maildir_list_new(root).count != 0 { return 2198 }
     mut read_b = mail_buf_new(128)
     if maildir_read(root, "cur", cur_name2, read_b) != raw.len { return 1407 }
     if mail_str_eq(mail_buf_to_str(read_b), mail_buf_to_str(raw)) == 0 { return 1408 }
@@ -1224,6 +1246,8 @@ fn mail_run_all_tests() -> int {
     rc = test_mime_and_message(); if rc != 0 { return rc }
     rc = test_sasl(); if rc != 0 { return rc }
     rc = test_auth_security_rfcs(); if rc != 0 { return rc }
+    rc = test_mail_local_state(); if rc != 0 { return rc }
+    rc = test_imap_commands(); if rc != 0 { return rc }
     rc = test_live_smtp(); if rc != 0 { return rc }
     rc = test_live_imap(); if rc != 0 { return rc }
     rc = test_live_pop3(); if rc != 0 { return rc }
@@ -1362,6 +1386,191 @@ fn test_small_encoders() -> int {
     let q = mail_qt()
     let json = mail_cat2(mail_cat2(mail_cat2(mail_cat2("{", q), "unread"), q), ":-12,")
     if jmap_json_get_int(json, "unread") != -12 || jmap_json_get_int(json, "total") != 0 { return 2008 }
+    return 0
+}
+
+
+// Single quotes stand for wire double quotes in IMAP and JSON fixtures.
+fn mt_wire(text: str) -> str {
+    mut b = mail_str_to_buf(text)
+    for i in 0..b.len {
+        if b.data[i] == 39 { b.data[i] = 34 }
+    }
+    return mail_buf_to_str(b)
+}
+
+// The client chooses its tag. Check every other byte of the request, then
+// send the untagged data (if any) and the matching completion together.
+fn mt_imap_step(mut c: MailConn, want: str, data: str) -> int {
+    mut line = mail_buf_new(128)
+    let n = mail_conn_read_line(c, line, 4096)
+    if n <= 0 { return 0 }
+    let sp = u8_find_byte(line.data, 0, n, 32)
+    if sp <= 0 || str_from_u8(line.data, sp + 1, n - sp - 1) != mt_wire(want) { return 0 }
+    let tag = str_from_u8(line.data, 0, sp)
+    mut response = mail_cat2(tag, " OK done")
+    if len(data) > 0 { response = mail_cat3(mt_wire(data), mail_crlf(), response) }
+    return mail_conn_write_line(c, response) >= 0
+}
+
+fn mt_imap_script(mut c: MailConn) -> int {
+    let caps = "* CAPABILITY IMAP4rev1 NAMESPACE QUOTA UIDPLUS MOVE UNSELECT CONDSTORE SORT THREAD=REFERENCES"
+    if mail_conn_write_line(c, "* OK ready") < 0 { return 2100 }
+    if mt_imap_step(c, "CAPABILITY", caps) == 0 { return 2101 }
+    if mt_imap_step(c, "LOGIN 'alice' 'test'", "") == 0 { return 2102 }
+    if mt_imap_step(c, "CAPABILITY", caps) == 0 { return 2103 }
+    if mt_imap_step(c, "NAMESPACE", "* NAMESPACE (('home/' '/')) NIL NIL") == 0 { return 2104 }
+    if mt_imap_step(c, "CREATE 'Old Box'", "") == 0 { return 2105 }
+    if mt_imap_step(c, "RENAME 'Old Box' 'New Box'", "") == 0 { return 2106 }
+    if mt_imap_step(c, "SUBSCRIBE 'New Box'", "") == 0 { return 2107 }
+    if mt_imap_step(c, "LIST '' '*' RETURN (STATUS (MESSAGES))", "* LIST () '/' 'New Box'") == 0 { return 2108 }
+    if mt_imap_step(c, "STATUS 'INBOX' (MESSAGES UNSEEN)", "* STATUS INBOX (MESSAGES 4 UNSEEN 2)") == 0 { return 2109 }
+    if mt_imap_step(c, "GETQUOTAROOT 'INBOX'", "* QUOTA user (STORAGE 2 99)") == 0 { return 2110 }
+    if mt_imap_step(c, "GETQUOTA 'user'", "* QUOTA user (STORAGE 3 99)") == 0 { return 2111 }
+    if mt_imap_step(c, "EXAMINE 'INBOX'", "* 4 EXISTS") == 0 { return 2112 }
+    if mt_imap_step(c, "SEARCH UNSEEN", "* SEARCH 2 4") == 0 { return 2113 }
+    if mt_imap_step(c, "FETCH 2 (UID)", "* 2 FETCH (UID 17)") == 0 { return 2114 }
+    if mt_imap_step(c, "UID SORT (DATE) UTF-8 ALL", "* SORT 17 12") == 0 { return 2115 }
+    if mt_imap_step(c, "UID THREAD REFERENCES UTF-8 ALL", "* THREAD (12 17)") == 0 { return 2116 }
+    if mt_imap_step(c, "UNSELECT", "") == 0 { return 2117 }
+    if mt_imap_step(c, "SELECT 'INBOX'", "* 4 EXISTS") == 0 { return 2118 }
+    if mt_imap_step(c, "STORE 2 +FLAGS (blue)", "") == 0 { return 2119 }
+    if mt_imap_step(c, "UID STORE 17 (UNCHANGEDSINCE 3) -FLAGS (blue)", "") == 0 { return 2120 }
+    if mt_imap_step(c, "COPY 2 'New Box'", "") == 0 { return 2121 }
+    if mt_imap_step(c, "UID COPY 17 'New Box'", "") == 0 { return 2122 }
+    if mt_imap_step(c, "MOVE 4 'New Box'", "") == 0 { return 2123 }
+    if mt_imap_step(c, "UID EXPUNGE 17", "") == 0 { return 2124 }
+    if mt_imap_step(c, "EXPUNGE", "") == 0 { return 2125 }
+    if mt_imap_step(c, "CLOSE", "") == 0 { return 2126 }
+    if mt_imap_step(c, "UNSUBSCRIBE 'New Box'", "") == 0 { return 2127 }
+    if mt_imap_step(c, "DELETE 'New Box'", "") == 0 { return 2128 }
+    if mt_imap_step(c, "NOOP", "") == 0 { return 2129 }
+    if mt_imap_step(c, "LOGOUT", "* BYE") == 0 { return 2130 }
+    return 0
+}
+
+fn srv_imap_script(lis: int) -> int {
+    let fd = io_net_accept(lis, 5000)
+    if fd < 0 { return 2131 }
+    mut conn = mail_conn_from_fd(fd, "127.0.0.1", 0, 5000)
+    let rc = mt_imap_script(conn)
+    mail_conn_close(conn)
+    return rc
+}
+
+fn mt_imap_session(mut c: ImapClient) -> int {
+    if imap_login(c, with_line("alice"), "test") != mail_err_injection() { return 2140 }
+    if imap_login(c, "alice", "test") != mail_ok() { return 2141 }
+    let ns = imap_namespace(c)
+    if ns.personal != "home/" || ns.delimiter != "/" || ns.shared != "" { return 2142 }
+    if imap_create(c, "Old Box") != 0 || imap_rename(c, "Old Box", "New Box") != 0 { return 2143 }
+    if imap_subscribe(c, "New Box") != 0 { return 2144 }
+    let boxes = imap_list_status(c, "", "*", "MESSAGES")
+    if boxes.count != 1 || mail_str_list_get(boxes, 0) != mt_wire("* LIST () '/' 'New Box'") { return 2145 }
+    let state = imap_status(c, "INBOX", "MESSAGES UNSEEN")
+    if state.err != 0 || state.messages != 4 || state.unseen != 2 { return 2146 }
+    if imap_getquotaroot(c, "INBOX") != "* QUOTA user (STORAGE 2 99)" { return 2147 }
+    if imap_getquota(c, "user") != "* QUOTA user (STORAGE 3 99)" { return 2148 }
+    let ro = imap_examine(c, "INBOX")
+    if ro.err != 0 || ro.read_only != 1 || ro.exists != 4 { return 2149 }
+    let found = imap_search(c, "UNSEEN")
+    if found[0] != 2 || found[1] != 2 || found[2] != 4 { return 2150 }
+    let msg = imap_fetch(c, "2", "(UID)")
+    if msg.err != 0 || mail_str_list_get(msg.lines, 0) != "* 2 FETCH (UID 17)" { return 2151 }
+    let sorted = imap_sort(c, "DATE", "UTF-8", "ALL")
+    if sorted[0] != 2 || sorted[1] != 17 || sorted[2] != 12 { return 2152 }
+    if imap_thread(c, "REFERENCES", "UTF-8", "ALL") != "* THREAD (12 17)" { return 2153 }
+    if imap_unselect(c) != 0 || imap_select(c, "INBOX").read_only != 0 { return 2154 }
+    if imap_store(c, "2", "+FLAGS", "(blue)") != 0 { return 2155 }
+    if imap_uid_store(c, "17", "-FLAGS", "(blue)", 3) != 0 { return 2156 }
+    if imap_copy(c, "2", "New Box") != 0 || imap_uid_copy(c, "17", "New Box") != 0 { return 2157 }
+    if imap_move(c, "4", "New Box") != 0 { return 2158 }
+    if imap_uid_expunge(c, "17") != 0 || imap_expunge(c) != 0 || imap_close(c) != 0 { return 2159 }
+    if imap_unsubscribe(c, "New Box") != 0 || imap_delete(c, "New Box") != 0 { return 2160 }
+    return imap_noop(c)
+}
+
+fn test_imap_commands() -> int {
+    let lis = io_listen("127.0.0.1", 0, 4)
+    if lis < 0 { return 2161 }
+    let t = spawn srv_imap_script(lis)
+    mut c = imap_connect(imap_options_default("127.0.0.1", io_socket(lis, 1)))
+    mut rc = c.err
+    if rc == 0 {
+        rc = mt_imap_session(c)
+        if rc == 0 { imap_logout(c) } else { mail_conn_close(c.conn) }
+    }
+    let srv = await t
+    io_close(lis)
+    if rc != 0 { return rc }
+    return srv
+}
+
+fn srv_mail_tls_info(lis: int, sctx: int) -> int {
+    let fd = io_net_accept(lis, 5000)
+    if fd < 0 { return 2170 }
+    mut conn = mail_conn_from_fd(fd, "127.0.0.1", 0, 5000)
+    let rc = mail_conn_accept_tls(conn, sctx)
+    if rc == 0 { mail_conn_write_line(conn, "+OK ready") }
+    mail_conn_close(conn)
+    return rc
+}
+
+fn test_mail_tls_info(sctx: int, ca: str, pin: str) -> int {
+    let lis = io_listen("127.0.0.1", 0, 4)
+    if lis < 0 { return 2171 }
+    let t = spawn srv_mail_tls_info(lis, sctx)
+    mut conn = mail_conn_dial_tls("127.0.0.1", io_socket(lis, 1), mail_verify_ca(), ca, 1, 5000)
+    mut rc = conn.err
+    if rc == 0 {
+        mut small = u8_buf(31)
+        mut hash = u8_buf(32)
+        mut line = mail_buf_new(16)
+        if mail_conn_peer_cert_sha256_bytes(conn, small) != -1 { rc = 2172 }
+        if mail_conn_peer_cert_sha256_bytes(conn, hash) != 32 || crypto_bytes_to_hex(hash, 0, 32) != pin { rc = 2173 }
+        if mail_str_starts_ci(mail_conn_tls_info(conn, 0), "TLS") == 0 || len(mail_conn_tls_info(conn, 1)) == 0 { rc = 2174 }
+        if mail_conn_read_line(conn, line, 64) != 9 || mail_buf_to_str(line) != "+OK ready" { rc = 2175 }
+        mail_conn_close(conn)
+    }
+    let srv = await t
+    io_close(lis)
+    if rc != 0 { return rc }
+    return srv
+}
+
+fn test_mail_local_state() -> int {
+    // A complete line in the receive buffer needs no socket read.
+    mut conn = mail_conn_from_fd(-1, "", 0, 100)
+    conn.rlen = u8_write_str(conn.rbuf, 0, mail_cat2("ok", mail_crlf()))
+    mut line = mail_buf_new(8)
+    if mail_conn_has_buffered(conn) != 1 || mail_conn_read_line(conn, line, 8) != 2 { return 2181 }
+    if mail_conn_has_buffered(conn) != 0 || mail_buf_to_str(line) != "ok" { return 2182 }
+
+    mut dns = mail_dns_new()
+    mail_dns_add_txt(dns, "v6.test", "v=spf1 a -all")
+    mail_dns_add_aaaa(dns, "v6.test", "2001:db8::3")
+    if spf_check(dns, "2001:db8::3", "u@v6.test", "v6.test") != spf_pass() { return 2183 }
+    if spf_check(dns, "2001:db8::4", "u@v6.test", "v6.test") != spf_fail() { return 2184 }
+
+    mut req = jmap_req_new()
+    jmap_call_mailbox_get(req, "acc", mt_wire("['box']"), "m1")
+    jmap_call_email_set_create(req, "acc", "draft", "box", "a@example.test", "b@example.test", "hello", "e1")
+    jmap_call_changes(req, "Email", "acc", "s12", "c1")
+    let built = jmap_req_build(req)
+    if mail_str_contains_ci(built, mt_wire("['Mailbox/get',{'accountId':'acc','ids':['box']},'m1']")) == 0 { return 2185 }
+    if mail_str_contains_ci(built, mt_wire("['Email/set',{'accountId':'acc','create':{'draft':{'mailboxIds':{'box':true}")) == 0 { return 2186 }
+    if mail_str_contains_ci(built, mt_wire("'subject':'hello'}}},'e1']")) == 0 { return 2187 }
+    if mail_str_contains_ci(built, mt_wire("['Email/changes',{'accountId':'acc','sinceState':'s12'},'c1']")) == 0 { return 2188 }
+    return 0
+}
+
+fn test_smtp_commands(mut client: SmtpClient, mut builder: MailBuilder) -> int {
+    let check = smtp_vrfy(client, "bob@example.com")
+    if check.err != 0 || check.code != 252 { return 2190 }
+    if smtp_noop(client) != 0 || smtp_rset(client) != 0 { return 2191 }
+    mut msg = mail_build(builder)
+    let sent = smtp_send(client, msg)
+    if sent.ok != 1 || sent.rcpt_codes[0] != 250 { return 2192 }
     return 0
 }
 

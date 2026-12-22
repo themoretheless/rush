@@ -45,6 +45,10 @@ fn test_out_and_errors() -> int {
     if cg_emit_str(o, "0123456789abcdef0123456789abcdef") != cg_err_cap() { return 204 }
     if cg_out_err(o) != cg_err_cap() { return 205 }
 
+    mut lines = cg_out_new(b, 4)
+    if cg_emit_line(lines, "abc") != 0 || cg_out_len(lines) != 4 || b[3] != 10 { return 211 }
+    if cg_emit_line(lines, "") != cg_err_cap() || cg_out_len(lines) != 4 { return 212 }
+
     mut sc = cg_schema_new(4, 16)
     let bad_ty = "struct Bad { f: UnknownType }"
     let bt = test_buf_nl(bad_ty)

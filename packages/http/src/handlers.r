@@ -23,7 +23,7 @@ struct HttpBearerAuthHandler {
 }
 pub fn http_bearer_auth_set_token(h: HttpBearerAuthHandler, token: str) -> int {
     let n = len(token)
-    if n > 512 { return -106 }
+    if n > 512 { return http_err_cap() }
     let _w = h.tok_buf.lock(tb => {
         if n > 0 { let _x = u8_write_str(tb, 0, token) }
         n

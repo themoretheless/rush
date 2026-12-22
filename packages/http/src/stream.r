@@ -38,9 +38,9 @@ fn http_wire_read_into_ct(
 ) -> int {
     while 1 {
         let cr = http_cts_reason_depth(cts, 0)
-        if cr != 0 { return -110 }
+        if cr != 0 { return http_err_cancelled() }
         let rem_ms = (deadline_ns - clock_ns()) / 1000000
-        if rem_ms <= 0 { return -104 }
+        if rem_ms <= 0 { return http_err_timeout() }
         mut sl = rem_ms
         if atomic_load(cts.active_flag) != 0 && atomic_load(cts.has_native) == 0 && atomic_load(cts.deadline_ns) == 0 {
             if sl > 200 { sl = 200 }
@@ -55,16 +55,16 @@ fn http_wire_read_into_ct(
         }
         if nr > 0 {
             let br = http_cts_charge_bytes_depth(cts, nr, 0)
-            if br != 0 { return -110 }
+            if br != 0 { return http_err_cancelled() }
             return nr
         }
         if nr != -60 {
             let cr2 = http_cts_reason_depth(cts, 0)
-            if cr2 != 0 { return -110 }
+            if cr2 != 0 { return http_err_cancelled() }
             return nr
         }
     }
-    return -103
+    return http_err_read()
 }
 
 fn http_stream_open_core(
@@ -104,12 +104,12 @@ fn http_stream_open_core(
     while 1 {
         let cr0 = http_cts_reason_depth(cts, 0)
         if cr0 != 0 {
-            mut fin = i64_buf(4); fin[0] = -110
+            mut fin = i64_buf(4); fin[0] = http_err_cancelled()
             c.factory.pool.lock(pst => http_resilience_finish_locked(pst, c, fin))
-            st[10] = -110
-            ex.meta[1] = -110
+            st[10] = http_err_cancelled()
+            ex.meta[1] = http_err_cancelled()
             ex.meta[19] = cr0
-            return -110
+            return http_err_cancelled()
         }
         let lnow = clock_ns()
         lease_rc = c.factory.pool.lock(pst => http_pool_lease_step_locked(pst, c, lnow, first_count, lease_out))
@@ -119,11 +119,11 @@ fn http_stream_open_core(
         } else if lease_rc == -1 {
             let dnow = clock_ns()
             if dnow >= wait_dl || dnow >= total_deadline {
-                mut fin = i64_buf(4); fin[0] = -109
+                mut fin = i64_buf(4); fin[0] = http_err_pool_busy()
                 c.factory.pool.lock(pst => http_resilience_finish_locked(pst, c, fin))
-                st[10] = -109
-                ex.meta[1] = -109
-                return -109
+                st[10] = http_err_pool_busy()
+                ex.meta[1] = http_err_pool_busy()
+                return http_err_pool_busy()
             }
             io_sleep(1)
         } else {
@@ -132,11 +132,11 @@ fn http_stream_open_core(
     }
 
     if lease_rc == -2 {
-        mut fin = i64_buf(4); fin[0] = -107
+        mut fin = i64_buf(4); fin[0] = http_err_circuit_open()
         c.factory.pool.lock(pst => http_resilience_finish_locked(pst, c, fin))
-        st[10] = -107
-        ex.meta[1] = -107
-        return -107
+        st[10] = http_err_circuit_open()
+        ex.meta[1] = http_err_circuit_open()
+        return http_err_circuit_open()
     }
 
     mut fd = ex.lease_tmp[0]
@@ -148,49 +148,49 @@ fn http_stream_open_core(
     if fd < 0 {
         let cmo = http_rem_timeout_ms(total_deadline, c.cfg.connect_timeout_ms)
         if cmo <= 0 {
-            err = -104
+            err = http_err_timeout()
         } else {
             fd = http_dial_origin_or_proxy(c, cmo)
             if fd < 0 {
-                err = -101
+                err = http_err_dial()
             } else {
                 let ar = http_cts_attach_fd_depth(cts, fd, 0)
                 if ar != 0 {
-                    err = -110
+                    err = http_err_cancelled()
                 } else if c.cfg.is_tls != 0 {
-                    if c.factory.tls_ctx <= 0 { err = -108 }
+                    if c.factory.tls_ctx <= 0 { err = http_err_tls() }
                     else {
                         tls = io_tls_start(c.factory.tls_ctx, fd, c.cfg.host)
-                        if tls <= 0 { err = -108 }
+                        if tls <= 0 { err = http_err_tls() }
                         else {
                             let hmo = http_rem_timeout_ms(total_deadline, c.cfg.connect_timeout_ms)
-                            if io_tls_net(tls, 0, ex.req_buf, 0, 0, hmo) != 1 { err = -108 }
-                            else if http_verify_tls_pin(tls, c.factory.pin_sha256) == 0 { err = -108 }
+                            if io_tls_net(tls, 0, ex.req_buf, 0, 0, hmo) != 1 { err = http_err_tls() }
+                            else if http_verify_tls_pin(tls, c.factory.pin_sha256) == 0 { err = http_err_tls() }
                         }
                     }
                 }
             }
         }
     } else {
-        if http_cts_attach_fd_depth(cts, fd, 0) != 0 { err = -110 }
+        if http_cts_attach_fd_depth(cts, fd, 0) != 0 { err = http_err_cancelled() }
     }
 
     mut no_ct = ex.no_ct
     if err == 0 {
         let wn = http_wire_write_ex_ct(fd, tls, ex, req_len, no_ct, cts)
-        if wn < 0 { err = -102 }
-        if wn == -110 || wn == -104 { err = wn }
+        if wn < 0 { err = http_err_write() }
+        if wn == http_err_cancelled() || wn == http_err_timeout() { err = wn }
     }
 
     mut total = 0
     mut hdr_end = -1
     if err == 0 {
         while 1 {
-            if total >= ex.resp_cap { err = -106; break }
+            if total >= ex.resp_cap { err = http_err_cap(); break }
             let nr = http_wire_read_ex_ct(fd, tls, ex, total, ex.resp_cap - total, no_ct, cts)
-            if nr == -110 || nr == -104 { err = nr; break }
-            if nr < 0 { err = -103; break }
-            if nr == 0 { err = -105; break }
+            if nr == http_err_cancelled() || nr == http_err_timeout() { err = nr; break }
+            if nr < 0 { err = http_err_read(); break }
+            if nr == 0 { err = http_err_proto(); break }
             mut sf = total - 3
             if sf < 0 { sf = 0 }
             total += nr
@@ -199,7 +199,7 @@ fn http_stream_open_core(
         }
     }
     if err == 0 {
-        if http_parse_response_headers(ex, hdr_end) != 0 { err = -105 }
+        if http_parse_response_headers(ex, hdr_end) != 0 { err = http_err_proto() }
     }
 
     if err != 0 {
@@ -307,8 +307,8 @@ fn http_stream_fill_core(mut ex: HttpExchange, cts: HttpCts, mut st: i64_buf) ->
     http_stream_compact_core(ex, st)
     let end = st[7]
     if end >= ex.resp_cap {
-        st[10] = -106
-        return -106
+        st[10] = http_err_cap()
+        return http_err_cap()
     }
     let nr = http_wire_read_into_ct(st[0], st[1], ex.resp_buf, end, ex.resp_cap - end, st[13], cts)
     if nr > 0 {
@@ -327,7 +327,7 @@ fn http_stream_read_core(
     off: int,
     max_len: int
 ) -> int {
-    if st[3] == 0 { return -105 }
+    if st[3] == 0 { return http_err_proto() }
     if st[10] != 0 { return st[10] }
     if st[8] != 0 { return 0 }
     if max_len <= 0 { return 0 }
@@ -356,9 +356,9 @@ fn http_stream_read_core(
                 mut want = max_len - written
                 if want > st[5] { want = st[5] }
                 let nr = http_wire_read_into_ct(st[0], st[1], dst, off + written, want, st[13], cts)
-                if nr == -110 || nr == -104 { st[10] = nr; return nr }
-                if nr < 0 { st[10] = -103; return -103 }
-                if nr == 0 { st[10] = -105; return -105 }
+                if nr == http_err_cancelled() || nr == http_err_timeout() { st[10] = nr; return nr }
+                if nr < 0 { st[10] = http_err_read(); return http_err_read() }
+                if nr == 0 { st[10] = http_err_proto(); return http_err_proto() }
                 st[5] = st[5] - nr
                 st[12] = st[12] + nr
                 written += nr
@@ -380,8 +380,8 @@ fn http_stream_read_core(
             return take
         }
         let nr = http_wire_read_into_ct(st[0], st[1], dst, off, max_len, st[13], cts)
-        if nr == -110 || nr == -104 { st[10] = nr; return nr }
-        if nr < 0 { st[10] = -103; return -103 }
+        if nr == http_err_cancelled() || nr == http_err_timeout() { st[10] = nr; return nr }
+        if nr < 0 { st[10] = http_err_read(); return http_err_read() }
         if nr == 0 { st[8] = 1; st[9] = 1; return 0 }
         st[12] = st[12] + nr
         return nr
@@ -394,15 +394,15 @@ fn http_stream_read_core(
             while eol < 0 {
                 let nr = http_stream_fill_core(ex, cts, st)
                 if nr <= 0 {
-                    if nr == 0 { st[10] = -105 }
+                    if nr == 0 { st[10] = http_err_proto() }
                     if written > 0 { return written }
                     if st[10] != 0 { return st[10] }
-                    return -105
+                    return http_err_proto()
                 }
                 eol = http_find_crlf(ex.resp_buf, st[6], st[7])
             }
             let csz = http_parse_hex_line(ex.resp_buf, st[6], eol - st[6])
-            if csz < 0 { st[10] = -105; return -105 }
+            if csz < 0 { st[10] = http_err_proto(); return http_err_proto() }
             st[6] = eol + 2
             if csz == 0 {
                 while 1 {
@@ -410,7 +410,7 @@ fn http_stream_read_core(
                     while teol < 0 {
                         let nr = http_stream_fill_core(ex, cts, st)
                         if nr <= 0 {
-                            if st[10] == 0 { st[10] = -105 }
+                            if st[10] == 0 { st[10] = http_err_proto() }
                             if written > 0 { return written }
                             return st[10]
                         }
@@ -441,27 +441,27 @@ fn http_stream_read_core(
             } else {
                 let nr = http_stream_fill_core(ex, cts, st)
                 if nr <= 0 {
-                    if nr == 0 { st[10] = -105 }
+                    if nr == 0 { st[10] = http_err_proto() }
                     if written > 0 { return written }
                     if st[10] != 0 { return st[10] }
-                    return -105
+                    return http_err_proto()
                 }
             }
         } else if cst == 2 {
             while st[7] - st[6] < 2 {
                 let nr = http_stream_fill_core(ex, cts, st)
                 if nr <= 0 {
-                    if nr == 0 { st[10] = -105 }
+                    if nr == 0 { st[10] = http_err_proto() }
                     if written > 0 { return written }
                     if st[10] != 0 { return st[10] }
-                    return -105
+                    return http_err_proto()
                 }
             }
             let pos = st[6]
             if ex.resp_buf[pos] != 13 || ex.resp_buf[pos + 1] != 10 {
-                st[10] = -105
+                st[10] = http_err_proto()
                 if written > 0 { return written }
-                return -105
+                return http_err_proto()
             }
             st[6] = pos + 2
             st[11] = 0
@@ -489,7 +489,7 @@ fn http_stream_close_core(
     mut keep_i = 0
     if keep { keep_i = 1 }
     mut cb_out = 0
-    if st[10] == -110 { cb_out = 2 }
+    if st[10] == http_err_cancelled() { cb_out = 2 }
     else if st[10] != 0 || http_is_retryable_status(c, ex.meta[0]) != 0 { cb_out = 1 }
 
     mut rel_out = ex.rel_tmp

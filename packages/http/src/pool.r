@@ -421,12 +421,12 @@ pub fn http_client_aimd_limit(c: HttpClient) -> int {
 
 fn http_resilience_enter_locked(mut st: HttpPoolState, c: HttpClient, now_ns: int) -> int {
     let cid = c.client_id
-    if cid < 0 || cid >= st.max_clients { return -112 }
+    if cid < 0 || cid >= st.max_clients { return http_err_bulkhead() }
     let ac = c.cfg.aimd
     let rb = c.cfg.retry_budget
     if c.cfg.bulkhead_max_concurrent > 0 && st.cli_bh_inflight[cid] >= c.cfg.bulkhead_max_concurrent {
         st.meta[13] = st.meta[13] + 1
-        return -112
+        return http_err_bulkhead()
     }
     if ac.enabled != 0 {
         if st.cli_aimd_limit_x100[cid] <= 0 {
@@ -438,7 +438,7 @@ fn http_resilience_enter_locked(mut st: HttpPoolState, c: HttpClient, now_ns: in
         if st.cli_aimd_inflight[cid] >= cur_lim {
             st.meta[21] = st.meta[21] + 1
             st.meta[13] = st.meta[13] + 1
-            return -112
+            return http_err_bulkhead()
         }
     }
     if c.cfg.rate_limit_rps > 0 {
@@ -462,7 +462,7 @@ fn http_resilience_enter_locked(mut st: HttpPoolState, c: HttpClient, now_ns: in
             }
         }
         if st.cli_rl_tokens_x1000[cid] < 1000 {
-            return -111
+            return http_err_rate_limited()
         }
         st.cli_rl_tokens_x1000[cid] = st.cli_rl_tokens_x1000[cid] - 1000
     }
@@ -490,7 +490,7 @@ fn http_resilience_finish_locked(mut st: HttpPoolState, c: HttpClient, info: i64
         st.cli_aimd_inflight[cid] = st.cli_aimd_inflight[cid] - 1
     }
     let rc = info[0]
-    if rc == -110 || rc == -107 { return 0 }
+    if rc == http_err_cancelled() || rc == http_err_circuit_open() { return 0 }
     let status = info[1]
     let rtt_ns = info[2]
 

@@ -436,7 +436,7 @@ pub fn http_multipart_boundary(boundary: str) -> HttpMultipart {
     mut b = boundary
     if len(b) == 0 { b = "----RushBoundary7f3a" }
     if http_has_ctl(b) != 0 {
-        return HttpMultipart { boundary: "", buf: u8_buf(1), pos: 0, err: -105 }
+        return HttpMultipart { boundary: "", buf: u8_buf(1), pos: 0, err: http_err_proto() }
     }
     return HttpMultipart { boundary: b, buf: u8_buf(8192), pos: 0, err: 0 }
 }
@@ -494,7 +494,7 @@ impl HttpMultipart {
             return HttpMultipart { boundary: self.boundary, buf: self.buf, pos: self.pos, err: self.err }
         }
         if http_has_ctl(name) != 0 {
-            return HttpMultipart { boundary: self.boundary, buf: self.buf, pos: self.pos, err: -105 }
+            return HttpMultipart { boundary: self.boundary, buf: self.buf, pos: self.pos, err: http_err_proto() }
         }
         let bl = len(self.boundary)
         let nl = len(name)
@@ -532,7 +532,7 @@ impl HttpMultipart {
         mut ct = content_type
         if len(ct) == 0 { ct = http_mime_from_ext(bname) }
         if http_has_ctl(field_name) != 0 || http_has_ctl(bname) != 0 || http_has_ctl(ct) != 0 {
-            return HttpMultipart { boundary: self.boundary, buf: self.buf, pos: self.pos, err: -105 }
+            return HttpMultipart { boundary: self.boundary, buf: self.buf, pos: self.pos, err: http_err_proto() }
         }
         let need = len(self.boundary) + len(field_name) + len(bname) + len(ct) + n + 192
         mut dst = http_query_ensure(self.buf, self.pos, need)
@@ -838,7 +838,7 @@ fn http_wire_write_chunk(
     cts: HttpCts
 ) -> int {
     if n <= 0 { return 0 }
-    if n + 32 > len(cbuf) { return -106 }
+    if n + 32 > len(cbuf) { return http_err_cap() }
     mut hp = http_write_hex_int(cbuf, 0, n)
     hp = http_write_crlf(cbuf, hp)
     buf_copy(cbuf, hp, src, 0, n)
@@ -854,7 +854,7 @@ fn http_h1_upload_stream(
     spec: HttpUploadStreamSpec
 ) -> int {
     if http_has_ctl(spec.path) != 0 || http_has_ctl(spec.ct) != 0 || http_has_ctl(c.cfg.host) != 0 {
-        return -105
+        return http_err_proto()
     }
     let f_fd = io_open(spec.file_path, 0)
     if f_fd < 0 { return http_err_io() }
@@ -867,7 +867,7 @@ fn http_h1_upload_stream(
     mut lease_rc = -1
     while 1 {
         let lnow = clock_ns()
-        if lnow >= total_deadline { io_close(f_fd); return -104 }
+        if lnow >= total_deadline { io_close(f_fd); return http_err_timeout() }
         lease_rc = c.factory.pool.lock(st => http_pool_lease_step_locked(st, c, lnow, 1, lease_out))
         if lease_rc == 2 {
             http_close_conn(ex.lease_tmp[0], ex.lease_tmp[1])
@@ -877,7 +877,7 @@ fn http_h1_upload_stream(
             break
         }
     }
-    if lease_rc == -2 { io_close(f_fd); return -107 }
+    if lease_rc == -2 { io_close(f_fd); return http_err_circuit_open() }
 
     mut fd = ex.lease_tmp[0]
     mut tls = ex.lease_tmp[1]
@@ -885,16 +885,16 @@ fn http_h1_upload_stream(
     mut err = 0
     if fd < 0 {
         let cmo = http_rem_timeout_ms(total_deadline, c.cfg.connect_timeout_ms)
-        if cmo <= 0 { err = -104 }
+        if cmo <= 0 { err = http_err_timeout() }
         else {
             fd = http_dial_origin_or_proxy(c, cmo)
-            if fd < 0 { err = -101 }
+            if fd < 0 { err = http_err_dial() }
             else if c.cfg.is_tls != 0 {
-                if c.factory.tls_ctx <= 0 { err = -108 }
+                if c.factory.tls_ctx <= 0 { err = http_err_tls() }
                 else {
                     tls = io_tls_start(c.factory.tls_ctx, fd, c.cfg.host)
-                    if tls <= 0 || io_tls_net(tls, 0, ex.req_buf, 0, 0, cmo) != 1 { err = -108 }
-                    else if http_verify_tls_pin(tls, c.factory.pin_sha256) == 0 { err = -108 }
+                    if tls <= 0 || io_tls_net(tls, 0, ex.req_buf, 0, 0, cmo) != 1 { err = http_err_tls() }
+                    else if http_verify_tls_pin(tls, c.factory.pin_sha256) == 0 { err = http_err_tls() }
                 }
             }
         }
@@ -908,7 +908,7 @@ fn http_h1_upload_stream(
         let sct_len = len(spec.ct)
         let est = len(mstr) + sp_len + ch_len + custom_len + sct_len + 160
         if est > ex.req_cap {
-            err = -106
+            err = http_err_cap()
         } else {
             mut p = u8_write_str(ex.req_buf, 0, mstr)
             if sp_len == 0 { ex.req_buf[p] = 47; p += 1 }

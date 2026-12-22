@@ -1142,6 +1142,7 @@ fn test_http_cts_instant_shutdown_link2_budgets_reset() -> int {
     let rcb = http_client_get_tok(cli, "/big", ex, tok_b)
     if rcb != -110 || http_resp_cancel_reason(ex) != http_cancel_byte_budget() { io_close(srv); return 1307 }
 
+    if http_cts_used_bytes(child) <= 12 || http_tok_used_bytes(tok_b) != http_cts_used_bytes(child) { return 3562 }
     // 4. Atomic attempt budget -> stops retries cleanly with http_cancel_attempt_budget()
     if http_cts_try_reset(child) != 1 { io_close(srv); return 1308 }
     http_cts_set_byte_budget(child, 0)
@@ -1153,6 +1154,7 @@ fn test_http_cts_instant_shutdown_link2_budgets_reset() -> int {
         return 1309
     }
 
+    if http_cts_used_attempts(child) != 2 || http_tok_used_attempts(tok_a) != http_cts_used_attempts(child) { return 3563 }
     http_factory_close(fac)
     if (await st) != 0 { return 1310 }
     io_close(srv)
@@ -2089,6 +2091,8 @@ fn test_http_async_exchange_slots_cts_and_batch_get() -> int {
     let shct = http_async_header_find(pool, rd1, "content-type")
     if shct < 0 || http_async_header_val_eq(pool, rd1, shct, "text/plain") == 0 { return 2107 }
     if http_async_slot_to_exchange(pool, rd1, ex) != 0 || http_resp_body_eq(ex, "hi-slot") == 0 { return 2108 }
+    let views = tst_async_views(pool, rd1, shct, ex)
+    if views != 0 { return views }
     http_async_release(pool, rd1)
 
     let s2 = http_async_submit_get(pool, "/a2")
@@ -3279,6 +3283,9 @@ fn test_advanced_http_handlers_onion_auth_cache_retry_h1_h2_h3() -> int {
         c1.close(); let _w = await st1; io_close(s1); factory.close(); return 2610
     }
 
+    http_cache_clear(cache_h)
+    if http_cache_hits(cache_h) != 0 || http_cache_misses(cache_h) != 0 { return 3565 }
+
     // Mock short-circuit inside client pipeline (unwinds metrics short_circuits counter!)
     if c1.get("/mock") != 0 || c1.status() != 202 || c1.body_eq("mocked-mw") == 0 {
         c1.close(); let _w = await st1; io_close(s1); factory.close(); return 2611
@@ -3351,6 +3358,7 @@ fn test_advanced_http_handlers_onion_auth_cache_retry_h1_h2_h3() -> int {
     http3_ctx_close(sc3)
 
     // Verify HttpMetricsHandler captured all attempts (including retry attempt 0 = 401 & attempt 1 = 200, plus guard -115)
+    if http_metrics_avg_ns(metrics) <= 0 || http_metrics_avg_ns(metrics) > http_metrics_max_ns(metrics) { return 3566 }
     if http_metrics_total(metrics) < 9 || http_metrics_ok_2xx(metrics) < 7 || http_metrics_transport_err(metrics) < 1 || http_metrics_max_ns(metrics) <= 0 {
         factory.close()
         return 2625
@@ -3778,8 +3786,315 @@ fn test_cookies_redirects_gzip_zstd_basic_auth_and_query() -> int {
     return 0
 }
 
+// Public wire codes must agree with the numbers used by callers and handlers.
+fn test_http_contracts() -> int {
+    if http_err_dial() != -101 || http_err_write() != -102 || http_err_read() != -103 { return 3501 }
+    if http_err_cap() != -106 || http_err_pool_busy() != -109 || http_err_cancelled() != -110 { return 3502 }
+    if http_err_rate_limited() != -111 || http_err_bulkhead() != -112 { return 3503 }
+    if http_options().policy != http_policy_auto() || http_policy_or_higher() != 2 { return 3504 }
+    if http_proto_h1() != 1 || http_proto_h2() != 2 || http_proto_h3() != 3 { return 3505 }
+    if http_compute_retry_delay_ms(http_backoff_linear(), http_jitter_none(), 10, 100, 2, 0, 9) != 30 { return 3506 }
+    if http_compute_retry_delay_ms(http_backoff_exponential(), http_jitter_none(), 10, 100, 2, 0, 9) != 40 { return 3507 }
+    for i in 0..16 {
+        let delay = http_compute_retry_delay_ms(http_backoff_exponential(), http_jitter_full(), 10, 35, 2, 0, i)
+        if delay < 0 || delay > 35 { return 3508 }
+    }
+
+    mut buf = tst_str_bytes("!Wikipedia[]!")
+    if http_adler32(buf, 1, 9) != 300286872 { return 3509 }
+    mut zipped = u8_buf(128)
+    mut plain = u8_buf(16)
+    let size = http_deflate_raw_encode(buf, 1, 9, zipped, 3)
+    if size <= 0 || http_inflate_raw(zipped, 3, size, plain, 9) != 9 || u8_eq(plain, 0, 9, "Wikipedia") == 0 { return 3510 }
+    if http_inflate_raw(zipped, 3, size, plain, 8) >= 0 { return 3511 }
+    let binary = http_bytes(buf, 1, 9, "")
+    if binary.is_valid() == 0 || binary.content_type != "application/octet-stream" || binary.off != 1 || binary.len != 9 { return 3512 }
+    let json = http_json_bytes(buf, 10, 2)
+    if json.content_type != "application/json; charset=utf-8" || u8_eq(json.buf, json.off, json.len, "[]") == 0 { return 3513 }
+
+    let jar = http_cookie_jar(4)
+    jar.set_opts("local.test", "/sub", "key", "abc", 60, 1, 1)
+    if jar.count() != 1 || jar.get("local.test", "/sub", "key") != "abc" { return 3514 }
+    jar.set_opts("local.test", "/sub", "key", "deleted", 0, 1, 1)
+    if jar.count() != 0 || jar.get("local.test", "/sub", "key") != "" { return 3515 }
+    jar.set("local.test", "/", "session", "abc")
+    if jar.count() != 1 || jar.clear() != 0 || jar.count() != 0 { return 3516 }
+    return 0
+}
+
+// One persistent connection. Reject a wrong request line or a body with
+// either sentinel byte outside the requested slice.
+fn tst_method(fd: int, path: str, expected: str) -> int {
+    mut buf = u8_buf(4096)
+    mut meta = i64_buf(4)
+    let n = tst_read_one_req(fd, buf, 4096, meta)
+    if n <= 0 || u8_eq(buf, 0, len(path), path) == 0 || buf[len(path)] != 32 { return 0 }
+    if meta[1] != len(expected) || (meta[1] > 0 && u8_eq(buf, meta[0] + 4, meta[1], expected) == 0) { return 0 }
+    return tst_send_simple_resp(fd, "HTTP/1.1 204 No Content", "X-Method: checked", "") >= 0
+}
+
+fn srv_method_script(fd: int) -> int {
+    if tst_method(fd, "GET /token", "") == 0 { return 3521 }
+    if tst_method(fd, "HEAD /token", "") == 0 { return 3522 }
+    if tst_method(fd, "DELETE /token", "") == 0 { return 3523 }
+    if tst_method(fd, "POST /token", "abc") == 0 { return 3524 }
+    if tst_method(fd, "PUT /token", "bc") == 0 { return 3525 }
+    if tst_method(fd, "PATCH /legacy", "!abc") == 0 { return 3526 }
+    if tst_method(fd, "HEAD /legacy", "") == 0 { return 3527 }
+    if tst_method(fd, "DELETE /legacy", "") == 0 { return 3528 }
+    if tst_method(fd, "POST /legacy", "ab") == 0 { return 3529 }
+    if tst_method(fd, "PUT /legacy", "abc") == 0 { return 3530 }
+    if tst_method(fd, "HEAD /plain", "") == 0 { return 3531 }
+    if tst_method(fd, "PUT /plain", "c") == 0 { return 3532 }
+    if tst_method(fd, "PUT /generic", "!abc") == 0 { return 3533 }
+    if tst_method(fd, "HEAD /generic", "") == 0 { return 3534 }
+    if tst_method(fd, "DELETE /generic", "") == 0 { return 3535 }
+    return 0
+}
+
+fn srv_methods(lis: int) -> int {
+    let fd = io_net_accept(lis, 5000)
+    if fd < 0 { return 3536 }
+    let status = srv_method_script(fd)
+    io_close(fd)
+    return status
+}
+
+fn tst_methods(mut cli: HttpClient) -> int {
+    mut ex = http_exchange_new(2048, 4096, 16)
+    mut cts = http_cts_new()
+    mut tok = http_cts_token(cts)
+    mut ct = cancel_token(0)
+    let b = tst_str_bytes("!abc!")
+    let kind = "text/plain"
+    if http_client_send_tok(cli, http_method_get(), "/token", "", b, 0, ex, tok) != http_ok() { return 3541 }
+    if http_client_head_tok(cli, "/token", ex, tok) != 0 || http_resp_status(ex) != 204 { return 3542 }
+    if http_client_delete_tok(cli, "/token", ex, tok) != 0 { return 3543 }
+    if http_client_post_bytes_tok(cli, "/token", kind, b, 1, 3, ex, tok) != 0 { return 3544 }
+    if http_client_put_bytes_tok(cli, "/token", kind, b, 2, 2, ex, tok) != 0 { return 3545 }
+    if http_client_send_ct(cli, http_method_patch(), "/legacy", kind, b, 4, ex, ct) != 0 { return 3546 }
+    if http_client_head_ct(cli, "/legacy", ex, ct) != 0 { return 3547 }
+    if http_client_delete_ct(cli, "/legacy", ex, ct) != 0 { return 3548 }
+    if http_client_post_bytes_ct(cli, "/legacy", kind, b, 1, 2, ex, ct) != 0 { return 3549 }
+    if http_client_put_bytes_ct(cli, "/legacy", kind, b, 1, 3, ex, ct) != 0 { return 3550 }
+    if http_client_head(cli, "/plain", ex) != 0 { return 3551 }
+    if http_client_put_bytes(cli, "/plain", kind, b, 3, 1, ex) != 0 { return 3552 }
+    if http_client_send_tok(cli, http_method_put(), "/generic", kind, b, 4, ex, tok) != 0 { return 3553 }
+    if http_client_send_tok(cli, http_method_head(), "/generic", "", b, 0, ex, tok) != 0 { return 3554 }
+    if http_client_send_tok(cli, http_method_delete(), "/generic", "", b, 0, ex, tok) != 0 { return 3555 }
+
+    if http_tok_is_cancelled(tok) != 0 || http_tok_reason(tok) != http_cancel_none() { return 3556 }
+    if http_cts_cancel_after(cts, 0) != 1 || http_tok_is_cancelled(tok) != 1 || http_tok_reason(tok) != http_cancel_timeout() { return 3557 }
+    if http_client_get_with_fallback_tok(cli, cli, "/cancel", ex, tok) != http_err_cancelled() || http_resp_fallback_used(ex) != 0 { return 3558 }
+    mut stream = http_stream_open_get_tok(cli, "/cancel", ex, tok)
+    if http_stream_is_open(stream) != 0 || http_stream_err(stream) != http_err_cancelled() { return 3559 }
+    return 0
+}
+
+fn test_http_methods() -> int {
+    let lis = io_listen("127.0.0.1", 0, 4)
+    if lis < 0 { return 3560 }
+    let task = spawn srv_methods(lis)
+    mut fac = http_factory_new(2, 2)
+    mut cfg = http_config_default("127.0.0.1", io_socket(lis, 1))
+    cfg.max_retries = 0
+    mut cli = http_factory_create_client(fac, cfg)
+    let rc = tst_methods(cli)
+    let reaped = http_factory_reap_idle(fac, 0)
+    http_factory_close(fac)
+    let srv = await task
+    io_close(lis)
+    if srv != 0 { return srv }
+    if rc != 0 { return rc }
+    if reaped != 1 { return 3561 }
+    return 0
+}
+
+fn tst_async_views(pool: HttpAsyncPool, slot: int, hidx: int, ex: HttpExchange) -> int {
+    if http_async_rc(pool, slot) != http_ok() || http_async_cancel_reason(pool, slot) != http_cancel_none() { return 3571 }
+    if http_async_body_len(pool, slot) != 7 || http_async_header_count(pool, slot) != http_resp_header_count(ex) { return 3572 }
+    if http_async_attempts(pool, slot) != 1 || http_resp_attempts(ex) != 1 { return 3573 }
+    if http_async_latency_ns(pool, slot) <= 0 || http_resp_latency_ns(ex) != http_async_latency_ns(pool, slot) { return 3574 }
+    mut dst = u8_buf(40)
+    buf_fill(dst, 33)
+    if http_async_body_copy(pool, slot, dst, 1) != 7 || http_resp_body_copy(ex, dst, 10) != 7 { return 3575 }
+    if u8_eq(dst, 0, 18, "!hi-slot!!hi-slot!") == 0 { return 3576 }
+    if http_async_header_copy(pool, slot, hidx, dst, 1) != 10 || http_resp_header_copy(ex, hidx, dst, 12) != 10 { return 3577 }
+    if u8_eq(dst, 1, 10, "text/plain") == 0 || u8_eq(dst, 12, 10, "text/plain") == 0 { return 3578 }
+    if http_async_header_copy(pool, slot, -1, dst, 0) != -1 || http_resp_header_copy(ex, -1, dst, 0) != 0 || dst[0] != 33 { return 3579 }
+    return 0
+}
+
+fn test_http2_copy_slots() -> int {
+    let srv = io_listen("127.0.0.1", 0, 4)
+    if srv < 0 { return 3580 }
+    let st = spawn srv_h2c_sequential(srv, 2)
+    let conn = http2_connect("127.0.0.1", io_socket(srv, 1), 0, 0, 4, 2048)
+    mut bad = 0
+    mut dst = u8_buf(8)
+    buf_fill(dst, 33)
+    let slot = http2_submit_get(conn, "/one")
+    if slot < 0 || http2_await_any(conn, 3000) != slot { bad = 3581 }
+    if bad == 0 {
+        if http2_slot_body_copy(conn, slot, dst, 1) != 2 { bad = 3582 }
+        http2_slot_release(conn, slot)
+        let second = http2_get(conn, "/two", 3000)
+        if second < 0 || http2_slot_status(conn, second) != 200 { bad = 3583 }
+        if second >= 0 {
+            if http2_slot_body_copy(conn, second, dst, 4) != 2 || u8_eq(dst, 0, 7, "!ok!ok!") == 0 { bad = 3584 }
+            http2_slot_release(conn, second)
+        }
+    }
+    http2_close(conn)
+    let rc = await st
+    io_close(srv)
+    if bad != 0 { return bad }
+    if rc != 0 { return 3585 }
+    return 0
+}
+
+fn test_http_tls_factories(lis: int, sctx: int, ca: str, cert: str, key: str, pin: str) -> int {
+    mut factory = http_factory_with_tls_pem(4, 4, ca, "", "", "")
+    mut bad = 0
+    mut stats = i64_buf(24)
+    if http_factory_set_mtls_pem(factory, cert, "") != -22 { bad = 3591 }
+    if http_factory_set_mtls_pem(factory, cert, key) != 0 { bad = 3592 }
+    if http_factory_set_pin_sha256_all(factory, pin) != 0 || factory.pin_sha256 != pin { bad = 3593 }
+    if bad == 0 {
+        let task = spawn srv_mtls_one(lis, sctx)
+        mut opts = http_options()
+        opts.version = http_proto_h1()
+        opts.tls = 1
+        opts.retries = 0
+        mut cli = factory.client("127.0.0.1", io_socket(lis, 1), opts)
+        if cli.get("/mtls") != 0 || cli.status() != 200 || cli.body_eq("mtls-ok") == 0 { bad = 3596 }
+        cli.close()
+        if (await task) != 0 { bad = 3597 }
+        if factory.stats_tls(0, stats) != 24 || stats[1] != 1 || factory.reap_idle() != 0 { bad = 3594 }
+    }
+    factory.close()
+    if io_argc() >= 2 {
+        mut files = http_factory_new_tls(2, 2, 1, io_arg(0))
+        if http_factory_set_client_cert_files(files, io_arg(0), io_arg(1)) != 0 { bad = 3595 }
+        http_factory_close(files)
+    }
+    return bad
+}
+
+struct SliceHeaderHandler {
+    copied: atomic_i64
+}
+impl HttpHandler for SliceHeaderHandler {
+    fn on_request(mut self, mut ctx: HttpContext) -> int {
+        if ctx.path() == "/slice" {
+            if ctx.req_body_off() != 1 || ctx.req_body_len() != 3 { return ctx.respond(400, "bad slice") }
+            if ctx.set_path("/rewritten") != 0 || ctx.set_header_prefix("x-part", "id-", "42") != 0 {
+                return ctx.respond(400, "bad header")
+            }
+        }
+        if ctx.path() == "/blocked" { return ctx.fail(http_err_rate_limited()) }
+        if ctx.path() == "/missing" && ctx.method() == http_method_delete() { return ctx.respond(404, "missing") }
+        if ctx.path() == "/busy" { return ctx.respond(503, "busy") }
+        return 0
+    }
+    fn on_response(mut self, mut ctx: HttpContext) -> int {
+        if ctx.path() == "/rewritten" {
+            mut dst = u8_buf(8)
+            buf_fill(dst, 33)
+            if ctx.body_copy(dst, 1) == 2 && u8_eq(dst, 0, 4, "!ok!") != 0 { atomic_store(self.copied, 1) }
+        }
+        return 0
+    }
+}
+
+fn tst_upload_request(fd: int, step: int) -> int {
+    mut buf = u8_buf(8192)
+    mut meta = i64_buf(4)
+    let n = tst_read_one_req(fd, buf, 8192, meta)
+    if n <= 0 { return 3600 }
+    let start = meta[0] + 4
+    if step == 0 {
+        if u8_find(buf, 0, n, "POST /rewritten ") != 0 || u8_find(buf, 0, meta[0], "x-part: id-42") < 0 { return 3601 }
+        if meta[1] != 3 || u8_eq(buf, start, 3, "abc") == 0 { return 3602 }
+    } else if step == 1 {
+        if u8_find(buf, 0, n, "PUT /update ") != 0 || meta[1] != 2 || u8_eq(buf, start, 2, "bc") == 0 { return 3603 }
+    } else if step == 2 {
+        if u8_find(buf, 0, n, "POST /async ") != 0 || meta[1] != 2 || u8_eq(buf, start, 2, "ab") == 0 { return 3604 }
+    } else if step == 3 {
+        if u8_find(buf, 0, n, "POST /text ") != 0 || meta[1] != 4 || u8_eq(buf, start, 4, "text") == 0 { return 3605 }
+    } else {
+        if u8_find(buf, 0, n, "POST /upload ") != 0 || u8_find(buf, 0, meta[0], "multipart/form-data") < 0 { return 3606 }
+        if u8_find(buf, start, n, "document") < 0 || u8_find(buf, start, n, "sample_upload.txt") < 0 || u8_find(buf, start, n, "hello file content from disk!") < 0 { return 3607 }
+    }
+    mut out = u8_buf(128)
+    mut p = u8_write_str(out, 0, "HTTP/1.1 200 OK")
+    p = tst_write_crlf(out, p)
+    p += u8_write_str(out, p, "Content-Length: 2")
+    p = tst_write_crlf(out, p)
+    p += u8_write_str(out, p, "Connection: close")
+    p = tst_write_crlf(out, p)
+    p = tst_write_crlf(out, p)
+    p += u8_write_str(out, p, "ok")
+    if tst_send_all(fd, out, 0, p) < 0 { return 3608 }
+    return 0
+}
+
+fn srv_upload_requests(lis: int) -> int {
+    for i in 0..5 {
+        let fd = io_net_accept(lis, 5000)
+        if fd < 0 { return 3609 }
+        let rc = tst_upload_request(fd, i)
+        io_close(fd)
+        if rc != 0 { return rc }
+    }
+    return 0
+}
+
+fn tst_upload_client(mut cli: Http, path: str) -> int {
+    if cli.is_open() != 1 || cli.version() != http_proto_h1() { return 3610 }
+    cli.cancel()
+    if cli.reset_cancel() != 1 { return 3611 }
+    let b = tst_str_bytes("!abc!")
+    if cli.post_bytes("/slice", b, 1, 3) != 0 || cli.body_eq("ok") == 0 { return 3612 }
+    if cli.put_bytes("/update", b, 2, 2) != 0 || cli.body_eq("ok") == 0 { return 3613 }
+    let first = cli.post_bytes_async("/async", b, 1, 2)
+    if first < 0 || cli.await_req(first) != 0 || cli.body_eq("ok") == 0 { return 3614 }
+    let next = cli.post_async("/text", "text")
+    if next < 0 || cli.await_req(next) != 0 || cli.body_eq("ok") == 0 { return 3615 }
+    if cli.upload_file_multipart("/upload", "document", path) != 0 || cli.body_eq("ok") == 0 { return 3616 }
+    if cli.get("/blocked") != http_err_rate_limited() || cli.err() != http_err_rate_limited() || cli.status() != 0 { return 3621 }
+    if cli.delete("/missing") != 0 || cli.status() != 404 || cli.get("/busy") != 0 || cli.status() != 503 { return 3617 }
+    return 0
+}
+
+fn test_http_upload_wrappers(path: str) -> int {
+    let lis = io_listen("127.0.0.1", 0, 4)
+    if lis < 0 { return 3619 }
+    let task = spawn srv_upload_requests(lis)
+    let factory = http_factory()
+    let copied = atomic_i64(0)
+    mut metrics = http_metrics_handler()
+    factory.add_handler(metrics)
+    factory.add_handler(SliceHeaderHandler { copied: copied })
+    mut cli = factory.client_default("127.0.0.1", io_socket(lis, 1))
+    let rc = tst_upload_client(cli, path)
+    cli.close()
+    factory.close()
+    let srv = await task
+    io_close(lis)
+    if srv != 0 && srv != 3609 { return srv }
+    if rc != 0 { return rc }
+    if srv != 0 { return srv }
+    if atomic_load(copied) != 1 || http_metrics_err_4xx(metrics) != 1 || http_metrics_err_5xx(metrics) != 1 { return 3620 }
+    return 0
+}
+
 fn run_all_tests() -> int {
     mut rc = test_keep_alive_reuse()
+    if rc != 0 { return rc }
+    rc = test_http_contracts()
+    if rc != 0 { return rc }
+    rc = test_http_methods()
     if rc != 0 { return rc }
     rc = test_chunked_headers_post_204()
     if rc != 0 { return rc }
@@ -3820,6 +4135,8 @@ fn run_all_tests() -> int {
     rc = test_http_async_pool_and_fan_out()
     if rc != 0 { return rc }
     rc = test_http2_hpack_huffman_and_h2c_multiplex()
+    if rc != 0 { return rc }
+    rc = test_http2_copy_slots()
     if rc != 0 { return rc }
     rc = test_http2_many_sequential_streams()
     if rc != 0 { return rc }
@@ -4132,6 +4449,9 @@ fn test_files_content_gzip_multipart_and_range_downloads() -> int {
     mut up_bytes = u8_buf(64)
     let ulen = u8_write_str(up_bytes, 0, "hello file content from disk!")
     if http_write_file_path(up_path, up_bytes, 0, ulen) != ulen { return 2913 }
+
+    let wrappers_rc = test_http_upload_wrappers(up_path)
+    if wrappers_rc != 0 { return wrappers_rc }
 
     // 3. Live HTTP/1.1 tests
     let s1 = io_listen("127.0.0.1", 0, 8)
@@ -5786,6 +6106,7 @@ fn test_rfc_wave3_proxy_connect_h2_push_and_h3_qpack_dyn() -> int {
         factory.close(); return 3216
     }
 
+    if h3_qpack_dyn_inserted(qd) != 4 { factory.close(); return 3564 }
     // 5. HTTP/3 GOAWAY over live QUIC
     if io_argc() >= 2 {
         let sctx = http3_ctx_new(0, cert, key)
@@ -6215,6 +6536,8 @@ fn test_http_mtls_and_pinning() -> int {
     if lis < 0 { io_tls_free(sctx); return 3404 }
     let port = io_socket(lis, 1)
 
+    let fac_rc = test_http_tls_factories(lis, sctx, ca_pem, cli_pem, cli_key_pem, srv_parsed.fingerprint_sha256)
+    if fac_rc != 0 { io_close(lis); io_tls_free(sctx); return fac_rc }
     // 1. Valid mTLS + matching SHA-256 pin succeeds
     let t1 = spawn srv_mtls_one(lis, sctx)
     mut f1 = http_factory_new_tls_mem(4, 4, 1, ca_pem)

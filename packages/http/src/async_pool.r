@@ -394,7 +394,7 @@ fn http_async_submit_locked(
     blen: int
 ) -> int {
     let sid = http_async_find_free_slot_locked(st)
-    if sid < 0 { return -109 }
+    if sid < 0 { return http_err_pool_busy() }
     let plen = len(path)
     let method = packed & 255
     let flags = (packed >> 8) & 255
@@ -416,9 +416,9 @@ fn http_async_submit_bytes_locked(
     packed_fo: int
 ) -> int {
     let req_cap = st.cfg[1]
-    if plen > req_cap { return -106 }
+    if plen > req_cap { return http_err_cap() }
     let sid = http_async_find_free_slot_locked(st)
-    if sid < 0 { return -109 }
+    if sid < 0 { return http_err_pool_busy() }
     let flags = packed_fo & 255
     let orig_idx = packed_fo >> 8
     http_async_init_slot_locked(st, sid, 1, plen, 0, flags)
@@ -439,8 +439,8 @@ fn http_async_submit_core(
     body_len: int,
     flags: int
 ) -> int {
-    if atomic_load(pool.stop_flag) != 0 { return -110 }
-    if len(path) + body_len > pool.req_cap { return -106 }
+    if atomic_load(pool.stop_flag) != 0 { return http_err_cancelled() }
+    if len(path) + body_len > pool.req_cap { return http_err_cap() }
     let _ew = http_async_ensure_workers(pool)
     let packed = method + (flags << 8) + (body_off << 16)
     let sid = pool.state.lock(st => http_async_submit_locked(st, path, body, packed, body_len))
@@ -541,12 +541,12 @@ fn http_async_copy_slot_to_ex_locked(st: HttpAsyncState, sid: int, mut out_ex: H
 }
 
 pub fn http_async_slot_to_exchange(pool: HttpAsyncPool, slot_id: int, mut out_ex: HttpExchange) -> int {
-    if slot_id < 0 || slot_id >= pool.max_slots { return -105 }
+    if slot_id < 0 || slot_id >= pool.max_slots { return http_err_proto() }
     return pool.state.lock(st => http_async_copy_slot_to_ex_locked(st, slot_id, out_ex))
 }
 
 pub fn http_async_await(pool: HttpAsyncPool, slot_id: int) -> int {
-    if slot_id < 0 || slot_id >= pool.max_slots { return -105 }
+    if slot_id < 0 || slot_id >= pool.max_slots { return http_err_proto() }
     mut spins = 0
     while 1 {
         let rc_hit = pool.state.lock(st => {
@@ -563,14 +563,14 @@ pub fn http_async_await(pool: HttpAsyncPool, slot_id: int) -> int {
             if rc_hit == 2 { let _dec = atomic_add(pool.done_cnt, -1) }
             return pool.state.lock(st => st.slot_meta[slot_id * 24 + 4])
         }
-        if atomic_load(pool.stop_flag) != 0 { return -110 }
+        if atomic_load(pool.stop_flag) != 0 { return http_err_cancelled() }
         spins = http_idle_step(spins)
     }
-    return -105
+    return http_err_proto()
 }
 
 pub fn http_async_await_into(pool: HttpAsyncPool, slot_id: int, mut out_ex: HttpExchange) -> int {
-    if slot_id < 0 || slot_id >= pool.max_slots { return -105 }
+    if slot_id < 0 || slot_id >= pool.max_slots { return http_err_proto() }
     mut spins = 0
     while 1 {
         let hit = pool.state.lock(st => {
@@ -590,10 +590,10 @@ pub fn http_async_await_into(pool: HttpAsyncPool, slot_id: int, mut out_ex: Http
             if hit == 2 { let _dec = atomic_add(pool.done_cnt, -1) }
             return out_ex.meta[1]
         }
-        if atomic_load(pool.stop_flag) != 0 { return -110 }
+        if atomic_load(pool.stop_flag) != 0 { return http_err_cancelled() }
         spins = http_idle_step(spins)
     }
-    return -105
+    return http_err_proto()
 }
 
 pub fn http_async_await_any(pool: HttpAsyncPool) -> int {
@@ -806,7 +806,7 @@ fn http_async_batch_get_core(
     mut out_statuses: i64_buf
 ) -> int {
     if count <= 0 { return 0 }
-    if atomic_load(pool.stop_flag) != 0 { return -110 }
+    if atomic_load(pool.stop_flag) != 0 { return http_err_cancelled() }
     let _ew = http_async_ensure_workers(pool)
     let _rst = http_cts_try_reset(pool.batch_cts)
 
@@ -943,7 +943,7 @@ pub fn http_async_batch_get_ex_tok(
         count = 0 - count_ff
     }
     if count <= 0 { return 0 }
-    if atomic_load(pool.stop_flag) != 0 { return -110 }
+    if atomic_load(pool.stop_flag) != 0 { return http_err_cancelled() }
     let _ew = http_async_ensure_workers(pool)
     let _rst = http_cts_try_reset(pool.batch_cts)
 
