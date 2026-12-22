@@ -277,9 +277,15 @@ test-loop-registers: all $(LOOP_VARIANTS)
 # Waiting must not cost a core: these waits took billions of instructions when
 # they were spinning, and take about a tenth of a billion asleep.
 .PHONY: test-idle
+# A virtual machine has no instruction counter: the CPU time decides there.
 test-idle: all
-	@set -eu; n=$$(/usr/bin/time -l $(BUILD)/rush --io --threads 2 tests/rush/idle_wait.r 2>&1 >/dev/null | awk '/instructions retired/ { print $$1 }'); \
-	test -n "$$n"; echo "idle waits: $$n instructions"; test "$$n" -lt 600000000
+	@/usr/bin/time -l $(BUILD)/rush --io --threads 2 tests/rush/idle_wait.r 2>&1 >/dev/null | awk ' \
+	  $$2 == "real" { cpu = $$3 + $$5; timed = 1 } \
+	  /instructions retired/ { n = $$1 } \
+	  END { \
+	    if (n) { print "idle waits: " n " instructions"; exit !(n < 600000000) } \
+	    if (!timed) { print "idle waits: no measurement"; exit 1 } \
+	    print "idle waits: " cpu " s of CPU time"; exit !(cpu < 0.4) }'
 
 test-async: all
 	$(BUILD)/rush --io --threads 4 tests/rush/test_async_net.r -- $(BUILD)
