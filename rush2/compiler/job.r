@@ -25,7 +25,7 @@ struct Job {
     msg: Bytes,                                 // why something failed
     sname: Bytes, sfrom: Ints, scpu: Ints, sins: Ints, // steps: name, nanoseconds of work, instructions
     cpu: int, ins: int,                         // at the last call of job_step
-    tab: int,
+    tab: Bytes,                                 // decompressed rush_tables when valid, n == 0 when none
     dotr: bool,                                 // files that end with .r are read too (job_dotr)
     target: int,                                // Vars.target of the checker: 0 = this machine, 2 = Linux on ARM64
     cases: int, seed: int,                      // inputs of a test, the seed of all: rush test --cases, --seed
@@ -37,7 +37,7 @@ fn job_new() -> Job {
     return Job { h: host_new(), name: bytes_new(4096), nfrom: ints_new(64), nsize: ints_new(64), text: bytes_new(65536), tfrom: ints_new(64), tsize: ints_new(64),
                  afrom: ints_new(64), asize: ints_new(64), lib: 0, main: 0 - 1, home: bytes_new(16), root: bytes_new(16), rounds: 0, rec: 0, rows: ints_new(16), edits: ints_new(64),
                  path: bytes_new(1024), info: i64_buf(64), msg: bytes_new(200),
-                 sname: bytes_new(200), sfrom: ints_new(32), scpu: ints_new(32), sins: ints_new(32), cpu: 0, ins: 0, tab: 0, dotr: false, target: 0, cases: 256, seed: 20250101, kept: bytes_new(8) }
+                 sname: bytes_new(200), sfrom: ints_new(32), scpu: ints_new(32), sins: ints_new(32), cpu: 0, ins: 0, tab: bytes_new(8), dotr: false, target: 0, cases: 256, seed: 20250101, kept: bytes_new(8) }
 }
 
 // ---- files of the system ------------------------------------------------------------------------------------------------------
@@ -288,9 +288,16 @@ fn job_library(mut j: Job, dir: Bytes, whole: bool) -> bool {
         if !job_folder(j, d, prefix, 0) { return false }
     } else {
         j.kept = back_inside(j.h, "rush_values", "rush_values_end")
-        let at = host_named(j.h, "rush_std")
-        j.tab = if whole { 0 } else { snap_find(j.h, at, host_named(j.h, "rush_std_end") - at) }
-        job_inside(j)
+        let std = back_inside(j.h, "rush_std", "rush_std_end")
+        if !whole {
+            j.tab = back_inside(j.h, "rush_tables", "rush_tables_end")
+            if !snap_check(host_addr(j.tab.d), j.tab.n, host_addr(std.d), std.n) {
+                j.tab.n = 0
+            }
+        } else {
+            j.tab.n = 0
+        }
+        job_inside_bytes(j, std)
     }
     j.lib = j.nfrom.n
     if j.lib == 0 { put_str(j.msg, "error: this program was built without a library; name its folder with --std") }
@@ -298,16 +305,7 @@ fn job_library(mut j: Job, dir: Bytes, whole: bool) -> bool {
 }
 
 // The files of the library that lies inside of this program. When its tables are there, only their names: nobody reads the texts
-fn job_inside(mut j: Job) {
-    mut b = Bytes { d: u8_buf(16), n: 0 }
-    let from = host_named(j.h, "rush_std")
-    let bytes = host_named(j.h, "rush_std_end") - from
-    if from == 0 || bytes <= 0 { return }
-    mut v = i64_buf(2)
-    v[0] = from
-    v[1] = bytes
-    host_window(b.d, v)
-    b.n = bytes
+fn job_inside_bytes(mut j: Job, b: Bytes) {
     mut p = 0
     while p < b.n {
         mut name = bytes_new(64)
@@ -317,11 +315,10 @@ fn job_inside(mut j: Job) {
         while p < b.n && b.d[p] != 10 { size = size * 10 + b.d[p] - 48 ; p += 1 }
         p += 1
         mut text = bytes_new(16)
-        if j.tab == 0 { put_slice(text, b.d, p, min2(size, b.n - p)) }
+        if j.tab.n == 0 { put_slice(text, b.d, p, min2(size, b.n - p)) }
         p += size + 1
         job_file(j, name, text)
     }
-    host_window(b.d, v)
 }
 
 // ---- the program ----------------------------------------------------------------------------------------------------------------------
@@ -345,12 +342,13 @@ fn job_replaces(mut j: Job, path: Bytes) -> bool {
         mut same = true
         for k in irange(0, n) { if path.d[path.n - n + k] != j.name.d[j.nfrom.d[i] + k] { same = false } }
         if !same { continue }
-        if j.tab != 0 {
+        if j.tab.n != 0 {
             // Its tables hold the old text: the library is read after all
             let own = copy_of(path)
             j.nfrom.n = 0 ; j.nsize.n = 0 ; j.tfrom.n = 0 ; j.tsize.n = 0 ; j.afrom.n = 0 ; j.asize.n = 0 ; j.name.n = 0 ; j.text.n = 0
-            j.tab = 0
-            job_inside(j)
+            j.tab.n = 0
+            let std = back_inside(j.h, "rush_std", "rush_std_end")
+            job_inside_bytes(j, std)
             if job_read_file(j, own, own) < 0 { return false }
         }
         let last = j.nfrom.n - 1
@@ -362,7 +360,7 @@ fn job_replaces(mut j: Job, path: Bytes) -> bool {
         j.main = i
         // Another library than the one whose constants were computed
         j.kept.n = 0
-        j.tab = 0
+        j.tab.n = 0
         return true
     }
     return true
@@ -494,7 +492,7 @@ fn job_collect_library(mut j: Job, mut f: Front, deep: int) {
 
 fn job_collect(mut j: Job, mut f: Front, deep: int) {
     if j.main >= 0 && j.main < j.lib { f.src.mine = j.main }
-    if deep == 0 && j.tab != 0 { snap_read(f, j.tab) ; job_step(j, "tables") } else { job_collect_library(j, f, deep) }
+    if deep == 0 && j.tab.n != 0 { snap_read(f, host_addr(j.tab.d)) ; job_step(j, "tables") } else { job_collect_library(j, f, deep) }
     // The first node that does not belong to the library
     f.src.own = f.ast.k.n
     mut lx = lexer_new(f)
@@ -734,8 +732,9 @@ fn job_tables(mut j: Job, mut o: Ints) -> bool {
     snap_Values(after, f.va)
     if before.out.n != after.out.n { return false }
     for i in irange(0, before.out.n) { if before.out.d[i] != after.out.d[i] { return false } }
-    let at = host_named(j.h, "rush_std")
-    let bytes = host_named(j.h, "rush_std_end") - at
+    let std = back_inside(j.h, "rush_std", "rush_std_end")
+    let at = host_addr(std.d)
+    let bytes = std.n
     mut s = snap_new(false)
     snap_Front(s, f)
     ints_push(o, SNAP_MAGIC())

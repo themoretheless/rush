@@ -1,0 +1,592 @@
+//! Built-in functions, methods, sequences, exact sums, matmul, and formatting for the Rush 2 meaning interpreter.
+
+pub fn is_number_type(name: str) -> bool {
+    match name {
+        "int" | "u64" | "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "f64" | "f32" | "char" => true,
+        _ => false,
+    }
+}
+
+pub fn is_builtin_type(name: str) -> bool {
+    is_number_type(name) || match name {
+        "str" | "String" | "List" | "Map" | "Soa" | "Tensor" | "Channel" | "Atomic" => true,
+        _ => false,
+    }
+}
+
+pub fn is_builtin_module(name: str) -> bool {
+    match name {
+        "env" | "crypto" | "sync" | "task" => true,
+        _ => false,
+    }
+}
+
+pub fn is_reduce_name(name: str) -> bool {
+    name == "sum" || name == "mean" || name == "max" || name == "min"
+}
+
+pub fn is_change_method(name: str) -> bool {
+    match name {
+        "swap" | "push" | "extend" | "resize" | "copy_from" | "sort"
+        | "clear" | "reserve" | "pop" | "reverse" | "line" | "write" | "entry" => true,
+        _ => false,
+    }
+}
+
+pub fn is_simd_name(name: str) -> (bool, String, int) {
+    if name.len() < 4 { return (false, String.new(), 0) }
+    let c0 = name.byte_at(0)
+    if c0 != 'f' && c0 != 'i' && c0 != 'u' { return (false, String.new(), 0) }
+    match name.split_once("x") {
+        Some((left, right)) => {
+            if left.len() < 2 || right.is_empty() { return (false, String.new(), 0) }
+            let bits = match int.parse(left[1..]) { Ok(v) => v, Err(_) => return (false, String.new(), 0) }
+            let lanes = match int.parse(right) { Ok(v) => v, Err(_) => return (false, String.new(), 0) }
+            if bits != 8 && bits != 16 && bits != 32 && bits != 64 { return (false, String.new(), 0) }
+            let k = if left == "i64" { String.from("int") } else { String.from(left) }
+            (true, k, lanes)
+        }
+        None => (false, String.new(), 0),
+    }
+}
+
+pub fn parse_number_val(mut h: Heap, k: str, text_id: int) -> Val ! EvalErr {
+    let s = h.text_str(text_id)
+    if is_float_kind(k) {
+        match f64.parse(s) {
+            Ok(v) => return Ok(h.alloc_ok(real_val(k, v))),
+            Err(_) => return Ok(h.alloc_err(h.alloc_str(f"no float: '{s}'"))),
+        }
+    }
+    if s.is_empty() {
+        return Ok(h.alloc_err(h.alloc_str(f"no number: '{s}'")))
+    }
+    mut idx = 0
+    mut neg = false
+    if s.byte_at(0) == '-' { neg = true; idx = 1 }
+    else if s.byte_at(0) == '+' { idx = 1 }
+    if idx >= s.len() {
+        return Ok(h.alloc_err(h.alloc_str(f"no number: '{s}'")))
+    }
+    for i in idx..s.len() {
+        let b = s.byte_at(i)
+        if b < '0' || b > '9' {
+            return Ok(h.alloc_err(h.alloc_str(f"no number: '{s}'")))
+        }
+    }
+    let digits = s[idx..]
+    let (mag, ovf) = match parse_u64_radix(digits, 10) {
+        Ok(p) => p,
+        Err(_) => return Ok(h.alloc_err(h.alloc_str("number out of range"))),
+    }
+    if ovf {
+        return Ok(h.alloc_err(h.alloc_str("number out of range")))
+    }
+    let iv = if neg { I128.from_neg_u64(mag) } else { I128.from_unsigned(mag) }
+    let lo = limit_lo(k)
+    let hi = limit_hi(k)
+    if iv.cmp(lo) < 0 || iv.cmp(hi) > 0 {
+        return Ok(h.alloc_err(h.alloc_str("number out of range")))
+    }
+    Ok(h.alloc_ok(integer_of_i128(k, iv)))
+}
+
+pub fn number_cast(k: str, v: Val) -> Val ! EvalErr {
+    let kv = kind_of(v)
+    if k == "int" && kv == "bool" {
+        return Ok(Val.Int(if raw_int(v) != 0 { 1 } else { 0 }))
+    }
+    if k == "char" {
+        if is_float_kind(kv) { return Err(trap(f"char({raw_f64(v)})")) }
+        let x = raw_i128(v)
+        if x.cmp(I128.zero()) < 0 || x.cmp(I128.from_signed(0x110000)) >= 0 {
+            return Err(trap(f"char({x.to_string_dec()})"))
+        }
+        let cp = int.wrapping(x.lo)
+        if cp >= 0xd800 && cp < 0xe000 { return Err(trap(f"char({cp})")) }
+        return Ok(Val.Char(cp, false))
+    }
+    if !is_float_kind(kv) && !is_int_kind(kv) {
+        return Err(mistake(f"{k}({kv})"))
+    }
+    if is_float_kind(k) {
+        return Ok(real_val(k, raw_f64(v)))
+    }
+    if is_float_kind(kv) {
+        let x = raw_f64(v)
+        if x.is_nan() || !x.is_finite() { return Err(trap(f"{k}({x})")) }
+        let tr = x.trunc()
+        if tr < f64(INT_MIN) || tr >= 18446744073709551616.0 {
+            return Err(trap(f"{k}({x})"))
+        }
+        if is_unsigned_kind(k) {
+            if tr < 0.0 { return Err(trap(f"{k}({x})")) }
+            return fit_i128(k, I128.from_unsigned(u64(tr)))
+        }
+        if tr >= 9223372036854775808.0 { return Err(trap(f"{k}({x})")) }
+        return fit_i128(k, I128.from_signed(int(tr)))
+    }
+    fit_i128(k, raw_i128(v))
+}
+
+pub fn from_bytes_val(h: Heap, k: str, lst_id: int, little: bool) -> Val ! EvalErr {
+    let size = bits_of_kind(k) / 8
+    let items = h.lists[lst_id].items
+    if items.len() != size {
+        return Err(trap(f"{k} from {items.len()} bytes"))
+    }
+    mut acc: u64 = 0
+    if little {
+        for i in 0..size {
+            acc = acc | ((raw_u64(items[i]) & 0xff) << (i * 8))
+        }
+    } else {
+        for i in 0..size {
+            acc = (acc << 8) | (raw_u64(items[i]) & 0xff)
+        }
+    }
+    Ok(wrap_u64(k, acc))
+}
+
+pub fn to_bytes_val(mut h: Heap, v: Val, little: bool) -> Val {
+    let kv = kind_of(v)
+    let size = bits_of_kind(kv) / 8
+    let raw = raw_u64(v)
+    mut out = List<Val>()
+    if little {
+        for i in 0..size {
+            out.push(Val.W(0, (raw >> (i * 8)) & 0xff))
+        }
+    } else {
+        mut i = size - 1
+        while i >= 0 {
+            out.push(Val.W(0, (raw >> (i * 8)) & 0xff))
+            i -= 1
+        }
+    }
+    h.alloc_list(out, true, "u8", -1)
+}
+
+pub fn from_utf8_val(mut h: Heap, lst_id: int) -> Val {
+    mut bs = List<u8>()
+    for x in h.lists[lst_id].items {
+        bs.push(u8.wrapping(raw_u64(x)))
+    }
+    match str.from_utf8(bs) {
+        Ok(_) => h.alloc_ok(h.alloc_text(bs)),
+        Err(_) => h.alloc_err(h.alloc_str("not UTF-8")),
+    }
+}
+
+pub fn fma_val(mut h: Heap, a: Val, b: Val, c: Val) -> Val ! EvalErr {
+    let any_vec = match (a, b, c) {
+        (Val.Simd(_), _, _) | (_, Val.Simd(_), _) | (_, _, Val.Simd(_)) => true,
+        _ => false,
+    }
+    if any_vec {
+        mut k = String.new()
+        mut n = 0
+        match a { Val.Simd(sid) => { k = h.simds[sid].kind; n = h.simds[sid].lanes.len() }, _ => {} }
+        if k.is_empty() { match b { Val.Simd(sid) => { k = h.simds[sid].kind; n = h.simds[sid].lanes.len() }, _ => {} } }
+        if k.is_empty() { match c { Val.Simd(sid) => { k = h.simds[sid].kind; n = h.simds[sid].lanes.len() }, _ => {} } }
+        let xs = lanes_of(mut h, a, k, n)?
+        let ys = lanes_of(mut h, b, k, n)?
+        let zs = lanes_of(mut h, c, k, n)?
+        mut out = List<u64>()
+        for i in 0..n {
+            let r = fma_k(k, lane_bits_to_f64(k, xs[i]), lane_bits_to_f64(k, ys[i]), lane_bits_to_f64(k, zs[i]))
+            out.push(f64_to_lane_bits(k, r))
+        }
+        return Ok(h.alloc_simd(k, out))
+    }
+    let kp = common_exact(kind_of(a), kind_of(b))?
+    let k = common_exact(kp, kind_of(c))?
+    Ok(real_val(k, fma_k(k, raw_f64(a), raw_f64(b), raw_f64(c))))
+}
+
+pub fn smaller_val(a: Val, b: Val, want: int) -> Val ! EvalErr {
+    let k = common_exact(kind_of(a), kind_of(b))?
+    if is_float_kind(k) {
+        let fx = raw_f64(a)
+        let fy = raw_f64(b)
+        mut out = 0.0
+        if fx == 0.0 && fy == 0.0 {
+            let sx = (u64.from_bits(fx) >> 63) != 0
+            let sy = (u64.from_bits(fy) >> 63) != 0
+            let neg = if want < 0 { sx || sy } else { sx && sy }
+            out = if neg { -0.0 } else { 0.0 }
+        } else if fx != fx {
+            out = fy
+        } else if fy != fy {
+            out = fx
+        } else if want < 0 {
+            out = if fx < fy { fx } else { fy }
+        } else {
+            out = if fx > fy { fx } else { fy }
+        }
+        return Ok(real_val(k, out))
+    }
+    let ix = raw_i128(a)
+    let iy = raw_i128(b)
+    let pick = if want < 0 {
+        if ix.cmp(iy) <= 0 { ix } else { iy }
+    } else {
+        if ix.cmp(iy) >= 0 { ix } else { iy }
+    }
+    Ok(integer_of_i128(k, pick))
+}
+
+pub fn rotate_val(v: Val, n_val: Val, right: bool) -> Val ! EvalErr {
+    let k = kind_of(v)
+    let b = bits_of_kind(k)
+    let n = raw_int(n_val)
+    if n < 0 || n >= b { return Err(trap(f"rotation by {n}")) }
+    let mask = if b == 64 { MASK64 } else { (u64(1) << b) -% 1 }
+    let x = raw_u64(v) & mask
+    let r = if n == 0 {
+        x
+    } else if right {
+        ((x >> n) | (x << (b - n))) & mask
+    } else {
+        ((x << n) | (x >> (b - n))) & mask
+    }
+    Ok(wrap_u64(k, r))
+}
+
+pub fn zeros_count(v: Val, trailing: bool) -> Val {
+    let k = kind_of(v)
+    let b = bits_of_kind(k)
+    let mask = if b == 64 { MASK64 } else { (u64(1) << b) -% 1 }
+    let x = raw_u64(v) & mask
+    if x == 0 { return Val.Int(b) }
+    if trailing {
+        return Val.Int(x.trailing_zeros())
+    }
+    Val.Int(x.leading_zeros() - (64 - b))
+}
+
+pub fn next_pow2_val(v: Val) -> Val {
+    let k = kind_of(v)
+    let x = raw_u64(v)
+    if x <= 1 { return wrap_u64(k, 1) }
+    let shift = 64 - (x -% 1).leading_zeros()
+    wrap_u64(k, u64(1) << shift)
+}
+
+pub fn exact_sum_f64(xs: [f64]) -> f64 {
+    // Shewchuk's adaptive exact summation (same semantics as Python's math.fsum)
+    mut partials = List<f64>()
+    for x0 in xs {
+        mut x = x0
+        mut i = 0
+        for j in 0..partials.len() {
+            mut y = partials[j]
+            if x.abs() < y.abs() {
+                let tmp = x
+                x = y
+                y = tmp
+            }
+            let hi = x + y
+            let lo = y - (hi - x)
+            if lo != 0.0 {
+                partials[i] = lo
+                i += 1
+            }
+            x = hi
+        }
+        while partials.len() > i { partials.pop() }
+        partials.push(x)
+    }
+    mut hi = 0.0
+    if partials.is_empty() { return 0.0 }
+    mut n = partials.len()
+    mut lo = 0.0
+    while n > 0 {
+        n -= 1
+        let x = hi
+        let y = partials[n]
+        hi = x + y
+        let yr = hi - x
+        lo = y - yr
+        if lo != 0.0 { break }
+    }
+    if n > 0 && ((lo < 0.0 && partials[n - 1] < 0.0) || (lo > 0.0 && partials[n - 1] > 0.0)) {
+        let y = lo * 2.0
+        let x = hi + y
+        let yr = x - hi
+        if y == yr { hi = x }
+    }
+    hi
+}
+
+pub fn length_of(h: Heap, v: Val) -> int ! EvalErr {
+    match v {
+        Val.Lst(id) => Ok(h.lists[id].items.len()),
+        Val.MapV(id) => Ok(h.maps[id].keys.len()),
+        Val.Simd(sid) => Ok(h.simds[sid].lanes.len()),
+        Val.Range(a, b, s) => {
+            if s > 0 {
+                if b <= a { Ok(0) } else { Ok((b - a + s - 1) / s) }
+            } else if s < 0 {
+                if a <= b { Ok(0) } else { Ok((a - b - s - 1) / (-s)) }
+            } else {
+                Ok(0)
+            }
+        }
+        Val.Text(id) => Ok(h.texts[id].bytes.len()),
+        Val.SoaV(id) => {
+            if h.soas[id].cols.is_empty() { Ok(0) }
+            else { Ok(h.lists[h.soas[id].cols[0]].items.len()) }
+        }
+        _ => Err(mistake(f"len of {kind_of(v)}")),
+    }
+}
+
+pub fn is_grid_val(v: Val) -> bool {
+    match v { Val.Grid(_) => true, _ => false }
+}
+
+pub fn is_seq_val(h: Heap, v: Val) -> bool {
+    match v {
+        Val.Lst(_) | Val.Range(_, _, _) | Val.SoaV(_) | Val.Grid(_) => true,
+        Val.It(id) => h.iters[id].seq,
+        _ => false,
+    }
+}
+
+pub fn has_positions(h: Heap, v: Val) -> bool {
+    if is_seq_val(h, v) { return true }
+    match v {
+        Val.It(id) => h.iters[id].holes,
+        _ => false,
+    }
+}
+
+pub fn fmt_spec_val(h: Heap, struct_names: [String], struct_fields: [List<String>], v: Val, spec: str) -> String ! EvalErr {
+    if spec.is_empty() {
+        return show_val(h, struct_names, struct_fields, v, false)
+    }
+    mut s = spec
+    mut fill: u8 = ' '
+    mut align: u8 = 0
+    if s.len() >= 2 {
+        let c1 = s.byte_at(1)
+        if c1 == '<' || c1 == '>' || c1 == '^' {
+            fill = s.byte_at(0)
+            align = c1
+            s = s[2..]
+        }
+    }
+    if align == 0 && !s.is_empty() {
+        let c0 = s.byte_at(0)
+        if c0 == '<' || c0 == '>' || c0 == '^' {
+            align = c0
+            s = s[1..]
+        }
+    }
+    mut zero_pad = false
+    if !s.is_empty() && s.byte_at(0) == '0' && s.len() >= 2 && s.byte_at(1) >= '0' && s.byte_at(1) <= '9' {
+        zero_pad = true
+        s = s[1..]
+    }
+    mut width = 0
+    mut wi = 0
+    while wi < s.len() && s.byte_at(wi) >= '0' && s.byte_at(wi) <= '9' {
+        width = width * 10 + int(s.byte_at(wi)) - int('0')
+        wi += 1
+    }
+    s = s[wi..]
+    mut has_prec = false
+    mut prec = 0
+    if !s.is_empty() && s.byte_at(0) == '.' {
+        has_prec = true
+        mut pi = 1
+        while pi < s.len() && s.byte_at(pi) >= '0' && s.byte_at(pi) <= '9' {
+            prec = prec * 10 + int(s.byte_at(pi)) - int('0')
+            pi += 1
+        }
+        s = s[pi..]
+    }
+    mut ty: u8 = 0
+    if !s.is_empty() { ty = s.byte_at(0) }
+    mut out = String.new()
+    if ty == 'x' || ty == 'X' {
+        let u = raw_u64(v)
+        out = if ty == 'X' { f"{u:X}" } else { f"{u:x}" }
+        if align == 0 { align = '>' }
+    } else if ty == 'b' {
+        let u = raw_u64(v)
+        if u == 0 {
+            out = String.from("0")
+        } else {
+            mut tmp = List<u8>()
+            mut x = u
+            while x > 0 {
+                tmp.push(if (x & 1) != 0 { '1' } else { '0' })
+                x >>= 1
+            }
+            mut rev = List<u8>()
+            mut k = tmp.len() - 1
+            while k >= 0 { rev.push(tmp[k]); k -= 1 }
+            out = String.from(str.from_utf8_lossy(rev))
+        }
+    } else if has_prec && (is_float_kind(kind_of(v)) || is_int_kind(kind_of(v))) {
+        let fx = raw_f64(v)
+        out = format_fixed(fx, prec)
+        if align == 0 { align = '>' }
+    } else {
+        out = show_val(h, struct_names, struct_fields, v, false)?
+        if align == 0 {
+            align = if is_float_kind(kind_of(v)) || is_int_kind(kind_of(v)) { '>' } else { '<' }
+        }
+    }
+    if zero_pad && width > out.len() {
+        let pad = width - out.len()
+        if out.starts_with("-") {
+            return Ok(f"-{"0".repeat(pad)}{out[1..]}")
+        }
+        return Ok(f"{"0".repeat(pad)}{out}")
+    }
+    if width > out.len() {
+        let pad = width - out.len()
+        let fc = char(fill)
+        let pstr = f"{fc}".repeat(pad)
+        if align == '>' { return Ok(f"{pstr}{out}") }
+        if align == '<' { return Ok(f"{out}{pstr}") }
+        let left = pad / 2
+        let right = pad - left
+        return Ok(f"{f"{fc}".repeat(left)}{out}{f"{fc}".repeat(right)}")
+    }
+    Ok(out)
+}
+
+fn format_fixed(x: f64, prec: int) -> String {
+    if x.is_nan() { return String.from("NaN") }
+    if !x.is_finite() { return String.from(if x > 0.0 { "inf" } else { "-inf" }) }
+    let neg = x < 0.0 || (x == 0.0 && (u64.from_bits(x) >> 63) != 0)
+    mut ax = x.abs()
+    mut scale = 1.0
+    for _ in 0..prec { scale *= 10.0 }
+    let scaled = (ax * scale + 0.5).floor()
+    let ipart = (scaled / scale).floor()
+    let fpart = (scaled - ipart * scale).floor()
+    let is_str = f"{int(ipart)}"
+    if prec == 0 {
+        return if neg { f"-{is_str}" } else { is_str }
+    }
+    mut fstr = f"{int(fpart)}"
+    while fstr.len() < prec { fstr = f"0{fstr}" }
+    if neg { f"-{is_str}.{fstr}" } else { f"{is_str}.{fstr}" }
+}
+
+pub fn sort_list_default(mut h: Heap, lst_id: int) ! EvalErr {
+    let n = h.lists[lst_id].items.len()
+    if n <= 1 { return Ok(()) }
+    let is_flt = is_float_kind(kind_of(h.lists[lst_id].items[0]))
+    if is_flt {
+        mut pairs = List<(int, Val)>()
+        for x in h.lists[lst_id].items {
+            let fx = raw_f64(x)
+            let bits = int.from_bits(fx)
+            let key = if bits >= 0 { bits } else { -1 - (int.wrapping(u64.from_bits(fx) -% (u64(1) << 63))) }
+            pairs.push((key, x))
+        }
+        pairs.sort_by_key(|p| p.0)
+        mut out = List<Val>()
+        for p in pairs { out.push(p.1) }
+        h.lists[lst_id].items = out
+        return Ok(())
+    }
+    // Insertion/merge sort using order_val
+    mut items = h.lists[lst_id].items
+    merge_sort_vals(mut h, mut items, 0, n)?
+    h.lists[lst_id].items = items
+}
+
+fn merge_sort_vals(mut h: Heap, mut items: List<Val>, lo: int, hi: int) ! EvalErr {
+    let len = hi - lo
+    if len <= 1 { return Ok(()) }
+    if len <= 24 {
+        for i in (lo + 1)..hi {
+            let key = items[i]
+            mut j = i - 1
+            while j >= lo {
+                let o = order_val(mut h, items[j], key)?
+                if o == 1 {
+                    items[j + 1] = items[j]
+                    j -= 1
+                } else {
+                    break
+                }
+            }
+            items[j + 1] = key
+        }
+        return Ok(())
+    }
+    let mid = lo + len / 2
+    merge_sort_vals(mut h, mut items, lo, mid)?
+    merge_sort_vals(mut h, mut items, mid, hi)?
+    mut tmp = List<Val>()
+    mut i = lo
+    mut j = mid
+    while i < mid && j < hi {
+        let o = order_val(mut h, items[i], items[j])?
+        if o != 1 { tmp.push(items[i]); i += 1 }
+        else { tmp.push(items[j]); j += 1 }
+    }
+    while i < mid { tmp.push(items[i]); i += 1 }
+    while j < hi { tmp.push(items[j]); j += 1 }
+    for k in 0..tmp.len() { items[lo + k] = tmp[k] }
+}
+
+pub fn matmul_val(mut h: Heap, a_id: int, b_id: int) -> Val ! EvalErr {
+    let ad = h.tens[a_id].dims
+    let bd = h.tens[b_id].dims
+    if ad.len() != 2 || bd.len() != 2 || ad[1] != bd[0] {
+        return Err(trap("matmul: shapes do not agree"))
+    }
+    let m = ad[0]
+    let n = ad[1]
+    let w = bd[1]
+    let adata = h.tens[a_id].data
+    let bdata = h.tens[b_id].data
+    let k = common_exact(kind_of(adata[0]), kind_of(bdata[0]))?
+    mut out = List<Val>()
+    if !is_float_kind(k) {
+        for i in 0..m {
+            for j in 0..w {
+                mut terms = List<Val>()
+                for s in 0..n {
+                    terms.push(binary_val(mut h, "*", adata[i * n + s], bdata[s * w + j])?)
+                }
+                out.push(total_val(mut h, terms, false)?)
+            }
+        }
+        return Ok(h.alloc_ten(List.from([m, w]), out, -1))
+    }
+    for i in 0..m {
+        for j in 0..w {
+            mut items = List<ProdItem>()
+            for s in 0..n {
+                items.push(ProdItem(
+                    is_none: false, is_pair: true,
+                    a: raw_f64(adata[i * n + s]),
+                    b: raw_f64(bdata[s * w + j]),
+                ))
+            }
+            out.push(real_val(k, add_up_items(0.0, items, k, true, "+")))
+        }
+    }
+    Ok(h.alloc_ten(List.from([m, w]), out, -1))
+}
+
+pub fn gcd_int(a: int, b: int) -> int {
+    mut x = a.abs()
+    mut y = b.abs()
+    while y != 0 {
+        let t = x % y
+        x = y
+        y = t
+    }
+    x
+}

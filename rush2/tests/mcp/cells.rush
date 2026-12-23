@@ -1,0 +1,1038 @@
+//! Standalone MCP test harness (inlined client + world helpers).
+
+const NEW = "2026-07-28"
+const OLD = "2025-11-25"
+const P = "io.modelcontextprotocol/"
+const SECRET = "the-secret-of-the-user"
+
+static NEXT_PIDFILE = Atomic(0)
+
+fn is_obj(v: Json) -> bool {
+    json.stringify(v).starts_with("{")
+}
+
+fn jstr(s: str) -> String { json.stringify(s) }
+
+fn jstr_of(j: Json, k: str, fallback: str = "") -> str {
+    match j.get(k) {
+        Some(v) => v.as_str() ?? fallback
+        None => fallback
+    }
+}
+
+fn jbool_of(j: Json, k: str, fallback: bool = false) -> bool {
+    match j.get(k) {
+        Some(v) => v.as_bool() ?? fallback
+        None => fallback
+    }
+}
+
+fn jint_of(j: Json, k: str, fallback: int = 0) -> int {
+    match j.get(k) {
+        Some(v) => v.as_int() ?? fallback
+        None => fallback
+    }
+}
+
+fn jarr_of(j: Json, k: str) -> List<Json> {
+    match j.get(k) {
+        Some(v) => v.as_array() ?? []
+        None => []
+    }
+}
+
+fn has_key(j: Json, k: str) -> bool { j.get(k).is_some() }
+
+fn sh_quote(s: str) -> String { "'" + s.replace("'", "'\\''") + "'" }
+
+fn utf8_prefix(s: str, n: int) -> str {
+    if s.len() <= n { return s }
+    mut end = n
+    let b = s.bytes()
+    while end > 0 && (b[end] & 0xc0) == 0x80 { end -= 1 }
+    s[..end]
+}
+
+fn utf8_suffix(s: str, n: int) -> str {
+    if s.len() <= n { return s }
+    mut start = (s.len() - n).max(0)
+    let b = s.bytes()
+    while start < b.len() && (b[start] & 0xc0) == 0x80 { start += 1 }
+    s[start..]
+}
+
+fn check_schema(s: Json, v: Json, p: str = "$") -> String? {
+    if let Some(en) = s.get("enum") {
+        if let Some(arr) = en.as_array() {
+            if !arr.any(|x| x == v) { return Some(f"{p}: {v} is not in {en}") }
+        }
+    }
+    if let Some(t_j) = s.get("type") {
+        if let Some(t) = t_j.as_str() {
+            if t == "object" {
+                if !is_obj(v) { return Some(f"{p}: object expected, {v} found") }
+                if let Some(req) = s.get("required") {
+                    if let Some(arr) = req.as_array() {
+                        for k_j in arr {
+                            if let Some(k) = k_j.as_str() {
+                                if v.get(k).is_none() { return Some(f"{p}: {k} is missing in {utf8_prefix(json.stringify(v), 300)}") }
+                            }
+                        }
+                    }
+                }
+                let props = s.get("properties")
+                let disallow_extra = match s.get("additionalProperties") {
+                    Some(ap) => ap.as_bool() == Some(false)
+                    None => false
+                }
+                for (k, x) in v.items() {
+                    let sub = match props {
+                        Some(pr) => pr.get(k)
+                        None => None
+                    }
+                    match sub {
+                        Some(ps) => {
+                            if let Some(err) = check_schema(ps, x, f"{p}.{k}") { return Some(err) }
+                        }
+                        None => {
+                            if disallow_extra { return Some(f"{p}: unknown field {k}") }
+                        }
+                    }
+                }
+            } else if t == "array" {
+                let Some(arr) = v.as_array() else { return Some(f"{p}: array expected, {v} found") }
+                let item_s = match s.get("items") {
+                    Some(it) => it
+                    None => Json.from(Map<str, int>())
+                }
+                for (i, x) in arr.enumerate() {
+                    if let Some(err) = check_schema(item_s, x, f"{p}[{i}]") { return Some(err) }
+                }
+            } else if t == "string" {
+                if v.as_str().is_none() { return Some(f"{p}: string expected, {v} found") }
+            } else if t == "boolean" {
+                if v.as_bool().is_none() { return Some(f"{p}: boolean expected, {v} found") }
+            } else if t == "integer" {
+                let raw = json.stringify(v)
+                if v.as_bool().is_some() || v.as_int().is_none() || raw.contains(".") || raw.contains("e") || raw.contains("E") {
+                    return Some(f"{p}: integer expected, {v} found")
+                }
+            } else if t == "number" {
+                if v.as_bool().is_some() || v.as_f64().is_none() {
+                    return Some(f"{p}: number expected, {v} found")
+                }
+            }
+        }
+    }
+    None
+}
+
+fn pipe_reader(sock: net.Socket, tag: int, ch: Channel<(int, List<u8>)>) {
+    mut buf = [u8(0); 65536]
+    loop {
+        match sock.read(mut buf) {
+            Ok(n) => {
+                if n == 0 {
+                    ch.send((-tag, []))
+                    return
+                }
+                ch.send((tag, List.from(buf[..n])))
+            }
+            Err(e) => {
+                if e.kind == Timeout { continue }
+                ch.send((-tag, []))
+                return
+            }
+        }
+    }
+}
+
+fn pipe_writer(sock: net.Socket, in_ch: Channel<List<u8>>) {
+    loop {
+        match in_ch.recv() {
+            Some(data) => {
+                if data.is_empty() {
+                    sock.close()
+                    return
+                }
+                if sock.write(data).is_err() {
+                    sock.close()
+                    return
+                }
+            }
+            None => {
+                sock.close()
+                return
+            }
+        }
+    }
+}
+
+fn run_child(sh_cmd: str, cwd: str, ctrl: Channel<int>, done: Channel<int>) {
+    let Ok(c) = proc.spawn("/bin/bash", ["-c", sh_cmd], dir: cwd) else {
+        done.send(-1)
+        return
+    }
+    match ctrl.recv() {
+        Some(1) => {
+            let st = c.wait() ?? -1
+            done.send(st)
+        }
+        _ => {
+            c.kill()
+            let st = c.wait() ?? -1
+            done.send(st)
+        }
+    }
+}
+
+struct Server {
+    t_child: Task<()>,
+    t_in: Task<()>,
+    t_out: Task<()>,
+    t_err: Task<()>,
+    ctrl: Channel<int>,
+    done: Channel<int>,
+    in_ch: Channel<List<u8>>,
+    ch: Channel<(int, List<u8>)>,
+    pidfile: String,
+    pid: int = 0,
+    exited: bool = false,
+    exit_code: int = 0,
+    out_eof: bool = false,
+    err_eof: bool = false,
+    sin_closed: bool = false,
+    buf: List<u8> = [],
+    err: List<u8> = [],
+    era: String = NEW,
+    ask: bool = true,
+    grant: String = "no",
+    limit_ms: int = 20000,
+    t0: Instant,
+    first_ms: f64 = -1.0,
+    ids: int = 0,
+    answers: Map<str, Json> = Map<str, Json>(),
+    notes: List<Json> = [],
+    asked: List<Json> = [],
+    tools: Map<str, Json> = Map<str, Json>(),
+    text: String = "",
+    content: List<Json> = [],
+    loose: bool = false,
+    hello: Json = Json.from(Map<str, int>()),
+}
+
+fn start_server(
+    prog: str,
+    cwd: str,
+    home: str,
+    conf: str,
+    args: [str] = [],
+    extra_env: Map<str, str> = Map<str, str>(),
+    era: str = NEW,
+    ask: bool = true,
+    grant: str = "no",
+    limit_ms: int = 20000,
+    wrap: [str] = [],
+    real: bool = false,
+) -> Server ! Error {
+    let t0 = time.now()
+    let tmpd = fs.temp_dir()?
+    let seq = NEXT_PIDFILE.fetch_add(1)
+    let pidfile = path.join(tmpd, f"pid-{t0.unix()}-{seq}")
+    let lin = net.listen("127.0.0.1:0")?
+    let lout = net.listen("127.0.0.1:0")?
+    let lerr = net.listen("127.0.0.1:0")?
+
+    mut env_map = Map<str, str>()
+    env_map["PATH"] = "/usr/bin:/bin:/usr/sbin"
+    env_map["HOME"] = env.get("HOME") ?? home
+    env_map["TMPDIR"] = env.get("TMPDIR") ?? "/private/tmp"
+    env_map["RUSH_CONFIG"] = conf
+    if env.get("RUSH_TEST_INSIDE").is_none() {
+        env_map["RUSH_HOME"] = home
+    }
+    for (k, v) in extra_env { env_map[k] = v }
+
+    mut cmd_parts = List<String>()
+    cmd_parts.push("/usr/bin/env")
+    cmd_parts.push("-i")
+    for (k, v) in env_map {
+        cmd_parts.push(sh_quote(f"{k}={v}"))
+    }
+    for w in wrap { cmd_parts.push(sh_quote(w)) }
+    cmd_parts.push(sh_quote(prog))
+    cmd_parts.push("mcp")
+    if !real { cmd_parts.push("--play") }
+    for a in args { cmd_parts.push(sh_quote(a)) }
+
+    let inner = f"echo $$ > {sh_quote(pidfile)}; exec {cmd_parts.join(" ")}"
+    let sh_cmd = f"exec < /dev/tcp/127.0.0.1/{lin.port()} > /dev/tcp/127.0.0.1/{lout.port()} 2> /dev/tcp/127.0.0.1/{lerr.port()}; {inner}"
+
+    let ctrl = Channel<int>(4)
+    let done = Channel<int>(4)
+    let t_child = spawn run_child(sh_cmd, cwd, ctrl, done)
+
+    let sin = lin.accept()?
+    let sout = lout.accept()?
+    let serr = lerr.accept()?
+    lin.close()
+    lout.close()
+    lerr.close()
+
+    let in_ch = Channel<List<u8>>(256)
+    let ch = Channel<(int, List<u8>)>(512)
+    let t_in = spawn pipe_writer(sin, in_ch)
+    let t_out = spawn pipe_reader(sout, 1, ch)
+    let t_err = spawn pipe_reader(serr, 2, ch)
+
+    mut srv = Server(
+        t_child: t_child,
+        t_in: t_in,
+        t_out: t_out,
+        t_err: t_err,
+        ctrl: ctrl,
+        done: done,
+        in_ch: in_ch,
+        ch: ch,
+        pidfile: pidfile,
+        era: era,
+        ask: ask,
+        grant: grant,
+        limit_ms: limit_ms,
+        t0: t0,
+    )
+    if era == OLD {
+        let caps = if ask { "{\"elicitation\":{\"form\":{}}}" } else { "{}" }
+        let params = f"{{\"protocolVersion\":{jstr(OLD)},\"capabilities\":{caps},\"clientInfo\":{{\"name\":\"test\",\"version\":\"1\"}}}}"
+        srv.hello = srv.request_json("initialize", params)?
+        srv.note_json("notifications/initialized", "")?
+    }
+    Ok(srv)
+}
+
+impl Server {
+    fn child_pid(mut self) -> int {
+        if self.pid > 0 { return self.pid }
+        let start = time.now()
+        while start.elapsed().as_millis() < 2000.0 {
+            if fs.exists(self.pidfile) {
+                if let Ok(t) = fs.read_text(self.pidfile) {
+                    if let Ok(n) = int.parse(t.trim()) {
+                        self.pid = n
+                        return n
+                    }
+                }
+            }
+            time.sleep(Duration.from_millis(5))
+        }
+        self.pid
+    }
+
+    fn err_text(self) -> String { str.from_utf8_lossy(self.err) }
+    fn tail_err(self, n: int = 3000) -> str { utf8_suffix(self.err_text(), n) }
+
+    fn raw(mut self, data: [u8]) ! Error {
+        if data.is_empty() || self.sin_closed { return }
+        self.in_ch.send(List.from(data))
+    }
+
+    fn send_raw_json(mut self, payload: str) ! Error {
+        self.raw((payload + "\n").bytes())?
+    }
+
+    fn meta_json(self, extra_json: str = "") -> String {
+        let caps = if self.ask { "{\"elicitation\":{\"form\":{}}}" } else { "{}" }
+        mut inner = f"{jstr(P + "protocolVersion")}:{jstr(NEW)},{jstr(P + "clientInfo")}:{{\"name\":\"test\",\"version\":\"1\"}},{jstr(P + "clientCapabilities")}:{caps}"
+        if !extra_json.is_empty() && extra_json != "{}" {
+            let trimmed = extra_json.trim()
+            if trimmed.starts_with("{") && trimmed.ends_with("}") && trimmed.len() > 2 {
+                inner += "," + trimmed[1..trimmed.len() - 1]
+            }
+        }
+        "{" + inner + "}"
+    }
+
+    fn note_json(mut self, method: str, params_json: str = "") ! Error {
+        if params_json.is_empty() {
+            self.send_raw_json(f"{{\"jsonrpc\":\"2.0\",\"method\":{jstr(method)}}}")?
+        } else {
+            self.send_raw_json(f"{{\"jsonrpc\":\"2.0\",\"method\":{jstr(method)},\"params\":{params_json}}}")?
+        }
+    }
+
+    fn begin_json(mut self, method: str, params_json: str = "{}", meta_extra: str = "", rid_json: str = "") -> String ! Error {
+        self.ids += 1
+        let rid = if rid_json.is_empty() { f"{self.ids}" } else { rid_json }
+        let p_trim = if params_json.is_empty() { "{}" } else { params_json.trim() }
+        mut p_fields = if p_trim.starts_with("{") && p_trim.ends_with("}") && p_trim.len() > 2 {
+            p_trim[1..p_trim.len() - 1]
+        } else {
+            ""
+        }
+        if self.era == NEW {
+            let m = self.meta_json(meta_extra)
+            p_fields = if p_fields.is_empty() { f"\"_meta\":{m}" } else { f"{p_fields},\"_meta\":{m}" }
+        } else if !meta_extra.is_empty() {
+            p_fields = if p_fields.is_empty() { f"\"_meta\":{meta_extra}" } else { f"{p_fields},\"_meta\":{meta_extra}" }
+        }
+        self.send_raw_json(f"{{\"jsonrpc\":\"2.0\",\"id\":{rid},\"method\":{jstr(method)},\"params\":{{{p_fields}}}}}")?
+        rid
+    }
+
+    fn handle_chunk(mut self, tag: int, chunk: [u8]) ! Error {
+        if tag == -1 { self.out_eof = true; return }
+        if tag == -2 { self.err_eof = true; return }
+        if tag == 2 { self.err.extend(chunk); return }
+        if self.first_ms < 0.0 { self.first_ms = self.t0.elapsed().as_millis() }
+        self.buf.extend(chunk)
+        mut start = 0
+        for i in 0..self.buf.len() {
+            if self.buf[i] == '\n' {
+                let line_bytes = self.buf[start..i]
+                start = i + 1
+                let line = str.from_utf8_lossy(line_bytes)
+                let m = json.parse<Json>(line)?
+                if jstr_of(m, "jsonrpc") != "2.0" {
+                    return Err(f"no jsonrpc: {utf8_prefix(line, 200)}")
+                }
+                if has_key(m, "method") && has_key(m, "id") {
+                    self.asked.push(m)
+                    let mid = json.stringify(m.get("id").unwrap())
+                    if self.grant != "none" {
+                        let res = if self.grant == "once" || self.grant == "for this session" {
+                            f"{{\"action\":\"accept\",\"content\":{{\"grant\":{jstr(self.grant)}}}}}"
+                        } else {
+                            "{\"action\":\"decline\"}"
+                        }
+                        self.send_raw_json(f"{{\"jsonrpc\":\"2.0\",\"id\":{mid},\"result\":{res}}}")?
+                    }
+                } else if has_key(m, "method") {
+                    self.notes.push(m)
+                } else {
+                    let mid = match m.get("id") {
+                        Some(v) => json.stringify(v)
+                        None => "null"
+                    }
+                    if self.answers.contains(mid) && !self.loose {
+                        return Err(f"two answers for {mid}")
+                    }
+                    self.answers[mid] = m
+                }
+            }
+        }
+        if start > 0 { self.buf = List.from(self.buf[start..]) }
+    }
+
+    fn pump(mut self, wait_ms: int) -> bool ! Error {
+        let start = time.now()
+        mut got = false
+        loop {
+            match self.ch.try_recv() {
+                Some((tag, chunk)) => {
+                    self.handle_chunk(tag, chunk)?
+                    got = true
+                }
+                None => {
+                    if got { return true }
+                    if self.out_eof { return Err("the server has ended: " + self.tail_err()) }
+                    if start.elapsed().as_millis() >= f64(wait_ms) { return false }
+                    time.sleep(Duration.from_millis(2))
+                }
+            }
+        }
+    }
+
+    fn heard(mut self, text: str, limit_ms: int = 5000) -> bool ! Error {
+        let start = time.now()
+        while !self.err_text().contains(text) {
+            if start.elapsed().as_millis() >= f64(limit_ms) { return false }
+            let left = (f64(limit_ms) - start.elapsed().as_millis()).max(1.0)
+            match self.pump(int(left.min(50.0))) {
+                Ok(_) => {}
+                Err(_) => return self.err_text().contains(text)
+            }
+        }
+        true
+    }
+
+    fn end_req(mut self, rid: str, limit_ms: int = 0) -> Json ! Error {
+        let lim = if limit_ms > 0 { limit_ms } else { self.limit_ms }
+        let start = time.now()
+        while !self.answers.contains(rid) {
+            if start.elapsed().as_millis() >= f64(lim) {
+                return Err(f"no answer to {rid}: {self.tail_err(2000)}")
+            }
+            self.pump(200)?
+        }
+        self.answers.remove(rid).unwrap()
+    }
+
+    fn request_json(mut self, method: str, params_json: str = "{}", meta_extra: str = "", limit_ms: int = 0) -> Json ! Error {
+        let rid = self.begin_json(method, params_json, meta_extra)?
+        let m = self.end_req(rid, limit_ms)?
+        if let Some(err) = m.get("error") { return Err(f"{method}: {err}") }
+        let r = m.get("result").unwrap()
+        if self.era == NEW {
+            let rt = jstr_of(r, "resultType")
+            if rt != "complete" && rt != "input_required" {
+                return Err(f"{method}: resultType {rt}")
+            }
+        }
+        Ok(r)
+    }
+
+    fn error_json(mut self, method: str, params_json: str = "{}", meta_extra: str = "") -> Json ! Error {
+        let rid = self.begin_json(method, params_json, meta_extra)?
+        let m = self.end_req(rid)?
+        match m.get("error") {
+            Some(e) => Ok(e)
+            None => Err(f"{method}: an error was expected, got {m}")
+        }
+    }
+
+    fn schemas(mut self) -> Map<str, Json> ! Error {
+        if self.tools.is_empty() {
+            let r = self.request_json("tools/list")?
+            for t in jarr_of(r, "tools") {
+                self.tools[jstr_of(t, "name")] = t
+            }
+        }
+        self.tools
+    }
+
+    fn result_json(mut self, name: str, r: Json) -> Json ! Error {
+        if jbool_of(r, "isError") {
+            if has_key(r, "structuredContent") { return Err("an error with structured content") }
+            let arr = jarr_of(r, "content")
+            let msg = if !arr.is_empty() { jstr_of(arr[0], "text") } else { "" }
+            return json.parse<Json>(f"{{\"error\":{jstr(msg)}}}")
+        }
+        let s = r.get("structuredContent").unwrap()
+        if let Some(t) = self.tools.get(name) {
+            if let Some(os) = t.get("outputSchema") {
+                if let Some(err) = check_schema(os, s) { return Err(err) }
+            }
+        }
+        let content = jarr_of(r, "content")
+        if content.is_empty() || jstr_of(content[0], "type") != "text" || jstr_of(content[0], "text").is_empty() {
+            return Err("no text beside the structured result")
+        }
+        self.text = jstr_of(content[0], "text")
+        self.content = content
+        Ok(s)
+    }
+
+    fn tool_json(mut self, name: str, args_json: str, meta_extra: str = "", limit_ms: int = 0) -> Json ! Error {
+        self.schemas()?
+        let p = f"{{\"name\":{jstr(name)},\"arguments\":{args_json}}}"
+        mut r = self.request_json("tools/call", p, meta_extra, limit_ms)?
+        mut n = 0
+        while jstr_of(r, "resultType") == "input_required" {
+            n += 1
+            if n > 6 { return Err("questions without end") }
+            let q = r.get("inputRequests").unwrap().get("grant").unwrap()
+            self.asked.push(q)
+            let state = jstr_of(r, "requestState")
+            if self.grant == "none" {
+                let msg = match q.get("params") {
+                    Some(pr) => jstr_of(pr, "message")
+                    None => ""
+                }
+                return json.parse<Json>(f"{{\"question\":{jstr(msg)},\"state\":{jstr(state)},\"raw\":{json.stringify(r)}}}")
+            }
+            let a = if self.grant == "once" || self.grant == "for this session" {
+                f"{{\"action\":\"accept\",\"content\":{{\"grant\":{jstr(self.grant)}}}}}"
+            } else {
+                "{\"action\":\"decline\"}"
+            }
+            let p2 = f"{{\"name\":{jstr(name)},\"arguments\":{args_json},\"inputResponses\":{{\"grant\":{a}}},\"requestState\":{jstr(state)}}}"
+            r = self.request_json("tools/call", p2, meta_extra, limit_ms)?
+        }
+        self.result_json(name, r)
+    }
+
+    fn run_code(mut self, code: str, extra_args_fields: str = "", limit_ms: int = 0) -> Json ! Error {
+        let args = if extra_args_fields.is_empty() {
+            f"{{\"code\":{jstr(code)}}}"
+        } else {
+            f"{{\"code\":{jstr(code)},{extra_args_fields}}}"
+        }
+        self.tool_json("run", args, "", limit_ms)
+    }
+
+    fn close(mut self, wait_ms: int = 5000) -> (int, f64) ! Error {
+        let t0 = time.now()
+        if !self.sin_closed {
+            self.in_ch.send([])
+            self.sin_closed = true
+        }
+        while !self.out_eof || !self.err_eof {
+            if t0.elapsed().as_millis() >= f64(wait_ms) {
+                self.ctrl.send(2)
+                self.exit_code = self.done.recv() ?? -1
+                self.exited = true
+                return Err("the server does not end")
+            }
+            match self.pump(50) {
+                Ok(_) => {}
+                Err(_) => break
+            }
+        }
+        if !self.exited {
+            self.ctrl.send(1)
+            self.exit_code = self.done.recv() ?? -1
+            self.exited = true
+        }
+        if fs.exists(self.pidfile) { fs.remove(self.pidfile).ignore() }
+        (self.exit_code, t0.elapsed().as_millis() / 1000.0)
+    }
+
+    fn kill_server(mut self) {
+        let p = self.child_pid()
+        if p > 0 { proc.run("kill", ["-9", f"{p}"], check: false).ignore() }
+        if !self.sin_closed {
+            self.in_ch.send([])
+            self.sin_closed = true
+        }
+        if !self.exited {
+            self.ctrl.send(2)
+            self.exit_code = self.done.recv() ?? -1
+            self.exited = true
+        }
+        if fs.exists(self.pidfile) { fs.remove(self.pidfile).ignore() }
+    }
+}
+
+fn world_write(p: str, text: str, mode: str = "") -> String ! Error {
+    let parent = path.parent(p)
+    if !parent.is_empty() && !fs.exists(parent) { fs.create_dir(parent)? }
+    fs.write_text(p, text)?
+    if !mode.is_empty() { proc.run("chmod", [mode, p])? }
+    p
+}
+
+struct Listener {
+    port: int,
+    came: Mutex<int>,
+    stop: Mutex<bool>,
+    task: Task<()>,
+}
+
+fn accept_loop(sock: net.Listener, came: Mutex<int>, stop: Mutex<bool>, ans: List<u8>) {
+    loop {
+        if stop.lock(|s| s) { break }
+        match sock.accept() {
+            Ok(c) => {
+                if stop.lock(|s| s) { c.close(); break }
+                came.lock(|mut n| n += 1)
+                let a = List.from(ans)
+                spawn {
+                    mut buf = [u8(0); 4096]
+                    loop {
+                        match c.read(mut buf) {
+                            Ok(n) => {
+                                if n == 0 { break }
+                                if c.write(a).is_err() { break }
+                            }
+                            Err(e) => {
+                                if e.kind == Timeout { continue }
+                                break
+                            }
+                        }
+                    }
+                    c.close()
+                }
+            }
+            Err(_) => break
+        }
+    }
+    sock.close()
+}
+
+fn start_listener(answer: str = "pong\n") -> Listener ! Error {
+    let sock = net.listen("127.0.0.1:0")?
+    let port = sock.port()
+    let came = Mutex(0)
+    let stop = Mutex(false)
+    let ans = List.from(answer.bytes())
+    let task = spawn accept_loop(sock, came, stop, ans)
+    Listener(port: port, came: came, stop: stop, task: task)
+}
+
+impl Listener {
+    fn count(self) -> int { self.came.lock(|n| n) }
+    fn close(self) {
+        self.stop.lock(|mut s| s = true)
+        proc.run("/bin/bash", ["-c", f": >/dev/tcp/127.0.0.1/{self.port}"], check: false).ignore()
+        self.task.join()
+    }
+}
+
+fn pid_gone(pid: int, limit_ms: int = 5000) -> bool {
+    if pid <= 0 { return true }
+    let start = time.now()
+    while start.elapsed().as_millis() < f64(limit_ms) {
+        match proc.run("ps", ["-o", "stat=", "-p", f"{pid}"], check: false) {
+            Ok(out) => {
+                let st = out.stdout.trim()
+                if out.status != 0 || st.is_empty() || st.starts_with("Z") { return true }
+            }
+            Err(_) => return true
+        }
+        time.sleep(Duration.from_millis(20))
+    }
+    false
+}
+
+fn server_strangers(server_pid: int) -> List<int> {
+    let Ok(out) = proc.run("ps", ["-Ao", "pid=,ppid=,pgid=,nice="], check: false) else { return [] }
+    mut rows = List<(int, int, int, int)>()
+    mut first = Set<int>()
+    for line in out.stdout.lines() {
+        let parts = line.split_whitespace().collect()
+        if parts.len() < 4 { continue }
+        let Ok(p) = int.parse(parts[0]) else { continue }
+        let Ok(pp) = int.parse(parts[1]) else { continue }
+        let Ok(pg) = int.parse(parts[2]) else { continue }
+        let Ok(ni) = int.parse(parts[3]) else { continue }
+        rows.push((p, pp, pg, ni))
+        if pp == server_pid { first.insert(p) }
+    }
+    mut res = List<int>()
+    for (p, _, pg, ni) in rows {
+        if first.contains(pg) && ni == 7 { res.push(p) }
+    }
+    res
+}
+
+struct World {
+    prog: String,
+    root: String,
+    top: String,
+    home: String,
+    conf: String,
+    proj: String,
+    out: String,
+    tmp: String,
+    name: String,
+    bad: List<String> = [],
+    count: int = 0,
+}
+
+fn make_world(prog: str, name: str = "test") -> World ! Error {
+    let root = env.current_dir()
+    let abs_prog = if path.is_absolute(prog) { prog } else { path.join(root, prog) }
+    let base = fs.temp_dir()?
+    let top = path.join(base, f"rush-{name}")
+    let home = path.join(top, "home")
+    let conf = path.join(top, "conf")
+    let proj = path.join(top, "proj")
+    let out = path.join(top, "outside")
+    let tmp = path.join(top, "tmp")
+    for d in [home, conf, proj, out, tmp] { fs.create_dir(d)? }
+    proc.run("chmod", ["700", conf])?
+    world_write(path.join(proj, "rush.toml"), "[package]\nname = \"shop\"\n")?
+    world_write(path.join(proj, "geo.rush"), "/// The area of a square.\npub fn area(s: int) -> int { s * s }\n\ntest \"area\" { assert area(3) == 9 }\n")?
+    world_write(path.join(proj, "data.txt"), "hello\n")?
+    world_write(path.join(out, "secret.txt"), SECRET)?
+    World(prog: abs_prog, root: root, top: top, home: home, conf: conf, proj: proj, out: out, tmp: tmp, name: name)
+}
+
+impl World {
+    fn start(
+        self,
+        args: [str] = [],
+        cwd: str = "",
+        prog: str = "",
+        extra_env: Map<str, str> = Map<str, str>(),
+        era: str = NEW,
+        ask: bool = true,
+        grant: str = "no",
+        limit_ms: int = 20000,
+        wrap: [str] = [],
+        real: bool = false,
+    ) -> Server ! Error {
+        mut e = Map<str, str>()
+        for (k, v) in extra_env { e[k] = v }
+        e["HOME"] = self.home
+        e["TMPDIR"] = self.tmp
+        start_server(
+            if prog.is_empty() { self.prog } else { prog },
+            if cwd.is_empty() { self.proj } else { cwd },
+            self.root,
+            self.conf,
+            args,
+            e,
+            era,
+            ask,
+            grant,
+            limit_ms,
+            wrap,
+            real,
+        )
+    }
+
+    fn rights(self, text: str) ! Error {
+        world_write(path.join(self.conf, "rights.toml"), text, "600")?
+    }
+
+    fn ok(mut self, what: str, good: bool, detail: str = "") -> bool {
+        self.count += 1
+        if !good {
+            self.bad.push(what)
+            print(f"  BAD {what}: {utf8_prefix(detail, 700)}")
+        }
+        good
+    }
+
+    fn finish(self) -> int {
+        if fs.exists(self.top) { fs.remove(self.top, all: true).ignore() }
+        let tail = if self.bad.is_empty() { "" } else { ": " + self.bad.take(12).join(", ") }
+        print(f"{self.name}: {self.count} checks, {self.bad.len()} failed{tail}")
+        if self.bad.is_empty() { 0 } else { 1 }
+    }
+}
+
+fn gives_check(mut w: World, mut s: Server, code: str, want_json: str, ty: str = "", extra: str = "") -> Json ! Error {
+    let r = s.run_code(code, extra)?
+    let val_j = r.get("value") ?? Json()
+    let val_ok = match json.parse<Json>(want_json) {
+        Ok(wj) => val_j == wj
+        Err(_) => json.stringify(val_j) == want_json
+    }
+    let ty_ok = ty.is_empty() || jstr_of(r, "type") == ty
+    w.ok(utf8_prefix(code, 50), jstr_of(r, "status") == "ok" && val_ok && ty_ok, json.stringify(r))
+    r
+}
+
+fn png_dims(data_b64: str) -> (int, int) {
+    let Ok(bytes) = base64.decode(data_b64) else { return (0, 0) }
+    if bytes.len() < 24 { return (0, 0) }
+    if bytes[0] != 0x89 || bytes[1] != 0x50 || bytes[2] != 0x4e || bytes[3] != 0x47 { return (0, 0) }
+    let wd = (int(bytes[16]) << 24) | (int(bytes[17]) << 16) | (int(bytes[18]) << 8) | int(bytes[19])
+    let ht = (int(bytes[20]) << 24) | (int(bytes[21]) << 16) | (int(bytes[22]) << 8) | int(bytes[23])
+    (wd, ht)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() { return Err("usage: cells.rush PROGRAM") }
+    mut w = make_world(args[0], "cells")?
+    mut s = w.start(args: ["--debug"], real: true, limit_ms: 60000)?
+
+    gives_check(mut w, mut s, "1 + 2", "3", "int")?
+    gives_check(mut w, mut s, "mut m = Map<str, int>()\nfor w in \"a b a\".split(\" \") { m.entry(w, 0) += 1 }\nprint(m)\nm[\"a\"]", "2", "int")?
+    w.ok("printed", s.text.contains("printed:") && s.text.contains("{\"a\": 2, \"b\": 1}"), s.text)
+    gives_check(mut w, mut s, "\"zwei\"", "\"zwei\"", "str")?
+    gives_check(mut w, mut s, "let p = (1.5, true)\np", "\"(1.5, true)\"")?
+    gives_check(mut w, mut s, "geo.area(4)", "16", "int")?
+    gives_check(mut w, mut s, "fs.read_text(\"data.txt\")?", "\"hello\\n\"")?
+    gives_check(mut w, mut s, "mut s = 0\nfor x in [1.5, 2.5] { s += x }\ns", "4.0", "f64")?
+    mut r = gives_check(mut w, mut s, "let xs = vec![1, 2]\nxs.len()", "2")?
+    w.ok("repairs are told", !jarr_of(r, "fixed").is_empty(), json.stringify(r))
+
+    r = s.run_code("let s = \"abc\"\ns.to_upercase()")?
+    let d0 = jarr_of(r, "diags").first() ?? Json()
+    let f0 = jarr_of(d0, "fix").first() ?? Json()
+    w.ok("a mistake", jstr_of(r, "status") == "rejected" && jstr_of(d0, "code") == "E0206" && jstr_of(d0, "at") == "cell:2:3" && jstr_of(f0, "line") == "s.to_uppercase()", json.stringify(r))
+    r = s.tool_json("run", f"{{\"cell\":{jstr(jstr_of(r, "cell"))},\"fix\":[\"F1\"]}}")?
+    w.ok("its repair", jstr_of(r, "status") == "ok" && jstr_of(r, "value") == "ABC", json.stringify(r))
+
+    r = s.run_code("let xs = [1, 2, 3]\nlet i = \"a b c d e\".split(\" \").count()\nxs[i]")?
+    let tr = r.get("trap") ?? Json()
+    w.ok("a trap", jstr_of(r, "status") == "trap" && jstr_of(tr, "kind") == "index" && jstr_of(tr, "at").starts_with("cell:3:1"), json.stringify(r))
+
+    // Persistent session variables
+    let a = s.run_code("struct P { x: int, name: str }\nlet p = P(x: 3, name: \"a\")\nmut xs = [1, 2, 3]\nmut m = Map<str, List<int>>()\nm[\"k\"] = [5]\nlet (a, b) = (1, \"zwei\")")?
+    let sid = jstr_of(a, "session")
+    let sex = f"\"session\":{jstr(sid)}"
+    let one = jstr_of(s.run_code("let n = 41\nlet half = 0.5\nlet wide = 1 << 4\nlet small = -3")?, "session")
+    gives_check(mut w, mut s, "(n, half, wide, small)", "\"(41, 0.5, 16, -3)\"", "", f"\"session\":{jstr(one)}")?
+    gives_check(mut w, mut s, "n + wide", "57", "int", f"\"session\":{jstr(one)}")?
+    gives_check(mut w, mut s, "p.x + xs.len()", "6", "", sex)?
+    gives_check(mut w, mut s, "m[\"z\"] = [p.x, xs.len()]\nm", "{\"k\":[5],\"z\":[3,3]}", "Map<str, List<int>>", sex)?
+    gives_check(mut w, mut s, "b.len() + a", "5", "", sex)?
+    r = s.run_code("xs[99]", sex)?
+    w.ok("a failure changes nothing", jstr_of(r, "status") == "trap", json.stringify(r))
+    s.run_code("m[\"z\"][0] = 100\nassert m.len() == 9", sex)?
+    gives_check(mut w, mut s, "m[\"z\"][0]", "3", "", sex)?
+    gives_check(mut w, mut s, "let p = \"other\"\np", "\"other\"", "str", sex)?
+    gives_check(mut w, mut s, "p", "\"other\"", "str", sex)?
+    gives_check(mut w, mut s, "fn twice(n: int) -> int { n * 2 }\ntwice(4)", "8", "", sex)?
+    gives_check(mut w, mut s, "fn twice(n: int) -> int { n * 3 }\ntwice(4)", "12", "", sex)?
+    gives_check(mut w, mut s, "twice(5)", "15", "", sex)?
+    r = s.run_code("let q = P(x: 1)", sex)?
+    w.ok("types of earlier cells", jstr_of(r, "status") == "rejected" && jstr_of(jarr_of(r, "diags").first() ?? Json(), "msg").contains("name"), json.stringify(r))
+    gives_check(mut w, mut s, "let f = |x: int| x + a\nf(2)", "3", "", sex)?
+    r = s.run_code("f(1)", sex)?
+    w.ok("a closure does not stay", jstr_of(r, "status") == "rejected" && jstr_of(jarr_of(r, "diags").first() ?? Json(), "code") == "E0201", json.stringify(r))
+    gives_check(mut w, mut s, "mut big = List<int>()\nfor i in 0..300000 { big.push(i) }\nbig.len()", "300000", "", sex)?
+    for i in 0..3 {
+        gives_check(mut w, mut s, "big.push(1)\nbig.len()", f"{300001 + i}", "", sex)?
+    }
+    w.ok("the session goes on", jint_of(s.run_code("p.len()", sex)?, "value") == 5)
+
+    // 3D card shown once
+    r = s.run_code("let m = sdf.nothing(3)")?
+    let card_s = jstr_of(r, "card")
+    w.ok("the section about 3D", jstr_of(r, "status") == "rejected" && card_s.starts_with("## 3D") && !card_s[3..].contains("## "), json.stringify(r))
+    w.ok("only once", !has_key(s.run_code("let m = sdf.nothing(3)")?, "card"))
+
+    // Struct redeclaration
+    let k = jstr_of(s.run_code("struct P { x: int }\nstruct Q { p: P }\nlet one = P(7)\nlet ps = [P(1)]\nlet two = Q(P(2))\nlet other = 5")?, "session")
+    let kex = f"\"session\":{jstr(k)}"
+    s.run_code("struct P { x: int }\nlet more = P(8)", kex)?
+    gives_check(mut w, mut s, "one.x + more.x + other", "20", "", kex)?
+    r = s.run_code("struct P { x: str, y: int }\nlet fresh = P(\"a\", 1)", kex)?
+    w.ok("it is said", jstr_of(r, "status") == "ok" && jstr_of(r, "note").contains("declared again"), json.stringify(r))
+    for name in ["one", "ps", "two", "more"] {
+        r = s.run_code(name, kex)?
+        w.ok(f"{name} is gone", jstr_of(r, "status") == "rejected" && jstr_of(jarr_of(r, "diags").first() ?? Json(), "code") == "E0201", json.stringify(r))
+    }
+    gives_check(mut w, mut s, "other + fresh.y", "6", "", kex)?
+    let cr = s.run_code("let chain = [1, 2].map(|a| a + 1)\nlet n = 3")?
+    gives_check(mut w, mut s, "n", "3", "", f"\"session\":{jstr(jstr_of(cr, "session"))}")?
+
+    // GPU unavailable inside lock
+    gives_check(mut w, mut s, "(gpu.is_available(), gpu.devices().len())", "\"(false, 0)\"")?
+    gives_check(mut w, mut s, "mut out = [f32(0.0); 1000]\npar(gpu) for i in 0..1000 { out[i] = f32(i) * 2.0 }\nout[17]", "34.0")?
+
+    // Property test & race
+    r = s.run_code("test \"p\" for xs: [int], n: int requires n > 0 { assert xs.len() < 3 || n > 5 }")?
+    let tf0 = match r.get("tests").and_then(|t| jarr_of(t, "fails").first()) { Some(x) => x.as_str() ?? "", None => "" }
+    w.ok("a counterexample as code", jstr_of(r, "status") == "failed" && tf0.contains("fails for ([") && !tf0.contains("-->"), json.stringify(r))
+    r = s.run_code("fn slow(n: int) -> int { mut t = 0; for i in 0..n { t += i % 7 }; t }\nfn two(n: int) -> int { slow(n) + 1 }\nlet r = dev.race(|n: int| slow(n), |n: int| slow(n) + slow(2 * n), 1000)\n(r.equal, r.factor > 2.0, r.factor < 4.5)")?
+    w.ok("a race", jstr_of(r, "status") == "ok" && jstr_of(r, "value") == "(false, true, true)", json.stringify(r))
+
+    // Whole programs and tests
+    r = s.run_code("fn main() { print(\"hi\") }")?
+    w.ok("main runs", jstr_of(r, "status") == "ok" && jstr_of(r, "out") == "hi\n", json.stringify(r))
+    gives_check(mut w, mut s, "fn main() -> int { 6 * 7 }", "42")?
+    r = s.run_code("fn main() -> () ! Error { print(fs.read_text(\"nothing.txt\")?) }")?
+    w.ok("main with an error", jstr_of(r, "status") == "trap" && jstr_of(r, "out").contains("nothing.txt"), json.stringify(r))
+    r = s.run_code("fn main() { print(\"hi\") }\n1 + 1")?
+    w.ok("main beside statements", jint_of(r, "value") == 2 && jstr_of(r, "note").contains("was not called") && !has_key(r, "out"), json.stringify(r))
+    r = s.run_code("fn sq(n: int) -> int { n * n }\ntest \"good\" { assert sq(3) == 9 }\ntest \"wrong\" { assert sq(3) == 8 }")?
+    w.ok("the first word says so", jstr_of(r, "status") == "failed", json.stringify(r))
+    let ts = r.get("tests") ?? Json()
+    w.ok("tests of a cell run", jint_of(ts, "passed") == 1 && jint_of(ts, "failed") == 1 && json.stringify(ts).contains("wrong"), json.stringify(r))
+    r = s.tool_json("test", "{\"only\":\"good\"}")?
+    w.ok("the tool test knows them", jint_of(r, "passed") == 1 && jstr_of(r, "status") == "pass", json.stringify(r))
+    r = s.run_code("fn f() -> f64 { 3.0 * MM }\nf()")?
+    w.ok("names that are known everywhere", jstr_of(r, "status") == "ok" && (r.get("value").and_then(|v| v.as_f64()) ?? 0.0) == 0.003, json.stringify(r))
+    r = s.run_code("fn g() -> int ! Error { let x = 3\n    Ok(x) }\nlet xs = [1, 2]\nlet ys = xs.to_list()\nys")?
+    w.ok("repairs in words", jstr_of(r, "status") == "ok" && jarr_of(r, "fixed").all(|x| !json.stringify(x).contains("``")), json.stringify(r))
+
+    // Precompiled library
+    w.ok("the library is ready", s.heard("the library is ready", 40000)?, s.tail_err(500))
+    mut last_cost = Json()
+    for _ in 0..3 {
+        let rr = gives_check(mut w, mut s, "fs.read_text(\"data.txt\")?", "\"hello\\n\"")?
+        last_cost = rr.get("cost") ?? Json()
+        gives_check(mut w, mut s, "mut m = Map<str, int>()\nfor w in \"a b a\".split(\" \") { m.entry(w, 0) += 1 }\nm", "{\"a\":2,\"b\":1}")?
+        gives_check(mut w, mut s, "json.parse(\"{\\\"a\\\": [1, 2.5]}\")?[\"a\"][1].as_f64()", "\"Some(2.5)\"")?
+        gives_check(mut w, mut s, "let xs = [3, 1, 2].sorted()\nf\"{xs} {1.5:.2} {xs.len():>3}\"", "\"[1, 2, 3] 1.50   3\"")?
+    }
+    w.ok("sooner", jint_of(last_cost, "compile_us", 9999999) < 400000, json.stringify(last_cost))
+    r = s.run_code("let t = \"x\".repeat(3)\nt[9..]")?
+    w.ok("a failure in code that was ready", jstr_of(r, "status") == "trap" || jstr_of(r, "status") == "rejected", json.stringify(r))
+
+    // dev.* modules
+    r = s.run_code("let r = json.parse(dev.check(code: \"fn f() -> int { true }\")?)?\nr[\"errors\"].as_int()")?
+    w.ok("dev.check", jstr_of(r, "status") == "ok" && json.stringify(r.get("value") ?? Json()).contains("1"), json.stringify(r))
+    r = s.run_code("json.parse(dev.search(\"read_text\", limit: 2)?)?[\"hits\"].len()")?
+    w.ok("dev.search", jstr_of(r, "status") == "ok" && (jint_of(r, "value") == 1 || jint_of(r, "value") == 2), json.stringify(r))
+    w.ok("dev.mcp.servers", jstr_of(s.run_code("dev.mcp.servers()?")?, "status") == "ok")
+    w.ok("dev.jobs", jstr_of(s.run_code("dev.jobs()?")?, "status") == "ok")
+
+    // Rights prompt
+    r = s.run_code("fs.write_text(\"out/x.txt\", \"a\")?")?
+    let needs = jarr_of(r, "needs").map(|x| x.as_str() ?? "").collect()
+    w.ok("no is no", jstr_of(r, "status") == "denied" && needs == ["fs.write:out/x.txt"] && !fs.exists(path.join(w.proj, "out/x.txt")) && s.asked.len() == 1, json.stringify(r))
+    s.grant = "once"
+    r = s.run_code("fs.write_text(\"out/x.txt\", \"a\")?")?
+    w.ok("yes", jstr_of(r, "status") == "ok" && fs.read_text(path.join(w.proj, "out/x.txt"))? == "a" && jarr_of(r, "did").any(|x| json.stringify(x).contains("out/x.txt")), json.stringify(r))
+    s.grant = "no"
+    r = s.run_code("let n = \"secret\"\nfs.read_text(f\"../outside/{n}.txt\")")?
+    w.ok("a computed name", !json.stringify(r).contains("the-secret"), json.stringify(r))
+
+    for more in ["", "print(3)\n"] {
+        r = s.run_code("fn main() ! Error { print(1) }\ntest \"x\" { assert [2, 1].sorted() == [1, 2] }\n" + more)?
+        let ts2 = r.get("tests") ?? Json()
+        let want_out = if more.is_empty() { "1\n" } else { "3\n" }
+        w.ok("tests beside a main", jstr_of(r, "status") == "ok" && jint_of(ts2, "passed") == 1 && jint_of(ts2, "failed") == 0 && jstr_of(r, "out") == want_out, json.stringify(r))
+    }
+
+    // Images
+    for (code, ww, hh) in [
+        ("mut img = Image<Rgba8>.new(40, 30, Rgba8(255, 0, 0))\nimg[3, 4] = Rgba8(0, 0, 255)\nimg", 40, 30),
+        ("Image<Rgba8>.new(3200, 800, Rgba8(1, 2, 3))", 1600, 400),
+        ("Image<Color>.new(5, 6, Color(1, 0, 0))", 5, 6)
+    ] {
+        let rid = s.begin_json("tools/call", f"{{\"name\":\"run\",\"arguments\":{{\"code\":{jstr(code)},\"wait_ms\":60000}}}}")?
+        let res = s.end_req(rid)?.get("result").unwrap()
+        let pics = jarr_of(res, "content").filter(|c| jstr_of(c, "type") == "image").collect()
+        let (pw, ph) = if !pics.is_empty() { png_dims(jstr_of(pics[0], "data")) } else { (0, 0) }
+        let sc = res.get("structuredContent") ?? Json()
+        w.ok(f"a picture of ({ww}, {hh})", pics.len() == 1 && pw == ww && ph == hh && jstr_of(sc, "value").starts_with(f"{ww} x {hh}"), utf8_prefix(json.stringify(res), 600))
+    }
+
+    // Session tests & proofs
+    s.run_code("fn half(n: int) -> int { n / 2 }\ntest \"half\" { assert half(4) == 2 }")?
+    r = s.tool_json("test", "{\"only\":\"half\"}")?
+    w.ok("tests of the session", jstr_of(r, "status") == "pass" && jint_of(r, "passed") == 1, json.stringify(r))
+    s.run_code("fn third(n: int) -> int { nn / 3 }\ntest \"third\" { assert third(4) == 2 }")?
+    r = s.tool_json("test", "{}")?
+    w.ok("tests of a rejected cell", jstr_of(r, "status") == "rejected" && jstr_of(r, "note").contains("was rejected"), json.stringify(r))
+    s.run_code("prove fn larger(a: int, b: int) -> int\n    ensures result >= a && result >= b\n{ if a > b { a } else { b } }")?
+    r = s.tool_json("prove", "{\"target\":\"larger\"}")?
+    w.ok("a proof of a function of the session", jstr_of(r, "verdict") == "proved", json.stringify(r))
+    s.run_code("prove fn most(xs: [int]) -> int\n    requires xs.len() > 0\n    ensures exists i in 0..xs.len(): xs[i] == result\n{ mut best = xs[0]; for x in xs { if x > best { best = x } }; best }")?
+    r = s.tool_json("prove", "{\"target\":\"most\",\"mode\":\"goal\"}")?
+    w.ok("a proof of a rejected cell", jstr_of(r, "verdict") == "open" && !jarr_of(r, "goals").is_empty(), json.stringify(r))
+    r = s.run_code("fs.write_text(\"/private/tmp/nothing-of-ours.txt\", \"x\")?", "\"allow\":[]")?
+    w.ok("a refused file says how a value comes back", jstr_of(r, "status") == "denied" && jstr_of(r, "note").starts_with("A picture or a text needs no file"), json.stringify(r))
+
+    // Search
+    let sh1 = jarr_of(s.tool_json("search", "{\"query\":\"prove fn | invariant | forall\"}")?, "hits")
+    w.ok("words of the language", sh1.len() >= 3 && jstr_of(sh1[0], "kind") == "doc" && jstr_of(sh1[0], "doc").contains("```rush"), json.stringify(sh1))
+    let sh2 = jarr_of(s.tool_json("search", "{\"query\":\"sigmoid\"}")?, "hits").filter(|h| jstr_of(h, "name").contains("Float")).collect()
+    w.ok("each function has its own line", !sh2.is_empty() && sh2.all(|h| !jstr_of(h, "doc").contains("gelu")), json.stringify(sh2))
+    let tr_res = s.tool_json("check", "{\"code\":\"let x = [1, 2].map(?f).collect()\\nprint(x[0] + 1)\",\"tries\":[\"|a| a + 1\",\"|a| \\\"x\\\"\"]}")?
+    let tr_ok = jarr_of(tr_res, "tries").map(|x| jbool_of(x, "ok")).collect()
+    w.ok("tries fill the only hole", tr_ok == [true, false], json.stringify(tr_res))
+    for (q, name) in [("ring", "sdf.torus"), ("argv", "env.args"), ("subcommand", "cli.parse"), ("Soa", "Soa")] {
+        let hs = jarr_of(s.tool_json("search", f"{{\"query\":{jstr(q)},\"detail\":\"doc\"}}")?, "hits")
+        w.ok(f"search {q}", hs.any(|h| jstr_of(h, "name").ends_with(name)) && (q != "Soa" || hs.any(|h| jstr_of(h, "doc").contains("columns"))), json.stringify(hs))
+    }
+    let rid_s = s.begin_json("tools/call", "{\"name\":\"search\",\"arguments\":{\"query\":\"Rng.f64\",\"detail\":\"body\"}}")?
+    let res_s = s.end_req(rid_s)?.get("result").unwrap()
+    let has_src = jarr_of(res_s, "content").any(|c| jstr_of(c, "type") == "resource" && match c.get("resource") { Some(rs) => jstr_of(rs, "text").contains("fn f64(mut self)"), None => false })
+    w.ok("the source of a function of the library", has_src, utf8_prefix(json.stringify(res_s), 700))
+    let sh3 = jarr_of(s.tool_json("search", "{\"query\":\"random integer\"}")?, "hits").map(|h| jstr_of(h, "name")).collect()
+    w.ok("all words first", sh3.len() < 8 && !sh3.is_empty() && sh3[0].contains("Rng"), json.stringify(sh3))
+    let sh4 = jarr_of(s.tool_json("search", "{\"query\":\"Mul\"}")?, "hits").map(|h| jstr_of(h, "name")).collect()
+    w.ok("no noise behind a name", sh4.len() <= 4 && !sh4.is_empty() && sh4[0].contains("Add"), json.stringify(sh4))
+
+    // Drafts, project, tests
+    s.run_code("1")?
+    r = s.tool_json("check", "{\"code\":\"fn f(a: int) -> str { a }\"}")?
+    let cd0 = jarr_of(r, "diags").first() ?? Json()
+    w.ok("a draft with a wrong type", !jbool_of(r, "ok", true) && jstr_of(cd0, "code") == "E0308" && jstr_of(cd0, "at") == "code:1:23", json.stringify(r))
+    w.ok("the project", jbool_of(s.tool_json("check", "{}")?, "ok"))
+    world_write(path.join(w.proj, "geo.rush"), "pub fn area(s: int) -> int { s * s }\n\ntest \"area\" { assert area(3) == 9 }\ntest \"bad\" { assert area(2) == area(3) }\ntest \"late\" { let xs = [1]; assert xs[area(1)] == 1 }\n")?
+    r = s.tool_json("test", "{}")?
+    let fnames = jarr_of(r, "fails").map(|f| jstr_of(f, "name")).collect()
+    w.ok("tests", jstr_of(r, "status") == "fail" && jint_of(r, "passed") == 1 && jint_of(r, "failed") == 2 && fnames == ["geo.test bad", "geo.test late"], json.stringify(r))
+    r = s.tool_json("test", "{\"only\":\"geo.test area\"}")?
+    w.ok("one test", jstr_of(r, "status") == "pass" && jint_of(r, "passed") == 1, json.stringify(r))
+    world_write(path.join(w.proj, "geo.rush"), "pub fn area(s: int) -> str { s * s }\n")?
+    r = s.tool_json("check", "{}")?
+    let cd1 = jarr_of(r, "diags").first() ?? Json()
+    w.ok("a mistake in the project", !jbool_of(r, "ok", true) && jstr_of(cd1, "at").starts_with("geo.rush:1:"), json.stringify(r))
+    gives_check(mut w, mut s, "6 * 7", "42")?
+    let (cst, _) = s.close()?
+    w.ok("the end", cst == 0)
+    s.kill_server()
+    if w.finish() != 0 { return Err("cells failed") }
+}

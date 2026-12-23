@@ -1,0 +1,121 @@
+//! rushi.rush FILE: lowers a program and runs it in the interpreter, for tests/lang/run.py --cmd: status 0, 1 = errors, 101 = a check failed
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "std/core")) && fs.is_dir(path.join(d, "tests/lanes/lib/std/more")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn collect_rush_files(dir: str, rel_prefix: str, mut out: List<str>) ! Error {
+    mut entries = fs.read_dir(dir)?
+    for e in entries {
+        let rel = f"{rel_prefix}/{e.name}"
+        if e.is_dir {
+            collect_rush_files(e.path, rel, mut out)?
+        } else if e.name.ends_with(".rush") {
+            out.push(rel)
+        }
+    }
+}
+
+fn copy_tree(src: str, dst: str) ! Error {
+    fs.create_dir(dst)?
+    mut entries = fs.read_dir(src)?
+    for e in entries {
+        let target = path.join(dst, e.name)
+        if e.is_dir {
+            copy_tree(e.path, target)?
+        } else {
+            fs.copy(e.path, target)?
+        }
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 1 {
+        eprint("usage: rushi.rush FILE")
+        exit(70)
+    }
+    let root = find_root()
+    let file_arg = args[0]
+    let f = if file_arg.starts_with("/") { file_arg.to_string() } else { path.join(env.current_dir(), file_arg) }
+    let t = fs.temp_dir()?
+    let core_dir = env.get("CORE") ?? path.join(root, "std/core")
+    copy_tree(core_dir, path.join(t, "std/core"))?
+    copy_tree(path.join(root, "tests/lower/lib/std/lab"), path.join(t, "std/lab"))?
+    copy_tree(path.join(root, "tests/lanes/lib/std/more"), path.join(t, "std/more"))?
+    mut libs = List<str>()
+    collect_rush_files(path.join(t, "std"), "std", mut libs)?
+    libs.sort()
+    libs.push(f)
+    let rushc = env.get("RUSHC") ?? path.join(root, "build/rushc")
+    let interp = env.get("INTERP") ?? path.join(root, "build/interp")
+    let rc = proc.run(rushc, libs, dir: t, check: false)?
+    if rc.status != 0 {
+        eprint(rc.stderr, end: "")
+        exit(rc.status)
+    }
+    let prir = path.join(t, "p.rir")
+    fs.write_text(prir, rc.stdout)?
+    let ri = proc.run(interp, ["run", prir, "--strict"], dir: t, check: false)?
+    if ri.status != 0 {
+        print(ri.stdout, end: "")
+        eprint(ri.stderr, end: "")
+        exit(70)
+    }
+    mut lines = List<str>()
+    for l in ri.stdout.lines() { lines.push(l) }
+    let last = if lines.len() > 0 { lines[lines.len() - 1] } else { "" }
+    let body_count = if lines.len() > 0 { lines.len() - 1 } else { 0 }
+    if last.starts_with("trap site ") {
+        for i in 0..body_count { print(lines[i]) }
+        let site = last.strip_prefix("trap site ") ?? ""
+        let prefix = f"; site {site} "
+        mut kind_idx = 16
+        mut where = ""
+        for l in rc.stdout.lines() {
+            if l.starts_with(prefix) {
+                let rest = l.strip_prefix("; ") ?? ""
+                mut ws = List<str>()
+                for w in rest.split(' ') { ws.push(w) }
+                if ws.len() >= 3 {
+                    kind_idx = int.parse(ws[2]) ?? 16
+                }
+                if ws.len() >= 4 {
+                    where = ws[3]
+                }
+                break
+            }
+        }
+        let kinds: [str] = ["index", "addition", "subtraction", "multiplication", "zero", "conversion", "assertion", "contract", "unreachable", "slice", "negation", "shift", "memory", "stack", "missing", "other"]
+        let k = if kind_idx >= 1 && kind_idx <= kinds.len() { kinds[kind_idx - 1] } else { "other" }
+        eprint(f"error: kind {k}")
+        eprint(f"  --> {where}")
+        exit(101)
+    }
+    if last.starts_with("trap kind ") {
+        for i in 0..body_count { print(lines[i]) }
+        eprint("error: kind other")
+        exit(101)
+    }
+    if last.starts_with("= ") {
+        for i in 0..body_count { print(lines[i]) }
+        let code = int.parse(last.strip_prefix("= ") ?? "0") ?? 0
+        exit(code)
+    }
+    print(ri.stdout, end: "")
+    eprint("no result")
+    exit(70)
+}

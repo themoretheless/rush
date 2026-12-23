@@ -1,0 +1,152 @@
+//! decl.rush [write]: declarations, search of implementations and methods: programs of tests/decl/cases
+//! with the small library of tests/decl/std; damaged programs.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/decl/cases")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn build_custom(root: str, out: str, files: [String]) -> bool ! Error {
+    let rush = path.join(root, "build/rush")
+    mut args: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "custom", out, "--"]
+    for f in files { args.push(f) }
+    let r = proc.run(rush, args, dir: root, check: false)?
+    if r.status != 0 {
+        eprint(r.stdout + r.stderr, end: "")
+        return Ok(false)
+    }
+    Ok(true)
+}
+
+fn show_diff(a: str, b: str, limit: int) {
+    let al = a.split('\n')
+    let bl = b.split('\n')
+    let mx = al.len().max(bl.len())
+    mut shown = 0
+    for i in 0..mx {
+        let av = if i < al.len() { al[i] } else { "" }
+        let bv = if i < bl.len() { bl[i] } else { "" }
+        if av != bv {
+            print(f"  line {i + 1}: - {av}")
+            print(f"  line {i + 1}: + {bv}")
+            shown += 1
+            if shown >= limit { break }
+        }
+    }
+}
+
+fn run_fuzz(bin: str, dir: str, seed: str, count: str, lib: [str], cases: [String]) -> (bool, String) ! Error {
+    mut args: List<str> = [seed, "0", count, "run"]
+    for l in lib { args.push(l) }
+    for c in cases { args.push(c) }
+    let r = proc.run(bin, args, dir: dir, check: false)?
+    Ok((r.status == 0, r.stdout + r.stderr))
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let args = env.args()
+    let write_mode = !args.is_empty() && args[0] == "write"
+    fs.create_dir(path.join(root, "build"))?
+    let front: List<String> = [
+        "compiler/base.r", "compiler/ast.r", "compiler/types.r", "compiler/prog.r", "compiler/tokens.r",
+        "compiler/decfloat.r", "compiler/lex.r", "compiler/words.r", "compiler/foreign.r",
+        "compiler/foreign_expr.r", "compiler/foreign_text.r", "compiler/foreign_item.r",
+        "compiler/parse.r", "compiler/parse_type.r", "compiler/parse_expr.r", "compiler/parse_stmt.r",
+        "compiler/parse_item.r", "compiler/decl.r", "compiler/decl_sig.r", "compiler/decl_near.r",
+        "compiler/decl_impl.r", "compiler/infer.r", "compiler/decl_need.r", "compiler/decl_item.r",
+    ]
+    mut dt_files = front
+    dt_files.push("compiler/decltest.r")
+    mut df_files = front
+    df_files.push("compiler/damage.r")
+    df_files.push("compiler/declfuzz.r")
+    if !build_custom(root, "build/decltest", dt_files)? { exit(1) }
+    if !build_custom(root, "build/declfuzz", df_files)? { exit(1) }
+
+    let decl_dir = path.join(root, "tests/decl")
+    let cases_dir = path.join(decl_dir, "cases")
+    let lib: List<str> = ["std/core/base.rush", "std/path.rush"]
+    mut case_names = List<String>()
+    for e in fs.read_dir(cases_dir)? {
+        if !e.is_dir && e.name.ends_with(".rush") { case_names.push(e.name) }
+    }
+    case_names.sort()
+    mut case_rels = List<String>()
+    for cn in case_names { case_rels.push(f"cases/{cn}") }
+
+    let dt = path.join(root, "build/decltest")
+    let dt_dbg = path.join(root, "build/decltest.dbg")
+    mut bad = 0
+    mut count = 0
+    for cn in case_names {
+        let t = path.join(cases_dir, cn)
+        let want_p = t[..t.len() - 5] + ".out"
+        let text = fs.read_text(t)?
+        let first_line = match text.find('\n') { Some(i) => text[..i], None => text }
+        mut cargs = List<str>()
+        for l in lib { cargs.push(l) }
+        if first_line.starts_with("// with:") {
+            for w in first_line[8..].split_whitespace() { cargs.push(w) }
+        }
+        cargs.push(f"cases/{cn}")
+        let ra = proc.run(dt, cargs, dir: decl_dir, check: false)?
+        let rb = proc.run(dt_dbg, cargs, dir: decl_dir, check: false)?
+        let a = ra.stdout + ra.stderr
+        let b = rb.stdout + rb.stderr
+        if write_mode { fs.write_text(want_p, a)? }
+        count += 1
+        if a != b {
+            print(f"cases/{cn}: the two builds differ")
+            show_diff(a, b, 5)
+            bad += 1
+        }
+        let want = if fs.exists(want_p) { fs.read_text(want_p)? } else { "" }
+        if a.is_empty() || a != want {
+            print(f"cases/{cn}: other result")
+            show_diff(a, want, 10)
+            bad += 1
+        }
+    }
+
+    let s1 = env.get("SEED") ?? "1"
+    let s2 = env.get("SEED") ?? "2"
+    let df = path.join(root, "build/declfuzz")
+    let df_dbg = path.join(root, "build/declfuzz.dbg")
+    let t1 = spawn run_fuzz(df, decl_dir, s1, "12000", lib, case_rels)
+    let t2 = spawn run_fuzz(df_dbg, decl_dir, s2, "6000", lib, case_rels)
+    let (ok1, out1) = t1.join()?
+    let (ok2, out2) = t2.join()?
+    if !ok1 { bad += 1 }
+    if !ok2 { bad += 1 }
+    for out in [out1, out2] {
+        mut found = false
+        for l in out.split('\n') {
+            if l.starts_with("cases") { found = true; break }
+        }
+        if !found {
+            let ls = out.split('\n')
+            let start = (ls.len() - 5).max(0)
+            for i in start..ls.len() { print(ls[i]) }
+            bad += 1
+        }
+    }
+    if bad == 0 {
+        print(f"declarations: {count} programs and 18000 damaged ones ok")
+    } else {
+        print(f"declarations: {bad} failures")
+        exit(1)
+    }
+}

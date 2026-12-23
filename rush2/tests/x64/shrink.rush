@@ -1,0 +1,285 @@
+//! Makes a program smaller whose x86-64 code and interpretation differ: many candidates in one pack,
+//! since every start under Rosetta is slow. Definitions become constants, statements disappear.
+//! usage: tests/x64/shrink.rush [LEVEL] FILE.rir SMALLER.rir
+
+fn shell_quote(s: str) -> String {
+    "'" + s.replace("'", "'\\''") + "'"
+}
+
+fn pack_files(root: str, tool: str, files: [String], level: str) -> Map<String, String> ! Error {
+    let ppath = path.join(root, f"build/x64_{level}_{(time.now() - Instant.from_unix(0.0)).as_nanos()}.pack")
+    mut cmd = f"{shell_quote(tool)} pack {shell_quote(level)}"
+    for f in files { cmd += " " + shell_quote(f) }
+    cmd += f" > {shell_quote(ppath)}"
+    let pr = proc.run("sh", ["-c", cmd], timeout: Duration.from_secs(100), check: false)?
+    if pr.status != 0 {
+        if fs.exists(ppath) { _ = fs.remove(ppath) }
+        if files.len() == 1 {
+            mut m = Map<String, String>()
+            m[files[0]] = f"compiler: {pr.status} {pr.stderr}"
+            return Ok(m)
+        }
+        let k = files.len() / 2
+        mut left = List<String>()
+        mut right = List<String>()
+        for i in 0..k { left.push(files[i]) }
+        for i in k..files.len() { right.push(files[i]) }
+        mut res = pack_files(root, tool, left, level)?
+        for (key, val) in pack_files(root, tool, right, level)? { res[key] = val }
+        return Ok(res)
+    }
+    let loader = path.join(root, "build/x64_loader")
+    let lr = proc.run("arch", ["-x86_64", loader, ppath], timeout: Duration.from_secs(100), check: false)?
+    if fs.exists(ppath) { _ = fs.remove(ppath) }
+    mut res = Map<String, String>()
+    mut cur_name = ""
+    mut cur_lines = List<String>()
+    mut have = false
+    for l in lr.stdout.split('\n') {
+        if l.starts_with("== ") {
+            if have {
+                while !cur_lines.is_empty() && cur_lines[^1].is_empty() { _ = cur_lines.pop() }
+                res[cur_name] = cur_lines.join("\n")
+            }
+            cur_name = l[3..]
+            cur_lines = List<String>()
+            have = true
+        } else if have {
+            cur_lines.push(l)
+        }
+    }
+    if have {
+        while !cur_lines.is_empty() && cur_lines[^1].is_empty() { _ = cur_lines.pop() }
+        res[cur_name] = cur_lines.join("\n")
+    }
+    Ok(res)
+}
+
+fn kind_of(op: str, ty: str) -> str {
+    if op == "icmp" || op == "fcmp" { return "i32" }
+    if op == "load" {
+        let p = ty.split('.').collect()
+        if p.len() > 1 { return p[1] }
+        let p0 = p[0]
+        if p0.starts_with("i") || p0.starts_with("u") { return "i64" }
+        if p0 == "f64" || p0 == "v" { return p0 }
+        return "f32"
+    }
+    let p = ty.split('.').collect()
+    p[0]
+}
+
+fn pad5(n: int) -> String {
+    f"{n:05}"
+}
+
+fn without_line(l: str, re_def: Regex, re_stmt: Regex) -> String? {
+    if let Some(m) = re_def.find(l) {
+        let id = m.groups[0] ?? ""
+        let op = m.groups[1] ?? ""
+        let ty = m.groups[2] ?? ""
+        if op == "const" || op == "phi" || op == "proj" || op == "param" || op == "slot" || op == "addr" {
+            return None
+        }
+        let k = kind_of(op, ty)
+        if k == "v" {
+            let pid = int.parse(id) ?? 0
+            return Some(f"  %9{pad5(pid)} = const.i64 0\n  %{id} = vsplat.v.2d %9{pad5(pid)}")
+        }
+        return Some(f"  %{id} = const.{k} 0")
+    }
+    if re_stmt.is_match(l) { Some("") } else { None }
+}
+
+fn clean_rir(text: str, re_def: Regex, re_lhs: Regex, re_use: Regex) -> String {
+    mut parts = List<String>()
+    mut cur = List<String>()
+    for l in text.split('\n') {
+        if l.starts_with("func ") && !cur.is_empty() {
+            parts.push(cur.join("\n"))
+            cur = List<String>()
+        }
+        cur.push(l)
+    }
+    if !cur.is_empty() { parts.push(cur.join("\n")) }
+
+    for pi in 0..parts.len() {
+        mut part = parts[pi]
+        loop {
+            mut used = Set<String>()
+            for l in part.split('\n') {
+                let rhs = re_lhs.replace_all(l, "")
+                for m in re_use.find_all(rhs) {
+                    used.insert(m.groups[0] ?? "")
+                }
+            }
+            mut kept = List<String>()
+            for l in part.split('\n') {
+                if l.is_empty() { continue }
+                mut drop = false
+                if let Some(m) = re_def.find(l) {
+                    let id = m.groups[0] ?? ""
+                    let op = m.groups[1] ?? ""
+                    if !used.contains(id) && (op == "const" || op == "phi" || op == "proj" || op == "vsplat" || op == "slot" || op == "addr" || op == "param") {
+                        drop = true
+                    }
+                }
+                if !drop { kept.push(l) }
+            }
+            let less = kept.join("\n")
+            if less == part { break }
+            part = less
+        }
+        parts[pi] = part
+    }
+    parts.join("\n").trim()
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 {
+        eprint("usage: tests/x64/shrink.rush [LEVEL] FILE.rir SMALLER.rir")
+        exit(2)
+    }
+    mut idx = 0
+    mut level = "raw"
+    if args[0] == "raw" || args[0] == "0" || args[0] == "1" {
+        level = args[0]
+        idx = 1
+    }
+    let source = args[idx]
+    let target = args[idx + 1]
+    let root = env.current_dir()
+    let tool = path.join(root, "build/tool_x64")
+    let interp = path.join(root, "build/interp")
+    let folder = path.join(root, f"build/x64shrink_{(time.now() - Instant.from_unix(0.0)).as_nanos()}")
+    fs.create_dir(folder)?
+
+    let re_def = Regex.new("^  %(\\d+) = (\\w+)\\.(\\S+)")?
+    let re_stmt = Regex.new("^  (store|callx?|chk|chkidx|qcclr|chkqc|prefetch|mfill|mcopy|astore|fence|extent)\\b")?
+    let re_lhs = Regex.new("^  %\\d+ =")?
+    let re_use = Regex.new("%(\\d+)")?
+    let re_trap = Regex.new("trap site .*")?
+
+    mut text = fs.read_text(source)?.trim()
+    let init_res = pack_files(root, tool, [source], level)?
+    let dies = (init_res.get(source) ?? "").contains("signal")
+
+    let check_failing = |texts: [String]| -> List<bool> ! Error {
+        mut files = List<String>()
+        for (i, t) in texts.enumerate() {
+            let f = path.join(folder, f"{i}.rir")
+            fs.write_text(f, t + "\n")?
+            files.push(f)
+        }
+        mut want = Map<String, String>()
+        mut active = List<String>()
+        for f in files {
+            let r = proc.run(interp, ["run", f, "--strict"], timeout: Duration.from_secs(5), check: false)
+            match r {
+                Ok(out) => {
+                    if out.status == 0 {
+                        want[f] = re_trap.replace_all(out.stdout + out.stderr + "exit 0", "trap")
+                        active.push(f)
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        let got = if active.is_empty() { Map<String, String>() } else { pack_files(root, tool, active, level)? }
+        mut flags = List<bool>()
+        for f in files {
+            if let Some(g) = got.get(f) {
+                if let Some(w) = want.get(f) {
+                    flags.push(g.contains("signal") == dies && re_trap.replace_all(g, "trap") != w)
+                } else {
+                    flags.push(false)
+                }
+            } else {
+                flags.push(false)
+            }
+        }
+        Ok(flags)
+    }
+
+    if !check_failing([text])?[0] {
+        eprint("both agree")
+        exit(1)
+    }
+
+    mut size = 64
+    while size > 0 {
+        let lines = text.split('\n').collect()
+        mut can = List<int>()
+        for (i, l) in lines.enumerate() {
+            if without_line(l, re_def, re_stmt) != None { can.push(i) }
+        }
+        mut chunks = List<List<int>>()
+        mut ci = 0
+        while ci < can.len() {
+            let end = (ci + size).min(can.len())
+            mut ch = List<int>()
+            for j in ci..end { ch.push(can[j]) }
+            chunks.push(ch)
+            ci = end
+        }
+        let drop_sets = |sets: [List<int>]| -> String {
+            mut gone = Set<int>()
+            for s in sets {
+                for x in s { gone.insert(x) }
+            }
+            mut nl = List<String>()
+            for (i, l) in lines.enumerate() {
+                if gone.contains(i) {
+                    if let Some(rep) = without_line(l, re_def, re_stmt) {
+                        nl.push(rep)
+                    } else {
+                        nl.push(l)
+                    }
+                } else {
+                    nl.push(l)
+                }
+            }
+            clean_rir(nl.join("\n"), re_def, re_lhs, re_use)
+        }
+
+        mut good = List<List<int>>()
+        mut k = 0
+        while k < chunks.len() {
+            let end = (k + 60).min(chunks.len())
+            mut cands = List<String>()
+            for j in k..end { cands.push(drop_sets([chunks[j]])) }
+            let flags = check_failing(cands)?
+            for j in k..end {
+                if flags[j - k] { good.push(chunks[j]) }
+            }
+            k = end
+        }
+        while !good.is_empty() {
+            let half = good.len() / 2
+            mut g_left = List<List<int>>()
+            mut g_right = List<List<int>>()
+            for j in 0..half { g_left.push(good[j]) }
+            for j in half..good.len() { g_right.push(good[j]) }
+            let g_first: List<List<int>> = [good[0]]
+            let tries = [good, g_left, g_right, g_first]
+            mut ctexts = List<String>()
+            for tr in tries { ctexts.push(drop_sets(tr)) }
+            let flags = check_failing(ctexts)?
+            mut found = -1
+            for (ti, fl) in flags.enumerate() {
+                if fl { found = ti; break }
+            }
+            if found >= 0 {
+                text = ctexts[found]
+                break
+            }
+            mut rest = List<List<int>>()
+            for j in 1..good.len() { rest.push(good[j]) }
+            good = rest
+        }
+        print(f"{size}: {can.len()} operations, {good.len()} of {chunks.len()} parts")
+        fs.write_text(target, text + "\n")?
+        if good.is_empty() { size /= 2 }
+    }
+}

@@ -1,0 +1,93 @@
+//! cold.rush FILES...: programs written by models without help; errors that are left after the certain repairs. Reads only.
+
+fn find_root() -> String {
+    mut d = env.current_dir()
+    for _ in 0..6 {
+        if fs.is_file(path.join(d, "std/fs.rush")) { return d }
+        let p = path.parent(d)
+        if p == d { break }
+        d = p
+    }
+    env.current_dir()
+}
+
+fn collect_std(root: str) -> List<String> ! Error {
+    let std_dir = path.join(root, "std")
+    let entries = fs.walk(std_dir)?
+    mut files = List<String>()
+    let prefix = if root.ends_with("/") { root } else { f"{root}/" }
+    for e in entries {
+        if e.is_file() && e.path.ends_with(".rush") {
+            let rel = if e.path.starts_with(prefix) { e.path[prefix.len()..] } else { e.path }
+            files.push(rel)
+        }
+    }
+    files.sort()
+    files
+}
+
+fn base_name(p: str) -> str {
+    match p.rsplit_once("/") {
+        Some((_, name)) => name
+        None => p
+    }
+}
+
+fn trunc(s: str, n: int) -> str {
+    if s.len() <= n { return s }
+    let b = s.bytes()
+    mut i = n
+    while i > 0 && (b[i] & 0xc0) == 0x80 { i -= 1 }
+    s[..i]
+}
+
+fn summarize_error(x: str) -> String {
+    let parts = x.split(" ").collect()
+    let code = if parts.len() > 1 { parts[1] } else { "" }
+    let loc = if parts.len() > 2 {
+        let lparts = parts[2].split(":").collect()
+        if lparts.len() >= 2 { lparts[^2] } else { parts[2] }
+    } else { "" }
+    mut msg = ""
+    for i in 3..parts.len() {
+        if i > 3 { msg += " " }
+        msg += parts[i]
+    }
+    let msg_trunc = trunc(msg, 70)
+    f"{code} {loc} {msg_trunc}"
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let std_files = collect_std(root)?
+    let checker = path.join(root, "build/checktest")
+    mut ok = 0
+    mut n = 0
+    for p in env.args() {
+        n += 1
+        mut cmd_args = List<str>()
+        cmd_args.push("-m")
+        cmd_args.push("-f")
+        for sf in std_files { cmd_args.push(sf) }
+        cmd_args.push(p)
+        let r = proc.run(checker, cmd_args, dir: root, timeout: Duration.from_secs(20), check: false)?
+        let before = match r.stdout.split_once("-- after ") {
+            Some((head, _)) => head
+            None => r.stdout
+        }
+        mut errs = List<String>()
+        for line in before.lines() {
+            if line.starts_with("error") { errs.push(line) }
+        }
+        if errs.is_empty() {
+            ok += 1
+        } else {
+            mut shown = List<String>()
+            for i in 0..errs.len().min(3) {
+                shown.push(summarize_error(errs[i]))
+            }
+            print(f"{base_name(p)} {errs.len()} | {shown.join(\" ; \")}")
+        }
+    }
+    print(f"{ok} of {n} accepted")
+}

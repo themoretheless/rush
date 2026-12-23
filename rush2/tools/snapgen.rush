@@ -1,0 +1,162 @@
+//! Writes the functions that save and load the tables of the front end after the library has been read:
+//!   snapgen.rush [--out PATH] ROOT,ROOT [-FIELD...] FILE.r...
+//! One function for each structure below ROOT, the same for both directions. A field ROOT.NAME given with -NAME is left out.
+//! A field of a type that is not known here is an error, so a new table cannot be forgotten.
+
+fn is_ident_start(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+fn is_ident(c: u8) -> bool { is_ident_start(c) || (c >= '0' && c <= '9') }
+
+fn strip_strings_and_comments(s: str) -> String {
+    let b = s.bytes()
+    mut out = String.with_capacity(b.len())
+    mut i = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == '"' {
+            out += "\"\""
+            i += 1
+            while i < b.len() && b[i] != '"' && b[i] != '\n' { i += 1 }
+            if i < b.len() && b[i] == '"' { i += 1 }
+        } else if c == '/' && i + 1 < b.len() && b[i + 1] == '/' {
+            while i < b.len() && b[i] != '\n' { i += 1 }
+        } else {
+            out += str.from_utf8_lossy(b[i..i + 1])
+            i += 1
+        }
+    }
+    out
+}
+
+fn parse_fields(body: str) -> List<(String, String)> {
+    let b = body.bytes()
+    mut fields = List<(String, String)>()
+    mut i = 0
+    while i < b.len() {
+        while i < b.len() && !is_ident(b[i]) { i += 1 }
+        if i >= b.len() { break }
+        let ns = i
+        while i < b.len() && is_ident(b[i]) { i += 1 }
+        let name = str.from_utf8_lossy(b[ns..i])
+        while i < b.len() && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') { i += 1 }
+        if i >= b.len() || b[i] != ':' { continue }
+        i += 1
+        while i < b.len() && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') { i += 1 }
+        let ts = i
+        while i < b.len() && is_ident(b[i]) { i += 1 }
+        if i > ts {
+            fields.push((name, str.from_utf8_lossy(b[ts..i])))
+        }
+    }
+    fields
+}
+
+fn parse_structs(path: str, mut structs: Map<String, List<(String, String)>>) ! Error {
+    let cleaned = strip_strings_and_comments(fs.read_text(path)?)
+    let b = cleaned.bytes()
+    mut i = 0
+    while i < b.len() {
+        let line_start = i
+        mut line_end = i
+        while line_end < b.len() && b[line_end] != '\n' { line_end += 1 }
+        let line = str.from_utf8_lossy(b[line_start..line_end])
+        if let Some(rest) = line.strip_prefix("struct ") {
+            let rb = rest.bytes()
+            mut k = 0
+            while k < rb.len() && is_ident(rb[k]) { k += 1 }
+            if k > 0 && k < rb.len() && rb[k] == ' ' && k + 1 < rb.len() && rb[k + 1] == '{' {
+                let sname = str.from_utf8_lossy(rb[..k])
+                let body_start = line_start + 7 + k + 2
+                mut j = body_start
+                while j < b.len() && b[j] != '}' { j += 1 }
+                let body = str.from_utf8_lossy(b[body_start..j])
+                structs[sname] = parse_fields(body)
+                i = if j < b.len() { j + 1 } else { b.len() }
+                continue
+            }
+        }
+        i = if line_end < b.len() { line_end + 1 } else { b.len() }
+    }
+
+}
+
+fn visit(
+    name: str,
+    root0: str,
+    left: Set<String>,
+    structs: Map<String, List<(String, String)>>,
+    mut done: Set<String>,
+    mut out: List<String>,
+    mut rows: int
+) ! Error {
+    if done.contains(name) { return Ok(()) }
+    done.insert(name)
+    let Some(fields) = structs.get(name) else {
+        return Err(f"snapgen.rush: unknown structure {name}")
+    }
+    mut body = List<String>()
+    for (f, t) in fields {
+        if name == root0 && left.contains(f) { continue }
+        if t == "int" {
+            body.push(f"    v.{f} = snap_int(s, v.{f})")
+        } else if t == "bool" {
+            body.push(f"    v.{f} = snap_int(s, b2i(v.{f})) != 0")
+        } else if t == "Ints" {
+            body.push(f"    snap_ints(s, v.{f})")
+        } else if t == "Bytes" {
+            body.push(f"    snap_bytes(s, v.{f})")
+        } else if t == "i64_buf" {
+            body.push(f"    if s.load {{ v.{f} = snap_buf(s) }} else {{ snap_buf_out(s, v.{f}) }}")
+        } else if structs.contains(t) {
+            visit(t, root0, left, structs, mut done, mut out, mut rows)?
+            body.push(f"    snap_{t}(s, v.{f})")
+        } else {
+            return Err(f"snapgen.rush: {name}.{f} has the type {t}, which nobody can save")
+        }
+        rows += 1
+    }
+    out.push(f"fn snap_{name}(mut s: Snap, mut v: {name}) {{\n{body.join("\n")}\n}}\n")
+
+}
+
+fn main() ! Error {
+    let args = env.args()
+    mut out_path: String? = None
+    mut pos = List<String>()
+    mut i = 0
+    while i < args.len() {
+        if args[i] == "--out" && i + 1 < args.len() {
+            out_path = Some(args[i + 1])
+            i += 2
+        } else {
+            pos.push(args[i])
+            i += 1
+        }
+    }
+    if pos.is_empty() {
+        eprint("usage: snapgen.rush [--out PATH] ROOT,ROOT [-FIELD...] FILE.r...")
+        exit(2)
+    }
+    let roots = pos[0].split(',').collect()
+    mut left = Set<String>()
+    mut paths = List<String>()
+    for k in 1..pos.len() {
+        let a = pos[k]
+        if a.starts_with("-") {
+            left.insert(a[1..])
+        } else {
+            paths.push(a)
+        }
+    }
+    mut structs = Map<String, List<(String, String)>>()
+    for p in paths { parse_structs(p, mut structs)? }
+    mut done = Set<String>()
+    mut out = List<String>()
+    mut rows = 0
+    for r in roots { visit(r, roots[0], left, structs, mut done, mut out, mut rows)? }
+    let text = f"// Written by tools/snapgen.rush: {done.len()} structures, {rows} fields\n\n{out.join("\n")}\n"
+    match out_path {
+        Some(p) => fs.write_text(p, text)?
+        None => print(text, end: "")
+    }
+
+}

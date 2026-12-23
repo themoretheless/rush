@@ -1,0 +1,143 @@
+//! Tests spec/api/aliases.txt against the declarations.
+
+fn find_root() -> String {
+    mut d = env.current_dir()
+    for _ in 0..6 {
+        if fs.is_file(path.join(d, "spec/api/aliases.txt")) { return d }
+        let p = path.parent(d)
+        if p == d { break }
+        d = p
+    }
+    env.current_dir()
+}
+
+fn class_owner(o: str) -> str {
+    match o {
+        "Num" | "Int" => "int"
+        "Float" => "f64"
+        "[u8]" => "[]"
+        _ => o
+    }
+}
+
+fn is_twice(o: str, a: str) -> bool {
+    o == "fs" && (a == "write" || a == "append")
+}
+
+struct AliasData {
+    types: List<String>
+    own: Map<String, Map<String, List<String>>>
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush_bin = path.join(root, "build/rush")
+    let check_script = path.join(root, "tools/api/check.rush")
+    let r = proc.run(rush_bin, ["--allow", "fs.read", "--allow", "env", check_script, "--dump-aliases-data"], dir: root, check: false)?
+    if r.status != 0 {
+        eprint(r.stderr, end: "")
+        eprint(r.stdout, end: "")
+        return Err(f"check.rush --dump-aliases-data failed with status {r.status}")
+    }
+    let data = json.parse<AliasData>(r.stdout)?
+    mut types = Set<String>()
+    for t in data.types { types.insert(t) }
+    mut own = data.own
+    mut total = 0
+    for (_, fmap) in own {
+        total += fmap.len()
+    }
+
+    let param_re = re("^(.*)\\((\\w+)\\)$")
+    let aliases_text = fs.read_text(path.join(root, "spec/api/aliases.txt"))?
+    mut bad = 0
+    mut n = 0
+    mut seen = Map<String, String>()
+    mut seen_vals = Set<String>()
+    mut line_no = 0
+    for raw in aliases_text.split("\n") {
+        line_no += 1
+        let l = raw.trim()
+        if l.is_empty() || l.starts_with("#") { continue }
+        let (k, rest) = match l.split_once(":") {
+            Some((a, b)) => (a, b)
+            None => (l, "")
+        }
+        let alts = rest.split_whitespace().collect()
+        if !k.contains(".") {
+            n += 1
+            if !types.contains(k) {
+                bad += 1
+                print(f"{line_no}: type {k} is not declared")
+            }
+            for a in alts {
+                if types.contains(a) {
+                    bad += 1
+                    print(f"{line_no}: {k}: {a} is a type of its own")
+                }
+            }
+            continue
+        }
+        if let Some(m) = param_re.find(k) {
+            let full = m.groups[0] ?? ""
+            let pname = m.groups[1] ?? ""
+            let (o, name) = match full.rsplit_once(".") {
+                Some((a, b)) => (a, b)
+                None => ("", full)
+            }
+            let ps = match own.get(o) {
+                Some(fm) => match fm.get(name) {
+                    Some(xs) => xs
+                    None => List<String>()
+                }
+                None => List<String>()
+            }
+            n += alts.len()
+            mut conflict = false
+            for a in alts {
+                if ps.contains(a) { conflict = true; break }
+            }
+            if !ps.contains(pname) || conflict {
+                bad += 1
+                print(f"{line_no}: {k}: no such parameter, or the other name is one too")
+            }
+            continue
+        }
+        let (o, name) = match k.rsplit_once(".") {
+            Some((a, b)) => (a, b)
+            None => ("", k)
+        }
+        let real = class_owner(o)
+        let has_fn = match own.get(real) {
+            Some(fm) => fm.contains(name)
+            None => false
+        }
+        if !has_fn {
+            bad += 1
+            print(f"{line_no}: {k} is not declared")
+            continue
+        }
+        for a in alts {
+            n += 1
+            let is_own = match own.get(real) {
+                Some(fm) => fm.contains(a)
+                None => false
+            }
+            if is_own {
+                bad += 1
+                print(f"{line_no}: {k}: {a} is a function of its own")
+            }
+            let skey = f"{real}\0{a}"
+            if let Some(prev) = seen.get(skey) {
+                if !is_twice(o, a) {
+                    bad += 1
+                    print(f"{line_no}: {k}: {a} also stands at {prev}")
+                }
+            }
+            seen[skey] = k
+        }
+    }
+    for (_, v) in seen { seen_vals.insert(v) }
+    print(f"{n} other names for {seen_vals.len()} of {total} functions, {bad} problems")
+    if bad > 0 { exit(1) }
+}

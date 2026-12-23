@@ -1,0 +1,2423 @@
+//! Development aid: random programs in RIR that never misuse memory and always end, for "tool_opt compare".
+//! usage: rirgen.rush DIRECTORY FIRST_SEED COUNT
+
+const BIN: [str] = ["add", "sub", "mul", "and", "or", "xor", "shl", "shr", "sar", "ror", "sdiv", "udiv", "srem", "urem", "smulh", "umulh", "smin", "smax", "umin", "umax"]
+const UN: [str] = ["neg", "not", "clz", "ctz", "popcnt", "bswap", "rbit", "abs", "sext8", "sext16", "zext8", "zext16"]
+const CC: [str] = ["eq", "ne", "lt", "le", "gt", "ge", "ult", "ule", "ugt", "uge"]
+const FBIN: [str] = ["fadd", "fsub", "fmul", "fdiv", "fmin", "fmax"]
+const FUN: [str] = ["fneg", "fabs", "fsqrt", "ffloor", "fceil", "ftrunc", "fround"]
+
+fn format_size(f: str) -> int {
+    match f {
+        "u8" | "i8" => 1
+        "u16" | "i16" | "f16" => 2
+        "u32" | "i32" | "f32" => 4
+        "i64" | "f64" => 8
+        _ => 16
+    }
+}
+
+fn bit_width(ty: str) -> int {
+    if ty == "i32" { 32 } else { 64 }
+}
+
+fn is_int_ty(ty: str) -> bool {
+    ty == "i32" || ty == "i64"
+}
+
+fn wrap_signed(x: u64, ty: str) -> int {
+    if ty == "i32" {
+        int(i32.from_bits(u32.wrapping(x)))
+    } else {
+        int.from_bits(x)
+    }
+}
+
+fn rand_bits(mut r: Rng, n: int) -> u64 {
+    let v = r.u64()
+    if n >= 64 { v } else { v & ((u64(1) << n) - 1) }
+}
+
+fn fbits_hex(ty: str, x: f64) -> String {
+    if ty == "f64" {
+        f"0x{u64.from_bits(x):x}"
+    } else {
+        f"0x{u32.from_bits(f32(x)):x}"
+    }
+}
+
+fn bit_length_int(n: int) -> int {
+    mut v = n
+    mut k = 0
+    while v > 0 {
+        v = v >> 1
+        k += 1
+    }
+    k
+}
+
+fn pick(mut r: Rng, xs: [str]) -> str {
+    xs[r.range(0..xs.len())]
+}
+
+fn pick_int(mut r: Rng, xs: [int]) -> int {
+    xs[r.range(0..xs.len())]
+}
+
+fn pick_f64(mut r: Rng, xs: [f64]) -> f64 {
+    xs[r.range(0..xs.len())]
+}
+
+fn bytes_to_hex(bs: [u8]) -> String {
+    let digits = "0123456789abcdef"
+    mut out: List<u8> = []
+    for b in bs {
+        out.push(digits.byte_at(int(b >> 4)))
+        out.push(digits.byte_at(int(b & 15)))
+    }
+    str.from_utf8_lossy(out)
+}
+
+fn hex_u64_le(v: u64) -> String {
+    mut bs: List<u8> = []
+    for i in 0..8 {
+        bs.push(u8((v >> (8 * i)) & 0xff))
+    }
+    bytes_to_hex(bs)
+}
+
+struct DataEntry {
+    name: String
+    size: int
+    mode: str
+}
+
+struct LoopCtx {
+    latch: String
+    end: String
+    back: List<(String, List<(String, String, String)>)>
+    out: List<(String, List<(String, String, String)>)>
+}
+
+struct FuncInfo {
+    name: String
+    params: List<String>
+    rets: List<String>
+    kind: str
+    attr: String
+    total: bool
+    weight: int
+    rounds: bool
+    fixed: Map<int, int>
+}
+
+struct Gen {
+    r: Rng
+    n: int
+    b: int
+    funcs: List<FuncInfo>
+    data: List<DataEntry>
+    out: List<String>
+    floats: bool
+    vectors: bool
+    total: bool
+    facts: f64
+}
+
+impl Gen {
+    fn create(seed: int) -> Gen {
+        mut r = Rng(seed: seed)
+        let floats = r.f64() < 0.5
+        let vectors = r.f64() < 0.2
+        let facts_opts = [0.0, 0.1, 0.1, 0.5]
+        let facts = pick_f64(mut r, facts_opts)
+        mut out: List<String> = []
+        mut data: List<DataEntry> = []
+        let nd = r.range(1..4)
+        let sizes = [8, 16, 24, 32, 64, 200]
+        let modes: [str] = ["ro", "rw", "rw", "zero"]
+        let bopts = [0, 1, 2, 255]
+        for i in 0..nd {
+            let sz = pick_int(mut r, sizes)
+            let mode = pick(mut r, modes)
+            mut bs: List<u8> = []
+            for _ in 0..sz {
+                let c = r.range(0..5)
+                if c < 4 {
+                    bs.push(u8(bopts[c]))
+                } else {
+                    bs.push(u8(r.range(0..256)))
+                }
+            }
+            let raw = bytes_to_hex(bs)
+            let decl = match mode {
+                "ro" => f"x\"{raw}\""
+                "rw" => f"rw x\"{raw}\""
+                _ => f"rw zero {sz}"
+            }
+            out.push(f"data @d{i} align 16 {decl}")
+            data.push(DataEntry(f"d{i}", sz, if mode == "ro" { "ro" } else { "rw" }))
+        }
+        mut lens_hex = ""
+        for d in data {
+            lens_hex += hex_u64_le(u64(d.size / 8))
+        }
+        out.push(f"data @lens align 8 rw x\"{lens_hex}\"")
+        out.push("func @panic(i64) -> () noret cold {\nb0:\n  %0 = param.i64 0\n  callx @rt_test_print(%0)\n  trap site 99\n}")
+        Gen(r, 1, 1, [], data, out, floats, vectors, false, facts)
+    }
+
+    fn fresh_val(mut self) -> String {
+        self.n += 1
+        f"%{self.n}"
+    }
+
+    fn fresh_blk(mut self) -> String {
+        self.b += 1
+        f"b{self.b}"
+    }
+}
+
+struct SlotEntry {
+    name: String
+    size: int
+    mode: str
+}
+
+struct CellEntry {
+    name: String
+    ty: String
+    val: String
+}
+
+fn clone_cells(cells: [CellEntry]) -> List<CellEntry> {
+    mut out: List<CellEntry> = []
+    for c in cells { out.push(CellEntry(c.name, c.ty, c.val)) }
+    out
+}
+
+fn pack_cells(cells: [CellEntry]) -> List<(String, String, String)> {
+    mut out: List<(String, String, String)> = []
+    for c in cells { out.push((c.name, c.ty, c.val)) }
+    out
+}
+
+fn unpack_cells(xs: [(String, String, String)]) -> List<CellEntry> {
+    mut out: List<CellEntry> = []
+    for (n, t, v) in xs { out.push(CellEntry(n, t, v)) }
+    out
+}
+
+struct Func {
+    name: String
+    params: List<String>
+    rets: List<String>
+    kind: str
+    attr: String
+    lines: List<String>
+    label: String
+    scope: List<(String, String)>
+    cells: List<CellEntry>
+    slots: List<SlotEntry>
+    loops: List<LoopCtx>
+    budget: int
+    dead: bool
+    rounds: bool
+    found: List<(String, String)>
+    fixed: Map<int, int>
+    total: bool
+    weight: int
+}
+
+impl Func {
+    fn create(mut g: Gen, name: str, params: [String], rets: [String], kind: str, attr: str) -> Func {
+        mut ps: List<String> = []
+        for p in params { ps.push(p) }
+        mut rs: List<String> = []
+        for rv in rets { rs.push(rv) }
+        mut fixed = Map<int, int>()
+        let fopts = [0, 1, 7, -5]
+        for (i, t) in ps.enumerate() {
+            if t == "i64" && g.r.f64() < 0.15 {
+                fixed[i] = pick_int(mut g.r, fopts)
+            }
+        }
+        Func(name, ps, rs, kind, attr, [], "", [], [], [], [], 0, false, false, [], fixed, false, 1)
+    }
+
+    fn line(mut self, text: str) {
+        self.lines.push(f"  {text}")
+    }
+
+    fn block(mut self, mut g: Gen, label: str = "") -> String {
+        let lbl = if label.is_empty() { g.fresh_blk() } else { f"{label}" }
+        self.label = lbl
+        self.lines.push(f"{lbl}:")
+        lbl
+    }
+
+    fn define(mut self, mut g: Gen, ty: str, text: str) -> String {
+        let v = g.fresh_val()
+        self.line(f"{v} = {text}")
+        self.scope.push((ty, v))
+        v
+    }
+
+    fn trim_scope(mut self, keep: int) {
+        while self.scope.len() > keep {
+            let _ = self.scope.pop()
+        }
+    }
+
+    fn big(mut self, mut g: Gen, n: int) -> String {
+        let src = self.value(mut g, "i64")
+        let v = self.define(mut g, "i64", f"and.i64 {src}, 65535")
+        self.define(mut g, "i64", f"or.i64 {v}, {n}")
+    }
+
+    fn number(self, mut g: Gen, ty: str) -> String {
+        let k = g.r.range(0..10)
+        let n = bit_width(ty)
+        let x: u64 = if k < 5 {
+            let cs = [0, 1, 2, 3, 4, 5, 7, 8, 10, 15, 16, 24, 31, 32, 63, 100, 255, 256, 1000, -1, -2, -3, -8, -16, -100]
+            u64.from_bits(pick_int(mut g.r, cs))
+        } else if k < 7 {
+            u64(1) << g.r.range(0..n)
+        } else if k < 8 {
+            (u64(1) << g.r.range(0..n)) - 1
+        } else if k < 9 {
+            let sh = g.r.range(0..n)
+            let neg_sh = u64(0) -% (u64(1) << sh)
+            let opts: [u64] = [u64(1) << (n - 1), (u64(1) << (n - 1)) - 1, neg_sh, 0xff00, 0xffff0000, 0x7f7f7f7f, 65535]
+            opts[g.r.range(0..opts.len())]
+        } else {
+            rand_bits(mut g.r, n)
+        }
+        f"{wrap_signed(x, ty)}"
+    }
+
+    fn value(mut self, mut g: Gen, ty: str, near: bool = true) -> String {
+        mut l: List<String> = []
+        for (t, v) in self.scope {
+            if t == ty { l.push(v) }
+        }
+        for c in self.cells {
+            if c.ty == ty { l.push(c.val) }
+        }
+        if l.is_empty() { return self.make(mut g, ty) }
+        if near && g.r.f64() < 0.5 {
+            let ex = int(g.r.exponential() / 0.6)
+            let off = ex.min(l.len() - 1)
+            return l[l.len() - 1 - off]
+        }
+        l[g.r.range(0..l.len())]
+    }
+
+    fn operand(mut self, mut g: Gen, ty: str, numbers: f64 = 0.3) -> String {
+        if is_int_ty(ty) && g.r.f64() < numbers {
+            self.number(mut g, ty)
+        } else {
+            self.value(mut g, ty)
+        }
+    }
+
+    fn make(mut self, mut g: Gen, ty: str) -> String {
+        if is_int_ty(ty) {
+            return self.define(mut g, ty, f"const.{ty} {self.number(mut g, ty)}")
+        }
+        if ty == "v" {
+            let lane = pick(mut g.r, ["16b", "8h", "4s"])
+            let iv = self.value(mut g, "i32")
+            return self.define(mut g, "v", f"vsplat.v.{lane} {iv}")
+        }
+        let fs = [0.0, -0.0, 1.0, -1.0, 2.0, 0.5, 0.25, 3.0, -2.5, 1e10, 1e-10, 0.1, f64.INFINITY, 7.0, 100.0]
+        let x = pick_f64(mut g.r, fs)
+        self.define(mut g, ty, f"const.{ty} {fbits_hex(ty, x)}")
+    }
+
+    fn fvalue(mut self, mut g: Gen, ty: str) -> String {
+        if g.r.f64() < 0.3 { self.make(mut g, ty) } else { self.value(mut g, ty) }
+    }
+
+    fn tame(mut self, mut g: Gen, ty: str, v: String) -> String {
+        let c = self.define(mut g, "i32", f"fcmp.eq.{ty} {v}, {v}")
+        let n = self.define(mut g, ty, f"const.{ty} {fbits_hex(ty, f64.NAN)}")
+        self.define(mut g, ty, f"select.{ty} {c}, {v}, {n}")
+    }
+
+    fn cond(mut self, mut g: Gen) -> String {
+        let k = g.r.range(0..10)
+        if k < 7 {
+            let ty = pick(mut g.r, ["i32", "i64"])
+            let cc = pick(mut g.r, CC)
+            let a = self.value(mut g, ty)
+            let b = self.operand(mut g, ty, 0.6)
+            return self.define(mut g, "i32", f"icmp.{cc}.{ty} {a}, {b}")
+        }
+        if k < 8 && g.floats {
+            let ty = pick(mut g.r, ["f32", "f64"])
+            let cc = pick(mut g.r, CC[0..6])
+            let a = self.value(mut g, ty)
+            let b = self.fvalue(mut g, ty)
+            return self.define(mut g, "i32", f"fcmp.{cc}.{ty} {a}, {b}")
+        }
+        if k < 9 {
+            let a = self.cond(mut g)
+            let b = self.cond(mut g)
+            let op = pick(mut g.r, ["and", "or", "xor"])
+            return self.define(mut g, "i32", f"{op}.i32 {a}, {b}")
+        }
+        let c = self.cond(mut g)
+        self.define(mut g, "i32", f"xor.i32 {c}, 1")
+    }
+
+    fn expr(mut self, mut g: Gen, ty: str) -> String {
+        if is_int_ty(ty) {
+            let k = g.r.range(0..100)
+            if k < 45 {
+                let op = if g.r.f64() < 0.6 { pick(mut g.r, BIN) } else { pick(mut g.r, BIN[0..10]) }
+                let a = self.operand(mut g, ty, 0.1)
+                let b = self.operand(mut g, ty, 0.5)
+                return self.define(mut g, ty, f"{op}.{ty} {a}, {b}")
+            }
+            if k < 55 {
+                let op = pick(mut g.r, UN)
+                let a = self.value(mut g, ty)
+                return self.define(mut g, ty, f"{op}.{ty} {a}")
+            }
+            if k < 62 {
+                let c = self.cond(mut g)
+                let a = self.operand(mut g, ty)
+                let b = self.operand(mut g, ty)
+                return self.define(mut g, ty, f"select.{ty} {c}, {a}, {b}")
+            }
+            if k < 80 { return self.idiom(mut g, ty) }
+            if k < 88 {
+                if ty == "i32" {
+                    let a = self.value(mut g, "i64")
+                    return self.define(mut g, ty, f"trunc.i32 {a}")
+                }
+                let op = pick(mut g.r, ["sext", "zext"])
+                let a = self.value(mut g, "i32")
+                return self.define(mut g, ty, f"{op}.i64 {a}")
+            }
+            if k < 91 && g.floats {
+                let f = pick(mut g.r, ["f32", "f64"])
+                let op = pick(mut g.r, ["ftosi", "ftoui"])
+                let a = self.value(mut g, f)
+                return self.define(mut g, ty, f"{op}.{ty}.{f} {a}")
+            }
+            if k < 93 && g.floats {
+                let f = if ty == "i32" { "f32" } else { "f64" }
+                let a = self.value(mut g, f)
+                let tv = self.tame(mut g, f, a)
+                return self.define(mut g, ty, f"bits.{ty}.{f} {tv}")
+            }
+            if k < 95 && g.vectors {
+                let lanes: [str] = if ty == "i64" { ["16b", "8h", "4s", "2d"] } else { ["16b", "8h", "4s"] }
+                let lane = pick(mut g.r, lanes)
+                let max_i = match lane { "16b" => 16, "8h" => 8, "4s" => 4, _ => 2 }
+                let v = self.value(mut g, "v")
+                let idx = g.r.range(0..max_i)
+                return self.define(mut g, ty, f"vext.{ty}.{lane} {v}, {idx}")
+            }
+            if ty == "i32" { return self.cond(mut g) }
+            let a = self.value(mut g, ty)
+            let b = self.number(mut g, ty)
+            return self.define(mut g, ty, f"add.{ty} {a}, {b}")
+        }
+        if ty == "v" {
+            let k = g.r.range(0..6)
+            if k < 2 {
+                let lane = pick(mut g.r, ["16b", "8h", "4s", "2d"])
+                let t = if lane == "2d" { "i64" } else { pick(mut g.r, ["i32", "i64"]) }
+                let max_i = match lane { "16b" => 16, "8h" => 8, "4s" => 4, _ => 2 }
+                let v = self.value(mut g, "v")
+                let e = self.value(mut g, t)
+                let idx = g.r.range(0..max_i)
+                return self.define(mut g, "v", f"vins.v.{lane} {v}, {e}, {idx}")
+            }
+            if k < 3 { return self.make(mut g, "v") }
+            let op = pick(mut g.r, ["vadd", "vsub", "vand", "vor", "vxor", "vcmeq", "vcmgt"])
+            let lane = pick(mut g.r, ["16b", "8h", "4s"])
+            let a = self.value(mut g, "v")
+            let b = self.value(mut g, "v")
+            return self.define(mut g, "v", f"{op}.v.{lane} {a}, {b}")
+        }
+        let k = g.r.range(0..100)
+        if k < 45 {
+            let op = pick(mut g.r, FBIN)
+            let a = self.value(mut g, ty)
+            let b = self.fvalue(mut g, ty)
+            return self.define(mut g, ty, f"{op}.{ty} {a}, {b}")
+        }
+        if k < 60 {
+            let op = pick(mut g.r, FUN)
+            let a = self.value(mut g, ty)
+            return self.define(mut g, ty, f"{op}.{ty} {a}")
+        }
+        if k < 70 {
+            let op = pick(mut g.r, ["fma", "fms", "fnma"])
+            let a = self.value(mut g, ty)
+            let b = self.fvalue(mut g, ty)
+            let c = self.value(mut g, ty)
+            return self.define(mut g, ty, f"{op}.{ty} {a}, {b}, {c}")
+        }
+        if k < 80 {
+            let c = self.cond(mut g)
+            let a = self.value(mut g, ty)
+            let b = self.fvalue(mut g, ty)
+            return self.define(mut g, ty, f"select.{ty} {c}, {a}, {b}")
+        }
+        if k < 90 {
+            let i = pick(mut g.r, ["i32", "i64"])
+            let op = pick(mut g.r, ["sitof", "uitof"])
+            let a = self.value(mut g, i)
+            return self.define(mut g, ty, f"{op}.{ty}.{i} {a}")
+        }
+        if k < 95 {
+            if ty == "f64" {
+                let a = self.value(mut g, "f32")
+                return self.define(mut g, ty, f"fext.f64 {a}")
+            }
+            let a = self.value(mut g, "f64")
+            return self.define(mut g, ty, f"fcut.f32 {a}")
+        }
+        let i = if ty == "f32" { "i32" } else { "i64" }
+        let a = self.value(mut g, i)
+        let bv = self.define(mut g, ty, f"bits.{ty}.{i} {a}")
+        self.tame(mut g, ty, bv)
+    }
+
+    fn belongs(mut self, mut g: Gen, ty_in: str) -> String {
+        mut ty = ty_in
+        mut x = self.value(mut g, ty)
+        if g.r.f64() < 0.6 {
+            let m = pick_int(mut g.r, [15, 63, 127, 255])
+            x = self.define(mut g, ty, f"and.{ty} {x}, {m}")
+        }
+        if ty == "i32" && g.r.f64() < 0.3 {
+            ty = "i64"
+            x = self.define(mut g, "i64", f"zext.i64 {x}")
+        }
+        let starts = [0, 1, 9, 32, 48, 65, 97, g.r.range(0..200), -3]
+        let start = pick_int(mut g.r, starts)
+        let opposite = g.r.f64() < 0.4
+        mut tests: List<String> = []
+        let nt = g.r.range(2..7)
+        let off_opts = [0, 1, 2, 3, 4, 8, 16, 32, 64, g.r.range(0..80)]
+        let n_opts = [1, 2, 3, 10, 26, g.r.range(1..70)]
+        for _ in 0..nt {
+            let lo = start + pick_int(mut g.r, off_opts)
+            if g.r.f64() < 0.6 {
+                let cc = if opposite { "ne" } else { "eq" }
+                tests.push(self.define(mut g, "i32", f"icmp.{cc}.{ty} {x}, {lo}"))
+            } else {
+                let n = pick_int(mut g.r, n_opts)
+                let y = if lo != 0 { self.define(mut g, ty, f"add.{ty} {x}, {-lo}") } else { x }
+                let cc = if opposite { "ugt" } else { "ult" }
+                let lim = if opposite { n - 1 } else { n }
+                tests.push(self.define(mut g, "i32", f"icmp.{cc}.{ty} {y}, {lim}"))
+            }
+        }
+        while tests.len() > 1 {
+            let i = g.r.range(0..(tests.len() - 1))
+            let p = tests.remove(i)
+            let q = tests.remove(i)
+            let op = if opposite { "and" } else { "or" }
+            let joined = self.define(mut g, "i32", f"{op}.i32 {p}, {q}")
+            tests.insert(i, joined)
+        }
+        tests[0]
+    }
+
+    fn idiom(mut self, mut g: Gen, ty: str) -> String {
+        let n = bit_width(ty)
+        let x = self.value(mut g, ty)
+        let y = self.value(mut g, ty)
+        let k = g.r.range(0..27)
+        let a = g.r.range(0..n)
+        let b = g.r.range(0..n)
+        if k == 0 {
+            let sh = self.define(mut g, ty, f"shl.{ty} {x}, {a}")
+            let op = pick(mut g.r, ["shr", "sar", "shl"])
+            let amt = pick_int(mut g.r, [a, b])
+            return self.define(mut g, ty, f"{op}.{ty} {sh}, {amt}")
+        }
+        if k == 1 {
+            let sh = self.define(mut g, ty, f"shr.{ty} {x}, {a}")
+            let op = pick(mut g.r, ["shl", "and"])
+            let amt = pick_int(mut g.r, [a, b, 255])
+            return self.define(mut g, ty, f"{op}.{ty} {sh}, {amt}")
+        }
+        if k == 2 {
+            let sh1 = self.define(mut g, ty, f"shl.{ty} {x}, {a}")
+            let src2 = pick(mut g.r, [x, x, y])
+            let rem = if a != 0 { n - a } else { 0 }
+            let sh2 = self.define(mut g, ty, f"shr.{ty} {src2}, {rem}")
+            let op = pick(mut g.r, ["or", "add", "xor"])
+            return self.define(mut g, ty, f"{op}.{ty} {sh1}, {sh2}")
+        }
+        if k == 3 {
+            let c = self.number(mut g, ty)
+            let divop = pick(mut g.r, ["sdiv", "udiv"])
+            let q = self.define(mut g, ty, f"{divop}.{ty} {x}, {c}")
+            let m = self.define(mut g, ty, f"mul.{ty} {q}, {c}")
+            return self.define(mut g, ty, f"sub.{ty} {x}, {m}")
+        }
+        if k == 4 {
+            let op = pick(mut g.r, ["sdiv", "udiv", "srem", "urem"])
+            return self.define(mut g, ty, f"{op}.{ty} {x}, {self.number(mut g, ty)}")
+        }
+        if k == 5 {
+            let m1 = self.define(mut g, ty, f"mul.{ty} {x}, {self.number(mut g, ty)}")
+            let src = pick(mut g.r, [x, y])
+            let m2 = self.define(mut g, ty, f"mul.{ty} {src}, {self.number(mut g, ty)}")
+            let op = pick(mut g.r, ["add", "sub"])
+            return self.define(mut g, ty, f"{op}.{ty} {m1}, {m2}")
+        }
+        if k == 6 {
+            let cc = pick(mut g.r, CC)
+            let c = self.define(mut g, "i32", f"icmp.{cc}.{ty} {x}, {y}")
+            let v1 = pick(mut g.r, [x, y])
+            let v2 = pick(mut g.r, [x, y])
+            return self.define(mut g, ty, f"select.{ty} {c}, {v1}, {v2}")
+        }
+        if k == 7 {
+            let cc = pick(mut g.r, CC)
+            let k0 = pick_int(mut g.r, [0, 0, -1, 1])
+            let c = self.define(mut g, "i32", f"icmp.{cc}.{ty} {x}, {k0}")
+            let m = self.define(mut g, ty, f"neg.{ty} {x}")
+            let v1 = pick(mut g.r, [m, x])
+            let v2 = pick(mut g.r, [m, x])
+            return self.define(mut g, ty, f"select.{ty} {c}, {v1}, {v2}")
+        }
+        if k == 8 {
+            let m = self.define(mut g, ty, f"sar.{ty} {x}, {n - 1}")
+            let xo = self.define(mut g, ty, f"xor.{ty} {x}, {m}")
+            let op = pick(mut g.r, ["sub", "xor"])
+            return self.define(mut g, ty, f"{op}.{ty} {xo}, {m}")
+        }
+        if k == 9 {
+            let a1 = self.define(mut g, ty, f"and.{ty} {x}, {self.number(mut g, ty)}")
+            let src = pick(mut g.r, [x, y])
+            let a2 = self.define(mut g, ty, f"and.{ty} {src}, {self.number(mut g, ty)}")
+            let op = pick(mut g.r, ["and", "or", "xor"])
+            return self.define(mut g, ty, f"{op}.{ty} {a1}, {a2}")
+        }
+        if k == 10 {
+            let op1 = pick(mut g.r, BIN[0..3])
+            let op2 = pick(mut g.r, BIN[0..3])
+            let t = self.define(mut g, ty, f"{op1}.{ty} {x}, {self.number(mut g, ty)}")
+            return self.define(mut g, ty, f"{op2}.{ty} {t}, {self.number(mut g, ty)}")
+        }
+        if k == 11 {
+            let inv = self.define(mut g, ty, f"xor.{ty} {x}, -1")
+            let op = pick(mut g.r, ["and", "or", "xor"])
+            let src = pick(mut g.r, [x, y])
+            return self.define(mut g, ty, f"{op}.{ty} {inv}, {src}")
+        }
+        if k == 12 {
+            let c1 = self.define(mut g, "i32", f"icmp.{pick(mut g.r, CC)}.{ty} {x}, {self.number(mut g, ty)}")
+            let c2 = self.define(mut g, "i32", f"icmp.{pick(mut g.r, CC)}.{ty} {x}, {self.number(mut g, ty)}")
+            let c = self.define(mut g, "i32", f"{pick(mut g.r, ["and", "or", "xor"])}.i32 {c1}, {c2}")
+            return if ty == "i32" { c } else { self.define(mut g, ty, f"zext.i64 {c}") }
+        }
+        if k == 13 {
+            let t = self.define(mut g, ty, f"add.{ty} {x}, {self.number(mut g, ty)}")
+            let c = self.define(mut g, "i32", f"icmp.{pick(mut g.r, CC)}.{ty} {t}, {self.number(mut g, ty)}")
+            return if ty == "i32" { c } else { self.define(mut g, ty, f"sext.i64 {c}") }
+        }
+        if k == 14 {
+            let op = pick(mut g.r, ["and", "shl", "shr", "mul", "sub"])
+            let t = self.define(mut g, ty, f"{op}.{ty} {x}, {self.number(mut g, ty)}")
+            let c = self.define(mut g, "i32", f"icmp.{pick(mut g.r, CC)}.{ty} {t}, {self.number(mut g, ty)}")
+            return if ty == "i32" { c } else { self.define(mut g, ty, f"zext.i64 {c}") }
+        }
+        if k == 15 {
+            let t = if ty == "i32" { "i64" } else { "i32" }
+            mut z = if ty == "i64" {
+                self.define(mut g, t, f"trunc.i32 {x}")
+            } else {
+                self.define(mut g, t, f"{pick(mut g.r, ["sext", "zext"])}.i64 {x}")
+            }
+            z = self.define(mut g, t, f"{pick(mut g.r, BIN[0..10])}.{t} {z}, {self.operand(mut g, t, 0.7)}")
+            return if ty == "i32" {
+                self.define(mut g, ty, f"trunc.i32 {z}")
+            } else {
+                self.define(mut g, ty, f"{pick(mut g.r, ["sext", "zext"])}.i64 {z}")
+            }
+        }
+        if k == 16 {
+            let mops: [str] = ["smin", "smax", "umin", "umax"]
+            let t = self.define(mut g, ty, f"{pick(mut g.r, mops)}.{ty} {x}, {self.number(mut g, ty)}")
+            return self.define(mut g, ty, f"{pick(mut g.r, mops)}.{ty} {t}, {self.number(mut g, ty)}")
+        }
+        if k == 17 {
+            let t = self.define(mut g, ty, f"{pick(mut g.r, UN)}.{ty} {x}")
+            return self.define(mut g, ty, f"{pick(mut g.r, UN)}.{ty} {t}")
+        }
+        if k == 18 {
+            let inner = pick(mut g.r, ["and", "sub", "or", "add"])
+            let t = self.define(mut g, ty, f"{inner}.{ty} {x}, {y}")
+            let outer = pick(mut g.r, ["sub", "add"])
+            return self.define(mut g, ty, f"{outer}.{ty} {x}, {t}")
+        }
+        if k == 19 {
+            let low = self.define(mut g, ty, f"and.{ty} {x}, 255")
+            let s1 = self.define(mut g, ty, f"shl.{ty} {low}, {8 * g.r.range(0..(n / 8))}")
+            let s2 = self.define(mut g, ty, f"shr.{ty} {x}, 8")
+            let hi = self.define(mut g, ty, f"and.{ty} {s2}, 255")
+            return self.define(mut g, ty, f"or.{ty} {s1}, {hi}")
+        }
+        if k == 20 {
+            let c = self.cond(mut g)
+            let s = self.define(mut g, ty, f"select.{ty} {c}, {self.number(mut g, ty)}, {self.number(mut g, ty)}")
+            return self.define(mut g, ty, f"{pick(mut g.r, BIN[0..10])}.{ty} {s}, {self.number(mut g, ty)}")
+        }
+        if k == 21 {
+            mut z = ""
+            for i in 0..(n / 8) {
+                mut t = self.define(mut g, ty, f"shr.{ty} {x}, {8 * i}")
+                t = self.define(mut g, ty, f"and.{ty} {t}, 255")
+                t = self.define(mut g, ty, f"shl.{ty} {t}, {n - 8 - 8 * i}")
+                z = if z.is_empty() { t } else { self.define(mut g, ty, f"or.{ty} {z}, {t}") }
+            }
+            return z
+        }
+        if k == 22 {
+            let ng = self.define(mut g, ty, f"neg.{ty} {x}")
+            return self.define(mut g, ty, f"{pick(mut g.r, ["add", "sub"])}.{ty} {ng}, {y}")
+        }
+        if k == 23 {
+            let c = self.belongs(mut g, ty)
+            return if ty == "i32" { c } else { self.define(mut g, ty, f"zext.i64 {c}") }
+        }
+        if k == 24 || k == 25 {
+            mut l: List<String> = []
+            let cnt = g.r.range(3..7)
+            for _ in 0..cnt { l.push(self.operand(mut g, ty, 0.3)) }
+            while l.len() > 1 {
+                let i = g.r.range(0..(l.len() - 1))
+                mut p = l.remove(i)
+                mut q = l.remove(i)
+                if !p.starts_with("%") {
+                    let tmp = p; p = q; q = tmp
+                }
+                if !p.starts_with("%") { p = self.define(mut g, ty, f"const.{ty} {p}") }
+                let op = pick(mut g.r, ["add", "add", "sub"])
+                let v = self.define(mut g, ty, f"{op}.{ty} {p}, {q}")
+                l.insert(i, v)
+            }
+            return l[0]
+        }
+        let t = self.define(mut g, ty, f"{pick(mut g.r, ["add", "shl"])}.{ty} {x}, {a}")
+        self.define(mut g, ty, f"mul.{ty} {t}, {self.number(mut g, ty)}")
+    }
+
+    fn make_slots(mut self, mut g: Gen) {
+        let count = pick_int(mut g.r, [0, 1, 1, 2, 3])
+        let sizes = [4, 8, 8, 16, 16, 24, 32, 64]
+        let aligns = [8, 16]
+        for _ in 0..count {
+            let size = pick_int(mut g.r, sizes)
+            let v = g.fresh_val()
+            self.line(f"{v} = slot.i64 {size} align {pick_int(mut g.r, aligns)}")
+            self.slots.push(SlotEntry(v, size, "slot"))
+            if g.r.f64() < 0.2 { self.line(f"extent {v}, {size / 4}, 4") }
+            if g.r.f64() < 0.5 {
+                self.line(f"mfill {v}, {g.r.range(0..256)}, {size}")
+            } else {
+                mut at = 0
+                while at < size {
+                    let n = if size - at >= 8 && g.r.f64() < 0.7 { 8 } else { 4 }
+                    let ty = if n == 8 { "i64" } else { "i32" }
+                    let val = self.operand(mut g, ty)
+                    self.line(f"store.{ty} {val}, {v}[{at}]")
+                    at += n
+                }
+            }
+        }
+    }
+
+    fn place(mut self, mut g: Gen, size: int, write: bool) -> String? {
+        mut areas: List<SlotEntry> = []
+        for s in self.slots {
+            if s.size >= size { areas.push(s) }
+        }
+        if self.kind == "any" || (self.kind == "reads" && !write) {
+            for d in g.data {
+                if d.size >= size && !(write && d.mode == "ro") {
+                    areas.push(SlotEntry(f"@{d.name}", d.size, d.mode))
+                }
+            }
+        }
+        if areas.is_empty() { return None }
+        let chosen = areas[g.r.range(0..areas.len())]
+        let a = if chosen.name.starts_with("@") {
+            let v = g.fresh_val()
+            self.line(f"{v} = addr.i64 {chosen.name}")
+            v
+        } else {
+            chosen.name
+        }
+        mut flags = ""
+        if chosen.mode == "ro" && g.r.f64() < 0.5 { flags += " ro" }
+        if g.r.f64() < 0.2 { flags += " nt" }
+        if chosen.name.starts_with("@") && chosen.mode != "ro" && g.r.f64() < 0.5 {
+            let bare = chosen.name[1..]
+            for (idx, d) in g.data.enumerate() {
+                if d.name == bare {
+                    flags += f" tag {1 + idx}"
+                    break
+                }
+            }
+        }
+        let step = if g.r.f64() < 0.8 { size } else { 1 }
+        if g.r.f64() < 0.25 && chosen.size >= 2 * size {
+            let count = chosen.size / size
+            let bl = bit_length_int(count)
+            let mask = (1 << (bl - 1)) - 1
+            let src = self.value(mut g, "i64")
+            let i = self.define(mut g, "i64", f"and.i64 {src}, {mask}")
+            let rest = chosen.size - (mask + 1) * size
+            let at = if rest > 0 { g.r.range(0..(rest / size + 1)) * size } else { 0 }
+            if g.r.f64() < 0.3 && !chosen.name.starts_with("@") {
+                let p = self.define(mut g, "i64", f"shl.i64 {i}, {bit_length_int(size) - 1}")
+                let q = g.fresh_val()
+                self.line(f"{q} = add.i64 {a}, {p}")
+                return Some(f"{q}[{at}]{flags}")
+            }
+            return Some(f"{a}[{i}*{size}+{at}]{flags}")
+        }
+        let at = g.r.range(0..((chosen.size - size) / step + 1)) * step
+        if g.r.f64() < 0.2 {
+            let shift = g.r.range(0..(chosen.size + 1))
+            let q = g.fresh_val()
+            self.line(f"{q} = add.i64 {a}, {shift}")
+            return Some(f"{q}[{at - shift}]{flags}")
+        }
+        Some(f"{a}[{at}]{flags}")
+    }
+
+    fn grid(mut self, mut g: Gen, write: bool) -> (String, int)? {
+        mut areas: List<DataEntry> = []
+        for d in g.data {
+            if d.size >= 24 && !(write && d.mode == "ro") { areas.push(d) }
+        }
+        if areas.is_empty() || self.kind == "pure" || (write && self.kind != "any") { return None }
+        let d = areas[g.r.range(0..areas.len())]
+        let size = pick_int(mut g.r, [1, 2, 4, 8])
+        mut left = (d.size - size) / size
+        let a = g.fresh_val()
+        self.line(f"{a} = addr.i64 @{d.name}")
+        mut index: List<String> = []
+        mut bytes_: List<String> = [a]
+        let nf = g.r.range(2..5)
+        let topts = [1, 1, 2, 3, 4, 5, 8]
+        let mopts = [1, 1, 3]
+        for _ in 0..nf {
+            let times = pick_int(mut g.r, topts)
+            let most = pick_int(mut g.r, mopts)
+            if times * most > left { continue }
+            left -= times * most
+            mut v = self.value(mut g, "i64")
+            if g.r.f64() < 0.3 {
+                let v32 = self.value(mut g, "i32")
+                v = self.define(mut g, "i64", f"zext.i64 {v32}")
+            }
+            v = self.define(mut g, "i64", f"and.i64 {v}, {most}")
+            if g.r.f64() < 0.3 {
+                let k = self.define(mut g, "i64", f"mul.i64 {v}, {times * size}")
+                bytes_.push(k)
+            } else if times > 1 {
+                if (times & (times - 1)) == 0 && g.r.f64() < 0.5 {
+                    index.push(self.define(mut g, "i64", f"shl.i64 {v}, {bit_length_int(times) - 1}"))
+                } else {
+                    index.push(self.define(mut g, "i64", f"mul.i64 {v}, {times}"))
+                }
+            } else {
+                index.push(v)
+            }
+        }
+        mut rest = if g.r.f64() < 0.5 { g.r.range(0..(left + 1)) } else { 0 }
+        if !index.is_empty() {
+            if rest > 0 && g.r.f64() < 0.5 {
+                let c = self.define(mut g, "i64", f"const.i64 {rest}")
+                index.insert(g.r.range(0..(index.len() + 1)), c)
+                rest = 0
+            }
+            let idx = self.sum_addrs(mut g, mut index)
+            if g.r.f64() < 0.7 {
+                let base = self.sum_addrs(mut g, mut bytes_)
+                return Some((f"{base}[{idx}*{size}+{rest * size}]", size))
+            }
+            bytes_.push(self.define(mut g, "i64", f"mul.i64 {idx}, {size}"))
+        }
+        let base = self.sum_addrs(mut g, mut bytes_)
+        Some((f"{base}[{rest * size}]", size))
+    }
+
+    fn sum_addrs(mut self, mut g: Gen, mut l: List<String>) -> String {
+        while l.len() > 1 {
+            let i = g.r.range(0..(l.len() - 1))
+            let p = l.remove(i)
+            let q = l.remove(i)
+            let t = g.fresh_val()
+            self.line(f"{t} = add.i64 {p}, {q}")
+            l.insert(i, t)
+        }
+        l[0]
+    }
+
+    fn grids(mut self, mut g: Gen) {
+        let cnt = g.r.range(1..4)
+        for _ in 0..cnt {
+            let write = g.r.f64() < 0.4
+            let Some((p, size)) = self.grid(mut g, write) else { return }
+            let ty = if size == 8 || g.r.f64() < 0.5 { "i64" } else { "i32" }
+            let form = match size {
+                1 => pick(mut g.r, ["u8", "i8"])
+                2 => pick(mut g.r, ["u16", "i16"])
+                4 => pick(mut g.r, ["u32", "i32"])
+                _ => "i64"
+            }
+            if write {
+                let v = self.value(mut g, ty)
+                self.line(f"store.{form} {v}, {p}")
+            } else {
+                let _ = self.define(mut g, ty, f"load.{form}.{ty} {p}")
+            }
+        }
+    }
+
+    fn pick_format(self, mut g: Gen) -> str {
+        mut l: List<str> = ["u8", "i8", "u16", "i16", "u32", "i32", "i32", "i64", "i64", "i64"]
+        if g.floats {
+            for x in ["f16", "f32", "f32", "f64", "f64"] { l.push(x) }
+        }
+        if g.vectors {
+            l.push("v")
+            l.push("v")
+        }
+        pick(mut g.r, l)
+    }
+
+    fn load_op(mut self, mut g: Gen) {
+        let f = self.pick_format(mut g)
+        let Some(p) = self.place(mut g, format_size(f), false) else { return }
+        if f == "f16" || f == "f32" || f == "f64" {
+            let ty = if f == "f64" { "f64" } else { "f32" }
+            let lv = self.define(mut g, ty, f"load.{f} {p}")
+            let _ = self.tame(mut g, ty, lv)
+        } else if f == "v" {
+            let _ = self.define(mut g, "v", f"load.v {p}")
+        } else if format_size(f) <= 4 && g.r.f64() < 0.4 {
+            let _ = self.define(mut g, "i32", f"load.{f}.i32 {p}")
+        } else {
+            let _ = self.define(mut g, "i64", f"load.{f} {p}")
+        }
+    }
+
+    fn store_op(mut self, mut g: Gen) {
+        let f = self.pick_format(mut g)
+        let v = if f == "f16" || f == "f32" || f == "f64" {
+            let ty = if f == "f64" { "f64" } else { "f32" }
+            let sv = self.value(mut g, ty)
+            self.tame(mut g, ty, sv)
+        } else if f == "v" {
+            self.value(mut g, "v")
+        } else if f == "i64" {
+            self.operand(mut g, "i64", 0.2)
+        } else {
+            let ty = pick(mut g.r, ["i32", "i64"])
+            self.value(mut g, ty)
+        }
+        if let Some(p) = self.place(mut g, format_size(f), true) {
+            self.line(f"store.{f} {v}, {p}")
+        }
+    }
+
+    fn area(mut self, mut g: Gen, n: int, write: bool) -> String? {
+        mut areas: List<SlotEntry> = []
+        for s in self.slots {
+            if s.size >= n { areas.push(s) }
+        }
+        if self.kind == "any" || (self.kind == "reads" && !write) {
+            for d in g.data {
+                if d.size >= n && !(write && d.mode == "ro") {
+                    areas.push(SlotEntry(f"@{d.name}", d.size, d.mode))
+                }
+            }
+        }
+        if areas.is_empty() { return None }
+        let chosen = areas[g.r.range(0..areas.len())]
+        let base = if chosen.name.starts_with("@") {
+            let a = g.fresh_val()
+            self.line(f"{a} = addr.i64 {chosen.name}")
+            a
+        } else {
+            chosen.name
+        }
+        let at = g.r.range(0..(chosen.size - n + 1))
+        if at == 0 { return Some(base) }
+        let q = g.fresh_val()
+        self.line(f"{q} = add.i64 {base}, {at}")
+        Some(q)
+    }
+
+    fn bulk(mut self, mut g: Gen) {
+        let n = pick_int(mut g.r, [1, 2, 3, 4, 5, 7, 8, 8, 12, 16, 16, 24, 32])
+        let Some(to) = self.area(mut g, n, true) else { return }
+        mut count = f"{n}"
+        if g.r.f64() < 0.15 {
+            let src = self.value(mut g, "i64")
+            count = self.define(mut g, "i64", f"and.i64 {src}, {(1 << (bit_length_int(n) - 1)) - 1}")
+        }
+        if g.r.f64() < 0.4 {
+            let fill = self.operand(mut g, "i64", 0.7)
+            self.line(f"mfill {to}, {fill}, {count}")
+            return
+        }
+        if let Some(src) = self.area(mut g, n, false) {
+            self.line(f"mcopy {to}, {src}, {count}")
+        }
+    }
+
+    fn atomic(mut self, mut g: Gen) {
+        mut l: List<DataEntry> = []
+        for d in g.data {
+            if d.mode == "rw" && d.size >= 8 { l.push(d) }
+        }
+        if self.kind != "any" || l.is_empty() { return }
+        let d = l[g.r.range(0..l.len())]
+        mut a = g.fresh_val()
+        self.line(f"{a} = addr.i64 @{d.name}")
+        let at = 8 * g.r.range(0..(d.size / 8))
+        if at != 0 {
+            let b = g.fresh_val()
+            self.line(f"{b} = add.i64 {a}, {at}")
+            a = b
+        }
+        let k = g.r.range(0..6)
+        if k == 0 {
+            let _ = self.define(mut g, "i64", f"aload.i64 {a}")
+        } else if k == 1 {
+            let v = self.value(mut g, "i64")
+            self.line(f"astore {a}, {v}")
+        } else if k == 2 {
+            self.line("fence")
+        } else if k == 3 {
+            let v1 = self.value(mut g, "i64")
+            let v2 = self.value(mut g, "i64")
+            let _ = self.define(mut g, "i64", f"acas.i64 {a}, {v1}, {v2}")
+        } else {
+            let op = pick(mut g.r, ["aadd", "aand", "aor", "axor", "aswap"])
+            let v = self.value(mut g, "i64")
+            let _ = self.define(mut g, "i64", f"{op}.i64 {a}, {v}")
+        }
+    }
+
+    fn check(mut self, mut g: Gen) {
+        if g.total { return }
+        let k = g.r.range(0..10)
+        let site = g.r.range(1..90)
+        let ty = pick(mut g.r, ["i32", "i64"])
+        let safe = g.r.f64() < 0.8
+        if k < 3 {
+            let n = 1 << g.r.range(1..12)
+            mut x = self.value(mut g, "i64")
+            if safe { x = self.define(mut g, "i64", f"and.i64 {x}, {n - 1}") }
+            let c = g.r.range(0..4)
+            let bound = if c < 2 { f"{n}" } else if c == 2 { f"{n + 1}" } else { self.big(mut g, n) }
+            self.line(f"chkidx {x}, {bound}, site {site}")
+        } else if k < 8 {
+            let op = pick(mut g.r, ["saddt", "ssubt", "smult", "uaddt", "usubt", "umult"])
+            mut a = self.value(mut g, ty)
+            mut b = self.operand(mut g, ty, 0.6)
+            if safe {
+                let m = pick_int(mut g.r, [255, 4095, 32767])
+                a = self.define(mut g, ty, f"and.{ty} {a}, {m}")
+                if b.starts_with("%") {
+                    b = self.define(mut g, ty, f"and.{ty} {b}, {m}")
+                } else {
+                    let bv = int.parse(b) ?? 0
+                    let abs_b = if bv == int.MIN { int.MAX } else { bv.abs() }
+                    if op.starts_with("u") || op == "smult" {
+                        b = f"{abs_b & 1023}"
+                    } else if ty == "i32" && abs_b > (1 << 30) {
+                        b = "77"
+                    } else if abs_b > (1 << 62) {
+                        b = "99"
+                    }
+                }
+                if op == "usubt" { a = self.define(mut g, ty, f"or.{ty} {a}, 65536") }
+            }
+            let _ = self.define(mut g, ty, f"{op}.{ty} {a}, {b}, site {site}")
+        } else {
+            mut c = self.cond(mut g)
+            if safe {
+                let xv = self.value(mut g, "i64")
+                let x = self.define(mut g, "i64", f"and.i64 {xv}, 1023")
+                c = self.define(mut g, "i32", f"icmp.{pick(mut g.r, ["lt", "le", "ult"])}.i64 {x}, {pick_int(mut g.r, [1024, 2000])}")
+            }
+            self.line(f"chk {c}, site {site}")
+        }
+    }
+
+    fn kind_rank(k: str) -> int {
+        if k == "pure" { 0 } else if k == "reads" { 1 } else { 2 }
+    }
+
+    fn arguments(mut self, mut g: Gen, f: FuncInfo) -> List<String> {
+        mut l: List<String> = []
+        for (i, t) in f.params.enumerate() {
+            if let Some(fx) = f.fixed.get(i) {
+                l.push(f"{fx}")
+            } else if t == "i64" {
+                l.push(self.operand(mut g, t, 0.4))
+            } else if g.r.f64() < 0.3 {
+                l.push(self.make(mut g, t))
+            } else {
+                l.push(self.value(mut g, t))
+            }
+        }
+        if f.rounds && f.name != self.name && !l.is_empty() {
+            if g.r.f64() < 0.5 {
+                l[0] = f"{g.r.range(0..5)}"
+            } else {
+                let xv = self.value(mut g, "i64")
+                l[0] = self.define(mut g, "i64", f"and.i64 {xv}, 3")
+            }
+        }
+        l
+    }
+
+    fn call_op(mut self, mut g: Gen) {
+        let my_rank = Func.kind_rank(self.kind)
+        mut l: List<FuncInfo> = []
+        for f in g.funcs {
+            if Func.kind_rank(f.kind) <= my_rank && (f.total || !g.total) {
+                l.push(f)
+            }
+        }
+        if l.is_empty() || self.budget <= 0 { return }
+        let f = l[g.r.range(0..l.len())]
+        self.budget -= f.weight
+        let args = self.arguments(mut g, f).join(", ")
+        mut attr = ""
+        if f.kind != "any" && g.r.f64() < 0.7 { attr = f" {f.kind}" }
+        if f.total && g.r.f64() < 0.7 { attr += " total" }
+        let v = g.fresh_val()
+        if f.rets.is_empty() {
+            self.line(f"call @{f.name}({args}){attr}")
+            return
+        }
+        if g.r.f64() < 0.1 {
+            let p = g.fresh_val()
+            self.line(f"{p} = addr.i64 @{f.name}")
+            let sep = if args.is_empty() { "" } else { ", " }
+            self.line(f"{v} = callp.{f.rets[0]}({p}{sep}{args}){attr}")
+        } else {
+            self.line(f"{v} = call.{f.rets[0]} @{f.name}({args}){attr}")
+        }
+        self.scope.push((f.rets[0], v))
+        for i in 1..f.rets.len() {
+            if g.r.f64() < 0.7 {
+                let p = g.fresh_val()
+                self.line(f"{p} = proj.{f.rets[i]} {v}, {i}")
+                self.scope.push((f.rets[i], p))
+            }
+        }
+        let nret = f.rets.len()
+        let start = (self.scope.len() - nret).max(0)
+        for i in start..self.scope.len() {
+            let (t, x) = self.scope[i]
+            if (t == "f32" || t == "f64") && g.r.f64() < 0.3 {
+                let _ = self.tame(mut g, t, x)
+            }
+        }
+    }
+
+    fn recursive(mut self, mut g: Gen, others: [FuncInfo]) {
+        self.head(mut g)
+        if g.r.f64() < 0.3 { self.make_slots(mut g) }
+        let n = self.scope[0].1
+        let c = self.define(mut g, "i32", f"icmp.{pick(mut g.r, ["le", "lt"])}.i64 {n}, {pick_int(mut g.r, [0, 0, 1])}")
+        let out_b = g.fresh_blk()
+        let go_b = g.fresh_blk()
+        self.line(f"br {c}, {out_b}, {go_b}")
+        let _ = self.block(mut g, out_b)
+        let keep = self.scope.len()
+        let r0 = g.r.range(0..3)
+        for _ in 0..r0 { self.simple(mut g) }
+        self.results(mut g)
+        self.trim_scope(keep)
+        let _ = self.block(mut g, go_b)
+        let r1 = g.r.range(0..5)
+        for _ in 0..r1 { self.simple(mut g) }
+        if g.r.f64() < 0.3 { self.branch(mut g, 1) }
+        let kcnt = pick_int(mut g.r, [1, 1, 2])
+        for _ in 0..kcnt {
+            let f = others[g.r.range(0..others.len())]
+            let m = self.define(mut g, "i64", f"sub.i64 {n}, 1")
+            mut args = self.arguments(mut g, f)
+            if !args.is_empty() { args[0] = m }
+            for i in 1..args.len() {
+                if i < self.params.len() && f.params[i] == self.params[i] && !f.fixed.contains(i) && g.r.f64() < 0.5 {
+                    args[i] = self.scope[i].1
+                }
+            }
+            let v = g.fresh_val()
+            if !f.rets.is_empty() {
+                self.line(f"{v} = call.{f.rets[0]} @{f.name}({args.join(", ")})")
+            } else {
+                self.line(f"call @{f.name}({args.join(", ")})")
+            }
+            mut mine: List<(String, String)> = []
+            if !f.rets.is_empty() {
+                mine.push((f.rets[0], v))
+                for i in 1..f.rets.len() {
+                    let p = g.fresh_val()
+                    self.line(f"{p} = proj.{f.rets[i]} {v}, {i}")
+                    mine.push((f.rets[i], p))
+                }
+            }
+            if g.r.f64() < 0.5 && f.rets == self.rets {
+                mut rvals: List<String> = []
+                for (_, p) in mine { rvals.push(p) }
+                self.line(if rvals.is_empty() { "ret" } else { f"ret {rvals.join(", ")}" })
+                return
+            }
+            for x in mine { self.scope.push(x) }
+            let r2 = g.r.range(0..3)
+            for _ in 0..r2 { self.simple(mut g) }
+        }
+        self.results(mut g)
+    }
+
+    fn show(mut self, mut g: Gen) {
+        if self.kind != "any" { return }
+        let opts: [str] = if g.floats { ["i64", "i64", "i32", "f64", "f32"] } else { ["i64", "i64", "i32"] }
+        let ty = pick(mut g.r, opts)
+        let v = self.value(mut g, ty)
+        self.show_value(mut g, ty, v)
+    }
+
+    fn show_value(mut self, mut g: Gen, ty_in: str, v_in: String) {
+        mut ty = ty_in
+        mut v = v_in
+        if ty == "i32" { v = self.define(mut g, "i64", f"sext.i64 {v}") }
+        if ty == "f32" {
+            v = self.define(mut g, "f64", f"fext.f64 {v}")
+            ty = "f64"
+        }
+        if ty == "v" {
+            for i in 0..2 {
+                let el = self.define(mut g, "i64", f"vext.i64.2d {v}, {i}")
+                self.show_value(mut g, "i64", el)
+            }
+            return
+        }
+        if ty == "f64" {
+            let tv = self.tame(mut g, "f64", v)
+            self.line(f"callx @rt_test_print_f64({tv})")
+        } else {
+            self.line(f"callx @rt_test_print({v})")
+        }
+    }
+
+    fn related(mut self, mut g: Gen) {
+        let ty = pick(mut g.r, ["i64", "i64", "i32"])
+        mut pool: List<String> = []
+        for _ in 0..3 { pool.push(self.value(mut g, ty, false)) }
+        if g.r.f64() < 0.7 {
+            let m = pick_int(mut g.r, [3, 7, 15, 1023])
+            for i in 0..pool.len() {
+                pool[i] = self.define(mut g, ty, f"and.{ty} {pool[i]}, {m}")
+            }
+        }
+        let nmore = g.r.range(0..3)
+        let copts = [0, 1, 1, 2, -1, -1, -2, 5]
+        for _ in 0..nmore {
+            let x = pool[g.r.range(0..pool.len())]
+            let y = pool[g.r.range(0..pool.len())]
+            let c = pick_int(mut g.r, copts)
+            let exprs: [String] = [
+                f"add.{ty} {x}, {c}", f"sub.{ty} {x}, {c}", f"sub.{ty} {x}, {y}", f"add.{ty} {x}, {y}",
+                f"smin.{ty} {x}, {y}", f"smax.{ty} {x}, {y}", f"and.{ty} {x}, {y}", f"shr.{ty} {x}, 1",
+                f"sar.{ty} {x}, 1", f"urem.{ty} {x}, {y}", f"or.{ty} {x}, {y}", f"abs.{ty} {x}", f"sdiv.{ty} {x}, 2",
+            ]
+            pool.push(self.define(mut g, ty, exprs[g.r.range(0..exprs.len())]))
+        }
+        mut total = self.define(mut g, "i64", "const.i64 0")
+        mut ends: List<(String, String)> = []
+        let end = g.fresh_blk()
+        let keep = self.scope.len()
+        let steps = g.r.range(1..5)
+        let rcs = ["0", "1", "5", "10", "-1"]
+        for _ in 0..steps {
+            let a = pool[g.r.range(0..pool.len())]
+            let use_c = g.r.range(0..(pool.len() + 1)) == pool.len()
+            let b = if use_c { pick(mut g.r, rcs) } else { pool[g.r.range(0..pool.len())] }
+            mut c = self.define(mut g, "i32", f"icmp.{pick(mut g.r, CC)}.{ty} {a}, {b}")
+            if g.r.f64() < 0.2 {
+                let ea = pool[g.r.range(0..pool.len())]
+                let eb = pool[g.r.range(0..pool.len())]
+                let e = self.define(mut g, "i32", f"icmp.{pick(mut g.r, CC)}.{ty} {ea}, {eb}")
+                c = self.define(mut g, "i32", f"{pick(mut g.r, ["and", "or"])}.i32 {c}, {e}")
+            }
+            let inside = g.fresh_blk()
+            ends.push((self.label, total))
+            if g.r.f64() < 0.5 {
+                self.line(f"br {c}, {end}, {inside}")
+            } else {
+                self.line(f"br {c}, {inside}, {end}")
+            }
+            let _ = self.block(mut g, inside)
+            if g.r.f64() < 0.4 {
+                let x = pool[g.r.range(0..pool.len())]
+                let y = pool[g.r.range(0..pool.len())]
+                let opts: [String] = [f"add.{ty} {x}, 1", f"sub.{ty} {x}, 1", f"sub.{ty} {x}, {y}", f"smax.{ty} {x}, {y}"]
+                pool.push(self.define(mut g, ty, opts[g.r.range(0..opts.len())]))
+            }
+            let inner_n = g.r.range(1..4)
+            for _ in 0..inner_n {
+                mut x = pool[g.r.range(0..pool.len())]
+                let y = pool[g.r.range(0..pool.len())]
+                if g.r.f64() < 0.5 {
+                    x = self.define(mut g, ty, f"add.{ty} {x}, {pick_int(mut g.r, [1, 2, -1, -2])}")
+                }
+                let rhs = pick(mut g.r, [y, y, y, "0", "7"])
+                let k = self.define(mut g, "i32", f"icmp.{pick(mut g.r, CC)}.{ty} {x}, {rhs}")
+                let z = self.define(mut g, "i64", f"zext.i64 {k}")
+                total = self.define(mut g, "i64", f"mul.i64 {total}, 3")
+                total = self.define(mut g, "i64", f"add.i64 {total}, {z}")
+            }
+            if g.r.f64() < 0.3 && !g.total {
+                let px = pool[g.r.range(0..pool.len())]
+                let py = pool[g.r.range(0..pool.len())]
+                let m = self.define(mut g, ty, f"smax.{ty} {px}, {py}")
+                let op = pick(mut g.r, ["saddt", "ssubt", "smult"])
+                let t = self.define(mut g, ty, f"{op}.{ty} {m}, {pick_int(mut g.r, [1, 2])}, site {g.r.range(1..90)}")
+                pool.push(t)
+            }
+        }
+        ends.push((self.label, total))
+        self.line(f"jmp {end}")
+        let _ = self.block(mut g, end)
+        self.trim_scope(keep)
+        let v = g.fresh_val()
+        mut ps: List<String> = []
+        for (b, x) in ends { ps.push(f"[{b} {x}]") }
+        self.line(f"{v} = phi.i64 {ps.join(" ")}")
+        self.scope.push(("i64", v))
+    }
+
+    fn table(mut self, mut g: Gen) -> (String, String, bool) {
+        mut cands: List<(int, DataEntry)> = []
+        for (idx, d) in g.data.enumerate() {
+            if d.size >= 16 { cands.push((idx, d)) }
+        }
+        let (idx, d) = cands[g.r.range(0..cands.len())]
+        let a = g.fresh_val()
+        self.line(f"{a} = addr.i64 @{d.name}")
+        let q = g.fresh_val()
+        self.line(f"{q} = addr.i64 @lens")
+        let n = self.define(mut g, "i64", f"load.i64 {q}[{8 * idx}]")
+        (a, n, d.mode != "ro")
+    }
+
+    fn access(mut self, mut g: Gen, a: str, n: str, i: str, write: bool, val: String) -> String {
+        self.line(f"chkidx {i}, {n}, site {g.r.range(1..90)}")
+        if write && g.r.f64() < 0.3 {
+            self.line(f"store.i64 {val}, {a}[{i}*8]")
+            return val
+        }
+        let x = self.define(mut g, "i64", f"load.i64 {a}[{i}*8]")
+        let y = self.define(mut g, "i64", f"mul.i64 {val}, 31")
+        self.define(mut g, "i64", f"add.i64 {y}, {x}")
+    }
+
+    fn scan_step(mut self, mut g: Gen, x: str, c: int) -> String {
+        let op = pick(mut g.r, ["add", "saddt", "ssubt"])
+        if op == "add" { return self.define(mut g, "i64", f"add.i64 {x}, {c}") }
+        if op == "saddt" { return self.define(mut g, "i64", f"saddt.i64 {x}, {c}, site {g.r.range(1..90)}") }
+        self.define(mut g, "i64", f"ssubt.i64 {x}, {-c}, site {g.r.range(1..90)}")
+    }
+
+    fn scan(mut self, mut g: Gen) {
+        mut has_big = false
+        for d in g.data { if d.size >= 16 { has_big = true } }
+        if self.kind == "pure" || g.total || !has_big { return }
+        let (a, n, w0) = self.table(mut g)
+        let w = w0 && self.kind == "any"
+        let head = g.fresh_blk()
+        let body = g.fresh_blk()
+        let end = g.fresh_blk()
+        let i = g.fresh_val()
+        let j = g.fresh_val()
+        let acc = g.fresh_val()
+        let near = pick_int(mut g.r, [0, 0, 0, 1, 1, -1])
+        let shape = g.r.range(0..6)
+        let zero = self.define(mut g, "i64", "const.i64 0")
+        let wild = g.r.f64() < 0.15
+        mut lo0: String = "0"
+        mut hi0: String = n
+        if shape == 1 { lo0 = if !wild { f"{near.max(0)}" } else { "-1" } }
+        if shape == 2 || shape == 3 { hi0 = self.scan_step(mut g, n, -1) }
+        if shape == 4 { lo0 = f"{pick_int(mut g.r, [0, 1, 2])}" }
+        let entry = self.label
+        self.line(f"jmp {head}")
+        let _ = self.block(mut g, head)
+        let spot = self.lines.len()
+        self.lines.push("")
+        self.lines.push("")
+        self.lines.push("")
+        let keep = self.scope.len()
+        mut latch: List<(String, String, String, String)> = []
+        if shape == 0 {
+            let ccs: [str] = if wild { ["lt", "lt", "ne", "le"] } else { ["lt", "lt", "ult"] }
+            let c = self.define(mut g, "i32", f"icmp.{pick(mut g.r, ccs)}.i64 {i}, {n}")
+            self.line(f"br {c}, {body}, {end}")
+            let _ = self.block(mut g, body)
+            mut t = self.access(mut g, a, n, i, w, acc)
+            if g.r.f64() < 0.5 { t = self.access(mut g, a, n, i, w, t) }
+            let ni = self.scan_step(mut g, i, pick_int(mut g.r, [1, 1, 2, 3]))
+            latch.push((self.label, ni, j, t))
+        } else if shape == 1 {
+            let limit = if near != 0 { self.scan_step(mut g, n, -(near.abs())) } else { n }
+            let c = self.define(mut g, "i32", f"icmp.lt.i64 {i}, {limit}")
+            self.line(f"br {c}, {body}, {end}")
+            let _ = self.block(mut g, body)
+            mut t = acc
+            let pool: [int] = if wild { [-1, 0, 1, 2] } else if near > 0 { [-1, 0, 1] } else if near < 0 { [0, 1] } else { [0] }
+            let cnt = if near == 0 && !wild { 1 } else { 2 }
+            for k in g.r.sample(pool, cnt) {
+                let idx = if k != 0 { self.scan_step(mut g, i, k) } else { i }
+                t = self.access(mut g, a, n, idx, w, t)
+            }
+            let ni = self.scan_step(mut g, i, 1)
+            latch.push((self.label, ni, j, t))
+        } else if shape == 2 {
+            let cc = if wild { "le" } else { "lt" }
+            let c = self.define(mut g, "i32", f"icmp.{cc}.i64 {i}, {j}")
+            self.line(f"br {c}, {body}, {end}")
+            let _ = self.block(mut g, body)
+            mut t = self.access(mut g, a, n, i, w, acc)
+            t = self.access(mut g, a, n, j, w, t)
+            let ni = self.scan_step(mut g, i, 1)
+            let nj = self.scan_step(mut g, j, -1)
+            latch.push((self.label, ni, nj, t))
+        } else if shape == 3 {
+            let cc = pick(mut g.r, ["ge", "ge", "gt"])
+            let lim = if wild { "-1" } else { "0" }
+            let c = self.define(mut g, "i32", f"icmp.{cc}.i64 {j}, {lim}")
+            self.line(f"br {c}, {body}, {end}")
+            let _ = self.block(mut g, body)
+            let t = self.access(mut g, a, n, j, w, acc)
+            let nj = self.scan_step(mut g, j, -pick_int(mut g.r, [1, 1, 2]))
+            latch.push((self.label, i, nj, t))
+        } else if shape == 4 {
+            let cc = if !wild { "le" } else { "lt" }
+            let rhs = self.scan_step(mut g, i, pick_int(mut g.r, [2, 2, 1]))
+            let c = self.define(mut g, "i32", f"icmp.{cc}.i64 {rhs}, {n}")
+            self.line(f"br {c}, {body}, {end}")
+            let _ = self.block(mut g, body)
+            mut t = acc
+            for k in 0..2 {
+                let idx = if k != 0 { self.scan_step(mut g, i, k) } else { i }
+                t = self.access(mut g, a, n, idx, w, t)
+            }
+            let ni = self.scan_step(mut g, i, 2)
+            latch.push((self.label, ni, j, t))
+        } else {
+            let cc = if wild { "le" } else { "lt" }
+            let c = self.define(mut g, "i32", f"icmp.{cc}.i64 {i}, {j}")
+            self.line(f"br {c}, {body}, {end}")
+            let _ = self.block(mut g, body)
+            let m = if g.r.f64() < 0.6 {
+                let d = self.define(mut g, "i64", f"ssubt.i64 {j}, {i}, site {g.r.range(1..90)}")
+                let hops: [String] = [f"sdiv.i64 {d}, 2", f"shr.i64 {d}, 1", f"sar.i64 {d}, 1", f"sdiv.i64 {d}, 3"]
+                let h = self.define(mut g, "i64", hops[g.r.range(0..hops.len())])
+                let mops: [String] = [f"add.i64 {i}, {h}", f"saddt.i64 {i}, {h}, site 7"]
+                self.define(mut g, "i64", mops[g.r.range(0..mops.len())])
+            } else {
+                let d = self.define(mut g, "i64", f"saddt.i64 {i}, {j}, site {g.r.range(1..90)}")
+                let mops: [String] = [f"sdiv.i64 {d}, 2", f"shr.i64 {d}, 1"]
+                self.define(mut g, "i64", mops[g.r.range(0..mops.len())])
+            }
+            self.line(f"chkidx {m}, {n}, site {g.r.range(1..90)}")
+            let x = self.define(mut g, "i64", f"load.i64 {a}[{m}*8]")
+            let cmp_v = self.value(mut g, "i64")
+            let cv = self.define(mut g, "i32", f"icmp.lt.i64 {x}, {cmp_v}")
+            let up = g.fresh_blk()
+            let down = g.fresh_blk()
+            self.line(f"br {cv}, {up}, {down}")
+            let _ = self.block(mut g, up)
+            let up_i = self.scan_step(mut g, m, 1)
+            latch.push((up, up_i, j, acc))
+            self.line(f"jmp {head}")
+            let _ = self.block(mut g, down)
+            let dn_j = if !wild { m } else { self.scan_step(mut g, m, -1) }
+            let dn_acc = self.define(mut g, "i64", f"add.i64 {acc}, {m}")
+            latch.push((down, i, dn_j, dn_acc))
+        }
+        self.line(f"jmp {head}")
+        mut pi: List<String> = [f"[{entry} {lo0}]"]
+        mut pj: List<String> = [f"[{entry} {hi0}]"]
+        mut pa: List<String> = [f"[{entry} {zero}]"]
+        for (b, xi, xj, xa) in latch {
+            pi.push(f"[{b} {xi}]")
+            pj.push(f"[{b} {xj}]")
+            pa.push(f"[{b} {xa}]")
+        }
+        self.lines[spot] = f"  {i} = phi.i64 {pi.join(" ")}"
+        self.lines[spot + 1] = f"  {j} = phi.i64 {pj.join(" ")}"
+        self.lines[spot + 2] = f"  {acc} = phi.i64 {pa.join(" ")}"
+        let _ = self.block(mut g, end)
+        self.trim_scope(keep)
+        self.scope.push(("i64", i))
+        self.scope.push(("i64", acc))
+    }
+
+    fn walk_run(mut self, mut g: Gen, p: str, n: str, guard: int?, size: int, write_in: bool) {
+        let write = write_in && self.kind == "any" && g.r.f64() < 0.4
+        let head = g.fresh_blk()
+        let body = g.fresh_blk()
+        let end = g.fresh_blk()
+        let latch = g.fresh_blk()
+        let i = g.fresh_val()
+        let i2 = g.fresh_val()
+        let acc = g.fresh_val()
+        let acc2 = g.fresh_val()
+        let form = match size {
+            1 => pick(mut g.r, ["u8", "i8"])
+            2 => pick(mut g.r, ["u16", "i16"])
+            4 => "i32"
+            _ => "i64"
+        }
+        mut t = self.value(mut g, "i64")
+        let zero = self.define(mut g, "i64", "const.i64 0")
+        if form.starts_with("u") {
+            let mask = (u64(1) << (8 * size)) - 1
+            t = self.define(mut g, "i64", f"and.i64 {t}, {mask}")
+        }
+        let entry = self.label
+        self.line(f"jmp {head}")
+        let _ = self.block(mut g, head)
+        let spot = self.lines.len()
+        self.lines.push("")
+        self.lines.push("")
+        let keep = self.scope.len()
+        let c = self.define(mut g, "i32", f"icmp.lt.i64 {i}, {n}")
+        self.line(f"br {c}, {body}, {end}")
+        let _ = self.block(mut g, body)
+        let find = g.r.f64() < 0.5
+        mut ways: List<(String, String)> = []
+        if let Some(gv) = guard {
+            let inside = g.fresh_blk()
+            let gc = self.define(mut g, "i32", f"icmp.lt.i64 {i}, {gv}")
+            self.line(f"br {gc}, {inside}, {latch}")
+            ways.push((self.label, acc))
+            let _ = self.block(mut g, inside)
+        }
+        let x = self.define(mut g, "i64", f"load.{form} {p}[{i}*{size}]")
+        mut left = ""
+        if find {
+            let out_b = g.fresh_blk()
+            let fc = self.define(mut g, "i32", f"icmp.eq.i64 {x}, {t}")
+            self.line(f"br {fc}, {end}, {out_b}")
+            left = self.label
+            let _ = self.block(mut g, out_b)
+        }
+        let y = self.define(mut g, "i64", f"{pick(mut g.r, ["add", "add", "xor", "smax"])}.i64 {acc}, {x}")
+        if write {
+            let wc = self.define(mut g, "i32", f"icmp.{pick(mut g.r, ["gt", "ne", "lt"])}.i64 {x}, {pick_int(mut g.r, [0, 1, 100])}")
+            if g.r.f64() < 0.5 {
+                let there = g.fresh_blk()
+                let on = g.fresh_blk()
+                self.line(f"br {wc}, {there}, {on}")
+                let _ = self.block(mut g, there)
+                self.line(f"store.{form} {t}, {p}[{i}*{size}]")
+                self.line(f"jmp {on}")
+                let _ = self.block(mut g, on)
+            } else {
+                self.line(f"store.{form} {y}, {p}[{i}*{size}]")
+            }
+        }
+        self.line(f"jmp {latch}")
+        ways.push((self.label, y))
+        let _ = self.block(mut g, latch)
+        mut ws: List<String> = []
+        for (b, v) in ways { ws.push(f"[{b} {v}]") }
+        self.line(f"{acc2} = phi.i64 {ws.join(" ")}")
+        self.line(f"{i2} = add.i64 {i}, 1")
+        self.line(f"jmp {head}")
+        self.lines[spot] = f"  {i} = phi.i64 [{entry} 0] [{latch} {i2}]"
+        self.lines[spot + 1] = f"  {acc} = phi.i64 [{entry} {zero}] [{latch} {acc2}]"
+        let _ = self.block(mut g, end)
+        self.trim_scope(keep)
+        let at = g.fresh_val()
+        let sum_v = g.fresh_val()
+        let o1 = if find { f" [{left} {i}]" } else { "" }
+        let o2 = if find { f" [{left} {acc}]" } else { "" }
+        self.line(f"{at} = phi.i64 [{head} {i}]{o1}")
+        self.line(f"{sum_v} = phi.i64 [{head} {acc}]{o2}")
+        self.found.push(("i64", at))
+        self.found.push(("i64", sum_v))
+    }
+
+    fn runs(mut self, mut g: Gen) {
+        let size = pick_int(mut g.r, [1, 1, 2, 4, 8])
+        mut areas: List<DataEntry> = []
+        for d in g.data { if d.size >= 16 { areas.push(d) } }
+        if self.kind == "pure" || areas.is_empty() { return }
+        let small = areas[g.r.range(0..areas.len())]
+        let large = areas[g.r.range(0..areas.len())]
+        let a = g.fresh_val()
+        self.line(f"{a} = addr.i64 @{small.name}")
+        let b = g.fresh_val()
+        self.line(f"{b} = addr.i64 @{large.name}")
+        let k = small.size / size
+        let k2 = large.size / size
+        let keep = self.scope.len()
+        let nv0 = self.value(mut g, "i64")
+        mut n = self.define(mut g, "i64", f"and.i64 {nv0}, {pick_int(mut g.r, [15, 63, 255])}")
+        if g.r.f64() < 0.2 {
+            n = self.define(mut g, "i64", f"const.i64 {g.r.range(0..(2 * k + 1))}")
+        }
+        let yes = g.fresh_blk()
+        let no = g.fresh_blk()
+        let end = g.fresh_blk()
+        let c = self.define(mut g, "i32", f"icmp.{pick(mut g.r, ["le", "ule"])}.i64 {n}, {k}")
+        self.line(f"br {c}, {yes}, {no}")
+        let inner = self.scope.len()
+        let _ = self.block(mut g, yes)
+        if g.r.f64() < 0.7 { self.line(f"extent {a}, {n}, {size}") }
+        if g.r.f64() < 0.3 { self.walk_run(mut g, a, n, None, size, small.mode != "ro") }
+        let one = self.label
+        self.line(f"jmp {end}")
+        self.trim_scope(inner)
+        let _ = self.block(mut g, no)
+        if g.r.f64() < 0.4 { self.walk_run(mut g, a, n, Some(k), size, small.mode != "ro") }
+        let m = self.define(mut g, "i64", f"smin.i64 {n}, {k2}")
+        if g.r.f64() < 0.7 { self.line(f"extent {b}, {m}, {size}") }
+        let two = self.label
+        self.line(f"jmp {end}")
+        self.trim_scope(inner)
+        self.found = []
+        let _ = self.block(mut g, end)
+        let p = g.fresh_val()
+        let l = g.fresh_val()
+        self.line(f"{p} = phi.i64 [{one} {a}] [{two} {b}]")
+        self.line(f"{l} = phi.i64 [{one} {n}] [{two} {m}]")
+        if g.r.f64() < 0.7 { self.line(f"extent {p}, {l}, {size}") }
+        let may = small.mode != "ro" && large.mode != "ro"
+        let wn = g.r.range(1..3)
+        for _ in 0..wn {
+            let way = g.r.range(0..4)
+            if way < 2 {
+                self.walk_run(mut g, p, l, None, size, may)
+            } else if way == 2 {
+                self.walk_run(mut g, a, n, Some(k), size, small.mode != "ro")
+            } else {
+                self.walk_run(mut g, b, n, Some(k2), size, large.mode != "ro")
+            }
+        }
+        self.trim_scope(keep)
+        for x in self.found { self.scope.push(x) }
+        self.found = []
+    }
+
+    fn nearby(mut self, mut g: Gen) {
+        mut has_big = false
+        for d in g.data { if d.size >= 16 { has_big = true } }
+        if self.kind == "pure" || g.total || !has_big { return }
+        let (a, n, w0) = self.table(mut g)
+        let w = w0 && self.kind == "any"
+        let base: String? = if g.r.f64() < 0.4 {
+            None
+        } else {
+            let bv = self.value(mut g, "i64")
+            Some(self.define(mut g, "i64", f"and.i64 {bv}, {pick_int(mut g.r, [1, 1, 3])}"))
+        }
+        mut t = self.value(mut g, "i64")
+        let patterns: [[int]] = [[0, 1], [1, 0], [0, 1, 2], [2, 0, 1], [0, 1, 2, 3], [0, 3]]
+        let pat = patterns[g.r.range(0..patterns.len())]
+        for k in pat {
+            let i = match base {
+                Some(b) => if k != 0 { self.define(mut g, "i64", f"add.i64 {b}, {k}") } else { b }
+                None => self.define(mut g, "i64", f"const.i64 {k}")
+            }
+            t = self.access(mut g, a, n, i, w, t)
+            if g.r.f64() < 0.15 { self.show(mut g) }
+        }
+    }
+
+    fn pick_type(self, mut g: Gen) -> str {
+        mut l: List<str> = ["i64", "i64", "i64", "i64", "i64", "i32", "i32", "i32", "i32"]
+        if g.floats {
+            l.push("f64")
+            l.push("f64")
+            l.push("f32")
+        }
+        if g.vectors { l.push("v") }
+        pick(mut g.r, l)
+    }
+
+    fn simple(mut self, mut g: Gen) {
+        let k = g.r.range(0..100)
+        if k < 50 {
+            let _ = self.expr(mut g, self.pick_type(mut g))
+        } else if k < 64 && !self.cells.is_empty() {
+            let idx = g.r.range(0..self.cells.len())
+            let ty = self.cells[idx].ty
+            self.cells[idx].val = self.expr(mut g, ty)
+        } else if k < 67 {
+            self.grids(mut g)
+        } else if k < 74 {
+            self.load_op(mut g)
+        } else if k < 84 {
+            self.store_op(mut g)
+        } else if k < 87 {
+            self.bulk(mut g)
+        } else if k < 93 {
+            self.check(mut g)
+        } else if k < 96 {
+            self.call_op(mut g)
+        } else if k < 97 {
+            self.atomic(mut g)
+        } else {
+            self.show(mut g)
+        }
+    }
+
+    fn body(mut self, mut g: Gen, n: int, depth: int) {
+        let keep = self.scope.len()
+        for _ in 0..n {
+            if self.dead { break }
+            let k = g.r.range(0..100)
+            if depth <= 0 || k < 72 { self.simple(mut g) }
+            else if k < 84 { self.branch(mut g, depth) }
+            else if k < 92 { self.loop_stmt(mut g, depth) }
+            else if k < 95 { self.switch_stmt(mut g, depth) }
+            else if k < 97 && !self.loops.is_empty() { self.leave(mut g) }
+            else if k < 98 { self.early(mut g) }
+            else if k < 99 { self.panic_op(mut g) }
+            else { self.simple(mut g) }
+        }
+        self.trim_scope(keep)
+    }
+
+    fn merge(mut self, mut g: Gen, ways: [(String, List<(String, String, String)>)], label: str) {
+        let _ = self.block(mut g, label)
+        self.dead = ways.is_empty()
+        if self.dead { return }
+        let ncells = ways[0].1.len()
+        mut next_cells: List<CellEntry> = []
+        for idx in 0..ncells {
+            let cname = ways[0].1[idx].0
+            let ty = ways[0].1[idx].1
+            let first_val = ways[0].1[idx].2
+            mut all_same = true
+            mut ps: List<String> = []
+            for (b, cs) in ways {
+                if cs[idx].2 != first_val { all_same = false }
+                ps.push(f"[{b} {cs[idx].2}]")
+            }
+            if all_same && g.r.f64() < 0.8 {
+                next_cells.push(CellEntry(cname, ty, first_val))
+            } else {
+                let v = g.fresh_val()
+                self.line(f"{v} = phi.{ty} {ps.join(" ")}")
+                next_cells.push(CellEntry(cname, ty, v))
+            }
+        }
+        self.cells = next_cells
+    }
+
+    fn finish(mut self, mut g: Gen, ways: [(String, List<(String, String, String)>)], end: str) {
+        if !ways.is_empty() {
+            self.merge(mut g, ways, end)
+        } else {
+            self.dead = true
+        }
+    }
+
+    fn branch(mut self, mut g: Gen, depth: int) {
+        let c = self.cond(mut g)
+        let yes = g.fresh_blk()
+        let no = g.fresh_blk()
+        let end = g.fresh_blk()
+        let other = g.r.f64() < 0.6
+        mut ways: List<(String, List<(String, String, String)>)> = []
+        let before = pack_cells(self.cells)
+        if !other {
+            ways.push((self.label, before))
+            if g.r.f64() < 0.5 {
+                self.line(f"br {c}, {yes}, {end}")
+            } else {
+                self.line(f"br {c}, {end}, {yes}")
+            }
+        } else {
+            self.line(f"br {c}, {yes}, {no}")
+        }
+        let lbls: [String] = if other { [yes, no] } else { [yes] }
+        for lbl in lbls {
+            let _ = self.block(mut g, lbl)
+            self.cells = unpack_cells(before)
+            self.body(mut g, g.r.range(0..5), depth - 1)
+            if !self.dead {
+                ways.push((self.label, pack_cells(self.cells)))
+                self.line(f"jmp {end}")
+            }
+            self.dead = false
+        }
+        self.finish(mut g, ways, end)
+    }
+
+    fn loop_stmt(mut self, mut g: Gen, depth: int) {
+        if self.loops.len() >= 3 { return }
+        let head = g.fresh_blk()
+        let inner = g.fresh_blk()
+        let end = g.fresh_blk()
+        let rounds = pick_int(mut g.r, [1, 2, 3, 5, 8])
+        let entry = self.label
+        self.line(f"jmp {head}")
+        let _ = self.block(mut g, head)
+        let before = clone_cells(self.cells)
+        let step = pick_int(mut g.r, [1, 1, 1, 2, 3])
+        let i = g.fresh_val()
+        let nxt = g.fresh_val()
+        mut start_s = if g.r.f64() < 0.2 { self.number(mut g, "i64") } else { f"{pick_int(mut g.r, [0, 0, 1, -3])}" }
+        let s_int = int.parse(start_s) ?? 0
+        mut limit_int = s_int +% (rounds * step)
+        if limit_int < s_int {
+            start_s = "0"
+            limit_int = rounds * step
+        }
+        let i_spot = self.lines.len()
+        self.lines.push("")
+        mut c_spots: List<(int, String, String, String)> = []
+        for idx in 0..before.len() {
+            let p = g.fresh_val()
+            c_spots.push((self.lines.len(), p, before[idx].ty, before[idx].val))
+            self.lines.push("")
+            self.cells[idx].val = p
+        }
+        self.scope.push(("i64", i))
+        let keep = self.scope.len()
+        let latch_blk = g.fresh_blk()
+        let shape = g.r.range(0..3)
+        let saved_budget = self.budget
+        self.budget = self.budget / rounds.max(1)
+        mut out_ways: List<(String, List<(String, String, String)>)> = []
+        if shape < 2 {
+            let cc = if step == 1 { pick(mut g.r, ["lt", "ne"]) } else { "lt" }
+            let c = g.fresh_val()
+            self.line(f"{c} = icmp.{cc}.i64 {i}, {limit_int}")
+            self.line(f"br {c}, {inner}, {end}")
+            out_ways.push((self.label, pack_cells(self.cells)))
+            let _ = self.block(mut g, inner)
+        }
+        self.loops.push(LoopCtx(latch_blk, end, [], out_ways))
+        self.body(mut g, g.r.range(1..6), depth - 1)
+        let mut_top = self.loops.len() - 1
+        if !self.dead {
+            self.loops[mut_top].back.push((self.label, pack_cells(self.cells)))
+            self.line(f"jmp {latch_blk}")
+        }
+        let ctx = self.loops.pop() ?? LoopCtx(latch_blk, end, [], [])
+        mut back_lbl = ""
+        mut final_out = ctx.out
+        if !ctx.back.is_empty() {
+            self.merge(mut g, ctx.back, ctx.latch)
+            self.line(f"{nxt} = add.i64 {i}, {step}")
+            back_lbl = self.label
+            if shape == 2 {
+                let c = g.fresh_val()
+                self.line(f"{c} = icmp.lt.i64 {nxt}, {limit_int}")
+                self.line(f"br {c}, {head}, {end}")
+                final_out.push((self.label, pack_cells(self.cells)))
+            } else {
+                self.line(f"jmp {head}")
+            }
+        }
+        let back_i = if !back_lbl.is_empty() { f" [{back_lbl} {nxt}]" } else { "" }
+        self.lines[i_spot] = f"  {i} = phi.i64 [{entry} {start_s}]{back_i}"
+        for (idx, (at, p, ty, v)) in c_spots.enumerate() {
+            let back_v = if !back_lbl.is_empty() { f" [{back_lbl} {self.cells[idx].val}]" } else { "" }
+            self.lines[at] = f"  {p} = phi.{ty} [{entry} {v}]{back_v}"
+        }
+        self.budget = saved_budget / 2
+        self.dead = false
+        self.trim_scope(keep)
+        self.finish(mut g, final_out, end)
+    }
+
+    fn leave(mut self, mut g: Gen) {
+        let idx = g.r.range(0..self.loops.len())
+        let way = g.r.f64() < 0.5
+        let c = self.cond(mut g)
+        let out_b = g.fresh_blk()
+        let stay = g.fresh_blk()
+        self.line(f"br {c}, {out_b}, {stay}")
+        let _ = self.block(mut g, out_b)
+        if way {
+            self.loops[idx].out.push((out_b, pack_cells(self.cells)))
+            self.line(f"jmp {self.loops[idx].end}")
+        } else {
+            self.loops[idx].back.push((out_b, pack_cells(self.cells)))
+            self.line(f"jmp {self.loops[idx].latch}")
+        }
+        let _ = self.block(mut g, stay)
+    }
+
+    fn early(mut self, mut g: Gen) {
+        let c = self.cond(mut g)
+        let out_b = g.fresh_blk()
+        let stay = g.fresh_blk()
+        self.line(f"br {c}, {out_b}, {stay}")
+        let _ = self.block(mut g, out_b)
+        let keep = self.scope.len()
+        self.results(mut g)
+        self.trim_scope(keep)
+        let _ = self.block(mut g, stay)
+    }
+
+    fn panic_op(mut self, mut g: Gen) {
+        if g.total { return }
+        let v = self.value(mut g, "i64")
+        let c = self.define(mut g, "i32", f"icmp.eq.i64 {v}, {rand_bits(mut g.r, 40)}")
+        let out_b = g.fresh_blk()
+        let stay = g.fresh_blk()
+        self.line(f"br {c}, {out_b}, {stay}")
+        let _ = self.block(mut g, out_b)
+        if self.kind == "any" && g.r.f64() < 0.5 {
+            let pv = self.value(mut g, "i64")
+            self.line(f"call @panic({pv}) noret cold")
+            self.line("unreachable")
+        } else {
+            self.line(f"trap site {g.r.range(1..90)}")
+        }
+        let _ = self.block(mut g, stay)
+    }
+
+    fn switch_stmt(mut self, mut g: Gen, depth: int) {
+        let xv = self.value(mut g, "i64")
+        let x = self.define(mut g, "i64", f"{pick(mut g.r, ["and", "urem"])}.i64 {xv}, {pick_int(mut g.r, [3, 7, 5, 15])}")
+        mut ways: List<(String, List<(String, String, String)>)> = []
+        let before = pack_cells(self.cells)
+        let end = g.fresh_blk()
+        let nl = g.r.range(1..5)
+        mut labels: List<String> = []
+        for _ in 0..nl { labels.push(g.fresh_blk()) }
+        let case_pool = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        let cases = g.r.sample(case_pool, g.r.range(1..8))
+        mut targets: List<String> = []
+        for l in labels { targets.push(l) }
+        targets.push(end)
+        let other = targets[g.r.range(0..targets.len())]
+        if other == end { ways.push((self.label, before)) }
+        mut pairs: List<(int, String)> = []
+        mut pstr: List<String> = []
+        for k in cases {
+            let t = targets[g.r.range(0..targets.len())]
+            pairs.push((k, t))
+            if t == end { ways.push((self.label, before)) }
+            pstr.push(f"[{k} {t}]")
+        }
+        self.line(f"switch {x}, {other} {pstr.join(" ")}")
+        for b in labels {
+            mut used = b == other
+            for (_, t) in pairs { if t == b { used = true } }
+            if !used { continue }
+            let _ = self.block(mut g, b)
+            self.cells = unpack_cells(before)
+            self.body(mut g, g.r.range(0..3), depth - 1)
+            if !self.dead {
+                ways.push((self.label, pack_cells(self.cells)))
+                self.line(f"jmp {end}")
+            }
+            self.dead = false
+        }
+        self.finish(mut g, ways, end)
+    }
+
+    fn results(mut self, mut g: Gen) {
+        mut l: List<String> = []
+        for t in self.rets {
+            mut v = self.value(mut g, t)
+            if t == "f32" || t == "f64" { v = self.tame(mut g, t, v) }
+            l.push(v)
+        }
+        self.line(if l.is_empty() { "ret" } else { f"ret {l.join(", ")}" })
+    }
+
+    fn head(mut self, mut g: Gen) {
+        let _ = self.block(mut g)
+        for (i, t) in self.params.enumerate() {
+            let v = g.fresh_val()
+            self.line(f"{v} = param.{t} {i}")
+            self.scope.push((t, v))
+        }
+    }
+
+    fn top(mut self, mut g: Gen) {
+        let k = g.r.range(0..100)
+        if g.r.f64() < g.facts {
+            if k < 60 { self.related(mut g) }
+            else if k < 90 { self.scan(mut g) }
+            else { self.nearby(mut g) }
+        } else if k < 6 { self.runs(mut g) }
+        else if k < 55 { self.simple(mut g) }
+        else if k < 72 { self.branch(mut g, 3) }
+        else if k < 88 { self.loop_stmt(mut g, 3) }
+        else if k < 93 { self.switch_stmt(mut g, 2) }
+        else if k < 96 { self.early(mut g) }
+        else { self.panic_op(mut g) }
+    }
+
+    fn structured(mut self, mut g: Gen, size: int) {
+        self.head(mut g)
+        self.make_slots(mut g)
+        let nc = g.r.range(1..6)
+        for i in 0..nc {
+            let t = self.pick_type(mut g)
+            let v = self.value(mut g, t)
+            self.cells.push(CellEntry(f"c{i}", t, v))
+        }
+        for _ in 0..size {
+            if !self.dead { self.top(mut g) }
+        }
+        if !self.dead { self.results(mut g) }
+    }
+
+    fn finish_block(mut self, mut g: Gen, to: [String]) {
+        if to.is_empty() {
+            self.results(mut g)
+        } else if to.len() == 1 {
+            self.line(f"jmp {to[0]}")
+        } else if to.len() == 2 {
+            let c = if g.r.f64() < 0.2 { self.value(mut g, "i32") } else { self.cond(mut g) }
+            self.line(f"br {c}, {to[0]}, {to[1]}")
+        } else {
+            let xv = self.value(mut g, "i64")
+            let x = self.define(mut g, "i64", f"and.i64 {xv}, 7")
+            let ks = g.r.sample([0, 1, 2, 3, 4, 5, 6, 7, 8], to.len() - 1)
+            mut ps: List<String> = []
+            for i in 0..(to.len() - 1) {
+                ps.push(f"[{ks[i]} {to[i + 1]}]")
+            }
+            self.line(f"switch {x}, {to[0]} {ps.join(" ")}")
+        }
+    }
+
+    fn graph(mut self, mut g: Gen, count: int) {
+        self.head(mut g)
+        self.make_slots(mut g)
+        for _ in 0..4 { let _ = self.expr(mut g, self.pick_type(mut g)) }
+        let entry = self.label
+        mut names: List<String> = []
+        for _ in 0..count { names.push(g.fresh_blk()) }
+        let stop = g.fresh_blk()
+        let fuel = pick_int(mut g.r, [6, 12, 20])
+        mut ends = Map<str, List<String>>()
+        for b in names {
+            let k = g.r.range(0..100)
+            mut t: List<String> = []
+            for _ in 0..5 { t.push(names[g.r.range(0..names.len())]) }
+            if k < 60 { ends[b] = [t[0], t[1]] }
+            else if k < 85 { ends[b] = [t[0]] }
+            else if k < 93 {
+                let take_n = g.r.range(3..6)
+                mut sub: List<String> = []
+                for j in 0..take_n { sub.push(t[j]) }
+                ends[b] = sub
+            } else { ends[b] = [] }
+        }
+        ends[entry] = [names[0]]
+
+        mut order: List<String> = []
+        mut seen = Set<str>()
+        dfs_order(entry, ends, mut seen, mut order)
+        order.reverse()
+        mut num = Map<str, int>()
+        for (i, b) in order.enumerate() { num[b] = i }
+        mut gates = Map<str, (String, String)>()
+        for b in order {
+            mut nl: List<String> = []
+            for t in ends[b] {
+                if (num.get(t) ?? 0) <= (num.get(b) ?? 0) {
+                    let gn = g.fresh_blk()
+                    gates[gn] = (b, t)
+                    nl.push(gn)
+                } else {
+                    nl.push(t)
+                }
+            }
+            ends[b] = nl
+        }
+        for (gn, (_, t)) in gates {
+            ends[gn] = [t, stop]
+        }
+        ends[stop] = []
+
+        mut preds = Map<str, List<String>>()
+        mut reach: List<String> = [entry]
+        mut todo: List<String> = [entry]
+        while !todo.is_empty() {
+            let b = todo.pop() ?? entry
+            for t in ends.get(b) ?? [] {
+                if !preds.contains(t) { preds[t] = [] }
+                preds[t].push(b)
+                if !reach.contains(t) {
+                    reach.push(t)
+                    todo.push(t)
+                }
+            }
+        }
+        let dom = compute_idom(entry, reach, preds)
+        mut kids = Map<str, List<String>>()
+        for b in reach {
+            if b != entry {
+                let p = dom[b]
+                if !kids.contains(p) { kids[p] = [] }
+                kids[p].push(b)
+            }
+        }
+
+        mut texts = Map<str, List<String>>()
+        mut avail = Map<str, List<(String, String)>>()
+        mut fuels = Map<str, String>()
+        mut phis: List<(String, int, String, String, bool)> = []
+        texts[entry] = self.lines
+        let base = self.scope
+        self.fill_graph(mut g, entry, entry, stop, fuel, base, "", ends, preds, gates, kids, mut texts, mut avail, mut fuels, mut phis)
+
+        for (b, at, v, ty, is_fuel) in phis {
+            mut l: List<String> = []
+            mut known = Map<str, String>()
+            for p in preds.get(b) ?? [] {
+                let x = if is_fuel {
+                    fuels[p]
+                } else if let Some(kv) = known.get(p) {
+                    kv
+                } else {
+                    mut cands: List<String> = []
+                    for (t, w) in avail.get(p) ?? [] {
+                        if t == ty { cands.push(w) }
+                    }
+                    if !cands.is_empty() {
+                        cands[g.r.range(0..cands.len())]
+                    } else {
+                        let nv = g.fresh_val()
+                        if ty == "v" {
+                            let yv = g.fresh_val()
+                            texts[entry].insert(1, f"  {nv} = vsplat.v.16b {yv}")
+                            texts[entry].insert(1, f"  {yv} = const.i64 0")
+                        } else {
+                            texts[entry].insert(1, f"  {nv} = const.{ty} 0")
+                        }
+                        for (q, _) in avail {
+                            avail[q].push((ty, nv))
+                        }
+                        nv
+                    }
+                }
+                known[p] = x
+                l.push(f"[{p} {x}]")
+            }
+            texts[b][at] = f"  {v} = phi.{ty} {l.join(" ")}"
+        }
+        mut flat: List<String> = []
+        for x in texts[entry] { flat.push(x) }
+        for b in reach {
+            if b != entry {
+                for x in texts[b] { flat.push(x) }
+            }
+        }
+        self.lines = flat
+    }
+
+    fn fill_graph(
+        mut self,
+        mut g: Gen,
+        b: str,
+        entry: str,
+        stop: str,
+        fuel: int,
+        scope_in: [(String, String)],
+        have_in: str,
+        ends: Map<str, List<String>>,
+        preds: Map<str, List<String>>,
+        gates: Map<str, (String, String)>,
+        kids: Map<str, List<String>>,
+        mut texts: Map<str, List<String>>,
+        mut avail: Map<str, List<(String, String)>>,
+        mut fuels: Map<str, String>,
+        mut phis: List<(String, int, String, String, bool)>
+    ) {
+        mut sc: List<(String, String)> = []
+        for x in scope_in { sc.push(x) }
+        self.scope = sc
+        self.label = b
+        mut have = f"{have_in}"
+        if b != entry {
+            self.lines = [f"{b}:"]
+            let p = preds.get(b) ?? []
+            if p.len() > 1 {
+                have = g.fresh_val()
+                phis.push((b, self.lines.len(), have, "i64", true))
+                self.lines.push("")
+                let nphi = g.r.range(0..4)
+                for _ in 0..nphi {
+                    let ty = self.pick_type(mut g)
+                    let v = g.fresh_val()
+                    phis.push((b, self.lines.len(), v, ty, false))
+                    self.lines.push("")
+                    self.scope.push((ty, v))
+                }
+            }
+            if b == stop {
+                self.results(mut g)
+            } else if let Some((_, tgt)) = gates.get(b) {
+                let n = g.fresh_val()
+                let c = g.fresh_val()
+                self.line(f"{n} = sub.i64 {have}, 1")
+                self.line(f"{c} = icmp.gt.i64 {n}, 0")
+                self.line(f"br {c}, {tgt}, {stop}")
+                have = n
+            } else {
+                let ns = g.r.range(0..5)
+                for _ in 0..ns { self.simple(mut g) }
+                self.finish_block(mut g, ends.get(b) ?? [])
+            }
+            texts[b] = self.lines
+        } else {
+            have = g.fresh_val()
+            texts[entry].push(f"  {have} = const.i64 {fuel}")
+            texts[entry].push(f"  jmp {(ends[entry])[0]}")
+        }
+        mut av: List<(String, String)> = []
+        for x in self.scope { av.push(x) }
+        avail[b] = av
+        fuels[b] = have
+        for k in kids.get(b) ?? [] {
+            self.fill_graph(mut g, k, entry, stop, fuel, av, have, ends, preds, gates, kids, mut texts, mut avail, mut fuels, mut phis)
+        }
+    }
+
+    fn info(self) -> FuncInfo {
+        FuncInfo(self.name, self.params, self.rets, self.kind, self.attr, self.total, self.weight, self.rounds, self.fixed)
+    }
+
+    fn text(self) -> String {
+        f"func @{self.name}({self.params.join(", ")}) -> ({self.rets.join(", ")}){self.attr} {{\n{self.lines.join("\n")}\n}}"
+    }
+}
+
+fn dfs_order(b: str, ends: Map<str, List<String>>, mut seen: Set<str>, mut order: List<String>) {
+    seen.insert(b)
+    for t in ends.get(b) ?? [] {
+        if !seen.contains(t) {
+            dfs_order(t, ends, mut seen, mut order)
+        }
+    }
+    order.push(b)
+}
+
+fn compute_idom(entry: str, blocks: [String], preds: Map<str, List<String>>) -> Map<str, String> {
+    mut dom = Map<str, Set<str>>()
+    for b in blocks {
+        if b == entry {
+            mut s = Set<str>()
+            s.insert(entry)
+            dom[b] = s
+        } else {
+            mut s = Set<str>()
+            for x in blocks { s.insert(x) }
+            dom[b] = s
+        }
+    }
+    mut again = true
+    while again {
+        again = false
+        for b in blocks {
+            if b == entry { continue }
+            mut inter = Set<str>()
+            mut first = true
+            for p in preds.get(b) ?? [] {
+                if !dom.contains(p) { continue }
+                if first {
+                    for x in dom[p] { inter.insert(x) }
+                    first = false
+                } else {
+                    mut nxt = Set<str>()
+                    for x in inter {
+                        if dom[p].contains(x) { nxt.insert(x) }
+                    }
+                    inter = nxt
+                }
+            }
+            inter.insert(b)
+            if inter != dom[b] {
+                dom[b] = inter
+                again = true
+            }
+        }
+    }
+    mut idom = Map<str, String>()
+    for b in blocks {
+        if b == entry { continue }
+        mut best = entry
+        mut best_len = -1
+        for d in dom[b] {
+            if d == b { continue }
+            let dl = dom[d].len()
+            if dl > best_len {
+                best_len = dl
+                best = d
+            }
+        }
+        idom[b] = best
+    }
+    idom
+}
+
+fn gen_program(seed: int) -> String {
+    mut g = Gen.create(seed)
+    let nf = g.r.range(0..5)
+    for i in 0..nf {
+        let kind = pick(mut g.r, ["pure", "pure", "reads", "any", "any"])
+        g.total = kind != "any" && g.r.f64() < 0.6
+        mut types: List<String> = ["i64", "i64", "i32"]
+        if g.floats { types.push("f64"); types.push("f32") }
+        if g.vectors { types.push("v") }
+        let np = g.r.range(0..5)
+        mut params: List<String> = []
+        for _ in 0..np { params.push(types[g.r.range(0..types.len())]) }
+        let nr = pick_int(mut g.r, [1, 1, 1, 2, 3, 0])
+        mut rets: List<String> = []
+        for _ in 0..nr { rets.push(types[g.r.range(0..types.len())]) }
+        if kind != "any" && rets.is_empty() { rets.push("i64") }
+        mut attr = ""
+        if kind != "any" && g.r.f64() < 0.7 { attr += f" {kind}" }
+        if g.total && g.r.f64() < 0.7 { attr += " total" }
+        attr += pick(mut g.r, ["", "", " inline", " noinline"])
+        if g.r.f64() < 0.2 { attr += " export" }
+        mut f = Func.create(mut g, f"f{i}", params, rets, kind, attr)
+        f.total = g.total
+        f.weight = 1 + 3 * i
+        f.budget = 12
+        let k = g.r.f64()
+        if k < 0.3 {
+            f.graph(mut g, g.r.range(2..9))
+        } else if k < 0.55 {
+            f.params.insert(0, "i64")
+            mut nf_map = Map<int, int>()
+            for (pi, pv) in f.fixed { nf_map[pi + 1] = pv }
+            f.fixed = nf_map
+            f.rounds = true
+            f.weight = f.weight * 8
+            f.total = false
+            f.attr = f.attr.replace(" total", "")
+            g.total = false
+            mut pair_info: List<FuncInfo> = [f.info()]
+            let make_g = g.r.f64() < 0.3
+            mut g_fn = Func.create(mut g, f"g{i}", f.params, f.rets, kind, f.attr)
+            if make_g {
+                g_fn.total = false
+                g_fn.weight = f.weight
+                g_fn.budget = 6
+                g_fn.rounds = true
+                g_fn.fixed = f.fixed
+                pair_info.push(g_fn.info())
+            }
+            f.recursive(mut g, pair_info)
+            if make_g {
+                g_fn.recursive(mut g, pair_info)
+                g.funcs.push(g_fn.info())
+                g.out.push(g_fn.text())
+            }
+        } else {
+            f.structured(mut g, g.r.range(1..9))
+        }
+        g.total = false
+        g.funcs.push(f.info())
+        g.out.push(f.text())
+    }
+    let m_nr = g.r.range(1..4)
+    mut m_rets: List<String> = []
+    for _ in 0..m_nr { m_rets.push(pick(mut g.r, ["i64", "i32"])) }
+    mut m = Func.create(mut g, "main", [], m_rets, "any", "")
+    m.budget = 60
+    mut seed_bytes: List<u8> = []
+    for _ in 0..64 {
+        let c = g.r.range(0..4)
+        let b = match c {
+            0 => u8(0)
+            1 => u8(255)
+            2 => u8(g.r.range(0..256))
+            _ => u8(g.r.range(0..8))
+        }
+        seed_bytes.push(b)
+    }
+    g.out.insert(0, f"data @seed align 8 rw x\"{bytes_to_hex(seed_bytes)}\"")
+    if g.r.f64() < 0.3 {
+        m.structured(mut g, 3)
+    } else {
+        let _ = m.block(mut g)
+        let a = g.fresh_val()
+        m.line(f"{a} = addr.i64 @seed")
+        for i in 0..4 {
+            let _ = m.define(mut g, "i64", f"load.{pick(mut g.r, ["i64", "u8", "i16", "i32"])} {a}[{8 * i}]")
+            let _ = m.define(mut g, "i32", f"load.{pick(mut g.r, ["i32", "u8", "i16"])}.i32 {a}[{8 * i + 4}]")
+        }
+        m.make_slots(mut g)
+        let nc = g.r.range(1..6)
+        for i in 0..nc {
+            let t = m.pick_type(mut g)
+            let v = m.value(mut g, t)
+            m.cells.push(CellEntry(f"c{i}", t, v))
+        }
+        let nt = g.r.range(2..12)
+        for _ in 0..nt {
+            if !m.dead { m.top(mut g) }
+        }
+        for _ in 0..g.funcs.len() {
+            if !m.dead && m.budget > 0 { m.call_op(mut g) }
+        }
+        if !m.dead {
+            for c in m.cells { m.show_value(mut g, c.ty, c.val) }
+            for d in g.data {
+                let da = g.fresh_val()
+                m.line(f"{da} = addr.i64 @{d.name}")
+                mut at = 0
+                while at < d.size {
+                    let lv = m.define(mut g, "i64", f"load.i64 {da}[{at}]")
+                    m.show_value(mut g, "i64", lv)
+                    at += 8
+                }
+            }
+            m.results(mut g)
+        }
+    }
+    g.out.push(m.text())
+    g.out.join("\n") + "\n"
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 3 {
+        return Err("usage: rirgen.rush DIRECTORY FIRST_SEED COUNT")
+    }
+    let dir = args[0]
+    let first = int.parse(args[1]) ?? return Err("bad FIRST_SEED")
+    let count = int.parse(args[2]) ?? return Err("bad COUNT")
+    fs.create_dir(dir)?
+    for seed in first..(first + count) {
+        fs.write_text(path.join(dir, f"r{seed}.rir"), gen_program(seed))?
+    }
+}

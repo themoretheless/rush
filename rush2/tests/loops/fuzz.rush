@@ -1,0 +1,123 @@
+//! fuzz.rush FIRST COUNT [PASSES] [TOOL]: random programs FIRST.. through the passes (default lv) and the evaluator, four at a time.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_file(path.join(d, "tools/loopgen.rush")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn run_part(root: str, dir: str, tool: str, passes: str, from: int, part: int, j: int) ! Error {
+    let gen = proc.run(path.join(root, "build/rush"), ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/loopgen.rush", dir, f"{from}", f"{part}"], dir: root, check: false)?
+    let _ = gen
+    mut pairs = List<str>()
+    for i in from..(from + part) {
+        pairs.push(f"{dir}/{i}.rir")
+        pairs.push(f"{dir}/{i}.opt")
+    }
+    mut tool_args = List<str>()
+    tool_args.push(passes)
+    for p in pairs { tool_args.push(p) }
+    let tool_log = path.join(dir, f"tool.{j}")
+    let eval_log = path.join(dir, f"eval.{j}")
+    let rt = proc.run(tool, tool_args, dir: root, check: false)?
+    fs.write_text(tool_log, f"{rt.stdout}{rt.stderr}")?
+    if rt.status == 0 {
+        mut eval_args = List<str>()
+        eval_args.push("-d")
+        eval_args.push("-q")
+        for p in pairs { eval_args.push(p) }
+        let re_out = proc.run(path.join(root, "build/eval"), eval_args, dir: root, check: false)?
+        fs.write_text(eval_log, f"{re_out.stdout}{re_out.stderr}")?
+    } else {
+        mut lines = List<str>()
+        for l in f"{rt.stdout}{rt.stderr}".lines() { lines.push(l) }
+        mut tail = String()
+        let start = if lines.len() > 3 { lines.len() - 3 } else { 0 }
+        for k in start..lines.len() {
+            if k > start { tail += " " }
+            tail += lines[k]
+        }
+        print(f"the tool stopped: {tail}")
+        fs.write_text(eval_log, "0 tasks, 0 of them trap, 1 differ, steps 1 -> 1\n")?
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 {
+        eprint("usage: fuzz.rush FIRST COUNT [PASSES] [TOOL]")
+        exit(2)
+    }
+    let root = find_root()
+    let first = int.parse(args[0])?
+    let count = int.parse(args[1])?
+    let passes = if args.len() > 2 { args[2] } else { "lv" }
+    let tool = if args.len() > 3 { args[3] } else { path.join(root, "build/tool_loops") }
+    let show = match env.get("SHOW") {
+        Some(s) => int.parse(s) ?? 20,
+        None => 20,
+    }
+    let dir = path.join(root, f"build/fuzz/{passes}.{first}")
+    fs.create_dir(dir)?
+    let part = (count + 3) / 4
+    mut tasks = List<Task<() ! Error>>()
+    for j in 0..4 {
+        let from = first + j * part
+        let r = root
+        let d = dir
+        let t = tool
+        let p = passes
+        tasks.push(spawn run_part(r, d, t, p, from, part, j))
+    }
+    while let Some(t) = tasks.pop() {
+        t.join()?
+    }
+    mut shown = 0
+    for j in 0..4 {
+        let text = fs.read_text(path.join(dir, f"tool.{j}"))?
+        for l in text.lines() {
+            if shown < show && !l.is_empty() {
+                print(l)
+                shown += 1
+            }
+        }
+    }
+    mut n = 0
+    mut traps = 0
+    mut differ = 0
+    mut before = 0.0
+    mut after = 0.0
+    shown = 0
+    for j in 0..4 {
+        let text = fs.read_text(path.join(dir, f"eval.{j}"))?
+        for l in text.lines() {
+            if l.contains("tasks,") {
+                mut ws = List<str>()
+                for w in l.split_whitespace() { ws.push(w) }
+                if ws.len() >= 12 {
+                    n += int.parse(ws[0]) ?? 0
+                    traps += int.parse(ws[2]) ?? 0
+                    differ += int.parse(ws[6]) ?? 0
+                    before += f64(int.parse(ws[9]) ?? 0)
+                    after += f64(int.parse(ws[11]) ?? 0)
+                }
+            } else if shown < show && !l.is_empty() {
+                print(l)
+                shown += 1
+            }
+        }
+    }
+    let ratio = if before > 0.0 { after / before } else { 0.0 }
+    print(f"{n} tasks, {traps} of them trap, {differ} differ, steps {ratio:.3} of the original")
+}

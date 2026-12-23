@@ -1,0 +1,713 @@
+//! Programs of the test generator: a small typed arena AST, its text in Rush, and traversal helpers.
+//!
+//! Expressions live in `Ast.exprs` and are referenced by integer IDs (-1 = None).
+//! Statements are `Stmt` values; `Printer` writes each statement's source line number back into it.
+
+const I64_MIN: int = -9223372036854775807 - 1
+const I64_MAX: int = 9223372036854775807
+
+fn int_lo(t: str) -> int {
+    match t {
+        "u8" => 0
+        "i8" => -128
+        "u16" => 0
+        "i16" => -32768
+        "i32" => -2147483648
+        "u32" => 0
+        "u64" => 0
+        _ => I64_MIN
+    }
+}
+
+fn int_hi(t: str) -> int {
+    match t {
+        "u8" => 255
+        "i8" => 127
+        "u16" => 65535
+        "i16" => 32767
+        "i32" => 2147483647
+        "u32" => 4294967295
+        _ => I64_MAX
+    }
+}
+
+fn int_bits(t: str) -> int {
+    match t {
+        "u8" => 8
+        "i8" => 8
+        "u16" => 16
+        "i16" => 16
+        "i32" => 32
+        "u32" => 32
+        _ => 64
+    }
+}
+
+fn is_int(t: str) -> bool {
+    t == "int" || t == "u8" || t == "i8" || t == "u16" || t == "i16" || t == "i32" || t == "u32" || t == "u64"
+}
+
+fn is_run(t: str) -> bool {
+    t.starts_with("[") || t.starts_with("List<")
+}
+
+fn elem_ty(t: str) -> String {
+    if t.starts_with("[") && t.len() >= 2 {
+        t[1..(t.len() - 1)].to_string()
+    } else if t.starts_with("List<") && t.len() >= 6 {
+        t[5..(t.len() - 1)].to_string()
+    } else {
+        "int".to_string()
+    }
+}
+
+fn name_of(u: str) -> String {
+    match u.find("__") {
+        Some(idx) => u[..idx].to_string()
+        None => u.to_string()
+    }
+}
+
+struct PatArm {
+    kind: str, // "lit", "rng", "wild"
+    lits: List<int>,
+    lo: int,
+    hi: int,
+    body: int,
+}
+
+struct ExprNode {
+    kind: String,
+    op: String,
+    name: String,
+    ty: String,
+    ival: int,
+    bval: bool,
+    a: int,
+    b: int,
+    c: int,
+    args: List<int>,
+    arg_mut: List<bool>,
+    ops: List<String>,
+    arms: List<PatArm>,
+    inclusive: bool,
+}
+
+struct Ast {
+    exprs: List<ExprNode>,
+}
+
+fn new_ast() -> Ast {
+    Ast(exprs: List<ExprNode>())
+}
+
+fn blank_expr(kind: str) -> ExprNode {
+    ExprNode(
+        kind: kind.to_string(), op: String(), name: String(), ty: String(),
+        ival: 0, bval: false, a: -1, b: -1, c: -1,
+        args: List<int>(), arg_mut: List<bool>(), ops: List<String>(), arms: List<PatArm>(),
+        inclusive: false,
+    )
+}
+
+impl Ast {
+    fn push(mut self, e: ExprNode) -> int {
+        let id = self.exprs.len()
+        self.exprs.push(e)
+        id
+    }
+
+    fn mk_int(mut self, v: int) -> int {
+        mut e = blank_expr("int")
+        e.ival = v
+        e.ty = "int".to_string()
+        self.push(e)
+    }
+
+    fn mk_bool(mut self, v: bool) -> int {
+        mut e = blank_expr("bool")
+        e.bval = v
+        e.ty = "bool".to_string()
+        self.push(e)
+    }
+
+    fn mk_var(mut self, u: str, t: str) -> int {
+        mut e = blank_expr("var")
+        e.name = u.to_string()
+        e.ty = t.to_string()
+        self.push(e)
+    }
+
+    fn mk_res(mut self, t: str) -> int {
+        mut e = blank_expr("res")
+        e.ty = t.to_string()
+        self.push(e)
+    }
+
+    fn mk_bin(mut self, op: str, a: int, b: int, t: str) -> int {
+        mut e = blank_expr("bin")
+        e.op = op.to_string()
+        e.a = a
+        e.b = b
+        e.ty = t.to_string()
+        self.push(e)
+    }
+
+    fn mk_cmp(mut self, op: str, a: int, b: int) -> int {
+        mut e = blank_expr("cmp")
+        e.op = op.to_string()
+        e.a = a
+        e.b = b
+        e.ty = "bool".to_string()
+        self.push(e)
+    }
+
+    fn mk_chain(mut self, vals: [int], ops: [String]) -> int {
+        mut e = blank_expr("chain")
+        for v in vals { e.args.push(v) }
+        for o in ops { e.ops.push(o) }
+        e.ty = "bool".to_string()
+        self.push(e)
+    }
+
+    fn mk_un(mut self, kind: str, a: int, t: str) -> int {
+        mut e = blank_expr(kind)
+        e.a = a
+        e.ty = t.to_string()
+        self.push(e)
+    }
+
+    fn mk_bin_k(mut self, kind: str, a: int, b: int, t: str) -> int {
+        mut e = blank_expr(kind)
+        e.a = a
+        e.b = b
+        e.ty = t.to_string()
+        self.push(e)
+    }
+
+    fn mk_tri_k(mut self, kind: str, a: int, b: int, c: int, t: str) -> int {
+        mut e = blank_expr(kind)
+        e.a = a
+        e.b = b
+        e.c = c
+        e.ty = t.to_string()
+        self.push(e)
+    }
+
+    fn mk_part(mut self, r: int, lo: int, hi: int, inclusive: bool, t: str) -> int {
+        mut e = blank_expr("part")
+        e.a = r
+        e.b = lo
+        e.c = hi
+        e.inclusive = inclusive
+        e.ty = t.to_string()
+        self.push(e)
+    }
+
+    fn mk_meth(mut self, m: str, recv: int, args: [int], t: str) -> int {
+        mut e = blank_expr("meth")
+        e.name = m.to_string()
+        e.a = recv
+        for x in args { e.args.push(x) }
+        e.ty = t.to_string()
+        self.push(e)
+    }
+
+    fn mk_call(mut self, fname: str, args: [int], arg_mut: [bool], t: str) -> int {
+        mut e = blank_expr("call")
+        e.name = fname.to_string()
+        for x in args { e.args.push(x) }
+        for m in arg_mut { e.arg_mut.push(m) }
+        e.ty = t.to_string()
+        self.push(e)
+    }
+
+    fn mk_conv(mut self, kind: str, target: str, a: int) -> int {
+        mut e = blank_expr(kind)
+        e.a = a
+        e.ty = target.to_string()
+        self.push(e)
+    }
+
+    fn mk_list(mut self, t: str, items: [int]) -> int {
+        mut e = blank_expr("list")
+        e.ty = t.to_string()
+        for x in items { e.args.push(x) }
+        self.push(e)
+    }
+
+    fn mk_fill(mut self, t: str, val: int, count: int) -> int {
+        mut e = blank_expr("fill")
+        e.ty = t.to_string()
+        e.a = val
+        e.b = count
+        self.push(e)
+    }
+
+    fn mk_quant(mut self, how: str, var_name: str, lo: int, hi: int, body: int) -> int {
+        mut e = blank_expr("quant")
+        e.op = how.to_string()
+        e.name = var_name.to_string()
+        e.a = lo
+        e.b = hi
+        e.c = body
+        e.ty = "bool".to_string()
+        self.push(e)
+    }
+
+    fn ty_of(self, id: int) -> String {
+        let e = self.exprs[id]
+        match e.kind {
+            "int" => "int".to_string()
+            "bool" => "bool".to_string()
+            "cmp" => "bool".to_string()
+            "chain" => "bool".to_string()
+            "and" => "bool".to_string()
+            "or" => "bool".to_string()
+            "not" => "bool".to_string()
+            "empty" => "bool".to_string()
+            "contains" => "bool".to_string()
+            "sorted" => "bool".to_string()
+            "quant" => "bool".to_string()
+            "len" => "int".to_string()
+            "find" => "int".to_string()
+            "sum" => "int".to_string()
+            "maxd" => "int".to_string()
+            "neg" => if self.ty_of(e.a) == "u64" { "u64".to_string() } else { "int".to_string() }
+            "inv" => self.ty_of(e.a)
+            "old" => self.ty_of(e.a)
+            "idx" => elem_ty(self.ty_of(e.a))
+            "idxe" => elem_ty(self.ty_of(e.a))
+            "popd" => elem_ty(self.ty_of(e.a))
+            "firstd" => elem_ty(self.ty_of(e.a))
+            "lastd" => elem_ty(self.ty_of(e.a))
+            "getd" => elem_ty(self.ty_of(e.a))
+            "remove" => elem_ty(self.ty_of(e.a))
+            "swrem" => elem_ty(self.ty_of(e.a))
+            _ => e.ty.to_string()
+        }
+    }
+}
+
+fn bin_prec(op: str) -> int {
+    match op {
+        "*" => 80
+        "/" => 80
+        "%" => 80
+        "*%" => 80
+        "*|" => 80
+        "+" => 70
+        "-" => 70
+        "+%" => 70
+        "-%" => 70
+        "+|" => 70
+        "-|" => 70
+        "<<" => 60
+        ">>" => 60
+        "&" => 55
+        "^" => 50
+        "|" => 45
+        _ => 70
+    }
+}
+
+fn tx_p(ast: Ast, id: int) -> (String, int) {
+    let e = ast.exprs[id]
+    match e.kind {
+        "int" => (f"{e.ival}", if e.ival >= 0 { 100 } else { 90 })
+        "bool" => (if e.bval { "true".to_string() } else { "false".to_string() }, 100)
+        "var" => (name_of(e.name), 100)
+        "res" => ("result".to_string(), 100)
+        "bin" => {
+            let p = bin_prec(e.op)
+            (f"{tx(ast, e.a, p)} {e.op} {tx(ast, e.b, p + 1)}", p)
+        }
+        "cmp" => (f"{tx(ast, e.a, 31)} {e.op} {tx(ast, e.b, 31)}", 30)
+        "chain" => {
+            mut out = tx(ast, e.args[0], 31)
+            for i in 0..e.ops.len() {
+                out += f" {e.ops[i]} {tx(ast, e.args[i + 1], 31)}"
+            }
+            (out, 30)
+        }
+        "and" => (f"{tx(ast, e.a, 20)} && {tx(ast, e.b, 21)}", 20)
+        "or" => (f"{tx(ast, e.a, 10)} || {tx(ast, e.b, 11)}", 10)
+        "not" => (f"!{tx(ast, e.a, 90)}", 90)
+        "neg" => (f"-{tx(ast, e.a, 95)}", 90)
+        "inv" => (f"~{tx(ast, e.a, 90)}", 90)
+        "idx" => (f"{tx(ast, e.a, 100)}[{tx(ast, e.b, 0)}]", 100)
+        "idxe" => (f"{tx(ast, e.a, 100)}[^{tx(ast, e.b, 100)}]", 100)
+        "len" => (f"{tx(ast, e.a, 100)}.len()", 100)
+        "empty" => (f"{tx(ast, e.a, 100)}.is_empty()", 100)
+        "part" => {
+            let lo = if e.b >= 0 { tx(ast, e.b, 31) } else { String() }
+            let hi = if e.c >= 0 { tx(ast, e.c, 31) } else { String() }
+            let sep = if e.inclusive { "..=" } else { ".." }
+            (f"{tx(ast, e.a, 100)}[{lo}{sep}{hi}]", 100)
+        }
+        "meth" => {
+            mut as_ = List<String>()
+            for a in e.args { as_.push(tx(ast, a, 0)) }
+            (f"{tx(ast, e.a, 100)}.{e.name}({as_.join(", ")})", 100)
+        }
+        "contains" => (f"{tx(ast, e.a, 100)}.contains({tx(ast, e.b, 0)})", 100)
+        "sorted" => (f"{tx(ast, e.a, 100)}.is_sorted()", 100)
+        "find" => (f"{tx(ast, e.a, 100)}.find({tx(ast, e.b, 0)}) ?? {tx(ast, e.c, 41)}", 40)
+        "sum" => (f"{tx(ast, e.a, 100)}.sum()", 100)
+        "maxd" => (f"{tx(ast, e.a, 100)}.{e.op}() ?? {tx(ast, e.b, 41)}", 40)
+        "call" => {
+            mut as_ = List<String>()
+            for i in 0..e.args.len() {
+                let s = tx(ast, e.args[i], 0)
+                if i < e.arg_mut.len() && e.arg_mut[i] { as_.push(f"mut {s}") } else { as_.push(s) }
+            }
+            (f"{e.name}({as_.join(", ")})", 100)
+        }
+        "ifx" => (f"if {tx(ast, e.a, 0)} {{ {tx(ast, e.b, 0)} }} else {{ {tx(ast, e.c, 0)} }}", 5)
+        "popd" => (f"{tx(ast, e.a, 100)}.pop() ?? {tx(ast, e.b, 41)}", 40)
+        "firstd" => (f"{tx(ast, e.a, 100)}.first() ?? {tx(ast, e.b, 41)}", 40)
+        "lastd" => (f"{tx(ast, e.a, 100)}.last() ?? {tx(ast, e.b, 41)}", 40)
+        "getd" => (f"{tx(ast, e.a, 100)}.get({tx(ast, e.b, 0)}) ?? {tx(ast, e.c, 41)}", 40)
+        "conv" => (f"{e.ty}({tx(ast, e.a, 0)})", 100)
+        "wrap" => (f"{e.ty}.wrapping({tx(ast, e.a, 0)})", 100)
+        "satu" => (f"{e.ty}.saturating({tx(ast, e.a, 0)})", 100)
+        "remove" => (f"{tx(ast, e.a, 100)}.remove({tx(ast, e.b, 0)})", 100)
+        "swrem" => (f"{tx(ast, e.a, 100)}.swap_remove({tx(ast, e.b, 0)})", 100)
+        "old" => (f"old({tx(ast, e.a, 0)})", 100)
+        "list" => {
+            mut items = List<String>()
+            for a in e.args { items.push(tx(ast, a, 0)) }
+            (f"[{items.join(", ")}]", 100)
+        }
+        "fill" => (f"[{tx(ast, e.a, 0)}; {tx(ast, e.b, 0)}]", 100)
+        "match" => {
+            mut parts = List<String>()
+            for arm in e.arms {
+                let ps = if arm.kind == "lit" {
+                    mut ls = List<String>()
+                    for v in arm.lits { ls.push(f"{v}") }
+                    ls.join(" | ")
+                } else if arm.kind == "rng" {
+                    f"{arm.lo}..={arm.hi}"
+                } else {
+                    "_".to_string()
+                }
+                parts.push(f"{ps} => {tx(ast, arm.body, 0)}")
+            }
+            (f"match {tx(ast, e.a, 0)} {{ {parts.join(", ")} }}", 5)
+        }
+        "quant" => (f"{e.op} {name_of(e.name)} in {tx(ast, e.a, 31)}..{tx(ast, e.b, 31)}: {tx(ast, e.c, 0)}", 1)
+        _ => ("0".to_string(), 100)
+    }
+}
+
+fn tx(ast: Ast, id: int, need: int = 0) -> String {
+    let (s, p) = tx_p(ast, id)
+    if p < need { f"({s})" } else { s }
+}
+
+struct Clause {
+    line: int,
+    expr: int,
+    is_decreases: bool,
+}
+
+struct Param {
+    name: String,
+    ty: String,
+    is_mut: bool,
+}
+
+struct Stmt {
+    kind: String,
+    line: int,
+    loop_id: int,
+    name: String,
+    name2: String,
+    label: String,
+    ty: String,
+    is_mut: bool,
+    written: bool,
+    inclusive: bool,
+    elif_chain: bool,
+    op: String,
+    lhs: int,
+    rhs: int,
+    rhs2: int,
+    args: List<int>,
+    invs: List<Clause>,
+    body: List<Stmt>,
+    alt: List<Stmt>,
+    has_alt: bool,
+    probe_id: int,
+}
+
+fn blank_stmt(kind: str) -> Stmt {
+    Stmt(
+        kind: kind.to_string(), line: 0, loop_id: 0,
+        name: String(), name2: String(), label: String(), ty: String(),
+        is_mut: false, written: false, inclusive: false, elif_chain: false,
+        op: String(), lhs: -1, rhs: -1, rhs2: -1,
+        args: List<int>(), invs: List<Clause>(), body: List<Stmt>(), alt: List<Stmt>(),
+        has_alt: false, probe_id: 0,
+    )
+}
+
+struct FnDef {
+    name: String,
+    params: List<Param>,
+    ret: String,
+    requires: List<Clause>,
+    ensures: List<Clause>,
+    body: List<Stmt>,
+    line: int,
+    last: int,
+}
+
+fn stext(ast: Ast, x: Stmt) -> String {
+    match x.kind {
+        "let" => {
+            let kw = if x.is_mut { "mut" } else { "let" }
+            let ta = if x.written { f": {x.ty}" } else { String() }
+            f"{kw} {name_of(x.name)}{ta} = {tx(ast, x.rhs)}"
+        }
+        "set" => f"{tx(ast, x.lhs)} {x.op} {tx(ast, x.rhs)}",
+        "swap2" => f"({tx(ast, x.lhs)}, {tx(ast, x.rhs)}) = ({tx(ast, x.rhs)}, {tx(ast, x.lhs)})",
+        "exch" => f"swap(mut {tx(ast, x.lhs)}, mut {tx(ast, x.rhs)})",
+        "alias" => f"let {name_of(x.name)} = mut {tx(ast, x.rhs)}",
+        "do" => tx(ast, x.rhs),
+        "m" => {
+            mut as_ = List<String>()
+            for a in x.args { as_.push(tx(ast, a)) }
+            f"{tx(ast, x.lhs, 100)}.{x.name}({as_.join(", ")})"
+        }
+        "return" => if x.rhs < 0 { "return".to_string() } else { f"return {tx(ast, x.rhs)}" },
+        "break" => if x.label.is_empty() { "break".to_string() } else { f"break {name_of(x.label)}" },
+        "continue" => if x.label.is_empty() { "continue".to_string() } else { f"continue {name_of(x.label)}" },
+        "assert" => f"assert {tx(ast, x.rhs)}",
+        "probe" => f"if g == {x.probe_id} {{ assert {tx(ast, x.rhs)} }}",
+        _ => String(),
+    }
+}
+
+struct Printer {
+    out: List<String>,
+    line: int,
+    ind: int,
+}
+
+fn indent_str(ind: int) -> String {
+    mut s = String()
+    for _ in 0..ind { s += "    " }
+    s
+}
+
+impl Printer {
+    fn w(mut self, text: str) -> int {
+        self.out.push(f"{indent_str(self.ind)}{text}")
+        let ln = self.line
+        self.line += 1
+        ln
+    }
+
+    fn print_fn(mut self, ast: Ast, mut f: FnDef) {
+        mut ps = List<String>()
+        for p in f.params {
+            let m = if p.is_mut { "mut " } else { "" }
+            ps.push(f"{m}{name_of(p.name)}: {p.ty}")
+        }
+        self.ind = 0
+        f.line = self.line
+        let ret_s = if f.ret.is_empty() { String() } else { f" -> {f.ret}" }
+        let head = f"fn {f.name}({ps.join(", ")}){ret_s}"
+        if !f.requires.is_empty() || !f.ensures.is_empty() {
+            let _ = self.w(head)
+            self.ind = 1
+            for i in 0..f.requires.len() {
+                f.requires[i].line = self.w(f"requires {tx(ast, f.requires[i].expr)}")
+            }
+            for i in 0..f.ensures.len() {
+                f.ensures[i].line = self.w(f"ensures {tx(ast, f.ensures[i].expr)}")
+            }
+            self.ind = 0
+            let _ = self.w("{")
+        } else {
+            let _ = self.w(f"{head} {{")
+        }
+        self.ind = 1
+        self.print_block(ast, mut f.body)
+        self.ind = 0
+        f.last = self.w("}")
+    }
+
+    fn print_block(mut self, ast: Ast, mut b: List<Stmt>) {
+        for i in 0..b.len() {
+            mut st = b[i]
+            self.print_stmt(ast, mut st)
+            b[i] = st
+        }
+    }
+
+    fn print_stmt(mut self, ast: Ast, mut x: Stmt) {
+        if x.kind == "if" {
+            self.print_if(ast, mut x, "")
+            return
+        }
+        if x.kind == "while" || x.kind == "loop" || x.kind == "for" || x.kind == "each" || x.kind == "enum" || x.kind == "eachmut" {
+            mut head = if !x.label.is_empty() { f"{name_of(x.label)}: " } else { String() }
+            if x.kind == "while" {
+                head += f"while {tx(ast, x.rhs)}"
+            } else if x.kind == "loop" {
+                head += "loop"
+            } else if x.kind == "for" {
+                let sep = if x.inclusive { "..=" } else { ".." }
+                head += f"for {name_of(x.name)} in {tx(ast, x.rhs, 31)}{sep}{tx(ast, x.rhs2, 31)}"
+            } else if x.kind == "each" {
+                head += f"for {name_of(x.name)} in {tx(ast, x.rhs)}"
+            } else if x.kind == "enum" {
+                head += f"for ({name_of(x.name)}, {name_of(x.name2)}) in {tx(ast, x.rhs, 100)}.enumerate()"
+            } else if x.kind == "eachmut" {
+                head += f"for {name_of(x.name)} in mut {tx(ast, x.rhs)}"
+            }
+            if !x.invs.is_empty() {
+                x.line = self.w(head)
+                self.ind += 1
+                for i in 0..x.invs.len() {
+                    let kw = if x.invs[i].is_decreases { "decreases" } else { "invariant" }
+                    x.invs[i].line = self.w(f"{kw} {tx(ast, x.invs[i].expr)}")
+                }
+                self.ind -= 1
+                let _ = self.w("{")
+            } else {
+                x.line = self.w(f"{head} {{")
+            }
+            self.ind += 1
+            self.print_block(ast, mut x.body)
+            self.ind -= 1
+            let _ = self.w("}")
+            return
+        }
+        if x.kind == "trace" { return }
+        x.line = self.w(stext(ast, x))
+    }
+
+    fn print_if(mut self, ast: Ast, mut x: Stmt, pre: str) {
+        x.line = self.w(f"{pre}if {tx(ast, x.rhs)} {{")
+        self.ind += 1
+        self.print_block(ast, mut x.body)
+        self.ind -= 1
+        if !x.has_alt {
+            let _ = self.w("}")
+            return
+        }
+        if x.elif_chain && x.alt.len() == 1 && x.alt[0].kind == "if" {
+            mut nested = x.alt[0]
+            self.print_if(ast, mut nested, "} else ")
+            x.alt[0] = nested
+            return
+        }
+        let _ = self.w("} else {")
+        self.ind += 1
+        self.print_block(ast, mut x.alt)
+        self.ind -= 1
+        let _ = self.w("}")
+    }
+}
+
+fn text_of(ast: Ast, mut fns: List<FnDef>, first: int = 1) -> String {
+    mut p = Printer(out: List<String>(), line: first, ind: 0)
+    for i in 0..fns.len() {
+        mut f = fns[i]
+        p.print_fn(ast, mut f)
+        fns[i] = f
+    }
+    let _ = p.w("fn main() { print(1) }")
+    mut prefix = String()
+    for _ in 0..(first - 1) { prefix += "\n" }
+    f"{prefix}{p.out.join("\n")}\n"
+}
+
+fn collect_expr_names(ast: Ast, id: int, mut out: Set<String>) {
+    if id < 0 { return }
+    let e = ast.exprs[id]
+    if e.kind == "var" { out.insert(e.name); return }
+    if e.a >= 0 { collect_expr_names(ast, e.a, mut out) }
+    if e.b >= 0 { collect_expr_names(ast, e.b, mut out) }
+    if e.c >= 0 { collect_expr_names(ast, e.c, mut out) }
+    for x in e.args { collect_expr_names(ast, x, mut out) }
+    for arm in e.arms { collect_expr_names(ast, arm.body, mut out) }
+}
+
+fn expr_names(ast: Ast, id: int) -> Set<String> {
+    mut out = Set<String>()
+    collect_expr_names(ast, id, mut out)
+    out
+}
+
+fn expr_impure(ast: Ast, id: int) -> bool {
+    if id < 0 { return false }
+    let e = ast.exprs[id]
+    if e.kind == "popd" || e.kind == "remove" || e.kind == "swrem" { return true }
+    if e.kind == "call" {
+        for m in e.arg_mut { if m { return true } }
+    }
+    if expr_impure(ast, e.a) || expr_impure(ast, e.b) || expr_impure(ast, e.c) { return true }
+    for x in e.args { if expr_impure(ast, x) { return true } }
+    for arm in e.arms { if expr_impure(ast, arm.body) { return true } }
+    false
+}
+
+fn stmt_direct_exprs(x: Stmt) -> List<int> {
+    mut out = List<int>()
+    match x.kind {
+        "let" => out.push(x.rhs)
+        "set" => { out.push(x.lhs); out.push(x.rhs) }
+        "swap2" => { out.push(x.lhs); out.push(x.rhs) }
+        "exch" => { out.push(x.lhs); out.push(x.rhs) }
+        "alias" => out.push(x.rhs)
+        "do" => out.push(x.rhs)
+        "assert" => out.push(x.rhs)
+        "probe" => out.push(x.rhs)
+        "m" => { out.push(x.lhs); for a in x.args { out.push(a) } }
+        "return" => { if x.rhs >= 0 { out.push(x.rhs) } }
+        "if" => out.push(x.rhs)
+        "while" => { out.push(x.rhs); for c in x.invs { out.push(c.expr) } }
+        "loop" => { for c in x.invs { out.push(c.expr) } }
+        "for" => { out.push(x.rhs); out.push(x.rhs2); for c in x.invs { out.push(c.expr) } }
+        "each" => { out.push(x.rhs); for c in x.invs { out.push(c.expr) } }
+        "enum" => { out.push(x.rhs); for c in x.invs { out.push(c.expr) } }
+        "eachmut" => { out.push(x.rhs); for c in x.invs { out.push(c.expr) } }
+        _ => {}
+    }
+    out
+}
+
+fn collect_stmts(b: [Stmt], mut out: List<Stmt>) {
+    for x in b {
+        out.push(x)
+        if x.kind == "if" {
+            collect_stmts(x.body, mut out)
+            if x.has_alt { collect_stmts(x.alt, mut out) }
+        } else if x.kind == "while" || x.kind == "loop" || x.kind == "for" || x.kind == "each" || x.kind == "enum" || x.kind == "eachmut" {
+            collect_stmts(x.body, mut out)
+        }
+    }
+}
+
+fn all_stmts(b: [Stmt]) -> List<Stmt> {
+    mut out = List<Stmt>()
+    collect_stmts(b, mut out)
+    out
+}
+
+fn main() {
+    mut ast = new_ast()
+    let a = ast.mk_var("x", "int")
+    let b = ast.mk_int(1)
+    let sum = ast.mk_bin("+", a, b, "int")
+    mut st = blank_stmt("return")
+    st.rhs = sum
+    let f = FnDef(name: "inc", params: [Param(name: "x", ty: "int", is_mut: false)], ret: "int", requires: [], ensures: [], body: [st], line: 0, last: 0)
+    mut fns = [f]
+    print(text_of(ast, mut fns), end: "")
+}

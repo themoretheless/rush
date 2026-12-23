@@ -1,0 +1,1019 @@
+//! Writes runtime/arm64/kernels_math_f32_tables.inc: constants of kernels_math_f32.S.
+//!
+//! fit() finds coefficients c so that the largest value of |weight * (target - sum c[i] * basis[i])|
+//! over an interval is as small as possible (exchange method on a grid), and rounds them to f32 or
+//! f64 one after the other: after each rounding the rest is fitted again, so later coefficients
+//! make up for most of the error of the earlier ones.
+
+const LIMB_BITS: int = 30
+const BASE: u64 = 1 << 30
+const MASK: u64 = (1 << 30) - 1
+const PREC: int = 200 // ~60 decimal digits (> Python Decimal prec=50)
+
+// Unsigned arbitrary-precision integer, little-endian base 2^30.
+struct Big {
+    d: List<u32>
+}
+
+impl Big {
+    fn zero() -> Big { Big(d: []) }
+
+    fn from_u64(v: u64) -> Big {
+        mut v = v
+        mut d = List<u32>()
+        while v != 0 {
+            d.push(u32(v & MASK))
+            v >>= LIMB_BITS
+        }
+        Big(d: d)
+    }
+
+    fn trim(mut self) {
+        while !self.d.is_empty() && self.d[^1] == 0 {
+            let _ = self.d.pop()
+        }
+    }
+
+    fn is_zero(self) -> bool { self.d.is_empty() }
+
+    fn cmp(self, o: Big) -> int {
+        if self.d.len() != o.d.len() {
+            return if self.d.len() < o.d.len() { -1 } else { 1 }
+        }
+        mut i = self.d.len() - 1
+        while i >= 0 {
+            if self.d[i] != o.d[i] {
+                return if self.d[i] < o.d[i] { -1 } else { 1 }
+            }
+            i -= 1
+        }
+        0
+    }
+
+    fn add(self, o: Big) -> Big {
+        let n = self.d.len().max(o.d.len())
+        mut out = List<u32>()
+        mut carry: u64 = 0
+        for i in 0..n {
+            let a = if i < self.d.len() { u64(self.d[i]) } else { 0 }
+            let b = if i < o.d.len() { u64(o.d[i]) } else { 0 }
+            let s = a + b + carry
+            out.push(u32(s & MASK))
+            carry = s >> LIMB_BITS
+        }
+        if carry != 0 { out.push(u32(carry)) }
+        Big(d: out)
+    }
+
+    fn sub(self, o: Big) -> Big {
+        mut out = List<u32>()
+        mut borrow: i64 = 0
+        for i in 0..self.d.len() {
+            let a = i64(self.d[i])
+            let b = if i < o.d.len() { i64(o.d[i]) } else { 0 }
+            mut v = a - b - borrow
+            if v < 0 {
+                v += i64(BASE)
+                borrow = 1
+            } else {
+                borrow = 0
+            }
+            out.push(u32(v))
+        }
+        mut r = Big(d: out)
+        r.trim()
+        r
+    }
+
+    fn shl(self, bits: int) -> Big {
+        if self.is_zero() || bits == 0 { return self }
+        let words = bits / LIMB_BITS
+        let rem = bits % LIMB_BITS
+        mut out = List<u32>()
+        for _ in 0..words { out.push(0) }
+        mut carry: u64 = 0
+        for x in self.d {
+            let v = (u64(x) << rem) | carry
+            out.push(u32(v & MASK))
+            carry = v >> LIMB_BITS
+        }
+        if carry != 0 { out.push(u32(carry)) }
+        mut r = Big(d: out)
+        r.trim()
+        r
+    }
+
+    fn shr(self, bits: int) -> Big {
+        if self.is_zero() || bits == 0 { return self }
+        let words = bits / LIMB_BITS
+        let rem = bits % LIMB_BITS
+        if words >= self.d.len() { return Big.zero() }
+        mut out = List<u32>()
+        let n = self.d.len()
+        for i in words..n {
+            let lo = u64(self.d[i]) >> rem
+            let hi = if rem > 0 && i + 1 < n { (u64(self.d[i + 1]) << (LIMB_BITS - rem)) & MASK } else { 0 }
+            out.push(u32(lo | hi))
+        }
+        mut r = Big(d: out)
+        r.trim()
+        r
+    }
+
+    fn mul_small(self, m: u64) -> Big {
+        if self.is_zero() || m == 0 { return Big.zero() }
+        mut out = List<u32>()
+        mut carry: u64 = 0
+        for x in self.d {
+            let v = u64(x) * m + carry
+            out.push(u32(v & MASK))
+            carry = v >> LIMB_BITS
+        }
+        while carry != 0 {
+            out.push(u32(carry & MASK))
+            carry >>= LIMB_BITS
+        }
+        Big(d: out)
+    }
+
+    fn mul(self, o: Big) -> Big {
+        if self.is_zero() || o.is_zero() { return Big.zero() }
+        let n = self.d.len()
+        let m = o.d.len()
+        mut acc = [u64(0); n + m]
+        for i in 0..n {
+            let ai = u64(self.d[i])
+            if ai == 0 { continue }
+            for j in 0..m {
+                acc[i + j] += ai * u64(o.d[j])
+            }
+        }
+        mut out = List<u32>()
+        mut carry: u64 = 0
+        for v in acc {
+            let s = v + carry
+            out.push(u32(s & MASK))
+            carry = s >> LIMB_BITS
+        }
+        while carry != 0 {
+            out.push(u32(carry & MASK))
+            carry >>= LIMB_BITS
+        }
+        mut r = Big(d: out)
+        r.trim()
+        r
+    }
+
+    fn div_small(self, d: u64) -> Big {
+        mut out = [u32(0); self.d.len()]
+        mut rem: u64 = 0
+        mut i = self.d.len() - 1
+        while i >= 0 {
+            let cur = (rem << LIMB_BITS) | u64(self.d[i])
+            out[i] = u32(cur / d)
+            rem = cur % d
+            i -= 1
+        }
+        mut r = Big(d: out)
+        r.trim()
+        r
+    }
+
+    fn bit_len(self) -> int {
+        if self.is_zero() { return 0 }
+        let top = u64(self.d[^1])
+        mut b = (self.d.len() - 1) * LIMB_BITS
+        mut t = top
+        while t != 0 {
+            b += 1
+            t >>= 1
+        }
+        b
+    }
+
+    fn div(self, o: Big) -> Big {
+        assert !o.is_zero(), "division by zero"
+        if self.cmp(o) < 0 { return Big.zero() }
+        if o.d.len() == 1 { return self.div_small(u64(o.d[0])) }
+        mut rem = self
+        mut shift = self.bit_len() - o.bit_len()
+        mut ds = o.shl(shift)
+        if ds.cmp(rem) > 0 {
+            shift -= 1
+            ds = o.shl(shift)
+        }
+        let nwords = shift / LIMB_BITS + 1
+        mut q = [u32(0); nwords]
+        while shift >= 0 {
+            if rem.cmp(ds) >= 0 {
+                rem = rem.sub(ds)
+                let wi = shift / LIMB_BITS
+                let bi = shift % LIMB_BITS
+                q[wi] |= u32(u64(1) << bi)
+            }
+            if shift == 0 { break }
+            shift -= 1
+            ds = ds.shr(1)
+        }
+        mut r = Big(d: q)
+        r.trim()
+        r
+    }
+
+    fn test_bit(self, bit: int) -> bool {
+        let wi = bit / LIMB_BITS
+        let bi = bit % LIMB_BITS
+        if wi < 0 || wi >= self.d.len() { return false }
+        ((u64(self.d[wi]) >> bi) & 1) != 0
+    }
+}
+
+// Signed fixed-point value = (-1)^neg * m * 2^-PREC.
+struct Fx {
+    neg: bool
+    m: Big
+}
+
+impl Fx {
+    fn zero() -> Fx { Fx(neg: false, m: Big.zero()) }
+    fn is_zero(self) -> bool { self.m.is_zero() }
+    fn one(prec: int = PREC) -> Fx { Fx(neg: false, m: Big.from_u64(1).shl(prec)) }
+
+    fn from_int(v: int, prec: int = PREC) -> Fx {
+        if v == 0 { return Fx.zero() }
+        let neg = v < 0
+        let mag = if neg { u64(-v) } else { u64(v) }
+        Fx(neg: neg, m: Big.from_u64(mag).shl(prec))
+    }
+
+    fn from_rat(num: int, den: int, prec: int = PREC) -> Fx {
+        if num == 0 { return Fx.zero() }
+        let neg = (num < 0) != (den < 0)
+        let n = if num < 0 { u64(-num) } else { u64(num) }
+        let d = if den < 0 { u64(-den) } else { u64(den) }
+        let m = Big.from_u64(n).shl(prec).div_small(d)
+        Fx(neg: neg && !m.is_zero(), m: m)
+    }
+
+    fn from_f64(v: f64, prec: int = PREC) -> Fx {
+        if v == 0.0 { return Fx.zero() }
+        let bits = u64.from_bits(v)
+        let neg = (bits >> 63) != 0
+        let exp = int((bits >> 52) & 0x7ff)
+        let mant = bits & 0xfffffffffffff
+        let (sig, e) = if exp == 0 { (mant, -1074) } else { ((u64(1) << 52) | mant, exp - 1075) }
+        let sh = e + prec
+        let m = if sh >= 0 { Big.from_u64(sig).shl(sh) } else { Big.from_u64(sig).shr(-sh) }
+        Fx(neg: neg && !m.is_zero(), m: m)
+    }
+
+    fn neg_val(self) -> Fx {
+        if self.is_zero() { self } else { Fx(neg: !self.neg, m: self.m) }
+    }
+
+    fn abs_val(self) -> Fx { Fx(neg: false, m: self.m) }
+
+    fn cmp(self, o: Fx) -> int {
+        if self.is_zero() && o.is_zero() { return 0 }
+        if self.neg != o.neg { return if self.neg { -1 } else { 1 } }
+        let c = self.m.cmp(o.m)
+        if self.neg { -c } else { c }
+    }
+
+    fn add(self, o: Fx) -> Fx {
+        if self.is_zero() { return o }
+        if o.is_zero() { return self }
+        if self.neg == o.neg {
+            return Fx(neg: self.neg, m: self.m.add(o.m))
+        }
+        let c = self.m.cmp(o.m)
+        if c == 0 { return Fx.zero() }
+        if c > 0 { Fx(neg: self.neg, m: self.m.sub(o.m)) } else { Fx(neg: o.neg, m: o.m.sub(self.m)) }
+    }
+
+    fn sub(self, o: Fx) -> Fx { self.add(o.neg_val()) }
+
+    fn mul(self, o: Fx, prec: int = PREC) -> Fx {
+        if self.is_zero() || o.is_zero() { return Fx.zero() }
+        let m = self.m.mul(o.m).shr(prec)
+        Fx(neg: (self.neg != o.neg) && !m.is_zero(), m: m)
+    }
+
+    fn mul_int(self, k: int) -> Fx {
+        if self.is_zero() || k == 0 { return Fx.zero() }
+        let kn = k < 0
+        let km = if kn { u64(-k) } else { u64(k) }
+        Fx(neg: self.neg != kn, m: self.m.mul_small(km))
+    }
+
+    fn div_int(self, k: int) -> Fx {
+        if self.is_zero() { return Fx.zero() }
+        let kn = k < 0
+        let km = if kn { u64(-k) } else { u64(k) }
+        let m = self.m.div_small(km)
+        Fx(neg: (self.neg != kn) && !m.is_zero(), m: m)
+    }
+
+    fn div(self, o: Fx, prec: int = PREC) -> Fx {
+        if self.is_zero() { return Fx.zero() }
+        let m = self.m.shl(prec).div(o.m)
+        Fx(neg: (self.neg != o.neg) && !m.is_zero(), m: m)
+    }
+
+    fn shl(self, bits: int) -> Fx { Fx(neg: self.neg, m: self.m.shl(bits)) }
+    fn shr(self, bits: int) -> Fx {
+        let m = self.m.shr(bits)
+        Fx(neg: self.neg && !m.is_zero(), m: m)
+    }
+
+    fn pow_int(self, p: int, prec: int = PREC) -> Fx {
+        if p == 0 { return Fx.one(prec) }
+        mut result = Fx.one(prec)
+        mut base = self
+        mut e = p
+        while e > 0 {
+            if (e & 1) != 0 { result = result.mul(base, prec) }
+            e >>= 1
+            if e > 0 { base = base.mul(base, prec) }
+        }
+        result
+    }
+
+    fn to_f64(self, prec: int = PREC) -> f64 {
+        if self.is_zero() { return 0.0 }
+        let bl = self.m.bit_len()
+        let exp_unbiased = bl - 1 - prec
+        if exp_unbiased < -1075 { return if self.neg { -0.0 } else { 0.0 } }
+        let sig_bits = if exp_unbiased < -1022 { 53 + (exp_unbiased + 1022) } else { 53 }
+        if sig_bits <= 0 {
+            if sig_bits == 0 {
+                let half_bit = bl - 1
+                mut above = false
+                for i in 0..half_bit {
+                    if self.m.test_bit(i) { above = true; break }
+                }
+                if above { return f64.from_bits((if self.neg { u64(1) << 63 } else { 0 }) | 1) }
+            }
+            return if self.neg { -0.0 } else { 0.0 }
+        }
+        let sh = bl - sig_bits
+        let top = if sh >= 0 { self.m.shr(sh) } else { self.m.shl(-sh) }
+        mut sig: u64 = 0
+        for i in (0..top.d.len()).rev() {
+            sig = (sig << LIMB_BITS) | u64(top.d[i])
+        }
+        if sh > 0 {
+            let round_up = self.m.test_bit(sh - 1)
+            mut sticky = false
+            for i in 0..sh - 1 {
+                if self.m.test_bit(i) { sticky = true; break }
+            }
+            if round_up && (sticky || (sig & 1) != 0) {
+                sig += 1
+            }
+        }
+        mut bexp = exp_unbiased + 1023
+        if exp_unbiased < -1022 {
+            if sig == (u64(1) << 52) {
+                return f64.from_bits((if self.neg { u64(1) << 63 } else { 0 }) | (u64(1) << 52))
+            }
+            return f64.from_bits((if self.neg { u64(1) << 63 } else { 0 }) | sig)
+        }
+        if sig == (u64(1) << 53) {
+            sig >>= 1
+            bexp += 1
+        }
+        let bits = (if self.neg { u64(1) << 63 } else { 0 }) | (u64(bexp) << 52) | (sig & 0xfffffffffffff)
+        f64.from_bits(bits)
+    }
+
+    fn to_f32(self, prec: int = PREC) -> f32 {
+        if self.is_zero() { return 0.0 }
+        let bl = self.m.bit_len()
+        let exp_unbiased = bl - 1 - prec
+        if exp_unbiased < -150 { return if self.neg { f32(-0.0) } else { 0.0 } }
+        let sig_bits = if exp_unbiased < -126 { 24 + (exp_unbiased + 126) } else { 24 }
+        if sig_bits <= 0 {
+            if sig_bits == 0 {
+                let half_bit = bl - 1
+                mut above = false
+                for i in 0..half_bit {
+                    if self.m.test_bit(i) { above = true; break }
+                }
+                if above { return f32.from_bits((if self.neg { u32(1) << 31 } else { 0 }) | 1) }
+            }
+            return if self.neg { f32(-0.0) } else { 0.0 }
+        }
+        let sh = bl - sig_bits
+        let top = if sh >= 0 { self.m.shr(sh) } else { self.m.shl(-sh) }
+        mut sig: u64 = 0
+        for i in (0..top.d.len()).rev() {
+            sig = (sig << LIMB_BITS) | u64(top.d[i])
+        }
+        if sh > 0 {
+            let round_up = self.m.test_bit(sh - 1)
+            mut sticky = false
+            for i in 0..sh - 1 {
+                if self.m.test_bit(i) { sticky = true; break }
+            }
+            if round_up && (sticky || (sig & 1) != 0) {
+                sig += 1
+            }
+        }
+        mut bexp = exp_unbiased + 127
+        if exp_unbiased < -126 {
+            return f32.from_bits((if self.neg { u32(1) << 31 } else { 0 }) | u32(sig))
+        }
+        if sig == (u64(1) << 24) {
+            sig >>= 1
+            bexp += 1
+        }
+        let bits = (if self.neg { u32(1) << 31 } else { 0 }) | (u32(bexp) << 23) | u32(sig & 0x7fffff)
+        f32.from_bits(bits)
+    }
+
+    fn rescale(self, from_prec: int, to_prec: int) -> Fx {
+        if to_prec >= from_prec { self.shl(to_prec - from_prec) } else { self.shr(from_prec - to_prec) }
+    }
+}
+
+fn to_bits(x: Fx, size: int, prec: int = PREC) -> u64 {
+    if size == 32 { u64(u32.from_bits(x.to_f32(prec))) } else { u64.from_bits(x.to_f64(prec)) }
+}
+
+fn rounded(x: Fx, size: int, prec: int = PREC) -> Fx {
+    if size == 64 {
+        Fx.from_f64(x.to_f64(prec), prec)
+    } else {
+        Fx.from_f64(f64(x.to_f32(prec)), prec)
+    }
+}
+
+fn fx_atan_inv(n: int, prec: int) -> Fx {
+    let n2 = n * n
+    mut term = Fx.one(prec).div_int(n)
+    mut total = term
+    mut k = 1
+    while !term.is_zero() {
+        term = term.div_int(-n2)
+        k += 2
+        let add = term.div_int(k)
+        if add.is_zero() { break }
+        total = total.add(add)
+    }
+    total
+}
+
+fn fx_pi(prec: int = PREC) -> Fx {
+    let wp = prec + 20
+    let p = fx_atan_inv(5, wp).mul_int(4).sub(fx_atan_inv(239, wp)).mul_int(4)
+    p.shr(20)
+}
+
+fn fx_sqrt(x: Fx, prec: int = PREC) -> Fx {
+    if x.is_zero() { return Fx.zero() }
+    mut y = Fx.from_f64(x.to_f64(prec).sqrt(), prec)
+    if y.is_zero() { y = Fx.one(prec) }
+    let eps = Fx(neg: false, m: Big.from_u64(4))
+    for _ in 0..20 {
+        let ny = y.add(x.div(y, prec)).shr(1)
+        if ny.sub(y).abs_val().cmp(eps) <= 0 { return ny }
+        y = ny
+    }
+    y
+}
+
+fn fx_exp(x: Fx, prec: int = PREC) -> Fx {
+    if x.is_zero() { return Fx.one(prec) }
+    let wp = prec + 16
+    mut y = x.shl(16)
+    mut k = 0
+    while y.abs_val().m.bit_len() > wp - 8 {
+        y = y.shr(1)
+        k += 1
+    }
+    mut total = Fx.one(wp)
+    mut term = Fx.one(wp)
+    mut n = 1
+    while !term.is_zero() {
+        term = term.mul(y, wp).div_int(n)
+        if term.is_zero() { break }
+        total = total.add(term)
+        n += 1
+    }
+    for _ in 0..k {
+        total = total.mul(total, wp)
+    }
+    total.shr(16)
+}
+
+fn fx_ln2(prec: int = PREC) -> Fx {
+    let wp = prec + 16
+    // 2 * atanh(1/3) = 2 * sum (1/3)^(2k+1) / (2k+1)
+    mut term = Fx.one(wp).div_int(3)
+    mut total = term
+    mut k = 1
+    while !term.is_zero() {
+        term = term.div_int(9)
+        k += 2
+        let add = term.div_int(k)
+        if add.is_zero() { break }
+        total = total.add(add)
+    }
+    total.shl(1).shr(16)
+}
+
+fn fx_ln(x: Fx, prec: int = PREC) -> Fx {
+    let wp = prec + 20
+    mut y = x.shl(20)
+    // Shift into [1, 2)
+    let bl = y.m.bit_len()
+    let e = bl - 1 - wp
+    if e > 0 { y = y.shr(e) } else if e < 0 { y = y.shl(-e) }
+    // Repeated sqrt for ultra-fast Taylor convergence
+    let halvings = 6
+    for _ in 0..halvings {
+        y = fx_sqrt(y, wp)
+    }
+    let one = Fx.one(wp)
+    let t = y.sub(one).div(y.add(one), wp)
+    let t2 = t.mul(t, wp)
+    mut term = t
+    mut total = term
+    mut k = 1
+    while !term.is_zero() {
+        term = term.mul(t2, wp)
+        k += 2
+        let add = term.div_int(k)
+        if add.is_zero() { break }
+        total = total.add(add)
+    }
+    let ln_mant = total.shl(1 + halvings)
+    let res = if e == 0 { ln_mant } else { ln_mant.add(fx_ln2(wp).mul_int(e)) }
+    res.shr(20)
+}
+
+fn fx_sin(x: Fx, prec: int = PREC) -> Fx {
+    let wp = prec + 16
+    let xw = x.shl(16)
+    let x2 = xw.mul(xw, wp).neg_val()
+    mut total = xw
+    mut term = xw
+    mut k = 1
+    while !term.is_zero() {
+        term = term.mul(x2, wp).div_int((k + 1) * (k + 2))
+        if term.is_zero() { break }
+        total = total.add(term)
+        k += 2
+    }
+    total.shr(16)
+}
+
+fn fx_cos(x: Fx, prec: int = PREC) -> Fx {
+    let wp = prec + 16
+    let xw = x.shl(16)
+    let x2 = xw.mul(xw, wp).neg_val()
+    mut total = Fx.one(wp)
+    mut term = Fx.one(wp)
+    mut k = 0
+    while !term.is_zero() {
+        term = term.mul(x2, wp).div_int((k + 1) * (k + 2))
+        if term.is_zero() { break }
+        total = total.add(term)
+        k += 2
+    }
+    total.shr(16)
+}
+
+fn fx_erf_over_x(x: Fx, prec: int = PREC) -> Fx {
+    let sq = x.mul(x, prec).shl(1)
+    mut total = Fx.one(prec)
+    mut term = Fx.one(prec)
+    mut k = 1
+    while !term.is_zero() {
+        k += 2
+        term = term.mul(sq, prec).div_int(k)
+        if term.is_zero() { break }
+        total = total.add(term)
+    }
+    let scale = Fx.from_int(2, prec).div(fx_sqrt(fx_pi(prec), prec), prec)
+    let e = fx_exp(x.mul(x, prec).neg_val(), prec)
+    scale.mul(e, prec).mul(total, prec)
+}
+
+fn fx_erfcx(x: Fx, prec: int = PREC) -> Fx {
+    if x.cmp(Fx.from_int(2, prec)) < 0 {
+        let wp = prec + 80
+        let xw = x.shl(80)
+        let ex2 = fx_exp(xw.mul(xw, wp), wp)
+        let one = Fx.one(wp)
+        let v = ex2.mul(one.sub(xw.mul(fx_erf_over_x(xw, wp), wp)), wp)
+        return v.shr(80)
+    }
+    let xf = x.to_f64(prec)
+    let n = int(4000.0 / (xf * xf)) + 60
+    mut value = Fx.zero()
+    mut k = n
+    while k >= 1 {
+        let half_k = Fx.from_int(k, prec).shr(1)
+        value = half_k.div(x.add(value), prec)
+        k -= 1
+    }
+    Fx.one(prec).div(fx_sqrt(fx_pi(prec), prec), prec).div(x.add(value), prec)
+}
+
+fn solve(rows: [[Fx]], right: [Fx]) -> List<Fx> {
+    let n = rows.len()
+    mut m = List<List<Fx>>()
+    for i in 0..n {
+        mut r = List<Fx>()
+        for v in rows[i] { r.push(v) }
+        r.push(right[i])
+        m.push(r)
+    }
+    for i in 0..n {
+        mut p = i
+        for r in i + 1..n {
+            if m[r][i].abs_val().cmp(m[p][i].abs_val()) > 0 { p = r }
+        }
+        if p != i {
+            let tmp = m[i]
+            m[i] = m[p]
+            m[p] = tmp
+        }
+        let head = m[i][i]
+        for c in 0..n + 1 {
+            m[i][c] = m[i][c].div(head)
+        }
+        for r in 0..n {
+            let f = m[r][i]
+            if r != i && !f.is_zero() {
+                for c in 0..n + 1 {
+                    m[r][c] = m[r][c].sub(f.mul(m[i][c]))
+                }
+            }
+        }
+    }
+    mut out = List<Fx>()
+    for i in 0..n { out.push(m[i][n]) }
+    out
+}
+
+fn exchange(table: [[Fx]], values: [Fx], weights: [Fx]) -> (List<Fx>, Fx) {
+    let count = table[0].len() + 1
+    let last = values.len() - 1
+    mut chosen = List<int>()
+    for k in 0..count {
+        chosen.push(int((f64(last) * f64(k) / f64(count - 1)).round()))
+    }
+    mut best_poly = List<Fx>()
+    mut best_worst = Fx.zero()
+    mut has_best = false
+    for _ in 0..40 {
+        mut rows = List<List<Fx>>()
+        mut rhs = List<Fx>()
+        for k in 0..count {
+            let idx = chosen[k]
+            mut row = List<Fx>()
+            for v in table[idx] { row.push(v) }
+            let sgn = if k % 2 == 0 { Fx.one() } else { Fx.one().neg_val() }
+            row.push(sgn.div(weights[idx]))
+            rows.push(row)
+            rhs.push(values[idx])
+        }
+        let sol = solve(rows, rhs)
+        mut poly = List<Fx>()
+        for j in 0..count - 1 { poly.push(sol[j]) }
+        mut errors = List<Fx>()
+        mut worst = Fx.zero()
+        for i in 0..values.len() {
+            mut sum = Fx.zero()
+            for j in 0..poly.len() {
+                sum = sum.add(poly[j].mul(table[i][j]))
+            }
+            let e = weights[i].mul(values[i].sub(sum))
+            let ae = e.abs_val()
+            if ae.cmp(worst) > 0 { worst = ae }
+            errors.push(e)
+        }
+        if !has_best || worst.cmp(best_worst) < 0 {
+            best_poly = poly
+            best_worst = worst
+            has_best = true
+        }
+        mut peaks = List<int>()
+        for i in 0..errors.len() {
+            let e = errors[i]
+            if !peaks.is_empty() && (errors[peaks[^1]].cmp(Fx.zero()) > 0) == (e.cmp(Fx.zero()) > 0) {
+                if e.abs_val().cmp(errors[peaks[^1]].abs_val()) > 0 {
+                    peaks[^1] = i
+                }
+            } else {
+                peaks.push(i)
+            }
+        }
+        while peaks.len() > count {
+            if peaks.len() == count + 1 {
+                if errors[peaks[0]].abs_val().cmp(errors[peaks[^1]].abs_val()) < 0 {
+                    let _ = peaks.remove(0)
+                } else {
+                    let _ = peaks.pop()
+                }
+            } else {
+                mut low = 0
+                mut low_v = errors[peaks[0]].abs_val()
+                let s1 = errors[peaks[1]].abs_val()
+                if s1.cmp(low_v) > 0 { low_v = s1 }
+                for i in 1..peaks.len() - 1 {
+                    let a = errors[peaks[i]].abs_val()
+                    let b = errors[peaks[i + 1]].abs_val()
+                    let mv = if a.cmp(b) >= 0 { a } else { b }
+                    if mv.cmp(low_v) < 0 {
+                        low_v = mv
+                        low = i
+                    }
+                }
+                let _ = peaks.remove(low)
+                let _ = peaks.remove(low)
+            }
+        }
+        if peaks.len() < count || peaks == chosen { break }
+        chosen = peaks
+    }
+    (best_poly, best_worst)
+}
+
+fn fit(lo: Fx, hi: Fx, first: int, count: int, step: int, size: int, points: int, target: fn(Fx) -> Fx, weight: fn(Fx, Fx) -> Fx) -> (List<Fx>, Fx) {
+    let pi_v = fx_pi()
+    let span = hi.sub(lo)
+    let min_x = span.div_int(1_000_000_000)
+    mut grid = List<Fx>()
+    for k in 0..=points {
+        let ang = pi_v.mul_int(k).div_int(points)
+        let x = lo.add(span.mul(Fx.one().sub(fx_cos(ang))).shr(1))
+        if x.abs_val().cmp(min_x) > 0 { grid.push(x) }
+    }
+    mut values = List<Fx>()
+    mut weights = List<Fx>()
+    mut table = List<List<Fx>>()
+    for x in grid {
+        let v = target(x)
+        values.push(v)
+        weights.push(weight(x, v))
+        mut row = List<Fx>()
+        for i in 0..count {
+            row.push(x.pow_int(first + step * i))
+        }
+        table.push(row)
+    }
+    mut done = List<Fx>()
+    loop {
+        mut lead = List<Fx>()
+        for i in 0..table.len() { lead.push(table[i][0]) }
+        for i in 0..table.len() {
+            let d = lead[i]
+            values[i] = values[i].div(d)
+            weights[i] = weights[i].mul(d.abs_val())
+            for j in 0..table[i].len() {
+                table[i][j] = table[i][j].div(d)
+            }
+        }
+        let (poly, _) = exchange(table, values, weights)
+        let c = rounded(poly[0], size)
+        done.push(c)
+        for i in 0..values.len() {
+            values[i] = values[i].sub(c)
+        }
+        if done.len() == count {
+            mut worst = Fx.zero()
+            for i in 0..values.len() {
+                let e = weights[i].mul(values[i]).abs_val()
+                if e.cmp(worst) > 0 { worst = e }
+            }
+            return (done, worst)
+        }
+        for i in 0..table.len() {
+            let _ = table[i].remove(0)
+        }
+    }
+}
+
+fn parts(value: Fx, sizes: [int]) -> List<Fx> {
+    mut v = value
+    mut out = List<Fx>()
+    for bits in sizes {
+        let bl = v.m.bit_len()
+        let sh = bl - bits
+        let pm = if sh > 0 { v.m.shr(sh).shl(sh) } else { v.m }
+        let p = Fx(neg: v.neg && !pm.is_zero(), m: pm)
+        out.push(p)
+        v = v.sub(p)
+    }
+    out
+}
+
+
+fn emit_words(name: str, words: [u64], size: int, comment: str = "") {
+    let per_line = if size == 32 { 4 } else { 2 }
+    let word = if size == 32 { ".long" } else { ".quad" }
+    mut w = List<u64>()
+    for x in words { w.push(x) }
+    while w.len() % per_line != 0 { w.push(0) }
+    let tail = if comment.is_empty() { "" } else { f"    // {comment}" }
+    print(f"{name}:{tail}")
+    mut i = 0
+    while i < w.len() {
+        mut ps = List<String>()
+        for j in i..i + per_line {
+            if size == 32 { ps.push(f"0x{w[j]:08x}") } else { ps.push(f"0x{w[j]:016x}") }
+        }
+        print(f"    {word} " + ps.join(", "))
+        i += per_line
+    }
+}
+
+fn emit(name: str, constants: [Fx], size: int, comment: str = "") {
+    mut w = List<u64>()
+    for c in constants { w.push(to_bits(c, size)) }
+    emit_words(name, w, size, comment)
+}
+
+fn report(name: str, coeffs: List<Fx>, err: Fx, ln2_v: Fx) -> List<Fx> {
+    let e_log2 = fx_ln(err).div(ln2_v).to_f64()
+    print(f"// {name}: largest relative error of the polynomial 2^{e_log2:.1}")
+    coeffs
+}
+
+fn emit_bits(name: str, numerator: int, zeros: int, count: int, comment: str) {
+    let wp = count + 64
+    let pi_v = fx_pi(wp)
+    let q = Fx.from_int(numerator, wp).div(pi_v, wp).shr(64)
+    mut row = List<u8>()
+    for _ in 0..zeros / 8 { row.push(0) }
+    let nbytes = count / 8
+    mut bi = nbytes - 1
+    while bi >= 0 {
+        let b = q.m.shr(bi * 8)
+        let v = if b.is_zero() { 0 } else { u8(b.d[0] & 0xff) }
+        row.push(v)
+        bi -= 1
+    }
+    while row.len() % 8 != 0 { row.push(0) }
+    print(f"{name}:    // {comment}")
+    mut i = 0
+    while i < row.len() {
+        mut ps = List<String>()
+        for j in i..i + 8 { ps.push(f"0x{row[j]:02x}") }
+        print("    .byte " + ps.join(", "))
+        i += 8
+    }
+}
+
+fn neat_origin(f: fn(Fx) -> Fx, lo: Fx, hi: Fx) -> Fx {
+    let middle = rounded(lo.add(hi).shr(1), 32)
+    let log2_m = int(fx_ln(middle).div(fx_ln2()).to_f64())
+    let e = log2_m - 20
+    let step = if e >= 0 { Fx.one().shl(e) } else { Fx.one().shr(-e) }
+    let thresh = Fx.one().shr(31)
+    mut has_best = false
+    mut best_err = Fx.zero()
+    mut best_x = middle
+    for i in 0..400 {
+        let k = i / 2
+        let off = if i % 2 == 1 { k } else { -k }
+        let x = middle.add(step.mul_int(off))
+        let v = f(x)
+        let err = rounded(v, 32).sub(v).abs_val().div(v)
+        if !has_best || err.cmp(best_err) < 0 {
+            best_err = err
+            best_x = x
+            has_best = true
+        }
+        if err.cmp(thresh) < 0 { break }
+    }
+    best_x
+}
+
+fn pieces(edges: [Fx], count: int, split: int, points: int, f: fn(Fx) -> Fx) -> List<(Fx, List<Fx>, Fx)> {
+    mut out = List<(Fx, List<Fx>, Fx)>()
+    for i in 0..edges.len() - 1 {
+        let lo = edges[i]
+        let hi = edges[i + 1]
+        if lo.is_zero() {
+            let (c, err) = fit(
+                lo, hi, 1, count - 1, 1, 32, points,
+                |t| f(t).sub(t.mul_int(split)),
+                |x, v| Fx.one().div(v.add(x.mul_int(split)))
+            )
+            mut full = List<Fx>()
+            full.push(Fx.zero())
+            for x in c { full.push(x) }
+            out.push((Fx.zero(), full, err))
+        } else {
+            let o = neat_origin(f, lo, hi)
+            let (c, err) = fit(
+                lo.sub(o), hi.sub(o), 0, count, 1, 32, points,
+                |t| f(o.add(t)),
+                |_, v| Fx.one().div(v)
+            )
+            out.push((o, c, err))
+        }
+    }
+    out
+}
+
+fn emit_pieces(name: str, edges: [Fx], count: int, split: int, ln2_v: Fx, f: fn(Fx) -> Fx) {
+    let found = pieces(edges, count, split, 160, f)
+    mut worst = Fx.zero()
+    for (_, _, err) in found {
+        if err.cmp(worst) > 0 { worst = err }
+    }
+    let e_log2 = fx_ln(worst).div(ln2_v).to_f64()
+    print(f"// {name}: largest relative error of the polynomials 2^{e_log2:.1}")
+    mut origins = List<Fx>()
+    for (o, _, _) in found { origins.push(o) }
+    emit(f"L{name}_f32", origins, 32)
+    for k in 0..count {
+        mut col = List<Fx>()
+        for (_, cs, _) in found { col.push(cs[k]) }
+        emit(f"// power {k}\nL{name}_f32_{k}", col, 32)
+    }
+}
+
+fn fx_erf(a: Fx) -> Fx { a.mul(fx_erf_over_x(a)) }
+
+fn fx_tanh(a: Fx) -> Fx {
+    let e = fx_exp(a.shl(1))
+    e.sub(Fx.one()).div(e.add(Fx.one()))
+}
+
+fn fx_gelu_tail(a: Fx) -> Fx {
+    a.mul(fx_erfcx(a.div(fx_sqrt(Fx.from_int(2)))))
+}
+
+fn by_top_bits(scale: Fx) -> List<Fx> {
+    let vs = [Fx.from_int(1), Fx.from_rat(3, 2), Fx.from_int(2), Fx.from_int(3), Fx.from_int(4), Fx.from_int(6), Fx.from_int(8), Fx.from_int(12), Fx.from_int(16)]
+    mut out = List<Fx>()
+    for v in vs {
+        out.push(v.sub(Fx.one()).div(scale))
+    }
+    out
+}
+
+fn main() {
+    let pi_v = fx_pi()
+    let ln2_v = fx_ln2()
+    let shift = Fx.from_int(3 * (1 << 22))
+    let bias = Fx.from_int(127)
+    let zero = Fx.zero()
+    let one = Fx.one()
+
+    print("// Made by tools/kernels/math_f32_tables.rush, not by hand\n.p2align 4")
+
+    // exp(r) = 1 + r + r^2 (c2 + c3 r + c4 r^2 + c5 r^3 + c6 r^4)
+    let half = ln2_v.shr(1).mul(Fx.from_rat(10001, 10000))
+    let (ce_raw, ee) = fit(half.neg_val(), half, 2, 5, 1, 32, 500, |r| fx_exp(r).sub(one).sub(r), |r, _| one.div(fx_exp(r)))
+    let ce = report("exp", ce_raw, ee, ln2_v)
+    let ln2_p = parts(ln2_v, [24, 24])
+    emit("Lexp_f32", [
+        one.div(ln2_v), ln2_p[0], ln2_p[1], zero,
+        ce[1], ce[3], ce[4], zero,
+        shift.add(bias), shift.add(bias), shift.add(bias), shift.add(bias),
+        ce[0], ce[0], ce[0], ce[0],
+        ce[2], ce[2], ce[2], ce[2],
+    ], 32, "1/ln2, ln2; c3, c5, c6; then whole registers: shift, c2, c4")
+
+    // log(1 + r) = r + r^2 (c2 + c3 r + ... + c10 r^8), 1 + r from 2/3 to 4/3
+    let third = Fx.from_rat(1, 3)
+    let (cl_raw, el) = fit(third.neg_val(), third, 2, 9, 1, 32, 500, |r| fx_ln(one.add(r)).sub(r), |r, _| one.div(fx_ln(one.add(r)).abs_val()))
+    let cl = report("log", cl_raw, el, ln2_v)
+    emit("Llog_f32", [
+        ln2_p[0], ln2_p[1], cl[1], cl[3], cl[5], cl[7], cl[8], zero,
+        cl[0], cl[0], cl[0], cl[0],
+        cl[2], cl[2], cl[2], cl[2],
+        cl[4], cl[4], cl[4], cl[4],
+        cl[6], cl[6], cl[6], cl[6],
+    ], 32, "ln2; c3, c5, c7, c9, c10; whole registers: c2, c4, c6, c8")
+
+    // sin(r) = r + r^3 (c0 + c1 r^2 + c2 r^4 + c3 r^6), |r| up to pi / 2
+    let (cs_raw, es) = fit(Fx.from_rat(1, 1000), pi_v.shr(1).mul(Fx.from_rat(10001, 10000)), 3, 4, 2, 32, 500, |r| fx_sin(r).sub(r), |r, _| one.div(fx_sin(r).abs_val()))
+    let cs = report("sin", cs_raw, es, ln2_v)
+    let pi_p = parts(pi_v, [24, 24, 24])
+    emit("Lsin_f32", [
+        one.div(pi_v), pi_p[0], pi_p[1], pi_p[2],
+        shift, shift, shift, shift,
+        cs[0], cs[0], cs[0], cs[0],
+        cs[1], cs[1], cs[1], cs[1],
+        cs[2], cs[2], cs[2], cs[2],
+        cs[3], cs[3], cs[3], cs[3],
+    ], 32, "1/pi, pi in three parts; whole registers: shift, four coefficients")
+
+    emit_bits("Linverse_pi", 1, 8, 280, "bits of 1 / pi behind eight zeros")
+    emit("Lpi_scaled", [pi_v.shr(63)], 64, "for fractions of 63 bits")
+
+    mut erf_edges = List<Fx>()
+    for i in 0..9 { erf_edges.push(Fx.from_int(i).shr(1)) }
+    emit_pieces("erf", erf_edges, 8, 1, ln2_v, |a| fx_erf(a))
+    emit_pieces("tanh", by_top_bits(Fx.from_rat(16, 10)), 8, 0, ln2_v, |a| fx_tanh(a))
+    emit_pieces("gelu", by_top_bits(one), 8, 1, ln2_v, |a| fx_gelu_tail(a))
+}

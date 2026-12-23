@@ -1,0 +1,528 @@
+//! chains.rush SEED [ROUNDS] — random programs with chains, closures and functions of the library against the proofs.
+//!
+//! Every program is written twice: for the prover with `if g == 7 { assert C }`, for a run with `print("@7 ", C)`.
+//! Proved and false in a run, or refuted and true: a mistake.
+
+const HEAD: str = r"""struct Bag { n: int, xs: List<int>
+    fn add(mut self, x: int) { self.n = self.n +% x; self.xs.push(x) }
+    fn drop1(mut self) -> int { self.n = self.n -% 1; self.xs.pop() ?? 0 }
+    fn all(mut self, ys: List<int>) { for y in ys { self.add(y) } }
+    fn size(self) -> int { self.xs.len() }
+    fn count_if(self, f: fn(int) -> bool) -> int { self.xs.iter().filter(f).count() }
+    fn each1(mut self, f: fn(mut int)) { for x in mut self.xs { f(mut x) } }
+    fn clean(mut self) { self.xs.clear(); self.n = 0 }
+}
+enum Way { Left(n: int), Right(n: int, m: int), Stop }
+fn way(x: int) -> Way { if x % 3 == 0 { Left(x) } else if x % 3 == 1 { Right(x, x +% 1) } else { Stop } }
+fn weigh(w: Way) -> int { match w { Left(n) => n, Right(n, m) => n +% m, Stop => -1 } }
+fn twice(f: fn(int) -> int, x: int) -> int { f(f(x)) }
+trait Sized2 { fn weight(self) -> int ; fn grow(mut self, by: int) }
+struct Box1 { w: int }
+struct Pile { ws: List<int> }
+impl Sized2 for Box1 { fn weight(self) -> int { self.w } fn grow(mut self, by: int) { self.w = self.w +% by } }
+impl Sized2 for Pile { fn weight(self) -> int { self.ws.len() } fn grow(mut self, by: int) { self.ws.push(by) } }
+fn heavier<T: Sized2>(mut t: T, by: int) -> int { let old = t.weight(); t.grow(by); t.weight() -% old }
+fn bump(mut x: int, by: int) -> int { x = x +% by; x }
+fn both(mut x: int, mut y: int) { let t = x; x = y; y = t +% 1 }
+fn wipe(mut xs: [int], v: int) { for x in mut xs { x = v } }
+fn cut1(mut xs: List<int>) -> bool { if xs.len() > 1 { xs.pop(); true } else { false } }
+fn down(n: int, mut c: int) { if n > 0 { c = c +% 1; down(n - 1, mut c) } }
+fn small(x: int) -> int ! str { if x > 3 { return Err("large") }; x }
+fn sums(xs: List<int>) -> int ! str { mut t = 0; for x in xs { t = t +% small(x)? }; t }
+fn adder(k: int) -> fn(int) -> int { |x| x +% k }
+fn upto(n: int, f: fn(int) -> bool) -> int { for i in 0..n { if !f(i) { return i } }; n }
+fn b2(x: bool) -> int { if x { 1 } else { 0 } }"""
+
+fn find_root() -> String {
+    mut d = env.current_dir().to_string()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "compiler")) && fs.is_dir(path.join(d, "std/core")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = p.to_string()
+    }
+    env.current_dir().to_string()
+}
+
+struct ChainGen {
+    rng: Rng,
+    n: int,
+    ints: List<str>,
+}
+
+impl ChainGen {
+    fn fresh(mut self, p: str) -> String {
+        self.n += 1
+        f"{p}{self.n}"
+    }
+
+    fn pick_str(mut self, xs: [str]) -> String {
+        xs[self.rng.range(0..xs.len())].to_string()
+    }
+
+    fn num(mut self, d: int = 1) -> String {
+        let small: [str] = ["0", "1", "1", "2", "3", "7"]
+        mut choices = List<String>()
+        for v in self.ints { choices.push(v.to_string()) }
+        choices.push("k".to_string())
+        choices.push("xs.len()".to_string())
+        choices.push("ys.len()".to_string())
+        choices.push(small[self.rng.range(0..small.len())].to_string())
+        let a = choices[self.rng.range(0..choices.len())]
+        if d == 0 || self.rng.f64() < 0.5 { return a }
+        let ops: [str] = ["+%", "-%", "+%", "*%"]
+        let op = ops[self.rng.range(0..ops.len())]
+        f"({a} {op} {self.num(d - 1)})"
+    }
+
+    fn test(mut self, x: str) -> String {
+        match self.rng.range(0..4) {
+            0 => f"{x} > {self.rng.range(-1..5)}"
+            1 => f"{x} % 2 == {self.rng.range(0..2)}"
+            2 => f"{x} != k"
+            _ => f"{x} < xs.len()"
+        }
+    }
+
+    fn bump(mut self) -> String {
+        let v = self.ints[self.rng.range(0..self.ints.len())]
+        let inc: [str] = ["1", "1", "2", "k"]
+        f"{v} = {v} +% {inc[self.rng.range(0..inc.len())]}"
+    }
+
+    fn fun(mut self, change: bool = true) -> String {
+        let x = self.fresh("x")
+        let k = self.rng.range(0..4)
+        let ops: [str] = ["+%", "*%", "-%"]
+        let op = ops[self.rng.range(0..ops.len())]
+        let e = f"{x} {op} {k}"
+        if change && self.rng.f64() < 0.3 {
+            f"|{x}| {{ {self.bump()}; {e} }}"
+        } else {
+            f"|{x}| {e}"
+        }
+    }
+
+    fn pred(mut self, change: bool = true) -> String {
+        let x = self.fresh("x")
+        if change && self.rng.f64() < 0.3 {
+            f"|{x}| {{ {self.bump()}; {self.test(x)} }}"
+        } else {
+            f"|{x}| {self.test(x)}"
+        }
+    }
+
+    fn chain(mut self, change: bool = true) -> String {
+        let bases: [str] = ["xs", "ys", "xs", "zs", "(0..k)", "(0..xs.len())", "xs[..xs.len() / 2]"]
+        mut e = self.pick_str(bases)
+        let steps_c: [int] = [0, 1, 1, 2, 3]
+        let steps = steps_c[self.rng.range(0..steps_c.len())]
+        for _ in 0..steps {
+            match self.rng.range(0..6) {
+                0 => { e += f".map({self.fun(change)})" }
+                1 => { e += f".filter({self.pred(change)})" }
+                2 => { e += f".take({self.rng.range(0..4)})" }
+                3 => { e += f".skip({self.rng.range(0..3)})" }
+                4 => { e += f".step_by({self.rng.range(1..4)})" }
+                _ => { e += f".take_while({self.pred(change)})" }
+            }
+        }
+        e
+    }
+
+    fn pick_int_var(mut self) -> String {
+        self.ints[self.rng.range(0..self.ints.len())].to_string()
+    }
+
+    fn thing(mut self) -> String {
+        let v = self.pick_int_var()
+        let x = self.fresh("x")
+        match self.rng.range(0..53) {
+            0 => f"b.add({self.num(1)})"
+            1 => f"{v} = b.drop1()"
+            2 => f"b.all({self.pick_str(["xs", "ys"])})"
+            3 => f"{v} = b.count_if({self.pred()})"
+            4 => "b.each1(|mut e| { e = e +% 1 })".to_string()
+            5 => "b.clean()".to_string()
+            6 => f"{{ let c = b; b.add(1); {v} = c.size() }}"
+            7 => f"for {x} in b.xs {{ {self.bump()} }}"
+            8 => f"for {x} in mut b.xs {{ {x} = {x} +% {v} }}"
+            9 => f"q[{self.num(0)}] = {self.num(0)}"
+            10 => f"for {x} in xs {{ q[{x}] = {v} }}"
+            11 => f"{v} = q.get({self.num(0)}) ?? {self.rng.range(-1..3)}"
+            12 => f"for ({x}, w) in q {{ {self.bump()} }}"
+            13 => "q.clear()".to_string()
+            14 => f"{v} = b2(q.contains({self.num(0)}))"
+            15 => f"s += \"{self.pick_str(["", "a", "bc"])}\""
+            16 => "s.clear()".to_string()
+            17 => f"for {x} in xs {{ s += \"a\" }}"
+            18 => f"for {x} in s.chars() {{ {self.bump()} }}"
+            19 => f"{v} = weigh(way({self.num(0)}))"
+            20 => f"if let Right(e, f) = way({self.num(0)}) {{ {v} = e -% f }}"
+            21 => f"match way({self.num(0)}) {{ Left(e) => {{ {v} = e }}, Right(e, f) => {{ {self.bump()} }}, Stop => {{}} }}"
+            22 => f"{v} = twice({self.fun()}, {self.num(0)})"
+            23 => f"{v} = upto({self.pick_str(["3", "xs.len()"])}, {self.pred()})"
+            24 => f"{{ mut c = 0; let up = |x: int| {{ c = c +% x }}; up(1); up({self.num(0)}); {v} = c }}"
+            25 => f"{{ let c = {v}; let f = |x: int| x +% c; {v} = 5; {self.pick_int_var()} = f(1) }}"
+            26 => f"for (i, {x}) in xs.enumerate() {{ {v} = {v} +% i }}"
+            27 => f"for ({x}, w) in xs.zip(ys) {{ {self.bump()} }}"
+            28 => f"for {x} in xs.chunks(2) {{ {v} = {v} +% {x}.len() }}"
+            29 => f"for {x} in xs.windows(2) {{ {v} = {v} +% {x}[1] }}"
+            30 => f"for {x} in mut zs.chunks(2) {{ {x}[0] = {v} }}"
+            31 => f"for (i, {x}) in mut zs.enumerate() {{ {x} = i }}"
+            32 => f"{v} = heavier(mut p, {self.num(0)})"
+            33 => f"{v} = heavier(mut u, {self.num(0)})"
+            34 => f"{v} = p.weight()"
+            35 => f"{{ let d: [dyn Sized2] = [p, u]; for e in d {{ {v} = {v} +% e.weight() }} }}"
+            36 => f"{v} = bump(mut n, {self.num(0)})"
+            37 => "both(mut n, mut m)".to_string()
+            38 => f"wipe(mut zs, {self.num(0)})"
+            39 => f"wipe(mut zs[zs.len() / 2..], {v})"
+            40 => f"while cut1(mut zs) {{ {self.bump()} }}"
+            41 => f"down(min(k, 5), mut {v})"
+            42 => f"{v} = sums({self.pick_str(["xs", "ys", "zs"])}) ?? {self.rng.range(-1..2)}"
+            43 => f"match small({self.num(0)}) {{ Ok(e) => {{ {v} = e }}, Err(e) => {{ {self.bump()} }} }}"
+            44 => f"{v} = adder({v})({self.num(0)})"
+            45 => f"{{ let f = adder({self.num(0)}); {v} = f(f(1)) }}"
+            46 => "zs = xs.sorted()".to_string()
+            47 => f"zs.retain({self.pred()})"
+            48 => f"zs.extend({self.chain()})"
+            49 => f"zs = [{self.num(0)}; 3]"
+            50 => f"{{ let (e, f) = ({self.num(0)}, {self.num(0)}); {v} = e -% f }}"
+            51 => f"{v} = xs.iter().rev().map({self.fun()}).last() ?? 0"
+            _ => f"outer: for {x} in xs {{ for w in ys {{ if w == {x} {{ break outer }}; {self.bump()} }} }}"
+        }
+    }
+
+    fn stmt(mut self, d: int) -> String {
+        if self.rng.f64() < 0.4 { return self.thing() }
+        let k = self.rng.range(0..14)
+        if k <= 2 {
+            let x = self.fresh("x")
+            mut body = List<String>()
+            body.push(self.bump())
+            if d > 0 && self.rng.f64() < 0.3 { body.push(self.stmt(d - 1)) }
+            if self.rng.f64() < 0.3 { body.push(f"zs.push({x})") }
+            if self.rng.f64() < 0.2 { body.push(f"if {self.test(x)} {{ break }}") }
+            self.rng.shuffle(mut body)
+            mut ordered = List<String>()
+            mut breaks = List<String>()
+            for b in body {
+                if b.starts_with("if") && b.contains("break") { breaks.push(b) }
+                else { ordered.push(b) }
+            }
+            for b in breaks { ordered.push(b) }
+            return f"for {x} in {self.chain()} {{ {ordered.join("; ")} }}"
+        }
+        if k == 3 { return f"{self.pick_int_var()} = {self.chain()}.count()" }
+        if k == 4 { return f"{self.pick_int_var()} = {self.chain()}.fold({self.num(0)}, |a, x| a +% {self.pick_str(["1", "x", "k"])})" }
+        if k == 5 { return f"{self.pick_int_var()} = ({self.chain()}.position({self.pred()}) ?? {self.pick_str(["0", "-1", "5"])})" }
+        if k == 6 { return f"{self.pick_int_var()} = (if {self.chain()}.{self.pick_str(["any", "all"])}({self.pred()}) {{ 1 }} else {{ 0 }})" }
+        if k == 7 { return f"{self.pick_int_var()} = ({self.chain()}.{self.pick_str(["max", "min"])}() ?? {self.rng.range(-1..4)})" }
+        if k == 8 { return f"{self.pick_int_var()} = {self.chain()}.map(|x| \"a\").join(\"{self.pick_str(["", " "])}\").len()" }
+        if k == 9 { return f"zs = {self.chain()}.collect()" }
+        if k == 10 {
+            return match self.rng.range(0..8) {
+                0 => f"zs.push({self.num(0)})"
+                1 => "zs.clear()".to_string()
+                2 => "zs.reverse()".to_string()
+                3 => "zs.sort()".to_string()
+                4 => "if zs.len() > 0 { zs.pop() }".to_string()
+                5 => "zs.truncate(2)".to_string()
+                6 => "zs = xs.collect()".to_string()
+                _ => "zs.insert(0, k)".to_string()
+            }
+        }
+        if k == 11 { return self.bump() }
+        if k == 12 && d > 0 {
+            return f"if {self.test(self.pick_int_var())} {{ {self.stmt(0)} }} else {{ {self.stmt(0)} }}"
+        }
+        let x = self.fresh("x")
+        f"{self.chain(false)}.for_each(|{x}| {{ {self.bump()} }})"
+    }
+
+    fn claim(mut self) -> String {
+        mut ls = List<String>()
+        for v in self.ints { ls.push(v.to_string()) }
+        ls.push(self.pick_int_var())
+        for x in ["zs.len()", "b.xs.len()", "b.n", "q.len()", "s.len()"] { ls.push(x.to_string()) }
+        let a = ls[self.rng.range(0..ls.len())]
+        mut rs = List<String>()
+        for v in self.ints { rs.push(v.to_string()) }
+        for x in ["k", "xs.len()", "zs.len()", "0", "1", "b.n", "b.size()", "q.len()", "s.len()", "p.w", "u.ws.len()"] { rs.push(x.to_string()) }
+        let b = rs[self.rng.range(0..rs.len())]
+        let op = self.pick_str(["==", ">=", "<=", "!=", ">"])
+        f"{a} {op} {b}"
+    }
+
+    fn r_index(mut self) -> String {
+        let v = self.pick_str(["#ys", "#xs", "#zs", "#b.xs"])
+        let e = self.pick_str(["n", "m", "n -% 1", "m +% 1"])
+        f"{v} {e}"
+    }
+
+    fn gen_fn(mut self, name: str) -> (String, List<String>) {
+        self.ints = ["n", "m"]
+        let m_init = self.pick_str(["0", "1", "k", "xs.len()"])
+        mut lines: List<String> = [
+            "mut n = 0".to_string(),
+            f"mut m = {m_init}",
+            "mut zs: List<int> = []".to_string(),
+            "mut b = Bag(n: 0, xs: [])".to_string(),
+            "mut q = Map<int, int>()".to_string(),
+            "mut s = String()".to_string(),
+            "mut p = Box1(w: 0)".to_string(),
+            "mut u = Pile(ws: [])".to_string(),
+        ]
+        let n_stmts = self.rng.range(1..5)
+        for _ in 0..n_stmts {
+            lines.push(self.stmt(2))
+            let n_cl = if self.rng.range(0..3) == 2 { 2 } else { 1 }
+            for _ in 0..n_cl {
+                let c = if self.rng.f64() < 0.15 { self.r_index() } else { self.claim() }
+                lines.push(f"@{c}")
+            }
+        }
+        (name.to_string(), lines)
+    }
+}
+
+struct CheckInfo {
+    id: int,
+    kind: String,
+    text: String,
+}
+
+struct Written {
+    text: String,
+    at: Map<int, CheckInfo>,
+}
+
+fn write_prog(fns: [(String, List<String>)], run: bool) -> Written {
+    mut out = List<String>()
+    for l in HEAD.lines() { out.push(l.to_string()) }
+    mut at = Map<int, CheckInfo>()
+    mut idx = 0
+    for (name, lines) in fns {
+        out.push(f"fn {name}(xs: List<int>, ys: List<int>, k: int, g: int) {{")
+        for l in lines {
+            if !l.starts_with("@") {
+                out.push(f"    {l}")
+                continue
+            }
+            let c = l[1..]
+            idx += 1
+            if c.starts_with("#") {
+                let rest = c[1..]
+                match rest.find(" ") {
+                    Some(sp) => {
+                        let v = rest[..sp]
+                        let e = rest[(sp + 1)..]
+                        let ln = if run {
+                            f"    {{ let c = 0 <= {e} && {e} < {v}.len(); print(f\"@{idx} {{c}}\") }}"
+                        } else {
+                            f"    if g == {idx} {{ print({v}[{e}]) }}"
+                        }
+                        out.push(ln)
+                        at[out.len()] = CheckInfo(id: idx, kind: "index".to_string(), text: rest.to_string())
+                    }
+                    None => {}
+                }
+            } else {
+                let ln = if run {
+                    f"    {{ let c = {c}; print(f\"@{idx} {{c}}\") }}"
+                } else {
+                    f"    if g == {idx} {{ assert {c} }}"
+                }
+                out.push(ln)
+                at[out.len()] = CheckInfo(id: idx, kind: "assert".to_string(), text: c.to_string())
+            }
+        }
+        out.push("}")
+    }
+    out.push("fn main() {")
+    if run {
+        let inputs: [str] = [
+            "[], [], 0",
+            "[1], [2], 1",
+            "[3, -1], [0, 5, 2], 2",
+            "[2, 2, 7], [1], -1",
+            "[5, 0, 1, 4], [4, 4, 4, 4], 3",
+            "[0, 0], [9, -3], 5",
+            "[-2, 6, 6, 1, 8, 3], [1, 2], 1",
+        ]
+        for (name, _) in fns {
+            for inp in inputs {
+                out.push(f"    {name}({inp}, 0)")
+            }
+        }
+    }
+    out.push("}")
+    Written(text: f"{out.join("\n")}\n", at: at)
+}
+
+fn core_lib_files(root: str) -> List<String> ! Error {
+    let dir = path.join(root, "std/core")
+    mut entries = fs.read_dir(dir)?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut out = List<String>()
+    for e in entries {
+        if !e.is_dir && e.name.ends_with(".rush") { out.push(f"std/core/{e.name}") }
+    }
+    Ok(out)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = if args.len() > 0 { int.parse(args[0])? } else { 1 }
+    let rounds = if args.len() > 1 { int.parse(args[1])? } else { 20 }
+    let root = find_root()
+    let tool = env.get("PROVE_BIN") ?? path.join(root, "build/tool_prove")
+    let rush = env.get("RUSH_BIN") ?? path.join(root, "build/rush")
+    let tmp = env.get("PROVE_TMP") ?? path.join(root, "build/prove-fuzz")
+    if !fs.exists(tmp) { fs.create_dir(tmp)? }
+    let most = match env.get("SECONDS") {
+        Some(s) => match f64.parse(s) { Ok(v) => v, Err(_) => 100.0 }
+        None => 100.0
+    }
+    let show_refused = env.get("SHOW") is Some(_)
+    let lib = core_lib_files(root)?
+
+    let t0 = time.now()
+    mut stat_fn = 0
+    mut stat_ref = 0
+    mut stat_proved = 0
+    mut stat_refuted = 0
+    mut stat_kept = 0
+    mut stat_reached = 0
+    mut stat_not_run = 0
+    mut stat_slow = 0
+    mut holes = List<(int, int, String, String)>()
+
+    let err_re = re(r"error\[[^\n]*\n\s*--> [^\n]*run_[^\n]*\.rush:(\d+):")
+    let truth_re = re(r"@(\d+) (true|false)")
+    let ans_re = re(r"^  (\d+) (proved|refuted|kept|open) (assert|index) ")
+
+    for k in 0..rounds {
+        if t0.elapsed().as_secs() > most { break }
+        mut cg = ChainGen(rng: Rng(seed: seed * 1000 + k), n: 0, ints: ["n", "m"])
+        mut fns = List<(String, List<String>)>()
+        for i in 0..12 { fns.push(cg.gen_fn(f"f{i}")) }
+
+        mut last_out = String()
+        let run_path = path.join(tmp, f"run_{seed}.rush")
+        for _ in 0..12 {
+            let w = write_prog(fns, true)
+            fs.write_text(run_path, w.text)?
+            let (_, out, err) = match proc.run("nice", ["-n", "15", rush, "--interp", run_path], dir: root, timeout: Duration.from_secs(40), check: false) {
+                Ok(r) => (r.status, r.stdout, r.stderr)
+                Err(e) => (-1, String(), e.text.to_string())
+            }
+            last_out = out
+            let combined = f"{out}{err}"
+            if !combined.contains("error[") { break }
+            mut bad_lines = List<int>()
+            for m in err_re.find_all(combined) {
+                if let Ok(ln) = int.parse(m.groups[0] ?? "0") { bad_lines.push(ln) }
+            }
+            if bad_lines.is_empty() { break }
+            mut starts = List<int>()
+            mut li = 0
+            for l in w.text.lines() {
+                li += 1
+                if l.starts_with("fn f") && l.contains("(xs: List<int>,") {
+                    starts.push(li)
+                }
+            }
+            mut gone = Set<int>()
+            for b in bad_lines {
+                if !starts.is_empty() && b >= starts[0] {
+                    mut best = -1
+                    for si in 0..starts.len() {
+                        if starts[si] <= b { best = si }
+                    }
+                    if best >= 0 { gone.insert(best) }
+                }
+                if show_refused {
+                    print(f"refused line {b}")
+                }
+            }
+            mut kept = List<(String, List<String>)>()
+            for fi in 0..fns.len() {
+                if !gone.contains(fi) { kept.push(fns[fi]) }
+            }
+            stat_ref += gone.len()
+            fns = kept
+            if fns.is_empty() { break }
+        }
+        if fns.is_empty() { continue }
+
+        mut has_true = Set<int>()
+        mut has_false = Set<int>()
+        for m in truth_re.find_all(last_out) {
+            if let Ok(id) = int.parse(m.groups[0] ?? "0") {
+                if (m.groups[1] ?? "") == "true" { has_true.insert(id) }
+                else { has_false.insert(id) }
+            }
+        }
+        if has_true.is_empty() && has_false.is_empty() {
+            stat_not_run += 1
+            continue
+        }
+
+        let wp = write_prog(fns, false)
+        let chain_path = path.join(tmp, f"chain_{seed}.rush")
+        fs.write_text(chain_path, wp.text)?
+        mut pcmd: List<str> = ["-n", "15", tool, "-v"]
+        for l in lib { pcmd.push(l) }
+        pcmd.push(chain_path)
+        let (st, pout, _) = match proc.run("nice", pcmd, dir: root, timeout: Duration.from_secs(40), check: false) {
+            Ok(r) => (r.status, r.stdout, r.stderr)
+            Err(e) => (-1, String(), e.text.to_string())
+        }
+        if st != 0 && st != 1 {
+            stat_slow += 1
+            holes.push((seed, k, f"the tool ends with {st}", String()))
+            continue
+        }
+        stat_fn += fns.len()
+        mut found_this = false
+        for l in pout.lines() {
+            if let Some(m) = ans_re.find(l) {
+                let ln = match int.parse(m.groups[0] ?? "0") { Ok(v) => v, Err(_) => 0 }
+                let verdict = m.groups[1] ?? ""
+                let kind = m.groups[2] ?? ""
+                let Some(q) = wp.at.get(ln) else { continue }
+                if q.kind != kind { continue }
+                if verdict == "proved" { stat_proved += 1 }
+                else if verdict == "refuted" { stat_refuted += 1 }
+                else if verdict == "kept" { stat_kept += 1 }
+                let seen_t = has_true.contains(q.id)
+                let seen_f = has_false.contains(q.id)
+                if verdict != "kept" && (seen_t || seen_f) { stat_reached += 1 }
+                if verdict == "proved" && seen_f {
+                    holes.push((seed, k, "proved but false in a run".to_string(), f"line {ln}: {q.text}"))
+                    found_this = true
+                }
+                if verdict == "refuted" && seen_t {
+                    holes.push((seed, k, "refuted but true in a run".to_string(), f"line {ln}: {q.text}"))
+                    found_this = true
+                }
+            }
+        }
+        if found_this {
+            fs.write_text(path.join(tmp, f"hole_{seed}_{k}.rush"), wp.text)?
+        }
+    }
+    let elapsed = t0.elapsed().as_secs()
+    print(f"{{'functions': {stat_fn}, 'refused': {stat_ref}, 'proved': {stat_proved}, 'refuted': {stat_refuted}, 'kept': {stat_kept}, 'reached': {stat_reached}, 'not run': {stat_not_run}, 'slow': {stat_slow}}} {elapsed:.1} s")
+    print(f"HOLES {holes.len()}")
+    let lim = if holes.len() < 20 { holes.len() } else { 20 }
+    for i in 0..lim {
+        let (s, r, msg, d) = holes[i]
+        print(f"  seed {s} round {r}: {msg} {d}")
+    }
+    if !holes.is_empty() { exit(1) }
+}

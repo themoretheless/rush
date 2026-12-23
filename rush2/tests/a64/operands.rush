@@ -1,0 +1,315 @@
+//! What the message of a failed check would show: the operands, read from registers or known as numbers.
+//!
+//! usage: tests/a64/operands.rush [TOOL]     default build/tool_a64; writes to build/
+
+fn signed(x: u64, bits: int) -> int {
+    if bits == 64 {
+        int.from_bits(x)
+    } else {
+        let v = x & 0xffffffff
+        if (v >> 31) != 0 { int(v) - (1 << 32) } else { int(v) }
+    }
+}
+
+fn unsigned_of(x: int, bits: int) -> u64 {
+    let v = u64.from_bits(x)
+    if bits == 64 { v } else { v & 0xffffffff }
+}
+
+fn fails(op: str, bits: int, a: int, b: int) -> bool {
+    if op == "chkidx" {
+        return !(a >= 0 && a < b)
+    }
+    let s = signed(unsigned_of(a, bits), bits)
+    let t = signed(unsigned_of(b, bits), bits)
+    let u = unsigned_of(a, bits)
+    let w = unsigned_of(b, bits)
+    if bits == 32 {
+        let lo = -(1 << 31)
+        let hi = (1 << 31) - 1
+        let maxu: u64 = 0xffffffff
+        if op == "saddt" { return !(lo <= s + t && s + t <= hi) }
+        if op == "ssubt" { return !(lo <= s - t && s - t <= hi) }
+        if op == "smult" { return !(lo <= s * t && s * t <= hi) }
+        if op == "uaddt" { return u + w > maxu }
+        if op == "usubt" { return u < w }
+        if op == "umult" { return u * w > maxu }
+    } else {
+        if op == "saddt" {
+            let sum = s +% t
+            return ((s ^ sum) & (t ^ sum)) < 0
+        }
+        if op == "ssubt" {
+            let diff = s -% t
+            return ((s ^ t) & (s ^ diff)) < 0
+        }
+        if op == "smult" {
+            if s == 0 || t == 0 { return false }
+            let prod = s *% t
+            if (s == int.MIN && t == -1) || (t == int.MIN && s == -1) { return true }
+            return prod / s != t
+        }
+        if op == "uaddt" {
+            return u +% w < u
+        }
+        if op == "usubt" {
+            return u < w
+        }
+        if op == "umult" {
+            if u == 0 || w == 0 { return false }
+            return (u *% w) / u != w
+        }
+    }
+    let c = op[4..]
+    if c.starts_with("u") {
+        let cc = c[1..]
+        return !match cc {
+            "eq" => u == w
+            "ne" => u != w
+            "lt" => u < w
+            "le" => u <= w
+            "gt" => u > w
+            "ge" => u >= w
+            _ => false
+        }
+    }
+    !match c {
+        "eq" => s == t
+        "ne" => s != t
+        "lt" => s < t
+        "le" => s <= t
+        "gt" => s > t
+        "ge" => s >= t
+        _ => false
+    }
+}
+
+fn gen_number(mut rng: Rng, bits: int) -> int {
+    let k = rng.range(0..5)
+    if k == 0 { return rng.range(-20..20) }
+    if k == 1 {
+        let hi = if bits == 32 { (1 << 31) - 1 } else { int.MAX }
+        let lo = if bits == 32 { -(1 << 31) } else { int.MIN }
+        let vals = [hi, lo, -1, 0, 1]
+        return vals[rng.range(0..vals.len())]
+    }
+    if k == 2 {
+        return signed(rng.u64(), bits)
+    }
+    if k == 3 {
+        let half = bits / 2 + 4
+        let mask = (u64(1) << half) - 1
+        return signed(rng.u64() & mask, bits)
+    }
+    rng.range(-5000..5000)
+}
+
+struct OpCase {
+    idx: int,
+    op: String,
+    bits: int,
+    a: int,
+    b: int,
+    konst: int,
+    busy: int,
+    used: bool,
+    call: bool,
+}
+
+fn make_program(c: OpCase) -> String {
+    let ty = f"i{c.bits}"
+    mut body = List<String>()
+    mut v = 0
+    mut pa = v; body.push(f"  %{v} = param.{ty} 0"); v += 1
+    mut pb = v; body.push(f"  %{v} = param.{ty} 1"); v += 1
+    if c.konst == 1 { pb = v; body.push(f"  %{v} = const.{ty} {c.b}"); v += 1 }
+    if c.konst == 2 { pa = v; body.push(f"  %{v} = const.{ty} {c.a}"); v += 1 }
+    mut addr = 0
+    if c.busy > 0 {
+        addr = v
+        body.push(f"  %{v} = addr.i64 @cells")
+        v += 1
+    }
+    mut many = List<int>()
+    for i in 0..c.busy {
+        many.push(v)
+        body.push(f"  %{v} = load.i64 %{addr}[+{8 * i}]")
+        v += 1
+    }
+    if c.call {
+        body.push(f"  %{v} = call.i64 @other()")
+        v += 1
+    }
+    mut r = -1
+    if c.op == "chkidx" {
+        body.push(f"  chkidx %{pa}, %{pb}, site 7")
+    } else if c.op.starts_with("chk.") {
+        let cc = v
+        body.push(f"  %{v} = icmp.{c.op[4..]}.{ty} %{pa}, %{pb}")
+        v += 1
+        body.push(f"  chk %{cc}, site 7")
+    } else {
+        r = v
+        body.push(f"  %{v} = {c.op}.{ty} %{pa}, %{pb}, site 7")
+        v += 1
+    }
+    mut s = v
+    body.push(f"  %{v} = const.i64 0")
+    v += 1
+    for x in many {
+        let next = v
+        body.push(f"  %{v} = add.i64 %{s}, %{x}")
+        v += 1
+        s = next
+    }
+    if r >= 0 && c.used {
+        mut x = r
+        if c.bits == 32 {
+            x = v
+            body.push(f"  %{v} = sext.i64 %{r}")
+            v += 1
+        }
+        let next = v
+        body.push(f"  %{v} = add.i64 %{s}, %{x}")
+        v += 1
+        s = next
+    }
+    mut t: List<String> = [
+        "data @cells align 8 rw zero 512",
+        "func @other() -> (i64) noinline {",
+        "b0:",
+        "  %0 = const.i64 3",
+        "  ret %0",
+        "}",
+        f"func @f({ty}, {ty}) -> (i64) noinline {{",
+        "b0:",
+    ]
+    for l in body { t.push(l) }
+    t.push(f"  ret %{s}")
+    t.push("}")
+    t.push("func @main() -> (i64) {")
+    t.push("b0:")
+    t.push(f"  %0 = const.{ty} {c.a}")
+    t.push(f"  %1 = const.{ty} {c.b}")
+    t.push("  %2 = call.i64 @f(%0, %1)")
+    t.push("  ret %2")
+    t.push("}")
+    t.join("\n") + "\n"
+}
+
+struct OpResult {
+    err: String,
+    op: String,
+    bits: int,
+    plain: bool,
+    unknown: int,
+}
+
+fn run_case(tool: str, c: OpCase) -> OpResult ! Error {
+    let name = f"build/operands{c.idx % 8}_{c.idx}.rir"
+    fs.write_text(name, make_program(c))?
+    let p = proc.run(tool, ["run", name, "--operands"], check: false)?
+    let got = p.stdout.split('\n').collect()
+    let plain = c.busy == 0 && !c.call
+    let what = f"{name}: {c.op}.i{c.bits} {c.a}, {c.b}"
+    if got.is_empty() || got[0] != "trap site 7" {
+        return Ok(OpResult(err: f"{what}: {p.stdout} {p.stderr}", op: c.op, bits: c.bits, plain: plain, unknown: 0))
+    }
+    mut unknown = 0
+    let checks: List<(int, int)> = [(1, c.a), (2, c.b)]
+    for (li, want) in checks {
+        if li >= got.len() {
+            return Ok(OpResult(err: f"{what}: missing operand line {li}", op: c.op, bits: c.bits, plain: plain, unknown: 0))
+        }
+        let line = got[li]
+        let toks = line.split_whitespace().collect()
+        if toks.len() < 2 {
+            return Ok(OpResult(err: f"{what}: bad operand line: {line}", op: c.op, bits: c.bits, plain: plain, unknown: 0))
+        }
+        let shown = toks[1]
+        if shown == "unknown" {
+            unknown += 1
+        } else {
+            let parsed = int.parse(shown)
+            match parsed {
+                Ok(n) => {
+                    if n != want {
+                        return Ok(OpResult(err: f"{what}: {line} instead of {want}", op: c.op, bits: c.bits, plain: plain, unknown: 0))
+                    }
+                }
+                Err(_) => {
+                    return Ok(OpResult(err: f"{what}: unparseable {line}", op: c.op, bits: c.bits, plain: plain, unknown: 0))
+                }
+            }
+        }
+    }
+    if fs.exists(name) { _ = fs.remove(name) }
+    Ok(OpResult(err: "", op: c.op, bits: c.bits, plain: plain, unknown: unknown))
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let tool = if args.is_empty() { "build/tool_a64" } else { args[0] }
+    mut rng = Rng(seed: 11)
+    mut ops: List<String> = ["chkidx", "saddt", "ssubt", "smult", "uaddt", "usubt", "umult"]
+    for c in ["eq", "ne", "lt", "le", "gt", "ge", "ult", "ule", "ugt", "uge"] {
+        ops.push(f"chk.{c}")
+    }
+    mut cases = List<OpCase>()
+    let busys = [0, 0, 5, 30]
+    for op in ops {
+        let bit_list: List<int> = if op == "chkidx" { [64] } else { [32, 64] }
+        for bits in bit_list {
+            mut done = 0
+            while done < 20 {
+                let a = gen_number(mut rng, bits)
+                mut b = gen_number(mut rng, bits)
+                if op == "chkidx" && b < 0 {
+                    if b == int.MIN { continue }
+                    b = -b
+                }
+                if !fails(op, bits, a, b) { continue }
+                cases.push(OpCase(
+                    idx: cases.len(), op: op, bits: bits, a: a, b: b,
+                    konst: done % 3, busy: busys[done % 4],
+                    used: done % 5 != 0, call: done % 7 == 6,
+                ))
+                done += 1
+            }
+        }
+    }
+    fs.create_dir("build")?
+    mut bad = 0
+    mut seen_keys = List<String>()
+    mut seen_total = Map<String, int>()
+    mut seen_both = Map<String, int>()
+    mut seen_plain = Map<String, int>()
+
+    for at in 0..cases.len() {
+        let res = run_case(tool, cases[at])?
+        if !res.err.is_empty() {
+            bad += 1
+            if bad < 20 { print(res.err) }
+        } else {
+            let k = f"{res.op}.i{res.bits}"
+            if !seen_total.contains(k) { seen_keys.push(k) }
+            seen_total.entry(k, 0) += 1
+            if res.unknown == 0 {
+                seen_both.entry(k, 0) += 1
+                if res.plain { seen_plain.entry(k, 0) += 1 }
+            }
+        }
+    }
+    mut total = 0
+    mut shown = 0
+    for k in seen_keys {
+        total += seen_total.get(k) ?? 0
+        shown += seen_both.get(k) ?? 0
+        if (seen_plain.get(k) ?? 0) == 0 {
+            print(f"{k}: never shows both operands in its plain form")
+            bad += 1
+        }
+    }
+    print(f"{cases.len()} failed checks, {shown} of {total} show both operands, {bad} wrong")
+    if bad != 0 { exit(1) }
+}

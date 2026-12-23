@@ -1,0 +1,202 @@
+//! cuda.rush: the launcher for cards of NVIDIA (runtime/arm64/cuda.S) without a card, on the imitation
+//! of the driver in tests/gpu/fakecuda. FULL=1 also runs programs with a compiler built with this runtime.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/gpu/cudart")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn prepend_s(first: str, rest: [String]) -> List<String> {
+    mut out = List<String>()
+    out.push(first.to_string())
+    for x in rest { out.push(x) }
+    out
+}
+
+fn list_ext(dir: str, ext: str) -> List<String> ! Error {
+    mut out = List<String>()
+    if !fs.is_dir(dir) { return Ok(out) }
+    for e in fs.read_dir(dir)? {
+        if !e.is_dir && e.name.ends_with(ext) { out.push(e.path) }
+    }
+    out.sort()
+    Ok(out)
+}
+
+fn run_setting(root: str, o_dir: str, lib_p: str, settings: str, prog: str, args: [str]) -> bool ! Error {
+    let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
+    mut cmd: List<str> = [f"RUSH_MEMORY_MB={mem}", f"RUSH_CUDA_LIBRARY={lib_p}", f"FAKECUDA={settings}", "nice", "-n", "15", prog]
+    for a in args { cmd.push(a) }
+    let (ok, txt) = match proc.run("env", cmd, dir: root, timeout: Duration.from_secs(120), check: false) {
+        Ok(r) => (r.status == 0, r.stdout + r.stderr)
+        Err(_) => (false, "timeout\n")
+    }
+    fs.write_text(path.join(o_dir, "run.txt"), txt)?
+    let lines = txt.trim_end().split('\n')
+    let last = if lines.is_empty() { "" } else { lines[^1] }
+    if !ok {
+        let label = if args.is_empty() { path.file_name(prog) } else { f"{path.file_name(prog)} {args[0]}" }
+        print(f"FAILED {settings}: {label}")
+        mut shown = 0
+        for l in lines {
+            if !l.ends_with(" 0 wrong") {
+                print(if l.len() > 250 { l[..250] } else { l })
+                shown += 1
+                if shown >= 4 { break }
+            }
+        }
+    }
+    let cut = if last.len() > 200 { last[..200] } else { last }
+    print(f"{settings}: {cut}")
+    Ok(ok)
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
+    let full = !(env.get("FULL") ?? "").is_empty()
+    let o_dir = path.join(root, "build/cudart")
+    let k_dir = path.join(o_dir, "k")
+    let g_dir = path.join(root, "tests/gpu")
+    fs.create_dir(k_dir)?
+    let build_log = path.join(o_dir, "build.log")
+
+    mut bargs: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(g_dir, "cudart/build.rush"), o_dir]
+    if full { bargs.push("rush") }
+    let br = proc.run(rush, bargs, dir: root, check: false)?
+    fs.write_text(build_log, br.stdout + br.stderr)?
+    if br.status != 0 { print("cuda: does not build"); exit(1) }
+
+    let lib_p = path.join(o_dir, "libfakecuda.dylib")
+    let dr = proc.run("clang", [
+        "-std=gnu2x", "-w", "-O2", "-dynamiclib", "-fvisibility=hidden",
+        path.join(g_dir, "fakecuda/fakecuda.c"),
+        path.join(g_dir, "ptxi/ptxi_load.c"),
+        path.join(g_dir, "ptxi/ptxi_run.c"),
+        "-o", lib_p,
+    ], dir: root, check: false)?
+    fs.write_text(build_log, dr.stdout + dr.stderr)?
+    if dr.status != 0 { print("cuda: does not build"); exit(1) }
+
+    let rt_objs = list_ext(path.join(o_dir, "rt"), ".o")?
+    let c = "compiler"
+    let back: [str] = [f"{c}/base.r", f"{c}/rir.r", f"{c}/rirtext.r", f"{c}/cfg.r", f"{c}/decfloat.r"]
+    let gpu: [str] = [f"{c}/gpu_common.r", f"{c}/gpu_range.r", f"{c}/gpu_narrow.r", f"{c}/gpu_bound.r"]
+
+    mut tool_args: List<str> = [f"RUSH_MEMORY_MB={mem}", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "custom", path.join(o_dir, "tool"), "--extra", rt_objs.join(" "), "--"]
+    for f in back { tool_args.push(f) }
+    for f in [f"{c}/host1.r", f"{c}/interp.r", f"{c}/gpu_case.r", f"{c}/gpu_ref.r"] { tool_args.push(f) }
+    for f in gpu { tool_args.push(f) }
+    for f in [f"{c}/gpu_shape.r", f"{c}/gpu_blob.r", f"{c}/msl_expr.r", f"{c}/msl.r", f"{c}/msl_unit.r", f"{c}/ptx.r", f"{c}/ptx_ops.r", f"{c}/ptx_flow.r", f"{c}/ptx_unit.r", f"{c}/tool_gputest.r"] { tool_args.push(f) }
+    let tr = proc.run("env", tool_args, dir: root, check: false)?
+    fs.write_text(build_log, tr.stdout + tr.stderr)?
+    if tr.status != 0 { print("cuda: does not build"); exit(1) }
+
+    mut ptx_args: List<str> = [f"RUSH_MEMORY_MB={mem}", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "custom", path.join(o_dir, "tool_ptx"), "--nodbg", "--"]
+    for f in back { ptx_args.push(f) }
+    for f in gpu { ptx_args.push(f) }
+    for f in [f"{c}/ptx.r", f"{c}/ptx_ops.r", f"{c}/ptx_flow.r", f"{c}/tool_ptx.r"] { ptx_args.push(f) }
+    let pr = proc.run("env", ptx_args, dir: root, check: false)?
+    fs.write_text(build_log, pr.stdout + pr.stderr)?
+    if pr.status != 0 { print("cuda: does not build"); exit(1) }
+
+    let tool_ptx = path.join(o_dir, "tool_ptx")
+    let kernels_rir = path.join(g_dir, "cuda/kernels.rir")
+    let ki = proc.run(tool_ptx, [kernels_rir, "inc$gpu", "8", "3"], dir: root, check: false)?
+    let kc = proc.run(tool_ptx, [kernels_rir, "cube$gpu", "32", "3"], dir: root, check: false)?
+    if ki.status != 0 || kc.status != 0 { print("cuda: does not build"); exit(1) }
+    fs.write_text(path.join(k_dir, "inc.ptx"), ki.stdout)?
+    fs.write_text(path.join(k_dir, "cube.ptx"), kc.stdout)?
+
+    mut targs: List<str> = ["-O1", "-g", "-w", "-I", "runtime/arm64", "-Itests/rt", "-Itests/gpu", "-o", path.join(o_dir, "tasks"), path.join(g_dir, "cudart/tasks.c"), "tests/rt/code.S", "tests/rt/regs.S"]
+    for o in rt_objs { targs.push(o) }
+    for fl in ["-framework", "AppKit", "-framework", "Metal", "-framework", "QuartzCore"] { targs.push(fl) }
+    let tkr = proc.run("clang", targs, dir: root, check: false)?
+    fs.write_text(build_log, tkr.stdout + tkr.stderr)?
+    if tkr.status != 0 { print("cuda: does not build"); exit(1) }
+
+    let all_rir = list_ext(g_dir, ".rir")?
+    mut most_rir = List<String>()
+    for f in all_rir {
+        if !f.contains("trap_every") { most_rir.push(f) }
+    }
+    let tool = path.join(o_dir, "tool")
+    let tool_dbg = path.join(o_dir, "tool.dbg")
+    let tasks_bin = path.join(o_dir, "tasks")
+    mut bad = 0
+    if !run_setting(root, o_dir, lib_p, "world=linux", tool_dbg, prepend_s("ac", all_rir))? { bad += 1 }
+    if !run_setting(root, o_dir, lib_p, "world=jetson seed=6", tool, prepend_s("acf", all_rir))? { bad += 1 }
+    if !run_setting(root, o_dir, lib_p, "world=ats sm=90", tool, prepend_s("ac", all_rir))? { bad += 1 }
+    if !run_setting(root, o_dir, lib_p, "world=ats seed=4", tool, prepend_s("cf", all_rir))? { bad += 1 }
+    if !run_setting(root, o_dir, lib_p, "world=windows seed=3", tool, prepend_s("acf", all_rir))? { bad += 1 }
+    if !run_setting(root, o_dir, lib_p, "world=linux total=70M seed=9", tool, prepend_s("acf", all_rir))? { bad += 1 }
+    if !run_setting(root, o_dir, lib_p, "world=linux grid=2 threads=8 seed=5", tool, prepend_s("ac", most_rir))? { bad += 1 }
+    if !run_setting(root, o_dir, lib_p, "world=linux threads=16 cost=100000000000 seed=4", tool, prepend_s("ac", most_rir))? { bad += 1 }
+
+    let rand_dir = path.join(o_dir, "rand")
+    if fs.exists(rand_dir) { fs.remove(rand_dir, all: true)? }
+    fs.create_dir(rand_dir)?
+    let g1 = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", path.join(g_dir, "random_kernels.rush"), rand_dir, "1", "60", "any"], dir: root, check: false)?
+    let g2 = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", path.join(g_dir, "random_kernels.rush"), rand_dir, "501", "60", "floats"], dir: root, check: false)?
+    if g1.status != 0 || g2.status != 0 { bad += 1; print("FAILED random kernels") }
+    let rand_rir = list_ext(rand_dir, ".rir")?
+    if !run_setting(root, o_dir, lib_p, "world=linux seed=8", tool, prepend_s("c", rand_rir))? { bad += 1 }
+
+    for w in ["linux", "jetson", "ats", "windows seed=3"] {
+        if !run_setting(root, o_dir, lib_p, f"world={w}", tasks_bin, [k_dir])? { bad += 1 }
+        if !run_setting(root, o_dir, lib_p, f"world={w}", tasks_bin, [k_dir, "lost"])? { bad += 1 }
+    }
+    let er = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(g_dir, "cudart/errors.rush"), tasks_bin, k_dir, lib_p, "1"], dir: root, check: false)?
+    if er.status != 0 { bad += 1; print("FAILED errors of the driver") }
+
+    if full {
+        let lib_dir = path.join(o_dir, "lib")
+        _ = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "library-folder", lib_dir], dir: root, check: false)?
+        let cuda_rush = path.join(o_dir, "rush")
+        for f in ["matmul", "spheres", "functions", "stencil", "own", "tree", "totals", "loss", "picture"] {
+            for w in ["linux", "jetson", "ats"] {
+                let pr_r = match proc.run("env", [f"RUSH_MEMORY_MB={mem}", f"RUSH_CUDA_LIBRARY={lib_p}", f"FAKECUDA=world={w}", cuda_rush, "--std", lib_dir, path.join(g_dir, f"rush/{f}.rush")], dir: root, timeout: Duration.from_secs(120), check: false) {
+                    Ok(r) => r.stdout
+                    Err(_) => ""
+                }
+                let lines = pr_r.trim_end().split('\n')
+                let last = if lines.is_empty() { "" } else { lines[^1] }
+                let re_ok = Regex.new("^0 wrong, [1-9][0-9]* launches$")?
+                if re_ok.find(last) is None { bad += 1; print(f"FAILED program {f} on {w}: {last}") }
+            }
+        }
+        let fails: List<(str, str)> = [
+            ("index", "index 700 is outside 0..8"),
+            ("total_fails", "index 140002"),
+            ("total_overflow", "addition overflows"),
+        ]
+        for (nm, msg) in fails {
+            let fr = match proc.run("env", [f"RUSH_MEMORY_MB={mem}", f"RUSH_CUDA_LIBRARY={lib_p}", cuda_rush, "--std", lib_dir, path.join(g_dir, f"rush/{nm}.rush")], dir: root, timeout: Duration.from_secs(120), check: false) {
+                Ok(r) => (r.status, r.stdout + r.stderr)
+                Err(_) => (142, "")
+            }
+            let (st, txt) = fr
+            if st != 101 || !txt.contains(msg) { bad += 1; print(f"FAILED program {nm}") }
+        }
+        print("9 programs in three kinds of machine compared with the processor, 3 that fail")
+        if bad == 0 {
+            let cr = proc.run("cksum", [path.join(root, "runtime/arm64/cuda.S"), path.join(root, "runtime/arm64/gpu_shared.inc"), path.join(root, "runtime/arm64/gpu_launch.inc")], check: false)?
+            fs.write_text(path.join(o_dir, "full.ok"), cr.stdout)?
+        }
+    }
+    print(f"cuda: {bad} failed")
+    if bad > 0 { exit(1) }
+}

@@ -1,0 +1,64 @@
+//! lang.rush [machine] [ARGS...]: conformance tests of the language: tests/lang/SECTION/NAME.rush,
+//! run by build/rush in the interpreter (or as machine code with `machine`).
+//! RUSHC = another compiler. Without one the tests are only compared with the reference model.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_file(path.join(d, "tests/lang/run.rush")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let raw_c = env.get("RUSHC") ?? "build/rush"
+    let c = if path.is_absolute(raw_c) { raw_c } else { path.join(root, raw_c) }
+    let args = env.args()
+    mut how = "--interp"
+    mut start = 0
+    if !args.is_empty() && args[0] == "machine" {
+        how = ""
+        start = 1
+    }
+    mut py_args = List<str>()
+    py_args.push("--allow")
+    py_args.push("fs.read")
+    py_args.push("--allow")
+    py_args.push("fs.write")
+    py_args.push("--allow")
+    py_args.push("proc")
+    py_args.push("--allow")
+    py_args.push("env")
+    py_args.push("tests/lang/run.rush")
+    if fs.is_file(c) {
+        let prefix = if how.is_empty() { c } else { f"{c} {how}" }
+        py_args.push("--cmd")
+        py_args.push(f"{prefix} {{}}")
+        py_args.push("--test-cmd")
+        py_args.push(f"{prefix} --test {{}}")
+        py_args.push("--check-cmd")
+        py_args.push(f"{c} --check {{}}")
+        py_args.push("--fmt-cmd")
+        py_args.push(f"{c} fix --show {{}}")
+        py_args.push("--short")
+    } else {
+        print(f"lang: no compiler at {c}; the tests are compared with the reference model")
+        py_args.push("--short")
+        py_args.push("--model")
+    }
+    for i in start..args.len() { py_args.push(args[i]) }
+    let r = proc.run(c, py_args, dir: root, check: false)?
+    print(r.stdout, end: "")
+    eprint(r.stderr, end: "")
+    if r.status != 0 { exit(r.status) }
+}

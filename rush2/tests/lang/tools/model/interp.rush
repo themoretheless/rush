@@ -1,0 +1,1762 @@
+//! The reference interpreter of Rush 2.
+//! Part of the reference model package (port of interp.py).
+//! Immutable parsed modules live in MProg; mutable runtime state lives in InterpState.
+
+enum MFlow {
+    FReturn(v: MVal),
+    FBreak(v: MVal),
+    FContinue,
+    FErr(e: ModelErr),
+}
+
+struct MEnv {
+    parent: int, // -1 for root
+    vars: Map<String, int>,
+    muts: Set<String>,
+}
+
+struct MClosDef {
+    params: List<MPat>,
+    body: MExpr,
+    env_id: int,
+}
+
+struct MModDef {
+    name: String,
+    file: MFile,
+    fns: Map<String, MFnDef>,
+    consts: Map<String, MConstDef>,
+    structs: Map<String, MStructDef>,
+    enums: Map<String, MEnumDef>,
+    impls: List<MImplDef>,
+    tests: List<MTestDef>,
+}
+
+struct MProg {
+    mods: Map<String, MModDef>,
+    asks: List<(int, String)>,
+}
+
+struct InterpState {
+    cur_mod: String,
+    local_fns: Map<String, MFnDef>,
+    envs: List<MEnv>,
+    cells: List<MVal>,
+    clos: List<MClosDef>,
+    globals: Map<String, int>,
+    heap: MHeap,
+    out: ModelOut,
+    err: ModelOut,
+    odds: List<(int, String)>,
+    steps: int = 0,
+    max_steps: int = 2000000,
+    debug: bool = true,
+    strict: bool = false,
+}
+
+fn interp_new(files: [(String, String)], debug: bool = true, strict: bool = false) -> (MProg, InterpState) ! ModelErr {
+    mut mods = Map<String, MModDef>()
+    mut asks = List<(int, String)>()
+    mut first_name = ""
+    for (name, text) in files {
+        if first_name.is_empty() { first_name = name }
+        let mf = model_parse(text)?
+        for a in mf.asks { asks.push(a) }
+        mut fns = Map<String, MFnDef>()
+        mut consts = Map<String, MConstDef>()
+        mut structs = Map<String, MStructDef>()
+        mut enums = Map<String, MEnumDef>()
+        mut impls = List<MImplDef>()
+        mut tests = List<MTestDef>()
+        for it in mf.items {
+            match it {
+                IFn(d) => fns[d.name] = d
+                IConst(d) => consts[d.name] = d
+                IStruct(d) => structs[d.name] = d
+                IEnum(d) => enums[d.name] = d
+                IImpl(d) => impls.push(d)
+                ITest(d) => if d.kind == "test" { tests.push(d) }
+                _ => {}
+            }
+        }
+        mods[name] = MModDef(name: name, file: mf, fns: fns, consts: consts, structs: structs, enums: enums, impls: impls, tests: tests)
+    }
+    let root_env = MEnv(parent: -1, vars: Map<String, int>(), muts: Set<String>())
+    let prog = MProg(mods: mods, asks: asks)
+    let st = InterpState(
+        cur_mod: first_name, local_fns: Map<String, MFnDef>(), envs: [root_env], cells: [], clos: [],
+        globals: Map<String, int>(), heap: MHeap.new(), out: ModelOut(), err: ModelOut(),
+        odds: [], debug: debug, strict: strict,
+    )
+    Ok((prog, st))
+}
+
+fn prog_find_struct(prog: MProg, cur_mod: str, name: str) -> MStructDef? {
+    if let Some(m) = prog.mods.get(cur_mod) {
+        if let Some(s) = m.structs.get(name) { return Some(s) }
+    }
+    for (_, m) in prog.mods {
+        if let Some(s) = m.structs.get(name) { return Some(s) }
+    }
+    None
+}
+
+fn prog_find_enum_variant(prog: MProg, cur_mod: str, name: str) -> (String, MVariantDef, int)? {
+    if let Some(m) = prog.mods.get(cur_mod) {
+        for (en, ed) in m.enums {
+            for (i, vd) in ed.variants.enumerate() {
+                if vd.name == name { return Some((en, vd, i)) }
+            }
+        }
+    }
+    for (_, m) in prog.mods {
+        for (en, ed) in m.enums {
+            for (i, vd) in ed.variants.enumerate() {
+                if vd.name == name { return Some((en, vd, i)) }
+            }
+        }
+    }
+    None
+}
+
+fn prog_find_fn(prog: MProg, local_fns: Map<String, MFnDef>, cur_mod: str, mod_hint: str, name: str) -> (String, MFnDef)? {
+    if mod_hint.is_empty() {
+        if let Some(f) = local_fns.get(name) { return Some((String.from(cur_mod), f)) }
+    }
+    if !mod_hint.is_empty() {
+        if let Some(m) = prog.mods.get(mod_hint) {
+            if let Some(f) = m.fns.get(name) { return Some((m.name, f)) }
+        }
+    }
+    if let Some(m) = prog.mods.get(cur_mod) {
+        if let Some(f) = m.fns.get(name) { return Some((m.name, f)) }
+    }
+    for (_, m) in prog.mods {
+        if let Some(f) = m.fns.get(name) { return Some((m.name, f)) }
+    }
+    None
+}
+
+fn prog_find_method(prog: MProg, type_name: str, name: str) -> (String, MFnDef)? {
+    for (_, m) in prog.mods {
+        if let Some(sd) = m.structs.get(type_name) {
+            for f in sd.fns { if f.name == name { return Some((m.name, f)) } }
+        }
+        if let Some(ed) = m.enums.get(type_name) {
+            for f in ed.fns { if f.name == name { return Some((m.name, f)) } }
+        }
+        for im in m.impls {
+            let tn = if im.target_ty.path.is_empty() { "" } else { im.target_ty.path[^1] }
+            if tn == type_name {
+                for f in im.fns { if f.name == name { return Some((m.name, f)) } }
+            }
+        }
+    }
+    None
+}
+
+fn copy_opt_str(x: String?) -> String? {
+    match x { Some(s) => Some(String.from(s)), None => None }
+}
+
+fn copy_strs(xs: [String]) -> List<String> {
+    mut out = List<String>()
+    for s in xs { out.push(String.from(s)) }
+    out
+}
+
+fn copy_bytes(xs: [u8]) -> List<u8> {
+    mut out = List<u8>()
+    for b in xs { out.push(b) }
+    out
+}
+
+fn copy_ty(t: MTy) -> MTy {
+    mut args = List<MTy>()
+    for a in t.args { args.push(copy_ty(a)) }
+    mut el = List<MTy>()
+    for x in t.el { el.push(copy_ty(x)) }
+    MTy(
+        kind: String.from(t.kind),
+        path: copy_strs(t.path),
+        args: args,
+        el: el,
+        num_v: t.num_v,
+        is_dyn: t.is_dyn,
+        line: t.line,
+        col: t.col,
+    )
+}
+
+fn copy_opt_ty(t: MTy?) -> MTy? {
+    match t { Some(x) => Some(copy_ty(x)), None => None }
+}
+
+fn copy_arg(a: MArg) -> MArg {
+    MArg(
+        name: copy_opt_str(a.name),
+        e: copy_expr(a.e),
+        spread: a.spread,
+        line: a.line,
+        col: a.col,
+    )
+}
+
+fn copy_args(xs: [MArg]) -> List<MArg> {
+    mut out = List<MArg>()
+    for a in xs { out.push(copy_arg(a)) }
+    out
+}
+
+fn copy_attr(a: MAttr) -> MAttr {
+    MAttr(name: String.from(a.name), args: copy_args(a.args), line: a.line)
+}
+
+fn copy_attrs(xs: [MAttr]) -> List<MAttr> {
+    mut out = List<MAttr>()
+    for a in xs { out.push(copy_attr(a)) }
+    out
+}
+
+fn copy_gen(g: MGen) -> MGen {
+    mut bounds = List<MTy>()
+    for b in g.bounds { bounds.push(copy_ty(b)) }
+    MGen(
+        name: String.from(g.name),
+        bounds: bounds,
+        is_int: g.is_int,
+        default_ty: copy_opt_ty(g.default_ty),
+        line: g.line,
+    )
+}
+
+fn copy_param(p: MParam) -> MParam {
+    MParam(
+        name: String.from(p.name),
+        ty: copy_ty(p.ty),
+        default_e: copy_opt_expr(p.default_e),
+        is_mut: p.is_mut,
+        line: p.line,
+        doc: copy_opt_str(p.doc),
+    )
+}
+
+fn copy_clause(c: MClause) -> MClause {
+    MClause(
+        kind: String.from(c.kind),
+        label: copy_opt_str(c.label),
+        es: copy_exprs(c.es),
+        line: c.line,
+    )
+}
+
+fn copy_pat(p: MPat) -> MPat {
+    MPat(
+        kind: String.from(p.kind),
+        name: String.from(p.name),
+        is_mut: p.is_mut,
+        path: copy_strs(p.path),
+        items: copy_pats(p.items),
+        field_names: copy_strs(p.field_names),
+        back: copy_pats(p.back),
+        dots: p.dots,
+        rest: copy_opt_str(p.rest),
+        lit_e: copy_exprs(p.lit_e),
+        range_b: copy_exprs(p.range_b),
+        incl: p.incl,
+        sub: copy_pats(p.sub),
+        line: p.line,
+        col: p.col,
+    )
+}
+
+fn copy_pats(xs: [MPat]) -> List<MPat> {
+    mut out = List<MPat>()
+    for p in xs { out.push(copy_pat(p)) }
+    out
+}
+
+fn copy_opt_pat(p: MPat?) -> MPat? {
+    match p { Some(x) => Some(copy_pat(x)), None => None }
+}
+
+fn copy_arm(a: MArm) -> MArm {
+    MArm(
+        pat: copy_pat(a.pat),
+        guard: copy_opt_expr(a.guard),
+        body: copy_expr(a.body),
+        line: a.line,
+    )
+}
+
+fn copy_fpart(fp: MFExprPart) -> MFExprPart {
+    MFExprPart(
+        is_expr: fp.is_expr,
+        text: String.from(fp.text),
+        expr: copy_exprs(fp.expr),
+        echo: fp.echo,
+        fmt: copy_opt_str(fp.fmt),
+    )
+}
+
+fn copy_expr(e: MExpr) -> MExpr {
+    mut arms = List<MArm>()
+    for a in e.arms { arms.push(copy_arm(a)) }
+    mut stmts = List<MStmt>()
+    for s in e.stmts { stmts.push(copy_stmt(s)) }
+    mut tys = List<MTy>()
+    for t in e.tys { tys.push(copy_ty(t)) }
+    mut fparts = List<MFExprPart>()
+    for fp in e.fparts { fparts.push(copy_fpart(fp)) }
+    mut pairs = List<(MExpr, MExpr)>()
+    for (k, v) in e.pairs { pairs.push((copy_expr(k), copy_expr(v))) }
+    MExpr(
+        kind: String.from(e.kind),
+        line: e.line,
+        col: e.col,
+        s: String.from(e.s),
+        int_v: e.int_v,
+        flt_v: e.flt_v,
+        bool_v: e.bool_v,
+        bytes_v: copy_bytes(e.bytes_v),
+        op: String.from(e.op),
+        kids: copy_exprs(e.kids),
+        args: copy_args(e.args),
+        names: copy_strs(e.names),
+        ops: copy_strs(e.ops),
+        pats: copy_pats(e.pats),
+        arms: arms,
+        stmts: stmts,
+        tys: tys,
+        fparts: fparts,
+        incl: e.incl,
+        is_all: e.is_all,
+        label: copy_opt_str(e.label),
+        pairs: pairs,
+    )
+}
+
+fn copy_exprs(xs: [MExpr]) -> List<MExpr> {
+    mut out = List<MExpr>()
+    for e in xs { out.push(copy_expr(e)) }
+    out
+}
+
+fn copy_opt_expr(e: MExpr?) -> MExpr? {
+    match e { Some(x) => Some(copy_expr(x)), None => None }
+}
+
+fn copy_stmt(s: MStmt) -> MStmt {
+    mut clauses = List<MClause>()
+    for c in s.clauses { clauses.push(copy_clause(c)) }
+    mut idx_ranges = List<MExpr?>()
+    for r in s.idx_ranges { idx_ranges.push(copy_opt_expr(r)) }
+    mut fn_def = List<MFnDef>()
+    for f in s.fn_def { fn_def.push(copy_fn(f)) }
+    MStmt(
+        kind: String.from(s.kind),
+        line: s.line,
+        col: s.col,
+        pat: copy_opt_pat(s.pat),
+        ty: copy_opt_ty(s.ty),
+        e: copy_opt_expr(s.e),
+        place: copy_opt_expr(s.place),
+        op: String.from(s.op),
+        els: copy_opt_expr(s.els),
+        is_mut: s.is_mut,
+        body: copy_opt_expr(s.body),
+        label: copy_opt_str(s.label),
+        is_par: s.is_par,
+        is_strict: s.is_strict,
+        msg: copy_opt_expr(s.msg),
+        clauses: clauses,
+        name: String.from(s.name),
+        idx_names: copy_strs(s.idx_names),
+        idx_ranges: idx_ranges,
+        fn_def: fn_def,
+    )
+}
+
+fn copy_fn(f: MFnDef) -> MFnDef {
+    mut gens = List<MGen>()
+    for g in f.gens { gens.push(copy_gen(g)) }
+    mut params = List<MParam>()
+    for p in f.params { params.push(copy_param(p)) }
+    mut clauses = List<MClause>()
+    for c in f.clauses { clauses.push(copy_clause(c)) }
+    MFnDef(
+        name: String.from(f.name),
+        gens: gens,
+        params: params,
+        slf: copy_opt_str(f.slf),
+        ret: copy_opt_ty(f.ret),
+        clauses: clauses,
+        body: copy_opt_expr(f.body),
+        flags: copy_strs(f.flags),
+        attrs: copy_attrs(f.attrs),
+        line: f.line,
+        col: f.col,
+        doc: copy_opt_str(f.doc),
+    )
+}
+
+fn prog_find_named_arg(named: [(String, MVal)], fnm: str) -> MVal? {
+    for (nm, v) in named {
+        if nm == fnm { return Some(v) }
+    }
+    None
+}
+
+impl InterpState {
+    fn tick(mut self, line: int) ! MFlow {
+        self.steps += 1
+        if self.steps > self.max_steps {
+            return Err(FErr(Trap(16, line, "the model stops: too many steps")))
+        }
+    }
+
+    fn new_env(mut self, parent: int) -> int {
+        let id = self.envs.len()
+        self.envs.push(MEnv(parent: parent, vars: Map<String, int>(), muts: Set<String>()))
+        id
+    }
+
+    fn bind_cell(mut self, env_id: int, name: str, val: MVal, is_mut: bool) {
+        let cid = self.cells.len()
+        self.cells.push(val)
+        self.envs[env_id].vars[name] = cid
+        if is_mut { self.envs[env_id].muts.insert(name) }
+    }
+
+    fn find_cell(self, env_id: int, name: str) -> int? {
+        mut cur = env_id
+        while cur >= 0 {
+            if let Some(cid) = self.envs[cur].vars.get(name) {
+                return Some(cid)
+            }
+            cur = self.envs[cur].parent
+        }
+        None
+    }
+
+    fn run(mut self, prog: MProg, tests: bool, main_mod: str) -> int ! ModelErr {
+        let root_env = 0
+        for (mn, m) in prog.mods {
+            self.cur_mod = mn
+            for (cname, cdef) in m.consts {
+                let v = match self.eval(prog, cdef.value, root_env) {
+                    Ok(x) => x
+                    Err(FErr(e)) => return Err(e)
+                    Err(_) => VUnit
+                }
+                let cid = self.cells.len()
+                self.cells.push(v)
+                self.globals[cname] = cid
+                self.envs[root_env].vars[cname] = cid
+            }
+        }
+        self.cur_mod = main_mod
+        let Some(m) = prog.mods.get(main_mod) else {
+            return Ok(0)
+        }
+        if tests {
+            mut failed = 0
+            for td in m.tests {
+                let env_id = self.new_env(root_env)
+                match self.eval(prog, td.body, env_id) {
+                    Ok(_) => self.out.writeln(f"ok {td.name}")
+                    Err(FErr(Trap(_, _, msg))) => {
+                        self.out.writeln(f"FAIL {td.name}: {msg}")
+                        failed += 1
+                    }
+                    Err(FErr(e)) => return Err(e)
+                    Err(_) => {}
+                }
+            }
+            return Ok(if failed > 0 { 1 } else { 0 })
+        }
+        if let Some(mf) = m.fns.get("main") {
+            match self.call_fn_def(prog, main_mod, mf, [], [], None) {
+                Ok(VRes(false, id)) => {
+                    self.err.writeln(val_text(self.heap, val_unwrap(self.heap, id), false))
+                    return Ok(1)
+                }
+                Ok(_) => return Ok(0)
+                Err(FErr(Exit(code))) => return Ok(code)
+                Err(FErr(e)) => return Err(e)
+                Err(_) => return Ok(0)
+            }
+        }
+        if !m.file.stmts.is_empty() {
+            match self.exec_stmts(prog, m.file.stmts, root_env) {
+                Ok(_) => return Ok(0)
+                Err(FErr(Exit(code))) => return Ok(code)
+                Err(FErr(e)) => return Err(e)
+                Err(_) => return Ok(0)
+            }
+        }
+        Ok(0)
+    }
+
+    fn exec_stmts(mut self, prog: MProg, stmts: [MStmt], env_id: int) -> MVal ! MFlow {
+        mut last = VUnit
+        for s in stmts {
+            last = self.exec_stmt(prog, s, env_id)?
+        }
+        Ok(last)
+    }
+
+    fn exec_stmt(mut self, prog: MProg, s: MStmt, env_id: int) -> MVal ! MFlow {
+        self.tick(s.line)?
+        match s.kind {
+            "let" => {
+                let pat = s.pat ?? MPat(kind: "wild")
+                let val = match s.e {
+                    Some(ve) => self.eval(prog, ve, env_id)?
+                    None => VUnit
+                }
+                if !self.bind_pat(prog, pat, val, env_id, s.is_mut) {
+                    match s.els {
+                        Some(el) => {
+                            let _ = self.eval(prog, el, env_id)?
+                            return Ok(VUnit)
+                        }
+                        None => return Err(FErr(Trap(15, s.line, "pattern did not match in let")))
+                    }
+                }
+                Ok(VUnit)
+            }
+            "fn" => {
+                if !s.fn_def.is_empty() {
+                    let fd = copy_fn(s.fn_def[0])
+                    let fname = String.from(fd.name)
+                    self.local_fns[fname] = fd
+                }
+                Ok(VUnit)
+            }
+            "assign" => {
+                let pl = s.place ?? MExpr(kind: "unit")
+                let ve = s.e ?? MExpr(kind: "unit")
+                let rhs = self.eval(prog, ve, env_id)?
+                self.assign_place(prog, pl, s.op, rhs, env_id, s.line)?
+                Ok(VUnit)
+            }
+            "do" => {
+                match s.e {
+                    Some(e) => self.eval(prog, e, env_id)
+                    None => Ok(VUnit)
+                }
+            }
+            "return" => {
+                match s.e {
+                    Some(e) => {
+                        let v = if e.kids.is_empty() { VUnit } else { self.eval(prog, e.kids[0], env_id)? }
+                        Err(FReturn(v))
+                    }
+                    None => Err(FReturn(VUnit))
+                }
+            }
+            "break" => {
+                match s.e {
+                    Some(e) => {
+                        let v = if e.kids.is_empty() { VUnit } else { self.eval(prog, e.kids[0], env_id)? }
+                        Err(FBreak(v))
+                    }
+                    None => Err(FBreak(VUnit))
+                }
+            }
+            "continue" => Err(FContinue)
+            "assert" => {
+                let c = self.eval(prog, s.e ?? MExpr(kind: "bool", bool_v: true), env_id)?
+                let ok = match c { VBool(b) => b, _ => false }
+                if !ok {
+                    let msg = match s.msg {
+                        Some(me) => val_text(self.heap, self.eval(prog, me, env_id)?, false)
+                        None => String.from("assertion failed")
+                    }
+                    return Err(FErr(Trap(7, s.line, msg)))
+                }
+                Ok(VUnit)
+            }
+            "for" => {
+                let pat = s.pat ?? MPat(kind: "wild")
+                let seq = self.eval(prog, s.e ?? MExpr(kind: "list"), env_id)?
+                let items = self.seq_items(seq, s.line)?
+                let body = s.body ?? MExpr(kind: "block")
+                for item in items {
+                    let lenv = self.new_env(env_id)
+                    if !self.bind_pat(prog, pat, item, lenv, false) { continue }
+                    match self.eval(prog, body, lenv) {
+                        Ok(_) => {}
+                        Err(FContinue) => continue
+                        Err(FBreak(_)) => break
+                        Err(other) => return Err(other)
+                    }
+                }
+                Ok(VUnit)
+            }
+            "while" => {
+                let cond = s.e ?? MExpr(kind: "bool", bool_v: false)
+                let body = s.body ?? MExpr(kind: "block")
+                loop {
+                    let lenv = self.new_env(env_id)
+                    if !self.eval_cond(prog, cond, lenv)? { break }
+                    match self.eval(prog, body, lenv) {
+                        Ok(_) => {}
+                        Err(FContinue) => continue
+                        Err(FBreak(_)) => break
+                        Err(other) => return Err(other)
+                    }
+                }
+                Ok(VUnit)
+            }
+            "loop" => {
+                let body = s.body ?? MExpr(kind: "block")
+                loop {
+                    let lenv = self.new_env(env_id)
+                    match self.eval(prog, body, lenv) {
+                        Ok(_) => {}
+                        Err(FContinue) => continue
+                        Err(FBreak(v)) => return Ok(v)
+                        Err(other) => return Err(other)
+                    }
+                }
+            }
+            "tlet" => Err(FErr(Ask(s.line, "tensor index definitions are not supported in this model run")))
+            _ => Ok(VUnit)
+        }
+    }
+
+    fn seq_items(mut self, seq: MVal, line: int) -> List<MVal> ! MFlow {
+        match seq {
+            VList(id) => Ok(self.heap.lists[id].items)
+            VDeque(id) => Ok(self.heap.deques[id])
+            VSet(id) => Ok(self.heap.sets[id].items)
+            VIter(id) => Ok(self.heap.iters[id])
+            VMap(id) => {
+                let ps = self.heap.maps[id].pairs
+                mut out = List<MVal>()
+                for (k, v) in ps { out.push(self.heap.mk_tup([k, v])) }
+                Ok(out)
+            }
+            VRange(id) => {
+                let r = self.heap.ranges[id]
+                mut out = List<MVal>()
+                for x in lib_expand_range(r.a, r.b, r.incl) { out.push(VInt(x, TID_INT)) }
+                Ok(out)
+            }
+            VBytes(id) => {
+                mut out = List<MVal>()
+                for b in self.heap.bytes[id] { out.push(VInt(int(b), TID_U8)) }
+                Ok(out)
+            }
+            VStr(id, _) => {
+                let s = self.heap.strs[id]
+                mut out = List<MVal>()
+                for c in s.chars() { out.push(VChar(int(c))) }
+                Ok(out)
+            }
+            _ => Err(FErr(Reject("E03", line, 0, f"{val_typeof(self.heap, seq)} is not iterable")))
+        }
+    }
+
+    fn assign_place(mut self, prog: MProg, place: MExpr, op: str, rhs: MVal, env_id: int, line: int) ! MFlow {
+        if place.kind == "name" {
+            let Some(cid) = self.find_cell(env_id, place.s) else {
+                return Err(FErr(Reject("E0201", line, place.col, f"unknown variable `{place.s}`")))
+            }
+            let cur = self.cells[cid]
+            self.cells[cid] = self.apply_assign_op(op, cur, rhs, line)?
+            return Ok(())
+        }
+        if place.kind == "index" && place.kids.len() >= 2 && place.kids[0].kind == "name" {
+            let Some(cid) = self.find_cell(env_id, place.kids[0].s) else {
+                return Err(FErr(Reject("E0201", line, place.col, f"unknown variable `{place.kids[0].s}`")))
+            }
+            let idx = self.eval(prog, place.kids[1], env_id)?
+            let container = self.cells[cid]
+            match container {
+                VList(id) => {
+                    let lo = self.heap.lists[id]
+                    let i = self.resolve_idx(idx, lo.items.len(), place.kids[1].kind == "fromend", line)?
+                    mut nl = List<MVal>()
+                    for x in lo.items { nl.push(x) }
+                    nl[i] = self.apply_assign_op(op, nl[i], rhs, line)?
+                    self.cells[cid] = self.heap.mk_list(nl, lo.elem_t, lo.kind)
+                }
+                VMap(id) => {
+                    let mo = self.heap.maps[id]
+                    mut nps = List<(MVal, MVal)>()
+                    for p in mo.pairs { nps.push(p) }
+                    mut found = false
+                    for i in 0..nps.len() {
+                        if val_equal(self.heap, nps[i].0, idx) {
+                            nps[i] = (nps[i].0, self.apply_assign_op(op, nps[i].1, rhs, line)?)
+                            found = true
+                            break
+                        }
+                    }
+                    if !found {
+                        if op != "=" { return Err(FErr(Trap(15, line, "key not found in map"))) }
+                        nps.push((idx, rhs))
+                    }
+                    self.cells[cid] = self.heap.mk_map(nps, mo.sorted)
+                }
+                _ => return Err(FErr(Reject("E03", line, 0, "cannot assign by index")))
+            }
+            return Ok(())
+        }
+        if place.kind == "field" && place.kids.len() == 1 && place.kids[0].kind == "name" {
+            let Some(cid) = self.find_cell(env_id, place.kids[0].s) else {
+                return Err(FErr(Reject("E0201", line, place.col, f"unknown variable `{place.kids[0].s}`")))
+            }
+            match self.cells[cid] {
+                VStruct(id) => {
+                    let so = self.heap.structs[id]
+                    mut nfs = List<(String, MVal)>()
+                    for p in so.fields { nfs.push(p) }
+                    for i in 0..nfs.len() {
+                        if nfs[i].0 == place.s {
+                            nfs[i] = (nfs[i].0, self.apply_assign_op(op, nfs[i].1, rhs, line)?)
+                            self.cells[cid] = self.heap.mk_struct(so.name, nfs)
+                            return Ok(())
+                        }
+                    }
+                    Err(FErr(Reject("E02", line, 0, f"{so.name} has no field `{place.s}`")))
+                }
+                _ => Err(FErr(Reject("E03", line, 0, "cannot assign field")))
+            }
+        } else {
+            Err(FErr(Ask(line, "complex assignment target")))
+        }
+    }
+
+    fn apply_assign_op(mut self, op: str, cur: MVal, rhs: MVal, line: int) -> MVal ! MFlow {
+        if op == "=" { return Ok(rhs) }
+        let base = op.slice(0, op.len() - 1)
+        self.eval_binop(base, cur, rhs, line)
+    }
+
+    fn resolve_idx(self, idx: MVal, n: int, from_end: bool, line: int) -> int ! MFlow {
+        let raw = match idx { VInt(k, _) => k, _ => return Err(FErr(Reject("E03", line, 0, "index must be integer"))) }
+        let i = if from_end { n - raw } else { raw }
+        if i < 0 || i >= n { return Err(FErr(Trap(1, line, f"index {i} outside 0..{n}"))) }
+        Ok(i)
+    }
+
+    fn eval_cond(mut self, prog: MProg, e: MExpr, env_id: int) -> bool ! MFlow {
+        if e.kind == "cond" {
+            for p in e.kids {
+                if !self.eval_cond(prog, p, env_id)? { return Ok(false) }
+            }
+            return Ok(true)
+        }
+        if e.kind == "letcond" {
+            let v = self.eval(prog, e.kids[0], env_id)?
+            return Ok(self.bind_pat(prog, e.pats[0], v, env_id, false))
+        }
+        let v = self.eval(prog, e, env_id)?
+        match v { VBool(b) => Ok(b), _ => Ok(false) }
+    }
+
+    fn bind_pat(mut self, prog: MProg, p: MPat, v: MVal, env_id: int, is_mut: bool) -> bool {
+        match p.kind {
+            "wild" => true
+            "name" => {
+                if !p.sub.is_empty() {
+                    if !self.bind_pat(prog, p.sub[0], v, env_id, is_mut) { return false }
+                }
+                if p.name != "_" {
+                    self.bind_cell(env_id, p.name, v, is_mut || p.is_mut)
+                }
+                true
+            }
+            "lit" => {
+                if p.lit_e.is_empty() { return false }
+                match self.eval(prog, p.lit_e[0], env_id) {
+                    Ok(lv) => val_equal(self.heap, lv, v)
+                    Err(_) => false
+                }
+            }
+            "range" => {
+                let lo_ok = if p.lit_e.is_empty() { true } else {
+                    match self.eval(prog, p.lit_e[0], env_id) {
+                        Ok(lo) => (val_compare(self.heap, v, lo, false) ?? -1) >= 0
+                        Err(_) => false
+                    }
+                }
+                let hi_ok = if p.range_b.is_empty() { true } else {
+                    match self.eval(prog, p.range_b[0], env_id) {
+                        Ok(hi) => {
+                            let c = val_compare(self.heap, v, hi, false) ?? 1
+                            if p.incl { c <= 0 } else { c < 0 }
+                        }
+                        Err(_) => false
+                    }
+                }
+                lo_ok && hi_ok
+            }
+            "or" => {
+                for alt in p.items {
+                    if self.bind_pat(prog, alt, v, env_id, is_mut) { return true }
+                }
+                false
+            }
+            "tup" => {
+                match v {
+                    VTup(id) => {
+                        let xs = self.heap.tups[id]
+                        if xs.len() != p.items.len() { return false }
+                        for i in 0..xs.len() {
+                            if !self.bind_pat(prog, p.items[i], xs[i], env_id, is_mut) { return false }
+                        }
+                        true
+                    }
+                    _ => false
+                }
+            }
+            "run" => {
+                match v {
+                    VList(id) => {
+                        let lo = self.heap.lists[id]
+                        let xs = lo.items
+                        let nf = p.items.len()
+                        let nb = p.back.len()
+                        if p.dots {
+                            if xs.len() < nf + nb { return false }
+                        } else {
+                            if xs.len() != nf { return false }
+                        }
+                        for i in 0..nf {
+                            if !self.bind_pat(prog, p.items[i], xs[i], env_id, is_mut) { return false }
+                        }
+                        for i in 0..nb {
+                            if !self.bind_pat(prog, p.back[i], xs[xs.len() - nb + i], env_id, is_mut) { return false }
+                        }
+                        if let Some(rn) = p.rest {
+                            let rv = self.heap.mk_list(xs[nf..(xs.len() - nb)], lo.elem_t, "run")
+                            self.bind_cell(env_id, rn, rv, is_mut)
+                        }
+                        true
+                    }
+                    _ => false
+                }
+            }
+            "ctor" => {
+                let name = if p.path.is_empty() { "" } else { p.path[^1] }
+                match v {
+                    VOpt(some, id) => {
+                        if name == "Some" && some && p.items.len() == 1 {
+                            return self.bind_pat(prog, p.items[0], val_unwrap(self.heap, id), env_id, is_mut)
+                        }
+                        if name == "None" && !some { return true }
+                        false
+                    }
+                    VRes(ok, id) => {
+                        if name == "Ok" && ok && p.items.len() == 1 {
+                            return self.bind_pat(prog, p.items[0], val_unwrap(self.heap, id), env_id, is_mut)
+                        }
+                        if name == "Err" && !ok && p.items.len() == 1 {
+                            return self.bind_pat(prog, p.items[0], val_unwrap(self.heap, id), env_id, is_mut)
+                        }
+                        false
+                    }
+                    VEnum(id) => {
+                        let eo = self.heap.enums[id]
+                        if eo.variant != name { return false }
+                        if !p.dots && p.items.len() != eo.payload.len() { return false }
+                        for i in 0..p.items.len().min(eo.payload.len()) {
+                            if !self.bind_pat(prog, p.items[i], eo.payload[i], env_id, is_mut) { return false }
+                        }
+                        true
+                    }
+                    VStruct(id) => {
+                        let so = self.heap.structs[id]
+                        if so.name != name { return false }
+                        for i in 0..p.items.len() {
+                            let fnm = if i < p.field_names.len() { p.field_names[i] } else { "" }
+                            let fv = if !fnm.is_empty() {
+                                mut found = VUnit
+                                for (k, x) in so.fields { if k == fnm { found = x; break } }
+                                found
+                            } else if i < so.fields.len() { so.fields[i].1 } else { return false }
+                            if !self.bind_pat(prog, p.items[i], fv, env_id, is_mut) { return false }
+                        }
+                        true
+                    }
+                    _ => false
+                }
+            }
+            _ => false
+        }
+    }
+
+    fn eval_name(mut self, prog: MProg, e: MExpr, env_id: int) -> MVal ! MFlow {
+        if e.s == "PI" { return Ok(VFlt(PI, FTID_F64)) }
+        if e.s == "TAU" { return Ok(VFlt(TAU, FTID_F64)) }
+        if e.s == "E" { return Ok(VFlt(E, FTID_F64)) }
+        if e.s == "KIB" { return Ok(VInt(1024, TID_INT)) }
+        if e.s == "MIB" { return Ok(VInt(1048576, TID_INT)) }
+        if e.s == "GIB" { return Ok(VInt(1073741824, TID_INT)) }
+        if e.s == "None" { return Ok(self.heap.mk_none()) }
+        if e.s == "Less" { return Ok(VOrd(-1)) }
+        if e.s == "Equal" { return Ok(VOrd(0)) }
+        if e.s == "Greater" { return Ok(VOrd(1)) }
+        if let Some(cid) = self.find_cell(env_id, e.s) {
+            return Ok(self.cells[cid])
+        }
+        if let Some((en, vd, vi)) = prog_find_enum_variant(prog, self.cur_mod, e.s) {
+            if vd.fields.is_empty() {
+                return Ok(self.heap.mk_enum(en, vd.name, vi, []))
+            }
+        }
+        if let Some((mn, _)) = prog_find_fn(prog, self.local_fns, self.cur_mod, "", e.s) {
+            return Ok(self.heap.mk_fnref(e.s, mn, []))
+        }
+        if par_in_list(["math", "json", "base64", "hex", "str", "Duration", "Tensor", "Regex", "fs", "net", "proc", "env", "http"], e.s) || val_is_int_type(e.s) || val_is_float_type(e.s) {
+            return Ok(self.heap.mk_mod(e.s))
+        }
+        if prog.mods.contains(e.s) { return Ok(self.heap.mk_mod(e.s)) }
+        Err(FErr(Reject("E0201", e.line, e.col, f"`{e.s}` is not known here")))
+    }
+
+    fn eval_fstr(mut self, prog: MProg, e: MExpr, env_id: int) -> MVal ! MFlow {
+        mut out = ""
+        for p in e.fparts {
+            if !p.is_expr {
+                out += p.text
+            } else {
+                let v = self.eval(prog, p.expr[0], env_id)?
+                if p.echo { out += p.text + " = " }
+                let fmt = p.fmt ?? ""
+                out += val_format_with(self.heap, v, fmt)
+            }
+        }
+        Ok(self.heap.mk_str(out, true))
+    }
+
+    fn eval_coll(mut self, prog: MProg, e: MExpr, env_id: int) -> MVal ! MFlow {
+        match e.kind {
+            "list" => {
+                mut items = List<MVal>()
+                for k in e.kids { items.push(self.eval(prog, k, env_id)?) }
+                let et = if items.is_empty() { String.from("any") } else { val_typeof(self.heap, items[0]) }
+                Ok(self.heap.mk_list(items, et, "List"))
+            }
+            "repeat" => {
+                let v = self.eval(prog, e.kids[0], env_id)?
+                let nv = self.eval(prog, e.kids[1], env_id)?
+                let n = match nv { VInt(k, _) => k, _ => return Err(FErr(Reject("E03", e.line, e.col, "repeat count must be integer"))) }
+                if n < 0 { return Err(FErr(Trap(13, e.line, "negative array length"))) }
+                mut items = List<MVal>()
+                for _ in 0..n { items.push(v) }
+                let et = val_typeof(self.heap, v)
+                Ok(self.heap.mk_list(items, et, "List"))
+            }
+            "tuple" => {
+                mut items = List<MVal>()
+                for k in e.kids { items.push(self.eval(prog, k, env_id)?) }
+                Ok(self.heap.mk_tup(items))
+            }
+            "map" => {
+                mut ps = List<(MVal, MVal)>()
+                for (ke, ve) in e.pairs {
+                    ps.push((self.eval(prog, ke, env_id)?, self.eval(prog, ve, env_id)?))
+                }
+                Ok(self.heap.mk_map(ps, false))
+            }
+            "range" => {
+                mut a: int? = None
+                mut b: int? = None
+                if e.kids.len() == 2 {
+                    a = match self.eval(prog, e.kids[0], env_id)? { VInt(n, _) => Some(n), _ => None }
+                    b = match self.eval(prog, e.kids[1], env_id)? { VInt(n, _) => Some(n), _ => None }
+                } else if e.kids.len() == 1 {
+                    let v = match self.eval(prog, e.kids[0], env_id)? { VInt(n, _) => Some(n), _ => None }
+                    if e.bool_v { a = v } else { b = v }
+                }
+                Ok(self.heap.mk_range(a, b, e.incl))
+            }
+            _ => Err(FErr(Ask(e.line, f"expression kind `{e.kind}`")))
+        }
+    }
+
+    fn eval_ops(mut self, prog: MProg, e: MExpr, env_id: int) -> MVal ! MFlow {
+        match e.kind {
+            "un" => {
+                let v = self.eval(prog, e.kids[0], env_id)?
+                match e.op {
+                    "-" => match v {
+                        VInt(n, t) => Ok(VInt(-n, t))
+                        VFlt(x, t) => Ok(VFlt(-x, t))
+                        _ => Err(FErr(Reject("E03", e.line, e.col, "cannot negate value")))
+                    }
+                    "!" => match v {
+                        VBool(b) => Ok(VBool(!b))
+                        VInt(n, t) => Ok(VInt(~n, t))
+                        _ => Err(FErr(Reject("E03", e.line, e.col, "cannot invert value")))
+                    }
+                    "~" => match v {
+                        VInt(n, t) => Ok(VInt(~n, t))
+                        _ => Err(FErr(Reject("E03", e.line, e.col, "cannot bitwise-not value")))
+                    }
+                    _ => Ok(v)
+                }
+            }
+            "bin" => {
+                if e.op == "&&" {
+                    let a = self.eval(prog, e.kids[0], env_id)?
+                    return match a { VBool(false) => Ok(VBool(false)), _ => self.eval(prog, e.kids[1], env_id) }
+                }
+                if e.op == "||" {
+                    let a = self.eval(prog, e.kids[0], env_id)?
+                    return match a { VBool(true) => Ok(VBool(true)), _ => self.eval(prog, e.kids[1], env_id) }
+                }
+                if e.op == "??" {
+                    let a = self.eval(prog, e.kids[0], env_id)?
+                    return match a {
+                        VOpt(true, id) => Ok(val_unwrap(self.heap, id))
+                        VOpt(false, _) => self.eval(prog, e.kids[1], env_id)
+                        other => Ok(other)
+                    }
+                }
+                let a = self.eval(prog, e.kids[0], env_id)?
+                let b = self.eval(prog, e.kids[1], env_id)?
+                self.eval_binop(e.op, a, b, e.line)
+            }
+            "chain" => {
+                mut prev = self.eval(prog, e.kids[0], env_id)?
+                for i in 0..e.ops.len() {
+                    let cur = self.eval(prog, e.kids[i + 1], env_id)?
+                    let r = self.eval_binop(e.ops[i], prev, cur, e.line)?
+                    match r { VBool(false) => return Ok(VBool(false)), _ => {} }
+                    prev = cur
+                }
+                Ok(VBool(true))
+            }
+            "is" => {
+                let v = self.eval(prog, e.kids[0], env_id)?
+                let temp = self.new_env(env_id)
+                Ok(VBool(self.bind_pat(prog, e.pats[0], v, temp, false)))
+            }
+            "as" => {
+                let v = self.eval(prog, e.kids[0], env_id)?
+                let tn = if e.tys.is_empty() || e.tys[0].path.is_empty() { "" } else { e.tys[0].path[^1] }
+                if val_is_int_type(tn) { return lib_conv_int(self.heap, v, tn, e.line) }
+                if val_is_float_type(tn) { return lib_conv_flt(self.heap, v, tn, e.line) }
+                Ok(v)
+            }
+            "try" => {
+                let v = self.eval(prog, e.kids[0], env_id)?
+                match v {
+                    VRes(true, id) => Ok(val_unwrap(self.heap, id))
+                    VRes(false, id) => Err(FReturn(VRes(false, id)))
+                    VOpt(true, id) => Ok(val_unwrap(self.heap, id))
+                    VOpt(false, _) => Err(FReturn(self.heap.mk_none()))
+                    other => Ok(other)
+                }
+            }
+            _ => Err(FErr(Ask(e.line, f"expression kind `{e.kind}`")))
+        }
+    }
+
+    fn eval_ctrl(mut self, prog: MProg, e: MExpr, env_id: int) -> MVal ! MFlow {
+        match e.kind {
+            "if" => {
+                let cenv = self.new_env(env_id)
+                if self.eval_cond(prog, e.kids[0], cenv)? {
+                    self.eval(prog, e.kids[1], cenv)
+                } else if e.kids.len() >= 3 {
+                    self.eval(prog, e.kids[2], env_id)
+                } else {
+                    Ok(VUnit)
+                }
+            }
+            "match" => {
+                let v = self.eval(prog, e.kids[0], env_id)?
+                for arm in e.arms {
+                    let aenv = self.new_env(env_id)
+                    if !self.bind_pat(prog, arm.pat, v, aenv, false) { continue }
+                    if let Some(g) = arm.guard {
+                        match self.eval(prog, g, aenv)? {
+                            VBool(true) => {}
+                            _ => continue
+                        }
+                    }
+                    return self.eval(prog, arm.body, aenv)
+                }
+                Err(FErr(Trap(9, e.line, "no arm of match fitted")))
+            }
+            "loop" => {
+                loop {
+                    let lenv = self.new_env(env_id)
+                    match self.eval(prog, e.kids[0], lenv) {
+                        Ok(_) => {}
+                        Err(FContinue) => continue
+                        Err(FBreak(v)) => return Ok(v)
+                        Err(other) => return Err(other)
+                    }
+                }
+            }
+            "attempt" => {
+                match self.eval(prog, e.kids[0], env_id) {
+                    Ok(v) => Ok(self.heap.mk_ok(v))
+                    Err(FErr(Trap(_, _, msg))) => {
+                        let ev = self.heap.mk_error(msg, "Trap")
+                        Ok(self.heap.mk_err(ev))
+                    }
+                    Err(other) => Err(other)
+                }
+            }
+            "return" => {
+                let v = if e.kids.is_empty() { VUnit } else { self.eval(prog, e.kids[0], env_id)? }
+                Err(FReturn(v))
+            }
+            "break" => {
+                let v = if e.kids.is_empty() { VUnit } else { self.eval(prog, e.kids[0], env_id)? }
+                Err(FBreak(v))
+            }
+            "continue" => Err(FContinue)
+            _ => Err(FErr(Ask(e.line, f"expression kind `{e.kind}`")))
+        }
+    }
+
+    fn eval_field(mut self, prog: MProg, e: MExpr, env_id: int) -> MVal ! MFlow {
+        let base = e.kids[0]
+        if base.kind == "name" && val_is_int_type(base.s) {
+            let tid = val_int_tid(base.s)
+            if e.s == "MIN" { return Ok(VInt(val_lo(base.s), tid)) }
+            if e.s == "MAX" { return Ok(VInt(val_hi(base.s), tid)) }
+            if e.s == "BITS" { return Ok(VInt(val_int_bits(base.s), TID_INT)) }
+        }
+        if base.kind == "name" && val_is_float_type(base.s) {
+            let ftid = val_flt_tid(base.s)
+            if e.s == "INFINITY" { return Ok(VFlt(f64.INFINITY, ftid)) }
+            if e.s == "NAN" { return Ok(VFlt(f64.NAN, ftid)) }
+            if e.s == "EPSILON" { return Ok(VFlt(f64.EPSILON, ftid)) }
+        }
+        if base.kind == "name" && self.find_cell(env_id, base.s).is_none() {
+            if let Some((en, vd, vi)) = prog_find_enum_variant(prog, self.cur_mod, e.s) {
+                if en == base.s && vd.fields.is_empty() {
+                    return Ok(self.heap.mk_enum(en, vd.name, vi, []))
+                }
+            }
+        }
+        let v = self.eval(prog, base, env_id)?
+        match v {
+            VStruct(id) => {
+                for (k, fv) in self.heap.structs[id].fields { if k == e.s { return Ok(fv) } }
+                Err(FErr(Reject("E02", e.line, e.col, f"no field `{e.s}`")))
+            }
+            VError(id) => {
+                let eo = self.heap.errors[id]
+                if e.s == "text" { Ok(self.heap.mk_str(eo.text, false)) }
+                else if e.s == "kind" { Ok(self.heap.mk_str(eo.kind, false)) }
+                else { Err(FErr(Reject("E02", e.line, e.col, f"Error has no field `{e.s}`"))) }
+            }
+            VRange(id) => {
+                let r = self.heap.ranges[id]
+                if e.s == "from" { Ok(VInt(r.a ?? 0, TID_INT)) }
+                else if e.s == "to" { Ok(VInt(r.b ?? 0, TID_INT)) }
+                else { Err(FErr(Reject("E02", e.line, e.col, f"Range has no field `{e.s}`"))) }
+            }
+            _ => Err(FErr(Reject("E02", e.line, e.col, f"{val_typeof(self.heap, v)} has no field `{e.s}`")))
+        }
+    }
+
+    fn eval_index(mut self, prog: MProg, e: MExpr, env_id: int) -> MVal ! MFlow {
+        let base = self.eval(prog, e.kids[0], env_id)?
+        let ix_e = e.kids[1]
+        if ix_e.kind == "range" {
+            return self.eval_slice(prog, base, ix_e, e.line, e.col, env_id)
+        }
+        let idx = self.eval(prog, ix_e, env_id)?
+        match base {
+            VList(id) => {
+                let xs = self.heap.lists[id].items
+                let i = self.resolve_idx(idx, xs.len(), ix_e.kind == "fromend", e.line)?
+                Ok(xs[i])
+            }
+            VBytes(id) => {
+                let bs = self.heap.bytes[id]
+                let i = self.resolve_idx(idx, bs.len(), ix_e.kind == "fromend", e.line)?
+                Ok(VInt(int(bs[i]), TID_U8))
+            }
+            VStr(id, _) => {
+                let s = self.heap.strs[id]
+                let i = self.resolve_idx(idx, s.len(), ix_e.kind == "fromend", e.line)?
+                Ok(VInt(int(s.byte_at(i)), TID_U8))
+            }
+            VMap(id) => {
+                for (k, v) in self.heap.maps[id].pairs { if val_equal(self.heap, k, idx) { return Ok(v) } }
+                Err(FErr(Trap(15, e.line, "key not found in map")))
+            }
+            VJson(id) => {
+                match idx {
+                    VStr(kid, _) => Ok(self.heap.mk_json(js_get(self.heap.jsons[id], self.heap.strs[kid]) ?? JNull))
+                    _ => Ok(self.heap.mk_json(JNull))
+                }
+            }
+            VTensor(id) => {
+                let sh = self.heap.tensors[id].shape
+                let items = self.heap.tensors[id].items
+                mut p = 0
+                for d in 0..(e.kids.len() - 1).min(sh.len()) {
+                    let iv = self.eval(prog, e.kids[d + 1], env_id)?
+                    let k = self.resolve_idx(iv, sh[d], false, e.line)?
+                    p = p * sh[d] + k
+                }
+                Ok(items[p])
+            }
+            _ => Err(FErr(Reject("E03", e.line, e.col, "cannot index value")))
+        }
+    }
+
+    fn eval_slice(mut self, prog: MProg, base: MVal, ix_e: MExpr, line: int, col: int, env_id: int) -> MVal ! MFlow {
+        let n = match base {
+            VList(id) => self.heap.lists[id].items.len()
+            VStr(id, _) => self.heap.strs[id].len()
+            VBytes(id) => self.heap.bytes[id].len()
+            _ => return Err(FErr(Reject("E03", line, col, "cannot slice value")))
+        }
+        let lo = if ix_e.kids.is_empty() || (!ix_e.bool_v && ix_e.kids.len() == 1) { 0 } else {
+            let v = self.eval(prog, ix_e.kids[0], env_id)?
+            self.resolve_bound(v, n, ix_e.kids[0].kind == "fromend")
+        }
+        let hi_raw = if ix_e.kids.is_empty() || (ix_e.bool_v && ix_e.kids.len() == 1) { n } else {
+            let k = if ix_e.kids.len() == 2 { ix_e.kids[1] } else { ix_e.kids[0] }
+            let v = self.eval(prog, k, env_id)?
+            self.resolve_bound(v, n, k.kind == "fromend")
+        }
+        let hi = if ix_e.incl { hi_raw + 1 } else { hi_raw }
+        if lo < 0 || hi > n || lo > hi { return Err(FErr(Trap(10, line, f"slice {lo}..{hi} outside 0..{n}"))) }
+        match base {
+            VList(id) => {
+                let lo_obj = self.heap.lists[id]
+                Ok(self.heap.mk_list(lo_obj.items[lo..hi], lo_obj.elem_t, "run"))
+            }
+            VStr(id, _) => {
+                let s = self.heap.strs[id].slice(lo, hi)
+                Ok(self.heap.mk_str(s, false))
+            }
+            VBytes(id) => {
+                let bs = self.heap.bytes[id][lo..hi]
+                Ok(self.heap.mk_bytes(bs))
+            }
+            _ => Ok(VUnit)
+        }
+    }
+
+    fn eval(mut self, prog: MProg, e: MExpr, env_id: int) -> MVal ! MFlow {
+        self.tick(e.line)?
+        match e.kind {
+            "unit" => Ok(VUnit)
+            "int" => Ok(VInt(e.int_v, TID_LIT))
+            "float" => Ok(VFlt(e.flt_v, FTID_LIT))
+            "char" => Ok(VChar(e.int_v))
+            "str" => Ok(self.heap.mk_str(e.s, false))
+            "bytes" => Ok(self.heap.mk_bytes(e.bytes_v))
+            "bool" => Ok(VBool(e.bool_v))
+            "none" => Ok(self.heap.mk_none())
+            "fstr" => self.eval_fstr(prog, e, env_id)
+            "name" => self.eval_name(prog, e, env_id)
+            "mut" | "inst" | "scope" | "region" | "spawn" => self.eval(prog, e.kids[0], env_id)
+            "block" => {
+                let benv = self.new_env(env_id)
+                self.exec_stmts(prog, e.stmts, benv)
+            }
+            "list" | "repeat" | "tuple" | "map" | "range" => self.eval_coll(prog, e, env_id)
+            "un" | "bin" | "chain" | "is" | "as" | "try" => self.eval_ops(prog, e, env_id)
+            "if" | "match" | "loop" | "attempt" | "return" | "break" | "continue" => self.eval_ctrl(prog, e, env_id)
+            "closure" => {
+                let id = self.clos.len()
+                self.clos.push(MClosDef(params: copy_pats(e.pats), body: copy_expr(e.kids[0]), env_id: env_id))
+                Ok(VClos(id))
+            }
+            "tupat" => {
+                let v = self.eval(prog, e.kids[0], env_id)?
+                match v {
+                    VTup(id) => {
+                        let xs = self.heap.tups[id]
+                        if e.int_v < 0 || e.int_v >= xs.len() { return Err(FErr(Trap(1, e.line, "tuple index out of range"))) }
+                        Ok(xs[e.int_v])
+                    }
+                    _ => Err(FErr(Reject("E03", e.line, e.col, "tuple index on non-tuple")))
+                }
+            }
+            "field" => self.eval_field(prog, e, env_id)
+            "index" => self.eval_index(prog, e, env_id)
+            "call" => self.eval_call(prog, e, env_id)
+            _ => Err(FErr(Ask(e.line, f"expression kind `{e.kind}`")))
+        }
+    }
+
+    fn resolve_bound(self, v: MVal, n: int, from_end: bool) -> int {
+        let raw = match v { VInt(k, _) => k, _ => 0 }
+        if from_end { n - raw } else { raw }
+    }
+
+    fn eval_call(mut self, prog: MProg, e: MExpr, env_id: int) -> MVal ! MFlow {
+        let f_raw = e.kids[0]
+        let f = if f_raw.kind == "inst" { f_raw.kids[0] } else { f_raw }
+        mut pos_args = List<MVal>()
+        mut named_args = List<(String, MVal)>()
+        mut end_opt: String? = None
+        for a in e.args {
+            let v = self.eval(prog, a.e, env_id)?
+            match a.name {
+                Some(nm) => {
+                    if nm == "end" { end_opt = Some(val_text(self.heap, v, false)) }
+                    named_args.push((nm, v))
+                }
+                None => pos_args.push(v)
+            }
+        }
+        if f.kind == "name" {
+            if lib_is_builtin_fn(f.s) {
+                return lib_call_builtin(mut self, f.s, pos_args, end_opt, e.line)
+            }
+            if let Some(cid) = self.find_cell(env_id, f.s) {
+                return self.call_value(prog, self.cells[cid], pos_args, e.line)
+            }
+            if let Some(sd) = prog_find_struct(prog, self.cur_mod, f.s) {
+                return self.construct_struct(prog, sd, pos_args, named_args, e.line)
+            }
+            if let Some((en, vd, vi)) = prog_find_enum_variant(prog, self.cur_mod, f.s) {
+                mut vals = List<MVal>()
+                for i in 0..vd.fields.len() {
+                    let fnm = vd.fields[i].name ?? ""
+                    if !fnm.is_empty() {
+                        match prog_find_named_arg(named_args, fnm) {
+                            Some(v) => { vals.push(v); continue }
+                            None => {}
+                        }
+                    }
+                    if i < pos_args.len() { vals.push(pos_args[i]) }
+                }
+                if vals.is_empty() { vals = pos_args }
+                return Ok(self.heap.mk_enum(en, f.s, vi, vals))
+            }
+            if let Some((mn, fd)) = prog_find_fn(prog, self.local_fns, self.cur_mod, "", f.s) {
+                return self.call_fn_def(prog, mn, fd, pos_args, named_args, None)
+            }
+            return Err(FErr(Reject("E0201", e.line, e.col, f"unknown function `{f.s}`")))
+        }
+        if f.kind == "field" {
+            let recv_e = f.kids[0]
+            if recv_e.kind == "name" && self.find_cell(env_id, recv_e.s).is_none() {
+                if let Some(r) = lib_module_call(mut self.heap, recv_e.s, f.s, pos_args, e.line)? {
+                    return Ok(r)
+                }
+                if let Some((mn, fd)) = prog_find_method(prog, recv_e.s, f.s) {
+                    return self.call_fn_def(prog, mn, fd, pos_args, named_args, None)
+                }
+                if let Some((mn, fd)) = prog_find_fn(prog, self.local_fns, self.cur_mod, recv_e.s, f.s) {
+                    return self.call_fn_def(prog, mn, fd, pos_args, named_args, None)
+                }
+            }
+            let recv_v = self.eval(prog, recv_e, env_id)?
+            let tname = val_typeof(self.heap, recv_v)
+            if let Some((mn, fd)) = prog_find_method(prog, tname, f.s) {
+                return self.call_fn_def(prog, mn, fd, pos_args, named_args, Some(recv_v))
+            }
+            if let Some(r) = self.try_mut_method(recv_e, recv_v, f.s, pos_args, env_id, e.line)? {
+                return Ok(r)
+            }
+            if let Some(r) = self.try_hof_method(prog, recv_v, f.s, pos_args, e.line)? {
+                return Ok(r)
+            }
+            return lib_method_val(mut self.heap, recv_v, f.s, pos_args, e.line)
+        }
+        let fv = self.eval(prog, f, env_id)?
+        self.call_value(prog, fv, pos_args, e.line)
+    }
+
+    fn try_mut_method(mut self, recv_e: MExpr, recv_v: MVal, name: str, args: [MVal], env_id: int, line: int) -> MVal? ! MFlow {
+        if recv_e.kind != "name" { return Ok(None) }
+        let Some(cid) = self.find_cell(env_id, recv_e.s) else { return Ok(None) }
+        match recv_v {
+            VList(id) => {
+                let lo = self.heap.lists[id]
+                mut nxs = List<MVal>()
+                for x in lo.items { nxs.push(x) }
+                match name {
+                    "push" => { nxs.push(args[0]); self.cells[cid] = self.heap.mk_list(nxs, lo.elem_t, "List"); return Ok(Some(VUnit)) }
+                    "pop" => {
+                        let r = match nxs.pop() { Some(v) => self.heap.mk_some(v), None => self.heap.mk_none() }
+                        self.cells[cid] = self.heap.mk_list(nxs, lo.elem_t, "List")
+                        return Ok(Some(r))
+                    }
+                    "clear" => { nxs.clear(); self.cells[cid] = self.heap.mk_list(nxs, lo.elem_t, "List"); return Ok(Some(VUnit)) }
+                    "truncate" => {
+                        let n = match args[0] { VInt(k, _) => k, _ => 0 }
+                        nxs.truncate(n)
+                        self.cells[cid] = self.heap.mk_list(nxs, lo.elem_t, "List")
+                        return Ok(Some(VUnit))
+                    }
+                    "sort" => {
+                        let sorted = val_sort_vals(self.heap, nxs)
+                        self.cells[cid] = self.heap.mk_list(sorted, lo.elem_t, "List")
+                        return Ok(Some(VUnit))
+                    }
+                    "insert" => {
+                        let i = match args[0] { VInt(k, _) => k, _ => 0 }
+                        nxs.insert(i, args[1])
+                        self.cells[cid] = self.heap.mk_list(nxs, lo.elem_t, "List")
+                        return Ok(Some(VUnit))
+                    }
+                    "remove" => {
+                        let i = match args[0] { VInt(k, _) => k, _ => 0 }
+                        let v = nxs.remove(i)
+                        self.cells[cid] = self.heap.mk_list(nxs, lo.elem_t, "List")
+                        return Ok(Some(v))
+                    }
+                    _ => {}
+                }
+            }
+            VStr(id, _) => {
+                match name {
+                    "push" => {
+                        mut ns = self.heap.strs[id]
+                        match args[0] { VChar(c) => ns.push(char(c)), _ => ns += val_text(self.heap, args[0], false) }
+                        self.cells[cid] = self.heap.mk_str(ns, true)
+                        return Ok(Some(VUnit))
+                    }
+                    "clear" => { self.cells[cid] = self.heap.mk_str("", true); return Ok(Some(VUnit)) }
+                    _ => {}
+                }
+            }
+            VMap(id) => {
+                let mo = self.heap.maps[id]
+                mut nps = List<(MVal, MVal)>()
+                for p in mo.pairs { nps.push(p) }
+                match name {
+                    "insert" => {
+                        for i in 0..nps.len() {
+                            if val_equal(self.heap, nps[i].0, args[0]) {
+                                let old = nps[i].1
+                                nps[i] = (args[0], args[1])
+                                self.cells[cid] = self.heap.mk_map(nps, mo.sorted)
+                                return Ok(Some(self.heap.mk_some(old)))
+                            }
+                        }
+                        nps.push((args[0], args[1]))
+                        self.cells[cid] = self.heap.mk_map(nps, mo.sorted)
+                        return Ok(Some(self.heap.mk_none()))
+                    }
+                    "remove" => {
+                        for i in 0..nps.len() {
+                            if val_equal(self.heap, nps[i].0, args[0]) {
+                                let old = nps.remove(i).1
+                                self.cells[cid] = self.heap.mk_map(nps, mo.sorted)
+                                return Ok(Some(self.heap.mk_some(old)))
+                            }
+                        }
+                        return Ok(Some(self.heap.mk_none()))
+                    }
+                    "clear" => { nps.clear(); self.cells[cid] = self.heap.mk_map(nps, mo.sorted); return Ok(Some(VUnit)) }
+                    _ => {}
+                }
+            }
+            VSet(id) => {
+                let so = self.heap.sets[id]
+                mut nxs = List<MVal>()
+                for x in so.items { nxs.push(x) }
+                match name {
+                    "insert" => {
+                        for x in nxs { if val_equal(self.heap, x, args[0]) { return Ok(Some(VBool(false))) } }
+                        nxs.push(args[0])
+                        self.cells[cid] = self.heap.mk_set(nxs, so.sorted)
+                        return Ok(Some(VBool(true)))
+                    }
+                    "remove" => {
+                        for i in 0..nxs.len() {
+                            if val_equal(self.heap, nxs[i], args[0]) {
+                                let _ = nxs.remove(i)
+                                self.cells[cid] = self.heap.mk_set(nxs, so.sorted)
+                                return Ok(Some(VBool(true)))
+                            }
+                        }
+                        return Ok(Some(VBool(false)))
+                    }
+                    "clear" => { nxs.clear(); self.cells[cid] = self.heap.mk_set(nxs, so.sorted); return Ok(Some(VUnit)) }
+                    _ => {}
+                }
+            }
+            VDeque(id) => {
+                mut nxs = List<MVal>()
+                for x in self.heap.deques[id] { nxs.push(x) }
+                match name {
+                    "push_back" => { nxs.push(args[0]); self.cells[cid] = self.heap.mk_deque(nxs); return Ok(Some(VUnit)) }
+                    "push_front" => { nxs.insert(0, args[0]); self.cells[cid] = self.heap.mk_deque(nxs); return Ok(Some(VUnit)) }
+                    "pop_front" => {
+                        let r = if nxs.is_empty() { self.heap.mk_none() } else { self.heap.mk_some(nxs.remove(0)) }
+                        self.cells[cid] = self.heap.mk_deque(nxs)
+                        return Ok(Some(r))
+                    }
+                    "pop_back" => {
+                        let r = match nxs.pop() { Some(v) => self.heap.mk_some(v), None => self.heap.mk_none() }
+                        self.cells[cid] = self.heap.mk_deque(nxs)
+                        return Ok(Some(r))
+                    }
+                    _ => {}
+                }
+            }
+            VHeap(id) => {
+                let ho = self.heap.heaps[id]
+                mut nxs = List<MVal>()
+                for x in ho.items { nxs.push(x) }
+                match name {
+                    "push" => { nxs.push(args[0]); self.cells[cid] = self.heap.mk_heap(nxs, ho.is_max); return Ok(Some(VUnit)) }
+                    "pop" => {
+                        if nxs.is_empty() { return Ok(Some(self.heap.mk_none())) }
+                        mut best = 0
+                        for i in 1..nxs.len() {
+                            let c = val_compare(self.heap, nxs[i], nxs[best], true) ?? 0
+                            if (ho.is_max && c > 0) || (!ho.is_max && c < 0) { best = i }
+                        }
+                        let v = nxs.remove(best)
+                        self.cells[cid] = self.heap.mk_heap(nxs, ho.is_max)
+                        return Ok(Some(self.heap.mk_some(v)))
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        let _ = line
+        Ok(None)
+    }
+
+    fn try_hof_method(mut self, prog: MProg, recv: MVal, name: str, args: [MVal], line: int) -> MVal? ! MFlow {
+        let xs = match recv {
+            VList(id) => self.heap.lists[id].items
+            VIter(id) => self.heap.iters[id]
+            VRange(id) => {
+                let r = self.heap.ranges[id]
+                mut out = List<MVal>()
+                for x in lib_expand_range(r.a, r.b, r.incl) { out.push(VInt(x, TID_INT)) }
+                out
+            }
+            _ => return Ok(None)
+        }
+        if args.is_empty() { return Ok(None) }
+        match name {
+            "map" => {
+                mut out = List<MVal>()
+                for x in xs { out.push(self.call_value(prog, args[0], [x], line)?) }
+                Ok(Some(self.heap.mk_iter(out)))
+            }
+            "filter" => {
+                mut out = List<MVal>()
+                for x in xs {
+                    match self.call_value(prog, args[0], [x], line)? {
+                        VBool(true) => out.push(x)
+                        _ => {}
+                    }
+                }
+                Ok(Some(self.heap.mk_iter(out)))
+            }
+            "any" => {
+                for x in xs {
+                    match self.call_value(prog, args[0], [x], line)? {
+                        VBool(true) => return Ok(Some(VBool(true)))
+                        _ => {}
+                    }
+                }
+                Ok(Some(VBool(false)))
+            }
+            "all" => {
+                for x in xs {
+                    match self.call_value(prog, args[0], [x], line)? {
+                        VBool(false) => return Ok(Some(VBool(false)))
+                        _ => {}
+                    }
+                }
+                Ok(Some(VBool(true)))
+            }
+            "find" => {
+                for x in xs {
+                    match self.call_value(prog, args[0], [x], line)? {
+                        VBool(true) => return Ok(Some(self.heap.mk_some(x)))
+                        _ => {}
+                    }
+                }
+                Ok(Some(self.heap.mk_none()))
+            }
+            "fold" => {
+                if args.len() < 2 { return Ok(None) }
+                mut acc = args[0]
+                for x in xs { acc = self.call_value(prog, args[1], [acc, x], line)? }
+                Ok(Some(acc))
+            }
+            "sorted_by_key" => {
+                mut keyed = List<(MVal, MVal)>()
+                for x in xs { keyed.push((self.call_value(prog, args[0], [x], line)?, x)) }
+                let out = val_sort_keyed(self.heap, keyed)
+                Ok(Some(self.heap.mk_list(out, "any", "List")))
+            }
+            _ => Ok(None)
+        }
+    }
+
+    fn construct_struct(mut self, prog: MProg, sd: MStructDef, pos: [MVal], named: [(String, MVal)], line: int) -> MVal ! MFlow {
+        mut fnames = List<String>()
+        mut vals = List<MVal>()
+        for i in 0..sd.fields.len() {
+            let fnm = sd.fields[i].name ?? f"{i}"
+            fnames.push(fnm)
+            match prog_find_named_arg(named, fnm) {
+                Some(v) => vals.push(v)
+                None => {
+                    if i < pos.len() {
+                        vals.push(pos[i])
+                    } else {
+                        match sd.fields[i].default_e {
+                            Some(de) => vals.push(self.eval(prog, de, 0)?)
+                            None => return Err(FErr(Reject("E03", line, 0, f"{sd.name}: missing field `{fnm}`")))
+                        }
+                    }
+                }
+            }
+        }
+        Ok(val_make_struct(mut self.heap, sd.name, fnames, vals))
+    }
+
+    fn call_value(mut self, prog: MProg, fv: MVal, args: [MVal], line: int) -> MVal ! MFlow {
+        match fv {
+            VClos(id) => {
+                let cd = self.clos[id]
+                let fenv = self.new_env(cd.env_id)
+                for i in 0..cd.params.len().min(args.len()) {
+                    let _ = self.bind_pat(prog, cd.params[i], args[i], fenv, false)
+                }
+                match self.eval(prog, cd.body, fenv) {
+                    Ok(v) => Ok(v)
+                    Err(FReturn(v)) => Ok(v)
+                    Err(other) => Err(other)
+                }
+            }
+            VFnRef(id) => {
+                let fr = self.heap.fnrefs[id]
+                let Some((rm, fd)) = prog_find_fn(prog, self.local_fns, self.cur_mod, fr.mod_name, fr.name) else {
+                    return Err(FErr(Reject("E0201", line, 0, f"unknown function `{fr.name}`")))
+                }
+                let s_opt: MVal? = if fr.slf.is_empty() { None } else { Some(fr.slf[0]) }
+                self.call_fn_def(prog, rm, fd, args, [], s_opt)
+            }
+            _ => Err(FErr(Reject("E03", line, 0, f"{val_typeof(self.heap, fv)} is not callable")))
+        }
+    }
+
+    fn call_fn_def(mut self, prog: MProg, mod_name: str, fd: MFnDef, pos: [MVal], named: [(String, MVal)], slf: MVal?) -> MVal ! MFlow {
+        let old_mod = self.cur_mod
+        self.cur_mod = mod_name
+        let fenv = self.new_env(0)
+        if let Some(sv) = slf {
+            self.bind_cell(fenv, "self", sv, fd.slf == Some("mut"))
+        }
+        for i in 0..fd.params.len() {
+            let p = fd.params[i]
+            match prog_find_named_arg(named, p.name) {
+                Some(v) => self.bind_cell(fenv, p.name, v, p.is_mut)
+                None => {
+                    if i < pos.len() {
+                        self.bind_cell(fenv, p.name, pos[i], p.is_mut)
+                    } else if let Some(de) = p.default_e {
+                        let dv = self.eval(prog, de, fenv)?
+                        self.bind_cell(fenv, p.name, dv, p.is_mut)
+                    } else {
+                        self.cur_mod = old_mod
+                        return Err(FErr(Reject("E03", fd.line, fd.col, f"{fd.name}: missing argument `{p.name}`")))
+                    }
+                }
+            }
+        }
+        let body = fd.body ?? MExpr(kind: "unit")
+        let res = match self.eval(prog, body, fenv) {
+            Ok(v) => Ok(v)
+            Err(FReturn(v)) => Ok(v)
+            Err(other) => Err(other)
+        }
+        self.cur_mod = old_mod
+        res
+    }
+
+    fn eval_binop(mut self, op: str, a: MVal, b: MVal, line: int) -> MVal ! MFlow {
+        match op {
+            "==" => return Ok(VBool(val_equal(self.heap, a, b)))
+            "!=" => return Ok(VBool(!val_equal(self.heap, a, b)))
+            "<" => return Ok(VBool((val_compare(self.heap, a, b, false) ?? 99) < 0))
+            "<=" => return Ok(VBool((val_compare(self.heap, a, b, false) ?? 99) <= 0))
+            ">" => return Ok(VBool((val_compare(self.heap, a, b, false) ?? -99) > 0))
+            ">=" => return Ok(VBool((val_compare(self.heap, a, b, false) ?? -99) >= 0))
+            _ => {}
+        }
+        match (a, b) {
+            (VStr(ix, _), VStr(iy, _)) => {
+                if op == "+" { return Ok(self.heap.mk_str(self.heap.strs[ix] + self.heap.strs[iy], true)) }
+            }
+            (VInt(x, tx), VInt(y, ty)) => {
+                let tid = if tx == TID_LIT { if ty == TID_LIT { TID_INT } else { ty } } else { tx }
+                let t = val_int_tname(tid)
+                match op {
+                    "+" => return Ok(VInt(x + y, tid))
+                    "-" => return Ok(VInt(x - y, tid))
+                    "*" => return Ok(VInt(x * y, tid))
+                    "/" => {
+                        if y == 0 { return Err(FErr(Trap(5, line, "division by zero"))) }
+                        return Ok(VInt(x / y, tid))
+                    }
+                    "%" => {
+                        if y == 0 { return Err(FErr(Trap(5, line, "remainder by zero"))) }
+                        return Ok(VInt(x % y, tid))
+                    }
+                    "+%" => return Ok(VInt(val_wrap(x +% y, t), tid))
+                    "-%" => return Ok(VInt(val_wrap(x -% y, t), tid))
+                    "*%" => return Ok(VInt(val_wrap(x *% y, t), tid))
+                    "+|" => return Ok(VInt(val_sat(x +| y, t), tid))
+                    "-|" => return Ok(VInt(val_sat(x -| y, t), tid))
+                    "*|" => return Ok(VInt(val_sat(x *| y, t), tid))
+                    "&" => return Ok(VInt(x & y, tid))
+                    "|" => return Ok(VInt(x | y, tid))
+                    "^" => return Ok(VInt(x ^ y, tid))
+                    "<<" => return Ok(VInt(x << y, tid))
+                    ">>" => return Ok(VInt(x >> y, tid))
+                    _ => {}
+                }
+            }
+            (VFlt(x, tx), VFlt(y, ty)) => {
+                let tid = if tx == FTID_LIT { if ty == FTID_LIT { FTID_F64 } else { ty } } else { tx }
+                let t = val_flt_tname(tid)
+                match op {
+                    "+" => return Ok(VFlt(val_fround(x + y, t), tid))
+                    "-" => return Ok(VFlt(val_fround(x - y, t), tid))
+                    "*" => return Ok(VFlt(val_fround(x * y, t), tid))
+                    "/" => return Ok(VFlt(val_fround(val_fdiv(x, y), t), tid))
+                    "%" => return Ok(VFlt(val_fround(x % y, t), tid))
+                    _ => {}
+                }
+            }
+            (VInt(x, _), VFlt(y, ty)) => {
+                let tid = if ty == FTID_LIT { FTID_F64 } else { ty }
+                let t = val_flt_tname(tid)
+                return self.eval_binop(op, VFlt(val_int_to_float(x, t), tid), VFlt(y, tid), line)
+            }
+            (VFlt(x, tx), VInt(y, _)) => {
+                let tid = if tx == FTID_LIT { FTID_F64 } else { tx }
+                let t = val_flt_tname(tid)
+                return self.eval_binop(op, VFlt(x, tid), VFlt(val_int_to_float(y, t), tid), line)
+            }
+            (VDur(x), VDur(y)) => {
+                match op {
+                    "+" => return Ok(VDur(x + y))
+                    "-" => return Ok(VDur(x - y))
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        Err(FErr(Reject("E03", line, 0, f"cannot apply `{op}` to {val_typeof(self.heap, a)} and {val_typeof(self.heap, b)}")))
+    }
+}

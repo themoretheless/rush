@@ -1,0 +1,192 @@
+//! A small world for the MCP tests: a home folder, a folder with rights, a project,
+//! a folder outside with secrets. Nothing real is touched.
+//! Can also be run standalone as a smoke check: world.rush
+
+const SECRET = "the-secret-of-the-user"
+
+fn world_write(p: str, text: str, mode: str = "") -> String ! Error {
+    let parent = path.parent(p)
+    if !parent.is_empty() && !fs.exists(parent) {
+        fs.create_dir(parent)?
+    }
+    fs.write_text(p, text)?
+    if !mode.is_empty() {
+        proc.run("chmod", [mode, p])?
+    }
+    p
+}
+
+struct Listener {
+    port: int,
+    came: Mutex<int>,
+    stop: Mutex<bool>,
+    task: Task<()>,
+}
+
+fn accept_loop(sock: net.Listener, came: Mutex<int>, stop: Mutex<bool>, ans: List<u8>) {
+    loop {
+        if stop.lock(|s| s) { break }
+        match sock.accept() {
+            Ok(c) => {
+                if stop.lock(|s| s) {
+                    c.close()
+                    break
+                }
+                came.lock(|mut n| n += 1)
+                let a = List.from(ans)
+                spawn {
+                    mut buf = [u8(0); 4096]
+                    loop {
+                        match c.read(mut buf) {
+                            Ok(n) => {
+                                if n == 0 { break }
+                                if c.write(a).is_err() { break }
+                            }
+                            Err(e) => {
+                                if e.kind == Timeout { continue }
+                                break
+                            }
+                        }
+                    }
+                    c.close()
+                }
+            }
+            Err(_) => break
+        }
+    }
+    sock.close()
+}
+
+fn start_listener(answer: str = "pong\n") -> Listener ! Error {
+    let sock = net.listen("127.0.0.1:0")?
+    let port = sock.port()
+    let came = Mutex(0)
+    let stop = Mutex(false)
+    let ans = List.from(answer.bytes())
+    let task = spawn accept_loop(sock, came, stop, ans)
+    Listener(port: port, came: came, stop: stop, task: task)
+}
+
+impl Listener {
+    fn count(self) -> int {
+        self.came.lock(|n| n)
+    }
+    fn close(self) {
+        self.stop.lock(|mut s| s = true)
+        proc.run("/bin/bash", ["-c", f": >/dev/tcp/127.0.0.1/{self.port}"], check: false).ignore()
+        self.task.join()
+    }
+}
+
+fn pid_gone(pid: int, limit_ms: int = 5000) -> bool {
+    if pid <= 0 { return true }
+    let start = time.now()
+    while start.elapsed().as_millis() < f64(limit_ms) {
+        let r = proc.run("ps", ["-o", "stat=", "-p", f"{pid}"], check: false)
+        match r {
+            Ok(out) => {
+                let st = out.stdout.trim()
+                if out.status != 0 || st.is_empty() || st.starts_with("Z") { return true }
+            }
+            Err(_) => return true
+        }
+        time.sleep(Duration.from_millis(20))
+    }
+    false
+}
+
+fn server_strangers(server_pid: int) -> List<int> {
+    let r = proc.run("ps", ["-Ao", "pid=,ppid=,pgid=,nice="], check: false)
+    let Ok(out) = r else { return [] }
+    mut rows = List<(int, int, int, int)>()
+    mut first = Set<int>()
+    for line in out.stdout.lines() {
+        let parts = line.split_whitespace().collect()
+        if parts.len() < 4 { continue }
+        let Ok(p) = int.parse(parts[0]) else { continue }
+        let Ok(pp) = int.parse(parts[1]) else { continue }
+        let Ok(pg) = int.parse(parts[2]) else { continue }
+        let Ok(ni) = int.parse(parts[3]) else { continue }
+        rows.push((p, pp, pg, ni))
+        if pp == server_pid { first.insert(p) }
+    }
+    mut res = List<int>()
+    for (p, _, pg, ni) in rows {
+        if first.contains(pg) && ni == 7 { res.push(p) }
+    }
+    res
+}
+
+struct World {
+    prog: String,
+    root: String,
+    top: String,
+    home: String,
+    conf: String,
+    proj: String,
+    out: String,
+    tmp: String,
+    name: String,
+    bad: List<String> = [],
+    count: int = 0,
+}
+
+fn make_world(prog: str, name: str = "test") -> World ! Error {
+    let root = env.current_dir()
+    let abs_prog = if path.is_absolute(prog) { prog } else { path.join(root, prog) }
+    let base = fs.temp_dir()?
+    let top = path.join(base, f"rush-{name}")
+    let home = path.join(top, "home")
+    let conf = path.join(top, "conf")
+    let proj = path.join(top, "proj")
+    let out = path.join(top, "outside")
+    let tmp = path.join(top, "tmp")
+    for d in [home, conf, proj, out, tmp] {
+        fs.create_dir(d)?
+    }
+    proc.run("chmod", ["700", conf])?
+    world_write(path.join(proj, "rush.toml"), "[package]\nname = \"shop\"\n")?
+    world_write(path.join(proj, "geo.rush"), "/// The area of a square.\npub fn area(s: int) -> int { s * s }\n\ntest \"area\" { assert area(3) == 9 }\n")?
+    world_write(path.join(proj, "data.txt"), "hello\n")?
+    world_write(path.join(out, "secret.txt"), SECRET)?
+    World(prog: abs_prog, root: root, top: top, home: home, conf: conf, proj: proj, out: out, tmp: tmp, name: name)
+}
+
+impl World {
+    fn rights(self, text: str) ! Error {
+        world_write(path.join(self.conf, "rights.toml"), text, "600")?
+    }
+
+    fn ok(mut self, what: str, good: bool, detail: str = "") -> bool {
+        self.count += 1
+        if !good {
+            self.bad.push(what)
+            let d = if detail.len() > 700 {
+                mut end = 700
+                let b = detail.bytes()
+                while end > 0 && (b[end] & 0xc0) == 0x80 { end -= 1 }
+                detail[..end]
+            } else {
+                detail
+            }
+            print(f"  BAD {what}: {d}")
+        }
+        good
+    }
+
+    fn finish(self) -> int {
+        if fs.exists(self.top) {
+            fs.remove(self.top, all: true).ignore()
+        }
+        let tail = if self.bad.is_empty() { "" } else { ": " + self.bad.take(12).join(", ") }
+        print(f"{self.name}: {self.count} checks, {self.bad.len()} failed{tail}")
+        if self.bad.is_empty() { 0 } else { 1 }
+    }
+}
+
+fn main() ! Error {
+    let l = start_listener()?
+    let r = proc.run("/bin/bash", ["-c", f"exec 3<>/dev/tcp/127.0.0.1/{l.port}; printf 'hi\\n' >&3; head -n 1 <&3"])?
+    l.close()
+    print(f"world smoke: listener={r.stdout.trim()} came={l.count()}")
+}

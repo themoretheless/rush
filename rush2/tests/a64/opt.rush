@@ -1,0 +1,25 @@
+//! opt.rush run FILE.rir: the program after the optimiser, compiled and run by the ARM64 back end.
+//! Needs build/opt and build/tool_a64 (or $OPT, $TOOL).
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 {
+        eprint("usage: tests/a64/opt.rush run FILE.rir")
+        exit(2)
+    }
+    let opt = env.get("OPT") ?? "build/opt"
+    let tool = env.get("TOOL") ?? "build/tool_a64"
+    let tmp = fs.temp_dir()?
+    let file = path.join(tmp, f"opt_{(time.now() - Instant.from_unix(0.0)).as_nanos()}.rir")
+    let r1 = proc.run(opt, ["print", args[1], "--fast"], check: false)?
+    if r1.status != 0 {
+        if !r1.stderr.is_empty() { eprint(r1.stderr.trim_end()) }
+        exit(2)
+    }
+    fs.write_text(file, r1.stdout)?
+    let r2 = proc.run(tool, ["run", file], check: false)?
+    if fs.exists(file) { _ = fs.remove(file) }
+    if !r2.stdout.is_empty() { print(r2.stdout.trim_end()) }
+    if !r2.stderr.is_empty() { eprint(r2.stderr.trim_end()) }
+    if r2.status != 0 { exit(r2.status) }
+}

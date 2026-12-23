@@ -1,0 +1,107 @@
+//! three.rush NAME RUST OLD NEW ARGS... : one algorithm in three languages, least of 9 runs taken in turn (cycles, millions)
+
+fn find_rush2_root() -> String {
+    let cwd = env.current_dir()
+    if fs.is_file(path.join(cwd, "compiler/rush.r")) { return cwd }
+    let p = path.parent(cwd)
+    if fs.is_file(path.join(p, "compiler/rush.r")) { return p }
+    let p2 = path.parent(p)
+    if fs.is_file(path.join(p2, "compiler/rush.r")) { return p2 }
+    cwd
+}
+
+fn parse_cycles(stderr: str) -> f64? {
+    for line in stderr.lines() {
+        if line.contains("cycles elapsed") {
+            let words = line.trim().split_whitespace().collect()
+            if !words.is_empty() {
+                if let Ok(n) = int.parse(words[0]) {
+                    return Some(f64(n) / 1e6)
+                }
+            }
+        }
+    }
+    None
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 4 {
+        eprint("usage: three.rush NAME RUST OLD NEW ARGS...")
+        exit(2)
+    }
+    let name = args[0]
+    let rust_src = args[1]
+    let old_src = args[2]
+    let new_src = args[3]
+    mut run_args: List<str> = ["20261222"]
+    for i in 4..args.len() { run_args.push(args[i]) }
+
+    let root = find_rush2_root()
+    let v1 = env.get("V1") ?? ""
+    if v1.is_empty() {
+        eprint("three.rush: set V1 to the folder of the old Rush")
+        exit(2)
+    }
+    let e_dir = path.join(root, "build/three")
+    fs.create_dir(e_dir)?
+    let b_rust = path.join(e_dir, f"{name}.rust")
+    let b_old = path.join(e_dir, f"{name}.old")
+    let b_new = path.join(e_dir, f"{name}.new")
+    let s_old = path.join(e_dir, f"{name}.s")
+
+    let rr = proc.run("rustc", ["-C", "opt-level=3", "-C", "target-cpu=native", "-C", "panic=abort", "-A", "warnings", rust_src, "-o", b_rust], check: false)?
+    if rr.status != 0 {
+        mut shown = 0
+        for line in (rr.stdout + rr.stderr).lines() {
+            eprint(line)
+            shown += 1
+            if shown >= 12 { break }
+        }
+    }
+    let rn = proc.run(path.join(root, "build/rush"), ["build", "--std", path.join(root, "std"), "-m", new_src, "-o", b_new], check: false)?
+    if rn.status != 0 {
+        mut shown = 0
+        for line in (rn.stdout + rn.stderr).lines() {
+            eprint(line)
+            shown += 1
+            if shown >= 4 { break }
+        }
+    }
+    let ro = proc.run(path.join(v1, "build/rush"), ["--io", "--emit-asm", old_src], check: false)?
+    if ro.status == 0 {
+        fs.write_text(s_old, ro.stdout)?
+        let rc = proc.run("clang", ["-arch", "arm64", s_old, path.join(v1, "build/obj/aot_main.o"), path.join(v1, "build/librush_asm.a"), "-o", b_old], check: false)?
+        if rc.status != 0 { eprint(rc.stderr.lines().take(3).collect().join("\n")) }
+    } else {
+        eprint(ro.stderr.lines().take(3).collect().join("\n"))
+    }
+
+    let bins: List<(str, String)> = [("rust", b_rust), ("old", b_old), ("new", b_new)]
+    mut outputs = Set<String>()
+    for (_, bp) in bins {
+        let out = proc.run(bp, run_args, timeout: Duration.from_secs(10), check: false)?
+        outputs.insert(out.stdout.trim())
+    }
+    if outputs.len() != 1 { print("DIFFERENT RESULTS") }
+
+    mut best = Map<str, f64>()
+    for _ in 0..9 {
+        for (lbl, bp) in bins {
+            mut cmd: List<str> = ["-l", bp]
+            for a in run_args { cmd.push(a) }
+            let t = proc.run("/usr/bin/time", cmd, check: false)?
+            if let Some(cy) = parse_cycles(t.stderr) {
+                match best.get(lbl) {
+                    Some(prev) => if cy < prev { best[lbl] = cy }
+                    None => best[lbl] = cy
+                }
+            }
+        }
+    }
+    let cr = best.get("rust") ?? 1.0
+    let co = best.get("old") ?? 1.0
+    let cn = best.get("new") ?? 1.0
+    print(f"{name:<15} rust {cr:>4.0}  old {co:>4.0}  new {cn:>4.0}   new/rust {cn / cr:.2}  new/old {cn / co:.2}")
+
+}

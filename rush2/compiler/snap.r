@@ -173,19 +173,24 @@ fn snap_sum(at: int, bytes: int) -> int {
     return x
 }
 
-// Is there a set of tables for exactly the library at `lib`? Its address, 0 = none
-fn snap_find(mut h: Host, lib: int, bytes: int) -> int {
-    let from = host_named(h, "rush_tables")
-    let to = host_named(h, "rush_tables_end")
-    if from == 0 || to - from < 8 * SNAP_HEAD() || (from & 7) != 0 { return 0 }
+// Does the table buffer at `from` (`len` bytes) match the library at `lib` (`bytes` bytes)?
+fn snap_check(from: int, raw_bytes: int, lib: int, bytes: int) -> bool {
+    if from == 0 || raw_bytes < 8 * SNAP_HEAD() || (from & 7) != 0 { return false }
     mut w = i64_buf(1)
     mut v = i64_buf(2)
     v[0] = from
     v[1] = SNAP_HEAD()
     host_window_i(w, v)
-    let good = w[0] == SNAP_MAGIC() && w[1] == bytes && w[2] == snap_sum(lib, bytes) && 8 * w[3] <= to - from
+    let good = w[0] == SNAP_MAGIC() && w[1] == bytes && w[2] == snap_sum(lib, bytes) && 8 * w[3] <= raw_bytes
     host_window_i(w, v)
-    return if good { from } else { 0 }
+    return good
+}
+
+// Is there a set of tables for exactly the library at `lib`? Its address, 0 = none
+fn snap_find(mut h: Host, lib: int, bytes: int) -> int {
+    let from = host_named(h, "rush_tables")
+    let to = host_named(h, "rush_tables_end")
+    return if snap_check(from, to - from, lib, bytes) { from } else { 0 }
 }
 
 // The tables at `from` into a new front end; what f.va holds stays

@@ -1,0 +1,130 @@
+//! Shows the machine code of a program.   usage: tests/x64/listing.rush [LEVEL] FILE.rir [FUNCTION]    LEVEL = raw, 0, 1
+
+fn u64_le(b: [u8], off: int) -> u64 {
+    mut v: u64 = 0
+    for i in 0..8 { v = v | (u64(b[off + i]) << (i * 8)) }
+    v
+}
+
+fn shell_quote(s: str) -> String {
+    "'" + s.replace("'", "'\\''") + "'"
+}
+
+struct FuncInfo {
+    name: String,
+    size: int,
+}
+
+fn load_code(root: str, level: str, file: str) -> (List<u8>, List<FuncInfo>) ! Error {
+    let tool = path.join(root, "build/tool_x64")
+    let tmp = fs.temp_dir()?
+    let pfile = path.join(tmp, f"list_{(time.now() - Instant.from_unix(0.0)).as_nanos()}.pack")
+    let pr = proc.run("sh", ["-c", f"{shell_quote(tool)} pack {shell_quote(level)} {shell_quote(file)} > {shell_quote(pfile)}"], check: false)?
+    if pr.status != 0 {
+        if fs.exists(pfile) { _ = fs.remove(pfile) }
+        return Err(Error(f"tool_x64 pack failed: {pr.stderr}", Status(pr.status)))
+    }
+    let p = fs.read_bytes(pfile)?
+    if fs.exists(pfile) { _ = fs.remove(pfile) }
+
+    mut at = 0
+    at += 8 // skip header word
+    let n1 = int(u64_le(p, at)); at += 8
+    at += n1
+    let err_flag = u64_le(p, at); at += 8
+    if err_flag != 0 {
+        return Err(Error(str.from_utf8_lossy(p[at + 8..]), Format))
+    }
+    at += 8
+    let nrel = int(u64_le(p, at)); at += 8
+    at += 8 * nrel
+    let ntext = int(u64_le(p, at)); at += 8
+    let text = p[at..at + ntext].copy()
+
+    let wr = proc.run(tool, ["words", level, file], check: false)?
+    if wr.status != 0 { return Err(Error(f"tool_x64 words failed: {wr.stderr}", Status(wr.status))) }
+    mut funs = List<FuncInfo>()
+    for line in wr.stdout.lines() {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        if let Some(sp) = t.rfind(" ") {
+            let name = t[..sp]
+            let sz = int.parse(t[sp + 1..])?
+            funs.push(FuncInfo(name: name, size: sz))
+        }
+    }
+    Ok((text, funs))
+}
+
+fn get_listing(root: str, level: str, file: str) -> (List<String>, Map<String, List<String>>) ! Error {
+    let (text, funs) = load_code(root, level, file)?
+    let tmp = fs.temp_dir()?
+    let sfile = path.join(tmp, f"list_{(time.now() - Instant.from_unix(0.0)).as_nanos()}.s")
+    let ofile = path.join(tmp, f"list_{(time.now() - Instant.from_unix(0.0)).as_nanos()}.o")
+    mut asm: List<String> = [".intel_syntax noprefix", ".text"]
+    mut at = 0
+    for (i, fi) in funs.enumerate() {
+        let rem = at % 16
+        if rem != 0 { at += 16 - rem }
+        asm.push(f"f{i}:")
+        for k in 0..fi.size {
+            asm.push(f".byte {int(text[at + k])}")
+        }
+        at += fi.size
+    }
+    fs.write_text(sfile, asm.join("\n") + "\n")?
+    let cr = proc.run("clang", ["-arch", "x86_64", "-c", sfile, "-o", ofile], check: false)?
+    if cr.status != 0 {
+        if fs.exists(sfile) { _ = fs.remove(sfile) }
+        return Err(Error(f"clang failed: {cr.stderr}", Status(cr.status)))
+    }
+    let dr = proc.run("objdump", ["-d", "--x86-asm-syntax=intel", "--no-show-raw-insn", ofile], check: false)?
+    if fs.exists(sfile) { _ = fs.remove(sfile) }
+    if fs.exists(ofile) { _ = fs.remove(ofile) }
+    if dr.status != 0 { return Err(Error(f"objdump failed: {dr.stderr}", Status(dr.status))) }
+
+    mut order = List<String>()
+    mut out = Map<String, List<String>>()
+    for part in dr.stdout.split("\n\n") {
+        let lines = part.trim().split('\n').collect()
+        if lines.is_empty() || !lines[0].ends_with(">:") { continue }
+        let hdr = lines[0]
+        if let Some(p1) = hdr.find("<f") {
+            let num_s = hdr[p1 + 2..hdr.len() - 2]
+            if let Ok(idx) = int.parse(num_s) {
+                if idx >= 0 && idx < funs.len() {
+                    let fname = funs[idx].name
+                    mut body = List<String>()
+                    for i in 1..lines.len() { body.push(lines[i]) }
+                    order.push(fname)
+                    out[fname] = body
+                }
+            }
+        }
+    }
+    Ok((order, out))
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: tests/x64/listing.rush [LEVEL] FILE.rir [FUNCTION]")
+        exit(2)
+    }
+    mut i = 0
+    mut level = "raw"
+    if args[0] == "raw" || args[0] == "0" || args[0] == "1" {
+        level = args[0]
+        i = 1
+    }
+    let file = args[i]
+    let filter = if args.len() > i + 1 { args[i + 1] } else { "" }
+    let root = env.current_dir()
+    let (order, map) = get_listing(root, level, file)?
+    for name in order {
+        if filter.is_empty() || name == filter {
+            print(f"{name}:")
+            for l in map[name] { print(l) }
+        }
+    }
+}

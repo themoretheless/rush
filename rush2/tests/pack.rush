@@ -1,0 +1,99 @@
+//! pack.rush [PART...]: packing, pictures as files, checksums, cryptography: translates the libraries
+//! to C (tools/bytes2c.rush), runs their tests and examples, then compares them with other programs
+//! (tests/std/pack/check.rush), and once more with the compiler itself.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/std/pack")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn fail_pack(msg: str, tmp: str) ! Error {
+    print(f"pack: {msg}")
+    _ = fs.remove(tmp, all: true)
+    exit(1)
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let raw_rush = env.get("RUSH") ?? "build/rush"
+    let rush = if path.is_absolute(raw_rush) { raw_rush } else { path.join(root, raw_rush) }
+    fs.create_dir(path.join(root, "build"))?
+    let mr = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "runtime"], dir: root, check: false)?
+    if mr.status != 0 { print("pack: runtime does not build"); exit(1) }
+
+    let tmp = fs.temp_dir()?
+    let modules: [str] = ["checksum", "zlib", "gzip", "zstd", "png", "qoi", "jpeg", "crypto"]
+    let rt_a = path.join(root, "build/runtime.a")
+
+    let tc = path.join(tmp, "t.c")
+    let te = path.join(tmp, "t")
+    mut ta: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/bytes2c.rush", tc, "--tests"]
+    for m in modules { ta.push(m) }
+    ta.push("sha2"); ta.push("aes")
+    if (proc.run(rush, ta, dir: root, check: false)?).status != 0 ||
+       (proc.run("clang", ["-O2", "-fno-strict-aliasing", "-Wno-everything", "-Itools", tc, rt_a, "-o", te], dir: root, check: false)?).status != 0 {
+        fail_pack("the tests do not translate", tmp)?
+    }
+    let ec = path.join(tmp, "e.c")
+    let ee = path.join(tmp, "e")
+    mut ea: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/bytes2c.rush", ec, "--examples"]
+    for m in modules { ea.push(m) }
+    if (proc.run(rush, ea, dir: root, check: false)?).status != 0 ||
+       (proc.run("clang", ["-O2", "-fno-strict-aliasing", "-Wno-everything", "-Itools", ec, rt_a, "-o", ee], dir: root, check: false)?).status != 0 {
+        fail_pack("the examples do not translate", tmp)?
+    }
+    let dc = path.join(tmp, "d.c")
+    let de = path.join(tmp, "d")
+    if (proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/bytes2c.rush", dc, "tests/std/pack/driver.rush"], dir: root, check: false)?).status != 0 ||
+       (proc.run("clang", ["-O2", "-fno-strict-aliasing", "-Wno-everything", "-Itools", dc, rt_a, "-o", de], dir: root, check: false)?).status != 0 {
+        fail_pack("the driver does not translate", tmp)?
+    }
+
+    if (proc.run(te, [], dir: root, check: false)?).status != 0 { fail_pack("a test fails", tmp)? }
+    if (proc.run(ee, [], dir: root, check: false)?).status != 0 { fail_pack("an example fails", tmp)? }
+    let args = env.args()
+    mut ca1: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/std/pack/check.rush", de]
+    for a in args { ca1.push(a) }
+    let c1 = proc.run(rush, ca1, dir: root, check: false)?
+    print(c1.stdout + c1.stderr, end: "")
+    if c1.status != 0 { _ = fs.remove(tmp, all: true); exit(1) }
+
+    if !fs.is_file(rush) {
+        print(f"pack: no compiler at {raw_rush}, only the way through C was tested")
+        _ = fs.remove(tmp, all: true)
+        return
+    }
+    let mem = env.get("RUSH_MEMORY_MB") ?? "2048"
+    let std_d = path.join(tmp, "std")
+    _ = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "library-folder", std_d], dir: root, check: false)?
+    let o_rush = path.join(tmp, "o.rush")
+    let o_exe = path.join(tmp, "o")
+    _ = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/std/pack/outside.rush", o_rush], dir: root, check: false)?
+    let br = proc.run("env", [f"RUSH_MEMORY_MB={mem}", rush, "build", "--std", std_d, o_rush, "-o", o_exe], dir: root, check: false)?
+    if br.status != 0 || !fs.is_file(o_exe) {
+        mut shown = 0
+        for l in (br.stdout + br.stderr).split('\n') {
+            if !l.starts_with("note") { print(l); shown += 1; if shown >= 5 { break } }
+        }
+        fail_pack("the driver does not compile", tmp)?
+    }
+    print("with the compiler:")
+    mut ca2: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/std/pack/check.rush", o_exe]
+    for a in args { ca2.push(a) }
+    let c2 = proc.run(rush, ca2, dir: root, check: false)?
+    print(c2.stdout + c2.stderr, end: "")
+    _ = fs.remove(tmp, all: true)
+    if c2.status != 0 { exit(1) }
+}

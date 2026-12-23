@@ -1,0 +1,1982 @@
+//! Lexer and parser for the part of Rush 2 that the programs of the suite use, written from spec/01-syntax.md.
+//! Where a program needs more than the literal grammar of section 1.2, the parser goes on and records an event
+//! (line, kind, text): the list of places where the grammar has a gap.
+
+pub struct Event {
+    pub line: int,
+    pub kind: String,
+    pub text: String,
+}
+
+pub enum TokKind {
+    Key,
+    Name,
+    Int,
+    Float,
+    Char,
+    Str,
+    Bytes,
+    FText,
+    Op,
+    End,
+}
+
+pub struct FTokPart {
+    pub is_expr: bool,
+    pub bytes: List<u8>,
+    pub tokens: List<Tok>,
+    pub form: String,
+}
+
+pub struct Tok {
+    pub kind: TokKind,
+    pub text: String,
+    pub int_val: u64,
+    pub int_overflow: bool,
+    pub float_val: f64,
+    pub bytes_val: List<u8>,
+    pub fparts: List<FTokPart>,
+    pub line: int,
+    pub col: int,
+    pub nl: bool,
+    pub space: bool,
+}
+
+pub struct Arg {
+    pub name: String,
+    pub has_name: bool,
+    pub node: int,
+}
+
+pub struct Attr {
+    pub name: String,
+    pub args: List<Arg>,
+}
+
+pub struct Param {
+    pub name: String,
+    pub ty: int,
+    pub is_mut: bool,
+    pub default_val: int,
+}
+
+pub struct ClosureParam {
+    pub pat: int,
+    pub ty: int,
+    pub is_mut: bool,
+}
+
+pub struct GenParam {
+    pub name: String,
+    pub bounds: List<int>,
+}
+
+pub struct FieldDef {
+    pub name: String,
+    pub ty: int,
+    pub default_val: int,
+}
+
+pub struct VarField {
+    pub name: String,
+    pub has_name: bool,
+    pub ty: int,
+}
+
+pub struct VariantDef {
+    pub name: String,
+    pub fields: List<VarField>,
+    pub number: int,
+}
+
+pub struct Clause {
+    pub word: String,
+    pub label: String,
+    pub expr: int,
+}
+
+pub struct MatchArm {
+    pub pat: int,
+    pub guard: int,
+    pub body: int,
+}
+
+pub struct PatField {
+    pub name: String,
+    pub has_name: bool,
+    pub pat: int,
+}
+
+pub struct FNodePart {
+    pub is_expr: bool,
+    pub bytes: List<u8>,
+    pub expr: int,
+    pub form: String,
+}
+
+pub struct TLetIdx {
+    pub name: String,
+    pub range_node: int,
+}
+
+pub enum NodeData {
+    Fn(name: String, params: List<Param>, result: int, gens: List<GenParam>, clauses: List<Clause>, body: int, attrs: List<Attr>),
+    Struct(name: String, gens: List<GenParam>, fields: List<FieldDef>, is_tuple: bool, members: List<int>, invariants: List<int>, attrs: List<Attr>),
+    Enum(name: String, gens: List<GenParam>, variants: List<VariantDef>, base: int),
+    Impl(trait_ty: int, self_ty: int, members: List<int>, gens: List<GenParam>),
+    Const(name: String, ty: int, value: int),
+
+    YName(name: String, args: List<int>),
+    YRun(elem: int),
+    YArr(elem: int, size: int),
+    YOpt(inner: int),
+    YRes(ok: int, err: int),
+    YTuple(items: List<int>),
+    YMut(inner: int),
+    YDyn(inner: int),
+    YFn(params: List<int>, result: int, is_dyn: bool),
+    YDims(dims: List<int>),
+
+    Block(stmts: List<int>, last: int),
+    Do(expr: int),
+    Let(pat: int, ty: int, value: int, is_mut: bool, orelse: int),
+    TLet(name: String, indices: List<TLetIdx>, value: int),
+    For(pat: int, source: int, body: int, invariants: List<int>, is_strict: bool, label: String, has_par: bool, par_args: List<Arg>),
+    While(cond: int, body: int, invariants: List<int>, label: String, has_par: bool, par_args: List<Arg>),
+    Loop(body: int, label: String, has_par: bool, par_args: List<Arg>),
+    Defer(expr: int),
+    Assert(expr: int, msg: int),
+    Assign(place: int, op: String, value: int),
+    Return(value: int),
+    Break(label: String, has_label: bool),
+    Continue(label: String, has_label: bool),
+    LetCond(pat: int, expr: int),
+    AllOf(parts: List<int>),
+
+    IntLit(val: u64, overflow: bool),
+    FloatLit(val: f64),
+    CharLit(val: int),
+    StrLit(bytes: List<u8>),
+    BytesLit(bytes: List<u8>),
+    FText(parts: List<FNodePart>),
+    BoolLit(val: bool),
+    NoneLit,
+    Name(name: String),
+    Tuple(items: List<int>),
+    ListLit(items: List<int>),
+    Repeat(value: int, count: int),
+    If(cond: int, then_b: int, else_e: int),
+    Match(value: int, arms: List<MatchArm>),
+    Closure(params: List<ClosureParam>, body: int),
+    Spawn(expr: int),
+    Attempt(body: int),
+    Scope(body: int),
+    Region(body: int),
+    Forall(word: String, name: String, source: int, body: int),
+    Or(lhs: int, rhs: int),
+    And(lhs: int, rhs: int),
+    Compare(exprs: List<int>, ops: List<String>),
+    Is(expr: int, pat: int),
+    Else(lhs: int, rhs: int),
+    Binary(op: String, lhs: int, rhs: int),
+    Range(start: int, end: int, closed: bool),
+    As(expr: int, ty: int),
+    Unary(op: String, expr: int),
+    MutPlace(expr: int),
+    Field(base: int, name: String),
+    Call(callee: int, args: List<Arg>),
+    Index(base: int, indices: List<int>),
+    Try(expr: int),
+    Inst(base: int, args: List<int>),
+    FromEnd(expr: int),
+    Ranged(name: String, expr: int),
+
+    PWild,
+    PBind(name: String, sub: int, is_mut: bool),
+    PLit(expr: int),
+    PRange(lo: int, hi: int, closed: bool),
+    POr(parts: List<int>),
+    PTuple(parts: List<int>),
+    PRun(front: List<int>, back: List<int>, rest_mode: int, rest_name: String),
+    PCtor(path: List<String>, parts: List<PatField>),
+}
+
+pub struct Node {
+    pub line: int,
+    pub data: NodeData,
+}
+
+pub struct Ast {
+    pub nodes: List<Node>,
+    pub items: List<int>,
+    pub events: List<Event>,
+}
+
+impl Ast {
+    pub fn new() -> Ast {
+        Ast(nodes: List<Node>(), items: List<int>(), events: List<Event>())
+    }
+    pub fn add(mut self, line: int, data: NodeData) -> int {
+        let id = self.nodes.len()
+        self.nodes.push(Node(line: line, data: data))
+        id
+    }
+}
+
+fn is_hard(word: str) -> bool {
+    match word {
+        "fn" | "let" | "mut" | "const" | "static" | "struct" | "enum" | "trait" | "impl"
+        | "if" | "else" | "match" | "for" | "in" | "while" | "loop" | "break" | "continue"
+        | "return" | "true" | "false" | "None" | "self" | "Self" | "pub" | "as" | "is" | "defer" => true,
+        _ => false,
+    }
+}
+
+fn is_join(op: str) -> bool {
+    match op {
+        "." | "?" | "else" | "&&" | "||" | "??" | "|" | "+" | "/" | "%"
+        | "==" | "!=" | "<" | ">" | "=" | "as" | "is" | "->" => true,
+        _ => false,
+    }
+}
+
+fn is_clause(word: str) -> bool {
+    match word {
+        "requires" | "ensures" | "uses" | "invariant" | "decreases"
+        | "where" | "noalloc" | "notrap" | "total" => true,
+        _ => false,
+    }
+}
+
+fn is_assign_op(op: str) -> bool {
+    match op {
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^="
+        | "<<=" | ">>=" | "+%=" | "-%=" | "*%=" | "+|=" | "-|=" | "*|=" => true,
+        _ => false,
+    }
+}
+
+fn is_compare_op(op: str) -> bool {
+    match op {
+        "==" | "!=" | "<" | "<=" | ">" | ">=" => true,
+        _ => false,
+    }
+}
+
+fn bin_op_at(level: int, op: str) -> bool {
+    match level {
+        2 => op == "??",
+        3 => op == "|",
+        4 => op == "^",
+        5 => op == "&",
+        6 => op == "<<" || op == ">>",
+        7 => op == "+" || op == "-" || op == "+%" || op == "-%" || op == "+|" || op == "-|",
+        8 => op == "*" || op == "/" || op == "%" || op == "*%" || op == "*|",
+        _ => false,
+    }
+}
+
+fn match_op(src: str, i: int) -> str? {
+    let n = src.len()
+    let rem = n - i
+    if rem >= 3 {
+        let s3 = src[i..i + 3]
+        match s3 {
+            "..=" | "<<=" | ">>=" | "+%=" | "-%=" | "*%=" | "+|=" | "-|=" | "*|=" => return Some(s3),
+            _ => {}
+        }
+    }
+    if rem >= 2 {
+        let s2 = src[i..i + 2]
+        match s2 {
+            "->" | "=>" | "==" | "!=" | "<=" | ">=" | "&&" | "||" | "??" | ".."
+            | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^="
+            | "<<" | ">>" | "+%" | "-%" | "*%" | "+|" | "-|" | "*|" => return Some(s2),
+            _ => {}
+        }
+    }
+    if rem >= 1 {
+        let b = src.byte_at(i)
+        match b {
+            '+' | '-' | '*' | '/' | '%' | '<' | '>' | '=' | '!' | '~' | '&' | '|' | '^'
+            | '.' | ',' | ':' | '?' | '@' | '(' | ')' | '[' | ']' | '{' | '}' => return Some(src[i..i + 1]),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+fn is_ident_start(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' }
+fn is_ident_cont(b: u8) -> bool { is_ident_start(b) || is_ascii_digit(b) }
+fn is_ascii_alnum(b: u8) -> bool { is_ident_start(b) && b != '_' || is_ascii_digit(b) }
+
+fn digit_value(b: u8, base: int) -> int? {
+    let v = if b >= '0' && b <= '9' { int(b) - int('0') }
+        else if b >= 'a' && b <= 'f' { int(b) - int('a') + 10 }
+        else if b >= 'A' && b <= 'F' { int(b) - int('A') + 10 }
+        else { return None }
+    if v < base { Some(v) } else { None }
+}
+
+fn parse_u64_radix(s: str, base: int) -> (u64, bool) ! Error {
+    mut acc: u64 = 0
+    mut overflow = false
+    let ub = u64(base)
+    let limit = u64.MAX / ub
+    for b in s.bytes() {
+        if b == '_' { continue }
+        let d = match digit_value(b, base) {
+            Some(v) => u64(v),
+            None => return Err(Error(text: f"invalid digit in integer literal '{s}'")),
+        }
+        if acc > limit {
+            overflow = true
+        } else {
+            let next = acc *% ub
+            if u64.MAX - next < d {
+                overflow = true
+            } else {
+                acc = next +% d
+            }
+        }
+    }
+    Ok((acc, overflow))
+}
+
+fn encode_utf8(cp: int, mut out: List<u8>) {
+    if cp < 0x80 {
+        out.push(u8(cp))
+    } else if cp < 0x800 {
+        out.push(u8(0xc0 | (cp >> 6)))
+        out.push(u8(0x80 | (cp & 0x3f)))
+    } else if cp < 0x10000 {
+        out.push(u8(0xe0 | (cp >> 12)))
+        out.push(u8(0x80 | ((cp >> 6) & 0x3f)))
+        out.push(u8(0x80 | (cp & 0x3f)))
+    } else {
+        out.push(u8(0xf0 | (cp >> 18)))
+        out.push(u8(0x80 | ((cp >> 12) & 0x3f)))
+        out.push(u8(0x80 | ((cp >> 6) & 0x3f)))
+        out.push(u8(0x80 | (cp & 0x3f)))
+    }
+}
+
+fn decode_one_utf8(bytes: [u8], pos: int) -> (int, int) ! Error {
+    if pos >= bytes.len() { return Err(Error(text: "empty character literal")) }
+    let b0 = int(bytes[pos])
+    if b0 < 0x80 { return Ok((b0, pos + 1)) }
+    if (b0 & 0xe0) == 0xc0 && pos + 1 < bytes.len() {
+        let cp = ((b0 & 0x1f) << 6) | (int(bytes[pos + 1]) & 0x3f)
+        return Ok((cp, pos + 2))
+    }
+    if (b0 & 0xf0) == 0xe0 && pos + 2 < bytes.len() {
+        let cp = ((b0 & 0x0f) << 12) | ((int(bytes[pos + 1]) & 0x3f) << 6) | (int(bytes[pos + 2]) & 0x3f)
+        return Ok((cp, pos + 3))
+    }
+    if (b0 & 0xf8) == 0xf0 && pos + 3 < bytes.len() {
+        let cp = ((b0 & 0x07) << 18) | ((int(bytes[pos + 1]) & 0x3f) << 12)
+            | ((int(bytes[pos + 2]) & 0x3f) << 6) | (int(bytes[pos + 3]) & 0x3f)
+        return Ok((cp, pos + 4))
+    }
+    Err(Error(text: "invalid UTF-8 in character literal"))
+}
+
+fn make_tok(kind: TokKind, text: String, line: int, col: int, nl: bool, space: bool) -> Tok {
+    Tok(
+        kind: kind,
+        text: text,
+        int_val: 0,
+        int_overflow: false,
+        float_val: 0.0,
+        bytes_val: List<u8>(),
+        fparts: List<FTokPart>(),
+        line: line,
+        col: col,
+        nl: nl,
+        space: space,
+    )
+}
+
+fn lex_escape(src: str, i: int, name: str, line: int, col: int, mut out: List<u8>) -> int ! Error {
+    if i >= src.len() { return Err(Error(text: f"{name}:{line}:{col}: incomplete escape")) }
+    let c = src.byte_at(i)
+    match c {
+        'n' => { out.push(10); return Ok(i + 1) }
+        't' => { out.push(9); return Ok(i + 1) }
+        'r' => { out.push(13); return Ok(i + 1) }
+        '0' => { out.push(0); return Ok(i + 1) }
+        '\\' => { out.push(92); return Ok(i + 1) }
+        '"' => { out.push(34); return Ok(i + 1) }
+        '\'' => { out.push(39); return Ok(i + 1) }
+        'x' => {
+            if i + 3 > src.len() { return Err(Error(text: f"{name}:{line}:{col}: short \\x escape")) }
+            let d0 = match digit_value(src.byte_at(i + 1), 16) { Some(v) => v, None => return Err(Error(text: f"{name}:{line}:{col}: bad \\x escape")) }
+            let d1 = match digit_value(src.byte_at(i + 2), 16) { Some(v) => v, None => return Err(Error(text: f"{name}:{line}:{col}: bad \\x escape")) }
+            out.push(u8(d0 * 16 + d1))
+            return Ok(i + 3)
+        }
+        'u' => {
+            if i + 2 >= src.len() || src.byte_at(i + 1) != '{' {
+                return Err(Error(text: f"{name}:{line}:{col}: bad \\u escape"))
+            }
+            mut j = i + 2
+            mut cp = 0
+            while j < src.len() && src.byte_at(j) != '}' {
+                let d = match digit_value(src.byte_at(j), 16) { Some(v) => v, None => return Err(Error(text: f"{name}:{line}:{col}: bad \\u escape")) }
+                cp = cp * 16 + d
+                j += 1
+            }
+            if j >= src.len() { return Err(Error(text: f"{name}:{line}:{col}: unclosed \\u escape")) }
+            encode_utf8(cp, mut out)
+            return Ok(j + 1)
+        }
+        _ => Err(Error(text: f"{name}:{line}:{col}: no such escape: \\{char(c)}")),
+    }
+}
+
+fn slice_utf8_safe(src: str, a: int, b: int) -> str {
+    src.slice(a, b)
+}
+
+pub fn lex(src: str, name: str = "", start_line: int = 1) -> List<Tok> ! Error {
+    mut out = List<Tok>()
+    mut i = 0
+    let n = src.len()
+    mut line = start_line
+    mut start = 0
+    mut nl = true
+    mut space = true
+
+    while i < n {
+        let c = src.byte_at(i)
+        if c == '\n' {
+            line += 1
+            start = i + 1
+            nl = true
+            space = true
+            i += 1
+        } else if c == ' ' || c == '\t' || c == '\r' {
+            i += 1
+            space = true
+        } else if c == ';' {
+            i += 1
+            nl = true
+        } else if c == '/' && i + 1 < n && src.byte_at(i + 1) == '/' {
+            mut j = i + 2
+            while j < n && src.byte_at(j) != '\n' { j += 1 }
+            i = j
+        } else if c == '/' && i + 1 < n && src.byte_at(i + 1) == '*' {
+            mut depth = 1
+            i += 2
+            while depth > 0 {
+                if i >= n { return Err(Error(text: f"{name}:{line}:{i - start + 1}: unclosed block comment")) }
+                if src.byte_at(i) == '*' && i + 1 < n && src.byte_at(i + 1) == '/' {
+                    depth -= 1
+                    i += 2
+                } else if src.byte_at(i) == '/' && i + 1 < n && src.byte_at(i + 1) == '*' {
+                    depth += 1
+                    i += 2
+                } else {
+                    if src.byte_at(i) == '\n' {
+                        line += 1
+                        start = i + 1
+                    }
+                    i += 1
+                }
+            }
+        } else if c == '"' || ((c == 'b' || c == 'f' || c == 'r') && i + 1 < n && src.byte_at(i + 1) == '"') {
+            let at = i
+            let prefix = if c == '"' { 0 } else { int(c) }
+            i += if prefix == 0 { 1 } else { 2 }
+            mut fparts = List<FTokPart>()
+            mut buf = List<u8>()
+            while i < n && src.byte_at(i) != '"' {
+                let ch = src.byte_at(i)
+                if ch == '\n' {
+                    return Err(Error(text: f"{name}:{line}:{i - start + 1}: no closing quote"))
+                }
+                if ch == '\\' && prefix != int('r') {
+                    i = lex_escape(src, i + 1, name, line, i - start + 1, mut buf)?
+                } else if prefix == int('f') && (ch == '{' || ch == '}') && i + 1 < n && src.byte_at(i + 1) == ch {
+                    buf.push(ch)
+                    i += 2
+                } else if prefix == int('f') && ch == '{' {
+                    fparts.push(FTokPart(is_expr: false, bytes: buf, tokens: List<Tok>(), form: String.new()))
+                    buf = List<u8>()
+                    i += 1
+                    mut j = i
+                    mut depth = 0
+                    mut quoted = false
+                    while j < n && (quoted || depth > 0 || (src.byte_at(j) != ':' && src.byte_at(j) != '}')) {
+                        let cj = src.byte_at(j)
+                        if cj == '"' && (j == 0 || src.byte_at(j - 1) != '\\') {
+                            quoted = !quoted
+                        } else if !quoted {
+                            if cj == '(' || cj == '[' || cj == '{' { depth += 1 }
+                            else if cj == ')' || cj == ']' || cj == '}' { depth -= 1 }
+                        }
+                        j += 1
+                    }
+                    if j >= n { return Err(Error(text: f"{name}:{line}:{i - start + 1}: unclosed f-string brace")) }
+                    let inner_src = slice_utf8_safe(src, i, j)
+                    i = j
+                    mut form = String.new()
+                    if src.byte_at(i) == ':' {
+                        mut k = i + 1
+                        while k < n && src.byte_at(k) != '}' { k += 1 }
+                        if k >= n { return Err(Error(text: f"{name}:{line}:{i - start + 1}: unclosed f-string format")) }
+                        form = String.from(slice_utf8_safe(src, i + 1, k))
+                        i = k
+                    }
+                    let inner_toks = lex(inner_src, name, line)?
+                    fparts.push(FTokPart(is_expr: true, bytes: List<u8>(), tokens: inner_toks, form: form))
+                    i += 1
+                } else {
+                    buf.push(ch)
+                    i += 1
+                }
+            }
+            if i >= n { return Err(Error(text: f"{name}:{line}:{i - start + 1}: no closing quote")) }
+            i += 1
+            let tk = if prefix == int('b') { TokKind.Bytes } else if prefix == int('f') { TokKind.FText } else { TokKind.Str }
+            mut tok = make_tok(tk, String.from(slice_utf8_safe(src, at, i)), line, at - start + 1, nl, space)
+            if prefix == int('f') {
+                fparts.push(FTokPart(is_expr: false, bytes: buf, tokens: List<Tok>(), form: String.new()))
+                tok.fparts = fparts
+            } else {
+                tok.bytes_val = buf
+            }
+            out.push(tok)
+            nl = false
+            space = false
+        } else if c == '\'' {
+            let at = i
+            mut cp = 0
+            mut j = i + 1
+            if j >= n { return Err(Error(text: f"{name}:{line}:{at - start + 1}: unclosed char literal")) }
+            if src.byte_at(j) == '\\' {
+                mut tmp = List<u8>()
+                j = lex_escape(src, j + 1, name, line, at - start + 1, mut tmp)?
+                let (code, _) = decode_one_utf8(tmp, 0)?
+                cp = code
+            } else {
+                let (code, next_j) = decode_one_utf8(src.bytes(), j)?
+                cp = code
+                j = next_j
+            }
+            if j >= n || src.byte_at(j) != '\'' {
+                return Err(Error(text: f"{name}:{line}:{at - start + 1}: a character has one letter"))
+            }
+            i = j + 1
+            mut tok = make_tok(TokKind.Char, String.from(slice_utf8_safe(src, at, i)), line, at - start + 1, nl, space)
+            tok.int_val = u64(cp)
+            out.push(tok)
+            nl = false
+            space = false
+        } else if is_ascii_digit(c) {
+            let at = i
+            mut base = 10
+            if i + 2 <= n {
+                let p2 = src[i..i + 2]
+                if p2 == "0x" { base = 16 }
+                else if p2 == "0b" { base = 2 }
+                else if p2 == "0o" { base = 8 }
+            }
+            if base != 10 {
+                i += 2
+                while i < n && (is_ascii_alnum(src.byte_at(i)) || src.byte_at(i) == '_') { i += 1 }
+                let raw_digits = slice_utf8_safe(src, at + 2, i)
+                let (val, ovf) = parse_u64_radix(raw_digits, base)?
+                mut tok = make_tok(TokKind.Int, String.from(slice_utf8_safe(src, at, i)), line, at - start + 1, nl, space)
+                tok.int_val = val
+                tok.int_overflow = ovf
+                out.push(tok)
+                nl = false
+                space = false
+                continue
+            }
+            while i < n && (is_ascii_digit(src.byte_at(i)) || src.byte_at(i) == '_') { i += 1 }
+            mut is_real = false
+            if i + 1 < n && src.byte_at(i) == '.' && is_ascii_digit(src.byte_at(i + 1)) {
+                is_real = true
+                i += 1
+                while i < n && (is_ascii_digit(src.byte_at(i)) || src.byte_at(i) == '_') { i += 1 }
+            }
+            if i < n && (src.byte_at(i) == 'e' || src.byte_at(i) == 'E') {
+                mut j = i + 1
+                if j < n && (src.byte_at(j) == '+' || src.byte_at(j) == '-') { j += 1 }
+                if j < n && is_ascii_digit(src.byte_at(j)) {
+                    is_real = true
+                    i = j
+                    while i < n && is_ascii_digit(src.byte_at(i)) { i += 1 }
+                }
+            }
+            let raw_text = slice_utf8_safe(src, at, i)
+            let cleaned = raw_text.replace("_", "")
+            if is_real {
+                let fv = f64.parse(cleaned)?
+                mut tok = make_tok(TokKind.Float, String.from(raw_text), line, at - start + 1, nl, space)
+                tok.float_val = fv
+                out.push(tok)
+            } else {
+                let (val, ovf) = parse_u64_radix(cleaned, 10)?
+                mut tok = make_tok(TokKind.Int, String.from(raw_text), line, at - start + 1, nl, space)
+                tok.int_val = val
+                tok.int_overflow = ovf
+                out.push(tok)
+            }
+            nl = false
+            space = false
+        } else if is_ident_start(c) {
+            let at = i
+            while i < n && is_ident_cont(src.byte_at(i)) { i += 1 }
+            let word = slice_utf8_safe(src, at, i)
+            let tk = if is_hard(word) { TokKind.Key } else { TokKind.Name }
+            out.push(make_tok(tk, String.from(word), line, at - start + 1, nl, space))
+            nl = false
+            space = false
+        } else {
+            match match_op(src, i) {
+                Some(op) => {
+                    let at = i
+                    i += op.len()
+                    out.push(make_tok(TokKind.Op, String.from(op), line, at - start + 1, nl, space))
+                    nl = false
+                    space = false
+                }
+                None => return Err(Error(text: f"{name}:{line}:{i - start + 1}: unexpected character '{slice_utf8_safe(src, i, i + 1)}'")),
+            }
+        }
+    }
+    out.push(make_tok(TokKind.End, String.new(), line, 1, true, true))
+    Ok(out)
+}
+
+struct Parser {
+    t: List<Tok>,
+    i: int,
+    name: String,
+    br: List<String>,
+    ast: Ast,
+}
+
+impl Parser {
+    fn fail(self, msg: str) -> Error {
+        let tok = self.t[self.i]
+        Error(text: f"{self.name}:{tok.line}:{tok.col}: {msg}, found '{tok.text}'")
+    }
+
+    fn event(mut self, kind: str, text: str = "", line: int = -1) {
+        let ln = if line >= 0 { line } else { self.t[self.i].line }
+        self.ast.events.push(Event(line: ln, kind: String.from(kind), text: String.from(text)))
+    }
+
+    fn cur(self) -> Tok { self.t[self.i] }
+
+    fn peek(self, off: int) -> Tok {
+        let idx = self.i + off
+        if idx < self.t.len() { self.t[idx] } else { self.t[self.t.len() - 1] }
+    }
+
+    fn fresh(self) -> bool {
+        self.t[self.i].nl && self.br[self.br.len() - 1] == "{"
+    }
+
+    fn is_ok_kind(k: TokKind) -> bool {
+        match k {
+            TokKind.Op | TokKind.Key | TokKind.Name => true,
+            _ => false,
+        }
+    }
+
+    fn at1(self, s: str) -> bool {
+        let tok = self.t[self.i]
+        Parser.is_ok_kind(tok.kind) && tok.text == s
+    }
+
+    fn at2(self, a: str, b: str) -> bool {
+        let tok = self.t[self.i]
+        Parser.is_ok_kind(tok.kind) && (tok.text == a || tok.text == b)
+    }
+
+    fn at3(self, a: str, b: str, c: str) -> bool {
+        let tok = self.t[self.i]
+        Parser.is_ok_kind(tok.kind) && (tok.text == a || tok.text == b || tok.text == c)
+    }
+
+    fn word1(self, s: str) -> bool {
+        match self.t[self.i].kind {
+            TokKind.Name => self.t[self.i].text == s,
+            _ => false,
+        }
+    }
+
+    fn is_end(self) -> bool {
+        match self.t[self.i].kind {
+            TokKind.End => true,
+            _ => false,
+        }
+    }
+
+    fn is_name_tok(self) -> bool {
+        match self.t[self.i].kind {
+            TokKind.Name => true,
+            _ => false,
+        }
+    }
+
+    fn take1(mut self, s: str) -> bool {
+        if self.at1(s) { self.i += 1; true } else { false }
+    }
+
+    fn take_tok(mut self, s: str) -> Tok? {
+        if self.at1(s) {
+            let tok = self.t[self.i]
+            self.i += 1
+            Some(tok)
+        } else {
+            None
+        }
+    }
+
+    fn want(mut self, s: str) -> Tok ! Error {
+        match self.take_tok(s) {
+            Some(tok) => Ok(tok),
+            None => Err(self.fail(f"expected '{s}'")),
+        }
+    }
+
+    fn open(mut self, s: str) ! Error {
+        self.want(s)?
+        self.br.push(String.from(s))
+    }
+
+    fn close(mut self, s: str) ! Error {
+        self.want(s)?
+        self.br.pop()
+    }
+
+    fn name_(mut self) -> String ! Error {
+        let tok = self.t[self.i]
+        match tok.kind {
+            TokKind.Name => { self.i += 1; Ok(tok.text) }
+            _ => Err(self.fail("expected a name")),
+        }
+    }
+
+    fn end_of_statement(self) ! Error {
+        if !(self.t[self.i].nl || self.at1("}") || self.is_end()) {
+            return Err(self.fail("expected the end of the statement"))
+        }
+    }
+
+    fn parse_file(mut self) ! Error {
+        while !self.is_end() {
+            let id = self.item()?
+            self.ast.items.push(id)
+        }
+    }
+
+    fn item(mut self) -> int ! Error {
+        mut attrs = List<Attr>()
+        while self.take1("@") {
+            let aname = self.name_()?
+            mut aargs = List<Arg>()
+            if self.at1("(") && !self.cur().space {
+                self.open("(")?
+                while !self.at1(")") {
+                    aargs.push(self.argument()?)
+                    if !self.take1(",") && !self.at1(")") {
+                        return Err(self.fail("expected ',' or ')'"))
+                    }
+                }
+                self.close(")")?
+            }
+            attrs.push(Attr(name: aname, args: aargs))
+        }
+        self.take1("pub")
+        let line = self.cur().line
+        if self.at1("fn") {
+            return self.function(attrs)
+        }
+        if self.take1("struct") {
+            let name = self.name_()?
+            let gens = self.generics()?
+            if self.at1("(") {
+                self.open("(")?
+                mut fields = List<FieldDef>()
+                mut idx = 0
+                while !self.at1(")") {
+                    let ty = self.type_()?
+                    fields.push(FieldDef(name: String.from(f"{idx}"), ty: ty, default_val: -1))
+                    idx += 1
+                    if !self.take1(",") && !self.at1(")") {
+                        return Err(self.fail("expected ',' or ')'"))
+                    }
+                }
+                self.close(")")?
+                return Ok(self.ast.add(line, NodeData.Struct(
+                    name: name, gens: gens, fields: fields, is_tuple: true,
+                    members: List<int>(), invariants: List<int>(), attrs: attrs
+                )))
+            }
+            self.open("{")?
+            mut fields = List<FieldDef>()
+            mut members = List<int>()
+            mut invs = List<int>()
+            while !self.at1("}") {
+                if self.at1("fn") {
+                    members.push(self.function(List<Attr>())?)
+                } else if self.word1("invariant") {
+                    self.i += 1
+                    self.clause_name()
+                    invs.push(self.expression()?)
+                } else {
+                    let fname = self.name_()?
+                    self.want(":")?
+                    let ty = self.type_()?
+                    let def = if self.take1("=") { self.expression()? } else { -1 }
+                    fields.push(FieldDef(name: fname, ty: ty, default_val: def))
+                }
+                if !self.take1(",") && !self.at1("}") && !self.cur().nl {
+                    return Err(self.fail("expected ',' or '}'"))
+                }
+            }
+            self.close("}")?
+            return Ok(self.ast.add(line, NodeData.Struct(
+                name: name, gens: gens, fields: fields, is_tuple: false,
+                members: members, invariants: invs, attrs: attrs
+            )))
+        }
+        if self.take1("enum") {
+            let name = self.name_()?
+            let gens = self.generics()?
+            let base = if self.take1(":") { self.type_()? } else { -1 }
+            self.open("{")?
+            mut variants = List<VariantDef>()
+            while !self.at1("}") {
+                let vname = self.name_()?
+                mut vfields = List<VarField>()
+                if self.at1("(") {
+                    self.open("(")?
+                    while !self.at1(")") {
+                        if self.is_name_tok() && self.peek(1).text == ":" {
+                            let fn_ = self.name_()?
+                            self.want(":")?
+                            let ty = self.type_()?
+                            vfields.push(VarField(name: fn_, has_name: true, ty: ty))
+                        } else {
+                            let ty = self.type_()?
+                            vfields.push(VarField(name: String.new(), has_name: false, ty: ty))
+                        }
+                        if !self.take1(",") && !self.at1(")") {
+                            return Err(self.fail("expected ',' or ')'"))
+                        }
+                    }
+                    self.close(")")?
+                }
+                let num = if self.take1("=") { self.expression()? } else { -1 }
+                variants.push(VariantDef(name: vname, fields: vfields, number: num))
+                if !self.take1(",") && !self.at1("}") && !self.cur().nl {
+                    return Err(self.fail("expected ',' or '}'"))
+                }
+            }
+            self.close("}")?
+            return Ok(self.ast.add(line, NodeData.Enum(name: name, gens: gens, variants: variants, base: base)))
+        }
+        if self.take1("impl") {
+            let gens = self.generics()?
+            let first = self.type_()?
+            let second = if self.take1("for") { self.type_()? } else { -1 }
+            self.open("{")?
+            mut members = List<int>()
+            while !self.at1("}") {
+                members.push(self.item()?)
+            }
+            self.close("}")?
+            let trait_ty = if second >= 0 { first } else { -1 }
+            let self_ty = if second >= 0 { second } else { first }
+            return Ok(self.ast.add(line, NodeData.Impl(trait_ty: trait_ty, self_ty: self_ty, members: members, gens: gens)))
+        }
+        if self.at2("const", "static") {
+            self.i += 1
+            let name = self.name_()?
+            let ty = if self.take1(":") { self.type_()? } else { -1 }
+            self.want("=")?
+            let val = self.expression()?
+            self.end_of_statement()?
+            return Ok(self.ast.add(line, NodeData.Const(name: name, ty: ty, value: val)))
+        }
+        Err(self.fail("expected a declaration"))
+    }
+
+    fn generics(mut self) -> List<GenParam> ! Error {
+        mut out = List<GenParam>()
+        if self.take1("<") {
+            while !self.take1(">") {
+                let name = self.name_()?
+                mut bounds = List<int>()
+                if self.take1(":") {
+                    bounds.push(self.type_()?)
+                    while self.take1("+") {
+                        bounds.push(self.type_()?)
+                    }
+                }
+                out.push(GenParam(name: name, bounds: bounds))
+                self.take1(",")
+            }
+        }
+        Ok(out)
+    }
+
+    fn function(mut self, attrs: List<Attr>) -> int ! Error {
+        let fn_tok = self.want("fn")?
+        let line = fn_tok.line
+        let name = self.name_()?
+        let gens = self.generics()?
+        self.open("(")?
+        mut params = List<Param>()
+        while !self.at1(")") {
+            let is_mut = self.take1("mut")
+            if self.take1("self") {
+                params.push(Param(name: String.from("self"), ty: -1, is_mut: is_mut, default_val: -1))
+            } else {
+                let pname = self.name_()?
+                self.want(":")?
+                let ty = self.type_()?
+                let def = if self.take1("=") { self.expression()? } else { -1 }
+                params.push(Param(name: pname, ty: ty, is_mut: is_mut, default_val: def))
+            }
+            if !self.take1(",") && !self.at1(")") {
+                return Err(self.fail("expected ',' or ')'"))
+            }
+        }
+        self.close(")")?
+        mut result = if self.take1("->") { self.type_()? } else { -1 }
+        if self.take1("!") {
+            let ok_ty = if result >= 0 { result } else { self.ast.add(line, NodeData.YTuple(items: List<int>())) }
+            let err_ty = if self.stop_of_type() { -1 } else { self.type_()? }
+            result = self.ast.add(line, NodeData.YRes(ok: ok_ty, err: err_ty))
+        }
+        mut clauses = List<Clause>()
+        while self.is_name_tok() && is_clause(self.cur().text) {
+            let word = self.name_()?
+            if word == "requires" || word == "ensures" {
+                self.clause_name()
+                mut label = String.new()
+                if self.is_name_tok() && self.peek(1).text == ":" {
+                    label = self.name_()?
+                    self.want(":")?
+                }
+                let ex = self.expression()?
+                clauses.push(Clause(word: word, label: label, expr: ex))
+            } else if word == "uses" || word == "decreases" || word == "where" {
+                return Err(self.fail("clause not supported here"))
+            }
+        }
+        let body = self.block()?
+        Ok(self.ast.add(line, NodeData.Fn(
+            name: name, params: params, result: result, gens: gens,
+            clauses: clauses, body: body, attrs: attrs
+        )))
+    }
+
+    fn stop_of_type(self) -> bool {
+        if self.is_end() { return true }
+        if self.is_name_tok() && is_clause(self.cur().text) { return true }
+        match self.cur().text {
+            "{" | "," | ")" | "=" | "]" | ">" => Parser.is_ok_kind(self.cur().kind),
+            _ => false,
+        }
+    }
+
+    fn type_(mut self) -> int ! Error {
+        mut y = self.base_type()?
+        let line = self.cur().line
+        while self.at2("?", "??") {
+            let is_dbl = self.cur().text == "??"
+            self.i += 1
+            if is_dbl {
+                let inner = self.ast.add(line, NodeData.YOpt(inner: y))
+                y = self.ast.add(line, NodeData.YOpt(inner: inner))
+            } else {
+                y = self.ast.add(line, NodeData.YOpt(inner: y))
+            }
+        }
+        if self.at1("!") && !self.cur().nl {
+            self.i += 1
+            let err_ty = if self.stop_of_type() { -1 } else { self.type_()? }
+            y = self.ast.add(line, NodeData.YRes(ok: y, err: err_ty))
+        }
+        Ok(y)
+    }
+
+    fn base_type(mut self) -> int ! Error {
+        let line = self.cur().line
+        if self.at1("[") {
+            self.open("[")?
+            let elem = self.type_()?
+            let y = if self.cur().nl && !self.at1("]") {
+                let sz = self.expression()?
+                self.ast.add(line, NodeData.YArr(elem: elem, size: sz))
+            } else {
+                self.ast.add(line, NodeData.YRun(elem: elem))
+            }
+            self.close("]")?
+            return Ok(y)
+        }
+        if self.at1("(") {
+            self.open("(")?
+            mut ys = List<int>()
+            while !self.at1(")") {
+                ys.push(self.type_()?)
+                if !self.take1(",") && !self.at1(")") {
+                    return Err(self.fail("expected ',' or ')'"))
+                }
+            }
+            self.close(")")?
+            if ys.len() == 1 { return Ok(ys[0]) }
+            return Ok(self.ast.add(line, NodeData.YTuple(items: ys)))
+        }
+        if self.take1("mut") {
+            let inner = self.base_type()?
+            return Ok(self.ast.add(line, NodeData.YMut(inner: inner)))
+        }
+        if self.at1("fn") || self.word1("dyn") {
+            let is_dyn = self.word1("dyn")
+            if is_dyn {
+                self.i += 1
+                if !self.at1("fn") {
+                    let inner = self.base_type()?
+                    return Ok(self.ast.add(line, NodeData.YDyn(inner: inner)))
+                }
+            }
+            self.want("fn")?
+            self.open("(")?
+            mut ys = List<int>()
+            while !self.at1(")") {
+                ys.push(self.type_()?)
+                if !self.take1(",") && !self.at1(")") {
+                    return Err(self.fail("expected ',' or ')'"))
+                }
+            }
+            self.close(")")?
+            let res = if self.take1("->") { self.type_()? } else { -1 }
+            return Ok(self.ast.add(line, NodeData.YFn(params: ys, result: res, is_dyn: is_dyn)))
+        }
+        if self.take1("Self") {
+            return Ok(self.ast.add(line, NodeData.YName(name: String.from("Self"), args: List<int>())))
+        }
+        mut name = self.name_()?
+        while self.take1(".") {
+            name += "."
+            name += self.name_()?
+        }
+        mut args = List<int>()
+        if self.at1("<") {
+            args = self.type_args(name == "Tensor")?
+        }
+        Ok(self.ast.add(line, NodeData.YName(name: name, args: args)))
+    }
+
+    fn type_args(mut self, is_tensor: bool) -> List<int> ! Error {
+        self.want("<")?
+        self.br.push(String.from("<"))
+        mut out = List<int>()
+        while !self.at2(">", ">>") {
+            if self.at1("[") && is_tensor && !out.is_empty() {
+                let dline = self.cur().line
+                self.open("[")?
+                mut dims = List<int>()
+                while !self.at1("]") {
+                    if self.word1("_") {
+                        self.i += 1
+                        dims.push(-1)
+                    } else {
+                        dims.push(self.expression()?)
+                    }
+                    if !self.take1(",") && !self.at1("]") {
+                        return Err(self.fail("expected ',' or ']'"))
+                    }
+                }
+                self.close("]")?
+                out.push(self.ast.add(dline, NodeData.YDims(dims: dims)))
+            } else {
+                let is_int = match self.cur().kind { TokKind.Int => true, _ => false }
+                if is_int || self.at1("(") {
+                    out.push(self.binary(7)?)
+                } else {
+                    out.push(self.type_()?)
+                }
+            }
+            if !self.take1(",") && !self.at2(">", ">>") {
+                return Err(self.fail("expected ',' or '>'"))
+            }
+        }
+        self.br.pop()
+        if self.at1(">>") {
+            let tok = self.t[self.i]
+            self.t[self.i] = make_tok(TokKind.Op, String.from(">"), tok.line, tok.col + 1, false, false)
+        } else {
+            self.i += 1
+        }
+        Ok(out)
+    }
+
+    fn block(mut self) -> int ! Error {
+        let line = self.cur().line
+        self.open("{")?
+        mut stmts = List<int>()
+        while !self.at1("}") {
+            let s = self.statement()?
+            self.end_of_statement()?
+            stmts.push(s)
+        }
+        self.close("}")?
+        mut last = -1
+        if !stmts.is_empty() {
+            let last_id = stmts[stmts.len() - 1]
+            match self.ast.nodes[last_id].data {
+                NodeData.Do(expr) => {
+                    stmts.pop()
+                    last = expr
+                }
+                _ => {}
+            }
+        }
+        Ok(self.ast.add(line, NodeData.Block(stmts: stmts, last: last)))
+    }
+
+    fn attach_label(mut self, id: int, label: String) {
+        let line = self.ast.nodes[id].line
+        match self.ast.nodes[id].data {
+            NodeData.For(pat, src, body, invs, strict, _, has_par, par_args) => {
+                self.ast.nodes[id] = Node(line: line, data: NodeData.For(
+                    pat: pat, source: src, body: body, invariants: invs,
+                    is_strict: strict, label: label, has_par: has_par, par_args: par_args
+                ))
+            }
+            NodeData.While(cond, body, invs, _, has_par, par_args) => {
+                self.ast.nodes[id] = Node(line: line, data: NodeData.While(
+                    cond: cond, body: body, invariants: invs,
+                    label: label, has_par: has_par, par_args: par_args
+                ))
+            }
+            NodeData.Loop(body, _, has_par, par_args) => {
+                self.ast.nodes[id] = Node(line: line, data: NodeData.Loop(
+                    body: body, label: label, has_par: has_par, par_args: par_args
+                ))
+            }
+            _ => {}
+        }
+    }
+
+    fn attach_par(mut self, id: int, par_args: List<Arg>) {
+        let line = self.ast.nodes[id].line
+        match self.ast.nodes[id].data {
+            NodeData.For(pat, src, body, invs, strict, label, _, _) => {
+                self.ast.nodes[id] = Node(line: line, data: NodeData.For(
+                    pat: pat, source: src, body: body, invariants: invs,
+                    is_strict: strict, label: label, has_par: true, par_args: par_args
+                ))
+            }
+            NodeData.While(cond, body, invs, label, _, _) => {
+                self.ast.nodes[id] = Node(line: line, data: NodeData.While(
+                    cond: cond, body: body, invariants: invs,
+                    label: label, has_par: true, par_args: par_args
+                ))
+            }
+            NodeData.Loop(body, label, _, _) => {
+                self.ast.nodes[id] = Node(line: line, data: NodeData.Loop(
+                    body: body, label: label, has_par: true, par_args: par_args
+                ))
+            }
+            _ => {}
+        }
+    }
+
+    fn statement(mut self) -> int ! Error {
+        let line = self.cur().line
+        let nxt = self.peek(1)
+        if self.at2("let", "mut") {
+            let is_mut = self.cur().text == "mut"
+            let nxt_is_name = match nxt.kind { TokKind.Name => true, _ => false }
+            let p2 = self.peek(2)
+            if !is_mut && nxt_is_name && p2.text == "[" && !p2.space {
+                self.i += 1
+                return self.tensor_let(line)
+            }
+            self.i += 1
+            let pat = self.pattern(is_mut)?
+            let ty = if self.take1(":") { self.type_()? } else { -1 }
+            mut val = -1
+            mut orelse = -1
+            if self.take1("=") {
+                val = self.expression()?
+                if self.take1("else") {
+                    orelse = self.block()?
+                }
+            }
+            return Ok(self.ast.add(line, NodeData.Let(pat: pat, ty: ty, value: val, is_mut: is_mut, orelse: orelse)))
+        }
+        if self.is_name_tok() && nxt.text == ":" {
+            let p2 = self.peek(2).text
+            if p2 == "for" || p2 == "while" || p2 == "loop" {
+                let label = self.name_()?
+                self.want(":")?
+                let st = self.statement()?
+                self.attach_label(st, label)
+                return Ok(st)
+            }
+        }
+        if self.word1("par") && (nxt.text == "for" || nxt.text == "(" || nxt.text == "let") {
+            self.i += 1
+            mut par_args = List<Arg>()
+            if self.at1("(") {
+                self.open("(")?
+                while !self.at1(")") {
+                    par_args.push(self.argument()?)
+                    if !self.take1(",") && !self.at1(")") {
+                        return Err(self.fail("expected ',' or ')'"))
+                    }
+                }
+                self.close(")")?
+            }
+            let st = self.statement()?
+            self.attach_par(st, par_args)
+            return Ok(st)
+        }
+        let is_strict = self.word1("strict") && nxt.text == "for"
+        if is_strict { self.i += 1 }
+        if self.take1("for") {
+            let pat = self.pattern(false)?
+            self.want("in")?
+            let src = self.expression()?
+            let invs = self.loop_clauses()?
+            let body = self.block()?
+            return Ok(self.ast.add(line, NodeData.For(
+                pat: pat, source: src, body: body, invariants: invs,
+                is_strict: is_strict, label: String.new(), has_par: false, par_args: List<Arg>()
+            )))
+        }
+        if self.take1("while") {
+            let cond = self.condition()?
+            let invs = self.loop_clauses()?
+            let body = self.block()?
+            return Ok(self.ast.add(line, NodeData.While(
+                cond: cond, body: body, invariants: invs,
+                label: String.new(), has_par: false, par_args: List<Arg>()
+            )))
+        }
+        if self.take1("defer") {
+            let ex = self.expression()?
+            return Ok(self.ast.add(line, NodeData.Defer(expr: ex)))
+        }
+        if self.word1("assert") {
+            self.i += 1
+            let ex = self.expression()?
+            let msg = if self.take1(",") { self.expression()? } else { -1 }
+            return Ok(self.ast.add(line, NodeData.Assert(expr: ex, msg: msg)))
+        }
+        if self.at3("break", "continue", "return") {
+            return self.jump()
+        }
+        let node = self.expression()?
+        let is_op = match self.cur().kind { TokKind.Op => true, _ => false }
+        if is_op && is_assign_op(self.cur().text) && !(self.fresh() && self.cur().text != "=") {
+            let op = self.cur().text
+            self.i += 1
+            match self.ast.nodes[node].data {
+                NodeData.Tuple(_) | NodeData.ListLit(_) => {
+                    self.event("place", "a tuple stands on the left of an assignment", line)
+                }
+                _ => {}
+            }
+            let rhs = self.expression()?
+            return Ok(self.ast.add(line, NodeData.Assign(place: node, op: op, value: rhs)))
+        }
+        Ok(self.ast.add(line, NodeData.Do(expr: node)))
+    }
+
+    fn clause_name(mut self) {
+        if self.is_name_tok() && self.peek(1).text == ":" {
+            self.i += 2
+        }
+    }
+
+    fn loop_clauses(mut self) -> List<int> ! Error {
+        mut out = List<int>()
+        while self.word1("invariant") || self.word1("decreases") {
+            let word = self.name_()?
+            self.clause_name()
+            let val = self.expression()?
+            if word == "invariant" {
+                out.push(val)
+            }
+        }
+        Ok(out)
+    }
+
+    fn jump(mut self) -> int ! Error {
+        let tok = self.cur()
+        self.i += 1
+        let ends = self.cur().nl || self.at1("}") || self.at1(",") || self.at1(")") || self.at1("]") || self.is_end()
+        if tok.text == "return" {
+            let val = if ends { -1 } else { self.expression()? }
+            return Ok(self.ast.add(tok.line, NodeData.Return(value: val)))
+        }
+        let has_lbl = !ends
+        let lbl = if has_lbl { self.name_()? } else { String.new() }
+        if tok.text == "break" {
+            Ok(self.ast.add(tok.line, NodeData.Break(label: lbl, has_label: has_lbl)))
+        } else {
+            Ok(self.ast.add(tok.line, NodeData.Continue(label: lbl, has_label: has_lbl)))
+        }
+    }
+
+    fn tensor_let(mut self, line: int) -> int ! Error {
+        let name = self.name_()?
+        self.open("[")?
+        mut indices = List<TLetIdx>()
+        while !self.at1("]") {
+            let w = self.name_()?
+            let rn = if self.take1("in") { self.expression()? } else { -1 }
+            indices.push(TLetIdx(name: w, range_node: rn))
+            if !self.take1(",") && !self.at1("]") {
+                return Err(self.fail("expected ',' or ']'"))
+            }
+        }
+        self.close("]")?
+        self.want("=")?
+        let val = self.expression()?
+        Ok(self.ast.add(line, NodeData.TLet(name: name, indices: indices, value: val)))
+    }
+
+    fn condition(mut self) -> int ! Error {
+        let line = self.cur().line
+        mut parts = List<int>()
+        loop {
+            if self.take1("let") {
+                let pat = self.pattern(false)?
+                self.want("=")?
+                let ex = self.binary(2)?
+                parts.push(self.ast.add(line, NodeData.LetCond(pat: pat, expr: ex)))
+            } else {
+                mut left = if !self.at2("|", "||") { self.binary(1)? } else { self.expression()? }
+                if self.at1("||") {
+                    if parts.len() > 0 {
+                        return Err(self.fail("a condition with || needs parentheses beside let"))
+                    }
+                    while self.take1("||") {
+                        let rhs = self.and_()?
+                        left = self.ast.add(line, NodeData.Or(lhs: left, rhs: rhs))
+                    }
+                }
+                parts.push(left)
+            }
+            if !self.take1("&&") { break }
+        }
+        if parts.len() == 1 { Ok(parts[0]) } else { Ok(self.ast.add(line, NodeData.AllOf(parts: parts))) }
+    }
+
+    fn goes_on(self) -> bool {
+        !self.fresh() || is_join(self.cur().text)
+    }
+
+    fn expression(mut self) -> int ! Error {
+        let line = self.cur().line
+        if self.at2("|", "||") {
+            return self.closure()
+        }
+        if self.word1("forall") || self.word1("exists") {
+            let p1 = self.peek(1)
+            let p1_name = match p1.kind { TokKind.Name => true, _ => false }
+            if p1_name && self.peek(2).text == "in" {
+                let word = self.name_()?
+                let name = self.name_()?
+                self.want("in")?
+                let src = self.expression()?
+                self.want(":")?
+                let body = self.expression()?
+                return Ok(self.ast.add(line, NodeData.Forall(word: word, name: name, source: src, body: body)))
+            }
+        }
+        mut node = self.and_()?
+        while self.at1("||") && self.goes_on() {
+            self.i += 1
+            let rhs = self.and_()?
+            node = self.ast.add(line, NodeData.Or(lhs: node, rhs: rhs))
+        }
+        Ok(node)
+    }
+
+    fn and_(mut self) -> int ! Error {
+        let line = self.cur().line
+        mut node = self.binary(1)?
+        while self.at1("&&") && self.goes_on() {
+            self.i += 1
+            let rhs = self.binary(1)?
+            node = self.ast.add(line, NodeData.And(lhs: node, rhs: rhs))
+        }
+        Ok(node)
+    }
+
+    fn binary(mut self, level: int) -> int ! Error {
+        let line = self.cur().line
+        if level >= 9 {
+            return self.cast()
+        }
+        if level == 1 {
+            let first = self.range_()?
+            mut exprs = List<int>()
+            mut ops = List<String>()
+            exprs.push(first)
+            while self.goes_on() {
+                let is_op = match self.cur().kind { TokKind.Op => true, _ => false }
+                if !is_op || !is_compare_op(self.cur().text) { break }
+                ops.push(self.cur().text)
+                self.i += 1
+                exprs.push(self.range_()?)
+            }
+            if self.at1("is") && self.goes_on() {
+                self.i += 1
+                mut pat = self.pattern(false)?
+                while self.at1("|") {
+                    self.event("is", "alternatives of a pattern after `is`")
+                    self.i += 1
+                    mut alts = List<int>()
+                    alts.push(pat)
+                    alts.push(self.pattern(false)?)
+                    pat = self.ast.add(line, NodeData.POr(parts: alts))
+                }
+                return Ok(self.ast.add(line, NodeData.Is(expr: first, pat: pat)))
+            }
+            if !ops.is_empty() {
+                return Ok(self.ast.add(line, NodeData.Compare(exprs: exprs, ops: ops)))
+            }
+            return Ok(first)
+        }
+        mut node = self.binary(level + 1)?
+        while self.goes_on() {
+            let is_op = match self.cur().kind { TokKind.Op => true, _ => false }
+            if !is_op || !bin_op_at(level, self.cur().text) { break }
+            let op = self.cur().text
+            self.i += 1
+            if op == "??" && self.at3("return", "break", "continue") {
+                self.event("jump", f"`?? {self.cur().text}`: a jump used as an expression")
+                let jmp = self.jump()?
+                node = self.ast.add(line, NodeData.Else(lhs: node, rhs: jmp))
+                continue
+            }
+            let rhs = self.binary(level + 1)?
+            if op == "??" {
+                node = self.ast.add(line, NodeData.Else(lhs: node, rhs: rhs))
+            } else {
+                node = self.ast.add(line, NodeData.Binary(op: op, lhs: node, rhs: rhs))
+            }
+        }
+        Ok(node)
+    }
+
+    fn range_(mut self) -> int ! Error {
+        let line = self.cur().line
+        let first = if !self.at2("..", "..=") { self.binary(2)? } else { -1 }
+        if self.at2("..", "..=") && self.goes_on() {
+            let closed = self.cur().text == "..="
+            self.i += 1
+            let stops = self.at3("]", ")", "{") || self.at1(",") || self.fresh()
+            let last = if stops { -1 } else { self.binary(2)? }
+            return Ok(self.ast.add(line, NodeData.Range(start: first, end: last, closed: closed)))
+        }
+        if first < 0 {
+            return Err(self.fail("expected an expression"))
+        }
+        Ok(first)
+    }
+
+    fn cast(mut self) -> int ! Error {
+        mut node = self.unary()?
+        while self.at1("as") && self.goes_on() {
+            self.i += 1
+            let ln = self.cur().line
+            let ty = self.type_()?
+            node = self.ast.add(ln, NodeData.As(expr: node, ty: ty))
+        }
+        Ok(node)
+    }
+
+    fn unary(mut self) -> int ! Error {
+        let tok = self.cur()
+        let is_op = match tok.kind { TokKind.Op => true, _ => false }
+        if is_op && (tok.text == "-" || tok.text == "!" || tok.text == "~") {
+            self.i += 1
+            let e = self.unary()?
+            return Ok(self.ast.add(tok.line, NodeData.Unary(op: tok.text, expr: e)))
+        }
+        if self.take1("mut") {
+            let e = self.postfix()?
+            return Ok(self.ast.add(tok.line, NodeData.MutPlace(expr: e)))
+        }
+        self.postfix()
+    }
+
+    fn argument(mut self) -> Arg ! Error {
+        if self.take1("..") {
+            let e = self.expression()?
+            return Ok(Arg(name: String.from(".."), has_name: true, node: e))
+        }
+        if self.is_name_tok() && self.peek(1).text == ":" {
+            let name = self.name_()?
+            self.want(":")?
+            let e = self.expression()?
+            return Ok(Arg(name: name, has_name: true, node: e))
+        }
+        let e = self.expression()?
+        Ok(Arg(name: String.new(), has_name: false, node: e))
+    }
+
+    fn postfix(mut self) -> int ! Error {
+        mut node = self.primary()?
+        loop {
+            let line = self.cur().line
+            if self.at1(".") {
+                self.i += 1
+                let is_int = match self.cur().kind { TokKind.Int => true, _ => false }
+                if is_int || self.is_name_tok() || self.at1("None") {
+                    let fname = self.cur().text
+                    self.i += 1
+                    node = self.ast.add(line, NodeData.Field(base: node, name: fname))
+                } else {
+                    return Err(self.fail("expected a name after '.'"))
+                }
+            } else if self.fresh() && !self.at1("?") {
+                return Ok(node)
+            } else if self.at1("(") {
+                self.open("(")?
+                mut args = List<Arg>()
+                while !self.at1(")") {
+                    args.push(self.argument()?)
+                    if !self.take1(",") && !self.at1(")") {
+                        return Err(self.fail("expected ',' or ')'"))
+                    }
+                }
+                self.close(")")?
+                node = self.ast.add(line, NodeData.Call(callee: node, args: args))
+            } else if self.at1("[") {
+                self.open("[")?
+                mut indices = List<int>()
+                while !self.at1("]") {
+                    indices.push(self.index_item()?)
+                    if !self.take1(",") && !self.at1("]") {
+                        return Err(self.fail("expected ',' or ']'"))
+                    }
+                }
+                self.close("]")?
+                node = self.ast.add(line, NodeData.Index(base: node, indices: indices))
+            } else if self.at1("?") {
+                self.i += 1
+                node = self.ast.add(line, NodeData.Try(expr: node))
+            } else if self.at1("<") && self.is_name_or_field(node) && self.is_instance() {
+                let is_ten = match self.ast.nodes[node].data { NodeData.Name(nm) => nm == "Tensor", _ => false }
+                let targs = self.type_args(is_ten)?
+                node = self.ast.add(line, NodeData.Inst(base: node, args: targs))
+            } else {
+                return Ok(node)
+            }
+        }
+    }
+
+    fn is_name_or_field(self, id: int) -> bool {
+        match self.ast.nodes[id].data {
+            NodeData.Name(_) | NodeData.Field(_, _) => true,
+            _ => false,
+        }
+    }
+
+    fn index_item(mut self) -> int ! Error {
+        if self.at1("^") {
+            let line = self.cur().line
+            self.i += 1
+            let e = self.binary(4)?
+            return Ok(self.ast.add(line, NodeData.FromEnd(expr: e)))
+        }
+        if self.is_name_tok() && self.peek(1).text == "in" {
+            let line = self.cur().line
+            let name = self.name_()?
+            self.want("in")?
+            let e = self.expression()?
+            return Ok(self.ast.add(line, NodeData.Ranged(name: name, expr: e)))
+        }
+        self.expression()
+    }
+
+    fn is_instance(mut self) -> bool {
+        let saved_i = self.i
+        let saved_br = self.br.len()
+        let saved_n = self.ast.nodes.len()
+        let saved_e = self.ast.events.len()
+        let end_tok = (saved_i + 64).min(self.t.len())
+        mut saved_toks = List<Tok>()
+        for k in saved_i..end_tok { saved_toks.push(self.t[k]) }
+        let prev_is_ten = self.i > 0 && self.t[self.i - 1].text == "Tensor"
+        mut found = false
+        let _ = match self.type_args(prev_is_ten) {
+            Ok(_) => {
+                found = self.at2("(", ".") && !self.cur().nl
+                true
+            }
+            Err(_) => {
+                found = false
+                false
+            }
+        }
+        for k in saved_i..end_tok { self.t[k] = saved_toks[k - saved_i] }
+        self.i = saved_i
+        while self.br.len() > saved_br { self.br.pop() }
+        while self.ast.nodes.len() > saved_n { self.ast.nodes.pop() }
+        while self.ast.events.len() > saved_e { self.ast.events.pop() }
+        found
+    }
+
+    fn closure(mut self) -> int ! Error {
+        let line = self.cur().line
+        mut params = List<ClosureParam>()
+        if !self.take1("||") {
+            self.want("|")?
+            self.br.push(String.from("|"))
+            while !self.at1("|") {
+                let is_mut = self.take1("mut")
+                let pat = self.pattern(is_mut)?
+                let ty = if self.take1(":") { self.type_()? } else { -1 }
+                params.push(ClosureParam(pat: pat, ty: ty, is_mut: is_mut))
+                self.take1(",")
+            }
+            self.br.pop()
+            self.want("|")?
+        }
+        if self.at1("{") {
+            let b = self.block()?
+            return Ok(self.ast.add(line, NodeData.Closure(params: params, body: b)))
+        }
+        mut body = self.expression()?
+        let is_op = match self.cur().kind { TokKind.Op => true, _ => false }
+        if is_op && is_assign_op(self.cur().text) && !self.fresh() {
+            self.event("assign", "an assignment is the body of a closure")
+            let op = self.cur().text
+            self.i += 1
+            let rhs = self.expression()?
+            let asg = self.ast.add(line, NodeData.Assign(place: body, op: op, value: rhs))
+            mut stmts = List<int>()
+            stmts.push(asg)
+            body = self.ast.add(line, NodeData.Block(stmts: stmts, last: -1))
+        }
+        Ok(self.ast.add(line, NodeData.Closure(params: params, body: body)))
+    }
+
+    fn primary(mut self) -> int ! Error {
+        let tok = self.cur()
+        let line = tok.line
+        match tok.kind {
+            TokKind.Int => {
+                self.i += 1
+                return Ok(self.ast.add(line, NodeData.IntLit(val: tok.int_val, overflow: tok.int_overflow)))
+            }
+            TokKind.Float => {
+                self.i += 1
+                return Ok(self.ast.add(line, NodeData.FloatLit(val: tok.float_val)))
+            }
+            TokKind.Char => {
+                self.i += 1
+                return Ok(self.ast.add(line, NodeData.CharLit(val: int(tok.int_val))))
+            }
+            TokKind.Str => {
+                self.i += 1
+                return Ok(self.ast.add(line, NodeData.StrLit(bytes: tok.bytes_val)))
+            }
+            TokKind.Bytes => {
+                self.i += 1
+                return Ok(self.ast.add(line, NodeData.BytesLit(bytes: tok.bytes_val)))
+            }
+            TokKind.FText => {
+                self.i += 1
+                mut parts = List<FNodePart>()
+                for p in tok.fparts {
+                    if p.is_expr {
+                        mut inner = Parser(t: p.tokens, i: 0, name: self.name, br: List.from([String.from("{")]), ast: self.ast)
+                        let ex = inner.expression()?
+                        if !inner.is_end() {
+                            return Err(inner.fail("the expression in braces ends too early"))
+                        }
+                        self.ast = inner.ast
+                        parts.push(FNodePart(is_expr: true, bytes: List<u8>(), expr: ex, form: p.form))
+                    } else {
+                        parts.push(FNodePart(is_expr: false, bytes: p.bytes, expr: -1, form: String.new()))
+                    }
+                }
+                return Ok(self.ast.add(line, NodeData.FText(parts: parts)))
+            }
+            _ => {}
+        }
+        if self.at2("true", "false") {
+            let v = tok.text == "true"
+            self.i += 1
+            return Ok(self.ast.add(line, NodeData.BoolLit(val: v)))
+        }
+        if self.take1("None") {
+            return Ok(self.ast.add(line, NodeData.NoneLit))
+        }
+        if self.take1("self") {
+            return Ok(self.ast.add(line, NodeData.Name(name: String.from("self"))))
+        }
+        if self.take1("Self") {
+            return Ok(self.ast.add(line, NodeData.Name(name: String.from("Self"))))
+        }
+        if self.at1("(") {
+            self.open("(")?
+            mut vals = List<int>()
+            while !self.at1(")") {
+                vals.push(self.expression()?)
+                if !self.take1(",") && !self.at1(")") {
+                    return Err(self.fail("expected ',' or ')'"))
+                }
+            }
+            let had_comma = self.i > 0 && self.t[self.i - 1].text == ","
+            self.close(")")?
+            if vals.len() == 1 && !had_comma { return Ok(vals[0]) }
+            return Ok(self.ast.add(line, NodeData.Tuple(items: vals)))
+        }
+        if self.at1("[") {
+            self.open("[")?
+            if self.at1("]") {
+                self.close("]")?
+                return Ok(self.ast.add(line, NodeData.ListLit(items: List<int>())))
+            }
+            let first = self.expression()?
+            if !self.at2(",", "]") {
+                let cnt = self.expression()?
+                self.close("]")?
+                return Ok(self.ast.add(line, NodeData.Repeat(value: first, count: cnt)))
+            }
+            mut vals = List<int>()
+            vals.push(first)
+            if self.take1(",") {
+                while !self.at1("]") {
+                    vals.push(self.expression()?)
+                    if !self.take1(",") && !self.at1("]") {
+                        return Err(self.fail("expected ',' or ']'"))
+                    }
+                }
+            }
+            self.close("]")?
+            return Ok(self.ast.add(line, NodeData.ListLit(items: vals)))
+        }
+        if self.at1("{") {
+            return self.block()
+        }
+        if self.take1("if") {
+            let cond = self.condition()?
+            let then_b = self.block()?
+            let else_e = if self.take1("else") {
+                if self.at1("if") { self.primary()? } else { self.block()? }
+            } else { -1 }
+            return Ok(self.ast.add(line, NodeData.If(cond: cond, then_b: then_b, else_e: else_e)))
+        }
+        if self.take1("match") {
+            let val = self.expression()?
+            self.open("{")?
+            mut arms = List<MatchArm>()
+            while !self.at1("}") {
+                mut pat = self.pattern(false)?
+                if self.at1("|") {
+                    mut alts = List<int>()
+                    alts.push(pat)
+                    while self.take1("|") {
+                        alts.push(self.pattern(false)?)
+                    }
+                    pat = self.ast.add(line, NodeData.POr(parts: alts))
+                }
+                let guard = if self.take1("if") { self.expression()? } else { -1 }
+                self.want("=>")?
+                let body = self.arm_body()?
+                arms.push(MatchArm(pat: pat, guard: guard, body: body))
+                if !self.take1(",") && !self.cur().nl && !self.at1("}") {
+                    return Err(self.fail("expected ',' or a line end after an arm"))
+                }
+            }
+            self.close("}")?
+            return Ok(self.ast.add(line, NodeData.Match(value: val, arms: arms)))
+        }
+        if self.take1("loop") {
+            let body = self.block()?
+            return Ok(self.ast.add(line, NodeData.Loop(body: body, label: String.new(), has_par: false, par_args: List<Arg>())))
+        }
+        if self.word1("spawn") || self.word1("attempt") || self.word1("scope") || self.word1("region") {
+            if self.peek(1).text == "{" {
+                let w = self.name_()?
+                let b = self.block()?
+                return Ok(match w {
+                    "spawn" => self.ast.add(line, NodeData.Spawn(expr: b)),
+                    "attempt" => self.ast.add(line, NodeData.Attempt(body: b)),
+                    "scope" => self.ast.add(line, NodeData.Scope(body: b)),
+                    _ => self.ast.add(line, NodeData.Region(body: b)),
+                })
+            }
+            if self.word1("spawn") && !self.peek(1).nl {
+                let p1_name = match self.peek(1).kind { TokKind.Name => true, _ => false }
+                if p1_name {
+                    self.i += 1
+                    let e = self.expression()?
+                    return Ok(self.ast.add(line, NodeData.Spawn(expr: e)))
+                }
+            }
+        }
+        if self.at3("return", "break", "continue") {
+            self.event("jump", f"`{tok.text}` used as an expression")
+            return self.jump()
+        }
+        match tok.kind {
+            TokKind.Name => {
+                self.i += 1
+                return Ok(self.ast.add(line, NodeData.Name(name: tok.text)))
+            }
+            _ => Err(self.fail("expected an expression")),
+        }
+    }
+
+    fn arm_body(mut self) -> int ! Error {
+        if self.at1("{") { return self.block() }
+        let line = self.cur().line
+        if self.at3("return", "break", "continue") {
+            self.event("jump", f"`=> {self.cur().text}`: a jump is the body of an arm")
+            return self.jump()
+        }
+        let body = self.expression()?
+        let is_op = match self.cur().kind { TokKind.Op => true, _ => false }
+        if is_op && is_assign_op(self.cur().text) && !self.fresh() {
+            self.event("assign", "an assignment is the body of an arm")
+            let op = self.cur().text
+            self.i += 1
+            let rhs = self.expression()?
+            let asg = self.ast.add(line, NodeData.Assign(place: body, op: op, value: rhs))
+            mut stmts = List<int>()
+            stmts.push(asg)
+            return Ok(self.ast.add(line, NodeData.Block(stmts: stmts, last: -1)))
+        }
+        Ok(body)
+    }
+
+    fn pattern(mut self, is_mut: bool) -> int ! Error {
+        let tok = self.cur()
+        let line = tok.line
+        if self.take1("mut") {
+            let nm = self.name_()?
+            return Ok(self.ast.add(line, NodeData.PBind(name: nm, sub: -1, is_mut: true)))
+        }
+        let is_lit_tok = match tok.kind {
+            TokKind.Int | TokKind.Float | TokKind.Char | TokKind.Str => true,
+            _ => false,
+        }
+        if is_lit_tok || self.at1("-") || self.at3("true", "false", "None") {
+            let lo = self.literal()?
+            if self.at2("..", "..=") {
+                let closed = self.cur().text == "..="
+                self.i += 1
+                let hi = self.literal()?
+                return Ok(self.ast.add(line, NodeData.PRange(lo: lo, hi: hi, closed: closed)))
+            }
+            return Ok(self.ast.add(line, NodeData.PLit(expr: lo)))
+        }
+        if self.at1("(") {
+            self.open("(")?
+            mut parts = List<int>()
+            while !self.at1(")") {
+                parts.push(self.pattern(is_mut)?)
+                if !self.take1(",") && !self.at1(")") {
+                    return Err(self.fail("expected ',' or ')'"))
+                }
+            }
+            self.close(")")?
+            if parts.len() == 1 { return Ok(parts[0]) }
+            return Ok(self.ast.add(line, NodeData.PTuple(parts: parts)))
+        }
+        if self.at1("[") {
+            self.open("[")?
+            mut front = List<int>()
+            mut back = List<int>()
+            mut rest_mode = 0
+            mut rest_name = String.new()
+            while !self.at1("]") {
+                if self.take1("..") {
+                    if self.is_name_tok() {
+                        rest_mode = 2
+                        rest_name = self.name_()?
+                    } else {
+                        rest_mode = 1
+                    }
+                } else if rest_mode != 0 {
+                    back.push(self.pattern(is_mut)?)
+                } else {
+                    front.push(self.pattern(is_mut)?)
+                }
+                self.take1(",")
+            }
+            self.close("]")?
+            return Ok(self.ast.add(line, NodeData.PRun(front: front, back: back, rest_mode: rest_mode, rest_name: rest_name)))
+        }
+        let nm = self.name_()?
+        if nm == "_" {
+            return Ok(self.ast.add(line, NodeData.PWild))
+        }
+        mut path = List<String>()
+        path.push(nm)
+        while self.take1(".") {
+            path.push(self.name_()?)
+        }
+        if self.at1("(") && !self.fresh() {
+            self.open("(")?
+            mut parts = List<PatField>()
+            while !self.at1(")") {
+                if self.is_name_tok() && self.peek(1).text == ":" {
+                    let fn_ = self.name_()?
+                    self.want(":")?
+                    let p = self.pattern(is_mut)?
+                    parts.push(PatField(name: fn_, has_name: true, pat: p))
+                } else {
+                    let p = self.pattern(is_mut)?
+                    parts.push(PatField(name: String.new(), has_name: false, pat: p))
+                }
+                if !self.take1(",") && !self.at1(")") {
+                    return Err(self.fail("expected ',' or ')'"))
+                }
+            }
+            self.close(")")?
+            return Ok(self.ast.add(line, NodeData.PCtor(path: path, parts: parts)))
+        }
+        if path.len() > 1 {
+            return Ok(self.ast.add(line, NodeData.PCtor(path: path, parts: List<PatField>())))
+        }
+        if self.take1("@") {
+            let sub = self.pattern(is_mut)?
+            return Ok(self.ast.add(line, NodeData.PBind(name: path[0], sub: sub, is_mut: is_mut)))
+        }
+        Ok(self.ast.add(line, NodeData.PBind(name: path[0], sub: -1, is_mut: is_mut)))
+    }
+
+    fn literal(mut self) -> int ! Error {
+        if self.at1("-") {
+            let line = self.cur().line
+            self.i += 1
+            let e = self.primary()?
+            return Ok(self.ast.add(line, NodeData.Unary(op: String.from("-"), expr: e)))
+        }
+        self.primary()
+    }
+}
+
+pub fn parse(source: str, name: str = "") -> Ast ! Error {
+    let tokens = lex(source, name)?
+    mut p = Parser(t: tokens, i: 0, name: String.from(name), br: List.from([String.from("{")]), ast: Ast.new())
+    p.parse_file()?
+    Ok(p.ast)
+}

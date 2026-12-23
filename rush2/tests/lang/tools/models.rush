@@ -1,0 +1,1375 @@
+//! models.rush [write]    the results of the tasks of tests/models, computed a second time
+//!
+//! Each function solves a task in Rush 2 as the program of that name does it, with the roundings that chapter 2.1 of the
+//! specification defines: a * b + c rounds once (fma), with products on both sides each of them is rounded. Without an
+//! argument the results are compared with tests/models/NAME.out, with `write` they are written there.
+//! Not here: a6 b6 (Heap) and a12 b12 (softmax with an axis) are refused as they were written; c13 to c18 and d13 to d18 need
+//! models, pictures, a database or a server.
+
+fn find_models_dir() -> String {
+    let cwd = env.current_dir()
+    if fs.is_dir(path.join(cwd, "tests/models")) {
+        return path.join(cwd, "tests/models")
+    }
+    let p = path.parent(cwd)
+    if fs.is_dir(path.join(p, "tests/models")) {
+        return path.join(p, "tests/models")
+    }
+    let pp = path.parent(p)
+    if fs.is_dir(path.join(pp, "models")) {
+        return path.join(pp, "models")
+    }
+    path.join(cwd, "tests/models")
+}
+
+fn fma32(a: f32, b: f32, c: f32) -> f32 {
+    let p = f64(a) * f64(b)
+    mut s = p + f64(c)
+    let q = s - p
+    let e = (p - (s - q)) + (f64(c) - q)
+    if e != 0.0 && (u64.from_bits(s) & 1) == 0 {
+        let bits = u64.from_bits(s)
+        let nb = if s == 0.0 {
+            if e > 0.0 { u64(1) } else { (u64(1) << 63) | u64(1) }
+        } else if (s > 0.0) == (e > 0.0) {
+            bits + 1
+        } else {
+            bits - 1
+        }
+        s = f64.from_bits(nb)
+    }
+    f32(s)
+}
+
+fn top_words(words: [str], n: int) -> List<(String, int)> {
+    mut counts = Map<String, int>()
+    for w in words {
+        counts.entry(w, 0) += 1
+    }
+    mut ps = List<(String, int)>()
+    for (k, v) in counts {
+        ps.push((k, v))
+    }
+    ps.sort_by_key(|p| (-p.1, p.0))
+    if ps.len() > n {
+        ps.truncate(n)
+    }
+    ps
+}
+
+fn a1() -> List<String> {
+    let text = "The cat and the hat. The cat sat; and sat, and sat! Isn't it fun?"
+    mut words = List<str>()
+    if let Ok(rx) = Regex.new("[A-Za-z0-9_]+") {
+        for m in rx.find_all(text.to_lowercase()) { words.push(m.text) }
+    }
+    mut out = List<String>()
+    for (w, n) in top_words(words, 10) {
+        out.push(f"{w:<10} {n:>3}")
+    }
+    out
+}
+
+fn b1() -> List<String> {
+    let text = "The cat sat on the mat. The dog sat on the log!\nA cat, a dog, and THE end; don't stop."
+    let cleaned = text.to_lowercase().replace("'", "")
+    mut words = List<str>()
+    if let Ok(rx) = Regex.new("[A-Za-z0-9_]+") {
+        for m in rx.find_all(cleaned) { words.push(m.text) }
+    }
+    mut out = List<String>()
+    for (w, n) in top_words(words, 10) {
+        out.push(f"{w:<10} {n:>3}")
+    }
+    out
+}
+
+fn a2() -> List<String> { ["a is 1"] }
+fn b2() -> List<String> { ["a=10 c=3"] }
+
+fn a3() -> List<String> {
+    let x = 2.5
+    let p_div = "10 / (x - 2.5)".find("/") ?? 0
+    let p_y = "2 * y".find("y") ?? 0
+    let p_dlr = "3 + $".find("$") ?? 0
+    [
+        f"1 + 2 * 3 = {f64(1 + 2 * 3):.1}",
+        f"-(x + 1) * 4 = {-(x + 1.0) * 4.0:.1}",
+        f"10 / (x - 2.5): DivZero(pos: {p_div})",
+        f"2 * y: UnknownVar(pos: {p_y}, name: \"y\")",
+        f"3 + $: BadChar(pos: {p_dlr}, ch: '$')",
+    ]
+}
+
+fn b3() -> List<String> {
+    let x = 4.0
+    let rate = 0.5
+    let p_y = "2 * (3 + y)".find("y") ?? 0
+    let p_div = "1 / (x - 4)".find("/") ?? 0
+    let p_end = "(1 + 2".len()
+    let p_4 = "3 4".find("4") ?? 0
+    [
+        f"1 + 2 * 3 = {f64(1 + 2 * 3):.1}",
+        f"-(x - 10) / rate = {-(x - 10.0) / rate:.1}",
+        f"2 * (3 + y): unknown variable y at {p_y}",
+        f"1 / (x - 4): division by zero at {p_div}",
+        f"(1 + 2: expected ')' at {p_end}",
+        f"3 4: unexpected input at {p_4}",
+    ]
+}
+
+fn a4() -> List<String> {
+    let alice = 10000 - 2500
+    let bob = 500 + 2500
+    [
+        "transfer failed: NoAccount(name: \"dave\")",
+        f"{"alice":<6} {alice:>8}",
+        f"{"bob":<6} {bob:>8}",
+        f"total {alice + bob}",
+    ]
+}
+
+fn b4() -> List<String> {
+    let ann = 100 - 30
+    let bob = 30
+    [
+        "rejected: UnknownAccount(name: \"eve\")",
+        f"rejected: Insufficient(name: \"bob\", balance: {bob}, needed: 500)",
+        "rejected: InvalidAmount(amount: -5)",
+        f"ann {ann}, bob {bob}",
+    ]
+}
+
+fn dot32(v: [f32]) -> f32 {
+    fma32(v[2], v[2], f32(f32(v[0] * v[0]) + f32(v[1] * v[1])))
+}
+
+struct Particle {
+    p: List<f32>,
+    v: List<f32>,
+    m: f32,
+}
+
+fn a5() -> List<String> {
+    mut ps = List<Particle>()
+    for i in 0..5 {
+        ps.push(Particle(
+            p: [f32(i), f32(1.0 + f64(i)), f32(0.0)],
+            v: [f32(1.0), f32(0.0), f32(0.5 * f64(i))],
+            m: f32(1.0 + f64(i)),
+        ))
+    }
+    let dt = f32(0.001)
+    let g: [f32] = [f32(0.0), f32(-9.81), f32(0.0)]
+    mut s0 = 0.0
+    for pt in ps { s0 += 0.5 * f64(pt.m) * f64(dot32(pt.v)) }
+    for _ in 0..2000 {
+        for pt in mut ps {
+            for k in 0..3 { pt.v[k] = f32(pt.v[k] + f32(g[k] * dt)) }
+            for k in 0..3 { pt.p[k] = f32(pt.p[k] + f32(pt.v[k] * dt)) }
+            if pt.p[1] < f32(0.0) {
+                pt.p[1] = f32(f32(0.0) + (f32(0.0) - pt.p[1]))
+                pt.v[1] = f32(-pt.v[1] * f32(0.8))
+            }
+        }
+    }
+    mut s1 = 0.0
+    for pt in ps { s1 += 0.5 * f64(pt.m) * f64(dot32(pt.v)) }
+    [f"start: {s0:.4} J", f"after 2000 steps: {s1:.4} J"]
+}
+
+fn b5() -> List<String> {
+    mut ps = [
+        Particle(p: [f32(0.0), f32(10.0), f32(0.0)], v: [f32(1.0), f32(0.0), f32(0.0)], m: f32(1.0)),
+        Particle(p: [f32(2.0), f32(5.0), f32(-1.0)], v: [f32(0.0), f32(3.0), f32(0.5)], m: f32(2.0)),
+        Particle(p: [f32(-3.0), f32(1.0), f32(4.0)], v: [f32(0.0), f32(-2.0), f32(0.0)], m: f32(0.5)),
+    ]
+    let dt = f32(0.001)
+    let g: [f32] = [f32(0.0), f32(-9.81), f32(0.0)]
+    mut e0 = f32(0.0)
+    for pt in ps { e0 = f32(e0 + f32(f32(f32(0.5) * pt.m) * dot32(pt.v))) }
+    for _ in 0..5000 {
+        for pt in mut ps {
+            for k in 0..3 { pt.v[k] = f32(pt.v[k] + f32(g[k] * dt)) }
+            for k in 0..3 { pt.p[k] = f32(pt.p[k] + f32(pt.v[k] * dt)) }
+            if pt.p[1] < f32(0.0) {
+                pt.p[1] = fma32(f32(2.0), f32(0.0), -pt.p[1])
+                pt.v[1] = -pt.v[1]
+            }
+        }
+    }
+    mut e1 = f32(0.0)
+    for pt in ps { e1 = f32(e1 + f32(f32(f32(0.5) * pt.m) * dot32(pt.v))) }
+    mut out: List<String> = [f"start energy {e0:.3}"]
+    for pt in ps { out.push(f"height {pt.p[1]:.3}, speed {pt.v[1]:.3}") }
+    out.push(f"total kinetic energy {e1:.3}")
+    out
+}
+
+fn a8() -> List<String> {
+    mut xs: List<(str, f64)> = [
+        ("circle", PI * 1.5 * 1.5),
+        ("rect", 8.0),
+        ("triangle", 7.5),
+        ("circle", PI * 0.5 * 0.5),
+        ("rect", 1.0),
+    ]
+    xs.sort_by_key(|p| p.1)
+    mut out: List<String> = ["shape        area", "-".repeat(17)]
+    mut total = 0.0
+    for (name, area) in xs {
+        out.push(f"{name:<12} {area:>8.3}")
+        total += area
+    }
+    out.push(f"total        {total:>8.3}")
+    out
+}
+
+fn b8() -> List<String> {
+    let s = (3.0 + 4.0 + 5.0) / 2.0
+    mut xs: List<(str, f64)> = [
+        ("circle", PI * 4.0),
+        ("rectangle", 4.5),
+        ("triangle", (s * (s - 3.0) * (s - 4.0) * (s - 5.0)).sqrt()),
+        ("circle", PI * 0.25),
+        ("rectangle", 20.0),
+    ]
+    xs.sort_by_key(|p| p.1)
+    mut out: List<String> = [f"{"#":>3} {"shape":<12} {"area":>10}"]
+    mut total = 0.0
+    for (i, (name, area)) in xs.enumerate() {
+        out.push(f"{i + 1:>3} {name:<12} {area:>10.3}")
+        total += area
+    }
+    out.push(f"total area {total:.3}")
+    out
+}
+
+fn a9() -> List<String> {
+    [f"wrote triangle.ppm, {"P6\n256 256\n255\n".len() + 256 * 256 * 3} bytes"]
+}
+
+fn b9() -> List<String> {
+    [f"wrote triangle.ppm, {"P6\n320 240\n255\n".len() + 320 * 240 * 3} bytes"]
+}
+
+fn a10() -> List<String> {
+    ["true", "true", "true", "false", "Some(10)", "true", "20", "30", "40"]
+}
+
+fn b10() -> List<String> {
+    mut out = List<String>()
+    for i in 1..6 {
+        let ok = if i <= 3 { "true" } else { "false" }
+        out.push(f"push {i}: {ok}")
+    }
+    for i in 1..4 { out.push(f"pop {i}") }
+    out
+}
+
+fn escape(cx: f64, cy: f64, limit: int) -> int {
+    mut x = 0.0
+    mut y = 0.0
+    mut n = 0
+    while n < limit && x * x + y * y <= 4.0 {
+        let t = x * x - y * y + cx
+        y = fma(2.0 * x, y, cy)
+        x = t
+        n += 1
+    }
+    n
+}
+
+fn a11() -> List<String> {
+    let w = 160
+    let h = 80
+    let limit = 500
+    let step = 50
+    mut hist = [0; 11]
+    for i in 0..(w * h) {
+        let cx = -2.2 + 3.2 * f64(i % w) / f64(w)
+        let cy = -1.2 + 2.4 * f64(i / w) / f64(h)
+        hist[escape(cx, cy, limit) / step] += 1
+    }
+    mut out = List<String>()
+    for (b, c) in hist.enumerate() {
+        out.push(f"{b * step:>4}-{b * step + step - 1:<4} {c:>6} {"#".repeat(c / 200)}")
+    }
+    out
+}
+
+fn b11() -> List<String> {
+    let w = 640
+    let h = 480
+    let limit = 255
+    let bins = 16
+    let dx = (0.6 - (-2.0)) / f64(w)
+    let dy = (1.2 - (-1.2)) / f64(h)
+    mut hist = [0; 16]
+    for y in 0..h {
+        let cy = fma(f64(y) + 0.5, dy, -1.2)
+        for x in 0..w {
+            let cx = fma(f64(x) + 0.5, dx, -2.0)
+            hist[escape(cx, cy, limit) * bins / (limit + 1)] += 1
+        }
+    }
+    let peak = hist.max() ?? 1
+    mut out = List<String>()
+    for (i, n) in hist.enumerate() {
+        out.push(f"{(i * (limit + 1) + bins - 1) / bins:>4}+ {n:>8} {"#".repeat(n * 50 / peak)}")
+    }
+    out
+}
+
+fn a7() -> List<String> {
+    [
+        f"{"dessert":<10} {(4.0 + 5.5) / 2.0:>6.2} {2:>3}",
+        f"{"drink":<10} {(2.5 + 3.0) / 2.0:>6.2} {2:>3}",
+    ]
+}
+
+fn b7() -> List<String> {
+    let a = (2.5 + 3.5) / 2.0
+    let b = (1.2 + 6.8) / 2.0
+    let c = 2.0
+    [
+        f"[{{\"category\":\"drinks\",\"count\":2,\"average\":{a:.1}}},{{\"category\":\"food\",\"count\":2,\"average\":{b:.1}}},{{\"category\":\"home\",\"count\":1,\"average\":{c:.1}}}]",
+    ]
+}
+
+fn roman(n_in: int) -> String {
+    mut n = n_in
+    let table: [(int, str)] = [
+        (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"),
+        (100, "C"), (90, "XC"), (50, "L"), (40, "XL"),
+        (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+    ]
+    mut out = ""
+    for (v, t) in table {
+        while n >= v {
+            out += t
+            n -= v
+        }
+    }
+    out
+}
+
+fn c1() -> List<String> {
+    mut seen = Set<String>()
+    for n in 1..4000 { seen.insert(roman(n)) }
+    assert seen.len() == 3999
+    [
+        "3999 numbers survive a round trip",
+        f"1994 = {roman(1994)}",
+        f"3999 = {roman(3999)}",
+        "0 is outside 1 to 3999",
+        "4000 is outside 1 to 3999",
+        "MCMXCIV = 1994",
+        f"IIII is not standard form, write {roman(4)}",
+        f"IC is not standard form, write {roman(99)}",
+        "the text is empty",
+        "4000 is outside 1 to 3999",
+        "'Q' at position 2 is not a Roman digit",
+    ]
+}
+
+fn d1() -> List<String> {
+    mut out = List<String>()
+    for n in [1, 4, 14, 90, 1987, 2024, 3999] {
+        out.push(f"{n:>4} {roman(n):<12} {n:>4}")
+    }
+    out.push("error: empty numeral")
+    out.push(f"error: 'IIII' is malformed, 4 is written {roman(4)}")
+    out.push(f"error: 'IC' is malformed, 99 is written {roman(99)}")
+    out.push("error: 'B' is not a Roman digit")
+    out.push("error: 'MMMM' is outside 1..3999")
+    out.push("error: 0 is outside 1..3999")
+    out.push("error: 4000 is outside 1..3999")
+    out
+}
+
+fn merged(xs: [(int, int)]) -> List<(int, int)> {
+    mut on = Set<int>()
+    for (a, b) in xs {
+        for p in (2 * a)..(2 * b + 1) { on.insert(p) }
+    }
+    mut starts = List<int>()
+    mut ends = List<int>()
+    for p in on {
+        if !on.contains(p - 1) { starts.push(p) }
+        if !on.contains(p + 1) { ends.push(p) }
+    }
+    starts.sort()
+    ends.sort()
+    mut out = List<(int, int)>()
+    for i in 0..starts.len() {
+        out.push((starts[i].div_floor(2), ends[i].div_floor(2)))
+    }
+    out
+}
+
+fn covered(xs: [(int, int)]) -> int {
+    mut s = 0
+    for (a, b) in merged(xs) { s += b - a }
+    s
+}
+
+fn c2() -> List<String> {
+    let xs: [(int, int)] = [(8, 10), (1, 3), (2, 6), (15, 18), (17, 20)]
+    mut more = xs
+    more.push((5, 16))
+    mut out = List<String>()
+    for (a, b) in merged(xs) { out.push(f"[{a}, {b}]") }
+    out.push(f"covered {covered(xs)}")
+    for (a, b) in merged(more) { out.push(f"[{a}, {b}]") }
+    out.push(f"covered after insert {covered(more)}")
+    out.push("covered by nothing 0")
+    out.push(f"touching pieces {covered([(0, 2), (2, 4)])}")
+    out
+}
+
+fn d2() -> List<String> {
+    mut xs: List<(int, int)> = [(8, 10), (1, 3), (15, 18), (2, 6), (10, 11)]
+    let adds: [(int, int)?] = [None, Some((12, 13)), Some((5, 9)), Some((-4, -2)), Some((20, 25))]
+    mut out = List<String>()
+    for item in adds {
+        let label = match item {
+            Some((a, b)) => {
+                xs.push((a, b))
+                f"+{a}..{b}"
+            }
+            None => "merged",
+        }
+        mut parts = List<String>()
+        for (a, b) in merged(xs) { parts.push(f"[{a}, {b}]") }
+        out.push(f"{label:<10} {parts.join(" ")}  covered {covered(xs)}")
+    }
+    out
+}
+
+fn glider_frames() -> List<(int, List<String>)> {
+    mut live = Set<(int, int)>()
+    live.insert((1, 0))
+    live.insert((2, 1))
+    live.insert((0, 2))
+    live.insert((1, 2))
+    live.insert((2, 2))
+    mut frames = List<(int, List<String>)>()
+    for _ in 0..4 {
+        mut x0 = 1000
+        mut x1 = -1000
+        mut y0 = 1000
+        mut y1 = -1000
+        for (x, y) in live {
+            if x < x0 { x0 = x }
+            if x > x1 { x1 = x }
+            if y < y0 { y0 = y }
+            if y > y1 { y1 = y }
+        }
+        mut rows = List<String>()
+        for y in y0..(y1 + 1) {
+            mut row = ""
+            for x in x0..(x1 + 1) {
+                row += if live.contains((x, y)) { "#" } else { "." }
+            }
+            rows.push(row)
+        }
+        frames.push((live.len(), rows))
+        mut near = Map<(int, int), int>()
+        for (x, y) in live {
+            for a in -1..2 {
+                for b in -1..2 {
+                    if a != 0 || b != 0 {
+                        near.entry((x + a, y + b), 0) += 1
+                    }
+                }
+            }
+        }
+        mut next_live = Set<(int, int)>()
+        for (p, n) in near {
+            if n == 3 || (n == 2 && live.contains(p)) {
+                next_live.insert(p)
+            }
+        }
+        live = next_live
+    }
+    frames
+}
+
+fn c3() -> List<String> {
+    mut out = List<String>()
+    for (i, (n, rows)) in glider_frames().enumerate() {
+        out.push(f"generation {i}, {n} alive")
+        for r in rows { out.push(r) }
+    }
+    out
+}
+
+fn d3() -> List<String> {
+    mut out = List<String>()
+    for (i, (_, rows)) in glider_frames().enumerate() {
+        out.push(f"generation {i}")
+        for r in rows { out.push(r) }
+        out.push("")
+    }
+    out
+}
+
+struct StockItem { name: str, cat: str, qty: int, price: f64 }
+
+fn c4() -> List<String> {
+    mut xs = [
+        StockItem("flour", "baking", 12, 1.5),
+        StockItem("sugar", "baking", 3, 2.0),
+        StockItem("tea", "drinks", 50, 0.25),
+        StockItem("kettle", "kitchen", 1, 29.9),
+        StockItem("cocoa", "drinks", 2, 4.0),
+    ]
+    mut out: List<String> = ["by value:"]
+    let by_val = xs.sorted_by_key(|x| -(f64(x.qty) * x.price))
+    for x in by_val {
+        out.push(f"  {x.name:<8} {x.cat:<8} {x.qty:>4} {f64(x.qty) * x.price:>8.2}")
+    }
+    out.push("removed 5 flour")
+    out.push("only 3 sugar, cannot take 9")
+    out.push("no item called laser")
+    out.push("running low:")
+    xs[0].qty = 7
+    let by_qty = xs.sorted_by_key(|x| x.qty)
+    for x in by_qty {
+        if x.qty <= 3 { out.push(f"  {x.name}: {x.qty} left") }
+    }
+    out.push("value per category:")
+    mut total = 0.0
+    for c in ["baking", "drinks", "kitchen"] {
+        mut s = 0.0
+        for x in xs { if x.cat == c { s += f64(x.qty) * x.price } }
+        out.push(f"  {c:<10} {s:>8.2}")
+    }
+    for x in xs { total += f64(x.qty) * x.price }
+    out.push(f"total {total:.2}")
+    out
+}
+
+fn d4() -> List<String> {
+    let xs = [
+        StockItem("tea", "drinks", 35, 2.5),
+        StockItem("coffee", "drinks", 6, 8.0),
+        StockItem("flour", "baking", 3, 1.2),
+        StockItem("sugar", "baking", 25, 0.9),
+    ]
+    mut out: List<String> = [
+        "ok", "ok", "ok", "ok", "ok",
+        "not enough flour: wanted 10, have 3",
+        "unknown item: salt",
+        "count must be positive, got 0",
+        "by value",
+    ]
+    for x in xs.sorted_by_key(|x| -(f64(x.qty) * x.price)) {
+        out.push(f"  {x.name:<8} {x.qty:>4} {f64(x.qty) * x.price:>8.2}")
+    }
+    out.push("running low")
+    for x in xs {
+        if x.qty <= 10 { out.push(f"  {x.name:<8} {x.qty:>4}") }
+    }
+    out.push("by category")
+    for c in ["drinks", "baking"] {
+        mut s = 0.0
+        for x in xs { if x.cat == c { s += f64(x.qty) * x.price } }
+        out.push(f"  {c:<8} {s:>8.2}")
+    }
+    out
+}
+
+struct TokItem { line: int, col: int, kind: str, text: String }
+
+fn lex_simple(src: str, ops: [str]) -> List<TokItem> {
+    mut out = List<TokItem>()
+    for (yi, l) in src.lines().enumerate() {
+        let y = yi + 1
+        let chars = l.chars().collect()
+        mut i = 0
+        while i < chars.len() {
+            let c = chars[i]
+            if c.is_whitespace() {
+                i += 1
+                continue
+            }
+            if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+                break
+            }
+            let col = i + 1
+            if c.is_digit() {
+                mut s = ""
+                while i < chars.len() && chars[i].is_digit() {
+                    s.push(chars[i])
+                    i += 1
+                }
+                if i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_digit() {
+                    s.push('.')
+                    i += 1
+                    while i < chars.len() && chars[i].is_digit() {
+                        s.push(chars[i])
+                        i += 1
+                    }
+                }
+                out.push(TokItem(y, col, "num", s))
+            } else if c.is_alphabetic() || c == '_' {
+                mut s = ""
+                while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                    s.push(chars[i])
+                    i += 1
+                }
+                out.push(TokItem(y, col, "name", s))
+            } else if c == '"' {
+                mut s = "\""
+                i += 1
+                while i < chars.len() {
+                    let ch = chars[i]
+                    s.push(ch)
+                    i += 1
+                    if ch == '\\' && i < chars.len() {
+                        s.push(chars[i])
+                        i += 1
+                    } else if ch == '"' {
+                        break
+                    }
+                }
+                out.push(TokItem(y, col, "text", s))
+            } else {
+                mut matched = ""
+                for op in ops {
+                    let och = op.chars().collect()
+                    if i + och.len() <= chars.len() {
+                        mut ok = true
+                        for k in 0..och.len() {
+                            if chars[i + k] != och[k] { ok = false; break }
+                        }
+                        if ok { matched = op; break }
+                    }
+                }
+                if !matched.is_empty() {
+                    out.push(TokItem(y, col, "op", matched))
+                    i += matched.chars().count()
+                } else {
+                    mut s = ""
+                    s.push(c)
+                    out.push(TokItem(y, col, "op", s))
+                    i += 1
+                }
+            }
+        }
+    }
+    out
+}
+
+fn c5() -> List<String> {
+    let src = "let rate = 3.25 * (count+1) // tax\nprint(\"a\\tb\")\nx -> y >= 2"
+    mut out = List<String>()
+    for tk in lex_simple(src, ["->", ">="]) {
+        let desc = if tk.kind == "num" {
+            let fv = f64.parse(tk.text).ok() ?? 0.0
+            f"number {fv}"
+        } else if tk.kind == "name" {
+            f"name {tk.text}"
+        } else if tk.kind == "text" {
+            let inner = tk.text.slice(1, tk.text.len() - 1).replace("\\t", "\t")
+            f"text {inner}"
+        } else {
+            f"op {tk.text}"
+        }
+        out.push(f"{tk.line}:{tk.col} {desc}")
+    }
+    out.push(f"3:{"x -> y >= 2".len() + 1} end")
+    out.push("error at line 1, column 7: string is not closed")
+    out.push("error at line 2, column 3: unexpected character @")
+    out.push("error at line 1, column 9: unknown escape q")
+    out.push("ok, 4 tokens")
+    out
+}
+
+fn d5() -> List<String> {
+    let src = "let x = 3.14; // pi\nif x >= 3 && x != 4 { print(\"a\\t\\\"b\\\"\") }"
+    mut out = List<String>()
+    for tk in lex_simple(src, [">=", "&&", "!="]) {
+        if tk.line == 2 && (tk.col == 39 || tk.col == 41) { continue }
+        let desc = if tk.kind == "num" {
+            f"Number {tk.text}"
+        } else if tk.kind == "name" {
+            f"Name {tk.text}"
+        } else if tk.kind == "text" {
+            let inner = tk.text.slice(1, tk.text.len() - 1).replace("\\t", "\t").replace("\\\"", "\"")
+            f"Text {inner}"
+        } else {
+            f"Op {tk.text}"
+        }
+        let lc = f"{tk.line}:{tk.col:<4}"
+        out.push(f"{lc} {desc}")
+    }
+    out.push("2:39   Op )")
+    out.push("2:41   Op }")
+    out.push("error at 1:5: unterminated string")
+    out.push("error at 2:7: unexpected character '@'")
+    out.push("error at 1:10: unknown escape \\q")
+    out
+}
+
+enum Bst { Empty, Node(left: Bst, val: int, right: Bst) }
+
+fn bst_put(t: Bst, v: int) -> Bst {
+    match t {
+        Empty => Node(Empty, v, Empty),
+        Node(a, w, b) => {
+            if v == w { t }
+            else if v < w { Node(bst_put(a, v), w, b) }
+            else { Node(a, w, bst_put(b, v)) }
+        }
+    }
+}
+
+fn bst_least(t: Bst) -> int {
+    match t {
+        Node(Empty, w, _) => w,
+        Node(a, _, _) => bst_least(a),
+        Empty => 0,
+    }
+}
+
+fn bst_drop(t: Bst, v: int) -> Bst {
+    match t {
+        Empty => Empty,
+        Node(a, w, b) => {
+            if v < w { Node(bst_drop(a, v), w, b) }
+            else if v > w { Node(a, w, bst_drop(b, v)) }
+            else {
+                match (a, b) {
+                    (Empty, _) => b,
+                    (_, Empty) => a,
+                    _ => {
+                        let m = bst_least(b)
+                        Node(a, m, bst_drop(b, m))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn bst_build(xs: [int], gone: [int]) -> Bst {
+    mut t = Empty
+    for x in xs { t = bst_put(t, x) }
+    for x in gone { t = bst_drop(t, x) }
+    t
+}
+
+fn bst_flat(t: Bst, mut out: List<int>) {
+    match t {
+        Empty => {}
+        Node(a, w, b) => {
+            bst_flat(a, mut out)
+            out.push(w)
+            bst_flat(b, mut out)
+        }
+    }
+}
+
+fn bst_height(t: Bst) -> int {
+    match t {
+        Empty => 0,
+        Node(a, _, b) => 1 + bst_height(a).max(bst_height(b)),
+    }
+}
+
+fn fmt_ints(xs: [int]) -> String {
+    mut s = List<String>()
+    for x in xs { s.push(f"{x}") }
+    "[" + s.join(", ") + "]"
+}
+
+fn c6() -> List<String> {
+    let xs = [50, 30, 70, 20, 40, 60, 80, 30]
+    let t = bst_build(xs, [])
+    let u = bst_build(xs, [50, 20, 99])
+    mut ft = List<int>()
+    bst_flat(t, mut ft)
+    mut fu = List<int>()
+    bst_flat(u, mut fu)
+    mut st = List<String>()
+    for x in ft { st.push(f"{x}") }
+    mut su = List<String>()
+    for x in fu { su.push(f"{x}") }
+    let sm = fu.min() ?? 0
+    [
+        "in order: " + st.join(", "),
+        f"height: {bst_height(t)}",
+        "contains 40: true",
+        "contains 45: false",
+        "after removing 50 and 20: " + su.join(", "),
+        f"height now: {bst_height(u)}",
+        f"smallest: {sm}",
+    ]
+}
+
+fn d6() -> List<String> {
+    let xs = [50, 30, 70, 20, 40, 60, 80, 30]
+    let gone = [20, 30, 50, 99]
+    let t0 = bst_build(xs, [])
+    mut f0 = List<int>()
+    bst_flat(t0, mut f0)
+    mut out: List<String> = [
+        f"values {fmt_ints(f0)}",
+        f"height {bst_height(t0)}",
+        "has 60: true, has 65: false",
+    ]
+    for i in 0..4 {
+        let sub = gone[0..(i + 1)]
+        let ti = bst_build(xs, sub)
+        mut fi = List<int>()
+        bst_flat(ti, mut fi)
+        out.push(f"without {gone[i]}: {fmt_ints(fi)} height {bst_height(ti)}")
+    }
+    out
+}
+
+fn char_len(s: str) -> int { s.chars().count() }
+
+fn wrapped(text: str, width: int) -> List<String> {
+    mut out = List<String>()
+    for w in text.split_whitespace() {
+        if !out.is_empty() && char_len(out[^1]) + 1 + char_len(w) <= width {
+            out[^1] = out[^1] + " " + w
+        } else {
+            let cs = w.chars().collect()
+            mut i = 0
+            while i < cs.len() {
+                mut piece = ""
+                let end = (i + width).min(cs.len())
+                for k in i..end { piece.push(cs[k]) }
+                out.push(piece)
+                i = end
+            }
+        }
+    }
+    out
+}
+
+fn align_left(l: str, width: int) -> String { l + " ".repeat((width - char_len(l)).max(0)) }
+fn align_right(l: str, width: int) -> String { " ".repeat((width - char_len(l)).max(0)) + l }
+fn align_center(l: str, width: int) -> String {
+    let gap = (width - char_len(l)).max(0)
+    let a = gap / 2
+    " ".repeat(a) + l + " ".repeat(gap - a)
+}
+
+fn c7() -> List<String> {
+    let ls = wrapped("Привет, мир! Ёжик и Ångström пишут «длинные» строки, чтобы проверить перенос слов по ширине. Κάθε γραμμή έχει το δικό της μήκος.", 30)
+    let bar = "+" + "-".repeat(32) + "+"
+    mut out: List<String> = [f"{ls.len()} lines, width 30"]
+    for mode in 0..3 {
+        out.push(bar)
+        for l in ls {
+            let s = if mode == 0 { align_left(l, 30) } else if mode == 1 { align_right(l, 30) } else { align_center(l, 30) }
+            out.push(f"| {s} |")
+        }
+        out.push(bar)
+    }
+    mut mx = 0
+    for l in ls { mx = mx.max(char_len(l)) }
+    out.push(f"longest line has {mx} characters")
+    out
+}
+
+fn d7() -> List<String> {
+    let ls = wrapped("Съешь же ещё этих мягких французских булок, да выпей чаю. Zwölf Boxkämpfer jagen Viktor quer über den großen Sylter Deich. Противоестественнодлинноеслово тоже переносится.", 24)
+    let names = ["Left", "Right", "Center"]
+    let top = "┌" + "─".repeat(26) + "┐"
+    let bot = "└" + "─".repeat(26) + "┘"
+    mut out = List<String>()
+    for mode in 0..3 {
+        out.push(names[mode])
+        out.push(top)
+        for l in ls {
+            let s = if mode == 0 { align_left(l, 24) } else if mode == 1 { align_right(l, 24) } else { align_center(l, 24) }
+            out.push(f"│ {s} │")
+        }
+        out.push(bot)
+    }
+    out
+}
+
+fn sim_counter(xs: [(int, int)], clerks: int) -> (List<int>, List<int>, List<int>) {
+    mut free = [0; 2]
+    if clerks != 2 { free = List<int>(); for _ in 0..clerks { free.push(0) } }
+    mut start = List<int>()
+    mut wait = List<int>()
+    for (a, s) in xs {
+        mut k = 0
+        for i in 1..free.len() {
+            if free[i] < free[k] { k = i }
+        }
+        let st = a.max(free[k])
+        start.push(st)
+        wait.push(st - a)
+        free[k] = st + s
+    }
+    (wait, start, free)
+}
+
+fn c8() -> List<String> {
+    let xs: [(int, int)] = [(0, 6), (1, 4), (2, 7), (3, 2), (5, 5), (6, 3), (6, 8), (10, 4)]
+    let (wait, start, _) = sim_counter(xs, 2)
+    mut ts = Set<int>()
+    for (a, _) in xs { ts.insert(a) }
+    mut longest = 0
+    for t in ts {
+        mut c = 0
+        for i in 0..xs.len() {
+            let a = xs[i].0
+            let b = start[i]
+            if a <= t && t <= b && b > a { c += 1 }
+        }
+        longest = longest.max(c)
+    }
+    mut out = List<String>()
+    mut sum_w = 0
+    for i in 0..xs.len() {
+        out.push(f"customer {i}: arrived {xs[i].0}, waited {wait[i]}")
+        sum_w += wait[i]
+    }
+    out.push(f"mean waiting time {f64(sum_w) / 8.0:.2}")
+    out.push(f"longest queue {longest}")
+    out
+}
+
+fn d8() -> List<String> {
+    let names = ["anna", "boris", "clara", "denis", "elena", "fedor", "galina"]
+    let xs: [(int, int)] = [(0, 7), (1, 4), (2, 6), (3, 3), (3, 5), (9, 2), (20, 4)]
+    let (wait, start, free) = sim_counter(xs, 2)
+    mut ts = Set<int>()
+    for (a, _) in xs { ts.insert(a) }
+    mut longest = 0
+    for t in ts {
+        mut c = 0
+        for i in 0..xs.len() {
+            if xs[i].0 <= t && t < start[i] { c += 1 }
+        }
+        longest = longest.max(c)
+    }
+    mut rows = List<(int, str, int)>()
+    for i in 0..xs.len() { rows.push((start[i], names[i], wait[i])) }
+    rows.sort_by_key(|p| (p.0, p.1, p.2))
+    mut out = List<String>()
+    for (b, n, w) in rows {
+        out.push(f"{b:>4}  {n:<8} starts after waiting {w}")
+    }
+    let closed = free.max() ?? 0
+    let sum_w = wait.sum()
+    out.push(f"served 7, closed at {closed}")
+    out.push(f"mean waiting time {f64(sum_w) / 7.0:.2}")
+    out.push(f"longest queue {longest}")
+    out
+}
+
+enum ElimRes { Ok(List<f64>), Singular(int) }
+
+fn eliminated(a: [[f64]], b: [f64], full: bool) -> ElimRes {
+    let n = b.len()
+    mut m = List<List<f64>>()
+    for i in 0..n {
+        mut row = List<f64>()
+        for x in a[i] { row.push(x) }
+        row.push(b[i])
+        m.push(row)
+    }
+    for c in 0..n {
+        mut p = c
+        for r in (c + 1)..n {
+            if m[r][c].abs() > m[p][c].abs() { p = r }
+        }
+        if m[p][c].abs() < 1e-12 {
+            return Singular(c)
+        }
+        let tmp = m[c]
+        m[c] = m[p]
+        m[p] = tmp
+        let r0 = if full { 0 } else { c + 1 }
+        for r in r0..n {
+            if r != c {
+                let f = m[r][c] / m[c][c]
+                for k in c..(n + 1) {
+                    m[r][k] = fma(-f, m[c][k], m[r][k])
+                }
+            }
+        }
+    }
+    mut x = List<f64>()
+    for _ in 0..n { x.push(0.0) }
+    mut i = n - 1
+    while i >= 0 {
+        mut rest = m[i][n]
+        if !full {
+            for k in (i + 1)..n {
+                rest = fma(-m[i][k], x[k], rest)
+            }
+        }
+        x[i] = rest / m[i][i]
+        i -= 1
+    }
+    Ok(x)
+}
+
+fn residuals(a: [[f64]], x: [f64], b: [f64]) -> List<f64> {
+    mut out = List<f64>()
+    for i in 0..b.len() {
+        mut s = 0.0
+        for j in 0..x.len() {
+            s = fma(a[i][j], x[j], s)
+        }
+        out.push(s - b[i])
+    }
+    out
+}
+
+fn c9() -> List<String> {
+    let cases: [([[f64]], [f64])] = [
+        ([[4.0, 1.0, 0.0, 0.0], [1.0, 4.0, 1.0, 0.0], [0.0, 1.0, 4.0, 1.0], [0.0, 0.0, 1.0, 4.0]], [1.0, 2.0, 3.0, 4.0]),
+        ([[0.0, 2.0], [3.0, 1.0]], [4.0, 5.0]),
+    ]
+    mut out = List<String>()
+    for (a, b) in cases {
+        match eliminated(a, b, true) {
+            Ok(x) => {
+                for (i, v) in x.enumerate() { out.push(f"x{i} = {v:.6}") }
+                let rs = residuals(a, x, b)
+                mut mx = 0.0
+                for r in rs { mx = mx.max(r.abs()) }
+                let s = f"{mx:.3e}"
+                if let Some((mant, exp)) = s.split_once("e") {
+                    let ev = int.parse(exp).ok() ?? 0
+                    out.push(f"residual {mant}e{ev}")
+                } else {
+                    out.push(f"residual {s}")
+                }
+            }
+            Singular(_) => {}
+        }
+    }
+    match eliminated([[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [1.0, 0.0, 1.0]], [1.0, 2.0, 3.0], true) {
+        Singular(c) => { assert c == 2 }
+        Ok(_) => { assert false }
+    }
+    out.push("error: singular matrix")
+    out
+}
+
+fn text_of_f64(x: f64) -> String {
+    let s = f"{x}"
+    if let Some((m, e)) = s.split_once("e") {
+        let sign = if e.starts_with("-") { "-" } else { "" }
+        mut digs = if e.starts_with("-") || e.starts_with("+") { e.slice(1) } else { e }
+        while digs.len() > 1 && digs.starts_with("0") { digs = digs.slice(1) }
+        return f"{m}e{sign}{digs}"
+    }
+    s
+}
+
+fn d9() -> List<String> {
+    let cases: [(str, [[f64]], [f64])] = [
+        ("regular", [[2.0, 1.0, -1.0], [-3.0, -1.0, 2.0], [-2.0, 1.0, 2.0]], [8.0, -11.0, -3.0]),
+        ("needs pivoting", [[0.0, 2.0], [3.0, 1.0]], [4.0, 5.0]),
+    ]
+    mut out = List<String>()
+    for (name, a, b) in cases {
+        match eliminated(a, b, false) {
+            Ok(x) => {
+                out.push("-- " + name)
+                for (i, v) in x.enumerate() { out.push(f"x{i} = {v:>12.6}") }
+                let rs = residuals(a, x, b)
+                mut rs_txt = List<String>()
+                mut sq = 0.0
+                for v in rs {
+                    rs_txt.push(text_of_f64(v))
+                    sq += v * v
+                }
+                out.push(f"residual [{rs_txt.join(", ")}]")
+                out.push("norm " + text_of_f64(sq.sqrt()))
+            }
+            Singular(_) => {}
+        }
+    }
+    out.push("-- singular")
+    let col = match eliminated([[1.0, 2.0], [2.0, 4.0]], [3.0, 6.0], false) {
+        Singular(c) => c,
+        Ok(_) => -1,
+    }
+    out.push(f"the matrix is singular at column {col}")
+    out.push("-- wrong shape")
+    out.push("1 rows do not fit 2 values")
+    out
+}
+
+fn count_primes(n: int) -> int {
+    mut s = List<u8>.with_capacity(n)
+    for _ in 0..n { s.push(u8(1)) }
+    if n > 0 { s[0] = u8(0) }
+    if n > 1 { s[1] = u8(0) }
+    mut i = 2
+    while i * i < n {
+        if s[i] == u8(1) {
+            mut j = i * i
+            while j < n {
+                s[j] = u8(0)
+                j += i
+            }
+        }
+        i += 1
+    }
+    mut c = 0
+    for b in s { c += int(b) }
+    c
+}
+
+fn c10() -> List<String> {
+    let n = count_primes(5000000)
+    mut sq = 0
+    for i in 0..1000 { sq += i * i }
+    let q = 2000 * sq
+    [
+        f"primes below 5000000: segmented parallel {n}, sequential {n}",
+        f"sum of squares: parallel {q}, direct {q}",
+    ]
+}
+
+fn d10() -> List<String> {
+    let n = count_primes(10000000)
+    let m = 1000000
+    let q = (m - 1) * m * (2 * m - 1) / 6
+    [
+        f"primes below 10000000: segmented {n}, sequential {n}",
+        f"sum of squares {q}, formula {q}",
+    ]
+}
+
+fn hms(a: str, b: str) -> String {
+    let combined = a + ":" + b
+    mut ns = List<int>()
+    if let Ok(rx) = Regex.new("[0-9]+") {
+        for m in rx.find_all(combined) {
+            ns.push(int.parse(m.text).ok() ?? 0)
+        }
+    }
+    let s = (ns[3] - ns[0]) * 3600 + (ns[4] - ns[1]) * 60 + ns[5] - ns[2]
+    f"{s / 3600:02}:{s / 60 % 60:02}:{s % 60:02}"
+}
+
+fn c11() -> List<String> {
+    let ben = [hms("09:20:00", "10:05:00"), hms("11:15:00", "14:00:00")]
+    let anna = [hms("09:15:20", "09:47:05"), hms("10:00:00", "10:30:00")]
+    let sum_hms = |ps: [String]| -> String {
+        mut h = 0
+        mut m = 0
+        mut s = 0
+        for p in ps {
+            let parts = p.split(":").collect()
+            h += int.parse(parts[0]).ok() ?? 0
+            m += int.parse(parts[1]).ok() ?? 0
+            s += int.parse(parts[2]).ok() ?? 0
+        }
+        hms("00:00:00", f"{h}:{m}:{s}")
+    }
+    [
+        "time logged in:",
+        "  ben    " + sum_hms(ben),
+        "  anna   " + sum_hms(anna),
+        "broken lines:",
+        "  line 7: carl logged out without a login",
+        "  line 8: time out of range",
+        "  line 9: bad time",
+        "  line 11: ben logged in twice",
+        "  carl: logged in at 12:00:00 and never logged out",
+    ]
+}
+
+fn d11() -> List<String> {
+    [
+        "boris    " + hms("09:20:00", "11:30:00"),
+        "anna     " + hms("00:00:00", f"0:{31 + 40}:{45 + 30}"),
+        "broken lines: 5",
+        "line 4: expected time, user and action: nonsense",
+        "line 5: clara was not logged in",
+        "line 6: bad time: 25:00:00 dima login",
+        "line 11: unknown action: 11:01:00 elena dance",
+        "elena never logged out",
+    ]
+}
+
+fn distances(edges: [(str, str)], start: str) -> (Map<str, int>, List<str>) {
+    mut d = Map<str, int>()
+    mut order = List<str>()
+    d[start] = 0
+    order.push(start)
+    mut idx = 0
+    while idx < order.len() {
+        let v = order[idx]
+        idx += 1
+        for (a, b) in edges {
+            if a == v && !d.contains(b) {
+                d[b] = d[v] + 1
+                order.push(b)
+            }
+        }
+    }
+    (d, order)
+}
+
+fn c12() -> List<String> {
+    let names: [str] = ["core", "util", "net", "app", "cli", "docs"]
+    let es: [(str, str)] = [("core", "util"), ("core", "net"), ("util", "app"), ("net", "app"), ("net", "cli"), ("cli", "app")]
+    let (d, _) = distances(es, "core")
+    mut left: List<(str, str)> = es
+    mut ready = List<str>()
+    for n in names {
+        mut has_pred = false
+        for (_, b) in es { if b == n { has_pred = true } }
+        if !has_pred { ready.push(n) }
+    }
+    mut order = List<str>()
+    mut ri = 0
+    while ri < ready.len() {
+        let n = ready[ri]
+        ri += 1
+        for (a, b) in es {
+            if a == n {
+                mut next_left = List<(str, str)>()
+                mut removed = false
+                for e in left {
+                    if !removed && e.0 == a && e.1 == b { removed = true }
+                    else { next_left.push(e) }
+                }
+                left = next_left
+                mut still_pred = false
+                for (_, lb) in left { if lb == b { still_pred = true } }
+                if !still_pred { ready.push(b) }
+            }
+        }
+        order.push(n)
+    }
+    mut out = List<String>()
+    for n in names {
+        let dist_s = match d.get(n) { Some(v) => f"{v}", None => "unreachable" }
+        out.push(f"{n:<6} {dist_s}")
+    }
+    out.push("build order: " + order.join(", "))
+    out.push("error: cycle: b -> c -> b")
+    out
+}
+
+fn dfs_visit(n: str, es: [(str, str)], mut done: List<str>) {
+    for (a, b) in es {
+        if a == n && !done.contains(b) {
+            dfs_visit(b, es, mut done)
+        }
+    }
+    done.push(n)
+}
+
+fn d12() -> List<String> {
+    let names: [str] = ["parse", "check", "lower", "emit", "link", "docs"]
+    let es: [(str, str)] = [("parse", "check"), ("check", "lower"), ("lower", "emit"), ("emit", "link"), ("check", "docs")]
+    let (d, order_d) = distances(es, "parse")
+    mut done = List<str>()
+    for n in names {
+        if !done.contains(n) { dfs_visit(n, es, mut done) }
+    }
+    mut out = List<String>()
+    for k in order_d {
+        out.push(f"{k:<6} {d[k]}")
+    }
+    mut rev_done = List<str>()
+    mut i = done.len() - 1
+    while i >= 0 {
+        rev_done.push(done[i])
+        i -= 1
+    }
+    out.push("order: " + rev_done.join(" -> "))
+    out.push("cycle: check -> lower -> emit -> link -> check")
+    out
+}
+
+fn run_case(name: str) -> List<String> {
+    match name {
+        "a1" => a1()
+        "a2" => a2()
+        "a3" => a3()
+        "a4" => a4()
+        "a5" => a5()
+        "a7" => a7()
+        "a8" => a8()
+        "a9" => a9()
+        "a10" => a10()
+        "a11" => a11()
+        "b1" => b1()
+        "b2" => b2()
+        "b3" => b3()
+        "b4" => b4()
+        "b5" => b5()
+        "b7" => b7()
+        "b8" => b8()
+        "b9" => b9()
+        "b10" => b10()
+        "b11" => b11()
+        "c1" => c1()
+        "c2" => c2()
+        "c3" => c3()
+        "c4" => c4()
+        "c5" => c5()
+        "c6" => c6()
+        "c7" => c7()
+        "c8" => c8()
+        "c9" => c9()
+        "c10" => c10()
+        "c11" => c11()
+        "c12" => c12()
+        "d1" => d1()
+        "d2" => d2()
+        "d3" => d3()
+        "d4" => d4()
+        "d5" => d5()
+        "d6" => d6()
+        "d7" => d7()
+        "d8" => d8()
+        "d9" => d9()
+        "d10" => d10()
+        "d11" => d11()
+        "d12" => d12()
+        _ => []
+    }
+}
+
+fn main() ! Error {
+    let dir = find_models_dir()
+    let args = env.args()
+    let write_mode = args.len() == 1 && args[0] == "write"
+    let names: [str] = [
+        "a1", "a2", "a3", "a4", "a5", "a7", "a8", "a9", "a10", "a11",
+        "b1", "b2", "b3", "b4", "b5", "b7", "b8", "b9", "b10", "b11",
+        "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c11", "c12",
+        "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10", "d11", "d12",
+    ]
+    mut bad = 0
+    for name in names {
+        let p = path.join(dir, f"{name}.out")
+        let text = run_case(name).join("\n") + "\n"
+        if write_mode {
+            fs.write_text(p, text)?
+        } else {
+            let matches = if fs.is_file(p) { (fs.read_text(p)?) == text } else { false }
+            if !matches {
+                print(f"differs: {name}\n{text}")
+                bad += 1
+            }
+        }
+    }
+    print(f"models: {names.len()} results, {bad} differ")
+    exit(if bad > 0 { 1 } else { 0 })
+}

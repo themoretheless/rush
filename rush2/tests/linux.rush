@@ -1,0 +1,175 @@
+//! linux.rush [rt|sys|kernels|programs ...]: programs, runtime and system layer for Linux on ARM64,
+//! in containers of this machine. Without Docker only checks assembly, glibc names, and cross-compiled programs.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/linux")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn list_ext(dir: str, ext: str) -> List<String> ! Error {
+    mut out = List<String>()
+    if !fs.is_dir(dir) { return Ok(out) }
+    for e in fs.read_dir(dir)? {
+        if !e.is_dir && e.name.ends_with(ext) { out.push(e.path) }
+    }
+    out.sort()
+    Ok(out)
+}
+
+fn shell_quote(s: str) -> String {
+    "'" + s.replace("'", "'\\''") + "'"
+}
+
+fn in_container(root: str, out_dir: str, name: str, image: str, script: str, tar_items: [str]) -> (bool, String) ! Error {
+    mut tar_cmd = "tar -cf -"
+    for it in tar_items { tar_cmd += " " + shell_quote(it) }
+    let inner = f"mkdir /tmp/x && cd /tmp/x && tar -xf - 2>/dev/null; timeout -s KILL 60 sh tests/linux/{script}"
+    let cmd = f"{tar_cmd} | docker run --rm -i --network none --cpus 2 --memory 1g --name rush-test-{name} -e RUSH_MEMORY_MB=700 --entrypoint sh {shell_quote(image)} -c {shell_quote(inner)}"
+    let (st, txt) = match proc.run("sh", ["-c", cmd], dir: root, timeout: Duration.from_secs(90), check: false) {
+        Ok(r) => (r.status, r.stdout + r.stderr)
+        Err(_) => (142, "timeout\n")
+    }
+    fs.write_text(path.join(out_dir, f"{name}.txt"), txt)?
+    mut shown = 0
+    mut passed = 0
+    for l in txt.split('\n') {
+        if l.starts_with("FAILED") && shown < 20 {
+            print(f"FAILED linux:{l[6..]}")
+            shown += 1
+        }
+        if l.starts_with("passed: ") {
+            passed = int.parse(l[8..].trim()) ?? 0
+        }
+    }
+    if st == 0 && passed > 0 {
+        print(f"  {name}: {passed} passed")
+        Ok((true, ""))
+    } else {
+        Ok((false, f"FAILED {name}, status {st}"))
+    }
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    let linux_image = env.get("LINUX_IMAGE") ?? "rust:1-bookworm"
+    let linux_old = env.get("LINUX_OLD") ?? "confluentinc/cp-kafka:7.6.1"
+    let full = !(env.get("FULL") ?? "").is_empty()
+    let out_dir = path.join(root, "build/linux")
+    let obj_dir = path.join(out_dir, "objects")
+    let prog_dir = path.join(out_dir, "programs")
+    fs.create_dir(obj_dir)?
+    fs.create_dir(prog_dir)?
+
+    let mr = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "runtime"], dir: root, check: false)?
+    if mr.status != 0 {
+        print("linux: the runtime does not assemble")
+        exit(1)
+    }
+
+    let args = env.args()
+    mut groups: List<str> = if args.is_empty() { ["rt", "sys", "kernels", "programs"] } else { List<str>() }
+    if !args.is_empty() {
+        for a in args { groups.push(a) }
+    }
+    mut gset = Set<String>()
+    for g in groups { gset.insert(g) }
+
+    mut ok = 0
+    mut bad = 0
+    let nr = proc.run(rush, ["--allow", "fs.read", "--allow", "proc", "--allow", "env", "tests/linux/names.rush", "build/runtime_linux"], dir: root, check: false)?
+    print(nr.stdout + nr.stderr, end: "")
+    if nr.status == 0 { ok += 1 } else { bad += 1; print("FAILED names") }
+
+    if gset.contains("programs") {
+        let mac = path.join(prog_dir, "mac")
+        let rirc = path.join(root, "build/rirc")
+        if fs.is_file(rirc) {
+            mut k = 0
+            for f in list_ext(path.join(root, "tests/rir"), ".rir")? {
+                k += 1
+                if !full && k % 12 != 0 { continue }
+                let bn = path.file_name(f)
+                let n = bn[..bn.len() - 4]
+                let br = proc.run("env", ["RUSH_MEMORY_MB=1024", rirc, "build", f, path.join(prog_dir, n), "--linux"], dir: root, check: false)?
+                if br.status != 0 { bad += 1; print(f"FAILED build {n}"); continue }
+                _ = proc.run("env", ["RUSH_MEMORY_MB=1024", rirc, "build", f, mac], dir: root, check: false)?
+                let want = match proc.run(mac, [], dir: root, timeout: Duration.from_secs(20), check: false) {
+                    Ok(r) => f"{r.stdout}{r.stderr}status {r.status}\n"
+                    Err(_) => "status 142\n"
+                }
+                fs.write_text(path.join(prog_dir, f"{n}.want"), want)?
+            }
+            if fs.exists(mac) { _ = fs.remove(mac) }
+        }
+        if fs.is_file(rush) {
+            mut k = 0
+            mut rfs = list_ext(path.join(root, "tests/lower/run"), ".rush")?
+            for p in list_ext(path.join(root, "tests/lang/run"), ".rush")? { rfs.push(p) }
+            for f in rfs {
+                k += 1
+                if !full && k % 12 != 0 { continue }
+                let bn = path.file_name(f)
+                let n = "rush_" + bn[..bn.len() - 5]
+                let bm = proc.run("env", ["RUSH_MEMORY_MB=1024", rush, "build", f, "-o", mac], dir: root, check: false)?
+                if bm.status != 0 { continue }
+                let bl = proc.run("env", ["RUSH_MEMORY_MB=1024", rush, "build", f, "--target", "linux-arm64", "-o", path.join(prog_dir, n)], dir: root, check: false)?
+                if bl.status != 0 { bad += 1; print(f"FAILED build {n}"); continue }
+                let want = match proc.run(mac, [], dir: root, timeout: Duration.from_secs(20), check: false) {
+                    Ok(r) => f"{r.stdout}{r.stderr}status {r.status}\n"
+                    Err(_) => "status 142\n"
+                }
+                fs.write_text(path.join(prog_dir, f"{n}.want"), want)?
+            }
+            if fs.exists(mac) { _ = fs.remove(mac) }
+        }
+        let wants = list_ext(prog_dir, ".want")?
+        if !wants.is_empty() { ok += 1 } else { bad += 1; print("FAILED no program was built: build/rirc and build/rush are missing") }
+    }
+
+    let dr = proc.run("docker", ["image", "inspect", linux_image], check: false)?
+    if dr.status != 0 {
+        print(f"linux: {ok} passed, {bad} failed; Docker does not run or has no {linux_image}, so nothing was executed on Linux")
+        if bad > 0 { exit(1) }
+        return
+    }
+    for p in list_ext(path.join(root, "runtime/arm64"), ".S")? {
+        let bn = path.file_name(p)
+        let nm = bn[..bn.len() - 2]
+        _ = proc.run("clang", ["--target=aarch64-linux-gnu", "-DRT_STRESS", "-c", p, "-o", path.join(obj_dir, f"{nm}_stress.o")], dir: root, check: false)?
+    }
+    for p in ["code", "regs"] {
+        _ = proc.run("clang", ["--target=aarch64-linux-gnu", "-Iruntime/arm64", "-c", f"tests/rt/{p}.S", "-o", path.join(obj_dir, f"test_{p}.o")], dir: root, check: false)?
+    }
+    _ = proc.run("clang", ["--target=aarch64-linux-gnu", "-Iruntime/arm64", "-c", "tests/sys/call.S", "-o", path.join(obj_dir, "test_call.o")], dir: root, check: false)?
+    _ = proc.run("clang", ["--target=aarch64-linux-gnu", "-c", "tests/kernels/harness_arm64.S", "-o", path.join(obj_dir, "test_kernels.o")], dir: root, check: false)?
+
+    for g in groups {
+        if g == "programs" {
+            let (p_ok, msg) = in_container(root, out_dir, "programs", linux_image, "programs.sh", ["tests/linux", "build/linux/programs"])?
+            if p_ok { ok += 1 } else { bad += 1; print(msg) }
+            let old_r = proc.run("docker", ["image", "inspect", linux_old], check: false)?
+            if old_r.status == 0 {
+                let (o_ok, omsg) = in_container(root, out_dir, "programs_old", linux_old, "programs.sh", ["tests/linux", "build/linux/programs"])?
+                if o_ok { ok += 1 } else { bad += 1; print(omsg) }
+            }
+        } else {
+            let (g_ok, msg) = in_container(root, out_dir, g, linux_image, f"{g}.sh", ["tests/linux", "tests/rt", "tests/sys", "tests/kernels", "build/runtime_linux", "build/linux/objects"])?
+            if g_ok { ok += 1 } else { bad += 1; print(msg) }
+        }
+    }
+    print(f"linux: {ok} passed, {bad} failed")
+    if bad > 0 { exit(1) }
+}

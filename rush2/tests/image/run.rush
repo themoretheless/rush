@@ -1,0 +1,31 @@
+//! Builds the image writer with the small runtime of these tests and runs them.
+//! usage: tests/image/run.rush [WORD...]
+
+fn main() ! Error {
+    let here = env.current_dir()
+    fs.create_dir(path.join(here, "build"))?
+    let make_args: List<str> = [
+        "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env",
+        "tools/make.rush", "custom", "build/tool_image",
+        "--extra", "tests/image/runtime.S",
+        "--",
+        "compiler/base.r", "compiler/rir.r", "compiler/obj.r", "compiler/host1.r",
+        "compiler/image.r", "compiler/macho.r", "compiler/elf.r", "compiler/elf_names.r",
+        "compiler/objtext.r", "compiler/tool_image.r",
+    ]
+    let br = proc.run("./build/rush", make_args, check: false)?
+    if br.status != 0 {
+        if !br.stdout.is_empty() { eprint(br.stdout) }
+        if !br.stderr.is_empty() { eprint(br.stderr) }
+        exit(br.status)
+    }
+    mut test_args: List<str> = [
+        "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env",
+        "tests/image/test.rush",
+    ]
+    for a in env.args() { test_args.push(a) }
+    let tr = proc.run("./build/rush", test_args, check: false)?
+    if !tr.stdout.is_empty() { print(tr.stdout.trim_end()) }
+    if !tr.stderr.is_empty() { eprint(tr.stderr.trim_end()) }
+    if tr.status != 0 { exit(tr.status) }
+}

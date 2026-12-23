@@ -15,6 +15,25 @@ impl Secret<[u8]> {
         let at = secret_address(mem.ptr(data), data.len())
         Secret(SecretMemory(at), mem.run(pointer(at), data.len()))
     }
+    /// `n` zero bytes in protected memory: ```Secret.zeroed(16).len() == 16```
+    pub fn zeroed(n: int) -> Secret<[u8]> requires n >= 0 {
+        mut buf = [u8(0); n]
+        secret_of(mut buf)
+    }
+    /// `n` random bytes from the system directly into protected memory; the temporary buffer is wiped immediately: ```Secret.random(32).len() == 32```
+    pub fn random(n: int) -> Secret<[u8]> requires n >= 0 {
+        mut buf = List<u8>.with_capacity(n)
+        sys.random(mut buf, n)
+        secret_of(mut buf)
+    }
+    /// Public length of the secret bytes: ```Secret.from_bytes(b"abc").len() == 3```
+    pub fn len(self) -> int noalloc notrap { self.value.len() }
+    /// Whether the secret has zero bytes: ```Secret.from_bytes(b"").is_empty()```
+    pub fn is_empty(self) -> bool noalloc notrap { self.value.is_empty() }
+    /// Constant-time comparison with another secret: ```Secret.from_bytes(b"ab").ct_eq(Secret.from_bytes(b"ab"))```
+    pub fn ct_eq(self, other: Secret<[u8]>) -> bool noalloc notrap { constant_time_eq(self.value, other.value) }
+    /// Constant-time comparison with public bytes: ```Secret.from_bytes(b"ab").ct_eq_bytes(b"ab")```
+    pub fn ct_eq_bytes(self, other: [u8]) -> bool noalloc notrap { constant_time_eq(self.value, other) }
 }
 
 impl Secret<str> {
@@ -25,6 +44,14 @@ impl Secret<str> {
     }
     /// The bytes of the text, still secret: ```Secret.from_text("ab").bytes().expose() == [97, 98]```
     @alias("into_bytes", "as_bytes") pub fn bytes(self) -> Secret<[u8]> { Secret(self.memory, self.value.bytes()) }
+    /// Public byte length of the secret text: ```Secret.from_text("abc").len() == 3```
+    pub fn len(self) -> int noalloc notrap { self.value.len() }
+    /// Whether the secret text is empty: ```Secret.from_text("").is_empty()```
+    pub fn is_empty(self) -> bool noalloc notrap { self.value.is_empty() }
+    /// Constant-time comparison with another secret text: ```Secret.from_text("ab").ct_eq(Secret.from_text("ab"))```
+    pub fn ct_eq(self, other: Secret<str>) -> bool noalloc notrap { constant_time_eq(self.value.bytes(), other.value.bytes()) }
+    /// Constant-time comparison with public text: ```Secret.from_text("ab").ct_eq_str("ab")```
+    pub fn ct_eq_str(self, other: str) -> bool noalloc notrap { constant_time_eq(self.value.bytes(), other.bytes()) }
 }
 
 impl<T> Secret<T> {

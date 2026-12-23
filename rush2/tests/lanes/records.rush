@@ -1,0 +1,410 @@
+//! records.rush FIRST COUNT: random loops over records of 2 to 5 numbers in a row, with and without the vectoriser.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "build")) && fs.is_dir(path.join(d, "tests/lanes")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn fmt_size(fmt: str) -> int {
+    match fmt {
+        "u8" | "i8" => 1,
+        "u16" | "i16" => 2,
+        "u32" | "i32" | "f32" => 4,
+        "i64" | "f64" => 8,
+        _ => 8,
+    }
+}
+
+fn ri(mut rng: Rng, lo: int, hi: int) -> int {
+    lo + int(rng.u64() % u64(hi - lo))
+}
+
+fn fill_float_helper(ty: str) -> String {
+    let size = fmt_size(ty)
+    let c = if ty == "f32" { "1040187392" } else { "4591870180066957722" }
+    f"""func @fill_{ty}(i64, i64, i64) -> () {{
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b2 %20]
+  %7 = phi.i64 [b0 %2] [b2 %10]
+  %8 = icmp.lt.i64 %6, %1
+  br %8, b2, b3
+b2:
+  %9 = mul.i64 %7, 6364136223846793005
+  %10 = add.i64 %9, 1442695040888963407
+  %11 = sar.i64 %10, 53
+  %12 = sitof.{ty}.i64 %11
+  %13 = const.{ty} {c}
+  %14 = fmul.{ty} %12, %13
+  store.{ty} %14, %0[%6*{size}]
+  %20 = add.i64 %6, 1
+  jmp b1
+b3:
+  ret
+}}
+"""
+}
+
+fn hash_float_helper(ty: str) -> String {
+    let size = fmt_size(ty)
+    let bits = if ty == "f64" {
+        "%12 = bits.i64.f64 %13"
+    } else {
+        "%14 = bits.i32.f32 %13\n  %12 = sext.i64 %14"
+    }
+    f"""func @hash_{ty}(i64, i64) -> (i64) {{
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b2 %20]
+  %7 = phi.i64 [b0 7] [b2 %10]
+  %8 = icmp.lt.i64 %6, %1
+  br %8, b2, b3
+b2:
+  %9 = load.{ty} %0[%6*{size}]
+  %15 = fcmp.eq.{ty} %9, %9
+  %16 = const.{ty} 0
+  %13 = select.{ty} %15, %9, %16
+  {bits}
+  %11 = mul.i64 %7, 1000003
+  %10 = add.i64 %11, %12
+  %20 = add.i64 %6, 1
+  jmp b1
+b3:
+  ret %7
+}}
+"""
+}
+
+fn helpers_text() -> String {
+    let fill_int = """func @fill_int(i64, i64, i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = param.i64 4
+  %5 = param.i64 5
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b7 %20]
+  %7 = phi.i64 [b0 %2] [b7 %10]
+  %8 = icmp.lt.i64 %6, %1
+  br %8, b2, b8
+b2:
+  %9 = mul.i64 %7, 6364136223846793005
+  %10 = add.i64 %9, 1442695040888963407
+  %11 = sar.i64 %10, 29
+  %12 = xor.i64 %11, %10
+  %13 = and.i64 %12, %3
+  %14 = add.i64 %13, %4
+  %15 = mul.i64 %6, %5
+  %16 = add.i64 %0, %15
+  switch %5, b6 [1 b3] [2 b4] [4 b5]
+b3:
+  store.u8 %14, %16[0]
+  jmp b7
+b4:
+  store.u16 %14, %16[0]
+  jmp b7
+b5:
+  store.i32 %14, %16[0]
+  jmp b7
+b6:
+  store.i64 %14, %16[0]
+  jmp b7
+b7:
+  %20 = add.i64 %6, 1
+  jmp b1
+b8:
+  ret
+}
+"""
+    let hash_bytes = """func @hash_bytes(i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b2 %20]
+  %7 = phi.i64 [b0 7] [b2 %10]
+  %8 = icmp.lt.i64 %6, %1
+  br %8, b2, b3
+b2:
+  %9 = load.u8 %0[%6]
+  %11 = mul.i64 %7, 1000003
+  %10 = add.i64 %11, %9
+  %20 = add.i64 %6, 1
+  jmp b1
+b3:
+  ret %7
+}
+"""
+    f"{fill_int}{fill_float_helper("f32")}{fill_float_helper("f64")}{hash_bytes}{hash_float_helper("f32")}{hash_float_helper("f64")}"
+}
+
+struct RecGen {
+    rng: Rng,
+    fmt: str,
+    fl: bool,
+    ty: str,
+    size: int,
+    count: int,
+    widths: List<int>,
+    aheads: List<int>,
+    small_too: bool,
+    o: List<String>,
+    names: int,
+    live: List<String>,
+}
+
+impl RecGen {
+    fn op(mut self, text: str) -> String {
+        self.names += 1
+        let v = f"%{self.names}"
+        self.o.push(f"  {v} = {text}")
+        v
+    }
+
+    fn small_load(mut self, a: int, ahead: int) -> String {
+        let all_k: [str] = ["u8", "i8", "u16", "i16", "u32", "i32"]
+        mut ks = List<str>()
+        for q in all_k {
+            if fmt_size(q) < self.size { ks.push(q) }
+        }
+        let k = ks[ri(mut self.rng, 0, ks.len())]
+        let w = self.widths[a]
+        let off = ahead * w * self.size + ri(mut self.rng, 0, (w * self.size) / fmt_size(k)) * fmt_size(k)
+        self.op(f"load.{k} %a{a}[{off}]")
+    }
+
+    fn load_field(mut self, a: int, field: int, ahead: int) -> String {
+        let off = (ahead * self.widths[a] + field) * self.size
+        self.op(f"load.{self.fmt} %a{a}[{off}]")
+    }
+
+    fn value(mut self, depth: int) -> String {
+        if !self.live.is_empty() && self.rng.f64() < 0.5 {
+            return self.live[ri(mut self.rng, 0, self.live.len())]
+        }
+        mut v = String()
+        if self.small_too && self.rng.f64() < 0.3 {
+            v = self.small_load(ri(mut self.rng, 0, self.count), 0)
+            if self.fl {
+                let m = self.op(f"and.i64 {v}, 65535")
+                v = self.op(f"sitof.{self.fmt}.i64 {m}")
+            }
+        } else if depth == 0 || self.rng.f64() < 0.3 {
+            let a = ri(mut self.rng, 0, self.count)
+            let f = ri(mut self.rng, 0, self.widths[a])
+            let ah = ri(mut self.rng, 0, self.aheads[a] + 1)
+            v = self.load_field(a, f, ah)
+        } else {
+            let x = self.value(depth - 1)
+            let y = self.value(depth - 1)
+            let fops: [str] = ["fadd", "fsub", "fmul"]
+            let iops: [str] = ["add", "sub", "xor", "and"]
+            let nm = if self.fl {
+                fops[ri(mut self.rng, 0, fops.len())]
+            } else {
+                iops[ri(mut self.rng, 0, iops.len())]
+            }
+            v = self.op(f"{nm}.{self.ty} {x}, {y}")
+        }
+        self.live.push(v)
+        v
+    }
+}
+
+fn program(seed: int) -> String ! Error {
+    mut rng = Rng(seed: seed)
+    let fmts: [str] = ["f32", "f32", "f64", "i32", "u8", "i16", "i64", "u32"]
+    let fmt = fmts[ri(mut rng, 0, fmts.len())]
+    let fl = fmt.starts_with("f")
+    let ty = if fl { fmt } else { "i64" }
+    let size = fmt_size(fmt)
+    let counts: [int] = [1, 2, 2, 3]
+    let count = counts[ri(mut rng, 0, counts.len())]
+    let wchoices: [int] = [2, 3, 3, 3, 4, 4, 5]
+    let ahchoices: [int] = [0, 0, 0, 1]
+    mut widths = List<int>()
+    mut aheads = List<int>()
+    for _ in 0..count {
+        widths.push(wchoices[ri(mut rng, 0, wchoices.len())])
+        aheads.push(ahchoices[ri(mut rng, 0, ahchoices.len())])
+    }
+    let same = count > 1 && rng.f64() < 0.15
+    let small_too = size > 2 && rng.f64() < 0.5
+    let total = rng.f64() < 0.4 && !fl
+    mut g = RecGen(rng: rng, fmt: fmt, fl: fl, ty: ty, size: size, count: count, widths: widths, aheads: aheads, small_too: small_too, o: [], names: 9, live: [])
+
+    for a in 0..count {
+        let x = g.op(f"mul.i64 %i, {g.widths[a] * size}")
+        g.o.push(f"  %a{a} = add.i64 %p{a}, {x}")
+    }
+    let passes = if g.rng.f64() < 0.66 { 1 } else { 2 }
+    for _ in 0..passes {
+        let a = ri(mut g.rng, 0, count)
+        let w = g.widths[a]
+        mut fields = List<int>()
+        for f in 0..w { fields.push(f) }
+        if g.rng.f64() < 0.15 {
+            let _ = fields.remove(ri(mut g.rng, 0, fields.len()))
+        }
+        if g.rng.f64() < 0.5 {
+            g.rng.shuffle(mut fields)
+        }
+        let use_early = g.rng.f64() < 0.5
+        mut early = List<String>()
+        if use_early {
+            for _ in 0..fields.len() { early.push(g.value(2)) }
+        }
+        for (k, field) in fields.enumerate() {
+            let v = if use_early { early[k] } else { g.value(2) }
+            g.o.push(f"  store.{fmt} {v}, %a{a}[{field * size}]")
+            if g.rng.f64() < 0.1 {
+                let lv = g.load_field(a, ri(mut g.rng, 0, w), 0)
+                g.live.push(lv)
+            }
+        }
+    }
+    mut s = if total {
+        let v = g.value(1)
+        g.op(f"add.i64 %s, {v}")
+    } else {
+        "%s".to_string()
+    }
+    if small_too && g.rng.f64() < 0.6 {
+        let yes = if g.rng.f64() < 0.7 {
+            let sm = g.small_load(ri(mut g.rng, 0, count), 0)
+            let cs: [int] = [0, 0, 1, 7]
+            g.op(f"icmp.ne.i64 {sm}, {cs[ri(mut g.rng, 0, cs.len())]}")
+        } else {
+            let sm = g.small_load(0, 0)
+            g.op(f"icmp.gt.i64 {sm}, 3")
+        }
+        let z = g.op(f"zext.i64 {yes}")
+        s = g.op(f"add.i64 {s}, {z}")
+        if !fl {
+            let v = g.value(1)
+            let sel = g.op(f"select.i64 {yes}, {v}, 0")
+            s = g.op(f"add.i64 {s}, {sel}")
+        }
+    }
+
+    mut body = String()
+    mut param_tys = List<str>()
+    for _ in 0..(count + 1) { param_tys.push("i64") }
+    body += f"func @k({param_tys.join(", ")}) -> (i64) noinline {{\nb0:\n"
+    for a in 0..count { body += f"  %p{a} = param.i64 {a}\n" }
+    body += f"  %n = param.i64 {count}\n  %go = icmp.gt.i64 %n, 0\n  br %go, b1, b2\nb1:\n  %i = phi.i64 [b0 0] [b1 %in]\n  %s = phi.i64 [b0 0] [b1 {s}]\n"
+    for l in g.o { body += f"{l}\n" }
+    body += f"  %in = add.i64 %i, 1\n  %more = icmp.lt.i64 %in, %n\n  br %more, b1, b2\nb2:\n  %end = phi.i64 [b0 0] [b1 {s}]\n  ret %end\n}}\n"
+
+    let words: [str] = ["%p0", "%p1", "%p2", "%a0", "%a1", "%a2", "%n", "%go", "%in", "%i", "%s", "%more", "%end"]
+    for (k, word) in words.enumerate() {
+        let pat = Regex.new(f"{word}\\b")?
+        body = pat.replace_all(body, f"%{2000000 + k}")
+    }
+
+    mut main_s = String()
+    main_s += "func @main() -> (i64) {\nb0:\n"
+    mut t = 0
+    let ns: [int] = [1, 3, 4, 5, ri(mut g.rng, 6, 21), ri(mut g.rng, 20, 71), ri(mut g.rng, 64, 201)]
+    for n in ns {
+        mut at = List<String>()
+        for a in 0..count {
+            let w = g.widths[a]
+            let ahead = g.aheads[a]
+            let room = w * (n + ahead)
+            if same && a == 1 && g.widths[0] * (n + g.aheads[0]) >= room {
+                at.push(at[0])
+                continue
+            }
+            t += 1
+            let p = f"%{t}"
+            main_s += f"  {p} = callx.i64 @rt_test_alloc({room * size})\n"
+            if fl {
+                main_s += f"  call @fill_{fmt}({p}, {room}, {seed + a + n})\n"
+            } else {
+                main_s += f"  call @fill_int({p}, {room}, {seed + a + n}, 255, 0, {size})\n"
+            }
+            at.push(p)
+        }
+        t += 1
+        let x = f"%{t}"
+        main_s += f"  {x} = call.i64 @k({at.join(", ")}, {n})\n  callx @rt_test_print({x})\n"
+        for a in 0..count {
+            let w = g.widths[a]
+            let ahead = g.aheads[a]
+            t += 1
+            let h = f"%{t}"
+            if fl {
+                main_s += f"  {h} = call.i64 @hash_{fmt}({at[a]}, {w * (n + ahead)})\n"
+            } else {
+                main_s += f"  {h} = call.i64 @hash_bytes({at[a]}, {w * (n + ahead) * size})\n"
+            }
+            main_s += f"  callx @rt_test_print({h})\n"
+        }
+    }
+    main_s += "  ret 0\n}\n"
+    Ok(f"{body}{main_s}{helpers_text()}")
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 {
+        eprint("usage: records.rush FIRST COUNT")
+        exit(2)
+    }
+    let root = find_root()
+    let first = int.parse(args[0])?
+    let count = int.parse(args[1])?
+    let room = path.join(root, "build/records")
+    fs.create_dir(room)?
+    let opt = path.join(root, "build/opt")
+    mut wrong = 0
+    mut vectors = 0
+    mut records = 0
+    for seed in first..(first + count) {
+        let p = path.join(room, f"{seed}.rir")
+        fs.write_text(p, program(seed)?)?
+        let out = proc.run(opt, ["compare", p, "--strict"], timeout: Duration.from_secs(60), check: false)?
+        let pr = proc.run(opt, ["print", p], timeout: Duration.from_secs(60), check: false)?
+        let txt = pr.stdout
+        if txt.contains("vadd.") || txt.contains("vf") || txt.contains("load.v") || txt.contains("loadn") {
+            vectors += 1
+        }
+        if txt.contains("loadn") || txt.contains("storen") {
+            records += 1
+        }
+        if !out.stdout.contains(", 0 wrong") || !out.stdout.contains(" 0 skipped") || !out.stdout.starts_with("1 programs") || txt.is_empty() {
+            wrong += 1
+            let o = if out.stdout.len() > 200 { out.stdout[..200] } else { out.stdout }
+            let e = if out.stderr.len() > 200 { out.stderr[..200] } else { out.stderr }
+            print(f"{p} {o} {e}")
+        } else {
+            fs.remove(p)?
+        }
+    }
+    print(f"records: {count} loops, {vectors} in vectors, {records} with records of 3 or 4, {wrong} wrong")
+    if wrong > 0 { exit(1) }
+}

@@ -1,0 +1,258 @@
+//! Finds the first integer that x86-64 code computes differently: prints them behind their definitions,
+//! fewer and fewer until the failure shows.
+//! usage: tests/x64/trace.rush [LEVEL] FILE.rir [FUNCTION: prints only there]
+
+fn shell_quote(s: str) -> String {
+    "'" + s.replace("'", "'\\''") + "'"
+}
+
+fn pack_files(root: str, tool: str, files: [String], level: str) -> Map<String, String> ! Error {
+    let ppath = path.join(root, f"build/x64_{level}_{(time.now() - Instant.from_unix(0.0)).as_nanos()}.pack")
+    mut cmd = f"{shell_quote(tool)} pack {shell_quote(level)}"
+    for f in files { cmd += " " + shell_quote(f) }
+    cmd += f" > {shell_quote(ppath)}"
+    let pr = proc.run("sh", ["-c", cmd], timeout: Duration.from_secs(100), check: false)?
+    if pr.status != 0 {
+        if fs.exists(ppath) { _ = fs.remove(ppath) }
+        if files.len() == 1 {
+            mut m = Map<String, String>()
+            m[files[0]] = f"compiler: {pr.status} {pr.stderr}"
+            return Ok(m)
+        }
+        let k = files.len() / 2
+        mut left = List<String>()
+        mut right = List<String>()
+        for i in 0..k { left.push(files[i]) }
+        for i in k..files.len() { right.push(files[i]) }
+        mut res = pack_files(root, tool, left, level)?
+        for (key, val) in pack_files(root, tool, right, level)? { res[key] = val }
+        return Ok(res)
+    }
+    let loader = path.join(root, "build/x64_loader")
+    let lr = proc.run("arch", ["-x86_64", loader, ppath], timeout: Duration.from_secs(100), check: false)?
+    if fs.exists(ppath) { _ = fs.remove(ppath) }
+    mut res = Map<String, String>()
+    mut cur_name = ""
+    mut cur_lines = List<String>()
+    mut have = false
+    for l in lr.stdout.split('\n') {
+        if l.starts_with("== ") {
+            if have {
+                while !cur_lines.is_empty() && cur_lines[^1].is_empty() { _ = cur_lines.pop() }
+                res[cur_name] = cur_lines.join("\n")
+            }
+            cur_name = l[3..]
+            cur_lines = List<String>()
+            have = true
+        } else if have {
+            cur_lines.push(l)
+        }
+    }
+    if have {
+        while !cur_lines.is_empty() && cur_lines[^1].is_empty() { _ = cur_lines.pop() }
+        res[cur_name] = cur_lines.join("\n")
+    }
+    Ok(res)
+}
+
+fn is_address(x: str) -> bool {
+    let body = if x.starts_with("-") { x[1..] } else { x }
+    if body.is_empty() { return false }
+    for ch in body.bytes() {
+        if ch < '0' || ch > '9' { return false }
+    }
+    if let Ok(v) = int.parse(x) {
+        let av = if v < 0 { -v } else { v }
+        (av >> 28) != 0 && av < (1 << 48)
+    } else {
+        false
+    }
+}
+
+fn find_diff(want: [str], got: [str]) -> int? {
+    let n = want.len().min(got.len())
+    for k in 0..n {
+        if got[k] != want[k] && !(is_address(got[k]) && is_address(want[k])) {
+            return Some(k)
+        }
+    }
+    None
+}
+
+fn printing(source: [str], only_fn: str, share: f64, seed: int, re_def: Regex, re_eff: Regex, re_call_eff: Regex) -> String {
+    mut rng = Rng(seed: seed)
+    mut lines = List<String>()
+    mut late = List<String>()
+    mut n = 2000000
+    mut inside = true
+    for raw_l in source {
+        mut l = raw_l
+        if l.starts_with("func") && !only_fn.is_empty() {
+            inside = l.contains(f"@{only_fn}(")
+        }
+        if l.starts_with("func") {
+            l = re_eff.replace_all(l, "")
+        }
+        if re_call_eff.is_match(l) {
+            l = re_eff.replace_all(l, "")
+        }
+        let is_phi = l.contains("= phi.")
+        if !late.is_empty() && !is_phi {
+            for x in late { lines.push(x) }
+            late = List<String>()
+        }
+        lines.push(l)
+        let m = re_def.find(l) ?? continue
+        let id = m.groups[0] ?? ""
+        let op = m.groups[1] ?? ""
+        let ty_raw = m.groups[2] ?? ""
+        if op == "slot" || op == "addr" || op == "const" || op == "proj" || op == "undef" || op == "select" || op == "loadn"
+            || op.starts_with("call") || rng.f64() > share || !inside {
+            continue
+        }
+        mut ty = if op == "icmp" || op == "fcmp" { "i32" } else { ty_raw.split('.').collect()[0] }
+        if op == "load" {
+            let parts = ty_raw.split('.').collect()
+            ty = if parts.len() > 1 {
+                parts[1]
+            } else if ty_raw.starts_with("i") || ty_raw.starts_with("u") {
+                "i64"
+            } else if ty_raw == "f64" || ty_raw == "v" {
+                ty_raw
+            } else {
+                "f32"
+            }
+        }
+        if (op.starts_with("vf") && !op.starts_with("vfcm")) || (ty != "i32" && ty != "i64" && ty != "f32" && ty != "f64" && ty != "v") {
+            continue
+        }
+        if ty == "v" && (op == "phi" || op == "load" || op == "param" || op == "vbsl" || op == "vsplat" || op == "vins") {
+            continue
+        }
+        mut out = List<String>()
+        mut v = f"%{id}"
+        if ty == "v" {
+            n += 1; out.push(f"  %{n} = vext.i64.2d {v}, 0"); let lo = f"%{n}"
+            n += 1; out.push(f"  %{n} = vext.i64.2d {v}, 1"); let hi = f"%{n}"
+            n += 1; out.push(f"  %{n} = mul.i64 {hi}, 3"); let hm = f"%{n}"
+            n += 1; out.push(f"  %{n} = xor.i64 {lo}, {hm}"); v = f"%{n}"
+        }
+        if ty.starts_with("f") {
+            let it = "i" + ty[1..]
+            n += 1; out.push(f"  %{n} = fcmp.eq.{ty} {v}, {v}"); let cmp = f"%{n}"
+            n += 1; out.push(f"  %{n} = bits.{it}.{ty} {v}"); let bits = f"%{n}"
+            n += 1; out.push(f"  %{n} = select.{it} {cmp}, {bits}, 0"); v = f"%{n}"
+            ty = it
+        }
+        if ty == "i32" {
+            n += 1; out.push(f"  %{n} = sext.i64 {v}"); v = f"%{n}"
+        }
+        let tag_id = 770000000 + (int.parse(id) ?? 0)
+        out.push(f"  callx @rt_test_print({tag_id})")
+        out.push(f"  callx @rt_test_print({v})")
+        if is_phi {
+            for x in out { late.push(x) }
+        } else {
+            for x in out { lines.push(x) }
+        }
+    }
+    lines.join("\n")
+}
+
+fn show_def(lines: [str], v: str, deep: int, mut seen: Set<String>, re_use: Regex) {
+    if seen.contains(v) || deep == 0 { return }
+    seen.insert(v)
+    let pfx = f"  %{v} = "
+    mut found = ""
+    for l in lines {
+        if l.starts_with(pfx) { found = l; break }
+    }
+    if found.is_empty() { return }
+    if let Some(eq) = found.find("=") {
+        let rhs = found[eq + 1..]
+        for m in re_use.find_all(rhs) {
+            show_def(lines, m.groups[0] ?? "", deep - 1, mut seen, re_use)
+        }
+    }
+    print(found)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: tests/x64/trace.rush [LEVEL] FILE.rir [FUNCTION]")
+        exit(2)
+    }
+    mut idx = 0
+    mut level = "raw"
+    if args[0] == "raw" || args[0] == "0" || args[0] == "1" {
+        level = args[0]
+        idx = 1
+    }
+    let src_path = args[idx]
+    let only_fn = if args.len() > idx + 1 { args[idx + 1] } else { "" }
+    let root = env.current_dir()
+    let tool = path.join(root, "build/tool_x64")
+    let interp = path.join(root, "build/interp")
+    let source_text = fs.read_text(src_path)?
+    let source = source_text.split('\n').collect()
+
+    let re_def = Regex.new("^  %(\\d+) = (\\w+)\\.(\\S+)")?
+    let re_eff = Regex.new("\\b(pure|reads|total)\\b ?")?
+    let re_call_eff = Regex.new("call[px]?\\.?\\S*\\([^)]*\\)")?
+    let re_tag = Regex.new("^77\\d{7}$")?
+    let re_use = Regex.new("%(\\d+)")?
+
+    let folder = path.join(root, f"build/x64trace_{(time.now() - Instant.from_unix(0.0)).as_nanos()}")
+    fs.create_dir(folder)?
+
+    mut found = ""
+    mut found_k = 0
+    mut found_want = List<str>()
+    mut found_got = List<str>()
+    for share in [1.0, 0.5, 0.25, 0.12, 0.06, 0.03, 0.015] {
+        let count = if share == 1.0 { 1 } else { 20 }
+        mut files = List<String>()
+        for i in 0..count {
+            let f = path.join(folder, f"{share}_{i}.rir")
+            fs.write_text(f, printing(source, only_fn, share, i, re_def, re_eff, re_call_eff))?
+            files.push(f)
+        }
+        let results = pack_files(root, tool, files, level)?
+        for f in files {
+            let r = proc.run(interp, ["run", f], timeout: Duration.from_secs(60), check: false)?
+            if r.status != 0 { continue }
+            let want = (r.stdout + "exit 0").split('\n').collect()
+            let got = (results.get(f) ?? "").split('\n').collect()
+            if let Some(k) = find_diff(want, got) {
+                found = f
+                found_k = k
+                found_want = want
+                found_got = got
+                break
+            }
+        }
+        if !found.is_empty() { break }
+    }
+    if found.is_empty() {
+        eprint("no difference with any choice of prints")
+        exit(1)
+    }
+    print(found)
+    mut last_tag = ""
+    for i in 0..(found_k + 1) {
+        if i < found_want.len() && re_tag.is_match(found_want[i]) {
+            last_tag = found_want[i]
+        }
+    }
+    let v = if !last_tag.is_empty() {
+        f"{(int.parse(last_tag) ?? 0) - 770000000}"
+    } else {
+        "-"
+    }
+    let gv = if found_k < found_got.len() { found_got[found_k] } else { "" }
+    let wv = if found_k < found_want.len() { found_want[found_k] } else { "" }
+    print(f"line {found_k} of {found_want.len()}, behind %{v}: {gv}, want {wv}")
+    mut seen = Set<String>()
+    show_def(source, v, 4, mut seen, re_use)
+}

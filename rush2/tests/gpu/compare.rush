@@ -1,0 +1,682 @@
+//! Measures kernels against text written by hand.
+//! usage: compare.rush FOLDER   (after tests/gpu.rush and tests/gpu/build.rush FOLDER compare)
+
+fn f32bits(x: f64) -> int {
+    int(u32.from_bits(f32(x)))
+}
+
+struct V {
+    n: int,
+    ty: str,
+}
+
+impl V {
+    fn text(self) -> String { f"%{self.n}" }
+}
+
+struct Var {
+    id: int,
+    ty: str,
+}
+
+struct Buf {
+    name: str,
+    fmt: str,
+    count: int,
+    size: int,
+    off: int,
+    ptr_n: int = -1,
+    ptr_home: int = -1,
+    len_n: int = -1,
+    len_home: int = -1,
+}
+
+struct Line {
+    is_phi: bool,
+    text: String,
+    phi_head: String,
+    phi_edges: List<(int, String)>,
+}
+
+struct Edge {
+    block: int,
+    now: Map<int, V>,
+}
+
+struct WhenFrame {
+    yes: int,
+    no: int,
+    out: int,
+    start: Map<int, V>,
+    vars: List<int>,
+    edges: List<Edge>,
+}
+
+struct LoopFrame {
+    head: int,
+    body: int,
+    next: int,
+    out: int,
+    has_range: bool,
+    i_var: int,
+    hi: V,
+    step: int,
+    end_test: bool,
+    vars: List<int>,
+    order: List<int>,
+    phi_lines: List<int>,
+    outs: List<Edge>,
+    conts: List<Edge>,
+}
+
+fn fmt_size(fmt: str) -> int {
+    match fmt {
+        "u8" | "i8" => 1
+        "u16" | "i16" | "f16" | "bf16" => 2
+        "u32" | "i32" | "f32" => 4
+        _ => 8
+    }
+}
+
+fn is_term(line: str) -> bool {
+    let first = match line.split_once(" ") {
+        Some((w, _)) => w
+        None => line
+    }
+    first == "jmp" || first == "br" || first == "ret" || first == "trap" || first == "switch" || first == "unreachable"
+}
+
+fn find_block_refs(line: str, rx: Regex) -> List<int> {
+    mut out = List<int>()
+    for m in rx.find_all(line) {
+        if let Some(g) = m.groups[0] {
+            if let Ok(v) = int.parse(g) { out.push(v) }
+        }
+    }
+    out
+}
+
+struct Kernel {
+    name: str,
+    head: List<String>,
+    extra: List<String>,
+    envtop: int = 0,
+    n: int = 0,
+    site: int = 0,
+    blocks: List<List<Line>>,
+    cur: int = 0,
+    now: Map<int, V>,
+    vars: List<int>,
+    var_ty: Map<int, str>,
+    home: Map<int, int>,
+    loops: List<LoopFrame>,
+    whens: List<WhenFrame>,
+    x: V,
+    y: V,
+    z: V,
+    env_v: V,
+}
+
+impl Kernel {
+    fn new(name: str, nx: int, ny: int = 1, nz: int = 1) -> Kernel {
+        mut k = Kernel(
+            name: name,
+            head: [f"; kernel @{name}$gpu {nx} {ny} {nz}"],
+            extra: [],
+            blocks: [[]],
+            now: Map<int, V>(),
+            vars: [],
+            var_ty: Map<int, str>(),
+            home: Map<int, int>(),
+            loops: [],
+            whens: [],
+            x: V(n: 0, ty: "i64"),
+            y: V(n: 1, ty: "i64"),
+            z: V(n: 2, ty: "i64"),
+            env_v: V(n: 3, ty: "i64"),
+        )
+        k.x = k.ins("param.i64", "i64", "0")
+        k.y = k.ins("param.i64", "i64", "1")
+        k.z = k.ins("param.i64", "i64", "2")
+        k.env_v = k.ins("param.i64", "i64", "3")
+        k
+    }
+
+    fn block(mut self) -> int {
+        self.blocks.push([])
+        self.blocks.len() - 1
+    }
+
+    fn at(mut self, b: int) { self.cur = b }
+
+    fn emit(mut self, s: str) {
+        self.blocks[self.cur].push(Line(is_phi: false, text: s, phi_head: "", phi_edges: []))
+    }
+
+    fn ins(mut self, op: str, ty: str, text: str) -> V {
+        let v = V(n: self.n, ty: ty)
+        self.n += 1
+        self.emit(f"%{v.n} = {op} {text}")
+        self.home[v.n] = self.cur
+        v
+    }
+
+    fn op2(mut self, op: str, ty: str, a: V, b: V) -> V {
+        self.ins(f"{op}.{ty}", ty, f"{a.text()}, {b.text()}")
+    }
+
+    fn sees(self, n: int, h: int) -> bool {
+        n >= 0 && (h == self.cur || h == 0)
+    }
+
+    fn const_v(mut self, x: int, ty: str) -> V {
+        self.ins(f"const.{ty}", ty, f"{x}")
+    }
+
+    fn const_f(mut self, x: f64) -> V {
+        self.ins("const.f32", "f32", f"{f32bits(x)}")
+    }
+
+    fn to_ty(mut self, x: V, ty: str) -> V {
+        if x.ty == ty { return x }
+        if ty == "i32" {
+            if x.ty == "i64" { return self.ins("trunc.i32", "i32", x.text()) }
+            return self.ins(f"ftosi.i32.{x.ty}", "i32", x.text())
+        }
+        if ty == "i64" {
+            if x.ty == "i32" { return self.ins("sext.i64", "i64", x.text()) }
+            return self.ins(f"ftosi.i64.{x.ty}", "i64", x.text())
+        }
+        self.ins(f"sitof.f32.{x.ty}", "f32", x.text())
+    }
+
+    fn buf(mut self, name: str, fmt: str, count: int, fill: str = "zero") -> Buf {
+        self.head.push(f"; buf {name} {fmt} {count} {fill}")
+        let off = self.envtop
+        self.envtop += 16
+        self.head.push(f"; env {off} ptr {name} 0")
+        self.head.push(f"; env {off + 8} i64 {count}")
+        Buf(name: name, fmt: fmt, count: count, size: fmt_size(fmt), off: off)
+    }
+
+    fn num(mut self, x: int, ty: str = "i64") -> V {
+        let off = self.envtop
+        self.envtop += 8
+        self.head.push(f"; env {off} {ty} {x}")
+        let suf = if ty == "i32" { ".i32" } else { "" }
+        self.ins(f"load.{ty}{suf}", ty, f"{self.env_v.text()}[{off}]")
+    }
+
+    fn buf_addr(mut self, mut b: Buf) -> V {
+        if !self.sees(b.ptr_n, b.ptr_home) {
+            let v = self.ins("load.i64", "i64", f"{self.env_v.text()}[{b.off}]")
+            b.ptr_n = v.n
+            b.ptr_home = self.cur
+        }
+        V(n: b.ptr_n, ty: "i64")
+    }
+
+    fn buf_len(mut self, mut b: Buf) -> V {
+        if !self.sees(b.len_n, b.len_home) {
+            let v = self.ins("load.i64", "i64", f"{self.env_v.text()}[{b.off + 8}]")
+            b.len_n = v.n
+            b.len_home = self.cur
+        }
+        V(n: b.len_n, ty: "i64")
+    }
+
+    fn newsite(mut self) -> int {
+        self.site += 1
+        self.site
+    }
+
+    fn check(mut self, i: V, n: V) {
+        let s = self.newsite()
+        let iv = self.to_ty(i, "i64")
+        let nv = self.to_ty(n, "i64")
+        self.emit(f"chkidx {iv.text()}, {nv.text()}, site {s}")
+    }
+
+    fn load_at(mut self, mut b: Buf, idx: V) -> V {
+        let i = self.to_ty(idx, "i64")
+        let ln = self.buf_len(mut b)
+        self.check(i, ln)
+        let addr = self.buf_addr(mut b)
+        let ty = if b.fmt == "f16" || b.fmt == "bf16" || b.fmt == "f32" { "f32" } else { "i64" }
+        self.ins(f"load.{b.fmt}", ty, f"{addr.text()}[{i.text()}*{b.size}]")
+    }
+
+    fn store_at(mut self, mut b: Buf, idx: V, val: V) {
+        let i = self.to_ty(idx, "i64")
+        let ln = self.buf_len(mut b)
+        self.check(i, ln)
+        let vty = if b.fmt == "f16" || b.fmt == "bf16" || b.fmt == "f32" {
+            "f32"
+        } else if b.fmt == "i64" {
+            "i64"
+        } else {
+            "i32"
+        }
+        let v = self.to_ty(val, vty)
+        let addr = self.buf_addr(mut b)
+        self.emit(f"store.{b.fmt} {v.text()}, {addr.text()}[{i.text()}*{b.size}]")
+    }
+
+    fn add(mut self, a: V, b: V) -> V {
+        let op = if a.ty == "f32" { "fadd" } else { "add" }
+        self.op2(op, a.ty, a, self.to_ty(b, a.ty))
+    }
+
+    fn sub(mut self, a: V, b: V) -> V {
+        let op = if a.ty == "f32" { "fsub" } else { "sub" }
+        self.op2(op, a.ty, a, self.to_ty(b, a.ty))
+    }
+
+    fn mul(mut self, a: V, b: V) -> V {
+        let op = if a.ty == "f32" { "fmul" } else { "mul" }
+        self.op2(op, a.ty, a, self.to_ty(b, a.ty))
+    }
+
+    fn fma(mut self, a: V, b: V, c: V) -> V {
+        self.ins("fma.f32", "f32", f"{a.text()}, {b.text()}, {c.text()}")
+    }
+
+    fn cmp(mut self, cc: str, a: V, b: V) -> V {
+        let p = if a.ty == "f32" { "fcmp" } else { "icmp" }
+        let bv = self.to_ty(b, a.ty)
+        self.ins(f"{p}.{cc}.{a.ty}", "i32", f"{a.text()}, {bv.text()}")
+    }
+
+    fn new_var(mut self, v: V) -> Var {
+        let id = self.vars.len()
+        self.vars.push(id)
+        self.var_ty[id] = v.ty
+        self.now[id] = v
+        Var(id: id, ty: v.ty)
+    }
+
+    fn get(self, vr: Var) -> V { self.now[vr.id] }
+
+    fn set(mut self, vr: Var, v: V) {
+        self.now[vr.id] = self.to_ty(v, vr.ty)
+    }
+
+    fn edge(self) -> Edge {
+        Edge(block: self.cur, now: self.now)
+    }
+
+    fn join(mut self, edges: [Edge], vars: [int]) {
+        mut next_now = Map<int, V>()
+        for id in vars {
+            mut all_have = true
+            for e in edges {
+                if !e.now.contains(id) { all_have = false; break }
+            }
+            if !all_have || edges.is_empty() { continue }
+            let ty = self.var_ty[id]
+            let p = V(n: self.n, ty: ty)
+            self.n += 1
+            self.home[p.n] = self.cur
+            mut pe = List<(int, String)>()
+            for e in edges { pe.push((e.block, e.now[id].text())) }
+            self.blocks[self.cur].push(Line(is_phi: true, text: "", phi_head: f"%{p.n} = phi.{ty} ", phi_edges: pe))
+            next_now[id] = p
+        }
+        self.now = next_now
+    }
+
+    fn jump(mut self, to: int) { self.emit(f"jmp b{to}") }
+
+    fn falls(self, b: int, to: int) -> bool {
+        for l in self.blocks[b] {
+            if !l.is_phi && is_term(l.text) {
+                return l.text == f"jmp b{to}"
+            }
+        }
+        false
+    }
+
+    fn begin_when(mut self, c: V) {
+        let yes = self.block()
+        let no = self.block()
+        let out = self.block()
+        self.emit(f"br {c.text()}, b{yes}, b{no}")
+        mut vs = List<int>()
+        for id in self.vars { vs.push(id) }
+        self.whens.push(WhenFrame(yes: yes, no: no, out: out, start: self.now, vars: vs, edges: []))
+        self.at(yes)
+    }
+
+    fn end_when(mut self) {
+        mut w = self.whens.pop() ?? panic("when stack empty")
+        w.edges.push(self.edge())
+        self.jump(w.out)
+        self.at(w.no)
+        self.now = w.start
+        w.edges.push(self.edge())
+        self.jump(w.out)
+        self.at(w.out)
+        mut live = List<Edge>()
+        for e in w.edges {
+            if self.falls(e.block, w.out) { live.push(e) }
+        }
+        self.join(live, w.vars)
+    }
+
+    fn begin_loop(mut self, has_range: bool, lo: V, hi: V, step: int = 1) -> V {
+        let head = self.block()
+        let body = self.block()
+        let next = self.block()
+        let out = self.block()
+        mut i_var = -1
+        mut hi_v = hi
+        if has_range {
+            let lv = self.to_ty(lo, "i64")
+            hi_v = self.to_ty(hi, "i64")
+            let vr = self.new_var(lv)
+            i_var = vr.id
+        }
+        mut vs = List<int>()
+        for id in self.vars { vs.push(id) }
+        self.jump(head)
+        let first = self.edge()
+        self.at(head)
+        self.join([first], vs)
+        mut phi_lines = List<int>()
+        for (idx, l) in self.blocks[head].enumerate() {
+            if l.is_phi { phi_lines.push(idx) }
+        }
+        mut order = List<int>()
+        for id in vs {
+            if self.now.contains(id) { order.push(id) }
+        }
+        mut outs = List<Edge>()
+        if has_range {
+            let iv = self.now[i_var]
+            let cond = if step > 0 { self.cmp("lt", iv, hi_v) } else { self.cmp("gt", iv, hi_v) }
+            outs.push(self.edge())
+            self.emit(f"br {cond.text()}, b{body}, b{out}")
+        } else {
+            self.jump(body)
+        }
+        self.at(body)
+        self.loops.push(LoopFrame(
+            head: head, body: body, next: next, out: out,
+            has_range: has_range, i_var: i_var, hi: hi_v, step: step, end_test: false,
+            vars: vs, order: order, phi_lines: phi_lines, outs: outs, conts: [],
+        ))
+        if has_range { self.now[i_var] } else { V(n: 0, ty: "i64") }
+    }
+
+    fn brk(mut self) {
+        let last = self.loops.len() - 1
+        let out = self.loops[last].out
+        self.loops[last].outs.push(self.edge())
+        self.jump(out)
+        let b = self.block()
+        self.at(b)
+    }
+
+    fn end_loop(mut self) {
+        mut lf = self.loops.pop() ?? panic("loop stack empty")
+        lf.conts.push(self.edge())
+        self.jump(lf.next)
+        self.at(lf.next)
+        mut live_conts = List<Edge>()
+        for c in lf.conts {
+            if self.falls(c.block, lf.next) { live_conts.push(c) }
+        }
+        self.join(live_conts, lf.vars)
+        if self.now.is_empty() {
+            for (idx, id) in lf.order.enumerate() {
+                let phead = self.blocks[lf.head][lf.phi_lines[idx]].phi_head
+                let num_s = match phead.split_once(" ") {
+                    Some((w, _)) => w[1..]
+                    None => "0"
+                }
+                self.now[id] = V(n: int.parse(num_s) ?? 0, ty: self.var_ty[id])
+            }
+        }
+        if lf.has_range {
+            let cur_i = self.now[lf.i_var]
+            let st = self.const_v(lf.step, "i64")
+            self.now[lf.i_var] = self.add(cur_i, st)
+        }
+        self.jump(lf.head)
+        let back = self.edge()
+        for (idx, id) in lf.order.enumerate() {
+            let line_idx = lf.phi_lines[idx]
+            self.blocks[lf.head][line_idx].phi_edges.push((back.block, back.now[id].text()))
+        }
+        self.at(lf.out)
+        self.join(lf.outs, lf.vars)
+        if lf.has_range {
+            mut nv = List<int>()
+            for id in lf.vars {
+                if id != lf.i_var { nv.push(id) }
+            }
+            self.vars = nv
+            let _ = self.now.remove(lf.i_var)
+        } else {
+            self.vars = lf.vars
+        }
+    }
+
+    fn text(self) -> String ! Error {
+        let rx = Regex.new(r"\bb(\d+)")?
+        mut bodies = List<List<Line>>()
+        mut succ = List<List<int>>()
+        for b in self.blocks {
+            mut lines = List<Line>()
+            mut ended = false
+            for l in b {
+                lines.push(l)
+                if !l.is_phi && is_term(l.text) {
+                    ended = true
+                    break
+                }
+            }
+            if !ended {
+                lines.push(Line(is_phi: false, text: "ret", phi_head: "", phi_edges: []))
+            }
+            succ.push(find_block_refs(lines[^1].text, rx))
+            bodies.push(lines)
+        }
+        mut live = Set<int>()
+        mut todo = [0]
+        while !todo.is_empty() {
+            let b = todo.pop() ?? 0
+            if !live.contains(b) {
+                live.insert(b)
+                for s in succ[b] { todo.push(s) }
+            }
+        }
+        mut out = List<String>()
+        for h in self.head { out.push(h) }
+        out.push(f"func @{self.name}$gpu(i64, i64, i64, i64) -> () {{")
+        for i in 0..bodies.len() {
+            if !live.contains(i) { continue }
+            out.push(f"b{i}:")
+            for l in bodies[i] {
+                if !l.is_phi {
+                    out.push(f"  {l.text}")
+                } else {
+                    mut ps = List<String>()
+                    for (b, v) in l.phi_edges {
+                        if live.contains(b) && succ[b].contains(i) {
+                            ps.push(f"[b{b} {v}]")
+                        }
+                    }
+                    out.push(f"  {l.phi_head}{ps.join(" ")}")
+                }
+            }
+        }
+        out.push("}")
+        for x in self.extra { out.push(x) }
+        Ok(out.join("\n") + "\n")
+    }
+}
+
+fn metal_head(fields: str, name: str, body: str) -> String {
+    "#include <metal_stdlib>\n" +
+    "using namespace metal;\n" +
+    "#pragma METAL fp math_mode(fast)\n" +
+    "#pragma METAL fp contract(fast)\n" +
+    f"struct Env {{ device atomic_ulong *trap; packed_uint3 from; uint nx, ny, nz; {fields} }};\n" +
+    f"kernel void k_{name}(constant Env &e [[buffer(0)]], uint3 g [[thread_position_in_grid]]) {{ g += uint3(e.from); {body} }}\n"
+}
+
+fn build_matmul() -> String ! Error {
+    mut k = Kernel.new("matmul", 4)
+    mut a = k.buf("a", "f32", 1 << 20)
+    mut b = k.buf("b", "f32", 1 << 20)
+    mut c = k.buf("c", "f32", 1 << 20)
+    let p = k.num(1024)
+    let m = k.num(1024)
+    let s = k.new_var(k.const_f(0.0))
+    let i = k.begin_loop(true, k.const_v(0, "i64"), p)
+    let av = k.load_at(mut a, k.add(k.mul(k.y, p), i))
+    let bv = k.load_at(mut b, k.add(k.mul(i, m), k.x))
+    k.set(s, k.fma(av, bv, k.get(s)))
+    k.end_loop()
+    k.store_at(mut c, k.add(k.mul(k.y, m), k.x), k.get(s))
+    k.text()
+}
+
+fn build_mandelbrot() -> String ! Error {
+    mut k = Kernel.new("mandelbrot", 4)
+    mut o = k.buf("o", "i32", 1 << 22)
+    let w = k.num(2048)
+    let n = k.num(256)
+    let cx = k.sub(k.mul(k.to_ty(k.x, "f32"), k.const_f(3.0 / 2048.0)), k.const_f(2.25))
+    let cy = k.sub(k.mul(k.to_ty(k.y, "f32"), k.const_f(2.5 / 2048.0)), k.const_f(1.5))
+    let x = k.new_var(k.const_f(0.0))
+    let y = k.new_var(k.const_f(0.0))
+    let i = k.new_var(k.const_v(0, "i64"))
+    let _ = k.begin_loop(false, k.const_v(0, "i64"), k.const_v(0, "i64"))
+    k.begin_when(k.cmp("ge", k.get(i), n))
+    k.brk()
+    k.end_when()
+    let a = k.get(x)
+    let b = k.get(y)
+    let aa = k.mul(a, a)
+    let bb = k.mul(b, b)
+    let le4 = k.cmp("le", k.add(aa, bb), k.const_f(4.0))
+    k.begin_when(k.cmp("eq", le4, k.const_v(0, "i32")))
+    k.brk()
+    k.end_when()
+    k.set(y, k.add(k.mul(k.add(a, a), b), cy))
+    k.set(x, k.add(k.sub(aa, bb), cx))
+    k.set(i, k.add(k.get(i), k.const_v(1, "i64")))
+    k.end_loop()
+    k.store_at(mut o, k.add(k.mul(k.y, w), k.x), k.get(i))
+    k.text()
+}
+
+fn build_stencil() -> String ! Error {
+    mut k = Kernel.new("stencil", 4)
+    mut a = k.buf("a", "f32", 1 << 24)
+    mut b = k.buf("b", "f32", 1 << 24)
+    let w = k.num(4096)
+    let i = k.add(k.mul(k.add(k.y, k.const_v(1, "i64")), w), k.add(k.x, k.const_v(1, "i64")))
+    let c1 = k.load_at(mut a, k.sub(i, k.const_v(1, "i64")))
+    let c2 = k.load_at(mut a, k.add(i, k.const_v(1, "i64")))
+    let c3 = k.load_at(mut a, k.sub(i, w))
+    let c4 = k.load_at(mut a, k.add(i, w))
+    let c0 = k.load_at(mut a, i)
+    let sum = k.add(k.add(k.add(c1, c2), c3), c4)
+    k.store_at(mut b, i, k.sub(k.mul(sum, k.const_f(0.25)), c0))
+    k.text()
+}
+
+fn build_sum() -> String ! Error {
+    mut k = Kernel.new("sum", 4)
+    mut a = k.buf("a", "f32", 1 << 25)
+    mut o = k.buf("o", "f32", 1 << 15)
+    let n = k.num(1024)
+    let s = k.new_var(k.const_f(0.0))
+    let i = k.begin_loop(true, k.const_v(0, "i64"), n)
+    let av = k.load_at(mut a, k.add(k.mul(k.x, n), i))
+    k.set(s, k.add(k.get(s), av))
+    k.end_loop()
+    k.store_at(mut o, k.x, k.get(s))
+    k.text()
+}
+
+fn build_add() -> String ! Error {
+    mut k = Kernel.new("add", 4)
+    mut a = k.buf("a", "f32", 1 << 25)
+    mut b = k.buf("b", "f32", 1 << 25)
+    mut o = k.buf("o", "f32", 1 << 25)
+    let av = k.load_at(mut a, k.x)
+    let bv = k.load_at(mut b, k.x)
+    k.store_at(mut o, k.x, k.add(av, bv))
+    k.text()
+}
+
+fn shrink_bufs(text: str) -> String {
+    mut out = List<String>()
+    for l in text.split('\n') {
+        let w = l.split_whitespace()
+        if w.len() >= 4 && w[0] == ";" && w[1] == "buf" {
+            out.push(f"{w[0]} {w[1]} {w[2]} {w[3]} 4 zero")
+        } else {
+            out.push(l)
+        }
+    }
+    out.join("\n")
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: compare.rush FOLDER")
+        exit(2)
+    }
+    let folder = args[0]
+    let specs = [
+        ("matmul",
+         "device const float *a; long na; device const float *b; long nb; device float *c; long nc; long p, m;",
+         "uint n = uint(e.p), m = uint(e.m); float s = 0; device const float *a = e.a + g.y * n, *b = e.b + g.x; for (uint i = 0; i < n; i++) s += a[i] * b[i * m]; e.c[g.y * m + g.x] = s;"),
+        ("mandelbrot",
+         "device int *o; long no; long w, n;",
+         "float2 c = float2(g.xy) * (3.0f / 2048) - float2(2.25f, 1.5f), z = 0; int i = 0, n = int(e.n); while (i < n && dot(z, z) <= 4) { z = float2(z.x * z.x - z.y * z.y, 2 * z.x * z.y) + c; i++; } e.o[g.y * uint(e.w) + g.x] = i;"),
+        ("stencil",
+         "device const float *a; long na; device float *b; long nb; long w;",
+         "uint w = uint(e.w), i = (g.y + 1) * w + g.x + 1; e.b[i] = (e.a[i - 1] + e.a[i + 1] + e.a[i - w] + e.a[i + w]) * 0.25f - e.a[i];"),
+        ("sum",
+         "device const float *a; long na; device float *o; long no; long n;",
+         "uint n = uint(e.n); float s = 0; device const float *a = e.a + g.x * n; for (uint i = 0; i < n; i++) s += a[i]; e.o[g.x] = s;"),
+        ("add",
+         "device const float *a; long na; device const float *b; long nb; device float *o; long no;",
+         "e.o[g.x] = e.a[g.x] + e.b[g.x];"),
+    ]
+    let tool = path.join(folder, "tool_gputest")
+    for (name, fields, body) in specs {
+        let rir = match name {
+            "matmul" => build_matmul()?
+            "mandelbrot" => build_mandelbrot()?
+            "stencil" => build_stencil()?
+            "sum" => build_sum()?
+            _ => build_add()?
+        }
+        let base = path.join(folder, name)
+        fs.write_text(f"{base}.rir", rir)?
+        fs.write_text(f"{base}.hand.metal", metal_head(fields, name, body))?
+        fs.write_text(f"{base}.small", shrink_bufs(rir))?
+        for level in ["2", "1", "0"] {
+            let text = proc.run(tool, [f"pl{level}", f"{base}.small"], check: false)?.stdout
+            if let Some(start) = text.find("#include") {
+                if let Some(end) = text.rfind("\n}") {
+                    if end + 2 > start {
+                        fs.write_text(f"{base}.{level}.metal", text[start..end + 2] + "\n")?
+                    }
+                }
+            }
+        }
+    }
+    let cr = proc.run(path.join(folder, "compare"), [folder], check: false)?
+    if !cr.stdout.is_empty() { print(cr.stdout, end: "") }
+    if !cr.stderr.is_empty() { eprint(cr.stderr, end: "") }
+    if cr.status != 0 { exit(cr.status) }
+}

@@ -30,20 +30,64 @@ fn back_start(mut h: Host, mut g: Image) -> int {
     return FAILED_CHECK()
 }
 
-// Bytes that stand inside of this program between two symbols (tools/inside.S); none when it was built without them
+fn RSHZ_MAGIC() -> int { return 0x313030305a485352 }        // RSHZ0001 (LE)
+
+// Bytes that stand inside of this program between two symbols (tools/inside.S); none when it was built without them.
+// Transparently decompresses RSHZ0001 blobs via macOS libcompression when present.
 fn back_inside(mut h: Host, first: str, last: str) -> Bytes {
     mut b = bytes_new(16)
     let from = host_named(h, first)
     let to = host_named(h, last)
     if from == 0 || to <= from { return b }
-    bytes_room(b, to - from)
+    let packed = to - from
+    if packed >= 16 && (from & 7) == 0 {
+        mut w = i64_buf(1)
+        mut win = i64_buf(2)
+        win[0] = from
+        win[1] = 2
+        host_window_i(w, win)
+        let magic = w[0]
+        let meta = w[1]
+        host_window_i(w, win)
+        if magic == RSHZ_MAGIC() {
+            let algo = meta & 0xffffffff
+            let raw_len = lsr(meta, 32)
+            assert(raw_len >= 0 && raw_len < (1 << 30), "bad compressed blob length")
+            if raw_len > 0 {
+                bytes_room(b, raw_len)
+                let got = host_c6(h, "compression_decode_buffer", host_addr(b.d), raw_len, from + 16, packed - 16, 0, algo)
+                assert(got == raw_len, "embedded blob decompression failed")
+            }
+            b.n = raw_len
+            return b
+        }
+    }
+    bytes_room(b, packed)
     mut v = i64_buf(3)
     v[0] = host_addr(b.d)
     v[1] = from
-    v[2] = to - from
+    v[2] = packed
     host_copy(v)
-    b.n = to - from
+    b.n = packed
     return b
+}
+
+// Compresses raw bytes with macOS libcompression into RSHZ0001 format (or keeps raw if not smaller).
+fn back_pack(mut h: Host, algo: int, raw: Bytes, mut out: Bytes) {
+    mut got = 0
+    mut tmp = bytes_new(16)
+    if raw.n > 0 {
+        let cap = raw.n + 65536
+        tmp = bytes_new(cap)
+        got = host_c6(h, "compression_encode_buffer", host_addr(tmp.d), cap, host_addr(raw.d), raw.n, 0, algo)
+    }
+    if got <= 0 || 16 + got >= raw.n {
+        put_slice(out, raw.d, 0, raw.n)
+        return
+    }
+    put_u64(out, RSHZ_MAGIC())
+    put_u64(out, bor(algo, raw.n << 32))
+    put_slice(out, tmp.d, 0, got)
 }
 
 // The runtime as an archive, for executables

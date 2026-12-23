@@ -1,0 +1,70 @@
+//! endless.rush: programs on which some walk over types or calls once took for ever: each has to be
+//! checked and to run within 10 seconds. What it prints stands in NAME.out.
+//! RUSH = the compiler, build/rush otherwise.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/endless")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let raw_r = env.get("RUSH") ?? "build/rush"
+    let r = if path.is_absolute(raw_r) { raw_r } else { path.join(root, raw_r) }
+    if !fs.is_file(r) {
+        print("endless: no compiler")
+        exit(1)
+    }
+    mut entries = fs.read_dir(path.join(root, "tests/endless"))?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut ok = 0
+    mut bad = 0
+    for e in entries {
+        if e.is_dir || !e.name.ends_with(".rush") { continue }
+        let p = e.path
+        let rel = f"tests/endless/{e.name}"
+        let want_p = p[..p.len() - 5] + ".out"
+        let want = if fs.exists(want_p) { fs.read_text(want_p)? } else { "" }
+        for mode in ["check", "run", "interp"] {
+            mut args = List<str>()
+            let label = match mode {
+                "check" => { args.push("check"); "check" }
+                "run" => { args.push("run"); "run" }
+                _ => { args.push("run"); args.push("--interp"); "run --interp" }
+            }
+            args.push(p)
+            match proc.run(r, args, dir: root, timeout: Duration.from_secs(10), check: false) {
+                Ok(res) => {
+                    let got = res.stdout + res.stderr
+                    if mode != "check" && got != want {
+                        print(f"FAILED {rel}: {label}")
+                        bad += 1
+                    } else if mode == "check" && res.status != 0 {
+                        print(f"FAILED {rel}: {label} ends with {res.status}")
+                        bad += 1
+                    } else {
+                        ok += 1
+                    }
+                }
+                Err(_) => {
+                    print(f"FAILED {rel}: {label} does not end")
+                    bad += 1
+                }
+            }
+        }
+    }
+    print(f"endless: {ok} passed, {bad} failed")
+    if bad > 0 { exit(1) }
+}

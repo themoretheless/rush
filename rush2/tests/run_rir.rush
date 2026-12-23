@@ -1,0 +1,164 @@
+//! run_rir.rush [-j N] [-d DIR] [-s WORD]... TOOL...
+//! Runs every program of tests/rir (or DIR) through each tool as "TOOL run FILE" and compares output
+//! and exit code 0 with the comments at the top of the file.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/rir")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn split_words(s: str) -> List<String> {
+    mut out = List<String>()
+    for w in s.split_whitespace() { out.push(w) }
+    out
+}
+
+fn run_one(root: str, tool_spec: str, file: str, lines_shown: int) -> bool ! Error {
+    let parts = split_words(tool_spec)
+    let bin = parts[0]
+    mut args: List<str> = ["run", file]
+    for i in 1..parts.len() { args.push(parts[i]) }
+    let got = match proc.run(bin, args, dir: root, timeout: Duration.from_secs(30), check: false) {
+        Ok(r) => f"{r.stdout}{r.stderr}exit {r.status}"
+        Err(_) => "exit 127"
+    }
+    let src = fs.read_text(file)?
+    mut want_lines = List<String>()
+    mut last = ""
+    mut trap_any = false
+    mut misuse = ""
+    for l in src.split('\n') {
+        if l.starts_with("; out: ") { want_lines.push(l[7..]) }
+        else if l == "; out:" { want_lines.push("") }
+        else if l.starts_with("; expect: ") { last = f"= {l[10..]}" }
+        else if l.starts_with("; trap: any") { last = "trap"; trap_any = true }
+        else if l.starts_with("; trap: ") {
+            let ws = split_words(l)
+            if ws.len() >= 4 && ws[2] == "kind" { last = f"trap kind {ws[3]}" }
+            else if ws.len() >= 3 { last = f"trap site {ws[2]}" }
+        } else if l.starts_with("; misuse: ") {
+            misuse = l[10..]
+        }
+    }
+    if !misuse.is_empty() {
+        if got.contains(misuse) && got.ends_with("exit 2") { return Ok(true) }
+    } else {
+        if !last.is_empty() { want_lines.push(last) }
+        want_lines.push("exit 0")
+        let want = want_lines.join("\n")
+        if got == want { return Ok(true) }
+        if trap_any {
+            mut norm = List<String>()
+            for gl in got.split('\n') {
+                norm.push(if gl.starts_with("trap ") { "trap" } else { gl })
+            }
+            if norm.join("\n") == want { return Ok(true) }
+        }
+    }
+    print(f"FAILED {tool_spec} : {file}")
+    let wl: List<String> = if !misuse.is_empty() { [f"a message with: {misuse}", "exit 2"] } else { want_lines }
+    let gl = got.split('\n')
+    let mx = wl.len().max(gl.len())
+    mut shown = 0
+    for i in 0..mx {
+        let wv = if i < wl.len() { wl[i] } else { "" }
+        let gv = if i < gl.len() { gl[i] } else { "" }
+        if wv != gv {
+            print(f"  line {i + 1}: want {wv}")
+            print(f"  line {i + 1}: got  {gv}")
+            shown += 1
+            if shown >= lines_shown { break }
+        }
+    }
+    Ok(false)
+}
+
+fn has_skip_word(text: str, skips: [String]) -> bool {
+    if skips.is_empty() { return false }
+    for l in text.split('\n') {
+        if l.starts_with("; needs: ") {
+            let need = l[9..].trim()
+            for s in skips {
+                if need == s { return true }
+            }
+        }
+    }
+    false
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let args = env.args()
+    mut dir = path.join(root, "tests/rir")
+    mut jobs = 4
+    mut skips = List<String>()
+    mut tools = List<String>()
+    mut i = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "-j" && i + 1 < args.len() { jobs = int.parse(args[i + 1]) ?? 4; i += 2 }
+        else if a == "-d" && i + 1 < args.len() {
+            dir = if path.is_absolute(args[i + 1]) { args[i + 1] } else { path.join(root, args[i + 1]) }
+            i += 2
+        } else if a == "-s" && i + 1 < args.len() { skips.push(args[i + 1]); i += 2 }
+        else { tools.push(a); i += 1 }
+    }
+    if tools.is_empty() {
+        eprint("usage: run_rir.rush [-j N] [-d DIR] [-s WORD]... TOOL...")
+        exit(2)
+    }
+    for t in tools {
+        let bin = split_words(t)[0]
+        let full = if path.is_absolute(bin) { bin } else { path.join(root, bin) }
+        if !fs.is_file(full) {
+            let wr = proc.run("which", [bin], check: false)?
+            if wr.status != 0 {
+                print(f"there is no tool {bin}")
+                exit(2)
+            }
+        }
+    }
+    mut files = List<String>()
+    for e in fs.read_dir(dir)? {
+        if !e.is_dir && e.name.ends_with(".rir") {
+            if !has_skip_word(fs.read_text(e.path)?, skips) { files.push(e.path) }
+        }
+    }
+    files.sort()
+    let lines_shown = int.parse(env.get("LINES_SHOWN") ?? "") ?? 8
+    mut status = 0
+    for t in tools {
+        mut bad = false
+        mut pos = 0
+        while pos < files.len() {
+            let end = (pos + jobs).min(files.len())
+            mut tasks = List<Task<bool ! Error>>()
+            for k in pos..end {
+                let r = root
+                let ts = t
+                let fp = files[k]
+                let ls = lines_shown
+                tasks.push(spawn run_one(r, ts, fp, ls))
+            }
+            for tk in tasks {
+                if !tk.join()? { bad = true }
+            }
+            pos = end
+        }
+        let end_msg = if bad { status = 1; "some FAILED" } else { "all right" }
+        print(f"{t}: {files.len()} programs, {end_msg}")
+    }
+    if status != 0 { exit(status) }
+}

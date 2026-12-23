@@ -1,0 +1,1065 @@
+//! Conformance tests of the Rush 2 language: runs tests/lang/SECTION/NAME.rush and compares with what each file promises.
+//!
+//!   rush run.rush [options] [SELECTION ...]
+//!
+//! SELECTION is a section (values), a test (values/let_list), a piece of a name (list), or the number of a chapter or
+//! section of the specification with an `s` in front (s3, s3.4). Without one all tests run.
+//!
+//!   --cmd 'CMD {}'      how a program is run ({} = file). Default: $RUSHC --interp {}, RUSHC = compiler/rushc or $RUSHC
+//!   --test-cmd, --check-cmd, --fmt-cmd   the same for `mode: test`, for notes, and for the canonical text of repairs
+//!   --model             use the reference model in tests/lang/tools/model instead of a compiler
+//!   -j N  --time S      processes (at most 6), seconds for one program (10, 60 for the model)
+//!   -v                  every difference in full     --list  names and rules only     --short  one line
+//!   --spec              table by section of the specification instead of by folder
+
+const USAGE = """
+Conformance tests of the Rush 2 language: runs tests/lang/SECTION/NAME.rush and compares with what each file promises.
+
+  rush tests/lang/run.rush [options] [SELECTION ...]
+
+SELECTION is a section (values), a test (values/let_list), a piece of a name (list), or the number of a chapter or
+section of the specification with an `s` in front (s3, s3.4). Without one all tests run.
+
+  --cmd 'CMD {}'      how a program is run ({} = file). Default: $RUSHC --interp {}, RUSHC = compiler/rushc or $RUSHC
+  --test-cmd, --check-cmd, --fmt-cmd   the same for `mode: test`, for notes, and for the canonical text of repairs
+  --model             use the reference model in tests/lang/tools/model instead of a compiler
+  -j N  --time S      processes (at most 6), seconds for one program (10, 60 for the model)
+  -v                  every difference in full     --list  names and rules only     --short  one line
+  --spec              table by section of the specification instead of by folder
+"""
+
+struct DiagSpec {
+    code: String,
+    file: String,
+    line: int,
+    col: int,
+    piece: String,
+    soft: bool,
+}
+
+struct TrapSpec {
+    kind: String,
+    line: int,
+    piece: String,
+    soft: bool,
+}
+
+struct FixedSpec {
+    line: int,
+    text: String,
+    soft: bool,
+}
+
+struct Test {
+    path: String,
+    name: String,
+    section: String,
+    file: String,
+    lines: List<String>,
+    spec: String,
+    mode: String,
+    open: String?,
+    status: int?,
+    expect: List<String>?,
+    errors: List<DiagSpec>,
+    fixed: List<FixedSpec>,
+    notes: List<DiagSpec>,
+    stderr: List<String>,
+    failed: List<String>,
+    trap: TrapSpec?,
+    allow: List<String>,
+    refused: String?,
+    nonote: List<String>,
+}
+
+struct Diag {
+    code: String,
+    file: String,
+    line: int,
+    col: int,
+    text: String,
+}
+
+struct Opts {
+    cmd: String,
+    test_cmd: String,
+    check_cmd: String,
+    fmt_cmd: String,
+    model: bool,
+    time_s: f64,
+    strict: bool,
+    blind: Map<String, String>,
+    mem_limit: String,
+}
+
+struct RunOut {
+    timed_out: bool,
+    status: int,
+    stdout: String,
+    stderr: String,
+}
+
+struct Verdict {
+    status: String,
+    why: String,
+}
+
+struct RowCount {
+    ok: int = 0,
+    bad: int = 0,
+    open: int = 0,
+    none: int = 0,
+}
+
+fn find_here() -> String {
+    let cwd = env.current_dir()
+    if fs.is_dir(path.join(cwd, "values")) && fs.is_dir(path.join(cwd, "tools/model")) {
+        return cwd
+    }
+    let sub = path.join(cwd, "tests/lang")
+    if fs.is_dir(sub) { return sub }
+    let p = path.parent(cwd)
+    if fs.is_dir(path.join(p, "tests/lang")) { return path.join(p, "tests/lang") }
+    cwd
+}
+
+fn strip_prefix_rel(full: str, base: str) -> String {
+    if let Some(rest) = full.strip_prefix(base) {
+        if let Some(s) = rest.strip_prefix("/") { return s }
+        return rest
+    }
+    full
+}
+
+fn is_test_file(name: str) -> bool {
+    name.ends_with(".rush") || name.ends_with(".r")
+}
+
+fn strip_test_suffix(rel: str) -> String {
+    if let Some(s) = rel.strip_suffix("/main.rush") { return s }
+    if let Some(s) = rel.strip_suffix("/main.r") { return s }
+    if let Some(s) = rel.strip_suffix(".rush") { return s }
+    if let Some(s) = rel.strip_suffix(".r") { return s }
+    rel
+}
+
+fn split_once_char(s: str, ch: char) -> (String, String)? {
+    if let Some((a, b)) = s.split_once(f"{ch}") {
+        return Some((a, b))
+    }
+    None
+}
+
+fn parse_test(p: str, here: str) -> Test ! Error {
+    let rel = strip_prefix_rel(p, here)
+    let name = strip_test_suffix(rel)
+    let section = match name.split_once("/") {
+        Some((a, _)) => a,
+        None => name,
+    }
+    let file = path.file_name(p)
+    let content = fs.read_text(p)?
+    let lines = content.split("\n").map(|s| String.from(s)).collect()
+
+    mut spec = ""
+    mut mode = "run"
+    mut open: String? = None
+    mut status: int? = None
+    mut expect: List<String>? = None
+    mut errors = List<DiagSpec>()
+    mut fixed = List<FixedSpec>()
+    mut notes = List<DiagSpec>()
+    mut stderr = List<String>()
+    mut failed = List<String>()
+    mut trap: TrapSpec? = None
+    mut allow = List<String>()
+    mut refused: String? = None
+    mut nonote = List<String>()
+    mut saw_non_comment = false
+
+    let re_trap = Regex.new("^([A-Za-z0-9_]+) at ([0-9]+)(\\??)(?::\\s*(.*))?$")?
+    let re_diag = Regex.new("^([EN][0-9]*) at (?:([A-Za-z0-9_/]+\\.rush):)?([0-9]+)(?::([0-9]+))?(\\??)(?::\\s*(.*))?$")?
+    let re_fixed = Regex.new("^([0-9]+)(\\??):(?: (.*))?$")?
+
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if !l.starts_with("//!") {
+            saw_non_comment = true
+            break
+        }
+        let t = if let Some(s) = l.strip_prefix("//! ") { s } else { l.strip_prefix("//!") ?? "" }
+        if t.starts_with("|") {
+            let line_txt = if let Some(s) = t.strip_prefix("| ") { s } else { t.strip_prefix("|") ?? "" }
+            match mut expect {
+                Some(xs) => xs.push(line_txt),
+                None => return Err(f"{p}:{i + 1}: a line of output without `expect:`"),
+            }
+            continue
+        }
+        let (k, v_raw) = match split_once_char(t, ':') {
+            Some((a, b)) => (a, b),
+            None => (String.from(t), String.from("")),
+        }
+        let v = v_raw.trim()
+        if k == "expect" {
+            mut xs = List<String>()
+            if !v.is_empty() { xs.push(v) }
+            expect = Some(xs)
+        } else if k == "spec" {
+            spec = v
+        } else if k == "mode" {
+            mode = v
+        } else if k == "open" {
+            open = Some(v)
+        } else if k == "status" {
+            status = Some(int.parse(v)?)
+        } else if k == "stderr" {
+            stderr.push(v)
+        } else if k == "allow" {
+            allow.push(v)
+        } else if k == "refused" {
+            refused = Some(v)
+        } else if k == "nonote" {
+            nonote.push(v)
+        } else if k == "failed" {
+            failed.push(v)
+        } else if k == "trap" {
+            let Some(m) = re_trap.find(v) else {
+                return Err(f"{p}:{i + 1}: {v}")
+            }
+            let kind = m.groups[0] ?? ""
+            let ln = int.parse(m.groups[1] ?? "0")?
+            let soft = (m.groups[2] ?? "") == "?"
+            let piece = m.groups[3] ?? ""
+            trap = Some(TrapSpec(kind: kind, line: ln, piece: piece, soft: soft))
+        } else if k == "error" || k == "note" {
+            let Some(m) = re_diag.find(v) else {
+                return Err(f"{p}:{i + 1}: {v}")
+            }
+            let code = m.groups[0] ?? ""
+            let fl = m.groups[1] ?? ""
+            let ln = int.parse(m.groups[2] ?? "0")?
+            let col_s = m.groups[3] ?? ""
+            let col = if col_s.is_empty() { 0 } else { int.parse(col_s)? }
+            let soft = (m.groups[4] ?? "") == "?"
+            let piece = m.groups[5] ?? ""
+            let ds = DiagSpec(code: code, file: fl, line: ln, col: col, piece: piece, soft: soft)
+            if k == "error" { errors.push(ds) } else { notes.push(ds) }
+        } else if k == "fixed" {
+            let Some(m) = re_fixed.find(v) else {
+                return Err(f"{p}:{i + 1}: {v}")
+            }
+            let ln = int.parse(m.groups[0] ?? "0")?
+            let soft = (m.groups[1] ?? "") == "?"
+            let txt = m.groups[2] ?? ""
+            fixed.push(FixedSpec(line: ln, text: txt, soft: soft))
+        } else {
+            return Err(f"{p}:{i + 1}: unknown word {k}")
+        }
+    }
+    if !saw_non_comment {
+        return Err(f"{p}:1: no program")
+    }
+    if expect.is_none() && trap.is_none() && errors.is_empty() && mode == "run" && status.is_none() && refused.is_none() {
+        return Err(f"{p}:1: nothing is expected")
+    }
+    Ok(Test(
+        path: p, name: name, section: section, file: file, lines: lines,
+        spec: spec, mode: mode, open: open, status: status, expect: expect,
+        errors: errors, fixed: fixed, notes: notes, stderr: stderr, failed: failed,
+        trap: trap, allow: allow, refused: refused, nonote: nonote,
+    ))
+}
+
+fn collect_tests_in(dir: str, here: str, mut out: List<Test>) ! Error {
+    let entries = fs.read_dir(dir)?
+    mut has_main_rush = false
+    mut has_main_r = false
+    for e in entries {
+        if !e.is_dir {
+            if e.name == "main.rush" { has_main_rush = true }
+            else if e.name == "main.r" { has_main_r = true }
+        }
+    }
+    if dir != here && (has_main_rush || has_main_r) {
+        let mp = path.join(dir, if has_main_rush { "main.rush" } else { "main.r" })
+        out.push(parse_test(mp, here)?)
+        return
+    }
+    for e in entries {
+        if e.is_dir {
+            if dir == here && e.name == "tools" { continue }
+            collect_tests_in(e.path, here, mut out)?
+        } else if dir != here && is_test_file(e.name) {
+            out.push(parse_test(e.path, here)?)
+        }
+    }
+}
+
+fn load_tests(here: str) -> List<Test> ! Error {
+    mut out = List<Test>()
+    collect_tests_in(here, here, mut out)?
+    out.sort_by(|a, b| a.name < b.name)
+    Ok(out)
+}
+
+fn strip_sel(raw: str) -> String {
+    mut s = raw
+    if let Some(idx) = s.find("tests/lang/") {
+        s = s.slice(idx + "tests/lang/".len())
+    }
+    s = strip_test_suffix(s)
+    trim_trailing_slashes(s)
+}
+
+fn trim_trailing_slashes(s: str) -> String {
+    mut cur = s
+    while let Some(r) = cur.strip_suffix("/") { cur = r }
+    cur
+}
+
+fn chosen(t: Test, sel: [String], sections: Set<String>, re_spec: Regex, re_nums: Regex) -> bool {
+    if sel.is_empty() { return true }
+    for raw in sel {
+        mut s = raw
+        if let Some(idx) = s.find("tests/lang/") {
+            s = s.slice(idx + "tests/lang/".len())
+        }
+        s = trim_trailing_slashes(strip_test_suffix(s))
+        if let Some(m) = re_spec.find(s) {
+            let want = m.groups[0] ?? ""
+            let first = match t.spec.split_once(" ") {
+                Some((a, _)) => a,
+                None => t.spec,
+            }
+            for nm in re_nums.find_all(first) {
+                if nm.text == want || nm.text.starts_with(want + ".") {
+                    return true
+                }
+            }
+        } else {
+            let rest = match t.name.split_once("/") {
+                Some((_, b)) => b,
+                None => t.name,
+            }
+            if s == t.section || s == t.name || (!s.contains("/") && !sections.contains(s) && rest.contains(s)) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn shell_split(cmd: str) -> List<String> {
+    mut out = List<String>()
+    mut buf = ""
+    mut in_tok = false
+    mut quote = '\0'
+    let chars = cmd.chars().collect()
+    mut i = 0
+    while i < chars.len() {
+        let c = chars[i]
+        if quote == '\'' {
+            if c == '\'' { quote = '\0' } else { buf.push(c) }
+        } else if quote == '"' {
+            if c == '"' {
+                quote = '\0'
+            } else if c == '\\' && i + 1 < chars.len() {
+                i += 1
+                let nx = chars[i]
+                if nx == '"' || nx == '\\' || nx == '$' || nx == '`' {
+                    buf.push(nx)
+                } else {
+                    buf.push('\\')
+                    buf.push(nx)
+                }
+            } else {
+                buf.push(c)
+            }
+        } else {
+            if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+                if in_tok {
+                    out.push(buf)
+                    buf = ""
+                    in_tok = false
+                }
+            } else if c == '\'' || c == '"' {
+                quote = c
+                in_tok = true
+            } else if c == '\\' && i + 1 < chars.len() {
+                i += 1
+                buf.push(chars[i])
+                in_tok = true
+            } else {
+                buf.push(c)
+                in_tok = true
+            }
+        }
+        i += 1
+    }
+    if in_tok { out.push(buf) }
+    out
+}
+
+fn shell_quote(s: str) -> String {
+    if s.is_empty() { return "''" }
+    mut plain = true
+    for c in s.chars() {
+        if !(c.is_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '/' || c == ':' || c == '=' || c == '@' || c == '+' || c == ',') {
+            plain = false
+            break
+        }
+    }
+    if plain { return s }
+    "'" + s.replace("'", "'\"'\"'") + "'"
+}
+
+fn py_repr_str(s: str) -> String {
+    let has_sq = s.contains("'")
+    let has_dq = s.contains("\"")
+    let q = if has_sq && !has_dq { "\"" } else { "'" }
+    mut out = q
+    for c in s.chars() {
+        if c == '\\' { out += "\\\\" }
+        else if c == '\n' { out += "\\n" }
+        else if c == '\r' { out += "\\r" }
+        else if c == '\t' { out += "\\t" }
+        else if q == "'" && c == '\'' { out += "\\'" }
+        else if q == "\"" && c == '"' { out += "\\\"" }
+        else { out.push(c) }
+    }
+    out + q
+}
+
+fn run_cmd(cmd: str, target_path: str, limit: f64, mem_limit: str) -> RunOut ! Error {
+    let raw_args = shell_split(cmd)
+    if raw_args.is_empty() {
+        return Err("empty command")
+    }
+    mut args = List<str>()
+    args.push("LC_ALL=C.UTF-8")
+    args.push("TERM=dumb")
+    args.push("NO_COLOR=1")
+    args.push(f"RUSH_MEMORY_MB={mem_limit}")
+    for a in raw_args {
+        if a == "{}" { args.push(target_path) }
+        else { args.push(a.replace("{}", target_path)) }
+    }
+    let dur = Duration.from_nanos(int(limit * 1e9))
+    match proc.run("/usr/bin/env", args, timeout: dur, check: false) {
+        Ok(r) => Ok(RunOut(timed_out: false, status: r.status, stdout: r.stdout, stderr: r.stderr)),
+        Err(e) => {
+            if e.kind == Timeout {
+                Ok(RunOut(timed_out: true, status: -1, stdout: "", stderr: e.text))
+            } else {
+                Err(f"cannot start {raw_args[0]}: {e.text}")
+            }
+        }
+    }
+}
+
+fn j_str_opt(j: Json, k: str) -> String? {
+    match j.get(k) {
+        Some(x) => match x.as_str() { Some(s) => Some(s), None => None },
+        None => None,
+    }
+}
+
+fn walk_diag_json(j: Json, re_at: Regex, mut out: List<Diag>) {
+    if let (Some(code), Some(at)) = (j_str_opt(j, "code"), j_str_opt(j, "at")) {
+        if let Some(m) = re_at.find(at) {
+            let fl = m.groups[0] ?? ""
+            let ln = int.parse(m.groups[1] ?? "0").ok() ?? 0
+            let col = int.parse(m.groups[2] ?? "0").ok() ?? 0
+            let msg = j_str_opt(j, "msg") ?? ""
+            out.push(Diag(code: code, file: fl, line: ln, col: col, text: msg))
+        }
+    }
+    for (_, v) in j.items() {
+        walk_diag_json(v, re_at, mut out)
+    }
+    if let Some(arr) = j.as_array() {
+        for x in arr {
+            walk_diag_json(x, re_at, mut out)
+        }
+    }
+}
+
+fn parse_diags(text: str) -> List<Diag> {
+    mut out = List<Diag>()
+    let re_at = Regex.new("([A-Za-z0-9_/.-]+\\.rush)?:?([0-9]+):([0-9]+)")
+    let re_code = Regex.new("\\b([EN][0-9]{1,4})\\b")
+    let re_place = Regex.new("([A-Za-z0-9_/.-]+\\.rush):([0-9]+):([0-9]+)")
+    let re_head = Regex.new("^(error|note|warning|trap)\\b")
+    let (Ok(ra), Ok(rc), Ok(rp), Ok(rh)) = (re_at, re_code, re_place, re_head) else {
+        return out
+    }
+    let ls = text.split("\n").map(|s| s).collect()
+    for i in 0..ls.len() {
+        let l = ls[i]
+        if ((l.starts_with("{") && l.ends_with("}")) || (l.starts_with("[") && l.ends_with("]"))) && l.contains("\"code\"") {
+            if let Ok(j) = json.parse<Json>(l) {
+                walk_diag_json(j, ra, mut out)
+                continue
+            }
+        }
+        let Some(mc) = rc.find(l) else { continue }
+        let code = mc.groups[0] ?? ""
+        let end_j = (i + 4).min(ls.len())
+        for j in i..end_j {
+            if j > i && rc.is_match(ls[j]) { break }
+            if let Some(mp) = rp.find(ls[j]) {
+                let fl = mp.groups[0] ?? ""
+                let ln = int.parse(mp.groups[1] ?? "0").ok() ?? 0
+                let col = int.parse(mp.groups[2] ?? "0").ok() ?? 0
+                mut end_w = i + 1
+                while end_w < ls.len() && !rh.is_match(ls[end_w]) { end_w += 1 }
+                mut body = List<str>()
+                for k in i..end_w { body.push(ls[k]) }
+                out.push(Diag(code: code, file: fl, line: ln, col: col, text: body.join("\n")))
+                break
+            }
+        }
+    }
+    out
+}
+
+fn norm_code(s: str) -> String {
+    if s.len() == 4 && s.starts_with("E") {
+        let rest = s.slice(1)
+        mut all_dig = true
+        for c in rest.chars() { if !c.is_digit() { all_dig = false } }
+        if all_dig { return "E0" + rest }
+    }
+    s
+}
+
+fn same_code(have: str, want: str) -> bool {
+    let a = norm_code(have)
+    let b = norm_code(want)
+    if b.len() == 5 { a == b } else { a.starts_with(b) }
+}
+
+fn show_lines(xs: [str], n: int = 12) -> List<String> {
+    mut out = List<String>()
+    let lim = xs.len().min(n)
+    for i in 0..lim { out.push("    | " + xs[i]) }
+    if xs.len() > n { out.push(f"    … {xs.len() - n} more lines") }
+    out
+}
+
+fn regex_escape(s: str) -> String {
+    mut out = ""
+    for c in s.chars() {
+        if ".^$*+?{}[]\\|()".contains(f"{c}") { out.push('\\') }
+        out.push(c)
+    }
+    out
+}
+
+fn judge(t: Test, o: Opts) -> Verdict {
+    mut cmd = if t.mode == "test" { o.test_cmd } else if t.mode == "check" { o.check_cmd } else { o.cmd }
+    if !t.allow.is_empty() && !o.model {
+        mut allows = List<String>()
+        for a in t.allow { allows.push("--allow " + shell_quote(a)) }
+        cmd = cmd.replace("{}", allows.join(" ") + " {}")
+    }
+    mut target = t.path
+    mut tmp_path: String? = None
+    if o.model {
+        if !t.allow.is_empty() || t.refused.is_some() {
+            return Verdict(status: "none", why: "the model has no rights")
+        }
+        if t.mode == "check" && t.errors.is_empty() {
+            return Verdict(status: "none", why: "only messages are expected")
+        }
+        if let Some(reason) = o.blind.get(t.name) {
+            if !reason.starts_with("?") {
+                return Verdict(status: "none", why: reason)
+            }
+        }
+        if t.mode == "test" { cmd += " --test" }
+        cmd += " --asks"
+        if !t.fixed.is_empty() {
+            mut ls = t.lines
+            for fx in t.fixed {
+                if fx.line >= 1 && fx.line <= ls.len() {
+                    ls[fx.line - 1] = fx.text
+                }
+            }
+            if let Ok(td) = fs.temp_dir() {
+                let tp = path.join(td, t.file)
+                if fs.write_text(tp, ls.join("\n")).is_ok() {
+                    target = tp
+                    tmp_path = Some(td)
+                }
+            }
+        }
+    }
+    let rr = run_cmd(cmd, target, o.time_s, o.mem_limit)
+    if let Some(td) = tmp_path { let _ = fs.remove(td, all: true) }
+    let r = match rr {
+        Ok(x) => x,
+        Err(e) => return Verdict(status: "bad", why: e.text),
+    }
+    let st = r.status
+    let out = r.stdout
+    mut err = r.stderr
+    mut why = List<String>()
+
+    if o.model {
+        mut asks = List<String>()
+        mut kept_err = List<str>()
+        for l in err.split("\n") {
+            if l.starts_with("ask ") || l.contains("does not decide") { asks.push(l) }
+            if !l.starts_with("ask ") { kept_err.push(l) }
+        }
+        err = kept_err.join("\n")
+        if st == 3 {
+            let last_ask = if asks.is_empty() { "" } else { asks[^1] }
+            why.push("the model: " + last_ask)
+            return Verdict(status: if t.open.is_some() { "open" } else { "bad" }, why: why.join("\n"))
+        }
+        let calm = o.blind.get(t.name) ?? ""
+        if calm.starts_with("?") {
+            let piece = calm.slice(1).trim()
+            mut filtered = List<String>()
+            for a in asks {
+                if !a.contains(piece) { filtered.push(a) }
+            }
+            asks = filtered
+        }
+        if !asks.is_empty() && t.open.is_none() && t.errors.is_empty() {
+            mut qset = Set<String>()
+            for a in asks {
+                if let Some((_, rhs)) = a.split_once(": ") { qset.insert(rhs) }
+            }
+            mut qlist = List<String>()
+            for q in qset { qlist.push(q) }
+            qlist.sort()
+            why.push("open questions: " + qlist.join("; "))
+        }
+    }
+
+    if r.timed_out {
+        why.push(f"no end after {o.time_s} seconds")
+    } else if st < 0 || st == 70 || (st >= 128 && st < 160) {
+        why.push(f"crash: status {st}")
+        let els = err.trim().split("\n").collect()
+        let start = if els.len() > 8 { els.len() - 8 } else { 0 }
+        for s in show_lines(els[start..]) { why.push(s) }
+    } else if let Some(ref_msg) = t.refused {
+        let want_st = match t.status { Some(s) => s, None => 1 }
+        if st != want_st || !out.trim().is_empty() || !err.contains(ref_msg) {
+            why.push(f"it has to be refused before it runs, with {py_repr_str(ref_msg)} in the message; status {st}, output {py_repr_str(out.slice(0, 80))}")
+            for s in show_lines(err.trim().split("\n").collect()) { why.push(s) }
+        }
+    } else if !t.errors.is_empty() {
+        mut ds = List<Diag>()
+        for d in parse_diags(err + "\n" + out) {
+            if d.code.starts_with("E") { ds.push(d) }
+        }
+        if o.model && (st == 0 || st == 1 || st == 101) {
+            return Verdict(status: "none", why: "found only by the compiler")
+        }
+        if st == 0 || st == 101 {
+            why.push(f"accepted, status {st}; expected {t.errors[0].code} at line {t.errors[0].line}")
+        }
+        for e in t.errors {
+            mut hits = List<Diag>()
+            for d in ds {
+                if (d.line == e.line || e.soft) && same_code(d.code, e.code) && (e.file.is_empty() || (!d.file.is_empty() && d.file.ends_with(e.file))) {
+                    hits.push(d)
+                }
+            }
+            if hits.is_empty() && st != 0 && st != 101 {
+                mut found_s = List<String>()
+                for d in ds { found_s.push(f"{d.code} at {d.line}:{d.col}") }
+                let fd = if found_s.is_empty() { "no message with code and place" } else { found_s.join(", ") }
+                why.push(f"expected {e.code} at {e.line}:{e.col}, found {fd}")
+            } else if !hits.is_empty() && !e.piece.is_empty() && !o.model {
+                mut joined = List<str>()
+                for h in hits { joined.push(h.text) }
+                if !joined.join("\n").contains(e.piece) {
+                    why.push(f"the message at line {e.line} does not say {py_repr_str(e.piece)}")
+                }
+            } else if !hits.is_empty() && o.strict {
+                mut col_ok = false
+                for h in hits { if h.col == e.col { col_ok = true } }
+                if !col_ok {
+                    why.push(f"{e.code}: column {e.col} expected, found {hits[0].col}")
+                }
+            }
+        }
+        mut any_soft = false
+        for e in t.errors { if e.soft { any_soft = true } }
+        mut extra = List<String>()
+        for d in ds {
+            if any_soft { break }
+            mut matched_line = false
+            for e in t.errors { if d.line == e.line { matched_line = true } }
+            if !matched_line { extra.push(f"{d.code} at {d.line}:{d.col}") }
+        }
+        if !extra.is_empty() && why.is_empty() {
+            why.push("other errors too: " + extra.join(", "))
+        }
+        if !why.is_empty() {
+            for s in show_lines(err.trim().split("\n").collect()) { why.push(s) }
+        }
+    } else {
+        let want = t.expect ?? []
+        mut have = out.split("\n").collect()
+        if !have.is_empty() && have[^1].is_empty() {
+            let _ = have.pop()
+        }
+        mut expected_status = match t.status {
+            Some(s) => s,
+            None => if t.trap.is_some() { 101 } else { 0 },
+        }
+        if t.mode == "test" {
+            let both = out + err
+            for f in t.failed {
+                if !both.contains(f) {
+                    why.push(f"the failure of {py_repr_str(f)} is not reported")
+                }
+            }
+            expected_status = match t.status {
+                Some(s) => s,
+                None => if !t.failed.is_empty() { 1 } else { 0 },
+            }
+        } else if t.expect.is_some() && t.mode == "run" {
+            mut same = have.len() == want.len()
+            if same {
+                for i in 0..have.len() {
+                    if have[i] != want[i] { same = false; break }
+                }
+            }
+            if !same {
+                why.push("output:")
+                let n = have.len().max(want.len())
+                for i in 0..n {
+                    let a: str? = if i < want.len() { Some(want[i]) } else { None }
+                    let b: str? = if i < have.len() { Some(have[i]) } else { None }
+                    if a != b {
+                        let as_ = match a { Some(x) => py_repr_str(x), None => "nothing" }
+                        let bs_ = match b { Some(x) => py_repr_str(x), None => "nothing" }
+                        why.push(f"    line {i + 1}: expected {as_}")
+                        why.push(f"    line {i + 1}: found    {bs_}")
+                        if why.len() > 9 {
+                            why.push("    …")
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        if st != expected_status {
+            why.push(f"status {st}, expected {expected_status}")
+            for s in show_lines(err.trim().split("\n").collect()) { why.push(s) }
+        }
+        if let Some(tr) = t.trap {
+            if st == 101 {
+                let m_arrow = match Regex.new("-->\\s*(\\S*?):([0-9]+)") {
+                    Ok(rx) => rx.find(err),
+                    Err(_) => None,
+                }
+                let m_file = match Regex.new("(\\S+\\.rush):([0-9]+)") {
+                    Ok(rx) => rx.find(err),
+                    Err(_) => None,
+                }
+                let found_line_s = match m_arrow {
+                    Some(m) => m.groups[1] ?? "?",
+                    None => match m_file {
+                        Some(m) => m.groups[1] ?? "?",
+                        None => "?",
+                    },
+                }
+                let here_pat = regex_escape(path.file_name(t.path)) + f":{tr.line}\\b"
+                let here = match Regex.new(here_pat) {
+                    Ok(rx) => rx.is_match(err),
+                    Err(_) => false,
+                }
+                let line_matches = match int.parse(found_line_s) {
+                    Ok(n) => n == tr.line,
+                    Err(_) => false,
+                }
+                if !here && !line_matches && (!tr.soft || o.strict) {
+                    why.push(f"trap at line {found_line_s}, expected {tr.line}")
+                }
+                if !tr.piece.is_empty() && !err.contains(tr.piece) {
+                    why.push(f"the message does not say {py_repr_str(tr.piece)}")
+                    for s in show_lines(err.trim().split("\n").collect()) { why.push(s) }
+                }
+                if let Ok(rk) = Regex.new("kind ([A-Za-z0-9_]+)") {
+                    if let Some(mk) = rk.find(err) {
+                        let got_k = mk.groups[0] ?? ""
+                        if tr.kind != "any" && got_k != tr.kind {
+                            why.push(f"kind {got_k}, expected {tr.kind}")
+                        }
+                    }
+                }
+            }
+        }
+        for p in t.stderr {
+            if !err.contains(p) {
+                why.push(f"standard error does not say {py_repr_str(p)}")
+                for s in show_lines(err.trim().split("\n").collect()) { why.push(s) }
+            }
+        }
+        if (!t.notes.is_empty() || !t.nonote.is_empty()) && !o.model && !o.check_cmd.is_empty() {
+            if let Ok(cr) = run_cmd(o.check_cmd, t.path, o.time_s, o.mem_limit) {
+                let ds = parse_diags(cr.stdout + "\n" + cr.stderr)
+                for code in t.nonote {
+                    for d in ds {
+                        if d.code.starts_with(code) {
+                            why.push(f"the note {d.code} at line {d.line} should not be there")
+                        }
+                    }
+                }
+                for nt in t.notes {
+                    mut found = false
+                    for d in ds {
+                        if d.code.starts_with(nt.code) && d.line == nt.line { found = true; break }
+                    }
+                    if !found {
+                        why.push(f"the note {nt.code} at line {nt.line} is missing")
+                    }
+                }
+            }
+        }
+        if !t.fixed.is_empty() && !o.model && !o.fmt_cmd.is_empty() {
+            if let Ok(fr) = run_cmd(o.fmt_cmd, t.path, o.time_s, o.mem_limit) {
+                mut ls = Set<String>()
+                for x in fr.stdout.split("\n") { ls.insert(x.trim()) }
+                for fx in t.fixed {
+                    let want_line = fx.text.trim()
+                    if !want_line.is_empty() && !fx.soft && !ls.contains(want_line) {
+                        why.push(f"the canonical text of line {fx.line} is not {py_repr_str(want_line)}")
+                    }
+                }
+            }
+        }
+    }
+
+    if why.is_empty() {
+        Verdict(status: "ok", why: "")
+    } else {
+        Verdict(status: if t.open.is_some() { "open" } else { "bad" }, why: why.join("\n"))
+    }
+}
+
+fn load_blind(model_dir: str) -> Map<String, String> ! Error {
+    mut out = Map<String, String>()
+    let p = path.join(model_dir, "blind.txt")
+    if !fs.is_file(p) { return Ok(out) }
+    for l in fs.read_text(p)?.split("\n") {
+        if l.is_empty() || l.starts_with("#") { continue }
+        if let Some((k, v)) = l.split_once(" ") {
+            out[k] = v
+        }
+    }
+    Ok(out)
+}
+
+fn chapter_of(spec: str) -> String {
+    mut digits = ""
+    for c in spec.chars() {
+        if c.is_digit() { digits.push(c) } else { break }
+    }
+    "chapter " + digits
+}
+
+fn main() ! Error {
+    let here = find_here()
+    let top = path.parent(path.parent(here))
+    let model_dir = path.join(here, "tools/model")
+
+    mut cmd_opt: String? = None
+    mut test_opt: String? = None
+    mut check_opt: String? = None
+    mut fmt_opt: String? = None
+    mut model_mode = false
+    mut time_opt: f64? = None
+    mut strict = false
+    mut verbose = false
+    mut short = false
+    mut listing = false
+    mut by_spec = false
+    mut j = 6
+    mut sel = List<String>()
+
+    let argv = env.args()
+    mut i = 0
+    while i < argv.len() {
+        let a = argv[i]
+        if a == "--cmd" || a == "--test-cmd" || a == "--check-cmd" || a == "--fmt-cmd" || a == "--time" || a == "-j" {
+            if i + 1 >= argv.len() {
+                eprint(f"{a} needs a value")
+                exit(1)
+            }
+            let v = argv[i + 1]
+            i += 2
+            if a == "-j" {
+                j = int.parse(v)?.clamp(1, 6)
+            } else if a == "--time" {
+                time_opt = Some(f64.parse(v)?)
+            } else {
+                let norm = if v.contains("{}") { v } else { v + " {}" }
+                if a == "--cmd" { cmd_opt = Some(norm) }
+                else if a == "--test-cmd" { test_opt = Some(norm) }
+                else if a == "--check-cmd" { check_opt = Some(norm) }
+                else if a == "--fmt-cmd" { fmt_opt = Some(norm) }
+            }
+        } else if a == "--model" {
+            model_mode = true
+            i += 1
+        } else if a == "-v" {
+            verbose = true
+            i += 1
+        } else if a == "--short" {
+            short = true
+            i += 1
+        } else if a == "--strict" {
+            strict = true
+            i += 1
+        } else if a == "--list" {
+            listing = true
+            i += 1
+        } else if a == "--spec" {
+            by_spec = true
+            i += 1
+        } else if a == "-h" || a == "--help" {
+            print(USAGE, end: "")
+            exit(0)
+        } else if a.starts_with("-") {
+            eprint(f"unknown option {a}; see --help")
+            exit(1)
+        } else {
+            sel.push(a)
+            i += 1
+        }
+    }
+
+    let all_ts = load_tests(here)?
+    mut sections = Set<String>()
+    for t in all_ts { sections.insert(t.section) }
+    let re_spec = Regex.new("^s([0-9][0-9.]*)$")?
+    let re_nums = Regex.new("[0-9]+(?:\\.[0-9]+)*")?
+    mut ts = List<Test>()
+    for t in all_ts {
+        if chosen(t, sel, sections, re_spec, re_nums) { ts.push(t) }
+    }
+
+    if listing {
+        for t in ts {
+            let extra = match t.open { Some(op) => f"  (open: {op})", None => "" }
+            print(f"{t.name:<44} {t.spec}{extra}")
+        }
+        print(f"{ts.len()} tests")
+        exit(0)
+    }
+    if ts.is_empty() {
+        eprint(f"no test fits {sel.join(" ")}")
+        exit(1)
+    }
+
+    mut blind = Map<String, String>()
+    mut cmd = ""
+    mut test_cmd = ""
+    mut check_cmd = ""
+    mut fmt_cmd = fmt_opt ?? ""
+    mut time_s = time_opt ?? 10.0
+
+    if model_mode {
+        time_s = time_opt ?? 60.0
+        blind = load_blind(model_dir)?
+        let rush_bin = path.join(top, "build/rush")
+        let model_cmd = f"{shell_quote(rush_bin)} --allow fs.read {shell_quote(model_dir)} {{}}"
+        cmd = model_cmd
+        test_cmd = model_cmd
+        check_cmd = model_cmd
+    } else {
+        let rushc = env.get("RUSHC") ?? path.join(top, "compiler/rushc")
+        cmd = match cmd_opt {
+            Some(c) => c,
+            None => {
+                if !fs.is_file(rushc) {
+                    eprint(f"no compiler at {rushc}: set RUSHC, give --cmd, or use --model")
+                    exit(1)
+                }
+                shell_quote(rushc) + " --interp {}"
+            }
+        }
+        let toks = shell_split(cmd)
+        let first = if toks.is_empty() { rushc } else { toks[0] }
+        test_cmd = test_opt ?? (shell_quote(first) + " --test {}")
+        check_cmd = check_opt ?? (shell_quote(first) + " --check {}")
+    }
+
+    let mem_limit = env.get("RUSH_MEMORY_MB") ?? "1024"
+    let opts = Opts(
+        cmd: cmd, test_cmd: test_cmd, check_cmd: check_cmd, fmt_cmd: fmt_cmd,
+        model: model_mode, time_s: time_s, strict: strict, blind: blind, mem_limit: mem_limit,
+    )
+
+    mut rs = List<Verdict>()
+    mut pos = 0
+    while pos < ts.len() {
+        let end = (pos + j).min(ts.len())
+        mut tasks = List<Task<Verdict>>()
+        for k in pos..end {
+            let tk = ts[k]
+            let oo = opts
+            tasks.push(spawn judge(tk, oo))
+        }
+        for task in tasks {
+            rs.push(task.join())
+        }
+        pos = end
+    }
+
+    mut rows = Map<String, RowCount>()
+    mut row_order = List<String>()
+    mut bad = 0
+    mut total_ok = 0
+    mut total_bad = 0
+    mut total_open = 0
+    mut total_none = 0
+
+    for idx in 0..ts.len() {
+        let t = ts[idx]
+        let v = rs[idx]
+        let k = if by_spec { chapter_of(t.spec) } else { t.section }
+        if !rows.contains(k) { row_order.push(k) }
+        let r = mut rows.entry(k, RowCount())
+        if v.status == "ok" { r.ok += 1; total_ok += 1 }
+        else if v.status == "bad" { r.bad += 1; total_bad += 1 }
+        else if v.status == "open" { r.open += 1; total_open += 1 }
+        else { r.none += 1; total_none += 1 }
+
+        if v.status == "bad" {
+            bad += 1
+            if !short {
+                print(f"FAILED {t.name}   ({t.spec})")
+                let ls = v.why.split("\n").collect()
+                let lim = if verbose { ls.len() } else { ls.len().min(10) }
+                for li in 0..lim { print("  " + ls[li]) }
+            }
+        } else if v.status == "open" && verbose {
+            print(f"open {t.name}   ({t.open ?? ""})  {t.spec}\n  {v.why.replace("\n", "\n  ")}")
+        }
+    }
+
+    if !short {
+        print(f"{"section":<16} {"tests":>6} {"passed":>6} {"failed":>6} {"open":>6}")
+        for k in row_order {
+            let r = rows[k]
+            let tot = r.ok + r.bad + r.open + r.none
+            let extra = if r.none > 0 { f"   ({r.none} not judged)" } else { "" }
+            print(f"{k:<16} {tot:>6} {r.ok:>6} {r.bad:>6} {r.open:>6}{extra}")
+        }
+    }
+    let extra_tot = if total_none > 0 { f", {total_none} for the compiler only" } else { "" }
+    print(f"lang: {ts.len()} tests, {total_ok} passed, {total_bad} failed, {total_open} differ where the specification is open{extra_tot}")
+    exit(if bad > 0 { 1 } else { 0 })
+}

@@ -1,0 +1,72 @@
+//! stdlist.rush: messages about the whole library, bodies included, each with its line of source. Reads only.
+
+fn find_root() -> String {
+    mut d = env.current_dir()
+    for _ in 0..6 {
+        if fs.is_file(path.join(d, "std/fs.rush")) { return d }
+        let p = path.parent(d)
+        if p == d { break }
+        d = p
+    }
+    env.current_dir()
+}
+
+fn collect_std(root: str) -> List<String> ! Error {
+    let std_dir = path.join(root, "std")
+    let entries = fs.walk(std_dir)?
+    mut files = List<String>()
+    let prefix = if root.ends_with("/") { root } else { f"{root}/" }
+    for e in entries {
+        if e.is_file() && e.path.ends_with(".rush") {
+            let rel = if e.path.starts_with(prefix) { e.path[prefix.len()..] } else { e.path }
+            files.push(rel)
+        }
+    }
+    files.sort()
+    files
+}
+
+fn trunc(s: str, n: int) -> str {
+    if s.len() <= n { return s }
+    let b = s.bytes()
+    mut i = n
+    while i > 0 && (b[i] & 0xc0) == 0x80 { i -= 1 }
+    s[..i]
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let files = collect_std(root)?
+    let checker = path.join(root, "build/checktest")
+    mut cmd_args = List<str>()
+    cmd_args.push("-m")
+    cmd_args.push("-l")
+    for sf in files { cmd_args.push(sf) }
+    let r = proc.run(checker, cmd_args, dir: root, timeout: Duration.from_secs(60), check: false)?
+    mut errs = List<String>()
+    for line in r.stdout.lines() {
+        if line.starts_with("error") { errs.push(line) }
+    }
+    print(f"{errs.len()} messages")
+    mut cache = Map<String, List<String>>()
+    for l in errs {
+        let Some((_, r1)) = l.split_once(" ") else { continue }
+        let Some((code, r2)) = r1.split_once(" ") else { continue }
+        let Some((at, text)) = r2.split_once(" ") else { continue }
+        let loc = at.split(":").collect()
+        if loc.len() < 2 { continue }
+        let f = loc[0]
+        let ln = int.parse(loc[1])?
+        if !cache.contains(f) {
+            let content = fs.read_text(path.join(root, f))?
+            mut ls = List<String>()
+            for s in content.split("\n") { ls.push(s) }
+            cache[f] = ls
+        }
+        let ls = cache[f]
+        let src_line = if ln >= 1 && ln <= ls.len() { ls[ln - 1].trim() } else { "" }
+        let t_show = trunc(text, 110)
+        let s_show = trunc(src_line, 150)
+        print(f"{code} {at} {t_show} | {s_show}")
+    }
+}

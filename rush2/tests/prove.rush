@@ -1,0 +1,154 @@
+//! prove.rush: tests of the proof engine, in both builds of the compiler: statements with expected
+//! outcomes, twice with a store of certificates, and random tests with fixed numbers.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/prove")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn build_custom(root: str, out: str, files: [String], log_p: str) -> bool ! Error {
+    let rush = path.join(root, "build/rush")
+    mut margs: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "custom", out, "--"]
+    for f in files { margs.push(f) }
+    let mr = proc.run(rush, margs, dir: root, check: false)?
+    fs.write_text(log_p, mr.stdout + mr.stderr)?
+    Ok(mr.status == 0)
+}
+
+fn run_fuzz_pair(root: str, kind: str, seed: str, n1: str, n2: str) -> (bool, String) ! Error {
+    let f1 = path.join(root, "build/provefuzz")
+    let f2 = path.join(root, "build/provefuzz.dbg")
+    let ta = spawn proc.run(f1, [kind, seed, n1], dir: root, check: false)
+    let tb = spawn proc.run(f2, [kind, seed, n2], dir: root, check: false)
+    let ra = ta.join()?
+    let rb = tb.join()?
+    let oa = ra.stdout + ra.stderr
+    let ob = rb.stdout + rb.stderr
+    fs.write_text(path.join(root, f"build/provefuzz-{kind}.out"), oa)?
+    fs.write_text(path.join(root, f"build/provefuzz-{kind}.dbg.out"), ob)?
+    if ra.status != 0 || rb.status != 0 {
+        let head = if oa.len() > 2000 { oa[..2000] } else { oa }
+        let tail = if ob.len() > 2000 { ob[ob.len() - 2000..] } else { ob }
+        return Ok((false, f"FAILED random test {kind}\n{head}{tail}"))
+    }
+    Ok((true, ""))
+}
+
+fn main() ! Error {
+    let root = find_root()
+    fs.create_dir(path.join(root, "build"))?
+    let engine: List<String> = [
+        "compiler/base.r", "compiler/cert.r", "compiler/prove.r", "compiler/prove_rows.r",
+        "compiler/prove_case.r", "compiler/prove_ask.r", "compiler/prove_store.r", "compiler/prove_loop.r",
+    ]
+    mut pt_files = engine
+    pt_files.push("compiler/host1.r")
+    pt_files.push("compiler/provetest.r")
+    mut pf_files = engine
+    pf_files.push("tests/prove/attack.r")
+    pf_files.push("tests/prove/stores.r")
+    pf_files.push("tests/prove/planted.r")
+    pf_files.push("tests/prove/fuzz.r")
+
+    let ta = spawn build_custom(root, "build/provetest", pt_files, path.join(root, "build/provetest.log"))
+    let tb = spawn build_custom(root, "build/provefuzz", pf_files, path.join(root, "build/provefuzz.log"))
+    let ok_a = ta.join()?
+    let ok_b = tb.join()?
+    if !ok_a || !ok_b {
+        print("prove: does not build")
+        exit(1)
+    }
+
+    let pt = path.join(root, "build/provetest")
+    let pt_dbg = path.join(root, "build/provetest.dbg")
+    let prove_dir = path.join(root, "tests/prove")
+    mut txts = List<String>()
+    for e in fs.read_dir(prove_dir)? {
+        if !e.is_dir && e.name.ends_with(".txt") { txts.push(e.name) }
+    }
+    txts.sort()
+
+    mut bad = 0
+    mut n = 0
+    let re_err = Regex.new("EXPECTED|syntax|REFUSED|rror|out of range")?
+    for tn in txts {
+        let name = tn[..tn.len() - 4]
+        let f = path.join(prove_dir, tn)
+        let bin1 = path.join(root, f"build/prove-{name}.bin")
+        let bin2 = path.join(root, f"build/prove-{name}.2.bin")
+        if fs.exists(bin1) { _ = fs.remove(bin1) }
+        let pa = spawn proc.run(pt, [f, "-v"], dir: root, check: false)
+        let pb = spawn proc.run(pt_dbg, [f, "-v"], dir: root, check: false)
+        let ra = pa.join()?
+        let rb = pb.join()?
+        let oa = ra.stdout + ra.stderr
+        let ob = rb.stdout + rb.stderr
+        fs.write_text(path.join(root, f"build/prove-{name}.out"), oa)?
+        fs.write_text(path.join(root, f"build/prove-{name}.dbg.out"), ob)?
+        let ls = oa.trim_end().split('\n')
+        if !ls.is_empty() {
+            let last = ls[^1]
+            let cnt = match last.find(' ') { Some(i) => int.parse(last[..i]) ?? 0, None => 0 }
+            n += cnt
+        }
+        if ra.status != 0 || rb.status != 0 {
+            bad += 1
+            print(f"FAILED tests/prove/{tn}")
+            mut shown = 0
+            for l in (oa + "\n" + ob).split('\n') {
+                if re_err.find(l) is Some(_) {
+                    print(l)
+                    shown += 1
+                    if shown >= 5 { break }
+                }
+            }
+        }
+        if oa != ob {
+            bad += 1
+            print(f"FAILED tests/prove/{tn}: the builds differ")
+        }
+        let s1 = proc.run(pt, [f, bin1], dir: root, check: false)?
+        fs.write_text(path.join(root, f"build/prove-{name}.1.out"), s1.stdout + s1.stderr)?
+        mut cert_ok = s1.status == 0 && fs.exists(bin1)
+        if cert_ok {
+            fs.copy(bin1, bin2)?
+            let s2 = proc.run(pt_dbg, [f, bin2], dir: root, check: false)?
+            fs.write_text(path.join(root, f"build/prove-{name}.2.out"), s2.stdout + s2.stderr)?
+            cert_ok = s2.status == 0 && fs.read_bytes(bin1)? == fs.read_bytes(bin2)?
+        }
+        if !cert_ok {
+            bad += 1
+            print(f"FAILED tests/prove/{tn}: other answers with stored certificates")
+        }
+    }
+
+    let fuzzes: List<(str, str, str, str)> = [
+        ("planted", "1", "1", "1"),
+        ("truth", "1", "1500", "150"),
+        ("cert", "1", "60", "5"),
+        ("loops", "1", "1000", "60"),
+        ("stores", "1", "40", "6"),
+        ("wide", "1", "400", "60"),
+        ("big", "1", "40", "4"),
+        ("ops", "1", "5000", "500"),
+        ("arith", "1", "30000", "3000"),
+    ]
+    for (kind, seed, n1, n2) in fuzzes {
+        let (ok, msg) = run_fuzz_pair(root, kind, seed, n1, n2)?
+        if !ok { bad += 1; print(msg) }
+    }
+    print(f"prove: {n} statements, {bad} files or random tests failed")
+    if bad > 0 { exit(1) }
+}

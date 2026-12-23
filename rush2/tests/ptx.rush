@@ -1,0 +1,224 @@
+//! ptx.rush: tests of the CUDA back end without a card: a strict validator of PTX, the texts of all
+//! kernels for several targets, and the launcher against an imitation of the driver that runs them.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/gpu/ptxi")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn list_ext(dir: str, ext: str) -> List<String> ! Error {
+    mut out = List<String>()
+    if !fs.is_dir(dir) { return Ok(out) }
+    for e in fs.read_dir(dir)? {
+        if !e.is_dir && e.name.ends_with(ext) { out.push(e.path) }
+    }
+    out.sort()
+    Ok(out)
+}
+
+fn run_kernels(root: str, b_dir: str, name: str, settings: str, cmd: [str]) -> bool ! Error {
+    mut full: List<str> = [f"FAKECUDA={settings}"]
+    for c in cmd { full.push(c) }
+    let r = proc.run("env", full, dir: root, check: false)?
+    let txt = r.stdout + r.stderr
+    fs.write_text(path.join(b_dir, f"ptx-run-{name}.out"), txt)?
+    let ls = txt.trim_end().split('\n')
+    let last = if ls.is_empty() { "" } else { ls[^1] }
+    if r.status != 0 {
+        print(f"FAILED kernels, {name} ({settings})")
+        for i in 0..ls.len().min(4) {
+            let l = ls[i]
+            print(if l.len() > 300 { l[..300] } else { l })
+        }
+    }
+    print(f"{name} ({settings}): {last}")
+    Ok(r.status == 0)
+}
+
+fn make_cases(root: str, tool: str, arch_flag: str, mine: [String], out_p: str) ! Error {
+    mut args: List<str> = ["x", arch_flag]
+    for m in mine { args.push(m) }
+    let r = proc.run(tool, args, dir: root, check: false)?
+    fs.write_text(out_p, f"x\nBODY\n{r.stdout}{r.stderr}")?
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    let b_dir = path.join(root, "build")
+    let g_dir = path.join(root, "tests/gpu")
+    fs.create_dir(b_dir)?
+    let seed = env.get("SEED") ?? "1"
+    let rounds = env.get("ROUNDS") ?? "100"
+    let damaged_n = env.get("DAMAGED") ?? "1000"
+
+    let uname_r = proc.run("uname", [], check: false)?
+    let is_mac = uname_r.stdout.trim() == "Darwin"
+    let shared_flags: List<str> = if is_mac { ["-dynamiclib"] } else { ["-shared", "-fPIC"] }
+    let so = if is_mac { "dylib" } else { "so" }
+    let lib_p = path.join(b_dir, f"libfakecuda.{so}")
+    let warn: [str] = ["-Wall", "-Wextra", "-Wno-missing-field-initializers", "-Wno-format-extra-args", "-Wno-format-security", "-Wno-cast-function-type"]
+
+    mut bad = 0
+    mut c1_args: List<str> = ["-std=gnu2x"]
+    for w in warn { c1_args.push(w) }
+    for x in ["-O1", "-g", "-fsanitize=address,undefined", path.join(g_dir, "ptxi/ptxi_load.c"), path.join(g_dir, "ptxi/ptxi_run.c"), path.join(g_dir, "ptxi/ptxi_check.c"), "-o", path.join(b_dir, "ptxi_check"), "-lm"] { c1_args.push(x) }
+    mut c2_args: List<str> = ["-std=gnu2x"]
+    for w in warn { c2_args.push(w) }
+    c2_args.push("-O2")
+    for sf in shared_flags { c2_args.push(sf) }
+    for x in ["-fvisibility=hidden", path.join(g_dir, "fakecuda/fakecuda.c"), path.join(g_dir, "ptxi/ptxi_load.c"), path.join(g_dir, "ptxi/ptxi_run.c"), "-o", lib_p, "-lm"] { c2_args.push(x) }
+    let tc1 = spawn proc.run("clang", c1_args, dir: root, check: false)
+    let tc2 = spawn proc.run("clang", c2_args, dir: root, check: false)
+    let c = "compiler"
+    let base: [str] = [f"{c}/base.r", f"{c}/rir.r", f"{c}/rirtext.r", f"{c}/cfg.r", f"{c}/decfloat.r"]
+    let back: [str] = [f"{c}/gpu_common.r", f"{c}/gpu_range.r", f"{c}/gpu_narrow.r", f"{c}/gpu_bound.r", f"{c}/gpu_case.r", f"{c}/ptx.r", f"{c}/ptx_ops.r", f"{c}/ptx_flow.r", f"{c}/gpu_blob.r", f"{c}/ptx_unit.r", f"{c}/cuda.r", f"{c}/cuda_run.r", f"{c}/cuda_blob.r"]
+    let t1_p = path.join(b_dir, "tool_cudarun")
+    let t2_p = path.join(b_dir, "tool_cuda")
+    mut t1_args: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "custom", t1_p, "--"]
+    for x in base { t1_args.push(x) }
+    t1_args.push(f"{c}/host1.r")
+    for x in back { t1_args.push(x) }
+    t1_args.push(f"{c}/tool_cudarun.r")
+    mut t2_args: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "custom", t2_p, "--"]
+    for x in base { t2_args.push(x) }
+    for x in [f"{c}/host1.r", f"{c}/interp.r", f"{c}/gpu_ref.r"] { t2_args.push(x) }
+    for x in back { t2_args.push(x) }
+    t2_args.push(f"{c}/tool_cuda.r")
+    let rc1 = tc1.join()?
+    let rc2 = tc2.join()?
+    if rc1.status != 0 || rc2.status != 0 { print("ptx: does not build"); exit(1) }
+    let tt1 = spawn proc.run(rush, t1_args, dir: root, check: false)
+    let tt2 = spawn proc.run(rush, t2_args, dir: root, check: false)
+    let rt1 = tt1.join()?
+    let rt2 = tt2.join()?
+    if rt1.status != 0 || rt2.status != 0 { print("ptx: does not build"); exit(1) }
+
+    let ptxi = path.join(b_dir, "ptxi_check")
+    let vr = proc.run(ptxi, ["-cases", path.join(g_dir, "ptxi/cases.txt")], dir: root, check: false)?
+    if vr.status != 0 { bad += 1; print("FAILED validator") }
+    print(f"validator: {(vr.stdout + vr.stderr).trim_end()}")
+
+    let cuda_dir = path.join(g_dir, "cuda")
+    let cuda_txts = list_ext(cuda_dir, ".txt")?
+    let kernels_rir = path.join(cuda_dir, "kernels.rir")
+    for f in cuda_txts {
+        let bn = path.file_name(f)
+        let s = bn[..bn.len() - 4]
+        if s == "errors" { continue }
+        let src = fs.read_text(f)?
+        mut fc = ""
+        for l in src.split('\n') {
+            if l.starts_with("# FAKECUDA ") { fc = l[11..] }
+        }
+        let want = fs.read_text(path.join(cuda_dir, f"{s}.out"))?
+        for v in ["", ".dbg"] {
+            let r = proc.run("env", [f"FAKECUDA={fc}", path.join(b_dir, f"tool_cudarun{v}"), lib_p, f, kernels_rir], dir: root, check: false)?
+            let got = r.stdout + r.stderr
+            fs.write_text(path.join(b_dir, f"ptx-{s}{v}.out"), got)?
+            if got != want { bad += 1; print(f"FAILED {f}: {v} differs") }
+        }
+    }
+    let out_count = list_ext(cuda_dir, ".out")?.len()
+    print(f"launcher: {out_count} scripts")
+    let er = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(cuda_dir, "errors.rush"), path.join(b_dir, "tool_cudarun.dbg"), lib_p, "3"], dir: root, check: false)?
+    if er.status != 0 { bad += 1; print("FAILED errors of the driver") }
+
+    mut mine = list_ext(g_dir, ".rir")?
+    for p in list_ext(path.join(g_dir, "ptx"), ".rir")? { mine.push(p) }
+    for sm in ["80", "90", "100", "120"] {
+        let cp = path.join(b_dir, f"ptx-{sm}.cases")
+        make_cases(root, t2_p, f"p2t{sm}", mine, cp)?
+        let cr = proc.run(ptxi, ["-cases", cp], dir: root, check: false)?
+        fs.write_text(path.join(b_dir, f"ptx-{sm}.out"), cr.stdout + cr.stderr)?
+        if cr.status != 0 { bad += 1; print(f"FAILED texts for sm_{sm}") }
+    }
+    let cp80_dbg = path.join(b_dir, "ptx-80.dbg.cases")
+    make_cases(root, path.join(b_dir, "tool_cuda.dbg"), "p2t80", mine, cp80_dbg)?
+    if fs.read_text(path.join(b_dir, "ptx-80.cases"))? != fs.read_text(cp80_dbg)? {
+        bad += 1; print("FAILED the builds of tool_cuda give different texts")
+    }
+
+    let t2_dbg = path.join(b_dir, "tool_cuda.dbg")
+    mut k_linux: List<str> = [t2_dbg, lib_p, "gm5"]
+    for m in mine { k_linux.push(m) }
+    mut k_win: List<str> = [t2_p, lib_p, "m4bkr2"]
+    for m in mine { k_win.push(m) }
+    mut k_gr: List<str> = [t2_p, lib_p, "m3t90"]
+    for m in mine { k_gr.push(m) }
+    mut k_jt: List<str> = [t2_p, lib_p, "m6b"]
+    for m in mine { k_jt.push(m) }
+    mut k_sm: List<str> = [t2_p, lib_p, "gbm2"]
+    for m in mine { k_sm.push(m) }
+    mut k_sl: List<str> = [t2_p, lib_p, "m7r2"]
+    for m in mine { k_sl.push(m) }
+    if !run_kernels(root, b_dir, "linux", "world=linux", k_linux)? { bad += 1 }
+    if !run_kernels(root, b_dir, "windows", f"world=windows seed={seed}", k_win)? { bad += 1 }
+    if !run_kernels(root, b_dir, "grace", "world=ats sm=90 seed=2", k_gr)? { bad += 1 }
+    if !run_kernels(root, b_dir, "jetson", "world=jetson threads=64 seed=3", k_jt)? { bad += 1 }
+    if !run_kernels(root, b_dir, "small", "world=linux total=5M grid=2 threads=8", k_sm)? { bad += 1 }
+    if !run_kernels(root, b_dir, "slow", "world=linux threads=16 cost=100000000000 seed=4", k_sl)? { bad += 1 }
+
+    let si = int.parse(seed) ?? 1
+    for k in ["any", "floats", "tight"] {
+        let kd = path.join(b_dir, f"ptx-rnd/{k}")
+        if fs.exists(kd) { fs.remove(kd, all: true)? }
+        fs.create_dir(kd)?
+        let gr = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", path.join(g_dir, "random_kernels.rush"), kd, f"{si * 1000}", rounds, k], dir: root, check: false)?
+        if gr.status != 0 { bad += 1; print("FAILED random kernels") }
+        let rirs = list_ext(kd, ".rir")?
+        mut rk_args: List<str> = [t2_p, lib_p, "m5b"]
+        for r in rirs { rk_args.push(r) }
+        if !run_kernels(root, b_dir, f"random-{k}", f"world=linux seed={seed}", rk_args)? { bad += 1 }
+    }
+
+    let texts_d = path.join(b_dir, "ptx-texts")
+    let dam_d = path.join(b_dir, "ptx-damaged")
+    if fs.exists(texts_d) { fs.remove(texts_d, all: true)? }
+    if fs.exists(dam_d) { fs.remove(dam_d, all: true)? }
+    fs.create_dir(texts_d)?
+    mut ptx_files = List<String>()
+    for f in ["saxpy", "loops", "switches", "atomics", "trap_axes", "slots_mixed"] {
+        let pr = proc.run(t2_p, ["x", "l1p", path.join(g_dir, f"{f}.rir")], dir: root, check: false)?
+        let out_f = path.join(texts_d, f"{f}.ptx")
+        fs.write_text(out_f, pr.stdout)?
+        ptx_files.push(out_f)
+    }
+    mut dm_args: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(g_dir, "ptx/damage.rush"), ptxi, t2_dbg, damaged_n, seed, dam_d]
+    for m in mine { dm_args.push(m) }
+    for pf in ptx_files { dm_args.push(pf) }
+    let dm = proc.run(rush, dm_args, dir: root, check: false)?
+    if dm.status != 0 { bad += 1; print("FAILED damaged inputs") }
+
+    if fs.is_file(rush) {
+        let prog_d = path.join(b_dir, "ptx-programs")
+        let mr = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(g_dir, "rush/make.rush"), rush, t2_p, prog_d], dir: root, check: false)?
+        if mr.status != 0 { bad += 1; print("FAILED kernels of programs") }
+        let pc = proc.run(ptxi, ["-cases", path.join(prog_d, "texts.cases")], dir: root, check: false)?
+        fs.write_text(path.join(b_dir, "ptx-programs.out"), pc.stdout + pc.stderr)?
+        if pc.status != 0 { bad += 1; print("FAILED texts of programs") }
+    } else {
+        print("programs: not run, tools/make.rush rush makes build/rush")
+    }
+    let cr = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(g_dir, "card/check.rush"), path.join(g_dir, "card/cases.xz"), "--library", lib_p], dir: root, check: false)?
+    let ctxt = cr.stdout + cr.stderr
+    fs.write_text(path.join(b_dir, "ptx-card.out"), ctxt)?
+    if cr.status != 0 { bad += 1; print("FAILED tests/gpu/card/check.rush") }
+    for l in ctxt.split('\n') {
+        if l.starts_with("result") { print("card script" + l[6..]) }
+    }
+    print(f"ptx: {bad} failed")
+    if bad > 0 { exit(1) }
+}

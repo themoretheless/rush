@@ -689,17 +689,36 @@ fn sec_variable(mut f: Front) {
     say_end(f)
 }
 
-// Is x the value of a Secret and nothing else: `s.expose()`, a part or an element of it, its bytes, or a name for one of these?
+// Is x derived from `s.expose()`: direct exposure, part/element, single-expr block, arithmetic/bitwise/unop, f-string, conversion, or projection?
 fn sec_exposed(f: Front, holder: int, x: int, depth: int) -> bool {
     if x == 0 || depth > 8 { return false }
     let k = f.ast.k.d[x]
     let r = f.ast.rf.d[x]
     if k == N_NAME() && rk(r) == RK_LOCAL() { return sec_exposed(f, holder, let_value(f, rnum(r)), depth + 1) }
     if k == N_INDEX() { return sec_exposed(f, holder, f.ast.a.d[x], depth + 1) }
-    if k != N_CALL() || rk(r) != RK_METHOD() || f.ast.k.d[f.ast.a.d[x]] != N_FIELD() { return false }
+    if k == N_BLOCK() && f.ast.a.d[x] == 0 { return sec_exposed(f, holder, f.ast.b.d[x], depth + 1) }
+    if k == N_UN() { return sec_exposed(f, holder, f.ast.b.d[x], depth + 1) }
+    if k == N_BIN() && f.ast.rf.d[x] == 0 {
+        return sec_exposed(f, holder, f.ast.b.d[x], depth + 1) || sec_exposed(f, holder, f.ast.c.d[x], depth + 1)
+    }
+    if k == N_FSTR() {
+        for q in irange(0, list_len(f.ast, f.ast.a.d[x])) {
+            let e = list_at(f.ast, f.ast.a.d[x], q)
+            if f.ast.k.d[e] == N_FMT() && sec_exposed(f, holder, f.ast.a.d[e], depth + 1) { return true }
+        }
+        return false
+    }
+    if k != N_CALL() { return false }
+    if rk(r) == RK_TYPE() && list_len(f.ast, f.ast.b.d[x]) == 1 {
+        return sec_exposed(f, holder, f.ast.a.d[list_at(f.ast, f.ast.b.d[x], 0)], depth + 1)
+    }
+    if rk(r) != RK_METHOD() || f.ast.k.d[f.ast.a.d[x]] != N_FIELD() { return false }
     let d = rnum(r)
     if sec_is(f, d, "expose") && f.de.mod.d[d] == f.de.mod.d[holder] { return true }
-    return sec_core(f, d) && sec_is(f, d, "bytes") && sec_exposed(f, holder, f.ast.a.d[f.ast.a.d[x]], depth + 1)
+    if sec_word(f, d, "bytes trim to_string to_hex to_base64 clone copy slice first last") {
+        return sec_exposed(f, holder, f.ast.a.d[f.ast.a.d[x]], depth + 1)
+    }
+    return false
 }
 
 fn sec_in_test(f: Front, at: int) -> bool {
@@ -713,28 +732,63 @@ fn sec_note(mut f: Front, n: int) -> int {
     return x
 }
 
-// What a program does with the value of a Secret is its own affair, but a comparison, a branch and an index on nothing else get a note
+fn sec_leak_call(f: Front, n: int, holder: int) -> bool {
+    if f.ast.k.d[n] != N_CALL() { return false }
+    let r = f.ast.rf.d[n]
+    if rk(r) != RK_DECL() && rk(r) != RK_METHOD() { return false }
+    let d = rnum(r)
+    if !sec_word(f, d, "print eprint panic write_text write_bytes append_text append_bytes") { return false }
+    let list = f.ast.b.d[n]
+    for i in irange(0, list_len(f.ast, list)) {
+        if sec_exposed(f, holder, f.ast.a.d[list_at(f.ast, list, i)], 0) { return true }
+    }
+    return false
+}
+
+// What a program does with the value of a Secret is its own affair, but a comparison, a branch, an index,
+// formatting, output sinks, division, shift, and short-circuit operators on exposed secrets get a note
 fn sec_notes(mut f: Front, holder: int) {
     for n in irange(f.src.own, f.ast.k.n) {
         let k = f.ast.k.d[n]
+        if f.ast.ty.d[n] == TY_ERR() { continue }
+        if !sec_file_mine(f, file_of(f, f.ast.at.d[n])) || sec_in_test(f, f.ast.at.d[n]) { continue }
+        if k == N_FSTR() {
+            for q in irange(0, list_len(f.ast, f.ast.a.d[n])) {
+                let e = list_at(f.ast, f.ast.a.d[n], q)
+                if f.ast.k.d[e] == N_FMT() && sec_exposed(f, holder, f.ast.a.d[e], 0) {
+                    let x = err(f, SC_EXPOSED(), f.ast.at.d[n], f.ast.to.d[n])
+                    say(f, "secret value is formatted into text; avoid leaking secrets to logs or strings")
+                    break
+                }
+            }
+            continue
+        }
+        if k == N_CALL() && sec_leak_call(f, n, holder) {
+            let x = err(f, SC_EXPOSED(), f.ast.at.d[n], f.ast.to.d[n])
+            say(f, "secret value is passed to output or storage; avoid leaking secrets")
+            continue
+        }
         if k == N_BIN() || k == N_INDEX() || k == N_IF() || k == N_WHILE() || k == N_MATCH() {
             let a = f.ast.a.d[n]
             let b = f.ast.b.d[n]
             let c = f.ast.c.d[n]
             mut shown = false
-            if k == N_BIN() { if f.ast.rf.d[n] == 0 && a >= OP_EQ() && a <= OP_GE() { shown = sec_exposed(f, holder, b, 0) || sec_exposed(f, holder, c, 0) } }
+            if k == N_BIN() && f.ast.rf.d[n] == 0 {
+                if a >= OP_EQ() && a <= OP_GE() { shown = sec_exposed(f, holder, b, 0) || sec_exposed(f, holder, c, 0) }
+                else if a == OP_DIV() || a == OP_REM() { shown = sec_exposed(f, holder, b, 0) || sec_exposed(f, holder, c, 0) }
+                else if a == OP_SHL() || a == OP_SHR() { shown = sec_exposed(f, holder, c, 0) }
+                else if a == OP_LAND() || a == OP_LOR() { shown = sec_exposed(f, holder, b, 0) }
+            }
             if k == N_INDEX() { for i in irange(0, list_len(f.ast, b)) { if sec_exposed(f, holder, list_at(f.ast, b, i), 0) { shown = true } } }
             if k == N_IF() || k == N_WHILE() || k == N_MATCH() { shown = sec_exposed(f, holder, a, 0) }
-            if shown && f.ast.ty.d[n] != TY_ERR() {
-                if sec_file_mine(f, file_of(f, f.ast.at.d[n])) && !sec_in_test(f, f.ast.at.d[n]) {
-                    let x = sec_note(f, if k == N_BIN() || k == N_INDEX() { n } else { a })
-                    if k == N_BIN() && a <= OP_NE() && !sec_number(f, b) && !sec_number(f, c) {
-                        say(f, ": `constant_time_eq(a, b)` takes the same time for all values")
-                        fix(f, x, f.ast.at.d[n], f.ast.to.d[n], 0)
-                        if a == OP_NE() { say(f, "!") }
-                        say(f, "crypto.constant_time_eq(")
-                        say_source(f, f.ast.at.d[b], f.ast.to.d[b]) ; say(f, ", ") ; say_source(f, f.ast.at.d[c], f.ast.to.d[c]) ; say(f, ")")
-                    }
+            if shown {
+                let x = sec_note(f, if k == N_BIN() || k == N_INDEX() { n } else { a })
+                if k == N_BIN() && a <= OP_NE() && !sec_number(f, b) && !sec_number(f, c) {
+                    say(f, ": `constant_time_eq(a, b)` takes the same time for all values")
+                    fix(f, x, f.ast.at.d[n], f.ast.to.d[n], 0)
+                    if a == OP_NE() { say(f, "!") }
+                    say(f, "crypto.constant_time_eq(")
+                    say_source(f, f.ast.at.d[b], f.ast.to.d[b]) ; say(f, ", ") ; say_source(f, f.ast.at.d[c], f.ast.to.d[c]) ; say(f, ")")
                 }
             }
         }

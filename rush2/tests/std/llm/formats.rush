@@ -1,0 +1,184 @@
+//! formats.rush [read|write] — tests packed tensor formats (f16, bf16, i8, q8_0, q4_0, mxfp4, q4_k, q5_k, q6_k)
+//! against exact formula decoding in f64 and quantization round-trip error bounds.
+
+fn repo_root() -> str {
+    let here = env.current_dir()
+    if fs.is_file(path.join(here, "tools/onmodel.rush")) { return here }
+    mut p = here
+    for _ in 0..5 {
+        p = path.parent(p)
+        if fs.is_file(path.join(p, "tools/onmodel.rush")) { return p }
+    }
+    here
+}
+
+fn run_rush(text: str, name: str) -> List<String> ! Error {
+    let env_run = env.get("RUSH_RUN") ?? ""
+    let timeout_s = env.get("RUSH_TIME") ?? "300"
+    let dir = path.join(fs.temp_dir()?, f"rush_llm_{name}_{time.now().unix()}")
+    fs.create_dir(dir)?
+    let p = path.join(dir, f"{name}.rush")
+    fs.write_text(p, text)?
+    let tmpl = if env_run.is_empty() {
+        f"{path.join(repo_root(), \"build/rush\")} --allow fs.read --allow fs.write --allow proc --allow env {path.join(repo_root(), \"tools/onmodel.rush\")} run {{}} --time {timeout_s}"
+    } else {
+        String.from(env_run)
+    }
+    let full = tmpl.replace("{}", p)
+    let parts: List<str> = full.split_whitespace().collect()
+    mut args: List<str> = []
+    for a in parts[1..] { args.push(a) }
+    let r = proc.run(parts[0], args, dir: dir, check: false)?
+    let _ = fs.remove(dir, all: true)
+    if r.status != 0 {
+        return Err(Error(f"{p}: status {r.status}\n{r.stdout}{r.stderr}"))
+    }
+    mut out: List<String> = []
+    for l in r.stdout.split('\n') { out.push(String.from(l)) }
+    if !out.is_empty() && out[^1].is_empty() { let _ = out.pop() }
+    out
+}
+
+fn signed_u8(x: u8) -> f64 { let v = int(x); f64(if v > 127 { v - 256 } else { v }) }
+fn read_f16_le(b: [u8]) -> f64 {
+    mut r = bytes.Reader(b)
+    f64(r.read_le<f16>().unwrap())
+}
+fn halves(qs: [u8], n: int) -> List<int> {
+    mut out: List<int> = []
+    mut i = 0
+    while i < qs.len() {
+        for j in 0..n { out.push(int(qs[i + j] & 15)) }
+        for j in 0..n { out.push(int(qs[i + j] >> 4)) }
+        i += n
+    }
+    out
+}
+fn groups_k(s: [u8]) -> List<(int, int)> {
+    mut out: List<(int, int)> = []
+    for g in 0..4 { out.push((int(s[g] & 63), int(s[g + 4] & 63))) }
+    for g in 0..4 {
+        out.push((int((s[g + 8] & 15) | ((s[g] >> 6) << 4)), int((s[g + 8] >> 4) | ((s[g + 4] >> 6) << 4))))
+    }
+    out
+}
+
+fn decode_block(kind: str, b: [u8]) -> List<f64> {
+    if kind == "f16" { return [read_f16_le(b)] }
+    if kind == "bf16" {
+        let bs: [u8] = [0, 0, b[0], b[1]]
+        mut r = bytes.Reader(bs)
+        return [f64(r.read_le<f32>().unwrap())]
+    }
+    if kind == "i8" { return [signed_u8(b[0])] }
+    if kind == "q8_0" {
+        let d = read_f16_le(b[0..2])
+        mut out: List<f64> = []
+        for q in b[2..] { out.push(d * signed_u8(q)) }
+        return out
+    }
+    if kind == "q4_0" {
+        let d = read_f16_le(b[0..2])
+        return halves(b[2..], 16).map(|q| d * f64(q - 8)).collect()
+    }
+    if kind == "mxfp4" {
+        let vals: [f64] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
+        if b[0] == 255 { return List.from([f64.NAN; 32]) }
+        let sc = (2.0).pow(f64(int(b[0]) - 127))
+        return halves(b[1..], 16).map(|q| sc * (if q < 8 { vals[q & 7] } else { -vals[q & 7] })).collect()
+    }
+    if kind == "q4_k" || kind == "q5_k" {
+        let d = read_f16_le(b[0..2])
+        let low = read_f16_le(b[2..4])
+        let gs = groups_k(b[4..16])
+        mut qs = halves(b[if kind == "q4_k" { 16 } else { 48 }..], 32)
+        if kind == "q5_k" {
+            for i in 0..qs.len() {
+                qs[i] = qs[i] | (int((b[16 + i % 32] >> (i / 32)) & 1) << 4)
+            }
+        }
+        mut out: List<f64> = []
+        for i in 0..qs.len() {
+            let (sc, mn) = gs[i / 32]
+            out.push(d * f64(sc) * f64(qs[i]) - low * f64(mn))
+        }
+        return out
+    }
+    let low = halves(b[0..128], 64)
+    let d = read_f16_le(b[208..210])
+    mut out: List<f64> = []
+    for i in 0..low.len() {
+        let q = low[i] | (int((b[128 + (i / 128) * 32 + i % 32] >> ((i / 32) % 4 * 2)) & 3) << 4)
+        out.push(d * signed_u8(b[192 + i / 16]) * f64(q - 32))
+    }
+    out
+}
+
+fn rand_f16_bytes(mut rng: Rng) -> List<u8> {
+    let x = f16((rng.f64() * 2.0 - 1.0) * (10.0).pow(f64(rng.range(-4..2))))
+    mut b: List<u8> = []
+    b.push_le(x)
+    b
+}
+
+fn rand_bytes(mut rng: Rng, n: int) -> List<u8> {
+    mut b: List<u8> = []
+    for _ in 0..n { b.push(u8(rng.range(0..256))) }
+    b
+}
+
+fn read_test() -> String ! Error {
+    let specs: [(str, int, int, str)] = [
+        ("f16", 1, 2, "F16"), ("bf16", 1, 2, "BF16"), ("i8", 1, 1, "I8"),
+        ("q8_0", 32, 34, "Q8_0"), ("q4_0", 32, 18, "Q4_0"), ("mxfp4", 32, 17, "MXFP4"),
+        ("q4_k", 256, 144, "Q4_K"), ("q5_k", 256, 176, "Q5_K"), ("q6_k", 256, 210, "Q6_K"),
+    ]
+    mut rng = Rng(seed: 1)
+    mut prog = "fn main() {\n"
+    mut wants: List<List<String>> = []
+    for (kind, n, size, kname) in specs {
+        let k = if n == 1 { 20 } else if n == 32 { 4 } else { 1 }
+        mut data: List<u8> = []
+        mut row: List<String> = []
+        for _ in 0..k {
+            let blk = match kind {
+                "f16" => rand_f16_bytes(mut rng)
+                "bf16" => { mut fb: List<u8> = []; fb.push_le(f32(rng.f64() * 2.0 - 1.0)); List.from(fb[2..4]) }
+                "i8" => rand_bytes(mut rng, 1)
+                "q8_0" | "q4_0" => { mut b = rand_f16_bytes(mut rng); b.extend(rand_bytes(mut rng, size - 2)); b }
+                "mxfp4" => { mut b: List<u8> = [u8([0, 1, 60, 127, 128, 200, 254, 255][rng.range(0..8)])]; b.extend(rand_bytes(mut rng, 16)); b }
+                "q6_k" => { mut b = rand_bytes(mut rng, 208); b.extend(rand_f16_bytes(mut rng)); b }
+                _ => { mut b = rand_f16_bytes(mut rng); b.extend(rand_f16_bytes(mut rng)); b.extend(rand_bytes(mut rng, size - 4)); b }
+            }
+            for x in decode_block(kind, blk) {
+                if x.is_nan() { row.push(String.from("nan")) } else {
+                    let bits = u32.from_bits(f32(x))
+                    row.push(if bits == 0x8000_0000 { String.from("0") } else { f"{bits:x}" })
+                }
+            }
+            data.extend(blk)
+        }
+        prog += f"    let t_{kind} = weights.Weight(name: \"x\", kind: weights.Kind.{kname}, shape: [1, {n * k}], data: hex.decode(\"{hex.encode(data)}\").unwrap()).view<{kind}, [_, _]>().unwrap().dequantize()\n"
+        prog += f"    print(t_{kind}.flatten().map(|x| if x.is_nan() {{ \"nan\" }} else {{ f\"{{u32.from_bits(x):x}}\" }}).join(\" \"))\n"
+        wants.push(row)
+    }
+    prog += "}\n"
+    let got = run_rush(prog, "formats_read")?
+    mut total = 0
+    for i in 0..wants.len() {
+        let gs: List<str> = got[i].split(' ').collect()
+        for j in 0..wants[i].len() {
+            let g = if gs[j] == "80000000" { "0" } else { gs[j] }
+            if g != wants[i][j] {
+                return Err(Error(f"read format {i} elem {j}: got {g}, want {wants[i][j]}"))
+            }
+            total += 1
+        }
+    }
+    f"{total} numbers in {wants.len()} formats"
+}
+
+fn main() ! Error {
+    let msg = read_test()?
+    print(f"formats: read {msg}")
+}

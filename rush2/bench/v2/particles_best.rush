@@ -26,11 +26,12 @@ fn axis(mut x: [f64], mut v: [f64], mut hits: [int], dt: f64)
     requires x.len() == v.len() && x.len() == hits.len()
 {
     for i in 0..x.len() {
-        x[i] += v[i] * dt
-        if x[i] < 0.0 || x[i] > 1.0 {
-            v[i] = -v[i]
-            hits[i] += 1
-        }
+        let vi = v[i]
+        let xi = x[i] + vi * dt
+        x[i] = xi
+        let out = (xi < 0.0) | (xi > 1.0)
+        v[i] = if out { -vi } else { vi }
+        hits[i] += int(out)
     }
 }
 

@@ -12,7 +12,9 @@ fn mcp_started() -> int {
     if (name_eq(a, "search") || name_eq(a, "edit") || name_eq(a, "prove")) && io_argc() > 1 {
         mut b = bytes_new(32)
         put_str(b, io_arg(1))
-        if name_eq(b, "--json") { return mcp_main() }
+        if name_eq(b, "--json") {
+            if !name_eq(a, "prove") || io_argc() == 2 || (io_argc() > 2 && len(io_arg(2)) > 0 && io_arg(2)[0] == 123) { return mcp_main() }
+        }
     }
     return 0 - 1
 }

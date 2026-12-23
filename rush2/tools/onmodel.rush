@@ -1,0 +1,294 @@
+//! onmodel.rush run FILE.rush          runs a program that uses modules of std/ on the reference model of the language
+//! onmodel.rush test FILE.rush...      runs the `test` blocks of files (a file std/NAME.rush too)
+//! onmodel.rush examples NAME...       runs the examples in the comments of std/NAME.rush: ```expression``` in a line, or lines between ``` and ```
+//!
+//! Invokes the Rush 2 reference model package (tests/lang/tools/model).
+//! A number of seconds after --time ends a program that hangs (default 60).
+
+const ONMODEL_USAGE = """
+onmodel.rush run FILE.rush          runs a program that uses modules of std/ on the reference model of the language
+onmodel.rush test FILE.rush...      runs the `test` blocks of files (a file std/NAME.rush too)
+onmodel.rush examples NAME...       runs the examples in the comments of std/NAME.rush: ```expression``` in a line, or lines between ``` and ```
+options: --time SECONDS (default 60)
+"""
+
+const PLAIN_CORE = ["decimal.rush"]
+
+fn find_repo_root() -> String {
+    let cwd = env.current_dir()
+    if fs.is_dir(path.join(cwd, "tests/lang/tools/model")) && fs.is_dir(path.join(cwd, "std")) {
+        return cwd
+    }
+    let p = path.parent(cwd)
+    if fs.is_dir(path.join(p, "tests/lang/tools/model")) { return p }
+    let pp = path.parent(p)
+    if fs.is_dir(path.join(pp, "tests/lang/tools/model")) { return pp }
+    cwd
+}
+
+fn scan_std(root: str) -> (Map<String, String>, Map<String, String>) ! Error {
+    let std_dir = path.join(root, "std")
+    mut std_map = Map<String, String>()
+    mut types_map = Map<String, String>()
+    if !fs.is_dir(std_dir) { return Ok((std_map, types_map)) }
+    let re_type = Regex.new("^\\s*(?:@[A-Za-z0-9_]+(?:\\([^)]*\\))?\\s+)*(?:pub )?(?:struct|enum|trait|type) ([A-Za-z0-9_]+)")?
+    for e in fs.walk(std_dir)? {
+        if e.is_dir || !e.path.ends_with(".rush") { continue }
+        let parent_dir = path.parent(e.path)
+        let in_core = path.file_name(parent_dir) == "core"
+        if in_core && !PLAIN_CORE.contains(e.name) { continue }
+        let rel = (e.path.strip_prefix(std_dir) ?? e.name)
+        let rel_clean = rel.strip_prefix("/") ?? rel
+        mut mod_name = (rel_clean.strip_suffix(".rush") ?? rel_clean).replace("/", ".")
+        mod_name = mod_name.strip_prefix("core.") ?? mod_name
+        std_map[mod_name] = e.path
+    }
+    if std_map.contains("tensor") {
+        types_map["Tensor"] = "tensor"
+    }
+    for (m, p) in std_map {
+        if let Ok(txt) = fs.read_text(p) {
+            for line in txt.split("\n") {
+                if let Some(mt) = re_type.find(line) {
+                    let tn = mt.groups[0] ?? ""
+                    if !tn.is_empty() && !types_map.contains(tn) {
+                        types_map[tn] = m
+                    }
+                }
+            }
+        }
+    }
+    Ok((std_map, types_map))
+}
+
+fn strip_comments(src: str) -> String {
+    mut out = List<str>()
+    for line in src.split("\n") {
+        match line.split_once("//") {
+            Some((a, _)) => out.push(a)
+            None => out.push(line)
+        }
+    }
+    out.join("\n")
+}
+
+fn collect_needed(text: str, std_map: Map<String, String>, types_map: Map<String, String>, have: Map<String, String>) -> Map<String, String> {
+    mut out = have
+    mut todo = [String.from(text)]
+    let re_mod = Regex.new("\\b([a-z][a-z0-9_]*)\\s*\\.\\s*[A-Za-z_]")
+    let re_word = Regex.new("\\b([A-Za-z][A-Za-z0-9_]*)\\b")
+    mut idx = 0
+    while idx < todo.len() {
+        let s = strip_comments(todo[idx])
+        idx += 1
+        if let Ok(rm) = re_mod {
+            for m in rm.find_all(s) {
+                let w = m.groups[0] ?? ""
+                if let Some(p) = std_map.get(w) {
+                    if !out.contains(w) {
+                        if let Ok(src) = fs.read_text(p) {
+                            out[w] = src
+                            todo.push(src)
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(rw) = re_word {
+            for m in rw.find_all(s) {
+                let t = m.groups[0] ?? ""
+                if let Some(w) = types_map.get(t) {
+                    if !out.contains(w) {
+                        if let Some(p) = std_map.get(w) {
+                            if let Ok(src) = fs.read_text(p) {
+                                out[w] = src
+                                todo.push(src)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn attempt(root: str, text: str, is_test: bool, name: str, mods: Map<String, String>, limit: f64) -> String? {
+    let td = match fs.temp_dir() {
+        Ok(d) => d
+        Err(e) => return Some(f"cannot create temp dir: {e.text}")
+    }
+    let main_path = path.join(td, "main.rush")
+    let main_src = if name == "main" { String.from(text) } else { String.from("") }
+    if let Err(e) = fs.write_text(main_path, main_src) {
+        let _ = fs.remove(td, all: true)
+        return Some(e.text)
+    }
+    if name != "main" {
+        let _ = fs.write_text(path.join(td, f"{name}.rush"), text)
+    }
+    for (mname, msrc) in mods {
+        if mname == name { continue }
+        let fname = mname.replace(".", "_") + ".rush"
+        let _ = fs.write_text(path.join(td, fname), msrc)
+    }
+    let rush_bin = path.join(root, "build/rush")
+    let model_dir = path.join(root, "tests/lang/tools/model")
+    mut args = ["--allow", "fs.read", model_dir, main_path]
+    if is_test { args.push("--test") }
+    let dur = Duration.from_nanos(int(limit * 1e9))
+    let rr = proc.run(rush_bin, args, timeout: dur, check: false)
+    let _ = fs.remove(td, all: true)
+    match rr {
+        Ok(r) => {
+            if !r.stdout.is_empty() { print(r.stdout, end: "") }
+            if !r.stderr.is_empty() { eprint(r.stderr, end: "") }
+            if r.status == 0 { None } else { Some(f"status {r.status}") }
+        }
+        Err(e) => {
+            if e.kind == Timeout { Some(f"no end after {limit} seconds") }
+            else { Some(e.text) }
+        }
+    }
+}
+
+struct ExampleSet {
+    examples: List<(int, String)>,
+    bare: List<String>,
+}
+
+fn extract_examples(p: str) -> ExampleSet ! Error {
+    let txt = fs.read_text(p)?
+    let lines = txt.split("\n").collect()
+    mut out = List<(int, String)>()
+    mut bare = List<String>()
+    mut in_block = false
+    mut block = List<String>()
+    mut start = 0
+    mut had = false
+    let re_inline = Regex.new("```(.+?)```")?
+    let re_attr = Regex.new("@[A-Za-z0-9_]+(?:\\([^)]*\\))?\\s*")?
+    let re_pubfn = Regex.new("^\\s*pub fn ([A-Za-z0-9_]+)")?
+    for i in 0..lines.len() {
+        let l = lines[i]
+        let s = l.trim()
+        if s.starts_with("///") {
+            let after = s.slice(3)
+            let t = after.strip_prefix(" ") ?? after
+            if t.trim() == "```" {
+                if !in_block {
+                    in_block = true
+                    block = []
+                    start = i + 1
+                } else {
+                    out.push((start, block.join("\n")))
+                    in_block = false
+                    had = true
+                }
+            } else if in_block {
+                block.push(t)
+            }
+            for m in re_inline.find_all(t) {
+                let inner = m.groups[0] ?? ""
+                let parts = inner.split("; ").collect()
+                if parts.len() >= 1 {
+                    mut body = List<String>()
+                    for k in 0..(parts.len() - 1) { body.push(parts[k]) }
+                    body.push("assert " + parts[^1])
+                    out.push((i + 1, body.join("\n")))
+                    had = true
+                }
+            }
+            continue
+        }
+        let cleaned = re_attr.replace_all(l, "")
+        if let Some(m) = re_pubfn.find(cleaned) {
+            if !had { bare.push(m.groups[0] ?? "") }
+        }
+        if !s.is_empty() && !s.starts_with("@") { had = false }
+    }
+    Ok(ExampleSet(examples: out, bare: bare))
+}
+
+fn main() ! Error {
+    let argv = env.args()
+    mut limit = 60.0
+    mut pos = List<String>()
+    mut i = 0
+    while i < argv.len() {
+        if argv[i] == "--time" && i + 1 < argv.len() {
+            limit = f64.parse(argv[i + 1])?
+            i += 2
+        } else {
+            pos.push(argv[i])
+            i += 1
+        }
+    }
+    if pos.len() < 2 {
+        print(ONMODEL_USAGE, end: "")
+        exit(2)
+    }
+    let root = find_repo_root()
+    let (std_map, types_map) = scan_std(root)?
+    let what = pos[0]
+    let args = pos[1..]
+    if what == "run" {
+        let src = fs.read_text(args[0])?
+        let mods = collect_needed(src, std_map, types_map, Map<String, String>())
+        match attempt(root, src, false, "main", mods, limit) {
+            Some(bad) => {
+                print(bad)
+                exit(1)
+            }
+            None => exit(0)
+        }
+    }
+    if what == "test" {
+        let std_dir = path.join(root, "std")
+        mut failed = 0
+        for p in args {
+            let abs_p = if path.is_absolute(p) { p } else { path.join(env.current_dir(), p) }
+            let src = fs.read_text(abs_p)?
+            let is_std = abs_p.starts_with(std_dir + "/")
+            let base = path.file_name(abs_p)
+            let name = if is_std { base.strip_suffix(".rush") ?? base } else { String.from("main") }
+            let mods = collect_needed(src, std_map, types_map, Map<String, String>())
+            if let Some(bad) = attempt(root, src, true, name, mods, limit) {
+                failed += 1
+                print(f"{p}: {bad}")
+            }
+        }
+        print(f"tests: {args.len()} files, {failed} failed")
+        exit(if failed > 0 { 1 } else { 0 })
+    }
+    if what == "examples" {
+        mut count = 0
+        mut failed = 0
+        for n in args {
+            let Some(p) = std_map.get(n) else {
+                eprint(f"unknown std module: {n}")
+                failed += 1
+                continue
+            }
+            let exs = extract_examples(p)?
+            let own_src = fs.read_text(p)?
+            mut have = Map<String, String>()
+            have[n] = own_src
+            for (line, text) in exs.examples {
+                count += 1
+                let mods = collect_needed(text + "\n" + own_src, std_map, types_map, have)
+                if let Some(bad) = attempt(root, text, false, "main", mods, limit) {
+                    failed += 1
+                    print(f"std/{n}.rush:{line}: {bad}")
+                }
+            }
+            if !exs.bare.is_empty() {
+                print(f"std/{n}.rush: without an example: {exs.bare.join(", ")}")
+            }
+        }
+        print(f"examples: {count} ran, {failed} failed")
+        exit(if failed > 0 || count == 0 { 1 } else { 0 })
+    }
+    print(ONMODEL_USAGE, end: "")
+    exit(2)
+}

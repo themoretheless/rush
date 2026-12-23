@@ -1,0 +1,93 @@
+//! repairs.rush [write]: every repair that build/bodyfuzz tries on every program of tests/lang and tests/models.
+//! What is still unknown stands in tests/repairs.txt; everything else fails. Takes some minutes.
+//! build/bodyfuzz is built by tests/check.rush.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_file(path.join(d, "tests/repairs.txt")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn collect_rush(dir: str) -> List<String> ! Error {
+    mut out = List<String>()
+    if !fs.is_dir(dir) { return Ok(out) }
+    for e in fs.walk(dir, skip: [])? {
+        if !e.is_dir && e.name.ends_with(".rush") { out.push(e.path) }
+    }
+    out.sort()
+    Ok(out)
+}
+
+fn show_diff(a: str, b: str, limit: int) {
+    let al = a.split('\n')
+    let bl = b.split('\n')
+    let mx = al.len().max(bl.len())
+    mut shown = 0
+    for i in 0..mx {
+        let av = if i < al.len() { al[i] } else { "" }
+        let bv = if i < bl.len() { bl[i] } else { "" }
+        if av != bv {
+            print(f"  line {i + 1}: - {av}")
+            print(f"  line {i + 1}: + {bv}")
+            shown += 1
+            if shown >= limit { break }
+        }
+    }
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let bf = path.join(root, "build/bodyfuzz")
+    if !fs.is_file(bf) {
+        print("build/bodyfuzz is missing: run tests/check.rush")
+        exit(1)
+    }
+    let args = env.args()
+    let write_mode = !args.is_empty() && args[0] == "write"
+    let lib = collect_rush(path.join(root, "std"))?
+    mut progs = collect_rush(path.join(root, "tests/lang"))?
+    for p in collect_rush(path.join(root, "tests/models"))? { progs.push(p) }
+    progs.sort()
+
+    mut lines = List<String>()
+    for p in progs {
+        mut bargs: List<str> = ["repairs"]
+        for l in lib { bargs.push(l) }
+        bargs.push(p)
+        match proc.run(bf, bargs, dir: root, timeout: Duration.from_secs(60), check: false) {
+            Ok(r) => {
+                for l in (r.stdout + r.stderr).split('\n') {
+                    if !l.is_empty() && !l.contains("repairs tried") { lines.push(l) }
+                }
+                if r.status != 0 {
+                    lines.push(f"{p}: ended with {r.status}")
+                }
+            }
+            Err(_) => {
+                lines.push(f"{p}: ended with 142")
+            }
+        }
+    }
+    let got = if lines.is_empty() { "" } else { lines.join("\n") + "\n" }
+    let want_p = path.join(root, "tests/repairs.txt")
+    if write_mode { fs.write_text(want_p, got)? }
+    let want = if fs.exists(want_p) { fs.read_text(want_p)? } else { "" }
+    if got == want {
+        print(f"repairs: ok, {lines.len()} known")
+    } else {
+        show_diff(got, want, 40)
+        print("repairs: other result")
+        exit(1)
+    }
+}

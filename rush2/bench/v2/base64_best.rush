@@ -1,4 +1,4 @@
-// Sixteen symbols from twelve bytes a step: bytes to the lanes of their groups, four shifts and masks, one look-up.
+// Forty-eight bytes to sixty-four symbols a step with interleaved ld3/st4 and a 64-byte table lookup.
 // args: seed n reps
 
 /// Upper 31 bits of a 64-bit linear congruential generator, the same in every implementation.
@@ -14,23 +14,29 @@ impl Rng {
 const ALPHABET = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 const TABLE = u8x64.from(ALPHABET)
 
-/// Three bytes of every group in the order of a little-endian number, a zero above them.
-const GROUPS = u8x16.from([2, 1, 0, 255, 5, 4, 3, 255, 8, 7, 6, 255, 11, 10, 9, 255])
-
 fn symbol(v: u32) -> u8 { ALPHABET[v & 63] }
 
 fn encode(src: [u8], mut out: List<u8>) {
     out.resize((src.len() + 2) / 3 * 4, 0)
     mut i = 0
     mut o = 0
-    // A step reads sixteen bytes and uses twelve
-    while i + 16 <= src.len() {
-        let bytes = u8x16.load(src, i)
-        let v = u32x4.from_bits(bytes.table_lookup(GROUPS))
-        let index = (v >> 18) | (v >> 4 & 0x3f00) | (v << 10 & 0x3f_0000) | (v << 24 & 0x3f00_0000)
-        TABLE.table_lookup(u8x16.from_bits(index)).store(mut out, o)
-        i += 12
-        o += 16
+    let low6 = u8x16.splat(0x3f)
+    while i + 48 <= src.len() && o + 64 <= out.len() {
+        let (x, y, z) = u8x16.load3(src, i)
+        let s0 = x >> 2
+        let s1 = ((x << 4) | (y >> 4)) & low6
+        let s2 = ((y << 2) | (z >> 6)) & low6
+        let s3 = z & low6
+        u8x16.store4(
+            mut out,
+            o,
+            TABLE.table_lookup(s0),
+            TABLE.table_lookup(s1),
+            TABLE.table_lookup(s2),
+            TABLE.table_lookup(s3),
+        )
+        i += 48
+        o += 64
     }
     for g in src[i..].chunks(3) {
         let v = u32(g[0]) << 16 | u32(g.get(1) ?? 0) << 8 | u32(g.get(2) ?? 0)

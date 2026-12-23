@@ -1,0 +1,1983 @@
+//! Development aid: writes the fixed test cases for GPU kernels next to itself.
+//! usage: cases.rush [DIRECTORY]
+//! The files say how to launch each kernel; what it has to do says the interpreter of RIR (tool_gpuref).
+
+fn f32bits(x: f64) -> int {
+    int(u32.from_bits(f32(x)))
+}
+
+struct V {
+    n: int,
+    ty: str,
+}
+
+impl V {
+    fn text(self) -> String { f"%{self.n}" }
+}
+
+struct Var {
+    id: int,
+    ty: str,
+}
+
+struct Buf {
+    name: str,
+    fmt: str,
+    count: int,
+    size: int,
+    off: int,
+    ptr_n: int = -1,
+    ptr_home: int = -1,
+    len_n: int = -1,
+    len_home: int = -1,
+}
+
+struct Line {
+    is_phi: bool,
+    text: String,
+    phi_head: String,
+    phi_edges: List<(int, String)>,
+}
+
+struct Edge {
+    block: int,
+    now: Map<int, V>,
+}
+
+struct WhenFrame {
+    yes: int,
+    no: int,
+    out: int,
+    start: Map<int, V>,
+    vars: List<int>,
+    edges: List<Edge>,
+}
+
+struct LoopFrame {
+    head: int,
+    body: int,
+    next: int,
+    out: int,
+    has_range: bool,
+    i_var: int,
+    hi: V,
+    step: int,
+    end_test: bool,
+    vars: List<int>,
+    order: List<int>,
+    phi_lines: List<int>,
+    outs: List<Edge>,
+    conts: List<Edge>,
+}
+
+fn fmt_size(fmt: str) -> int {
+    match fmt {
+        "u8" | "i8" => 1
+        "u16" | "i16" | "f16" | "bf16" => 2
+        "u32" | "i32" | "f32" => 4
+        _ => 8
+    }
+}
+
+fn is_term(line: str) -> bool {
+    let first = match line.split_once(" ") {
+        Some((w, _)) => w
+        None => line
+    }
+    first == "jmp" || first == "br" || first == "ret" || first == "trap" || first == "switch" || first == "unreachable"
+}
+
+fn find_block_refs(line: str, rx: Regex) -> List<int> {
+    mut out = List<int>()
+    for m in rx.find_all(line) {
+        if let Some(g) = m.groups[0] {
+            if let Ok(v) = int.parse(g) { out.push(v) }
+        }
+    }
+    out
+}
+
+struct Kernel {
+    name: str,
+    head: List<String>,
+    extra: List<String>,
+    envtop: int = 0,
+    n: int = 0,
+    site: int = 0,
+    blocks: List<List<Line>>,
+    cur: int = 0,
+    now: Map<int, V>,
+    vars: List<int>,
+    var_ty: Map<int, str>,
+    home: Map<int, int>,
+    loops: List<LoopFrame>,
+    whens: List<WhenFrame>,
+    x: V,
+    y: V,
+    z: V,
+    env_v: V,
+}
+
+impl Kernel {
+    fn new(name: str, nx: int, ny: int = 1, nz: int = 1, about: str = "") -> Kernel {
+        mut head = List<String>()
+        if !about.is_empty() { head.push(f"; {about}") }
+        head.push(f"; kernel @{name}$gpu {nx} {ny} {nz}")
+        mut k = Kernel(
+            name: name, head: head, extra: [],
+            blocks: [[]], now: Map<int, V>(), vars: [],
+            var_ty: Map<int, str>(), home: Map<int, int>(),
+            loops: [], whens: [],
+            x: V(n: 0, ty: "i64"), y: V(n: 1, ty: "i64"),
+            z: V(n: 2, ty: "i64"), env_v: V(n: 3, ty: "i64"),
+        )
+        k.x = k.ins("param.i64", "i64", "0")
+        k.y = k.ins("param.i64", "i64", "1")
+        k.z = k.ins("param.i64", "i64", "2")
+        k.env_v = k.ins("param.i64", "i64", "3")
+        k
+    }
+
+    fn block(mut self) -> int {
+        self.blocks.push([])
+        self.blocks.len() - 1
+    }
+
+    fn at(mut self, b: int) { self.cur = b }
+
+    fn emit(mut self, s: str) {
+        self.blocks[self.cur].push(Line(is_phi: false, text: s, phi_head: "", phi_edges: []))
+    }
+
+    fn ins(mut self, op: str, ty: str, text: str) -> V {
+        let v = V(n: self.n, ty: ty)
+        self.n += 1
+        self.emit(f"%{v.n} = {op} {text}")
+        self.home[v.n] = self.cur
+        v
+    }
+
+    fn op1(mut self, op: str, ty: str, a: V) -> V { self.ins(f"{op}.{ty}", ty, a.text()) }
+    fn op2(mut self, op: str, ty: str, a: V, b: V) -> V { self.ins(f"{op}.{ty}", ty, f"{a.text()}, {b.text()}") }
+    fn op3(mut self, op: str, ty: str, a: V, b: V, c: V) -> V { self.ins(f"{op}.{ty}", ty, f"{a.text()}, {b.text()}, {c.text()}") }
+
+    fn sees(self, n: int, h: int) -> bool { n >= 0 && (h == self.cur || h == 0) }
+    fn const_v(mut self, x: int, ty: str) -> V { self.ins(f"const.{ty}", ty, f"{x}") }
+    fn const_f(mut self, x: f64) -> V { self.ins("const.f32", "f32", f"{f32bits(x)}") }
+
+    fn to_ty(mut self, x: V, ty: str) -> V {
+        if x.ty == ty { return x }
+        if ty == "i32" {
+            if x.ty == "i64" { return self.ins("trunc.i32", "i32", x.text()) }
+            return self.ins(f"ftosi.i32.{x.ty}", "i32", x.text())
+        }
+        if ty == "i64" {
+            if x.ty == "i32" { return self.ins("sext.i64", "i64", x.text()) }
+            return self.ins(f"ftosi.i64.{x.ty}", "i64", x.text())
+        }
+        self.ins(f"sitof.f32.{x.ty}", "f32", x.text())
+    }
+
+    fn buf(mut self, name: str, fmt: str, count: int, fill: str = "zero", ulp: int = 0) -> Buf {
+        self.head.push(f"; buf {name} {fmt} {count} {fill}")
+        let off = self.envtop
+        self.envtop += 16
+        self.head.push(f"; env {off} ptr {name} 0")
+        self.head.push(f"; env {off + 8} i64 {count}")
+        if ulp != 0 { self.head.push(f"; ulp {name} {ulp}") }
+        Buf(name: name, fmt: fmt, count: count, size: fmt_size(fmt), off: off)
+    }
+
+    fn num(mut self, x: int, ty: str = "i64") -> V {
+        let off = self.envtop
+        self.envtop += 8
+        self.head.push(f"; env {off} {ty} {x}")
+        let suf = if ty == "i32" { ".i32" } else { "" }
+        self.ins(f"load.{ty}{suf}", ty, f"{self.env_v.text()}[{off}]")
+    }
+
+    fn buf_addr(mut self, mut b: Buf) -> V {
+        if !self.sees(b.ptr_n, b.ptr_home) {
+            let v = self.ins("load.i64", "i64", f"{self.env_v.text()}[{b.off}]")
+            b.ptr_n = v.n
+            b.ptr_home = self.cur
+        }
+        V(n: b.ptr_n, ty: "i64")
+    }
+
+    fn buf_len(mut self, mut b: Buf) -> V {
+        if !self.sees(b.len_n, b.len_home) {
+            let v = self.ins("load.i64", "i64", f"{self.env_v.text()}[{b.off + 8}]")
+            b.len_n = v.n
+            b.len_home = self.cur
+        }
+        V(n: b.len_n, ty: "i64")
+    }
+
+    fn newsite(mut self) -> int { self.site += 1; self.site }
+    fn check(mut self, i: V, n: V) {
+        let s = self.newsite()
+        self.emit(f"chkidx {self.to_ty(i, "i64").text()}, {self.to_ty(n, "i64").text()}, site {s}")
+    }
+    fn chk(mut self, c: V) {
+        let s = self.newsite()
+        self.emit(f"chk {c.text()}, site {s}")
+    }
+    fn sure(mut self, op: str, a: V, b: V) -> V {
+        let s = self.newsite()
+        self.ins(f"{op}.{a.ty}", a.ty, f"{a.text()}, {self.to_ty(b, a.ty).text()}, site {s}")
+    }
+    fn trap(mut self) {
+        let s = self.newsite()
+        self.emit(f"trap site {s}")
+        self.at(self.block())
+    }
+
+    fn slot(mut self, size: int, align: int = 8) -> V {
+        self.ins("slot.i64", "i64", f"{size} align {align}")
+    }
+    fn load_mem(mut self, fmt: str, base: V, has_idx: bool, idx: V, scale: int, off: int, ty: str) -> V {
+        let suf = if ty == "i32" && fmt != "f16" && fmt != "bf16" && fmt != "f32" { ".i32" } else { "" }
+        let res_ty = if fmt == "f16" || fmt == "bf16" || fmt == "f32" { "f32" } else { ty }
+        let sign = if off >= 0 { f"+{off}" } else { f"{off}" }
+        let place = if has_idx { f"{base.text()}[{idx.text()}*{scale}{sign}]" } else { f"{base.text()}[{off}]" }
+        self.ins(f"load.{fmt}{suf}", res_ty, place)
+    }
+    fn save_mem(mut self, fmt: str, v: V, base: V, has_idx: bool, idx: V, scale: int, off: int) {
+        let sign = if off >= 0 { f"+{off}" } else { f"{off}" }
+        let place = if has_idx { f"{base.text()}[{idx.text()}*{scale}{sign}]" } else { f"{base.text()}[{off}]" }
+        self.emit(f"store.{fmt} {v.text()}, {place}")
+    }
+
+    fn load_buf(mut self, mut b: Buf, idx: V, ty: str = "") -> V {
+        let i = self.to_ty(idx, "i64")
+        let addr = self.buf_addr(mut b)
+        if b.fmt == "f16" || b.fmt == "bf16" || b.fmt == "f32" {
+            return self.ins(f"load.{b.fmt}", "f32", f"{addr.text()}[{i.text()}*{b.size}]")
+        }
+        if ty == "i32" {
+            return self.ins(f"load.{b.fmt}.i32", "i32", f"{addr.text()}[{i.text()}*{b.size}]")
+        }
+        self.ins(f"load.{b.fmt}", "i64", f"{addr.text()}[{i.text()}*{b.size}]")
+    }
+
+    fn store_buf(mut self, mut b: Buf, idx: V, val: V) {
+        let i = self.to_ty(idx, "i64")
+        let vty = if b.fmt == "f16" || b.fmt == "bf16" || b.fmt == "f32" { "f32" } else if b.fmt == "i64" { "i64" } else { "i32" }
+        let v = self.to_ty(val, vty)
+        let addr = self.buf_addr(mut b)
+        self.emit(f"store.{b.fmt} {v.text()}, {addr.text()}[{i.text()}*{b.size}]")
+    }
+
+    fn get_at(mut self, mut b: Buf, idx: V) -> V {
+        let i = self.to_ty(idx, "i64")
+        let ln = self.buf_len(mut b)
+        self.check(i, ln)
+        self.load_buf(mut b, i)
+    }
+
+    fn set_at(mut self, mut b: Buf, idx: V, val: V) {
+        let i = self.to_ty(idx, "i64")
+        let ln = self.buf_len(mut b)
+        self.check(i, ln)
+        self.store_buf(mut b, i, val)
+    }
+
+    fn select(mut self, c: V, a: V, b: V) -> V {
+        self.ins(f"select.{a.ty}", a.ty, f"{c.text()}, {a.text()}, {self.to_ty(b, a.ty).text()}")
+    }
+    fn fma(mut self, a: V, b: V, c: V) -> V { self.op3("fma", "f32", a, b, c) }
+    fn add(mut self, a: V, b: V) -> V { self.op2(if a.ty == "f32" { "fadd" } else { "add" }, a.ty, a, self.to_ty(b, a.ty)) }
+    fn sub(mut self, a: V, b: V) -> V { self.op2(if a.ty == "f32" { "fsub" } else { "sub" }, a.ty, a, self.to_ty(b, a.ty)) }
+    fn mul(mut self, a: V, b: V) -> V { self.op2(if a.ty == "f32" { "fmul" } else { "mul" }, a.ty, a, self.to_ty(b, a.ty)) }
+    fn div(mut self, a: V, b: V) -> V { self.op2(if a.ty == "f32" { "fdiv" } else { "sdiv" }, a.ty, a, self.to_ty(b, a.ty)) }
+    fn rem(mut self, a: V, b: V) -> V { self.op2("srem", a.ty, a, self.to_ty(b, a.ty)) }
+    fn add_i(mut self, a: V, c: int) -> V { self.add(a, self.const_v(c, a.ty)) }
+    fn sub_i(mut self, a: V, c: int) -> V { self.sub(a, self.const_v(c, a.ty)) }
+    fn mul_i(mut self, a: V, c: int) -> V { self.mul(a, self.const_v(c, a.ty)) }
+    fn add_f(mut self, a: V, c: f64) -> V { self.add(a, self.const_f(c)) }
+    fn sub_f(mut self, a: V, c: f64) -> V { self.sub(a, self.const_f(c)) }
+    fn mul_f(mut self, a: V, c: f64) -> V { self.mul(a, self.const_f(c)) }
+    fn div_f(mut self, a: V, c: f64) -> V { self.div(a, self.const_f(c)) }
+    fn rem_i(mut self, a: V, c: int) -> V { self.rem(a, self.const_v(c, a.ty)) }
+    fn div_i(mut self, a: V, c: int) -> V { self.div(a, self.const_v(c, a.ty)) }
+    fn and_(mut self, a: V, b: V) -> V { self.op2("and", a.ty, a, self.to_ty(b, a.ty)) }
+    fn or_(mut self, a: V, b: V) -> V { self.op2("or", a.ty, a, self.to_ty(b, a.ty)) }
+    fn xor_(mut self, a: V, b: V) -> V { self.op2("xor", a.ty, a, self.to_ty(b, a.ty)) }
+    fn shl_i(mut self, a: V, c: int) -> V { self.op2("shl", a.ty, a, self.const_v(c, a.ty)) }
+    fn shr_i(mut self, a: V, c: int) -> V { self.op2("shr", a.ty, a, self.const_v(c, a.ty)) }
+    fn sar_i(mut self, a: V, c: int) -> V { self.op2("sar", a.ty, a, self.const_v(c, a.ty)) }
+    fn cmp(mut self, cc: str, a: V, b: V) -> V {
+        let p = if a.ty == "f32" { "fcmp" } else { "icmp" }
+        self.ins(f"{p}.{cc}.{a.ty}", "i32", f"{a.text()}, {self.to_ty(b, a.ty).text()}")
+    }
+    fn callx1(mut self, name: str, a: V) -> V { self.ins(f"callx.f32 @{name}", "f32", f"({a.text()}) pure") }
+    fn callx2(mut self, name: str, a: V, b: V) -> V { self.ins(f"callx.f32 @{name}", "f32", f"({a.text()}, {b.text()}) pure") }
+
+    fn new_var(mut self, v: V) -> Var {
+        let id = self.vars.len()
+        self.vars.push(id)
+        self.var_ty[id] = v.ty
+        self.now[id] = v
+        Var(id: id, ty: v.ty)
+    }
+    fn get(self, vr: Var) -> V { self.now[vr.id] }
+    fn set(mut self, vr: Var, v: V) { self.now[vr.id] = self.to_ty(v, vr.ty) }
+
+    fn edge(self) -> Edge { Edge(block: self.cur, now: self.now) }
+
+    fn join(mut self, edges: [Edge], vars: [int]) {
+        mut next_now = Map<int, V>()
+        for id in vars {
+            mut all_have = true
+            for e in edges {
+                if !e.now.contains(id) { all_have = false; break }
+            }
+            if !all_have || edges.is_empty() { continue }
+            let ty = self.var_ty[id]
+            let p = V(n: self.n, ty: ty)
+            self.n += 1
+            self.home[p.n] = self.cur
+            mut pe = List<(int, String)>()
+            for e in edges { pe.push((e.block, e.now[id].text())) }
+            self.blocks[self.cur].push(Line(is_phi: true, text: "", phi_head: f"%{p.n} = phi.{ty} ", phi_edges: pe))
+            next_now[id] = p
+        }
+        self.now = next_now
+    }
+
+    fn jump(mut self, to: int) { self.emit(f"jmp b{to}") }
+    fn falls(self, b: int, to: int) -> bool {
+        for l in self.blocks[b] {
+            if !l.is_phi && is_term(l.text) { return l.text == f"jmp b{to}" }
+        }
+        false
+    }
+
+    fn begin_when(mut self, c: V) {
+        let yes = self.block()
+        let no = self.block()
+        let out = self.block()
+        self.emit(f"br {c.text()}, b{yes}, b{no}")
+        mut vs = List<int>()
+        for id in self.vars { vs.push(id) }
+        self.whens.push(WhenFrame(yes: yes, no: no, out: out, start: self.now, vars: vs, edges: []))
+        self.at(yes)
+    }
+    fn begin_else(mut self) {
+        let last = self.whens.len() - 1
+        self.whens[last].edges.push(self.edge())
+        self.jump(self.whens[last].out)
+        self.at(self.whens[last].no)
+        self.now = self.whens[last].start
+    }
+    fn end_when(mut self, has_else: bool = false) {
+        mut w = self.whens.pop() ?? panic("when stack empty")
+        w.edges.push(self.edge())
+        self.jump(w.out)
+        if !has_else {
+            self.at(w.no)
+            self.now = w.start
+            w.edges.push(self.edge())
+            self.jump(w.out)
+        }
+        self.at(w.out)
+        mut live = List<Edge>()
+        for e in w.edges {
+            if self.falls(e.block, w.out) { live.push(e) }
+        }
+        self.join(live, w.vars)
+    }
+
+    fn begin_loop(mut self, has_range: bool, lo: V, hi: V, step: int = 1, end_test: bool = false) -> V {
+        let head = self.block()
+        let body = self.block()
+        let next = self.block()
+        let out = self.block()
+        mut i_var = -1
+        mut lo_v = lo
+        mut hi_v = hi
+        if has_range {
+            lo_v = self.to_ty(lo, "i64")
+            hi_v = self.to_ty(hi, "i64")
+            let vr = self.new_var(lo_v)
+            i_var = vr.id
+        }
+        mut vs = List<int>()
+        for id in self.vars { vs.push(id) }
+        mut outs = List<Edge>()
+        if end_test && has_range {
+            let iv = self.now[i_var]
+            let cond = if step > 0 { self.cmp("lt", iv, hi_v) } else { self.cmp("gt", iv, hi_v) }
+            outs.push(self.edge())
+            self.emit(f"br {cond.text()}, b{head}, b{out}")
+        } else {
+            self.jump(head)
+        }
+        let first = self.edge()
+        self.at(head)
+        self.join([first], vs)
+        mut phi_lines = List<int>()
+        for (idx, l) in self.blocks[head].enumerate() {
+            if l.is_phi { phi_lines.push(idx) }
+        }
+        mut order = List<int>()
+        for id in vs {
+            if self.now.contains(id) { order.push(id) }
+        }
+        if has_range && !end_test {
+            let iv = self.now[i_var]
+            let cond = if step > 0 { self.cmp("lt", iv, hi_v) } else { self.cmp("gt", iv, hi_v) }
+            outs.push(self.edge())
+            self.emit(f"br {cond.text()}, b{body}, b{out}")
+        } else {
+            self.jump(body)
+        }
+        self.at(body)
+        self.loops.push(LoopFrame(
+            head: head, body: body, next: next, out: out,
+            has_range: has_range, i_var: i_var, hi: hi_v, step: step, end_test: end_test,
+            vars: vs, order: order, phi_lines: phi_lines, outs: outs, conts: [],
+        ))
+        if has_range { self.now[i_var] } else { V(n: 0, ty: "i64") }
+    }
+    fn brk(mut self, level: int = 1) {
+        let idx = self.loops.len() - level
+        let out = self.loops[idx].out
+        self.loops[idx].outs.push(self.edge())
+        self.jump(out)
+        self.at(self.block())
+    }
+    fn cont(mut self, level: int = 1) {
+        let idx = self.loops.len() - level
+        let nxt = self.loops[idx].next
+        self.loops[idx].conts.push(self.edge())
+        self.jump(nxt)
+        self.at(self.block())
+    }
+    fn ret(mut self) { self.emit("ret"); self.at(self.block()) }
+    fn end_loop(mut self) {
+        mut lf = self.loops.pop() ?? panic("loop stack empty")
+        lf.conts.push(self.edge())
+        self.jump(lf.next)
+        self.at(lf.next)
+        mut live_conts = List<Edge>()
+        for c in lf.conts {
+            if self.falls(c.block, lf.next) { live_conts.push(c) }
+        }
+        self.join(live_conts, lf.vars)
+        if self.now.is_empty() {
+            for (idx, id) in lf.order.enumerate() {
+                let phead = self.blocks[lf.head][lf.phi_lines[idx]].phi_head
+                let num_s = match phead.split_once(" ") {
+                    Some((w, _)) => w[1..]
+                    None => "0"
+                }
+                self.now[id] = V(n: int.parse(num_s) ?? 0, ty: self.var_ty[id])
+            }
+        }
+        if lf.has_range {
+            let cur_i = self.now[lf.i_var]
+            self.now[lf.i_var] = self.add_i(cur_i, lf.step)
+        }
+        if lf.end_test && lf.has_range {
+            let iv = self.now[lf.i_var]
+            let cond = if lf.step > 0 { self.cmp("lt", iv, lf.hi) } else { self.cmp("gt", iv, lf.hi) }
+            lf.outs.push(self.edge())
+            self.emit(f"br {cond.text()}, b{lf.head}, b{lf.out}")
+        } else {
+            self.jump(lf.head)
+        }
+        let back = self.edge()
+        for (idx, id) in lf.order.enumerate() {
+            let line_idx = lf.phi_lines[idx]
+            self.blocks[lf.head][line_idx].phi_edges.push((back.block, back.now[id].text()))
+        }
+        self.at(lf.out)
+        self.join(lf.outs, lf.vars)
+        if lf.has_range {
+            mut nv = List<int>()
+            for id in lf.vars {
+                if id != lf.i_var { nv.push(id) }
+            }
+            self.vars = nv
+            let _ = self.now.remove(lf.i_var)
+        } else {
+            self.vars = lf.vars
+        }
+    }
+
+    fn text(self) -> String ! Error {
+        let rx = Regex.new(r"\bb(\d+)")?
+        mut bodies = List<List<Line>>()
+        mut succ = List<List<int>>()
+        for b in self.blocks {
+            mut lines = List<Line>()
+            mut ended = false
+            for l in b {
+                lines.push(l)
+                if !l.is_phi && is_term(l.text) { ended = true; break }
+            }
+            if !ended { lines.push(Line(is_phi: false, text: "ret", phi_head: "", phi_edges: [])) }
+            succ.push(find_block_refs(lines[^1].text, rx))
+            bodies.push(lines)
+        }
+        mut live = Set<int>()
+        mut todo = [0]
+        while !todo.is_empty() {
+            let b = todo.pop() ?? 0
+            if !live.contains(b) {
+                live.insert(b)
+                for s in succ[b] { todo.push(s) }
+            }
+        }
+        mut out = List<String>()
+        for h in self.head { out.push(h) }
+        out.push(f"func @{self.name}$gpu(i64, i64, i64, i64) -> () {{")
+        for i in 0..bodies.len() {
+            if !live.contains(i) { continue }
+            out.push(f"b{i}:")
+            for l in bodies[i] {
+                if !l.is_phi {
+                    out.push(f"  {l.text}")
+                } else {
+                    mut ps = List<String>()
+                    for (b, v) in l.phi_edges {
+                        if live.contains(b) && succ[b].contains(i) { ps.push(f"[b{b} {v}]") }
+                    }
+                    out.push(f"  {l.phi_head}{ps.join(" ")}")
+                }
+            }
+        }
+        out.push("}")
+        for x in self.extra { out.push(x) }
+        Ok(out.join("\n") + "\n")
+    }
+}
+
+fn int2_list() -> [str] {
+    [
+        "add", "sub", "mul", "and", "or", "xor", "shl", "shr", "sar", "ror",
+        "sdiv", "udiv", "srem", "urem", "smulh", "umulh", "smin", "smax", "umin", "umax",
+    ]
+}
+
+fn int1_list() -> [str] {
+    ["neg", "not", "clz", "ctz", "popcnt", "bswap", "rbit", "abs", "sext8", "sext16", "zext8", "zext16"]
+}
+
+fn cmp_list() -> [str] {
+    ["eq", "ne", "lt", "le", "gt", "ge", "ult", "ule", "ugt", "uge"]
+}
+
+fn cast_bits(mut k: Kernel, x: V) -> V {
+    if x.ty == "f32" { k.ins("bits.i32.f32", "i32", x.text()) }
+    else { k.ins("bits.f32.i32", "f32", x.text()) }
+}
+
+fn poly(mut k: Kernel, z: V, cs: [f64]) -> V {
+    mut r = k.const_f(cs[0])
+    for i in 1..cs.len() { r = k.fma(r, z, k.const_f(cs[i])) }
+    r
+}
+
+fn pow2_f(mut k: Kernel, n: V) -> V {
+    let a = cast_bits(mut k, k.add_f(n, 12583039.0))
+    cast_bits(mut k, k.shl_i(a, 23))
+}
+
+fn exp32(mut k: Kernel, x: V) -> V {
+    mut a = k.select(k.cmp("gt", x, k.const_f(89.0)), k.const_f(89.0), x)
+    a = k.select(k.cmp("lt", a, k.const_f(-104.0)), k.const_f(-104.0), a)
+    let n = k.op1("fround", "f32", k.mul_f(a, 1.442695))
+    let r = k.sub(k.fma(n, k.const_f(-0.69314575), a), k.mul_f(n, 1.4286068e-6))
+    let p = poly(mut k, r, [0.00015041577, 0.0013930546, 0.008341514, 0.04166651, 0.16666636, 0.5])
+    let y = k.add_f(k.add(r, k.mul(k.mul(r, r), p)), 1.0)
+    let h = k.op1("ffloor", "f32", k.mul_f(n, 0.5))
+    k.mul(k.mul(y, pow2_f(mut k, h)), pow2_f(mut k, k.sub(n, h)))
+}
+
+fn ln32(mut k: Kernel, x: V) -> V {
+    let tiny = k.cmp("lt", x, k.const_f(1.1754944e-38))
+    let i = k.sub_i(cast_bits(mut k, k.select(tiny, k.mul_f(x, 281474976710656.0), x)), 0x3f3504f3)
+    let e = k.sub(k.to_ty(k.sar_i(i, 23), "f32"), k.select(tiny, k.const_f(48.0), k.const_f(0.0)))
+    let f = k.sub_f(cast_bits(mut k, k.add_i(k.and_(i, k.const_v(0x7fffff, "i32")), 0x3f3504f3)), 1.0)
+    let s = k.div(f, k.add(k.const_f(2.0), f))
+    let z = k.mul(s, s)
+    let h = k.mul(k.mul_f(f, 0.5), f)
+    let pz = poly(mut k, z, [0.29870927, 0.3997758, 0.66666776])
+    let inner = k.add(k.mul(s, k.fma(pz, z, h)), k.mul_f(e, 1.4286068e-6))
+    let y = k.add(k.mul_f(e, 0.69314575), k.sub(f, k.sub(h, inner)))
+    let low = k.select(k.cmp("eq", x, k.const_f(0.0)), k.const_f(-1.0 / 0.0), k.const_f(0.0 / 0.0))
+    k.select(k.cmp("gt", x, k.const_f(0.0)), k.select(k.cmp("lt", x, k.const_f(1.0 / 0.0)), y, x), low)
+}
+
+fn sincos32(mut k: Kernel, x: V) -> (V, V) {
+    let a = k.op1("fabs", "f32", x)
+    let n = k.op1("fround", "f32", k.mul_f(a, 0.63661975))
+    let r = k.fma(n, k.const_f(4.371139e-8), k.fma(n, k.const_f(-1.5707964), a))
+    let z = k.mul(r, r)
+    let h = k.mul_f(z, 0.5)
+    let w = k.sub(k.const_f(1.0), h)
+    let s = k.fma(poly(mut k, z, [-0.00019517893, 0.008332187, -0.16666655]), k.mul(r, z), r)
+    let c = k.fma(poly(mut k, z, [2.4432327e-5, -0.001388731, 0.041666646]), k.mul(z, z), w)
+    let q = k.to_ty(n, "i32")
+    let odd = k.cmp("ne", k.and_(q, k.const_v(1, "i32")), k.const_v(0, "i32"))
+    let y = k.xor_(cast_bits(mut k, k.select(odd, c, s)), k.shl_i(k.and_(q, k.const_v(2, "i32")), 30))
+    let t = k.xor_(cast_bits(mut k, k.select(odd, s, c)), k.shl_i(k.and_(k.add_i(q, 1), k.const_v(2, "i32")), 30))
+    let sign = k.and_(cast_bits(mut k, x), k.const_v(-2147483648, "i32"))
+    (cast_bits(mut k, k.xor_(y, sign)), cast_bits(mut k, t))
+}
+
+fn narrow_vals(mut k: Kernel, ty: str) -> List<V> {
+    let n = 300
+    let fmts = ["i8", "u8", "i16", "u16", "i32"]
+    mut bufs = List<Buf>()
+    for (i, f) in fmts.enumerate() {
+        bufs.push(k.buf(f"a{f}", f, n, f"edge {50 + i}"))
+    }
+    mut r = List<V>()
+    for i in 0..4 { r.push(k.load_buf(mut bufs[i], k.x, ty)) }
+    let w = k.load_buf(mut bufs[4], k.x, ty)
+    let top = if ty == "i32" { 16 } else { 48 }
+    r.push(k.op1("sext16", ty, w))
+    r.push(k.sar_i(k.shl_i(w, top), top))
+    r.push(k.op1("zext8", ty, w))
+    r.push(k.and_(w, k.const_v(0xfff, ty)))
+    r.push(k.sar_i(w, 17))
+    r.push(k.shr_i(w, top))
+    if ty == "i64" { r.push(w) }
+    r
+}
+
+fn write_case(out: str, name: str, text: str) ! Error {
+    fs.write_text(path.join(out, f"{name}.rir"), text)
+}
+
+fn emit_all(out: str) -> int ! Error {
+    mut count = 0
+
+    // i32_two
+    {
+        mut k = Kernel.new("i32_two", 1500, 1, 1, "Every i32 operation with two operands")
+        mut a = k.buf("a", "i32", 1500, "edge 1")
+        mut b = k.buf("b", "i32", 1500, "edge 2")
+        mut o = k.buf("o", "i32", 30000)
+        let x = k.load_buf(mut a, k.x, "i32")
+        let y = k.load_buf(mut b, k.x, "i32")
+        for (j, f) in int2_list().enumerate() { k.store_buf(mut o, k.add_i(k.mul_i(k.x, 20), j), k.op2(f, "i32", x, y)) }
+        let oa = k.buf_addr(mut o)
+        let ol = k.buf_len(mut o)
+        k.emit(f"extent {oa.text()}, {ol.text()}, 4")
+        write_case(out, "i32_two", k.text()?)?; count += 1
+    }
+    // i64_two
+    {
+        mut k = Kernel.new("i64_two", 1500, 1, 1, "Every i64 operation with two operands")
+        mut a = k.buf("a", "i64", 1500, "edge 3")
+        mut b = k.buf("b", "i64", 1500, "edge 4")
+        mut o = k.buf("o", "i64", 30000)
+        let x = k.load_buf(mut a, k.x)
+        let y = k.load_buf(mut b, k.x)
+        for (j, f) in int2_list().enumerate() { k.store_buf(mut o, k.add_i(k.mul_i(k.x, 20), j), k.op2(f, "i64", x, y)) }
+        write_case(out, "i64_two", k.text()?)?; count += 1
+    }
+    // int_one
+    {
+        mut k = Kernel.new("int_one", 1000, 1, 1, "Operations with one operand, i32 and i64")
+        mut a = k.buf("a", "i32", 1000, "edge 5")
+        mut b = k.buf("b", "i64", 1000, "edge 6")
+        mut o = k.buf("o", "i32", 12000)
+        mut p = k.buf("p", "i64", 12000)
+        let x = k.load_buf(mut a, k.x, "i32")
+        let y = k.load_buf(mut b, k.x)
+        for (j, f) in int1_list().enumerate() {
+            let idx = k.add_i(k.mul_i(k.x, 12), j)
+            k.store_buf(mut o, idx, k.op1(f, "i32", x))
+            k.store_buf(mut p, idx, k.op1(f, "i64", y))
+        }
+        write_case(out, "int_one", k.text()?)?; count += 1
+    }
+    // compare
+    {
+        mut k = Kernel.new("compare", 1000, 1, 1, "Comparisons of i32 and i64, as numbers and as conditions of a selection")
+        mut a = k.buf("a", "i32", 1000, "edge 7")
+        mut b = k.buf("b", "i32", 1000, "edge 8")
+        mut c = k.buf("c", "i64", 1000, "edge 9")
+        mut d = k.buf("d", "i64", 1000, "edge 10")
+        mut o = k.buf("o", "i32", 10000)
+        mut p = k.buf("p", "i64", 10000)
+        let x = k.load_buf(mut a, k.x, "i32")
+        let y = k.load_buf(mut b, k.x, "i32")
+        let u = k.load_buf(mut c, k.x)
+        let v = k.load_buf(mut d, k.x)
+        for (j, cc) in cmp_list().enumerate() {
+            let idx = k.add_i(k.mul_i(k.x, 10), j)
+            let c1 = k.cmp(cc, x, y)
+            let c2 = k.cmp(cc, u, v)
+            k.store_buf(mut o, idx, k.add(c1, k.shl_i(c2, 1)))
+            k.store_buf(mut p, idx, k.xor_(k.select(c2, u, v), k.select(c1, u, v)))
+        }
+        write_case(out, "compare", k.text()?)?; count += 1
+    }
+    // shifts
+    {
+        mut k = Kernel.new("shifts", 256, 1, 1, "Shifts by constants, also beyond the width")
+        mut a = k.buf("a", "i32", 256, "edge 11")
+        mut b = k.buf("b", "i64", 256, "edge 12")
+        mut o = k.buf("o", "i32", 256 * 32)
+        mut p = k.buf("p", "i64", 256 * 32)
+        let x = k.load_buf(mut a, k.x, "i32")
+        let y = k.load_buf(mut b, k.x)
+        mut j = 0
+        for f in ["shl", "shr", "sar", "ror"] {
+            for n in [0, 1, 7, 31, 32, 33, 63, 65] {
+                let idx = k.add_i(k.mul_i(k.x, 32), j)
+                k.store_buf(mut o, idx, k.op2(f, "i32", x, k.const_v(n, "i32")))
+                k.store_buf(mut p, idx, k.op2(f, "i64", y, k.const_v(n, "i64")))
+                j += 1
+            }
+        }
+        write_case(out, "shifts", k.text()?)?; count += 1
+    }
+    // widths
+    {
+        mut k = Kernel.new("widths", 700, 1, 1, "Loads and stores of narrow integers, conversions between the widths")
+        let n = 700
+        let fmts = ["u8", "i8", "u16", "i16", "u32", "i32"]
+        mut src = List<Buf>()
+        for (i, f) in fmts.enumerate() { src.push(k.buf("s" + f, f, n, f"edge {20 + i}")) }
+        mut o = k.buf("o", "i64", n * 12)
+        mut dst = List<Buf>()
+        for f in fmts { dst.push(k.buf("d" + f, f, n)) }
+        for j in 0..6 {
+            k.store_buf(mut o, k.add_i(k.mul_i(k.x, 12), j), k.load_buf(mut src[j], k.x))
+            let w = k.load_buf(mut src[j], k.x, "i32")
+            k.store_buf(mut o, k.add_i(k.mul_i(k.x, 12), 6 + j), k.ins("zext.i64", "i64", w.text()))
+            k.store_buf(mut dst[(j * 5 + 1) % 6], k.x, w)
+        }
+        write_case(out, "widths", k.text()?)?; count += 1
+    }
+    // divide_by_numbers
+    {
+        mut k = Kernel.new("divide_by_numbers", 1200, 1, 1, "Division by constants, which compilers turn into multiplications")
+        mut a = k.buf("a", "i32", 1200, "edge 30")
+        mut b = k.buf("b", "i64", 1200, "edge 31")
+        mut o = k.buf("o", "i32", 1200 * 28)
+        mut p = k.buf("p", "i64", 1200 * 28)
+        let x = k.load_buf(mut a, k.x, "i32")
+        let y = k.load_buf(mut b, k.x)
+        mut j = 0
+        for f in ["sdiv", "udiv", "srem", "urem"] {
+            for n in [0, 1, -1, 3, 7, 10, 1 << 20] {
+                let idx = k.add_i(k.mul_i(k.x, 28), j)
+                k.store_buf(mut o, idx, k.op2(f, "i32", x, k.const_v(n, "i32")))
+                k.store_buf(mut p, idx, k.op2(f, "i64", y, k.const_v(n, "i64")))
+                j += 1
+            }
+        }
+        write_case(out, "divide_by_numbers", k.text()?)?; count += 1
+    }
+    // divide_by_nothing
+    {
+        mut k = Kernel.new("divide_by_nothing", 100, 1, 1, "Divisors that are 0 in some rounds of a loop. The compiler of Metal moves such divisions in front of the test for 0")
+        mut o = k.buf("o", "i32", 300)
+        let n = k.num(30, "i32")
+        let s = k.new_var(k.mul_i(k.to_ty(k.rem_i(k.x, 3), "i32"), 50))
+        let i = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(3, "i64"))
+        let d = k.op2("udiv", "i32", k.const_v(32, "i32"), k.get(s))
+        k.set(s, k.op2("srem", "i32", n, d))
+        k.store_buf(mut o, k.add(k.mul_i(k.x, 3), i), k.get(s))
+        k.end_loop()
+        write_case(out, "divide_by_nothing", k.text()?)?; count += 1
+    }
+    // divide_numbers
+    {
+        mut k = Kernel.new("divide_numbers", 600, 1, 1, "Constants divided by something. The compiler of Metal makes mistakes with those above 0xffffff80")
+        let ns = [-1, -7, -127, -128, -129, -2147483648, 2147483647, 1000000007, 16777217]
+        mut a = k.buf("a", "u32", 600, "edge 61")
+        mut o = k.buf("o", "i32", 600 * 72)
+        mut p = k.buf("p", "i64", 600 * 36)
+        let d = k.load_buf(mut a, k.x, "i32")
+        mut j = 0
+        for c in ns {
+            for f in ["sdiv", "udiv", "srem", "urem"] {
+                k.store_buf(mut o, k.add_i(k.mul_i(k.x, 72), j), k.op2(f, "i32", k.const_v(c, "i32"), d))
+                k.store_buf(mut o, k.add_i(k.mul_i(k.x, 72), j + 36), k.op2(f, "i32", k.const_v(c, "i32"), k.to_ty(k.x, "i32")))
+                k.store_buf(mut p, k.add_i(k.mul_i(k.x, 36), j), k.op2(f, "i64", k.const_v(c, "i64"), k.load_buf(mut a, k.x)))
+                j += 1
+            }
+        }
+        write_case(out, "divide_numbers", k.text()?)?; count += 1
+    }
+    // narrow_one
+    {
+        mut k = Kernel.new("narrow_one", 300, 1, 1, "Operations with one operand on numbers that need fewer bits than they have. Metal counts bits of negative ones wrong")
+        let p = narrow_vals(mut k, "i32")
+        let q = narrow_vals(mut k, "i64")
+        mut o = k.buf("o", "i32", 300 * 120)
+        mut u = k.buf("u", "i64", 300 * 132)
+        mut fv = k.buf("f", "f32", 300 * 42)
+        mut j = 0
+        for v in p {
+            for g in int1_list() { k.store_buf(mut o, k.add_i(k.mul_i(k.x, 120), j), k.op1(g, "i32", v)); j += 1 }
+        }
+        j = 0
+        for v in q {
+            for g in int1_list() { k.store_buf(mut u, k.add_i(k.mul_i(k.x, 132), j), k.op1(g, "i64", v)); j += 1 }
+        }
+        j = 0
+        for v in p {
+            for g in ["sitof", "uitof"] { k.store_buf(mut fv, k.add_i(k.mul_i(k.x, 42), j), k.ins(f"{g}.f32.{v.ty}", "f32", v.text())); j += 1 }
+        }
+        for v in q {
+            for g in ["sitof", "uitof"] { k.store_buf(mut fv, k.add_i(k.mul_i(k.x, 42), j), k.ins(f"{g}.f32.{v.ty}", "f32", v.text())); j += 1 }
+        }
+        write_case(out, "narrow_one", k.text()?)?; count += 1
+    }
+    // narrow_two
+    {
+        mut k = Kernel.new("narrow_two", 300, 1, 1, "Operations with two operands on numbers that need fewer bits than they have")
+        mut o = k.buf("o", "i32", 300 * 20 * 7)
+        let p = narrow_vals(mut k, "i32")
+        let pairs = [(2, 2), (2, 3), (4, 0), (3, 1), (5, 8), (7, 2), (9, 4)]
+        for (i, (ai, bi)) in pairs.enumerate() {
+            let rhs = if ai == bi { k.add_i(p[bi], 1) } else { p[bi] }
+            for (j, f) in int2_list().enumerate() { k.store_buf(mut o, k.add_i(k.mul_i(k.x, 140), i * 20 + j), k.op2(f, "i32", p[ai], rhs)) }
+        }
+        write_case(out, "narrow_two", k.text()?)?; count += 1
+    }
+    // narrow_wide
+    {
+        mut k = Kernel.new("narrow_wide", 300, 1, 1, "The same with 64 bits")
+        mut o = k.buf("o", "i64", 300 * 20 * 7)
+        let p = narrow_vals(mut k, "i64")
+        let pairs = [(2, 2), (2, 3), (4, 0), (10, 10), (10, 8), (7, 10), (9, 4)]
+        for (i, (ai, bi)) in pairs.enumerate() {
+            let rhs = if ai == bi { k.add_i(p[bi], 1) } else { p[bi] }
+            for (j, f) in int2_list().enumerate() { k.store_buf(mut o, k.add_i(k.mul_i(k.x, 140), i * 20 + j), k.op2(f, "i64", p[ai], rhs)) }
+        }
+        write_case(out, "narrow_wide", k.text()?)?; count += 1
+    }
+    // narrow_compare
+    {
+        mut k = Kernel.new("narrow_compare", 300, 1, 1, "Comparisons of numbers that need fewer bits than they have")
+        let p = narrow_vals(mut k, "i32")
+        let q = narrow_vals(mut k, "i64")
+        mut o = k.buf("o", "i32", 300 * 80)
+        mut n = 0
+        let pairs = [(2, 3), (4, 0), (9, 5), (7, 8)]
+        for (ai, bi) in pairs {
+            for cc in cmp_list() { k.store_buf(mut o, k.add_i(k.mul_i(k.x, 80), n), k.cmp(cc, p[ai], p[bi])); n += 1 }
+        }
+        for (ai, bi) in pairs {
+            for cc in cmp_list() { k.store_buf(mut o, k.add_i(k.mul_i(k.x, 80), n), k.cmp(cc, q[ai], q[bi])); n += 1 }
+        }
+        write_case(out, "narrow_compare", k.text()?)?; count += 1
+    }
+    // f32_two
+    {
+        mut k = Kernel.new("f32_two", 2000, 1, 1, "Float operations with two operands; subnormal numbers are left out")
+        mut a = k.buf("a", "f32", 2000, "edge 40")
+        mut b = k.buf("b", "f32", 2000, "edge 41")
+        mut o = k.buf("o", "f32", 12000)
+        let x = k.load_buf(mut a, k.x)
+        let y = k.load_buf(mut b, k.x)
+        for (j, f) in ["fadd", "fsub", "fmul", "fdiv", "fmin", "fmax"].enumerate() {
+            k.store_buf(mut o, k.add_i(k.mul_i(k.x, 6), j), k.op2(f, "f32", x, y))
+        }
+        write_case(out, "f32_two", k.text()?)?; count += 1
+    }
+    // f32_one
+    {
+        mut k = Kernel.new("f32_one", 2000, 1, 1, "Float operations with one operand")
+        mut a = k.buf("a", "f32", 2000, "edge 42")
+        mut o = k.buf("o", "f32", 14000)
+        let x = k.load_buf(mut a, k.x)
+        for (j, f) in ["fneg", "fabs", "fsqrt", "ffloor", "fceil", "ftrunc", "fround"].enumerate() {
+            k.store_buf(mut o, k.add_i(k.mul_i(k.x, 7), j), k.op1(f, "f32", x))
+        }
+        write_case(out, "f32_one", k.text()?)?; count += 1
+    }
+    // f32_three
+    {
+        mut k = Kernel.new("f32_three", 2000, 1, 1, "Fused operations; a product and a sum that must not be fused")
+        mut a = k.buf("a", "f32", 2000, "edge 43")
+        mut b = k.buf("b", "f32", 2000, "edge 44")
+        mut c = k.buf("c", "f32", 2000, "edge 45")
+        mut o = k.buf("o", "f32", 10000)
+        let x = k.load_buf(mut a, k.x)
+        let y = k.load_buf(mut b, k.x)
+        let z = k.load_buf(mut c, k.x)
+        for (j, f) in ["fma", "fms", "fnma"].enumerate() {
+            k.store_buf(mut o, k.add_i(k.mul_i(k.x, 5), j), k.op3(f, "f32", x, y, z))
+        }
+        k.store_buf(mut o, k.add_i(k.mul_i(k.x, 5), 3), k.add(k.mul(x, y), z))
+        k.store_buf(mut o, k.add_i(k.mul_i(k.x, 5), 4), k.sub(z, k.mul(x, y)))
+        write_case(out, "f32_three", k.text()?)?; count += 1
+    }
+    // f32_compare
+    {
+        mut k = Kernel.new("f32_compare", 1500, 1, 1, "Comparisons of floats, NaN and both zeros among them")
+        mut a = k.buf("a", "f32", 1500, "edge 46")
+        mut b = k.buf("b", "f32", 1500, "edge 47")
+        mut o = k.buf("o", "i32", 1500)
+        let x = k.load_buf(mut a, k.x)
+        let y = k.load_buf(mut b, k.x)
+        mut r = k.const_v(0, "i32")
+        for (j, cc) in ["eq", "ne", "lt", "le", "gt", "ge"].enumerate() {
+            let t1 = k.shl_i(k.cmp(cc, x, y), j)
+            let t2 = k.shl_i(k.cmp(cc, x, x), j + 8)
+            let t3 = k.shl_i(k.cmp(cc, y, k.const_f(0.0)), j + 16)
+            r = k.or_(k.or_(k.or_(r, t1), t2), t3)
+        }
+        k.store_buf(mut o, k.x, r)
+        write_case(out, "f32_compare", k.text()?)?; count += 1
+    }
+    // to_int
+    {
+        mut k = Kernel.new("to_int", 2000, 1, 1, "Floats to integers: rounding, the ends of the range, NaN")
+        mut a = k.buf("a", "f32", 2000, "edge 48")
+        mut b = k.buf("b", "f32", 2000, "rand 49 -3000000000 3000000000")
+        mut o = k.buf("o", "i32", 8000)
+        mut p = k.buf("p", "i64", 8000)
+        for (h, x) in [k.load_buf(mut a, k.x), k.load_buf(mut b, k.x)].enumerate() {
+            for (j, f) in ["ftosi", "ftoui"].enumerate() {
+                let idx = k.add_i(k.mul_i(k.x, 4), 2 * h + j)
+                k.store_buf(mut o, idx, k.ins(f"{f}.i32.f32", "i32", x.text()))
+                k.store_buf(mut p, idx, k.ins(f"{f}.i64.f32", "i64", x.text()))
+            }
+        }
+        write_case(out, "to_int", k.text()?)?; count += 1
+    }
+    // to_float
+    {
+        mut k = Kernel.new("to_float", 2000, 1, 1, "Integers to floats: rounding to the nearest even")
+        mut a = k.buf("a", "i32", 2000, "edge 50")
+        mut b = k.buf("b", "i64", 2000, "edge 51")
+        mut o = k.buf("o", "f32", 8000)
+        let x = k.load_buf(mut a, k.x, "i32")
+        let y = k.load_buf(mut b, k.x)
+        k.store_buf(mut o, k.add_i(k.mul_i(k.x, 4), 0), k.ins("sitof.f32.i32", "f32", x.text()))
+        k.store_buf(mut o, k.add_i(k.mul_i(k.x, 4), 1), k.ins("uitof.f32.i32", "f32", x.text()))
+        k.store_buf(mut o, k.add_i(k.mul_i(k.x, 4), 2), k.ins("sitof.f32.i64", "f32", y.text()))
+        k.store_buf(mut o, k.add_i(k.mul_i(k.x, 4), 3), k.ins("uitof.f32.i64", "f32", y.text()))
+        write_case(out, "to_float", k.text()?)?; count += 1
+    }
+    // halves
+    {
+        mut k = Kernel.new("halves", 4096, 16, 1, "All 65536 numbers of f16 and of bf16 to f32 and back")
+        mut a = k.buf("a", "u16", 65536, "seq 0 1")
+        mut b = k.buf("b", "u16", 65536, "seq 0 1")
+        mut o = k.buf("o", "f32", 65536)
+        mut p = k.buf("p", "f32", 65536)
+        mut q = k.buf("q", "f16", 65536)
+        mut r = k.buf("r", "bf16", 65536)
+        let i = k.add(k.mul_i(k.y, 4096), k.x)
+        let aa = k.buf_addr(mut a)
+        let ba = k.buf_addr(mut b)
+        let x = k.load_mem("f16", aa, true, i, 2, 0, "f32")
+        let y = k.load_mem("bf16", ba, true, i, 2, 0, "f32")
+        k.store_buf(mut o, i, x); k.store_buf(mut p, i, y)
+        k.store_buf(mut q, i, x); k.store_buf(mut r, i, y)
+        write_case(out, "halves", k.text()?)?; count += 1
+    }
+    // halve
+    {
+        mut k = Kernel.new("halve", 3000, 1, 1, "f32 rounded to f16 and bf16")
+        mut a = k.buf("a", "f32", 3000, "edge 52")
+        mut b = k.buf("b", "f32", 3000, "rand 53 -70000 70000")
+        mut q = k.buf("q", "f16", 9000)
+        mut r = k.buf("r", "bf16", 9000)
+        let xb = k.load_buf(mut b, k.x)
+        let xs = [k.load_buf(mut a, k.x), xb, k.mul_f(xb, 1.0 / 1048576.0)]
+        for (j, x) in xs.enumerate() {
+            let idx = k.add_i(k.mul_i(k.x, 3), j)
+            k.store_buf(mut q, idx, x); k.store_buf(mut r, idx, x)
+        }
+        write_case(out, "halve", k.text()?)?; count += 1
+    }
+    // bits
+    {
+        mut k = Kernel.new("bits", 1000, 1, 1, "The same bits as another type")
+        mut a = k.buf("a", "f32", 1000, "edge 54")
+        mut b = k.buf("b", "i32", 1000, "rand 55 -2000000000 2000000000")
+        mut o = k.buf("o", "i32", 1000)
+        mut p = k.buf("p", "f32", 1000)
+        let ai = k.ins("bits.i32.f32", "i32", k.load_buf(mut a, k.x).text())
+        k.store_buf(mut o, k.x, k.xor_(ai, k.const_v(1, "i32")))
+        let bi = k.or_(k.and_(k.load_buf(mut b, k.x, "i32"), k.const_v(0x7fffff, "i32")), k.const_v(0x3f800000, "i32"))
+        k.store_buf(mut p, k.x, k.ins("bits.f32.i32", "f32", bi.text()))
+        write_case(out, "bits", k.text()?)?; count += 1
+    }
+    // two_levels
+    {
+        mut k = Kernel.new("two_levels", 64, 1, 1, "Searches a pair in two loops and leaves both at once")
+        mut a = k.buf("a", "i32", 200, "rand 60 0 400")
+        mut o = k.buf("o", "i64", 128)
+        let found = k.new_var(k.const_v(-1, "i64"))
+        let steps = k.new_var(k.const_v(0, "i64"))
+        let i = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(200, "i64"))
+        let j = k.begin_loop(true, k.add_i(i, 1), k.const_v(200, "i64"))
+        k.set(steps, k.add_i(k.get(steps), 1))
+        let s = k.add(k.get_at(mut a, i), k.get_at(mut a, j))
+        k.begin_when(k.cmp("eq", s, k.mul_i(k.x, 13)))
+        k.set(found, k.add(k.mul_i(i, 1000), j))
+        k.brk(2)
+        k.end_when()
+        k.end_loop()
+        k.end_loop()
+        k.set_at(mut o, k.mul_i(k.x, 2), k.get(found))
+        k.set_at(mut o, k.add_i(k.mul_i(k.x, 2), 1), k.get(steps))
+        write_case(out, "two_levels", k.text()?)?; count += 1
+    }
+    // three_levels
+    {
+        mut k = Kernel.new("three_levels", 50, 1, 1, "Three loops with ways out to every level, continue among them")
+        mut o = k.buf("o", "i64", 50)
+        let s = k.new_var(k.const_v(0, "i64"))
+        let i = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(9, "i64"))
+        let j = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(9, "i64"))
+        k.begin_when(k.cmp("eq", k.add(k.mul(i, j), k.x), k.const_v(40, "i64"))); k.cont(2); k.end_when()
+        let l = k.begin_loop(true, j, k.const_v(9, "i64"))
+        k.begin_when(k.cmp("eq", k.rem_i(k.mul_i(l, 7), 5), k.rem_i(k.x, 5))); k.cont(); k.end_when()
+        k.begin_when(k.cmp("eq", k.rem_i(k.get(s), 97), k.const_v(96, "i64"))); k.brk(3); k.end_when()
+        k.begin_when(k.cmp("eq", k.add(l, i), k.const_v(12, "i64"))); k.brk(2); k.end_when()
+        k.begin_when(k.cmp("gt", k.sub(l, j), k.const_v(5, "i64"))); k.brk(); k.end_when()
+        k.set(s, k.add(k.add(k.get(s), k.mul(l, i)), j))
+        k.end_loop()
+        k.set(s, k.xor_(k.get(s), k.const_v(3, "i64")))
+        k.end_loop()
+        k.set(s, k.add_i(k.get(s), 1))
+        k.end_loop()
+        k.set_at(mut o, k.x, k.get(s))
+        write_case(out, "three_levels", k.text()?)?; count += 1
+    }
+    // returns
+    {
+        mut k = Kernel.new("returns", 300, 1, 1, "Early returns from branches and from loops")
+        mut a = k.buf("a", "i32", 300, "rand 61 -50 50")
+        mut o = k.buf("o", "i32", 300, "seq 1000 1")
+        let v = k.get_at(mut a, k.x)
+        k.begin_when(k.cmp("lt", v, k.const_v(0, "i64")))
+        k.begin_when(k.cmp("eq", k.rem_i(v, 2), k.const_v(0, "i64"))); k.ret()
+        k.begin_else(); k.set_at(mut o, k.x, k.mul_i(v, 2)); k.end_when(true)
+        k.begin_else()
+        let i = k.begin_loop(true, k.const_v(0, "i64"), v)
+        k.begin_when(k.cmp("gt", k.get_at(mut a, i), k.const_v(40, "i64"))); k.ret(); k.end_when()
+        k.set_at(mut o, k.x, i)
+        k.end_loop()
+        k.end_when(true)
+        k.begin_when(k.cmp("gt", k.x, k.const_v(250, "i64"))); k.ret(); k.end_when()
+        let _ = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(3, "i64"))
+        k.set_at(mut o, k.x, k.add_i(k.load_buf(mut o, k.x), 100))
+        k.end_loop()
+        write_case(out, "returns", k.text()?)?; count += 1
+    }
+    // switches
+    {
+        mut k = Kernel.new("switches", 200, 1, 1, "Dense and thin switches, two numbers with the same place")
+        mut a = k.buf("a", "i32", 200, "rand 62 -3 12")
+        mut o = k.buf("o", "i64", 400)
+        let r = k.new_var(k.const_v(0, "i64"))
+        let v = k.get_at(mut a, k.x)
+        {
+            let out_b = k.block()
+            mut cbs = List<int>()
+            for _ in 0..8 { cbs.push(k.block()) }
+            let last_b = k.block()
+            mut sw = f"switch {v.text()}, b{last_b}"
+            for n in 0..8 { sw += f" [{n} b{cbs[n]}]" }
+            k.emit(sw)
+            let start_now = k.now
+            mut edges = List<Edge>()
+            mut vs = List<int>()
+            for id in k.vars { vs.push(id) }
+            for n in 0..8 {
+                k.at(cbs[n]); k.now = start_now
+                k.set(r, k.add_i(k.mul_i(v, n), 1))
+                edges.push(k.edge()); k.jump(out_b)
+            }
+            k.at(last_b); k.now = start_now
+            k.set(r, k.op1("neg", "i64", v))
+            edges.push(k.edge()); k.jump(out_b)
+            k.at(out_b); k.join(edges, vs)
+        }
+        k.set_at(mut o, k.mul_i(k.x, 2), k.get(r))
+        {
+            let x7 = k.mul_i(k.x, 7)
+            let out_b = k.block()
+            let vals = [0, 700, 1 << 33, -7]
+            let res_v = [5, 6, 7, 8]
+            mut cbs = List<int>()
+            for _ in 0..4 { cbs.push(k.block()) }
+            let last_b = k.block()
+            mut sw = f"switch {x7.text()}, b{last_b}"
+            for (i, cv) in vals.enumerate() { sw += f" [{cv} b{cbs[i]}]" }
+            k.emit(sw)
+            let start_now = k.now
+            mut edges = List<Edge>()
+            mut vs = List<int>()
+            for id in k.vars { vs.push(id) }
+            for (i, rv) in res_v.enumerate() {
+                k.at(cbs[i]); k.now = start_now
+                k.set(r, k.const_v(rv, "i64"))
+                edges.push(k.edge()); k.jump(out_b)
+            }
+            k.at(last_b); k.now = start_now
+            k.set(r, k.add_i(k.get(r), 1))
+            edges.push(k.edge()); k.jump(out_b)
+            k.at(out_b); k.join(edges, vs)
+        }
+        k.set_at(mut o, k.add_i(k.mul_i(k.x, 2), 1), k.get(r))
+        write_case(out, "switches", k.text()?)?; count += 1
+    }
+    // at_the_end
+    {
+        mut k = Kernel.new("at_the_end", 100, 1, 1, "Loops that are tested at their end, up and down")
+        mut a = k.buf("a", "i32", 100, "rand 63 -100 100")
+        mut o = k.buf("o", "i64", 200)
+        let s = k.new_var(k.const_v(0, "i64"))
+        let t = k.new_var(k.const_v(0, "i64"))
+        let i1 = k.begin_loop(true, k.const_v(0, "i64"), k.x, 1, true)
+        k.set(s, k.add(k.get(s), k.get_at(mut a, i1)))
+        k.end_loop()
+        let i2 = k.begin_loop(true, k.x, k.const_v(-1, "i64"), -1, false)
+        k.set(t, k.add(k.mul_i(k.get(t), 3), k.get_at(mut a, i2)))
+        k.end_loop()
+        k.set_at(mut o, k.mul_i(k.x, 2), k.get(s))
+        k.set_at(mut o, k.add_i(k.mul_i(k.x, 2), 1), k.get(t))
+        write_case(out, "at_the_end", k.text()?)?; count += 1
+    }
+    // endless_inside
+    {
+        mut k = Kernel.new("endless_inside", 80, 1, 1, "Loops without a head: the way out stands in the middle")
+        mut o = k.buf("o", "i64", 160)
+        let n = k.new_var(k.add_i(k.x, 1))
+        let c = k.new_var(k.const_v(0, "i64"))
+        let _ = k.begin_loop(false, k.const_v(0, "i64"), k.const_v(0, "i64"))
+        k.begin_when(k.cmp("eq", k.get(n), k.const_v(1, "i64"))); k.brk(); k.end_when()
+        let even = k.cmp("eq", k.and_(k.get(n), k.const_v(1, "i64")), k.const_v(0, "i64"))
+        k.set(n, k.select(even, k.div_i(k.get(n), 2), k.add_i(k.mul_i(k.get(n), 3), 1)))
+        k.set(c, k.add_i(k.get(c), 1))
+        k.end_loop()
+        let m = k.new_var(k.x)
+        let _ = k.begin_loop(false, k.const_v(0, "i64"), k.const_v(0, "i64"))
+        k.set(m, k.add_i(k.get(m), 7))
+        k.begin_when(k.cmp("eq", k.rem_i(k.get(m), 11), k.const_v(0, "i64"))); k.brk(); k.end_when()
+        k.begin_when(k.cmp("gt", k.get(m), k.const_v(500, "i64"))); k.ret(); k.end_when()
+        k.end_loop()
+        k.set_at(mut o, k.mul_i(k.x, 2), k.get(c))
+        k.set_at(mut o, k.add_i(k.mul_i(k.x, 2), 1), k.get(m))
+        write_case(out, "endless_inside", k.text()?)?; count += 1
+    }
+    // swap_loop
+    {
+        mut k = Kernel.new("swap_loop", 64, 1, 1, "Phis that exchange their values in every round")
+        mut o = k.buf("o", "i64", 192)
+        let a = k.new_var(k.x)
+        let b = k.new_var(k.add_i(k.mul_i(k.x, 3), 1))
+        let c = k.new_var(k.const_v(7, "i64"))
+        let _ = k.begin_loop(true, k.const_v(0, "i64"), k.rem_i(k.x, 9))
+        let t = k.get(a); k.set(a, k.get(b)); k.set(b, k.get(c)); k.set(c, t)
+        k.end_loop()
+        k.set_at(mut o, k.add_i(k.mul_i(k.x, 3), 0), k.get(a))
+        k.set_at(mut o, k.add_i(k.mul_i(k.x, 3), 1), k.get(b))
+        k.set_at(mut o, k.add_i(k.mul_i(k.x, 3), 2), k.get(c))
+        write_case(out, "swap_loop", k.text()?)?; count += 1
+    }
+    // gcd
+    {
+        mut k = Kernel.new("gcd", 90, 1, 1, "Euclid; the number of rounds depends on the data")
+        mut a = k.buf("a", "i32", 90, "rand 64 1 100000")
+        mut b = k.buf("b", "i32", 90, "rand 65 0 100000")
+        mut o = k.buf("o", "i32", 90)
+        let x = k.new_var(k.get_at(mut a, k.x))
+        let y = k.new_var(k.get_at(mut b, k.x))
+        let _ = k.begin_loop(false, k.const_v(0, "i64"), k.const_v(0, "i64"))
+        k.begin_when(k.cmp("eq", k.get(y), k.const_v(0, "i64"))); k.brk(); k.end_when()
+        let t = k.rem(k.get(x), k.get(y)); k.set(x, k.get(y)); k.set(y, t)
+        k.end_loop()
+        k.set_at(mut o, k.x, k.get(x))
+        write_case(out, "gcd", k.text()?)?; count += 1
+    }
+    // grid
+    {
+        mut k = Kernel.new("grid", 40, 5, 3, "Three axes, the order of the rounds")
+        mut o = k.buf("o", "i64", 600)
+        let idx = k.add(k.mul_i(k.add(k.mul_i(k.z, 5), k.y), 40), k.x)
+        let val = k.add(k.add(k.x, k.mul_i(k.y, 1000)), k.mul_i(k.z, 1000000))
+        k.set_at(mut o, idx, val)
+        write_case(out, "grid", k.text()?)?; count += 1
+    }
+    // trap_index
+    {
+        mut k = Kernel.new("trap_index", 500, 1, 1, "Index above the length in several rounds")
+        mut a = k.buf("a", "i32", 500, "rand 70 0 102")
+        mut b = k.buf("b", "i32", 101, "seq 5 3")
+        mut o = k.buf("o", "i32", 500)
+        k.set_at(mut o, k.x, k.const_v(1, "i64"))
+        k.set_at(mut o, k.x, k.get_at(mut b, k.get_at(mut a, k.x)))
+        write_case(out, "trap_index", k.text()?)?; count += 1
+    }
+    // trap_negative
+    {
+        mut k = Kernel.new("trap_negative", 500, 1, 1, "Index below zero")
+        mut a = k.buf("a", "i32", 500, "rand 71 -1 90")
+        mut b = k.buf("b", "i32", 101, "seq 5 3")
+        mut o = k.buf("o", "i32", 500)
+        k.set_at(mut o, k.x, k.get_at(mut b, k.get_at(mut a, k.x)))
+        write_case(out, "trap_negative", k.text()?)?; count += 1
+    }
+    // trap_sum cases
+    let trap_specs = [
+        ("saddt", "i32", "rand 72 0 1200000000", "rand 73 0 1200000000"),
+        ("ssubt", "i32", "rand 74 -1100000000 0", "rand 75 0 1100000000"),
+        ("smult", "i32", "rand 76 -60000 60000", "rand 77 -60000 60000"),
+        ("uaddt", "i32", "rand 78 0 2147483647", "edge 79"),
+        ("usubt", "i32", "rand 80 1000 2000", "rand 81 0 1100"),
+        ("umult", "i32", "rand 82 0 66000", "rand 83 0 66000"),
+        ("saddt", "i64", "edge 84", "edge 85"),
+        ("ssubt", "i64", "edge 86", "edge 87"),
+        ("smult", "i64", "rand 88 -3100000000 3100000000", "rand 89 -3100000000 3100000000"),
+        ("uaddt", "i64", "edge 90", "edge 91"),
+        ("usubt", "i64", "rand 92 1000 2000", "rand 93 0 1100"),
+        ("umult", "i64", "rand 94 0 4400000000", "rand 95 0 4400000000"),
+    ]
+    for (op, ty, f1, f2) in trap_specs {
+        let name = f"trap_{op}_{ty}"
+        mut k = Kernel.new(name, 400, 1, 1, f"{op}.{ty} in rounds where the result does not fit")
+        mut a = k.buf("a", ty, 400, f1)
+        mut b = k.buf("b", ty, 400, f2)
+        mut o = k.buf("o", ty, 400)
+        let x = k.load_buf(mut a, k.x, ty)
+        let y = k.load_buf(mut b, k.x, ty)
+        k.store_buf(mut o, k.x, y)
+        k.store_buf(mut o, k.x, k.sure(op, x, y))
+        write_case(out, name, k.text()?)?; count += 1
+    }
+    // trap_chk
+    {
+        mut k = Kernel.new("trap_chk", 500, 1, 1, "Assertions: a comparison gives its operands to the message, other conditions do not")
+        mut a = k.buf("a", "i32", 500, "rand 96 0 60")
+        mut o = k.buf("o", "i32", 500)
+        let v = k.load_buf(mut a, k.x, "i32")
+        k.chk(k.cmp("lt", v, k.const_v(60, "i32")))
+        k.chk(k.cmp("ule", k.xor_(v, k.const_v(1, "i32")), k.const_v(100, "i32")))
+        k.begin_when(k.cmp("gt", k.x, k.const_v(300, "i64")))
+        k.chk(k.xor_(k.and_(v, k.const_v(32, "i32")), k.const_v(32, "i32")))
+        k.end_when()
+        k.set_at(mut o, k.x, v)
+        write_case(out, "trap_chk", k.text()?)?; count += 1
+    }
+    // trap_named
+    {
+        mut k = Kernel.new("trap_named", 300, 1, 1, "Unreachable code that is reached, in a branch")
+        mut a = k.buf("a", "i32", 300, "rand 97 0 40")
+        mut o = k.buf("o", "i32", 300)
+        let v = k.get_at(mut a, k.x)
+        k.begin_when(k.cmp("eq", v, k.const_v(11, "i64")))
+        k.begin_when(k.cmp("gt", k.x, k.const_v(100, "i64"))); k.trap(); k.end_when()
+        k.end_when()
+        k.set_at(mut o, k.x, v)
+        write_case(out, "trap_named", k.text()?)?; count += 1
+    }
+    // trap_deep
+    {
+        mut k = Kernel.new("trap_deep", 60, 7, 1, "A check that fails inside of two loops, after stores that stay")
+        mut a = k.buf("a", "i32", 64, "rand 98 0 64")
+        mut o = k.buf("o", "i32", 420)
+        let i = k.add(k.mul_i(k.y, 60), k.x)
+        let r = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(5, "i64"))
+        let s = k.new_var(k.const_v(0, "i32"))
+        let j = k.begin_loop(true, k.const_v(0, "i64"), k.add_i(k.x, 1))
+        let idx = k.rem_i(k.add(k.add(j, k.mul_i(k.y, 9)), k.mul_i(r, 11)), 64)
+        let val = k.to_ty(k.get_at(mut a, k.get_at(mut a, idx)), "i32")
+        k.set(s, k.add(k.get(s), val))
+        k.end_loop()
+        k.set_at(mut o, i, k.get(s))
+        k.end_loop()
+        write_case(out, "trap_deep", k.text()?)?; count += 1
+    }
+    // trap_every
+    {
+        mut k = Kernel.new("trap_every", 64, 64, 1, "Every round fails; the first one is reported")
+        mut o = k.buf("o", "i32", 4096)
+        k.set_at(mut o, k.add(k.mul_i(k.y, 64), k.x), k.const_v(9, "i64"))
+        k.chk(k.cmp("lt", k.add(k.x, k.y), k.const_v(0, "i64")))
+        write_case(out, "trap_every", k.text()?)?; count += 1
+    }
+    // trap_axes
+    {
+        mut k = Kernel.new("trap_axes", 100, 4, 3, "The order of the rounds counts, not that of one axis")
+        mut a = k.buf("a", "i32", 1200, "rand 99 0 200")
+        let i = k.add(k.mul_i(k.add(k.mul_i(k.z, 4), k.y), 100), k.x)
+        k.check(k.get_at(mut a, i), k.const_v(200, "i64"))
+        write_case(out, "trap_axes", k.text()?)?; count += 1
+    }
+    // matmul
+    {
+        mut k = Kernel.new("matmul", 23, 17, 1, "Matrix product, the inner loop over the common index")
+        let (n, p, m) = (17, 19, 23)
+        mut a = k.buf("a", "f32", n * p, "rand 101 -8 8")
+        mut b = k.buf("b", "f32", p * m, "rand 102 -8 8")
+        mut c = k.buf("c", "f32", n * m)
+        let pv = k.num(p); let mv = k.num(m)
+        let s = k.new_var(k.const_f(0.0))
+        let i = k.begin_loop(true, k.const_v(0, "i64"), pv)
+        k.set(s, k.fma(k.get_at(mut a, k.add(k.mul(k.y, pv), i)), k.get_at(mut b, k.add(k.mul(i, mv), k.x)), k.get(s)))
+        k.end_loop()
+        k.set_at(mut c, k.add(k.mul(k.y, mv), k.x), k.get(s))
+        write_case(out, "matmul", k.text()?)?; count += 1
+    }
+    // matmul_rows
+    {
+        mut k = Kernel.new("matmul_rows", 17, 1, 1, "Matrix product, one round for a row of the result")
+        let (n, p, m) = (17, 19, 23)
+        mut a = k.buf("a", "f32", n * p, "rand 103 -8 8")
+        mut b = k.buf("b", "f32", p * m, "rand 104 -8 8")
+        mut c = k.buf("c", "f32", n * m)
+        let pv = k.num(p); let mv = k.num(m)
+        let i = k.begin_loop(true, k.const_v(0, "i64"), pv)
+        let x = k.get_at(mut a, k.add(k.mul(k.x, pv), i))
+        let j = k.begin_loop(true, k.const_v(0, "i64"), mv)
+        let ci = k.add(k.mul(k.x, mv), j)
+        k.set_at(mut c, ci, k.add(k.get_at(mut c, ci), k.mul(x, k.get_at(mut b, k.add(k.mul(i, mv), j)))))
+        k.end_loop()
+        k.end_loop()
+        write_case(out, "matmul_rows", k.text()?)?; count += 1
+    }
+    // stencil
+    {
+        mut k = Kernel.new("stencil", 62, 30, 1, "Five points inside of a border")
+        mut a = k.buf("a", "f32", 2048, "rand 105 -100 100")
+        mut b = k.buf("b", "f32", 2048)
+        let w = k.num(64)
+        let i = k.add(k.mul(k.add_i(k.y, 1), w), k.add_i(k.x, 1))
+        let sum = k.add(k.add(k.add(k.get_at(mut a, k.sub_i(i, 1)), k.get_at(mut a, k.add_i(i, 1))), k.get_at(mut a, k.sub(i, w))), k.get_at(mut a, k.add(i, w)))
+        k.set_at(mut b, i, k.sub(k.mul_f(sum, 0.25), k.get_at(mut a, i)))
+        write_case(out, "stencil", k.text()?)?; count += 1
+    }
+    // stencil_edges
+    {
+        mut k = Kernel.new("stencil_edges", 64, 32, 1, "Nine points, indices clamped at the borders")
+        mut a = k.buf("a", "f32", 2048, "rand 106 -100 100")
+        mut b = k.buf("b", "f32", 2048)
+        let w = k.num(64); let h = k.num(32)
+        let s = k.new_var(k.const_f(0.0))
+        let dy = k.begin_loop(true, k.const_v(-1, "i64"), k.const_v(2, "i64"))
+        let dx = k.begin_loop(true, k.const_v(-1, "i64"), k.const_v(2, "i64"))
+        let y = k.op2("smax", "i64", k.op2("smin", "i64", k.add(k.y, dy), k.sub_i(h, 1)), k.const_v(0, "i64"))
+        let x = k.op2("smax", "i64", k.op2("smin", "i64", k.add(k.x, dx), k.sub_i(w, 1)), k.const_v(0, "i64"))
+        k.set(s, k.add(k.get(s), k.get_at(mut a, k.add(k.mul(y, w), x))))
+        k.end_loop()
+        k.end_loop()
+        k.set_at(mut b, k.add(k.mul(k.y, w), k.x), k.mul_f(k.get(s), 1.0 / 9.0))
+        write_case(out, "stencil_edges", k.text()?)?; count += 1
+    }
+    // mandelbrot
+    {
+        mut k = Kernel.new("mandelbrot", 80, 50, 1, "Escape time, the condition is made of two")
+        mut o = k.buf("o", "i32", 4000)
+        let w = k.num(80); let n = k.num(200)
+        let cx = k.sub_f(k.mul_f(k.to_ty(k.x, "f32"), 3.0 / 80.0), 2.25)
+        let cy = k.sub_f(k.mul_f(k.to_ty(k.y, "f32"), 2.5 / 50.0), 1.25)
+        let x = k.new_var(k.const_f(0.0)); let y = k.new_var(k.const_f(0.0)); let i = k.new_var(k.const_v(0, "i64"))
+        let _ = k.begin_loop(false, k.const_v(0, "i64"), k.const_v(0, "i64"))
+        let a = k.get(x); let b = k.get(y); let aa = k.mul(a, a); let bb = k.mul(b, b)
+        let cond = k.and_(k.cmp("lt", k.get(i), n), k.cmp("le", k.add(aa, bb), k.const_f(4.0)))
+        k.begin_when(k.cmp("eq", cond, k.const_v(0, "i32"))); k.brk(); k.end_when()
+        k.set(y, k.add(k.mul(k.add(a, a), b), cy))
+        k.set(x, k.add(k.sub(aa, bb), cx))
+        k.set(i, k.add_i(k.get(i), 1))
+        k.end_loop()
+        k.set_at(mut o, k.add(k.mul(k.y, w), k.x), k.get(i))
+        write_case(out, "mandelbrot", k.text()?)?; count += 1
+    }
+    // triangle
+    {
+        mut k = Kernel.new("triangle", 96, 64, 1, "Pixels covered by triangles: edge functions in integers, the nearest one wins")
+        mut v = k.buf("v", "i32", 7 * 20, "rand 107 0 95")
+        mut o = k.buf("o", "i32", 6144)
+        let n = k.num(20)
+        let best = k.new_var(k.const_v(1000, "i64"))
+        let who = k.new_var(k.const_v(-1, "i64"))
+        let t = k.begin_loop(true, k.const_v(0, "i64"), n)
+        mut p = List<V>()
+        for j in 0..7 { p.push(k.get_at(mut v, k.add_i(k.mul_i(t, 7), j))) }
+        let a = k.sub(k.mul(k.sub(p[2], p[0]), k.sub(k.y, p[1])), k.mul(k.sub(p[3], p[1]), k.sub(k.x, p[0])))
+        let b = k.sub(k.mul(k.sub(p[4], p[2]), k.sub(k.y, p[3])), k.mul(k.sub(p[5], p[3]), k.sub(k.x, p[2])))
+        let c = k.sub(k.mul(k.sub(p[0], p[4]), k.sub(k.y, p[5])), k.mul(k.sub(p[1], p[5]), k.sub(k.x, p[4])))
+        let z = k.const_v(0, "i64")
+        let pos = k.and_(k.and_(k.cmp("ge", a, z), k.cmp("ge", b, z)), k.cmp("ge", c, z))
+        let neg = k.and_(k.and_(k.cmp("le", a, z), k.cmp("le", b, z)), k.cmp("le", c, z))
+        k.begin_when(k.or_(pos, neg))
+        k.begin_when(k.cmp("lt", p[6], k.get(best))); k.set(best, p[6]); k.set(who, t); k.end_when()
+        k.end_when()
+        k.end_loop()
+        k.set_at(mut o, k.add(k.mul_i(k.y, 96), k.x), k.get(who))
+        write_case(out, "triangle", k.text()?)?; count += 1
+    }
+    // softmax
+    {
+        mut k = Kernel.new("softmax", 12, 1, 1, "Rows of a matrix: maximum, exponential function, sum")
+        mut a = k.buf("a", "f32", 12 * 40, "rand 108 -20 20")
+        mut o = k.buf("o", "f32", 12 * 40)
+        let n = k.num(40)
+        let top = k.new_var(k.get_at(mut a, k.mul(k.x, n)))
+        let s = k.new_var(k.const_f(0.0))
+        let i1 = k.begin_loop(true, k.const_v(1, "i64"), n)
+        k.set(top, k.op2("fmax", "f32", k.get(top), k.get_at(mut a, k.add(k.mul(k.x, n), i1))))
+        k.end_loop()
+        let i2 = k.begin_loop(true, k.const_v(0, "i64"), n)
+        let e = exp32(mut k, k.sub(k.get_at(mut a, k.add(k.mul(k.x, n), i2)), k.get(top)))
+        k.set_at(mut o, k.add(k.mul(k.x, n), i2), e)
+        k.set(s, k.add(k.get(s), e))
+        k.end_loop()
+        let i3 = k.begin_loop(true, k.const_v(0, "i64"), n)
+        let idx = k.add(k.mul(k.x, n), i3)
+        k.set_at(mut o, idx, k.div(k.get_at(mut o, idx), k.get(s)))
+        k.end_loop()
+        write_case(out, "softmax", k.text()?)?; count += 1
+    }
+    // dot_q4
+    {
+        mut k = Kernel.new("dot_q4", 24, 1, 1, "Quantised product: blocks of 32 numbers of 4 bits with a scale in f16")
+        let blocks = 6
+        mut d = k.buf("d", "f16", 24 * blocks, "rand 109 1 4")
+        mut q = k.buf("q", "u8", 24 * blocks * 16, "rand 110 0 255")
+        mut x = k.buf("x", "i8", blocks * 32, "rand 111 -127 127")
+        mut o = k.buf("o", "f32", 24)
+        let n = k.num(blocks)
+        let s = k.new_var(k.const_f(0.0))
+        let b = k.begin_loop(true, k.const_v(0, "i64"), n)
+        let t = k.new_var(k.const_v(0, "i32"))
+        let row = k.add(k.mul(k.x, n), b)
+        let i = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(16, "i64"))
+        let y = k.load_buf(mut q, k.add(k.mul_i(row, 16), i), "i32")
+        let lo = k.mul(k.sub_i(k.and_(y, k.const_v(15, "i32")), 8), k.load_buf(mut x, k.add(k.mul_i(b, 32), i), "i32"))
+        let hi = k.mul(k.sub_i(k.shr_i(y, 4), 8), k.load_buf(mut x, k.add_i(k.add(k.mul_i(b, 32), i), 16), "i32"))
+        k.set(t, k.add(k.add(k.get(t), lo), hi))
+        k.end_loop()
+        k.set(s, k.fma(k.to_ty(k.get(t), "f32"), k.get_at(mut d, row), k.get(s)))
+        k.end_loop()
+        k.set_at(mut o, k.x, k.get(s))
+        write_case(out, "dot_q4", k.text()?)?; count += 1
+    }
+    // dot_q8
+    {
+        mut k = Kernel.new("dot_q8", 24, 1, 1, "Quantised product of bytes, 32-bit sums")
+        mut q = k.buf("q", "i8", 24 * 128, "rand 112 -127 127")
+        mut x = k.buf("x", "i8", 128, "rand 113 -127 127")
+        mut o = k.buf("o", "i32", 24)
+        let n = k.num(128)
+        let s = k.new_var(k.const_v(0, "i32"))
+        let i = k.begin_loop(true, k.const_v(0, "i64"), n)
+        k.set(s, k.add(k.get(s), k.to_ty(k.mul(k.get_at(mut q, k.add(k.mul(k.x, n), i)), k.get_at(mut x, i)), "i32")))
+        k.end_loop()
+        k.set_at(mut o, k.x, k.get(s))
+        write_case(out, "dot_q8", k.text()?)?; count += 1
+    }
+    // dot_ternary
+    {
+        mut k = Kernel.new("dot_ternary", 16, 1, 1, "Weights -1, 0, 1 packed by five into a byte (base 3)")
+        mut q = k.buf("q", "u8", 16 * 20, "rand 114 0 242")
+        mut x = k.buf("x", "i8", 100, "rand 115 -127 127")
+        mut o = k.buf("o", "i32", 16)
+        let s = k.new_var(k.const_v(0, "i32"))
+        let b = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(20, "i64"))
+        let w = k.new_var(k.get_at(mut q, k.add(k.mul_i(k.x, 20), b)))
+        let i = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(5, "i64"))
+        let d = k.sub_i(k.rem_i(k.get(w), 3), 1)
+        k.set(s, k.add(k.get(s), k.to_ty(k.mul(d, k.get_at(mut x, k.add(k.mul_i(b, 5), i))), "i32")))
+        k.set(w, k.div_i(k.get(w), 3))
+        k.end_loop()
+        k.end_loop()
+        k.set_at(mut o, k.x, k.get(s))
+        write_case(out, "dot_ternary", k.text()?)?; count += 1
+    }
+    // histogram
+    {
+        mut k = Kernel.new("histogram", 5000, 1, 1, "Atomic counters")
+        mut a = k.buf("a", "u8", 5000, "rand 116 0 255")
+        mut h = k.buf("h", "i32", 64)
+        let i = k.div_i(k.get_at(mut a, k.x), 4)
+        k.check(i, k.const_v(64, "i64"))
+        let ha = k.buf_addr(mut h)
+        let _ = k.ins("aadd.i32", "i32", f"{k.add(k.mul_i(i, 4), ha).text()}, {k.const_v(1, "i32").text()}")
+        write_case(out, "histogram", k.text()?)?; count += 1
+    }
+    // atomics
+    {
+        mut k = Kernel.new("atomics", 2000, 1, 1, "Every atomic operation whose result does not depend on the order")
+        mut a = k.buf("a", "i32", 2000, "rand 117 -2000000000 2000000000")
+        mut h = k.buf("h", "i32", 40, "seq 1 0")
+        let v = k.to_ty(k.get_at(mut a, k.x), "i32")
+        let p = k.buf_addr(mut h)
+        let ops = [
+            ("aadd", v),
+            ("aand", k.or_(v, k.const_v(0x0f0f0f0f, "i32"))),
+            ("aor", k.and_(v, k.const_v(0x00ff00ff, "i32"))),
+            ("axor", v),
+            ("aadd", k.const_v(1, "i32")),
+        ]
+        for (j, (f, w)) in ops.enumerate() {
+            let _ = k.ins(f"{f}.i32", "i32", f"{k.add_i(p, j * 4).text()}, {w.text()}")
+        }
+        let q = k.add_i(p, 80)
+        let old = k.new_var(k.ins("aload.i32", "i32", q.text()))
+        let _ = k.begin_loop(false, k.const_v(0, "i64"), k.const_v(0, "i64"))
+        k.begin_when(k.cmp("ge", k.get(old), v)); k.brk(); k.end_when()
+        let got = k.ins("acas.i32", "i32", f"{q.text()}, {k.get(old).text()}, {v.text()}")
+        k.begin_when(k.cmp("eq", got, k.get(old))); k.brk(); k.end_when()
+        k.set(old, got)
+        k.end_loop()
+        k.begin_when(k.cmp("eq", k.x, k.const_v(1234, "i64")))
+        k.emit(f"astore {k.add_i(p, 84).text()}, {k.const_v(77, "i32").text()}")
+        let _ = k.ins("aswap.i32", "i32", f"{k.add_i(p, 88).text()}, {k.const_v(78, "i32").text()}")
+        k.emit("fence")
+        k.end_when()
+        write_case(out, "atomics", k.text()?)?; count += 1
+    }
+    // atomic_wide
+    {
+        mut k = Kernel.new("atomic_wide", 1000, 1, 1, "64-bit counters whose old value nobody reads")
+        mut a = k.buf("a", "i64", 1000, "edge 118")
+        mut h = k.buf("h", "i64", 4, "seq -1 0")
+        let v = k.get_at(mut a, k.x)
+        let p = k.buf_addr(mut h)
+        let ops = [
+            ("aadd", v),
+            ("aand", k.or_(v, k.const_v(0x0f0f0f0f0f0f0f0f, "i64"))),
+            ("aor", k.and_(v, k.const_v(0x00ff00ff00ff00ff, "i64"))),
+            ("axor", v),
+        ]
+        for (j, (f, w)) in ops.enumerate() {
+            let _ = k.ins(f"{f}.i64", "i64", f"{k.add_i(p, j * 8).text()}, {w.text()}")
+        }
+        write_case(out, "atomic_wide", k.text()?)?; count += 1
+    }
+    // slots
+    {
+        mut k = Kernel.new("slots", 50, 1, 1, "Memory of the thread: an insertion sort")
+        mut a = k.buf("a", "i32", 50 * 16, "rand 119 -999 999")
+        mut o = k.buf("o", "i32", 50 * 16)
+        let s = k.slot(64, 4)
+        let i = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(16, "i64"))
+        let v = k.load_buf(mut a, k.add(k.mul_i(k.x, 16), i), "i32")
+        let j = k.new_var(i)
+        let _ = k.begin_loop(false, k.const_v(0, "i64"), k.const_v(0, "i64"))
+        k.begin_when(k.cmp("eq", k.get(j), k.const_v(0, "i64"))); k.brk(); k.end_when()
+        let w = k.load_mem("i32", s, true, k.get(j), 4, -4, "i32")
+        k.begin_when(k.cmp("le", w, v)); k.brk(); k.end_when()
+        k.save_mem("i32", w, s, true, k.get(j), 4, 0)
+        k.set(j, k.sub_i(k.get(j), 1))
+        k.end_loop()
+        k.save_mem("i32", v, s, true, k.get(j), 4, 0)
+        k.end_loop()
+        let i2 = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(16, "i64"))
+        k.set_at(mut o, k.add(k.mul_i(k.x, 16), i2), k.load_mem("i32", s, true, i2, 4, 0, "i32"))
+        k.end_loop()
+        write_case(out, "slots", k.text()?)?; count += 1
+    }
+    // slots_mixed
+    {
+        mut k = Kernel.new("slots_mixed", 40, 1, 1, "Two slots, one address that points into either; fields of several widths")
+        mut o = k.buf("o", "i64", 120)
+        let s = k.slot(32); let t = k.slot(32)
+        let z0 = V(n: 0, ty: "i64")
+        k.save_mem("i64", k.const_v(0, "i64"), s, false, z0, 1, 8)
+        k.save_mem("i64", k.const_v(5, "i64"), t, false, z0, 1, 8)
+        k.save_mem("i64", k.const_v(0, "i64"), t, false, z0, 1, 16)
+        let p = k.select(k.cmp("eq", k.rem_i(k.x, 3), k.const_v(0, "i64")), s, t)
+        k.save_mem("i32", k.to_ty(k.x, "i32"), p, false, z0, 1, 8)
+        k.save_mem("u8", k.const_v(200, "i32"), p, false, z0, 1, 13)
+        k.save_mem("f32", k.to_ty(k.x, "f32"), t, false, z0, 1, 16)
+        k.set_at(mut o, k.mul_i(k.x, 3), k.load_mem("i64", s, false, z0, 1, 8, "i64"))
+        k.set_at(mut o, k.add_i(k.mul_i(k.x, 3), 1), k.load_mem("i64", t, false, z0, 1, 8, "i64"))
+        k.set_at(mut o, k.add_i(k.mul_i(k.x, 3), 2), k.load_mem("i64", t, false, z0, 1, 16, "i64"))
+        write_case(out, "slots_mixed", k.text()?)?; count += 1
+    }
+    // levenshtein
+    {
+        mut k = Kernel.new("levenshtein", 30, 1, 1, "Distance of texts, a row of the table in a slot")
+        mut a = k.buf("a", "u8", 30 * 12, "rand 120 97 100")
+        mut b = k.buf("b", "u8", 12, "rand 121 97 100")
+        mut o = k.buf("o", "i32", 30)
+        let r = k.slot(52, 4)
+        let z0 = V(n: 0, ty: "i64")
+        let j0 = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(13, "i64"))
+        k.save_mem("i32", k.to_ty(j0, "i32"), r, true, j0, 4, 0)
+        k.end_loop()
+        let i = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(12, "i64"))
+        let up = k.new_var(k.load_mem("i32", r, false, z0, 1, 0, "i32"))
+        k.save_mem("i32", k.to_ty(k.add_i(i, 1), "i32"), r, false, z0, 1, 0)
+        let j = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(12, "i64"))
+        let old = k.load_mem("i32", r, true, j, 4, 4, "i32")
+        let left = k.load_mem("i32", r, true, j, 4, 0, "i32")
+        let c = k.add(k.get(up), k.cmp("ne", k.get_at(mut a, k.add(k.mul_i(k.x, 12), i)), k.get_at(mut b, j)))
+        k.save_mem("i32", k.op2("smin", "i32", c, k.add_i(k.op2("smin", "i32", old, left), 1)), r, true, j, 4, 4)
+        k.set(up, old)
+        k.end_loop()
+        k.end_loop()
+        k.set_at(mut o, k.x, k.load_mem("i32", r, false, z0, 1, 48, "i32"))
+        write_case(out, "levenshtein", k.text()?)?; count += 1
+    }
+    // sparse
+    {
+        mut k = Kernel.new("sparse", 100, 1, 1, "Rows of a sparse matrix; the index of the column comes from memory")
+        mut p = k.buf("p", "i32", 101, "seq 0 7")
+        mut c = k.buf("c", "i32", 700, "rand 122 0 99")
+        mut v = k.buf("v", "f32", 700, "rand 123 -9 9")
+        mut x = k.buf("x", "f32", 100, "rand 124 -9 9")
+        mut o = k.buf("o", "f32", 100)
+        let s = k.new_var(k.const_f(0.0))
+        let lo = k.get_at(mut p, k.x)
+        let hi = k.get_at(mut p, k.add_i(k.x, 1))
+        let i = k.begin_loop(true, lo, hi)
+        k.set(s, k.fma(k.get_at(mut v, i), k.get_at(mut x, k.get_at(mut c, i)), k.get(s)))
+        k.end_loop()
+        k.set_at(mut o, k.x, k.get(s))
+        write_case(out, "sparse", k.text()?)?; count += 1
+    }
+    // tokens
+    {
+        mut k = Kernel.new("tokens", 500, 1, 1, "Indices of 32 bits without a sign")
+        mut t = k.buf("t", "u32", 500, "rand 125 0 63")
+        mut e = k.buf("e", "f32", 64 * 4, "rand 126 -9 9")
+        mut o = k.buf("o", "f32", 2000)
+        let j = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(4, "i64"))
+        k.set_at(mut o, k.add(k.mul_i(k.x, 4), j), k.get_at(mut e, k.add(k.mul_i(k.get_at(mut t, k.x), 4), j)))
+        k.end_loop()
+        write_case(out, "tokens", k.text()?)?; count += 1
+    }
+    // convolution
+    {
+        mut k = Kernel.new("convolution", 30, 20, 1, "Two-dimensional convolution with a 3 x 3 kernel, channels summed")
+        mut a = k.buf("a", "f32", 3 * 22 * 32, "rand 127 -4 4")
+        mut w = k.buf("w", "f32", 27, "rand 128 -4 4")
+        mut o = k.buf("o", "f32", 600)
+        let s = k.new_var(k.const_f(0.0))
+        let wv = k.num(32); let hv = k.num(22)
+        let c = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(3, "i64"))
+        let j = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(3, "i64"))
+        let i = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(3, "i64"))
+        let ai = k.add(k.mul(k.add(k.add(k.mul(c, hv), k.y), j), wv), k.add(k.x, i))
+        let wi = k.add(k.mul_i(k.add(k.mul_i(c, 3), j), 3), i)
+        k.set(s, k.fma(k.get_at(mut a, ai), k.get_at(mut w, wi), k.get(s)))
+        k.end_loop(); k.end_loop(); k.end_loop()
+        k.set_at(mut o, k.add(k.mul_i(k.y, 30), k.x), k.get(s))
+        write_case(out, "convolution", k.text()?)?; count += 1
+    }
+    // bodies
+    {
+        mut k = Kernel.new("bodies", 48, 1, 1, "Forces between bodies")
+        mut p = k.buf("p", "f32", 48 * 4, "rand 129 -50 50")
+        mut o = k.buf("o", "f32", 144, "zero", 0)
+        let n = k.num(48)
+        let f0 = k.new_var(k.const_f(0.0)); let f1 = k.new_var(k.const_f(0.0)); let f2 = k.new_var(k.const_f(0.0))
+        let q0 = k.get_at(mut p, k.mul_i(k.x, 4))
+        let q1 = k.get_at(mut p, k.add_i(k.mul_i(k.x, 4), 1))
+        let q2 = k.get_at(mut p, k.add_i(k.mul_i(k.x, 4), 2))
+        let i = k.begin_loop(true, k.const_v(0, "i64"), n)
+        let d0 = k.sub(k.get_at(mut p, k.mul_i(i, 4)), q0)
+        let d1 = k.sub(k.get_at(mut p, k.add_i(k.mul_i(i, 4), 1)), q1)
+        let d2 = k.sub(k.get_at(mut p, k.add_i(k.mul_i(i, 4), 2)), q2)
+        let r = k.add_f(k.add(k.add(k.mul(d0, d0), k.mul(d1, d1)), k.mul(d2, d2)), 0.01)
+        let s = k.div(k.get_at(mut p, k.add_i(k.mul_i(i, 4), 3)), k.mul(r, k.op1("fsqrt", "f32", r)))
+        k.set(f0, k.fma(d0, s, k.get(f0)))
+        k.set(f1, k.fma(d1, s, k.get(f1)))
+        k.set(f2, k.fma(d2, s, k.get(f2)))
+        k.end_loop()
+        k.set_at(mut o, k.mul_i(k.x, 3), k.get(f0))
+        k.set_at(mut o, k.add_i(k.mul_i(k.x, 3), 1), k.get(f1))
+        k.set_at(mut o, k.add_i(k.mul_i(k.x, 3), 2), k.get(f2))
+        write_case(out, "bodies", k.text()?)?; count += 1
+    }
+    // life
+    {
+        mut k = Kernel.new("life", 40, 30, 1, "Game of life on a torus")
+        mut a = k.buf("a", "u8", 1200, "rand 130 0 1")
+        mut o = k.buf("o", "u8", 1200)
+        let s = k.new_var(k.const_v(0, "i64"))
+        let i = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(9, "i64"))
+        k.begin_when(k.cmp("ne", i, k.const_v(4, "i64")))
+        let ry = k.rem_i(k.add_i(k.add(k.y, k.div_i(i, 3)), 29), 30)
+        let rx = k.rem_i(k.add_i(k.add(k.x, k.rem_i(i, 3)), 39), 40)
+        k.set(s, k.add(k.get(s), k.get_at(mut a, k.add(k.mul_i(ry, 40), rx))))
+        k.end_when()
+        k.end_loop()
+        let n = k.get(s)
+        let pos = k.add(k.mul_i(k.y, 40), k.x)
+        let alive = k.or_(k.cmp("eq", n, k.const_v(3, "i64")), k.and_(k.cmp("eq", n, k.const_v(2, "i64")), k.to_ty(k.get_at(mut a, pos), "i32")))
+        k.set_at(mut o, pos, alive)
+        write_case(out, "life", k.text()?)?; count += 1
+    }
+    // crc32
+    {
+        mut k = Kernel.new("crc32", 64, 1, 1, "Table in constant memory, bytes of a buffer")
+        mut a = k.buf("a", "u8", 64 * 9, "rand 131 0 255")
+        mut o = k.buf("o", "u32", 64)
+        mut tbl = List<u8>()
+        for n0 in 0..256 {
+            mut nv = u32(n0)
+            for _ in 0..8 {
+                if (nv & 1) != 0 { nv = (nv >> 1) ^ 0xedb88320 }
+                else { nv = nv >> 1 }
+            }
+            tbl.push_le(nv)
+        }
+        k.extra.push(f"data @table align 4 x\"{hex.encode(tbl)}\"")
+        let p = k.ins("addr.i64", "i64", "@table")
+        let c = k.new_var(k.const_v(-1, "i32"))
+        let i = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(9, "i64"))
+        let j = k.and_(k.xor_(k.get(c), k.to_ty(k.get_at(mut a, k.add(k.mul_i(k.x, 9), i)), "i32")), k.const_v(255, "i32"))
+        let tval = k.load_mem("i32", p, true, k.ins("zext.i64", "i64", j.text()), 4, 0, "i32")
+        k.set(c, k.xor_(tval, k.shr_i(k.get(c), 8)))
+        k.end_loop()
+        k.set_at(mut o, k.x, k.xor_(k.get(c), k.const_v(-1, "i32")))
+        write_case(out, "crc32", k.text()?)?; count += 1
+    }
+    // random_numbers
+    {
+        mut k = Kernel.new("random_numbers", 400, 1, 1, "xorshift and a multiplication that wraps, in 32 and 64 bits")
+        mut o = k.buf("o", "i32", 400)
+        mut p = k.buf("p", "i64", 400)
+        let a = k.new_var(k.to_ty(k.add_i(k.mul_i(k.x, 7919), 1), "i32"))
+        let b = k.new_var(k.add_i(k.x, 0x1234567))
+        let _ = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(20, "i64"))
+        mut xv = k.get(a)
+        xv = k.xor_(xv, k.shl_i(xv, 13))
+        xv = k.xor_(xv, k.shr_i(xv, 17))
+        k.set(a, k.xor_(xv, k.shl_i(xv, 5)))
+        mut yv = k.get(b)
+        yv = k.xor_(yv, k.shr_i(yv, 12))
+        yv = k.xor_(yv, k.shl_i(yv, 25))
+        k.set(b, k.mul_i(k.xor_(yv, k.shr_i(yv, 27)), 0x2545F4914F6CDD1D))
+        k.end_loop()
+        k.set_at(mut o, k.x, k.get(a))
+        k.set_at(mut p, k.x, k.get(b))
+        write_case(out, "random_numbers", k.text()?)?; count += 1
+    }
+    // bilinear
+    {
+        mut k = Kernel.new("bilinear", 33, 25, 1, "An image scaled up; bytes, fractions, clamped indices")
+        mut a = k.buf("a", "u8", 20 * 15, "rand 132 0 255")
+        mut o = k.buf("o", "u8", 33 * 25)
+        let w = k.num(20); let h = k.num(15)
+        let fx = k.sub_f(k.mul_f(k.add_f(k.to_ty(k.x, "f32"), 0.5), 20.0 / 33.0), 0.5)
+        let fy = k.sub_f(k.mul_f(k.add_f(k.to_ty(k.y, "f32"), 0.5), 15.0 / 25.0), 0.5)
+        let x0 = k.op1("ffloor", "f32", fx); let y0 = k.op1("ffloor", "f32", fy)
+        let tx = k.sub(fx, x0); let ty = k.sub(fy, y0)
+        let xi0 = k.to_ty(x0, "i64"); let yi0 = k.to_ty(y0, "i64")
+        let x_c0 = k.op2("smax", "i64", k.op2("smin", "i64", xi0, k.sub_i(w, 1)), k.const_v(0, "i64"))
+        let x_c1 = k.op2("smax", "i64", k.op2("smin", "i64", k.add_i(xi0, 1), k.sub_i(w, 1)), k.const_v(0, "i64"))
+        let y_c0 = k.op2("smax", "i64", k.op2("smin", "i64", yi0, k.sub_i(h, 1)), k.const_v(0, "i64"))
+        let y_c1 = k.op2("smax", "i64", k.op2("smin", "i64", k.add_i(yi0, 1), k.sub_i(h, 1)), k.const_v(0, "i64"))
+        let a00 = k.to_ty(k.get_at(mut a, k.add(k.mul(y_c0, w), x_c0)), "f32")
+        let a10 = k.to_ty(k.get_at(mut a, k.add(k.mul(y_c0, w), x_c1)), "f32")
+        let a01 = k.to_ty(k.get_at(mut a, k.add(k.mul(y_c1, w), x_c0)), "f32")
+        let a11 = k.to_ty(k.get_at(mut a, k.add(k.mul(y_c1, w), x_c1)), "f32")
+        let top = k.fma(k.sub(a10, a00), tx, a00)
+        let low = k.fma(k.sub(a11, a01), tx, a01)
+        k.set_at(mut o, k.add(k.mul_i(k.y, 33), k.x), k.to_ty(k.add_f(k.fma(k.sub(low, top), ty, top), 0.5), "i32"))
+        write_case(out, "bilinear", k.text()?)?; count += 1
+    }
+    // blend
+    {
+        mut k = Kernel.new("blend", 300, 1, 1, "Colours over colours in bytes, division by 255 without a division")
+        mut a = k.buf("a", "u8", 1200, "rand 133 0 255")
+        mut b = k.buf("b", "u8", 1200, "rand 134 0 255")
+        mut o = k.buf("o", "u8", 1200)
+        let al = k.get_at(mut a, k.add_i(k.mul_i(k.x, 4), 3))
+        let i = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(4, "i64"))
+        let idx = k.add(k.mul_i(k.x, 4), i)
+        let t = k.add_i(k.add(k.mul(k.get_at(mut a, idx), al), k.mul(k.get_at(mut b, idx), k.sub(k.const_v(255, "i64"), al))), 128)
+        k.set_at(mut o, idx, k.shr_i(k.add(t, k.shr_i(t, 8)), 8))
+        k.end_loop()
+        write_case(out, "blend", k.text()?)?; count += 1
+    }
+    // nearest
+    {
+        mut k = Kernel.new("nearest", 200, 1, 1, "The nearest of several centres")
+        mut p = k.buf("p", "f32", 600, "rand 135 -99 99")
+        mut c = k.buf("c", "f32", 24, "rand 136 -99 99")
+        mut o = k.buf("o", "i32", 200)
+        let best = k.new_var(k.const_f(1e30))
+        let who = k.new_var(k.const_v(0, "i64"))
+        let i = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(8, "i64"))
+        let d = k.new_var(k.const_f(0.0))
+        let j = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(3, "i64"))
+        let t = k.sub(k.get_at(mut p, k.add(k.mul_i(k.x, 3), j)), k.get_at(mut c, k.add(k.mul_i(i, 3), j)))
+        k.set(d, k.fma(t, t, k.get(d)))
+        k.end_loop()
+        k.begin_when(k.cmp("lt", k.get(d), k.get(best))); k.set(best, k.get(d)); k.set(who, i); k.end_when()
+        k.end_loop()
+        k.set_at(mut o, k.x, k.get(who))
+        write_case(out, "nearest", k.text()?)?; count += 1
+    }
+    // butterfly
+    {
+        mut k = Kernel.new("butterfly", 128, 1, 1, "One step of a Fourier transform, order of the bits reversed")
+        mut r = k.buf("r", "f32", 256, "rand 137 -9 9")
+        mut iv = k.buf("i", "f32", 256, "rand 138 -9 9")
+        mut o = k.buf("o", "f32", 512, "zero", 0)
+        mut w = k.buf("w", "f32", 256, "rand 139 -1 1")
+        let a = k.to_ty(k.shr_i(k.op1("rbit", "i32", k.to_ty(k.x, "i32")), 25), "i64")
+        let b = k.add_i(a, 128)
+        let cv = k.get_at(mut w, k.mul_i(k.x, 2))
+        let sv = k.get_at(mut w, k.add_i(k.mul_i(k.x, 2), 1))
+        let rb = k.get_at(mut r, b); let ib = k.get_at(mut iv, b)
+        let x = k.sub(k.mul(rb, cv), k.mul(ib, sv))
+        let y = k.add(k.mul(rb, sv), k.mul(ib, cv))
+        let ra = k.get_at(mut r, a); let ia = k.get_at(mut iv, a)
+        k.set_at(mut o, k.mul_i(k.x, 4), k.add(ra, x))
+        k.set_at(mut o, k.add_i(k.mul_i(k.x, 4), 1), k.add(ia, y))
+        k.set_at(mut o, k.add_i(k.mul_i(k.x, 4), 2), k.sub(ra, x))
+        k.set_at(mut o, k.add_i(k.mul_i(k.x, 4), 3), k.sub(ia, y))
+        write_case(out, "butterfly", k.text()?)?; count += 1
+    }
+    // functions
+    {
+        mut k = Kernel.new("functions", 400, 1, 1, "Functions as the library computes them")
+        mut a = k.buf("a", "f32", 400, "rand 140 -60 60")
+        mut b = k.buf("b", "f32", 400, "edge 141")
+        mut o = k.buf("o", "f32", 400 * 8)
+        let x = k.mul_f(k.load_buf(mut a, k.x), 0.7371)
+        let y = k.load_buf(mut b, k.x)
+        let (sv, cv) = sincos32(mut k, x)
+        let fs = [
+            exp32(mut k, k.mul_f(x, 2.5)),
+            ln32(mut k, k.op1("fabs", "f32", x)),
+            sv, cv,
+            exp32(mut k, y),
+            ln32(mut k, y),
+            k.div(k.const_f(1.0), k.op1("fsqrt", "f32", k.op1("fabs", "f32", x))),
+            k.op1("fround", "f32", y),
+        ]
+        for (j, fv) in fs.enumerate() { k.store_buf(mut o, k.add_i(k.mul_i(k.x, 8), j), fv) }
+        write_case(out, "functions", k.text()?)?; count += 1
+    }
+    // exact_calls
+    {
+        mut k = Kernel.new("exact_calls", 400, 1, 1, "The functions of C that may be called, because every machine computes them exactly")
+        mut a = k.buf("a", "f32", 400, "edge 143")
+        mut b = k.buf("b", "f32", 400, "edge 144")
+        mut o = k.buf("o", "f32", 400 * 8)
+        let x = k.load_buf(mut a, k.x)
+        let y = k.load_buf(mut b, k.x)
+        let fs = [
+            k.callx1("sqrtf", x),
+            k.callx1("floorf", x),
+            k.callx1("ceilf", x),
+            k.callx1("truncf", x),
+            k.callx1("roundf", x),
+            k.callx1("roundf", k.mul_f(y, 0.5)),
+            k.callx2("fminf", x, y),
+            k.callx2("fmaxf", x, y),
+        ]
+        for (j, fv) in fs.enumerate() { k.store_buf(mut o, k.add_i(k.mul_i(k.x, 8), j), fv) }
+        write_case(out, "exact_calls", k.text()?)?; count += 1
+    }
+    // layer_norm
+    {
+        mut k = Kernel.new("layer_norm", 60, 1, 1, "Mean and variance of a row")
+        mut a = k.buf("a", "f32", 60 * 32, "rand 142 -9 9")
+        mut o = k.buf("o", "f32", 60 * 32)
+        let n = k.num(32)
+        let s = k.new_var(k.const_f(0.0)); let v = k.new_var(k.const_f(0.0))
+        let i1 = k.begin_loop(true, k.const_v(0, "i64"), n)
+        k.set(s, k.add(k.get(s), k.get_at(mut a, k.add(k.mul(k.x, n), i1))))
+        k.end_loop()
+        let m = k.div(k.get(s), k.to_ty(n, "f32"))
+        let i2 = k.begin_loop(true, k.const_v(0, "i64"), n)
+        let d = k.sub(k.get_at(mut a, k.add(k.mul(k.x, n), i2)), m)
+        k.set(v, k.fma(d, d, k.get(v)))
+        k.end_loop()
+        let q = k.div(k.const_f(1.0), k.op1("fsqrt", "f32", k.add_f(k.div(k.get(v), k.to_ty(n, "f32")), 1e-5)))
+        let i3 = k.begin_loop(true, k.const_v(0, "i64"), n)
+        let idx = k.add(k.mul(k.x, n), i3)
+        k.set_at(mut o, idx, k.mul(k.sub(k.get_at(mut a, idx), m), q))
+        k.end_loop()
+        write_case(out, "layer_norm", k.text()?)?; count += 1
+    }
+    // block_copy
+    {
+        mut k = Kernel.new("block_copy", 40, 1, 1, "mcopy and mfill")
+        mut a = k.buf("a", "u8", 40 * 32, "rand 143 0 255")
+        mut o = k.buf("o", "u8", 40 * 32, "rand 144 0 255")
+        let p = k.buf_addr(mut a); let q = k.buf_addr(mut o)
+        k.emit(f"mcopy {k.add_i(k.add(q, k.mul_i(k.x, 32)), 3).text()}, {k.add_i(k.add(p, k.mul_i(k.x, 32)), 1).text()}, {k.rem_i(k.x, 20).text()}")
+        k.emit(f"mfill {k.add_i(k.add(q, k.mul_i(k.x, 32)), 24).text()}, {k.add_i(k.x, 250).text()}, {k.const_v(5, "i64").text()}")
+        write_case(out, "block_copy", k.text()?)?; count += 1
+    }
+    // bf16_dot
+    {
+        mut k = Kernel.new("bf16_dot", 200, 1, 1, "Numbers of 16 bits with the range of f32")
+        mut a = k.buf("a", "bf16", 800, "rand 145 -50 50")
+        mut b = k.buf("b", "f16", 800, "rand 146 -50 50")
+        mut o = k.buf("o", "f32", 200)
+        let s = k.new_var(k.const_f(0.0))
+        let i = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(4, "i64"))
+        k.set(s, k.fma(k.get_at(mut a, k.add(k.mul_i(k.x, 4), i)), k.get_at(mut b, k.add(k.mul_i(k.x, 4), i)), k.get(s)))
+        k.end_loop()
+        k.set_at(mut o, k.x, k.get(s))
+        write_case(out, "bf16_dot", k.text()?)?; count += 1
+    }
+    // calls
+    {
+        mut k = Kernel.new("calls", 50, 1, 1, "Functions of the module: several results, a check inside, a call in a loop, one that never returns")
+        mut a = k.buf("a", "i32", 50, "rand 147 -20 20")
+        mut o = k.buf("o", "i64", 100)
+        k.extra.push("func @split(i64, i64) -> (i64, i64) {")
+        k.extra.push("b0:")
+        k.extra.push("  %0 = param.i64 0")
+        k.extra.push("  %1 = param.i64 1")
+        k.extra.push("  %2 = icmp.lt.i64 %0, 0")
+        k.extra.push("  br %2, b1, b2")
+        k.extra.push("b1:")
+        k.extra.push("  %3 = neg.i64 %0")
+        k.extra.push("  %4 = call.i64 @twice(%3)")
+        k.extra.push("  ret %4, %1")
+        k.extra.push("b2:")
+        k.extra.push("  chkidx %0, %1, site 900")
+        k.extra.push("  %5 = srem.i64 %0, %1")
+        k.extra.push("  %6 = sdiv.i64 %0, %1")
+        k.extra.push("  ret %5, %6")
+        k.extra.push("}")
+        k.extra.push("func @twice(i64) -> (i64) pure {")
+        k.extra.push("b0:")
+        k.extra.push("  %0 = param.i64 0")
+        k.extra.push("  %1 = add.i64 %0, %0")
+        k.extra.push("  ret %1")
+        k.extra.push("}")
+        k.extra.push("func @wrong(i64) -> (i64) noret {")
+        k.extra.push("b0:")
+        k.extra.push("  trap site 901")
+        k.extra.push("}")
+        let s = k.new_var(k.const_v(0, "i64"))
+        let v = k.get_at(mut a, k.x)
+        let i = k.begin_loop(true, k.const_v(0, "i64"), k.const_v(4, "i64"))
+        let q = k.ins("call.i64", "i64", f"@split({k.add(v, i).text()}, {k.const_v(100, "i64").text()})")
+        let r = k.ins("proj.i64", "i64", f"{q.text()}, 1")
+        k.begin_when(k.cmp("eq", q, k.const_v(12345, "i64")))
+        k.set(s, k.ins("call.i64", "i64", f"@wrong({q.text()})"))
+        k.end_when()
+        k.set(s, k.sub(k.add(k.mul_i(k.get(s), 3), q), r))
+        k.end_loop()
+        k.set_at(mut o, k.mul_i(k.x, 2), k.get(s))
+        k.set_at(mut o, k.add_i(k.mul_i(k.x, 2), 1), k.ins("call.i64", "i64", f"@twice({k.get(s).text()})"))
+        write_case(out, "calls", k.text()?)?; count += 1
+    }
+
+    Ok(count)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let root = env.current_dir()
+    let out = if !args.is_empty() { args[0] } else { path.join(root, "tests/gpu") }
+    fs.create_dir(out)?
+    let n = emit_all(out)?
+    print(f"{n} cases")
+}

@@ -1,0 +1,49 @@
+//! Lexer on cases with known results, and tables of types and names under attack.
+
+fn build_custom(out: str, files: [str]) ! Error {
+    mut args: List<str> = [
+        "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env",
+        "tools/make.rush", "custom", out, "--",
+    ]
+    for f in files { args.push(f) }
+    let r = proc.run("./build/rush", args, check: false)?
+    if r.status != 0 {
+        if !r.stdout.is_empty() { eprint(r.stdout) }
+        if !r.stderr.is_empty() { eprint(r.stderr) }
+        return Err(Error(f"make.rush failed for {out}", Status(r.status)))
+    }
+}
+
+fn check_out(bin: str, args: [str], want_path: str) ! Error {
+    let r = proc.run(bin, args, check: false)?
+    if r.status != 0 {
+        return Err(Error(f"{bin} exited with {r.status}: {r.stderr}", Status(r.status)))
+    }
+    let want = fs.read_text(want_path)?
+    if r.stdout != want {
+        return Err(Error(f"{bin}: output differs from {want_path}", Format))
+    }
+}
+
+fn main() ! Error {
+    let here = env.current_dir()
+    fs.create_dir(path.join(here, "build"))?
+    build_custom("build/lextest", [
+        "compiler/base.r", "compiler/tokens.r", "compiler/types.r", "compiler/ast.r",
+        "compiler/prog.r", "compiler/decfloat.r", "compiler/lex.r", "compiler/lextest.r",
+    ])?
+    build_custom("build/typetest", [
+        "compiler/base.r", "compiler/tokens.r", "compiler/types.r", "tests/lex/typetest.r",
+    ])?
+    for t in ["limits", "ops"] {
+        let want_path = path.join(here, f"tests/lex/{t}.out")
+        for b in ["lextest", "lextest.dbg"] {
+            check_out(f"./build/{b}", [f"tests/lex/{t}.rush"], want_path)?
+        }
+    }
+    let want_type = path.join(here, "tests/lex/typetest.out")
+    for b in ["typetest", "typetest.dbg"] {
+        check_out(f"./build/{b}", [], want_type)?
+    }
+    print("lexer and types: ok")
+}

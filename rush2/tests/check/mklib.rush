@@ -1,0 +1,608 @@
+//! mklib.rush OUT: writes the library as spec/api declares it, for tests of the checker.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "spec/api")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn is_ident_char(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+fn is_word_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+}
+
+fn is_lower_byte(b: u8) -> bool {
+    b >= 'a' && b <= 'z'
+}
+
+fn match_char_lit(s: str, i: int) -> int {
+    // Returns length of char literal starting at i, or 0 if not one
+    if i + 2 >= s.len() || s.byte_at(i) != '\'' { return 0 }
+    if s.byte_at(i + 1) == '\\' {
+        if i + 3 < s.len() && s.byte_at(i + 3) == '\'' { return 4 }
+        return 0
+    }
+    if s.byte_at(i + 2) == '\'' { return 3 }
+    0
+}
+
+fn strip_comment(line: str) -> String {
+    mut out = List<u8>()
+    mut i = 0
+    mut q: u8 = 0
+    let n = line.len()
+    while i < n {
+        let c = line.byte_at(i)
+        if q != 0 {
+            out.push(c)
+            if c == '\\' && q == '"' && i + 1 < n {
+                out.push(line.byte_at(i + 1))
+                i += 1
+            } else if c == q {
+                q = 0
+            }
+        } else if c == '"' {
+            q = c
+            out.push(c)
+        } else if c == '\'' {
+            let clen = match_char_lit(line, i)
+            if clen > 0 {
+                for j in 0..clen { out.push(line.byte_at(i + j)) }
+                i += clen - 1
+            } else {
+                out.push(c)
+            }
+        } else if c == '/' && i + 1 < n && line.byte_at(i + 1) == '/' {
+            break
+        } else {
+            out.push(c)
+        }
+        i += 1
+    }
+    str.from_utf8_lossy(out).trim_end().to_string()
+}
+
+fn close_bracket(s: str, start: int) -> int {
+    mut stack = List<u8>()
+    mut q: u8 = 0
+    mut i = start
+    let n = s.len()
+    while i < n {
+        let c = s.byte_at(i)
+        if q != 0 {
+            if c == '\\' {
+                i += 1
+            } else if c == q {
+                q = 0
+            }
+        } else if c == '"' {
+            q = c
+        } else if c == '\'' {
+            let clen = match_char_lit(s, i)
+            if clen > 0 {
+                i += clen - 1
+            }
+        } else if c == '(' || c == '[' || c == '{' {
+            stack.push(c)
+        } else if c == ')' || c == ']' || c == '}' {
+            if stack.is_empty() { break }
+            let _ = stack.pop()
+            if stack.is_empty() { return i + 1 }
+        }
+        i += 1
+    }
+    let preview = if s.len() > 80 { s[..80] } else { s }
+    panic(f"a bracket stays open: {preview}")
+}
+
+fn find_byte_from(s: str, ch: u8, start: int) -> int {
+    for i in start..s.len() {
+        if s.byte_at(i) == ch { return i }
+    }
+    -1
+}
+
+fn split_top(s: str, sep: u8 = ',') -> List<String> {
+    mut out = List<String>()
+    mut i = 0
+    mut last = 0
+    let n = s.len()
+    while i < n {
+        let c = s.byte_at(i)
+        if c == '(' || c == '[' || c == '{' {
+            i = close_bracket(s, i)
+            continue
+        }
+        if c == '"' {
+            let endq = find_byte_from(s, '"', i + 1)
+            i = if endq >= 0 { endq + 1 } else { n }
+            continue
+        }
+        if c == '<' {
+            mut depth = 1
+            mut j = i + 1
+            while j < n && depth > 0 {
+                let b = s.byte_at(j)
+                if b == '<' {
+                    depth += 1
+                } else if b == '>' && j > 0 && s.byte_at(j - 1) != '-' {
+                    depth -= 1
+                }
+                j += 1
+            }
+            i = j
+            continue
+        }
+        if c == sep {
+            let part = s[last..i].trim()
+            if !part.is_empty() { out.push(part.to_string()) }
+            last = i + 1
+        }
+        i += 1
+    }
+    let tail = s[last..].trim()
+    if !tail.is_empty() { out.push(tail.to_string()) }
+    out
+}
+
+fn find_functions(s: str) -> List<String> {
+    let pat = re("\\bfn [a-z_]\\w*")
+    mut starts = List<int>()
+    mut depth_end = 0
+    for m in pat.find_all(s) {
+        if m.start < depth_end { continue }
+        let p = find_byte_from(s, '(', m.start + 3)
+        if p < 0 { continue }
+        depth_end = close_bracket(s, p)
+        starts.push(m.start)
+    }
+    mut out = List<String>()
+    for i in 0..starts.len() {
+        let a = starts[i]
+        let b = if i + 1 < starts.len() { starts[i + 1] } else { s.len() }
+        out.push(s[a..b].trim().to_string())
+    }
+    out
+}
+
+fn in_list(xs: [str], x: str) -> bool {
+    for it in xs {
+        if it == x { return true }
+    }
+    false
+}
+
+fn lang_mark(name: str) -> str {
+    match name {
+        "Task" => "task",
+        "Channel" => "channel",
+        "Mutex" => "mutex",
+        "Atomic" => "atomic",
+        "Once" => "once",
+        "Tensor" => "tensor",
+        "Json" => "json",
+        "Template" => "template",
+        "Value" => "value",
+        _ => "",
+    }
+}
+
+fn more_consts(name: str) -> [str] {
+    match name {
+        "Vec2" => ["ZERO", "ONE", "X", "Y"],
+        "Vec3" => ["ZERO", "ONE", "X", "Y", "Z"],
+        "Vec4" => ["ZERO", "ONE", "X", "Y", "Z", "W"],
+        "Color" => ["WHITE", "BLACK", "GRAY", "RED", "GREEN", "BLUE"],
+        _ => [],
+    }
+}
+
+fn core_info(name: str) -> (str, str, str, str) {
+    // (lang, decl, traits, pars)
+    match name {
+        "List" => ("list", "pub struct List<T> { data: Ptr<T> = Ptr.empty<T>(), n: int = 0 }", "Seq<T>", "T"),
+        "Map" => ("map", "pub struct Map<K, V> { keys: List<K> = [], values: List<V> = [] }", "Seq<(K, V)>|Index<K, V>", "K, V"),
+        "Set" => ("set", "pub struct Set<T> { keys: List<T> = [] }", "Seq<T>", "T"),
+        "String" => ("string", "pub struct String { data: List<u8> = [] }", "", "T"),
+        "SortedMap" => ("", "pub struct SortedMap<K, V> { keys: List<K> = [], values: List<V> = [] }", "Seq<(K, V)>|Index<K, V>", "K, V"),
+        "SortedSet" => ("", "pub struct SortedSet<T> { keys: List<T> = [] }", "Seq<T>", "T"),
+        "Deque" => ("", "pub struct Deque<T> { items: List<T> = [] }", "Seq<T>|Index<int, T>", "T"),
+        "MinHeap" => ("", "pub struct MinHeap<T> { items: List<T> = [] }", "", "T"),
+        "MaxHeap" => ("", "pub struct MaxHeap<T> { items: List<T> = [] }", "", "T"),
+        "Pool" => ("", "pub struct Pool<T> { items: List<T> = [] }\npub struct Handle<T> { n: int }", "Index<Handle<T>, T>", "T"),
+        _ => ("", "", "", "T"),
+    }
+}
+
+fn effects_for(module: str, owner: str, name: str) -> String {
+    let who_base = if !owner.is_empty() { owner } else { module }
+    let who = f"{who_base}.{name}"
+    let waits: [str] = ["Task.join", "Channel.send", "Channel.recv", "Mutex.lock", "sync.lock_both", "task.join", "proc.run", "Child.wait"]
+    let shared: [str] = ["Channel", "Mutex", "Atomic", "Once"]
+    if module == "time" {
+        if name == "now" || name == "sleep" || name == "zone" || name == "local_zone" || name == "elapsed" {
+            return "time".to_string()
+        }
+        return "".to_string()
+    }
+    if module == "fs" && owner.is_empty() {
+        if name == "copy" || name == "rename" { return "fs.read(from), fs.write(to)".to_string() }
+        if name == "write_text" || name == "write_bytes" || name == "append_text" || name == "append_bytes" || name == "remove" || name == "create_dir" || name == "create" {
+            return "fs.write(path)".to_string()
+        }
+        if name == "temp_dir" { return "fs.write".to_string() }
+        return "fs.read(path)".to_string()
+    }
+    if module == "sql" && name == "open" && owner.is_empty() { return "fs.read(path), fs.write(path)".to_string() }
+    if module == "env" && (name == "get" || name == "secret") { return "env(name)".to_string() }
+    if module == "term" && owner.is_empty() { return "term".to_string() }
+    if module == "log" { return "term".to_string() }
+    if module == "proc" && owner.is_empty() {
+        return if name == "run" { "proc(program), waits".to_string() } else { "proc(program)".to_string() }
+    }
+    if module == "entropy" { return "entropy".to_string() }
+    if module == "net" && name == "connect" { return "net(host, port)".to_string() }
+    if module == "net" && name == "listen" { return "listen(addr)".to_string() }
+    if module == "http" && owner.is_empty() {
+        if name == "get" || name == "post" { return "net(url)".to_string() }
+        if name == "send" { return "net".to_string() }
+        if name == "serve" { return "listen(addr), term, waits".to_string() }
+    }
+    if module == "gpu" && name != "keep" { return "gpu".to_string() }
+    if module == "window" && owner.is_empty() { return "term".to_string() }
+    mut out = List<str>()
+    if in_list(shared, owner) || module == "sync" { out.push("shared") }
+    if in_list(waits, who) || (module == "task" && name == "yield_now") { out.push("waits") }
+    out.join(", ")
+}
+
+fn write_fn(raw_s: str, module: str, owner: str, aliases: Map<str, List<str>>, is_pub: bool, has_body: bool, eff: bool) -> String {
+    let ws_re = re("\\s+")
+    let def_ty_re = re("<(\\w+) = \\w+>")
+    let name_re = re("fn (\\w+)")
+    mut s = ws_re.replace_all(raw_s, " ").trim().to_string()
+    s = def_ty_re.replace_all(s, "<$1>")
+    let name = match name_re.find(s) {
+        Some(m) => m.groups[0] ?? "",
+        None => "",
+    }
+    let lp = find_byte_from(s, '(', 3 + name.len())
+    let after = if lp >= 0 { s[close_bracket(s, lp)..] } else { "" }
+    let quiet = !after.contains("->") && !after.contains("!")
+    let e = if eff { effects_for(module, owner, name) } else { "".to_string() }
+    let key = f"{if !owner.is_empty() { owner } else { module }}.{name}"
+    mut mark = String()
+    if is_pub {
+        if let Some(als) = aliases.get(key) {
+            if !als.is_empty() {
+                mut qals = List<String>()
+                for a in als { qals.push(f"\"{a}\"") }
+                mark += f"@alias({qals.join(", ")}) "
+            }
+        }
+    }
+    if name == "lock" || name == "lock_both" { mark += "@no_wait " }
+    let words = if !e.is_empty() { f"{s} uses {e}" } else { s }
+    if !has_body { return words }
+    let pfx = if is_pub { "pub " } else { "" }
+    let tail = if quiet { " { }" } else { " { panic(\"\") }" }
+    f"{mark}{pfx}{words}{tail}"
+}
+
+fn fields_pub(s: str) -> String {
+    let fpat = re("^\\w+:")
+    mut out = List<String>()
+    for x in split_top(s, ',') {
+        if fpat.is_match(x) {
+            out.push(f"pub {x}")
+        } else {
+            out.push(x)
+        }
+    }
+    out.join(", ")
+}
+
+fn parse_items(text: str) -> List<(String, String)> {
+    let kw_re = re("\\s*(const|type|struct|enum|trait|impl|fn)\\b")
+    mut out = List<(String, String)>()
+    mut i = 0
+    let n = text.len()
+    while i < n {
+        let rest = text[i..]
+        let m = match kw_re.find(rest) {
+            Some(mm) => if mm.start == 0 { mm } else {
+                let left = rest.trim()
+                if !left.is_empty() { panic(f"what is this: {if left.len() > 100 { left[..100] } else { left }}") }
+                break
+            },
+            None => {
+                let left = rest.trim()
+                if !left.is_empty() { panic(f"what is this: {if left.len() > 100 { left[..100] } else { left }}") }
+                break
+            },
+        }
+        let k = m.groups[0] ?? ""
+        let kw_pos = match m.text.find(k) {
+            Some(p) => p,
+            None => 0,
+        }
+        let a = i + m.start + kw_pos
+        mut b = n
+        if k == "const" || k == "type" {
+            let nl = find_byte_from(text, '\n', a)
+            b = if nl >= 0 { nl } else { n }
+        } else if k == "fn" {
+            let lp = find_byte_from(text, '(', a)
+            let after_p = close_bracket(text, lp)
+            let nl = find_byte_from(text, '\n', after_p)
+            b = if nl >= 0 { nl } else { n }
+            match text[a..b].find("  fn ") {
+                Some(two) => { b = a + two },
+                None => {},
+            }
+        } else {
+            let nl = find_byte_from(text, '\n', a)
+            let line_end = if nl >= 0 { nl } else { n }
+            let seg = text[a..line_end]
+            let brace = find_byte_from(seg, '{', 0)
+            let paren = if k == "struct" { find_byte_from(seg, '(', 0) } else { -1 }
+            if brace >= 0 {
+                b = close_bracket(text, a + brace)
+            } else if paren >= 0 {
+                b = close_bracket(text, a + paren)
+            } else {
+                b = line_end
+            }
+        }
+        out.push((k.to_string(), text[a..b].trim().to_string()))
+        i = b
+    }
+    out
+}
+
+fn write_module(module: str, text: str, aliases: Map<str, List<str>>, mut core_done: Set<str>) -> String {
+    let hand: [str] = [
+        "print", "eprint", "panic", "min", "max", "swap", "size_of", "align_of", "fields_of", "variants_of", "embed", "embed_text",
+        "Eq", "Ord", "Hash", "Show", "Copy", "Default", "From", "Add", "Neg", "Index", "Seq", "Iter", "Order", "Ordering", "Reverse", "Hasher",
+        "Option", "Result", "Error", "ErrorKind", "Field", "Variant", "Partial", "PI", "TAU", "E", "Chain", "[T]",
+    ]
+    let shared: [str] = ["Channel", "Mutex", "Atomic", "Once"]
+    let fn_name_re = re("fn (\\w+)")
+    let decl_name_re = re("\\w+ (\\w+)")
+    let item_name_re = re("\\w+\\s*(?:<[^{]*?>\\s+)?(\\[T\\]|\\w+)")
+    let impl_of_re = re("impl\\s*(<(?:[^<>]|<[^<>]*>)*>\\s+)?(.*)")
+    let owner_re = re("(\\[T\\]|\\w+)")
+    let bound_re = re("T: (\\w+)")
+    let par_re = re("<(.*)>")
+
+    mut out = List<String>()
+    out.push(f"//! Module {module} of the library, written by tests/check/mklib.rush from spec/api")
+    if module == "core" {
+        out.push("@lang(\"tensor\") pub struct Tensor<T, s> { items: List<T>, pub shape: Shape<s> }")
+    }
+    for (k, s) in parse_items(text) {
+        if k == "fn" {
+            let name = match fn_name_re.find(s) {
+                Some(m) => m.groups[0] ?? "",
+                None => "",
+            }
+            if module == "core" && in_list(hand, name) { continue }
+            out.push(write_fn(s, module, "", aliases, true, true, true))
+            continue
+        }
+        if k == "const" || k == "type" {
+            let name = match decl_name_re.find(s) {
+                Some(m) => m.groups[0] ?? "",
+                None => "",
+            }
+            if module == "core" && in_list(hand, name) { continue }
+            out.push(f"pub {s}")
+            continue
+        }
+        if k == "struct" || k == "enum" || k == "trait" {
+            let name = match item_name_re.find(s) {
+                Some(m) => m.groups[0] ?? "",
+                None => "",
+            }
+            if in_list(hand, name) { continue }
+            let lm = lang_mark(name)
+            let lang = if !lm.is_empty() { f"@lang(\"{lm}\") " } else { "" }
+            if k == "trait" {
+                let b = find_byte_from(s, '{', 0)
+                let inner = s[(b + 1)..(s.len() - 1)]
+                mut fns = List<String>()
+                for f in find_functions(inner) {
+                    fns.push(write_fn(f, module, name, aliases, false, false, false))
+                }
+                out.push(f"pub {s[..b]}{{ {fns.join("\n")} }}")
+                continue
+            }
+            if k == "enum" {
+                out.push(f"{lang}pub {s}")
+                continue
+            }
+            let b_brace = find_byte_from(s, '{', 0)
+            let b_paren = find_byte_from(s, '(', 0)
+            if b_brace >= 0 {
+                let hidden = in_list(shared, name)
+                let raw_in = s[(b_brace + 1)..(s.len() - 1)]
+                let inner = if hidden { raw_in.trim().to_string() } else { fields_pub(raw_in) }
+                out.push(f"{lang}pub {s[..b_brace]}{{ {inner} }}")
+                if hidden && name != "Channel" {
+                    let par = match par_re.find(s[..b_brace]) {
+                        Some(m) => m.text,
+                        None => "",
+                    }
+                    let ps = split_top(raw_in, ',')
+                    let arg = if ps.len() > 0 { ps[0] } else { "".to_string() }
+                    out.push(f"impl{par} {name}{par} {{ pub fn new({arg}) -> {name}{par} uses shared {{ panic(\"\") }} }}")
+                }
+                let more = more_consts(name)
+                if !more.is_empty() {
+                    let nfields = split_top(raw_in, ',').len()
+                    mut zeros = List<str>()
+                    for _ in 0..nfields { zeros.push("0") }
+                    mut clines = List<String>()
+                    for c in more {
+                        clines.push(f"    pub const {c}: {name} = {name}({zeros.join(", ")})")
+                    }
+                    out.push(f"impl {name} {{\n{clines.join("\n")}\n}}")
+                }
+            } else if b_paren >= 0 {
+                let raw_in = s[(b_paren + 1)..(s.len() - 1)]
+                mut ps = List<String>()
+                for x in split_top(raw_in, ',') { ps.push(f"pub {x}") }
+                out.push(f"pub {s[..b_paren]}({ps.join(", ")})")
+            } else {
+                let field = match par_re.find(s) {
+                    Some(m) => {
+                        let g = m.groups[0] ?? ""
+                        if g.is_empty() || is_lower_byte(g.byte_at(0)) {
+                            "hidden: int = 0".to_string()
+                        } else {
+                            let parts = split_top(g, ',')
+                            f"hidden: {parts[0]}? = None"
+                        }
+                    },
+                    None => "hidden: int = 0".to_string(),
+                }
+                out.push(f"{lang}pub {s} {{ {field} }}")
+            }
+            continue
+        }
+        // impl
+        let b = find_byte_from(s, '{', 0)
+        let inner = s[(b + 1)..(s.len() - 1)]
+        let fs = find_functions(inner)
+        let head_part = s[..b].trim()
+        let of = match impl_of_re.find(head_part) {
+            Some(m) => m.groups[1] ?? "",
+            None => "",
+        }
+        if of.contains(" for ") {
+            mut lines = List<String>()
+            for f in fs {
+                lines.push(f"    {write_fn(f, module, "", aliases, false, true, false)}")
+            }
+            out.push(f"{s[..b]}{{\n{lines.join("\n")}\n}}")
+            continue
+        }
+        let owner = match owner_re.find(of) {
+            Some(m) => m.groups[0] ?? "",
+            None => "",
+        }
+        if module == "core" && in_list(hand, owner) { continue }
+        mut real = owner
+        if owner == "T" {
+            let bn = match bound_re.find(head_part) {
+                Some(m) => m.groups[0] ?? "Num",
+                None => "Num",
+            }
+            real = bn
+        }
+        if module == "core" && !core_done.contains(owner) {
+            let (clang, decl, traits, pars) = core_info(owner)
+            if !decl.is_empty() {
+                core_done.insert(owner)
+                let lm = if !clang.is_empty() { f"@lang(\"{clang}\") " } else { "" }
+                out.push(f"{lm}{decl}")
+                if !traits.is_empty() {
+                    for t in traits.split('|') {
+                        if t.starts_with("Seq<") {
+                            let elem = t[4..(t.len() - 1)]
+                            out.push(f"impl<{pars}> {t} for {owner}<{pars}> {{ fn len(self) -> int {{ 0 }} fn at(self, i: int) -> {elem} {{ panic(\"\") }} }}")
+                        } else if t.starts_with("Index<") {
+                            let kv = split_top(t[6..(t.len() - 1)], ',')
+                            if kv.len() >= 2 {
+                                out.push(f"impl<{pars}> {t} for {owner}<{pars}> {{ fn index(self, k: {kv[0]}) -> {kv[1]} {{ panic(\"\") }} }}")
+                                out.push(f"impl<{pars}> IndexMut<{kv[0]}, {kv[1]}> for {owner}<{pars}> {{ fn index_mut(mut self, k: {kv[0]}) -> mut {kv[1]} {{ panic(\"\") }} }}")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        mut lines = List<String>()
+        for f in fs {
+            lines.push(f"    {write_fn(f, module, real, aliases, true, true, true)}")
+        }
+        out.push(f"{s[..b]}{{\n{lines.join("\n")}\n}}")
+    }
+    f"{out.join("\n")}\n"
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 1 {
+        eprint("usage: mklib.rush OUT")
+        exit(2)
+    }
+    let root = find_root()
+    let api_dir = path.join(root, "spec/api")
+    let out_dir = args[0]
+
+    mut aliases = Map<str, List<str>>()
+    let al_text = fs.read_text(path.join(api_dir, "aliases.txt"))?
+    for raw_l in al_text.lines() {
+        let l = raw_l.trim()
+        if l.is_empty() || l.starts_with("#") || !l.contains(":") { continue }
+        if let Some((k, rest)) = l.split_once(":") {
+            mut vals = List<str>()
+            for w in rest.split_whitespace() { vals.push(w) }
+            aliases[k] = vals
+        }
+    }
+
+    let mod_re = re("^// module ([\\w.]+): layer")
+    mut entries = fs.read_dir(api_dir)?
+    mut mod_names = List<String>()
+    mut mod_texts = Map<str, String>()
+    mut cur_mod = ""
+    for e in entries {
+        if !e.name.ends_with(".rush") { continue }
+        let content = fs.read_text(e.path)?
+        for l in content.lines() {
+            if let Some(m) = mod_re.find(l) {
+                cur_mod = m.groups[0] ?? ""
+                if !mod_texts.contains(cur_mod) {
+                    mod_names.push(cur_mod.to_string())
+                    mod_texts[cur_mod] = String()
+                }
+                continue
+            }
+            if !cur_mod.is_empty() {
+                mut t = mod_texts[cur_mod]
+                t += strip_comment(l)
+                t += "\n"
+                mod_texts[cur_mod] = t
+            }
+        }
+    }
+
+    mut core_done = Set<str>()
+    for m in mod_names {
+        let rendered = write_module(m, mod_texts[m], aliases, mut core_done)
+        let out_rel = if m == "core" {
+            "std/core/api.rush".to_string()
+        } else {
+            f"std/{m.replace(".", "/")}.rush"
+        }
+        let out_path = path.join(out_dir, out_rel)
+        fs.create_dir(path.parent(out_path))?
+        fs.write_text(out_path, rendered)?
+    }
+}

@@ -1,0 +1,1287 @@
+//! c2rir.rush [--checked] [--clang] FILE.c
+//! Test programs for the optimiser from C: clang emits LLVM IR, this script writes RIR.
+
+const FLAGS: [str] = [
+    "nsw", "nuw", "exact", "inbounds", "nneg", "disjoint", "samesign", "nusw", "fast",
+    "nnan", "ninf", "nsz", "arcp", "contract", "afn", "reassoc", "volatile", "tail", "musttail", "notail",
+]
+
+enum LlType {
+    Prim(name: str)
+    Arr(count: int, elem: LlType)
+    St(packed: bool, fields: List<LlType>)
+}
+
+fn is_flag(s: str) -> bool { FLAGS.contains(s) }
+
+fn cond_name(cc: str) -> str {
+    match cc {
+        "eq" => "eq"
+        "ne" => "ne"
+        "slt" => "lt"
+        "sle" => "le"
+        "sgt" => "gt"
+        "sge" => "ge"
+        "ult" => "ult"
+        "ule" => "ule"
+        "ugt" => "ugt"
+        "uge" => "uge"
+        _ => cc
+    }
+}
+
+fn int_op_name(op: str) -> str? {
+    match op {
+        "add" => Some("add")
+        "sub" => Some("sub")
+        "mul" => Some("mul")
+        "and" => Some("and")
+        "or" => Some("or")
+        "xor" => Some("xor")
+        "shl" => Some("shl")
+        "lshr" => Some("shr")
+        "ashr" => Some("sar")
+        "sdiv" => Some("sdiv")
+        "udiv" => Some("udiv")
+        "srem" => Some("srem")
+        "urem" => Some("urem")
+        _ => None
+    }
+}
+
+fn float_op_name(op: str) -> str? {
+    match op {
+        "fadd" => Some("fadd")
+        "fsub" => Some("fsub")
+        "fmul" => Some("fmul")
+        "fdiv" => Some("fdiv")
+        _ => None
+    }
+}
+
+fn is_int_type_str(x: str) -> bool {
+    if !x.starts_with("i") || x.len() < 2 { return false }
+    for i in 1..x.len() {
+        let b = x.byte_at(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+fn is_digits(x: str) -> bool {
+    if x.is_empty() { return false }
+    for b in x.bytes() {
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+fn is_signed_int(x: str) -> bool {
+    if x.is_empty() { return false }
+    let start = if x.byte_at(0) == '-' { 1 } else { 0 }
+    if start >= x.len() { return false }
+    for i in start..x.len() {
+        let b = x.byte_at(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+fn is_attr_word(x: str) -> bool {
+    if x.is_empty() { return false }
+    for b in x.bytes() {
+        if !((b >= 'a' && b <= 'z') || b == '_') { return false }
+    }
+    x != "null" && x != "undef" && x != "poison" && x != "true" && x != "false" && x != "zeroinitializer" && x != "getelementptr"
+}
+
+fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+fn plain(name: str) -> String {
+    mut s = name
+    mut lo = 0
+    mut hi = s.len()
+    while lo < hi && (s.byte_at(lo) == '@' || s.byte_at(lo) == '%' || s.byte_at(lo) == '"') { lo += 1 }
+    while hi > lo && (s.byte_at(hi - 1) == '@' || s.byte_at(hi - 1) == '%' || s.byte_at(hi - 1) == '"') { hi -= 1 }
+    let inner = s[lo..hi].replace("\"", "")
+    mut out: List<u8> = []
+    for b in inner.bytes() {
+        out.push(if is_word_byte(b) { b } else { '_' })
+    }
+    str.from_utf8_lossy(out)
+}
+
+fn hex_val(b: u8) -> int {
+    if b >= '0' && b <= '9' { int(b - '0') }
+    else if b >= 'a' && b <= 'f' { int(b - 'a') + 10 }
+    else if b >= 'A' && b <= 'F' { int(b - 'A') + 10 }
+    else { -1 }
+}
+
+fn hex_byte(v: u8) -> str {
+    let digits = "0123456789abcdef"
+    let hi = int(v >> 4)
+    let lo = int(v & 15)
+    digits[hi..(hi + 1)] + digits[lo..(lo + 1)]
+}
+
+fn bytes_to_hex(bs: [u8]) -> String {
+    let digits = "0123456789abcdef"
+    mut out: List<u8> = []
+    for b in bs {
+        let hi = int(b >> 4)
+        let lo = int(b & 15)
+        out.push(digits.byte_at(hi))
+        out.push(digits.byte_at(lo))
+    }
+    str.from_utf8_lossy(out)
+}
+
+fn tokenize(text: str) -> List<String> ! Error {
+    let line = match text.split_once(", !") {
+        Some((before, _)) => before
+        None => text
+    }
+    let bs = line.bytes()
+    mut out: List<String> = []
+    mut i = 0
+    while i < bs.len() {
+        while i < bs.len() && (bs[i] == ' ' || bs[i] == '\t' || bs[i] == '\r' || bs[i] == '\n') { i += 1 }
+        if i >= bs.len() || bs[i] == ';' { break }
+        if bs[i] == 'c' && i + 1 < bs.len() && bs[i + 1] == '"' {
+            let start = i
+            i += 2
+            while i < bs.len() && bs[i] != '"' {
+                if bs[i] == '\\' { i += 3 } else { i += 1 }
+            }
+            if i < bs.len() { i += 1 }
+            out.push(str.from_utf8_lossy(bs[start..i]))
+            continue
+        }
+        if bs[i] == '"' {
+            let start = i
+            i += 1
+            while i < bs.len() && bs[i] != '"' { i += 1 }
+            if i < bs.len() { i += 1 }
+            out.push(str.from_utf8_lossy(bs[start..i]))
+            continue
+        }
+        if (bs[i] == '%' || bs[i] == '@') && i + 1 < bs.len() && bs[i + 1] == '"' {
+            let start = i
+            i += 2
+            while i < bs.len() && bs[i] != '"' { i += 1 }
+            if i < bs.len() { i += 1 }
+            out.push(str.from_utf8_lossy(bs[start..i]))
+            continue
+        }
+        if i + 2 < bs.len() && bs[i] == '.' && bs[i + 1] == '.' && bs[i + 2] == '.' {
+            out.push("...")
+            i += 3
+            continue
+        }
+        let ch = bs[i]
+        if ch == '<' || ch == '>' || ch == '[' || ch == ']' || ch == '{' || ch == '}' || ch == '(' || ch == ')' || ch == ',' || ch == '=' || ch == '*' || ch == ':' || ch == '|' {
+            out.push(str.from_utf8_lossy(bs[i..(i + 1)]))
+            i += 1
+            continue
+        }
+        // float scientific notation or word/number
+        let start = i
+        if bs[i] == '%' || bs[i] == '@' || bs[i] == '!' || bs[i] == '#' { i += 1 }
+        if bs[i - (if i > start { 0 } else { 0 })] == '-' || (bs[i] >= '0' && bs[i] <= '9') {
+            mut j = i
+            if bs[j] == '-' { j += 1 }
+            while j < bs.len() && bs[j] >= '0' && bs[j] <= '9' { j += 1 }
+            if j < bs.len() && bs[j] == '.' {
+                j += 1
+                while j < bs.len() && bs[j] >= '0' && bs[j] <= '9' { j += 1 }
+                if j < bs.len() && bs[j] == 'e' {
+                    j += 1
+                    if j < bs.len() && (bs[j] == '-' || bs[j] == '+') { j += 1 }
+                    while j < bs.len() && bs[j] >= '0' && bs[j] <= '9' { j += 1 }
+                    out.push(str.from_utf8_lossy(bs[start..j]))
+                    i = j
+                    continue
+                }
+            }
+        }
+        while i < bs.len() {
+            let b = bs[i]
+            if is_word_byte(b) || b == '-' || b == '.' || b == '$' {
+                i += 1
+            } else {
+                break
+            }
+        }
+        if i == start {
+            return Err(f"bad token at: {str.from_utf8_lossy(bs[start..])}")
+        }
+        out.push(str.from_utf8_lossy(bs[start..i]))
+    }
+    out
+}
+
+struct Reader {
+    t: List<String>
+    i: int
+    types: Map<str, LlType>
+}
+
+impl Reader {
+    fn peek(self) -> str {
+        if self.i < self.t.len() { self.t[self.i] } else { "" }
+    }
+
+    fn next(mut self) -> String {
+        let s = self.t[self.i]
+        self.i += 1
+        s
+    }
+
+    fn take(mut self, x: str) -> bool {
+        if self.peek() == x {
+            self.i += 1
+            true
+        } else {
+            false
+        }
+    }
+
+    fn want(mut self, x: str) ! Error {
+        if !self.take(x) {
+            return Err(f"{x} expected at {self.peek()} in {self.t.join(" ")}")
+        }
+    }
+
+    fn flags(mut self) -> List<String> {
+        mut found: List<String> = []
+        while is_flag(self.peek()) {
+            found.push(self.next())
+        }
+        found
+    }
+
+    fn parse_type(mut self) -> LlType ! Error {
+        let x = self.next()
+        if x == "float" || x == "double" || x == "ptr" || x == "void" || is_int_type_str(x) {
+            return LlType.Prim(x)
+        }
+        if x == "[" {
+            let n = int.parse(self.next()) ?? 0
+            self.want("x")?
+            let elem = self.parse_type()?
+            self.want("]")?
+            return LlType.Arr(n, elem)
+        }
+        if x == "{" || x == "<" {
+            let packed = x == "<"
+            if packed { self.want("{")? }
+            mut fields: List<LlType> = []
+            while !self.take("}") {
+                fields.push(self.parse_type()?)
+                let _ = self.take(",")
+            }
+            if packed { self.want(">")? }
+            return LlType.St(packed, fields)
+        }
+        if x.starts_with("%") {
+            if let Some(t) = self.types.get(x) {
+                return t
+            }
+        }
+        Err(f"type {x} in {self.t.join(" ")}")
+    }
+
+    fn skip_attrs(mut self) {
+        while !self.peek().is_empty() && !self.peek().starts_with("%") && !self.peek().starts_with("@") && is_attr_word(self.peek()) {
+            let w = self.next()
+            if self.peek() == "(" {
+                mut depth = 0
+                loop {
+                    let x = self.next()
+                    if x == "(" { depth += 1 }
+                    else if x == ")" { depth -= 1 }
+                    if depth == 0 { break }
+                }
+            } else if w == "align" && is_digits(self.peek()) {
+                let _ = self.next()
+            }
+        }
+    }
+}
+
+fn size_of(t: LlType) -> (int, int) {
+    match t {
+        Prim(name) => {
+            if name == "ptr" || name == "double" { return (8, 8) }
+            if name == "float" { return (4, 4) }
+            let n = int.parse(name[1..]) ?? 8
+            mut b = 1
+            while b * 8 < n { b *= 2 }
+            (b, b)
+        }
+        Arr(count, elem) => {
+            let (n, a) = size_of(elem)
+            (n * count, a)
+        }
+        St(packed, fields) => {
+            mut at = 0
+            mut most = 1
+            for f in fields {
+                let (n, a0) = size_of(f)
+                let a = if packed { 1 } else { a0 }
+                at = ((at + a - 1) / a) * a + n
+                if a > most { most = a }
+            }
+            (((at + most - 1) / most) * most, most)
+        }
+    }
+}
+
+fn field_at(t: LlType, k: int) -> (int, LlType) ! Error {
+    match t {
+        St(packed, fields) => {
+            mut at = 0
+            for (i, f) in fields.enumerate() {
+                let (n, a0) = size_of(f)
+                let a = if packed { 1 } else { a0 }
+                at = ((at + a - 1) / a) * a
+                if i == k { return (at, f) }
+                at += n
+            }
+            Err(f"field index {k} out of range")
+        }
+        _ => Err("field_at on non-struct")
+    }
+}
+
+fn prim_name(t: LlType) -> str {
+    match t {
+        Prim(n) => n
+        _ => ""
+    }
+}
+
+fn rir_type(t: LlType) -> str ! Error {
+    let s = prim_name(t)
+    if s == "ptr" { return "i64" }
+    if s == "float" { return "f32" }
+    if s == "double" { return "f64" }
+    if s.starts_with("i") {
+        let n = int.parse(s[1..]) ?? 0
+        if n <= 32 { return "i32" }
+        if n == 64 { return "i64" }
+    }
+    Err(f"no rir type for {s}")
+}
+
+fn bits_of(t: LlType) -> int {
+    let s = prim_name(t)
+    if s == "ptr" { 64 } else { int.parse(s[1..]) ?? 64 }
+}
+
+fn parse_hex_u64(text: str) -> u64 {
+    mut s = if text.starts_with("0x") || text.starts_with("0X") { text[2..] } else { text }
+    mut v: u64 = 0
+    for b in s.bytes() {
+        let d = hex_val(b)
+        if d >= 0 { v = (v << 4) | u64(d) }
+    }
+    v
+}
+
+fn float_bits(t: LlType, text: str) -> u64 {
+    let x: f64 = if text.starts_with("0x") || text.starts_with("0X") {
+        f64.from_bits(parse_hex_u64(text))
+    } else {
+        f64.parse(text) ?? 0.0
+    }
+    if prim_name(t) == "float" {
+        u64(u32.from_bits(f32(x)))
+    } else {
+        u64.from_bits(x)
+    }
+}
+
+fn signed_bits(x: u64, bits: int) -> int {
+    if bits >= 64 {
+        return int.from_bits(x)
+    }
+    let mask = (u64(1) << bits) - 1
+    let v = x & mask
+    let sign = u64(1) << (bits - 1)
+    if (v & sign) != 0 {
+        int.from_bits(v) - int(u64(1) << bits)
+    } else {
+        int.from_bits(v)
+    }
+}
+
+fn parse_int_u64(s: str) -> u64 {
+    if s.starts_with("-") {
+        u64.from_bits(int.parse(s) ?? 0)
+    } else {
+        u64.parse(s) ?? u64.from_bits(int.parse(s) ?? 0)
+    }
+}
+
+fn store_form_of(t: LlType) -> str ! Error {
+    let s = prim_name(t)
+    if s == "float" || s == "double" { return rir_type(t) }
+    let (sz, _) = size_of(t)
+    match sz {
+        1 => "u8"
+        2 => "u16"
+        4 => "u32"
+        8 => "i64"
+        _ => Err(f"bad store size {sz}")
+    }
+}
+
+fn load_form_of(t: LlType) -> str ! Error {
+    let (sz, _) = size_of(t)
+    match sz {
+        1 => "load.u8.i32"
+        2 => "load.u16.i32"
+        4 => "load.u32.i32"
+        8 => "load.i64"
+        _ => Err(f"bad load size {sz}")
+    }
+}
+
+fn parse_c_bytes(tok: str) -> List<u8> {
+    let bs = tok.bytes()
+    mut out: List<u8> = []
+    mut i = 2
+    while i + 1 < bs.len() {
+        if bs[i] == '\\' && i + 2 < bs.len() {
+            let hi = hex_val(bs[i + 1])
+            let lo = hex_val(bs[i + 2])
+            if hi >= 0 && lo >= 0 {
+                out.push(u8((hi << 4) | lo))
+                i += 3
+                continue
+            }
+        }
+        out.push(bs[i])
+        i += 1
+    }
+    out
+}
+
+fn value_bytes(mut r: Reader, t: LlType, mut image: List<u8>, at: int, mut places: List<(int, String)>) ! Error {
+    let x = r.peek()
+    if x == "zeroinitializer" || x == "null" || x == "undef" || x == "poison" {
+        let _ = r.next()
+        return
+    }
+    match t {
+        Prim(pname) => {
+            let tok = r.next()
+            if pname == "ptr" {
+                if !tok.starts_with("@") { return Err(f"address {tok}") }
+                places.push((at, tok))
+                return
+            }
+            let v: u64 = if pname == "float" || pname == "double" {
+                float_bits(t, tok)
+            } else if tok == "true" {
+                1
+            } else if tok == "false" {
+                0
+            } else {
+                parse_int_u64(tok)
+            }
+            let (n, _) = size_of(t)
+            for k in 0..n {
+                image[at + k] = u8((v >> (8 * k)) & 0xff)
+            }
+        }
+        Arr(_, _) | St(_, _) => {
+            if x.starts_with("c\"") {
+                let b = parse_c_bytes(r.next())
+                for k in 0..b.len() {
+                    image[at + k] = b[k]
+                }
+                return
+            }
+            let packed = r.take("<")
+            let _ = r.next()
+            mut k = 0
+            while r.peek() != "}" && r.peek() != "]" {
+                let f = r.parse_type()?
+                let (fn_sz, _) = size_of(f)
+                let off = match t {
+                    Arr(_, _) => k * fn_sz
+                    _ => field_at(t, k)?.0
+                }
+                value_bytes(mut r, f, mut image, at + off, mut places)?
+                let _ = r.take(",")
+                k += 1
+            }
+            let _ = r.next()
+            if packed { r.want(">")? }
+        }
+    }
+}
+
+struct PhiFix {
+    block: String
+    at: int
+    name: String
+    ty: String
+    pairs: List<(String, String)>
+}
+
+struct ModState {
+    types: Map<str, LlType>
+    out: List<String>
+    checked: bool
+    noinline: Set<str>
+    sites: int
+    defined_fns: Set<str>
+}
+
+struct FnState {
+    names: Map<str, String>
+    first: List<String>
+    lines: List<String>
+    count: int
+    phis: List<PhiFix>
+    now: String
+    order: List<String>
+    code: Map<str, List<String>>
+    alias: Map<str, String>
+    out_blocks: Map<str, List<String>>
+    head: String
+}
+
+impl FnState {
+    fn fresh(mut self) -> String {
+        let s = f"%{self.count}"
+        self.count += 1
+        s
+    }
+
+    fn label(self, x: str) -> String {
+        let resolved = match self.alias.get(x) {
+            Some(a) => a
+            None => if x.starts_with("%") { x[1..] } else { x }
+        }
+        for (i, b) in self.order.enumerate() {
+            if b == resolved { return f"b{i}" }
+        }
+        f"b0"
+    }
+
+    fn named(mut self, x: str) -> String {
+        if let Some(v) = self.names.get(x) { return v }
+        let v = self.fresh()
+        self.names[x] = v
+        v
+    }
+
+    fn const_val(mut self, ty: str, bits: str) -> String {
+        let v = self.fresh()
+        self.first.push(f"  {v} = const.{ty} {bits}")
+        v
+    }
+
+    fn emit(mut self, text: str, name: str?) -> String {
+        let v = match name {
+            Some(n) => n
+            None => self.fresh()
+        }
+        self.lines.push(f"  {v} = {text}")
+        v
+    }
+
+    fn low(mut self, v: str, t: LlType, name: str?) -> String ! Error {
+        let b = bits_of(t)
+        if b == 32 || b == 64 {
+            match name {
+                Some(n) => self.emit(f"or.{rir_type(t)?} {v}, 0", Some(n))
+                None => f"{v}"
+            }
+        } else {
+            let mask = (u64(1) << b) - 1
+            self.emit(f"and.i32 {v}, {mask}", name)
+        }
+    }
+
+    fn high(mut self, v: str, t: LlType) -> String {
+        let b = bits_of(t)
+        if b == 32 || b == 64 { return f"{v}" }
+        if b == 8 { return self.emit(f"sext8.i32 {v}", None) }
+        if b == 16 { return self.emit(f"sext16.i32 {v}", None) }
+        let sh = self.emit(f"shl.i32 {v}, {32 - b}", None)
+        self.emit(f"sar.i32 {sh}, {32 - b}", None)
+    }
+
+    fn copy_val(mut self, t: LlType, a: str, name: str?) -> String ! Error {
+        let ty = rir_type(t)?
+        if ty.starts_with("i") {
+            self.emit(f"or.{ty} {a}, 0", name)
+        } else {
+            let neg = self.emit(f"fneg.{ty} {a}", None)
+            self.emit(f"fneg.{ty} {neg}", name)
+        }
+    }
+
+    fn load_val(mut self, t: LlType, p: str, name: str?) -> String ! Error {
+        let pn = prim_name(t)
+        if pn == "float" || pn == "double" {
+            self.emit(f"load.{rir_type(t)?} {p}[0]", name)
+        } else {
+            self.emit(f"{load_form_of(t)?} {p}[0]", name)
+        }
+    }
+
+    fn value(mut self, mut r: Reader, t: LlType) -> String ! Error {
+        let x = r.next()
+        if x.starts_with("%") { return self.named(x) }
+        if x.starts_with("@") {
+            let v = self.fresh()
+            self.first.push(f"  {v} = addr.i64 @{plain(x)}")
+            return v
+        }
+        if x == "null" || x == "undef" || x == "poison" || x == "zeroinitializer" || x == "false" {
+            return self.const_val(rir_type(t)?, "0")
+        }
+        if x == "true" { return self.const_val("i32", "1") }
+        if x == "getelementptr" {
+            let _ = r.flags()
+            r.want("(")?
+            let keep = self.lines
+            self.lines = self.first
+            let v = self.gep(mut r)?
+            self.first = self.lines
+            self.lines = keep
+            r.want(")")?
+            return v
+        }
+        let pn = prim_name(t)
+        if pn == "float" || pn == "double" {
+            return self.const_val(rir_type(t)?, f"{float_bits(t, x)}")
+        }
+        let b = bits_of(t)
+        let u = parse_int_u64(x)
+        if b == 32 || b == 64 {
+            self.const_val(rir_type(t)?, f"{signed_bits(u, b)}")
+        } else {
+            let mask = (u64(1) << b) - 1
+            self.const_val(rir_type(t)?, f"{u & mask}")
+        }
+    }
+
+    fn typed(mut self, mut r: Reader) -> (LlType, String) ! Error {
+        let t = r.parse_type()?
+        r.skip_attrs()
+        let v = self.value(mut r, t)?
+        (t, v)
+    }
+
+    fn gep(mut self, mut r: Reader) -> String ! Error {
+        mut t = r.parse_type()?
+        r.want(",")?
+        let (_, mut v) = self.typed(mut r)?
+        mut offset = 0
+        mut first = true
+        while r.take(",") {
+            let ty = r.parse_type()?
+            r.skip_attrs()
+            if !first {
+                match t {
+                    St(_, _) => {
+                        let idx = int.parse(r.next()) ?? 0
+                        let (step, next_t) = field_at(t, idx)?
+                        offset += step
+                        t = next_t
+                        continue
+                    }
+                    Arr(_, elem) => { t = elem }
+                    _ => {}
+                }
+            }
+            first = false
+            let (n, _) = size_of(t)
+            if is_signed_int(r.peek()) {
+                offset += (int.parse(r.next()) ?? 0) * n
+                continue
+            }
+            mut i = self.value(mut r, ty)?
+            if bits_of(ty) < 64 {
+                let h = self.high(i, ty)
+                i = self.emit(f"sext.i64 {h}", None)
+            }
+            if n != 1 {
+                i = self.emit(f"mul.i64 {i}, {n}", None)
+            }
+            v = self.emit(f"add.i64 {v}, {i}", None)
+        }
+        if offset != 0 {
+            v = self.emit(f"add.i64 {v}, {offset}", None)
+        }
+        v
+    }
+
+    fn convert(mut self, op: str, mut r: Reader, name: str?) -> String ! Error {
+        let (t, mut a) = self.typed(mut r)?
+        r.want("to")?
+        let to = r.parse_type()?
+        let x = rir_type(t)?
+        let y = rir_type(to)?
+        if op == "zext" {
+            if y == "i64" {
+                self.emit(if x == "i32" { f"zext.i64 {a}" } else { f"or.i64 {a}, 0" }, name)
+            } else {
+                self.emit(f"or.i32 {a}, 0", name)
+            }
+        } else if op == "sext" {
+            a = self.high(a, t)
+            if y == "i64" {
+                self.emit(f"sext.i64 {a}", name)
+            } else {
+                self.low(a, to, name)?
+            }
+        } else if op == "trunc" {
+            let src = if x == "i64" && y == "i32" { self.emit(f"trunc.i32 {a}", None) } else { a }
+            self.low(src, to, name)?
+        } else if op == "fpext" {
+            self.emit(f"fext.f64 {a}", name)
+        } else if op == "fptrunc" {
+            self.emit(f"fcut.f32 {a}", name)
+        } else if op == "sitofp" {
+            let h = self.high(a, t)
+            self.emit(f"sitof.{y}.{x} {h}", name)
+        } else if op == "uitofp" {
+            self.emit(f"uitof.{y}.{x} {a}", name)
+        } else if op == "fptosi" {
+            self.emit(f"ftosi.{y}.{x} {a}", name)
+        } else if op == "fptoui" {
+            self.emit(f"ftoui.{y}.{x} {a}", name)
+        } else if x[0..1] != y[0..1] {
+            self.emit(f"bits.{y}.{x} {a}", name)
+        } else {
+            self.copy_val(t, a, name)?
+        }
+    }
+
+    fn intrinsic(mut self, f: str, ret: LlType, types: [LlType], a: [String], name: str?) ! Error {
+        let base = match f.split_once(".") {
+            Some((b, _)) => b
+            None => f
+        }
+        let ty = if prim_name(ret) != "void" { rir_type(ret)? } else { "" }
+        if base == "lifetime" || base == "assume" || base == "experimental" || base == "dbg" || base == "prefetch" {
+            return
+        }
+        if base == "memcpy" || base == "memmove" {
+            self.lines.push(f"  mcopy {a[0]}, {a[1]}, {a[2]}")
+        } else if base == "memset" {
+            let z = self.emit(f"zext.i64 {a[1]}", None)
+            self.lines.push(f"  mfill {a[0]}, {z}, {a[2]}")
+        } else if base == "smin" || base == "smax" || base == "umin" || base == "umax" {
+            if base.starts_with("s") && bits_of(ret) < 32 {
+                let h0 = self.high(a[0], ret)
+                let h1 = self.high(a[1], ret)
+                let v = self.emit(f"{base}.{ty} {h0}, {h1}", None)
+                let _ = self.low(v, ret, name)?
+            } else {
+                let _ = self.emit(f"{base}.{ty} {a[0]}, {a[1]}", name)
+            }
+        } else if base == "abs" {
+            let h = self.high(a[0], ret)
+            let v = self.emit(f"abs.{ty} {h}", None)
+            let _ = self.low(v, ret, name)?
+        } else if (base == "ctpop" || base == "bswap" || base == "bitreverse" || base == "ctlz" || base == "cttz") && (bits_of(ret) == 32 || bits_of(ret) == 64) {
+            let mapped = match base {
+                "ctpop" => "popcnt"
+                "bswap" => "bswap"
+                "bitreverse" => "rbit"
+                "ctlz" => "clz"
+                _ => "ctz"
+            }
+            let _ = self.emit(f"{mapped}.{ty} {a[0]}", name)
+        } else if base == "ctpop" {
+            let _ = self.emit(f"popcnt.i32 {a[0]}", name)
+        } else if base == "bswap" && bits_of(ret) == 16 {
+            let b = self.emit(f"bswap.i32 {a[0]}", None)
+            let _ = self.emit(f"shr.i32 {b}, 16", name)
+        } else if (base == "fshl" || base == "fshr") && (bits_of(ret) == 32 || bits_of(ret) == 64) {
+            let w = bits_of(ret)
+            if a[0] == a[1] {
+                let amt = if base == "fshr" { a[2] } else { self.emit(f"sub.{ty} 0, {a[2]}", None) }
+                let _ = self.emit(f"ror.{ty} {a[0]}, {amt}", name)
+            } else {
+                mut n = self.emit(f"and.{ty} {a[2]}, {w - 1}", None)
+                if base == "fshr" { n = self.emit(f"sub.{ty} {w}, {n}", None) }
+                let x = self.emit(f"shl.{ty} {a[0]}, {n}", None)
+                let s1 = self.emit(f"shr.{ty} {a[1]}, 1", None)
+                let s2 = self.emit(f"sub.{ty} {w - 1}, {n}", None)
+                let y = self.emit(f"shr.{ty} {s1}, {s2}", None)
+                let _ = self.emit(f"or.{ty} {x}, {y}", name)
+            }
+        } else if base == "usub" {
+            let mx = self.emit(f"umax.{ty} {a[0]}, {a[1]}", None)
+            let _ = self.emit(f"sub.{ty} {mx}, {a[1]}", name)
+        } else if base == "fabs" || base == "sqrt" || base == "floor" || base == "ceil" || base == "trunc" || base == "roundeven" || base == "rint" {
+            let mapped = match base {
+                "fabs" => "fabs"
+                "sqrt" => "fsqrt"
+                "floor" => "ffloor"
+                "ceil" => "fceil"
+                "trunc" => "ftrunc"
+                _ => "fround"
+            }
+            let _ = self.emit(f"{mapped}.{ty} {a[0]}", name)
+        } else if base == "fma" || base == "fmuladd" {
+            let _ = self.emit(f"fma.{ty} {a[0]}, {a[1]}, {a[2]}", name)
+        } else if base == "minnum" || base == "maxnum" || base == "minimumnum" || base == "maximumnum" {
+            let _ = self.emit(f"f{base[0..3]}.{ty} {a[0]}, {a[1]}", name)
+        } else if base == "fptosi" || base == "fptoui" {
+            let _ = self.emit(f"fto{base[4..]}.{ty}.{rir_type(types[0])?} {a[0]}", name)
+        } else {
+            return Err(f"intrinsic {f}")
+        }
+    }
+
+    fn instruction(mut self, mut m: ModState, line: str) ! Error {
+        mut r = Reader(tokenize(line)?, 0, m.types)
+        mut name: str? = None
+        if r.peek().starts_with("%") {
+            name = Some(self.named(r.next()))
+            r.want("=")?
+        }
+        let _ = r.flags()
+        let op = r.next()
+        let flags = r.flags()
+        if let Some(iop) = int_op_name(op) {
+            let t = r.parse_type()?
+            mut a = self.value(mut r, t)?
+            r.want(",")?
+            mut b = self.value(mut r, t)?
+            let ty = rir_type(t)?
+            if m.checked && flags.contains("nsw") && (op == "add" || op == "sub" || op == "mul") && bits_of(t) >= 32 {
+                m.sites += 1
+                let _ = self.emit(f"s{op}t.{ty} {a}, {b}, site {m.sites}", name)
+                return
+            }
+            let bw = bits_of(t)
+            if bw == 32 || bw == 64 {
+                let _ = self.emit(f"{iop}.{ty} {a}, {b}", name)
+            } else {
+                if op == "ashr" || op == "sdiv" || op == "srem" { a = self.high(a, t) }
+                if op == "sdiv" || op == "srem" { b = self.high(b, t) }
+                let res = self.emit(f"{iop}.{ty} {a}, {b}", None)
+                let _ = self.low(res, t, name)?
+            }
+        } else if let Some(fop) = float_op_name(op) {
+            let t = r.parse_type()?
+            let a = self.value(mut r, t)?
+            r.want(",")?
+            let b = self.value(mut r, t)?
+            let _ = self.emit(f"{fop}.{rir_type(t)?} {a}, {b}", name)
+        } else if op == "fneg" {
+            let (t, a) = self.typed(mut r)?
+            let _ = self.emit(f"fneg.{rir_type(t)?} {a}", name)
+        } else if op == "icmp" {
+            let cc = r.next()
+            let t = r.parse_type()?
+            mut a = self.value(mut r, t)?
+            r.want(",")?
+            mut b = self.value(mut r, t)?
+            if cc.starts_with("s") {
+                a = self.high(a, t)
+                b = self.high(b, t)
+            }
+            let _ = self.emit(f"icmp.{cond_name(cc)}.{rir_type(t)?} {a}, {b}", name)
+        } else if op == "fcmp" {
+            let cc = r.next()
+            let t = r.parse_type()?
+            let a = self.value(mut r, t)?
+            r.want(",")?
+            let b = self.value(mut r, t)?
+            let ty = rir_type(t)?
+            if cc.starts_with("o") && cc != "one" && cc != "ord" {
+                let _ = self.emit(f"fcmp.{cc[1..]}.{ty} {a}, {b}", name)
+            } else if cc == "une" {
+                let _ = self.emit(f"fcmp.ne.{ty} {a}, {b}", name)
+            } else if cc == "uno" || cc == "ord" {
+                let x = self.emit(f"fcmp.eq.{ty} {a}, {a}", None)
+                let y = self.emit(f"fcmp.eq.{ty} {b}, {b}", None)
+                let both = self.emit(f"and.i32 {x}, {y}", if cc == "ord" { name } else { None })
+                if cc == "uno" {
+                    let _ = self.emit(f"xor.i32 {both}, 1", name)
+                }
+            } else {
+                let no = match cc {
+                    "ugt" => "le"
+                    "uge" => "lt"
+                    "ult" => "ge"
+                    _ => "gt"
+                }
+                let cmp = self.emit(f"fcmp.{no}.{ty} {a}, {b}", None)
+                let _ = self.emit(f"xor.i32 {cmp}, 1", name)
+            }
+        } else if op == "alloca" {
+            let t = r.parse_type()?
+            let (n, mut a) = size_of(t)
+            while r.take(",") {
+                if r.next() == "align" { a = int.parse(r.next()) ?? a }
+            }
+            let nstr = match name { Some(x) => x, None => "" }
+            self.first.push(f"  {nstr} = slot.i64 {n} align {a}")
+        } else if op == "load" {
+            let _ = r.flags()
+            let t = r.parse_type()?
+            r.want(",")?
+            let (_, p) = self.typed(mut r)?
+            let _ = self.load_val(t, p, name)?
+        } else if op == "store" {
+            let _ = r.flags()
+            let (t, v) = self.typed(mut r)?
+            r.want(",")?
+            let (_, p) = self.typed(mut r)?
+            self.lines.push(f"  store.{store_form_of(t)?} {v}, {p}[0]")
+        } else if op == "getelementptr" {
+            let v = self.gep(mut r)?
+            let _ = self.emit(f"add.i64 {v}, 0", name)
+        } else if op == "br" {
+            if r.take("label") {
+                self.lines.push(f"  jmp {self.label(r.next())}")
+                return
+            }
+            let (_, c) = self.typed(mut r)?
+            r.want(",")?
+            r.want("label")?
+            let yes = self.label(r.next())
+            r.want(",")?
+            r.want("label")?
+            let no = self.label(r.next())
+            self.lines.push(f"  br {c}, {yes}, {no}")
+        } else if op == "switch" {
+            let (t, mut v) = self.typed(mut r)?
+            r.want(",")?
+            r.want("label")?
+            let other = self.label(r.next())
+            r.want("[")?
+            if bits_of(t) < 64 {
+                let ext = if bits_of(t) == 32 { "sext" } else { "zext" }
+                v = self.emit(f"{ext}.i64 {v}", None)
+            }
+            mut cases: List<String> = []
+            while !r.take("]") {
+                let _ = r.parse_type()?
+                mut k = parse_int_u64(r.next())
+                let bw = bits_of(t)
+                if bw < 32 { k = k & ((u64(1) << bw) - 1) }
+                r.want(",")?
+                r.want("label")?
+                cases.push(f"[{signed_bits(k, 64)} {self.label(r.next())}]")
+            }
+            self.lines.push(f"  switch {v}, {other} {cases.join(" ")}")
+        } else if op == "ret" {
+            if r.peek() == "void" {
+                self.lines.push("  ret")
+            } else {
+                let (_, v) = self.typed(mut r)?
+                self.lines.push(f"  ret {v}")
+            }
+        } else if op == "unreachable" {
+            self.lines.push("  unreachable")
+        } else if op == "phi" {
+            let t = r.parse_type()?
+            mut pairs: List<(String, String)> = []
+            while r.take("[") {
+                let v = self.value(mut r, t)?
+                r.want(",")?
+                pairs.push((r.next(), v))
+                r.want("]")?
+                let _ = r.take(",")
+            }
+            let nstr = match name { Some(x) => x, None => self.fresh() }
+            self.phis.push(PhiFix(self.now, self.lines.len(), nstr, rir_type(t)?, pairs))
+            self.lines.push("")
+        } else if op == "select" {
+            let (_, c) = self.typed(mut r)?
+            r.want(",")?
+            let (t, a) = self.typed(mut r)?
+            r.want(",")?
+            let (_, b) = self.typed(mut r)?
+            let _ = self.emit(f"select.{rir_type(t)?} {c}, {a}, {b}", name)
+        } else if op == "freeze" {
+            let (t, a) = self.typed(mut r)?
+            let _ = self.copy_val(t, a, name)?
+        } else if op == "zext" || op == "sext" || op == "trunc" || op == "fpext" || op == "fptrunc" || op == "sitofp" || op == "uitofp" || op == "fptosi" || op == "fptoui" || op == "bitcast" || op == "ptrtoint" || op == "inttoptr" {
+            let _ = self.convert(op, mut r, name)?
+        } else if op == "call" {
+            while !(r.peek() == "void" || r.peek() == "ptr" || r.peek() == "float" || r.peek() == "double" || r.peek() == "{" || is_int_type_str(r.peek())) {
+                let _ = r.next()
+                if r.peek() == "(" {
+                    while r.next() != ")" { }
+                }
+            }
+            let ret = r.parse_type()?
+            if r.peek() == "(" {
+                while r.next() != ")" { }
+            }
+            let f = r.next()
+            r.want("(")?
+            mut types: List<LlType> = []
+            mut args: List<String> = []
+            while !r.take(")") {
+                if r.peek() == "metadata" { return }
+                let (t, v) = self.typed(mut r)?
+                types.push(t)
+                args.push(v)
+                let _ = r.take(",")
+            }
+            if f.starts_with("@llvm.") {
+                self.intrinsic(f[6..], ret, types, args, name)?
+                return
+            }
+            let is_known = m.defined_fns.contains(f)
+            let kind = if is_known { "call" } else { "callx" }
+            let rt = if prim_name(ret) == "void" { "" } else { f".{rir_type(ret)?}" }
+            let what = f"{kind}{rt} @{plain(f)}({args.join(", ")})"
+            if prim_name(ret) == "void" {
+                self.lines.push(f"  {what}")
+            } else {
+                let _ = self.emit(what, name)
+            }
+        } else {
+            return Err(f"instruction {line}")
+        }
+    }
+}
+
+fn starts_with_type_tok(x: str) -> bool {
+    x == "void" || x == "ptr" || x == "float" || x == "double" || x == "[" || x == "{" || x == "<" || is_int_type_str(x) || x.starts_with("%")
+}
+
+fn is_label_line(l: str) -> (bool, String) {
+    if l.is_empty() { return (false, "") }
+    let bs = l.bytes()
+    mut i = 0
+    while i < bs.len() {
+        let b = bs[i]
+        if is_word_byte(b) || b == '.' || b == '$' || b == '"' || b == '-' {
+            i += 1
+        } else {
+            break
+        }
+    }
+    if i > 0 && i < bs.len() && bs[i] == ':' {
+        (true, l[0..i])
+    } else {
+        (false, "")
+    }
+}
+
+fn translate_function(mut m: ModState, head: str, body: [String]) -> String ! Error {
+    mut fs = FnState(Map<str, String>(), [], [], 0, [], "entry", ["entry"], Map<str, List<String>>(), Map<str, String>(), Map<str, List<String>>(), "")
+    fs.code["entry"] = []
+    let toks = tokenize(head)?
+    mut r = Reader(toks, 0, m.types)
+    mut inside = false
+    let _ = r.next()
+    while !starts_with_type_tok(r.peek()) {
+        let x = r.peek()
+        if x == "internal" || x == "private" { inside = true }
+        let _ = r.next()
+        if r.peek() == "(" {
+            while r.next() != ")" { }
+        }
+        if x == "align" { let _ = r.next() }
+    }
+    let ret = r.parse_type()?
+    let fname = plain(r.next())
+    r.want("(")?
+    mut params: List<String> = []
+    while !r.take(")") {
+        let t = r.parse_type()?
+        r.skip_attrs()
+        let v = fs.fresh()
+        fs.names[r.next()] = v
+        let rt = rir_type(t)?
+        fs.first.push(f"  {v} = param.{rt} {params.len()}")
+        params.push(rt)
+        let _ = r.take(",")
+    }
+    let rets = if prim_name(ret) == "void" { "" } else { rir_type(ret)? }
+    mut attr = ""
+    for i in r.i..toks.len() {
+        if m.noinline.contains(toks[i]) { attr += " noinline"; break }
+    }
+    if !inside && fname != "main" { attr += " export" }
+    fs.head = f"func @{fname}({params.join(", ")}) -> ({rets}){attr} {{"
+
+    mut joined: List<String> = []
+    for l in body {
+        let trimmed_end = l.trim_end()
+        if !joined.is_empty() && (joined[^1].trim_end().ends_with("[") || (joined[^1].starts_with("  switch") && !joined[^1].trim_end().ends_with("]"))) {
+            joined[^1] = joined[^1] + " " + l.trim()
+        } else {
+            let _ = trimmed_end
+            joined.push(l)
+        }
+    }
+    for l in joined {
+        let (is_lbl, lbl) = is_label_line(l)
+        if is_lbl {
+            if fs.code[fs.now].is_empty() && fs.order.len() == 1 {
+                fs.alias[f"%{lbl}"] = fs.now
+                continue
+            }
+            fs.now = lbl
+            fs.order.push(lbl)
+            fs.code[lbl] = []
+        } else if !l.trim().is_empty() {
+            fs.code[fs.now].push(l.trim())
+        }
+    }
+    if !fs.alias.contains("%entry") {
+        fs.alias[f"%{params.len()}"] = "entry"
+    }
+    for b in fs.order {
+        fs.now = b
+        fs.lines = []
+        for l in fs.code[b] {
+            fs.instruction(mut m, l)?
+        }
+        fs.out_blocks[b] = fs.lines
+    }
+    for pf in fs.phis {
+        mut ps: List<String> = []
+        for (p, v) in pf.pairs {
+            ps.push(f"[{fs.label(p)} {v}]")
+        }
+        fs.out_blocks[pf.block][pf.at] = f"  {pf.name} = phi.{pf.ty} {ps.join(" ")}"
+    }
+    mut res: List<String> = [fs.head]
+    for (i, b) in fs.order.enumerate() {
+        res.push(f"b{i}:")
+        if b == "entry" {
+            for fl in fs.first { res.push(fl) }
+        }
+        for bl in fs.out_blocks[b] { res.push(bl) }
+    }
+    res.push("}\n")
+    res.join("\n")
+}
+
+fn translate_data(mut m: ModState, line: str) ! Error {
+    let (name, rest) = line.split_once(" = ") ?? return Err(f"bad global: {line}")
+    mut r = Reader(tokenize(rest)?, 0, m.types)
+    mut writable = false
+    while r.peek() == "internal" || r.peek() == "private" || r.peek() == "unnamed_addr" || r.peek() == "local_unnamed_addr" || r.peek() == "global" || r.peek() == "constant" || r.peek() == "common" || r.peek() == "dso_local" || r.peek() == "hidden" {
+        if r.next() == "global" { writable = true }
+    }
+    let t = r.parse_type()?
+    let (n, mut align) = size_of(t)
+    mut image = [u8(0); n]
+    mut places: List<(int, String)> = []
+    value_bytes(mut r, t, mut image, 0, mut places)?
+    while r.take(",") {
+        if r.next() == "align" {
+            align = int.parse(r.next()) ?? align
+        } else {
+            let _ = r.next()
+        }
+    }
+    let rw = if writable { " rw" } else { "" }
+    let head = f"data @{plain(name)} align {align}{rw}"
+    mut any_nonzero = false
+    for b in image {
+        if b != 0 { any_nonzero = true; break }
+    }
+    if !any_nonzero && places.is_empty() {
+        m.out.push(f"{head} zero {n}")
+    } else {
+        mut pstr = ""
+        for (at, g) in places { pstr += f" ptr {at} @{plain(g)}" }
+        m.out.push(f"{head} x\"{bytes_to_hex(image)}\"{pstr}")
+    }
+}
+
+fn collect_defined_fns(lines: [str]) -> Set<str> {
+    mut out = Set<str>()
+    let rx = match Regex.new(r"^define .*(@[A-Za-z0-9_.$]+)\(") {
+        Ok(r) => r
+        Err(_) => return out
+    }
+    for l in lines {
+        if let Some(mt) = rx.find(l) {
+            if let Some(g) = mt.groups[0] { out.insert(g) }
+        }
+    }
+    out
+}
+
+fn main() ! Error {
+    let args = env.args()
+    mut checked = false
+    mut use_clang = false
+    mut files: List<String> = []
+    for a in args {
+        if a == "--checked" { checked = true }
+        else if a == "--clang" { use_clang = true }
+        else if !a.starts_with("--") { files.push(a) }
+    }
+    if files.is_empty() { return Err("usage: c2rir.rush [--checked] [--clang] FILE.c") }
+    let src_file = files[0]
+    mut clang_args: List<String> = ["-S", "-emit-llvm", "-o", "-", "-fno-stack-protector", "-ffp-contract=off", "-fno-math-errno"]
+    if use_clang {
+        for x in ["-O2", "-fno-vectorize", "-fno-slp-vectorize", "-fno-unroll-loops", "-mllvm", "-disable-loop-idiom-all"] {
+            clang_args.push(x)
+        }
+    } else {
+        for x in ["-O1", "-Xclang", "-disable-llvm-passes"] {
+            clang_args.push(x)
+        }
+    }
+    clang_args.push(src_file)
+    let ir = proc.run("clang", clang_args)?.stdout
+    let lines = ir.split("\n")
+    let type_rx = Regex.new("^(%[\\w.$\"]+) = type (.*)$")?
+    let attr_rx = Regex.new(r"^attributes (#\d+) = \{(.*)$")?
+    mut m = ModState(Map<str, LlType>(), [], checked, Set<str>(), 0, collect_defined_fns(lines))
+    for l in lines {
+        if let Some(mt) = type_rx.find(l) {
+            if let Some(nm) = mt.groups[0] {
+                if let Some(def) = mt.groups[1] {
+                    mut r = Reader(tokenize(def)?, 0, m.types)
+                    m.types[nm] = r.parse_type()?
+                }
+            }
+        }
+        if let Some(mt) = attr_rx.find(l) {
+            if let Some(id) = mt.groups[0] {
+                if let Some(body) = mt.groups[1] {
+                    if body.contains("noinline") { m.noinline.insert(id) }
+                }
+            }
+        }
+    }
+    mut i = 0
+    while i < lines.len() {
+        let l = lines[i]
+        if l.starts_with("@") {
+            translate_data(mut m, l)?
+        }
+        if l.starts_with("define ") {
+            mut body: List<String> = []
+            i += 1
+            while i < lines.len() && lines[i] != "}" {
+                body.push(lines[i])
+                i += 1
+            }
+            m.out.push(translate_function(mut m, l, body)?)
+        }
+        i += 1
+    }
+    print(m.out.join("\n"))
+}

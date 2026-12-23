@@ -1,0 +1,510 @@
+//! Writes runtime/arm64/kernels_srgb_tables.inc: what kernels_convert.S needs for sRGB.
+//!
+//!   Lsrgb_to_linear   the linear value of each of the 256 codes, rounded to f32
+//!   Lsrgb_limits      limits[c] = the smallest f32 whose nearest code is c or more; 257 entries,
+//!                     the last one is infinity
+//!   Lsrgb_guess       coefficients of a polynomial in sqrt(x) that says 255 * encode(x) with an
+//!                     error below half a code; the limits then decide
+//!
+//! The two tables come from exact high-precision fixed-point arithmetic (256 fractional bits).
+
+const LIMB_BITS: int = 30
+const BASE: u64 = 1 << 30
+const MASK: u64 = (1 << 30) - 1
+const PREC: int = 256 // ~77 decimal digits (> prec=60)
+
+// Unsigned arbitrary-precision integer, little-endian base 2^30.
+struct Big {
+    d: List<u32>
+}
+
+impl Big {
+    fn zero() -> Big { Big(d: []) }
+
+    fn from_u64(v: u64) -> Big {
+        mut v = v
+        mut d = List<u32>()
+        while v != 0 {
+            d.push(u32(v & MASK))
+            v >>= LIMB_BITS
+        }
+        Big(d: d)
+    }
+
+    fn trim(mut self) {
+        while !self.d.is_empty() && self.d[^1] == 0 {
+            let _ = self.d.pop()
+        }
+    }
+
+    fn is_zero(self) -> bool { self.d.is_empty() }
+
+    fn cmp(self, o: Big) -> int {
+        if self.d.len() != o.d.len() {
+            return if self.d.len() < o.d.len() { -1 } else { 1 }
+        }
+        mut i = self.d.len() - 1
+        while i >= 0 {
+            if self.d[i] != o.d[i] {
+                return if self.d[i] < o.d[i] { -1 } else { 1 }
+            }
+            i -= 1
+        }
+        0
+    }
+
+    fn add(self, o: Big) -> Big {
+        let n = self.d.len().max(o.d.len())
+        mut out = List<u32>()
+        mut carry: u64 = 0
+        for i in 0..n {
+            let a = if i < self.d.len() { u64(self.d[i]) } else { 0 }
+            let b = if i < o.d.len() { u64(o.d[i]) } else { 0 }
+            let s = a + b + carry
+            out.push(u32(s & MASK))
+            carry = s >> LIMB_BITS
+        }
+        if carry != 0 { out.push(u32(carry)) }
+        Big(d: out)
+    }
+
+    // Assumes self >= o.
+    fn sub(self, o: Big) -> Big {
+        mut out = List<u32>()
+        mut borrow: i64 = 0
+        for i in 0..self.d.len() {
+            let a = i64(self.d[i])
+            let b = if i < o.d.len() { i64(o.d[i]) } else { 0 }
+            mut v = a - b - borrow
+            if v < 0 {
+                v += i64(BASE)
+                borrow = 1
+            } else {
+                borrow = 0
+            }
+            out.push(u32(v))
+        }
+        mut r = Big(d: out)
+        r.trim()
+        r
+    }
+
+    fn abs_diff(self, o: Big) -> Big {
+        if self.cmp(o) >= 0 { self.sub(o) } else { o.sub(self) }
+    }
+
+    fn shl(self, bits: int) -> Big {
+        if self.is_zero() || bits == 0 { return self }
+        let words = bits / LIMB_BITS
+        let rem = bits % LIMB_BITS
+        mut out = List<u32>()
+        for _ in 0..words { out.push(0) }
+        mut carry: u64 = 0
+        for x in self.d {
+            let v = (u64(x) << rem) | carry
+            out.push(u32(v & MASK))
+            carry = v >> LIMB_BITS
+        }
+        if carry != 0 { out.push(u32(carry)) }
+        mut r = Big(d: out)
+        r.trim()
+        r
+    }
+
+    fn shr(self, bits: int) -> Big {
+        if self.is_zero() || bits == 0 { return self }
+        let words = bits / LIMB_BITS
+        let rem = bits % LIMB_BITS
+        if words >= self.d.len() { return Big.zero() }
+        mut out = List<u32>()
+        let n = self.d.len()
+        for i in words..n {
+            let lo = u64(self.d[i]) >> rem
+            let hi = if rem > 0 && i + 1 < n { (u64(self.d[i + 1]) << (LIMB_BITS - rem)) & MASK } else { 0 }
+            out.push(u32(lo | hi))
+        }
+        mut r = Big(d: out)
+        r.trim()
+        r
+    }
+
+    fn mul_small(self, m: u64) -> Big {
+        if self.is_zero() || m == 0 { return Big.zero() }
+        mut out = List<u32>()
+        mut carry: u64 = 0
+        for x in self.d {
+            let v = u64(x) * m + carry
+            out.push(u32(v & MASK))
+            carry = v >> LIMB_BITS
+        }
+        while carry != 0 {
+            out.push(u32(carry & MASK))
+            carry >>= LIMB_BITS
+        }
+        Big(d: out)
+    }
+
+    fn mul(self, o: Big) -> Big {
+        if self.is_zero() || o.is_zero() { return Big.zero() }
+        let n = self.d.len()
+        let m = o.d.len()
+        mut acc = [u64(0); n + m]
+        for i in 0..n {
+            let ai = u64(self.d[i])
+            if ai == 0 { continue }
+            for j in 0..m {
+                acc[i + j] += ai * u64(o.d[j])
+            }
+        }
+        mut out = List<u32>()
+        mut carry: u64 = 0
+        for v in acc {
+            let s = v + carry
+            out.push(u32(s & MASK))
+            carry = s >> LIMB_BITS
+        }
+        while carry != 0 {
+            out.push(u32(carry & MASK))
+            carry >>= LIMB_BITS
+        }
+        mut r = Big(d: out)
+        r.trim()
+        r
+    }
+
+    fn div_small(self, d: u64) -> Big {
+        mut out = [u32(0); self.d.len()]
+        mut rem: u64 = 0
+        mut i = self.d.len() - 1
+        while i >= 0 {
+            let cur = (rem << LIMB_BITS) | u64(self.d[i])
+            out[i] = u32(cur / d)
+            rem = cur % d
+            i -= 1
+        }
+        mut r = Big(d: out)
+        r.trim()
+        r
+    }
+
+    fn bit_len(self) -> int {
+        if self.is_zero() { return 0 }
+        let top = u64(self.d[^1])
+        mut b = (self.d.len() - 1) * LIMB_BITS
+        mut t = top
+        while t != 0 {
+            b += 1
+            t >>= 1
+        }
+        b
+    }
+
+    // Returns floor(self / o).
+    fn div(self, o: Big) -> Big {
+        assert !o.is_zero(), "division by zero"
+        if self.cmp(o) < 0 { return Big.zero() }
+        if o.d.len() == 1 { return self.div_small(u64(o.d[0])) }
+        mut rem = self
+        mut shift = self.bit_len() - o.bit_len()
+        mut ds = o.shl(shift)
+        if ds.cmp(rem) > 0 {
+            shift -= 1
+            ds = o.shl(shift)
+        }
+        let nwords = shift / LIMB_BITS + 1
+        mut q = [u32(0); nwords]
+        while shift >= 0 {
+            if rem.cmp(ds) >= 0 {
+                rem = rem.sub(ds)
+                let wi = shift / LIMB_BITS
+                let bi = shift % LIMB_BITS
+                q[wi] |= u32(u64(1) << bi)
+            }
+            if shift == 0 { break }
+            shift -= 1
+            ds = ds.shr(1)
+        }
+        mut r = Big(d: q)
+        r.trim()
+        r
+    }
+}
+
+// Convert non-negative finite f32 bits to exact fixed-point value * 2^PREC.
+fn f32_bits_to_fx(b: u32) -> Big {
+    let exp = int((b >> 23) & 0xff)
+    let mant = u64(b & 0x7fffff)
+    if exp == 0 {
+        if mant == 0 { return Big.zero() }
+        let sh = PREC - 149
+        return if sh >= 0 { Big.from_u64(mant).shl(sh) } else { Big.from_u64(mant).shr(-sh) }
+    }
+    let sig = (u64(1) << 23) | mant
+    let sh = exp - 150 + PREC
+    if sh >= 0 { Big.from_u64(sig).shl(sh) } else { Big.from_u64(sig).shr(-sh) }
+}
+
+fn fx_to_f64_approx(x: Big) -> f64 {
+    if x.is_zero() { return 0.0 }
+    let bl = x.bit_len()
+    let sh = bl - 53
+    let top = if sh >= 0 { x.shr(sh) } else { x.shl(-sh) }
+    mut v: u64 = 0
+    for i in (0..top.d.len()).rev() {
+        v = (v << LIMB_BITS) | u64(top.d[i])
+    }
+    f64(v) * (2.0).pow(f64(sh - PREC))
+}
+
+fn fx_mul(a: Big, b: Big) -> Big { a.mul(b).shr(PREC) }
+fn fx_div(a: Big, b: Big) -> Big { a.shl(PREC).div(b) }
+fn fx_one() -> Big { Big.from_u64(1).shl(PREC) }
+
+// Exact value * 2^PREC for integer-ratio decimal literal (num / den).
+fn fx_rat(num: u64, den: u64) -> Big {
+    Big.from_u64(num).shl(PREC).div_small(den)
+}
+
+// Compute a^(1/5) in fixed-point 2^PREC via Newton's method.
+fn fx_root5(a: Big) -> Big {
+    if a.is_zero() { return Big.zero() }
+    let one = fx_one()
+    let approx = fx_to_f64_approx(a).pow(0.2)
+    // Start from f64 approximation scaled to 2^PREC
+    let bits = u64.from_bits(approx)
+    let exp = int((bits >> 52) & 0x7ff) - 1023
+    let sig = (u64(1) << 52) | (bits & 0xfffffffffffff)
+    let sh = exp - 52 + PREC
+    mut x = if sh >= 0 { Big.from_u64(sig).shl(sh) } else { Big.from_u64(sig).shr(-sh) }
+    if x.is_zero() { x = one }
+    for _ in 0..16 {
+        let x2 = fx_mul(x, x)
+        let x4 = fx_mul(x2, x2)
+        let num = x.mul_small(4).add(fx_div(a, x4))
+        let nx = num.div_small(5)
+        if nx.abs_diff(x).cmp(Big.from_u64(2)) <= 0 {
+            return nx
+        }
+        x = nx
+    }
+    x
+}
+
+fn fx_pow12(x: Big) -> Big {
+    let x2 = fx_mul(x, x)
+    let x4 = fx_mul(x2, x2)
+    let x8 = fx_mul(x4, x4)
+    fx_mul(x8, x4)
+}
+
+// Exact linear value (scaled by 2^PREC) for code = num / 2.
+fn to_linear_half(code2: u64) -> Big {
+    // s = code / 255 = code2 / 510
+    let s = fx_rat(code2, 510)
+    let thresh = fx_rat(4045, 100000)
+    if s.cmp(thresh) <= 0 {
+        return fx_div(s, fx_rat(1292, 100))
+    }
+    let u = fx_div(s.add(fx_rat(55, 1000)), fx_rat(1055, 1000))
+    fx_root5(fx_pow12(u))
+}
+
+fn nearest_f32(d: Big) -> u32 {
+    if d.is_zero() { return 0 }
+    let approx = f32(fx_to_f64_approx(d))
+    let near = u32.from_bits(approx)
+    let c0 = if (near & 0x7fffffff) != 0 { near - 1 } else { near }
+    let c1 = near
+    let c2 = near + 1
+    let cands = [c0, c1, c2]
+    mut best_b = c0
+    mut best_dist = f32_bits_to_fx(c0).abs_diff(d)
+    for idx in 1..3 {
+        let cb = cands[idx]
+        let dist = f32_bits_to_fx(cb).abs_diff(d)
+        let cmp = dist.cmp(best_dist)
+        if cmp < 0 || (cmp == 0 && (cb & 1) < (best_b & 1)) {
+            best_b = cb
+            best_dist = dist
+        }
+    }
+    best_b
+}
+
+fn smallest_not_below(d: Big) -> u32 {
+    mut b = nearest_f32(d)
+    while b > 0 && f32_bits_to_fx(b).cmp(d) >= 0 {
+        b -= 1
+    }
+    while f32_bits_to_fx(b).cmp(d) < 0 {
+        b += 1
+    }
+    b
+}
+
+fn limits() -> List<u32> {
+    mut out = List<u32>()
+    out.push(0)
+    for c in 1..256 {
+        // code = c - 0.5 => code2 = 2*c - 1
+        out.push(smallest_not_below(to_linear_half(u64(2 * c - 1))))
+    }
+    out.push(0x7f800000) // +inf
+    out
+}
+
+fn solve(rows: [[f64]], right: [f64]) -> List<f64> {
+    let n = rows.len()
+    mut m = List<List<f64>>()
+    for i in 0..n {
+        mut r = List<f64>()
+        for v in rows[i] { r.push(v) }
+        r.push(right[i])
+        m.push(r)
+    }
+    for i in 0..n {
+        mut p = i
+        for r in i + 1..n {
+            if m[r][i].abs() > m[p][i].abs() { p = r }
+        }
+        if p != i {
+            let tmp = m[i]
+            m[i] = m[p]
+            m[p] = tmp
+        }
+        for r in 0..n {
+            if r != i {
+                let f = m[r][i] / m[i][i]
+                for c in 0..n + 1 {
+                    m[r][c] -= f * m[i][c]
+                }
+            }
+        }
+    }
+    mut out = List<f64>()
+    for i in 0..n {
+        out.push(m[i][n] / m[i][i])
+    }
+    out
+}
+
+fn curve(y: f64) -> f64 {
+    255.0 * (1.055 * y.pow(5.0 / 6.0) - 0.055)
+}
+
+fn minimax(lo: f64, hi: f64, degree: int, points: int) -> (List<f64>, f64) {
+    mut grid = List<f64>()
+    mut values = List<f64>()
+    for i in 0..=points {
+        let x = lo + (hi - lo) * f64(i) / f64(points)
+        grid.push(x)
+        values.push(curve(x))
+    }
+    let count = degree + 2
+    mut chosen = List<int>()
+    for i in 0..count {
+        chosen.push(int((f64(points) * f64(i) / f64(count - 1)).round()))
+    }
+    mut poly = List<f64>()
+    mut errors = [0.0; points + 1]
+    for _ in 0..50 {
+        mut rows = List<List<f64>>()
+        mut rhs = List<f64>()
+        for k in 0..count {
+            let idx = chosen[k]
+            let x = grid[idx]
+            mut row = List<f64>()
+            mut xp = 1.0
+            for _ in 0..=degree {
+                row.push(xp)
+                xp *= x
+            }
+            row.push(if k % 2 == 0 { 1.0 } else { -1.0 })
+            rows.push(row)
+            rhs.push(values[idx])
+        }
+        let sol = solve(rows, rhs)
+        poly = List<f64>()
+        for d in 0..=degree { poly.push(sol[d]) }
+        for i in 0..=points {
+            let x = grid[i]
+            mut s = 0.0
+            mut xp = 1.0
+            for d in 0..=degree {
+                s += poly[d] * xp
+                xp *= x
+            }
+            errors[i] = values[i] - s
+        }
+        mut peaks = List<int>()
+        for i in 0..=points {
+            let e = errors[i]
+            if !peaks.is_empty() && (errors[peaks[^1]] > 0.0) == (e > 0.0) {
+                if e.abs() > errors[peaks[^1]].abs() {
+                    peaks[^1] = i
+                }
+            } else {
+                peaks.push(i)
+            }
+        }
+        while peaks.len() > count {
+            if errors[peaks[0]].abs() < errors[peaks[^1]].abs() {
+                let _ = peaks.remove(0)
+            } else {
+                let _ = peaks.pop()
+            }
+        }
+        if peaks.len() < count || peaks == chosen {
+            break
+        }
+        chosen = peaks
+    }
+    mut worst = 0.0
+    for e in errors {
+        if e.abs() > worst { worst = e.abs() }
+    }
+    (poly, worst)
+}
+
+fn guess() -> List<u32> {
+    let join: f64 = 0.0031308
+    let degree = 4
+    let margin: f64 = 0.45
+    let (mut poly, err) = minimax(join.sqrt(), 1.0, degree, 4000)
+    assert err < margin, f"minimax error too large: {err}"
+    poly[0] += 0.5 - margin
+    mut out = List<u32>()
+    out.push(u32.from_bits(f32(255.0 * 12.92)))
+    out.push(u32.from_bits(f32(0.5 - margin)))
+    out.push(u32.from_bits(f32(join)))
+    for c in poly {
+        out.push(u32.from_bits(f32(c)))
+    }
+    out
+}
+
+fn emit(name: str, words: [u32]) {
+    print(f"{name}:")
+    mut i = 0
+    while i < words.len() {
+        mut parts = List<String>()
+        let end = (i + 8).min(words.len())
+        for j in i..end {
+            parts.push(f"0x{words[j]:08x}")
+        }
+        print("    .long " + parts.join(", "))
+        i += 8
+    }
+}
+
+fn main() {
+    print("// Made by tools/kernels/srgb_tables.rush, not by hand")
+    print(".p2align 4")
+    emit("Lsrgb_guess", guess())
+    mut lut = List<u32>()
+    for c in 0..256 {
+        lut.push(nearest_f32(to_linear_half(u64(2 * c))))
+    }
+    emit("Lsrgb_to_linear", lut)
+    emit("Lsrgb_limits", limits())
+}

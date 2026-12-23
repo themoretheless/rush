@@ -1,0 +1,174 @@
+//! Writes compiler/elf_names.r: the names that the C library of Linux on ARM64 exports, with their versions.
+//!
+//! usage: glibc_names.rush OLD NEW > compiler/elf_names.r
+//! OLD and NEW are folders with libc.so.6, libm.so.6, libpthread.so.0, libdl.so.2 and librt.so.1 of glibc 2.28 and of
+//! a version from 2.31 on. The old one tells the library and the usual version of a name, the new one what came with
+//! 2.29 to 2.31.
+
+const LAST = 31
+
+struct Sec { kind: u64, offset: int, size: int, link: int }
+struct Sym { name: String, version: int, usual: bool }
+
+fn u16_le(b: [u8], off: int) -> int {
+    int(b[off]) | (int(b[off + 1]) << 8)
+}
+
+fn u32_le(b: [u8], off: int) -> u64 {
+    u64(b[off]) | (u64(b[off + 1]) << 8) | (u64(b[off + 2]) << 16) | (u64(b[off + 3]) << 24)
+}
+
+fn u64_le(b: [u8], off: int) -> u64 {
+    u32_le(b, off) | (u32_le(b, off + 4) << 32)
+}
+
+fn cstr(b: [u8], start: int) -> String {
+    mut end = start
+    while end < b.len() && b[end] != 0 { end += 1 }
+    str.from_utf8_lossy(b[start..end])
+}
+
+/// name, version and whether it is the usual one, of everything a library exports
+fn symbols(p: str) -> List<Sym> ! Error {
+    let b = fs.read_bytes(p)?
+    let at = int(u64_le(b, 40))
+    let n = u16_le(b, 60)
+    mut secs = List<Sec>()
+    for i in 0..n {
+        let o = at + 64 * i
+        secs.push(Sec(u32_le(b, o + 4), int(u64_le(b, o + 24)), int(u64_le(b, o + 32)), int(u32_le(b, o + 40))))
+    }
+    mut has_syms = false
+    mut has_vers = false
+    mut has_defs = false
+    mut syms = Sec(0, 0, 0, 0)
+    mut vers = Sec(0, 0, 0, 0)
+    mut defs = Sec(0, 0, 0, 0)
+    for s in secs {
+        if s.kind == 11 {
+            syms = s
+            has_syms = true
+        } else if s.kind == 0x6fffffff {
+            vers = s
+            has_vers = true
+        } else if s.kind == 0x6ffffffd {
+            defs = s
+            has_defs = true
+        }
+    }
+    if !has_syms || !has_vers || !has_defs {
+        return Err(f"glibc_names: missing ELF symbol/version sections in {p}")
+    }
+    let def_str_off = secs[defs.link].offset
+    mut names = Map<int, String>()
+    mut ptr = defs.offset
+    loop {
+        let index = u16_le(b, ptr + 4) & 0x7fff
+        let aux = int(u32_le(b, ptr + 12))
+        let step = int(u32_le(b, ptr + 16))
+        let vna_name = int(u32_le(b, ptr + aux))
+        names[index] = cstr(b, def_str_off + vna_name)
+        if step == 0 { break }
+        ptr += step
+    }
+    let sym_str_off = secs[syms.link].offset
+    let count = syms.size / 24
+    mut out = List<Sym>()
+    for i in 0..count {
+        let so = syms.offset + 24 * i
+        let name_off = int(u32_le(b, so))
+        let sect = u16_le(b, so + 6)
+        let v = u16_le(b, vers.offset + 2 * i)
+        let ver_name = names.get(v & 0x7fff) ?? ""
+        if sect != 0 && sect != 0xfff1 && name_off != 0 && ver_name.starts_with("GLIBC_2.") {
+            let tail = ver_name[8..]
+            let minor_str = match tail.split_once(".") {
+                Some((m, _)) => m
+                None => tail
+            }
+            let minor = int.parse(minor_str) ?? 0
+            out.push(Sym(cstr(b, sym_str_off + name_off), minor, v < 0x8000))
+        }
+    }
+    Ok(out)
+}
+
+/// Each name as two numbers and its end: how many characters it shares with the name in front, how many follow
+fn pack(names: [String]) -> String ! Error {
+    mut sorted = List.from(names)
+    sorted.sort()
+    mut out = List<u8>()
+    mut last = List<u8>()
+    for n in sorted {
+        let nb = n.bytes()
+        mut k = 0
+        while k < nb.len() && k < last.len() && k < 56 && nb[k] == last[k] {
+            k += 1
+        }
+        let rest = nb.len() - k
+        if rest > 56 {
+            return Err(f"glibc_names: symbol name delta > 56: {n}")
+        }
+        for c in nb {
+            if c >= 128 { return Err(f"glibc_names: non-ASCII symbol name: {n}") }
+        }
+        out.push(u8(35 + k))
+        out.push(u8(35 + rest))
+        out.extend(nb[k..])
+        last = List.from(nb)
+    }
+    Ok(str.from_utf8_lossy(out))
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 {
+        eprint("usage: glibc_names.rush OLD NEW > compiler/elf_names.r")
+        exit(2)
+    }
+    let old = args[0]
+    let new = args[1]
+    let libs = ["libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1"]
+    mut home = Map<String, (int, int)>()
+    for (li, lib) in libs.enumerate() {
+        for sym in symbols(path.join(old, lib))? {
+            if sym.usual && !home.contains(sym.name) {
+                home[sym.name] = (li, sym.version)
+            }
+        }
+    }
+    for (li, lib) in libs.enumerate() {
+        for sym in symbols(path.join(new, lib))? {
+            if !home.contains(sym.name) && sym.version > 28 && sym.version <= LAST {
+                // Threads had a library of their own up to 2.33
+                let owner = if sym.name.starts_with("pthread_") || sym.name.starts_with("sem_") { 2 } else { li }
+                home[sym.name] = (owner, sym.version)
+            }
+        }
+    }
+    mut groups = Map<(int, int), List<String>>()
+    for (name, place) in home {
+        if !groups.contains(place) { groups[place] = List<String>() }
+        groups[place].push(name)
+    }
+    mut places = List<(int, int)>()
+    for (place, _) in groups { places.push(place) }
+    places.sort()
+    print(f"// Made by tools/glibc_names.py: what the C library of Linux on ARM64 exports up to version 2.{LAST}.")
+    print("// By library and version the names in their order, each as two numbers and its end: how many characters it")
+    print("// shares with the name in front of it, how many follow. A number is a character, 35 stands for 0.")
+    print("fn elf_names(mut b: Bytes, lib: int, version: int) {")
+    for place in places {
+        let (lib, version) = place
+        print(f"    if lib == {lib} && version == {version} {{")
+        let packed = pack(groups[place])?
+        mut off = 0
+        while off < packed.len() {
+            let end = (off + 1000).min(packed.len())
+            print(f"        put_str(b, \"{packed[off..end]}\")")
+            off = end
+        }
+        print("    }")
+    }
+    print("}")
+}

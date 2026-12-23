@@ -1,0 +1,245 @@
+//! Tensors in index notation (spec 6.4) and explicit vectors (6.2).
+//! Part of the reference model package (port of tens.py).
+
+fn ten_size(sh: [int]) -> int {
+    mut k = 1
+    for d in sh { k *= d }
+    k
+}
+
+fn ten_format_tensor(h: MHeap, sh: [int], items: [MVal]) -> String {
+    let is_long = items.len() > 100
+    ten_fmt_rec(h, sh, 0, items, 0, items.len(), is_long)
+}
+
+fn ten_fmt_rec(h: MHeap, sh: [int], dim: int, items: [MVal], start: int, end: int, is_long: bool) -> String {
+    if dim >= sh.len() {
+        return if start < items.len() { val_text(h, items[start], true) } else { "" }
+    }
+    let n = sh[dim]
+    let step = if n > 0 { (end - start) / n } else { 0 }
+    mut parts = List<String>()
+    if is_long && n > 8 {
+        for i in [0, 1, 2] {
+            parts.push(ten_fmt_rec(h, sh, dim + 1, items, start + i * step, start + (i + 1) * step, is_long))
+        }
+        parts.push("…")
+        for i in [(n - 3), (n - 2), (n - 1)] {
+            parts.push(ten_fmt_rec(h, sh, dim + 1, items, start + i * step, start + (i + 1) * step, is_long))
+        }
+    } else {
+        for i in 0..n {
+            parts.push(ten_fmt_rec(h, sh, dim + 1, items, start + i * step, start + (i + 1) * step, is_long))
+        }
+    }
+    "[" + parts.join(", ") + "]"
+}
+
+fn ten_softmax_slice(xs: [f64], t: str) -> List<f64> {
+    if xs.is_empty() { return [] }
+    mut top = xs[0]
+    for x in xs { if x > top { top = x } }
+    mut ws = List<f64>()
+    mut rounds = List<SumRound>()
+    for x in xs {
+        let w = val_fround(val_fround(x - top, t).exp(), t)
+        ws.push(w)
+        rounds.push(One(w))
+    }
+    let s = sum_add_up(0.0, rounds, t, false, false)
+    let k = val_fround(val_fdiv(1.0, s), t)
+    mut out = List<f64>()
+    for w in ws { out.push(val_fround(w * k, t)) }
+    out
+}
+
+fn ten_static_call(mut h: MHeap, name: str, args: [MVal], line: int) -> MVal ! ModelErr {
+    match name {
+        "zeros" => {
+            if args.is_empty() { return Err(Reject("E03", line, 0, "Tensor.zeros expects a shape")) }
+            let sh = ten_extract_shape(h, args[0], line)?
+            let sz = ten_size(sh)
+            mut items = List<MVal>()
+            for _ in 0..sz { items.push(VFlt(0.0, FTID_F32)) }
+            Ok(h.mk_tensor(sh, items, "f32"))
+        }
+        "from" => {
+            if args.is_empty() { return Err(Reject("E03", line, 0, "Tensor.from expects data")) }
+            if args.len() == 2 {
+                let sh = ten_extract_shape(h, args[1], line)?
+                let xs = match args[0] {
+                    VList(id) => h.lists[id].items
+                    _ => return Err(Reject("E03", line, 0, "Tensor.from expects a list"))
+                }
+                if ten_size(sh) != xs.len() {
+                    return Err(Trap(10, line, f"{xs.len()} elements for the shape"))
+                }
+                let et = if xs.is_empty() { String.from("f32") } else { val_typeof(h, xs[0]) }
+                return Ok(h.mk_tensor(sh, xs, et))
+            }
+            mut sh = List<int>()
+            mut cur = [args[0]]
+            loop {
+                match cur[0] {
+                    VList(id) => {
+                        let xs = h.lists[id].items
+                        sh.push(xs.len())
+                        mut next_cur = List<MVal>()
+                        for node in cur {
+                            match node {
+                                VList(rid) => {
+                                    let row = h.lists[rid].items
+                                    if row.len() != xs.len() {
+                                        return Err(Ask(line, "rows of different length in Tensor.from"))
+                                    }
+                                    for el in row { next_cur.push(el) }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if next_cur.is_empty() { cur = []; break }
+                        cur = next_cur
+                    }
+                    _ => break
+                }
+            }
+            let et = if cur.is_empty() { String.from("f32") } else { val_typeof(h, cur[0]) }
+            Ok(h.mk_tensor(sh, cur, et))
+        }
+        _ => Err(Reject("E02", line, 0, f"Tensor has no {name}"))
+    }
+}
+
+fn ten_extract_shape(h: MHeap, v: MVal, line: int) -> List<int> ! ModelErr {
+    match v {
+        VList(id) => {
+            mut out = List<int>()
+            for x in h.lists[id].items {
+                match x {
+                    VInt(n, _) => {
+                        if n < 0 { return Err(Trap(13, line, "a tensor with a negative size")) }
+                        out.push(n)
+                    }
+                    _ => return Err(Reject("E03", line, 0, "shape dimensions must be integers"))
+                }
+            }
+            Ok(out)
+        }
+        _ => Err(Reject("E03", line, 0, "shape must be a list of integers"))
+    }
+}
+
+fn ten_method(mut h: MHeap, tid: int, name: str, args: [MVal], line: int) -> MVal ! ModelErr {
+    let sh = h.tensors[tid].shape
+    let items = h.tensors[tid].items
+    let et = h.tensors[tid].elem_t
+    match name {
+        "len" => Ok(VInt(items.len(), TID_INT))
+        "flatten" | "flat" => Ok(h.mk_list(items, et, "run"))
+        "reshape" => {
+            let nsh = ten_extract_shape(h, args[0], line)?
+            if ten_size(nsh) != items.len() {
+                return Err(Trap(10, line, "cannot reshape tensor"))
+            }
+            Ok(h.mk_tensor(nsh, items, et))
+        }
+        "transpose" => {
+            if sh.len() != 2 { return Err(Trap(10, line, "transpose expects a 2D tensor")) }
+            let r = sh[0]
+            let c = sh[1]
+            mut out = List<MVal>()
+            for j in 0..c {
+                for i in 0..r { out.push(items[i * c + j]) }
+            }
+            Ok(h.mk_tensor([c, r], out, et))
+        }
+        "matmul" => {
+            match args[0] {
+                VTensor(bid) => {
+                    let bsh = h.tensors[bid].shape
+                    let bitems = h.tensors[bid].items
+                    if sh.len() != 2 || bsh.len() != 2 || sh[1] != bsh[0] {
+                        return Err(Trap(10, line, "incompatible shapes for matmul"))
+                    }
+                    let r = sh[0]
+                    let k = sh[1]
+                    let c = bsh[1]
+                    let ftid = val_flt_tid(et)
+                    mut out = List<MVal>()
+                    for i in 0..r {
+                        for j in 0..c {
+                            mut rounds = List<SumRound>()
+                            for q in 0..k {
+                                rounds.push(Prod(val_as_f64(items[i * k + q]), val_as_f64(bitems[q * c + j])))
+                            }
+                            out.push(VFlt(sum_in_order(0.0, rounds, et, false), ftid))
+                        }
+                    }
+                    Ok(h.mk_tensor([r, c], out, et))
+                }
+                _ => Err(Reject("E03", line, 0, "matmul expects a Tensor"))
+            }
+        }
+        "sum" => {
+            if val_is_int_type(et) {
+                mut s = 0
+                for x in items { match x { VInt(n, _) => s += n, _ => {} } }
+                return Ok(VInt(s, TID_INT))
+            }
+            mut rounds = List<SumRound>()
+            for x in items { rounds.push(One(val_as_f64(x))) }
+            Ok(VFlt(sum_add_up(0.0, rounds, et, false, false), val_flt_tid(et)))
+        }
+        "mean" => {
+            let ftid = val_flt_tid(et)
+            if items.is_empty() { return Ok(VFlt(0.0, ftid)) }
+            mut rounds = List<SumRound>()
+            for x in items { rounds.push(One(val_as_f64(x))) }
+            let s = sum_add_up(0.0, rounds, et, false, false)
+            Ok(VFlt(val_fround(val_fdiv(s, f64(items.len())), et), ftid))
+        }
+        "max" => {
+            if items.is_empty() { return Err(Trap(15, line, "max over nothing")) }
+            mut best = items[0]
+            for x in items {
+                match val_compare(h, x, best, false) {
+                    Some(c) => if c > 0 { best = x }
+                    None => {}
+                }
+            }
+            Ok(best)
+        }
+        "min" => {
+            if items.is_empty() { return Err(Trap(15, line, "min over nothing")) }
+            mut best = items[0]
+            for x in items {
+                match val_compare(h, x, best, false) {
+                    Some(c) => if c < 0 { best = x }
+                    None => {}
+                }
+            }
+            Ok(best)
+        }
+        "argmax" => {
+            if items.is_empty() { return Err(Trap(15, line, "argmax over nothing")) }
+            mut best = 0
+            for i in 1..items.len() {
+                match val_compare(h, items[i], items[best], false) {
+                    Some(c) => if c > 0 { best = i }
+                    None => {}
+                }
+            }
+            Ok(VInt(best, TID_INT))
+        }
+        "softmax" => {
+            mut fs = List<f64>()
+            for x in items { fs.push(val_as_f64(x)) }
+            let sm = ten_softmax_slice(fs, et)
+            let ftid = val_flt_tid(et)
+            mut out = List<MVal>()
+            for f in sm { out.push(VFlt(f, ftid)) }
+            Ok(h.mk_tensor(sh, out, et))
+        }
+        _ => Err(Reject("E02", line, 0, f"Tensor has no method {name}"))
+    }
+}

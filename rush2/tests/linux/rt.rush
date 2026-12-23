@@ -1,0 +1,70 @@
+//! In the container: the tests of tests/rt, as the runtime ships and with random pauses.
+
+fn list_objs(dir: str, suffix: str) -> List<String> ! Error {
+    mut entries = fs.read_dir(dir)?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut out = List<String>()
+    for e in entries {
+        if !e.is_dir && e.name.ends_with(suffix) { out.push(path.join(dir, e.name)) }
+    }
+    Ok(out)
+}
+
+fn shell_quote(s: str) -> String {
+    "'" + s.replace("'", "'\\''") + "'"
+}
+
+fn main() ! Error {
+    let here = env.current_dir()
+    let plain = list_objs(path.join(here, "build/runtime_linux"), ".o")?
+    let stress = list_objs(path.join(here, "build/linux/objects"), "_stress.o")?
+    let tdir = path.join(here, "t")
+    fs.create_dir(tdir)?
+    for t in ["region", "trap", "start", "pool"] {
+        for m in ["", "_stress"] {
+            let objs = if m.is_empty() { plain } else { stress }
+            mut cargs: List<str> = [
+                "-O1", "-g", "-D_GNU_SOURCE", "-w",
+                "-o", f"t/{t}{m}", f"tests/rt/{t}.c",
+                "build/linux/objects/test_code.o", "build/linux/objects/test_regs.o",
+            ]
+            for o in objs { cargs.push(o) }
+            for lib in ["-ldl", "-lm", "-lutil", "-lpthread"] { cargs.push(lib) }
+            let br = proc.run("gcc", cargs, check: false)?
+            if br.status != 0 {
+                print(f"FAILED to build {t}{m}")
+                let lines = (br.stdout + br.stderr).trim().split('\n')
+                let start = (lines.len() - 5).max(0)
+                for i in start..lines.len() { print(lines[i]) }
+            }
+        }
+    }
+    mut ok = 0
+    for t in ["region", "trap", "start", "pool", "region_stress", "trap_stress", "start_stress", "pool_stress"] {
+        let r = proc.run(f"./t/{t}", [], check: false)?
+        if r.status == 0 {
+            ok += 1
+        } else {
+            print(f"FAILED t/{t}, status {r.status}")
+            let lines = (r.stdout + r.stderr).trim().split('\n')
+            let start = (lines.len() - 12).max(0)
+            for i in start..lines.len() { print(lines[i]) }
+        }
+    }
+    for n in [1, 2, 3] {
+        for (exe, label) in [("t/pool", f"t/pool 1"), ("t/pool_stress", f"t/pool_stress 1")] {
+            let cmd = f"RUSH_THREADS={n} {shell_quote(exe)} 1 </dev/null"
+            let r = proc.run("sh", ["-c", cmd], check: false)?
+            if r.status == 0 {
+                ok += 1
+            } else {
+                print(f"FAILED {label} (RUSH_THREADS={n}), status {r.status}")
+                let lines = (r.stdout + r.stderr).trim().split('\n')
+                let start = (lines.len() - 12).max(0)
+                for i in start..lines.len() { print(lines[i]) }
+            }
+        }
+    }
+    print(f"passed: {ok}")
+    if ok != 14 { exit(1) }
+}

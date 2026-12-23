@@ -758,13 +758,13 @@ fn has_raw(mut f: Front, mut g: Low, ty: int) -> bool {
 fn give_back(mut f: Front, mut g: Low, v: int, ty: int, reg: int) {
     // Every resource inside ends here, once; what follows is memory only
     if (mem_bits(f, g, ty) & MV_RES()) != 0 { res_all(f, g, v, ty, RD_END(), reg) }
-    give_parts(f, g, v, ty, reg, 0)
+    give_parts(f, g, v, ty, reg, 0, g.m.ins.n + 256)
 }
 
 // deep: how many lists stand around the value. A type may contain itself, and its code stands here once for each depth: four of them, what
-// lies deeper is left to the region
-fn give_parts(mut f: Front, mut g: Low, v: int, ty: int, reg: int, deep: int) {
-    if g.dead == 1 || v == no_val() || (mem_bits(f, g, ty) & MV_OWN()) == 0 { return }
+// lies deeper is left to the region. `limit` caps total instructions emitted for one value so wide recursive structs cannot explode
+fn give_parts(mut f: Front, mut g: Low, v: int, ty: int, reg: int, deep: int, limit: int) {
+    if g.dead == 1 || v == no_val() || g.m.ins.n >= limit || (mem_bits(f, g, ty) & MV_OWN()) == 0 { return }
     let r = row(f, g, ty)
     if f.ty.kind.d[ty] == K_DFN() || f.ty.kind.d[ty] == K_DYN() { dyn_give(f, g, v, reg) ; return }
     if of_lang(f, ty, LANG_LIST()) || of_lang(f, ty, LANG_STRING()) {
@@ -775,10 +775,10 @@ fn give_parts(mut f: Front, mut g: Low, v: int, ty: int, reg: int, deep: int) {
         let some = join_open(g, 0)
         edge_pair(g, icmp(g, C_NE(), T_I64(), part(g, v, 2), num(g, 0)), some, done)
         join_close(g, some)
-        if (mem_bits(f, g, e) & MV_OWN()) != 0 && g.dead == 0 && deep < 4 {
+        if (mem_bits(f, g, e) & MV_OWN()) != 0 && g.dead == 0 && deep < 4 && g.m.ins.n < limit {
             let c = count_open(g, num(g, 0), part(g, v, 1), g.w.n)
             let q = place_elem(g, part(g, v, 0), count_at(g, c), row(f, g, e), e, 0)
-            give_parts(f, g, place_read(g, q), e, reg, deep + 1)
+            give_parts(f, g, place_read(g, q), e, reg, deep + 1, limit)
             count_close(g, c)
         }
         region_give(g, reg, part(g, v, 0), iop(g, O_MUL(), T_I64(), part(g, v, 2), num(g, size)))
@@ -789,7 +789,7 @@ fn give_parts(mut f: Front, mut g: Low, v: int, ty: int, reg: int, deep: int) {
     if g.l.r.kind.d[r] != LK_STRUCT() || has_raw(f, g, ty) { return }
     let p = place_val(g, v, r, ty)
     for i in irange(0, g.l.r.nf.d[r]) {
-        if g.l.f.box.d[g.l.r.fs.d[r] + i] == 0 { give_parts(f, g, place_read(g, part_place(f, g, p, i)), g.l.f.ty.d[g.l.r.fs.d[r] + i], reg, deep) }
+        if g.l.f.box.d[g.l.r.fs.d[r] + i] == 0 && g.m.ins.n < limit { give_parts(f, g, place_read(g, part_place(f, g, p, i)), g.l.f.ty.d[g.l.r.fs.d[r] + i], reg, deep, limit) }
     }
 }
 fn region_give(mut g: Low, reg: int, p: int, bytes: int) {

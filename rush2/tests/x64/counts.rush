@@ -1,0 +1,273 @@
+//! Instructions of the innermost loops: this compiler against clang -O3 -march=x86-64-v3.
+//! usage: tests/x64/counts.rush [-v] [KERNEL..]     -v shows the loops.
+
+fn u64_le(b: [u8], off: int) -> u64 {
+    mut v: u64 = 0
+    for i in 0..8 { v = v | (u64(b[off + i]) << (i * 8)) }
+    v
+}
+
+fn shell_quote(s: str) -> String {
+    "'" + s.replace("'", "'\\''") + "'"
+}
+
+struct FuncInfo {
+    name: String,
+    size: int,
+}
+
+fn get_listing(root: str, level: str, file: str) -> (List<String>, Map<String, List<String>>) ! Error {
+    let tool = path.join(root, "build/tool_x64")
+    let tmp = fs.temp_dir()?
+    let tag = (time.now() - Instant.from_unix(0.0)).as_nanos()
+    let pfile = path.join(tmp, f"cnt_{tag}.pack")
+    let pr = proc.run("sh", ["-c", f"{shell_quote(tool)} pack {shell_quote(level)} {shell_quote(file)} > {shell_quote(pfile)}"], check: false)?
+    if pr.status != 0 {
+        if fs.exists(pfile) { _ = fs.remove(pfile) }
+        return Err(Error(f"tool_x64 pack failed: {pr.stderr}", Status(pr.status)))
+    }
+    let p = fs.read_bytes(pfile)?
+    if fs.exists(pfile) { _ = fs.remove(pfile) }
+
+    mut at = 8
+    let n1 = int(u64_le(p, at)); at += 8 + n1
+    let err_flag = u64_le(p, at); at += 8
+    if err_flag != 0 {
+        return Err(Error(str.from_utf8_lossy(p[at + 8..]), Format))
+    }
+    at += 8
+    let nrel = int(u64_le(p, at)); at += 8 + 8 * nrel
+    let ntext = int(u64_le(p, at)); at += 8
+    let text = p[at..at + ntext].copy()
+
+    let wr = proc.run(tool, ["words", level, file], check: false)?
+    if wr.status != 0 { return Err(Error(f"tool_x64 words failed: {wr.stderr}", Status(wr.status))) }
+    mut funs = List<FuncInfo>()
+    for line in wr.stdout.lines() {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        if let Some(sp) = t.rfind(" ") {
+            funs.push(FuncInfo(name: t[..sp], size: int.parse(t[sp + 1..])?))
+        }
+    }
+
+    let sfile = path.join(tmp, f"cnt_{tag}.s")
+    let ofile = path.join(tmp, f"cnt_{tag}.o")
+    mut asm: List<String> = [".intel_syntax noprefix", ".text"]
+    mut pos = 0
+    for (i, fi) in funs.enumerate() {
+        let rem = pos % 16
+        if rem != 0 { pos += 16 - rem }
+        asm.push(f"f{i}:")
+        for k in 0..fi.size { asm.push(f".byte {int(text[pos + k])}") }
+        pos += fi.size
+    }
+    fs.write_text(sfile, asm.join("\n") + "\n")?
+    let cr = proc.run("clang", ["-arch", "x86_64", "-c", sfile, "-o", ofile], check: false)?
+    if fs.exists(sfile) { _ = fs.remove(sfile) }
+    if cr.status != 0 { return Err(Error(f"clang failed: {cr.stderr}", Status(cr.status))) }
+    let dr = proc.run("objdump", ["-d", "--x86-asm-syntax=intel", "--no-show-raw-insn", ofile], check: false)?
+    if fs.exists(ofile) { _ = fs.remove(ofile) }
+    if dr.status != 0 { return Err(Error(f"objdump failed: {dr.stderr}", Status(dr.status))) }
+
+    mut order = List<String>()
+    mut out = Map<String, List<String>>()
+    for part in dr.stdout.split("\n\n") {
+        let lines = part.trim().split('\n').collect()
+        if lines.is_empty() || !lines[0].ends_with(">:") { continue }
+        let hdr = lines[0]
+        if let Some(p1) = hdr.find("<f") {
+            let num_s = hdr[p1 + 2..hdr.len() - 2]
+            if let Ok(idx) = int.parse(num_s) {
+                if idx >= 0 && idx < funs.len() {
+                    let fname = funs[idx].name
+                    mut body = List<String>()
+                    for i in 1..lines.len() { body.push(lines[i]) }
+                    order.push(fname)
+                    out[fname] = body
+                }
+            }
+        }
+    }
+    Ok((order, out))
+}
+
+fn objdump_map(obj: str) -> Map<String, List<String>> ! Error {
+    let dr = proc.run("objdump", ["-d", "--x86-asm-syntax=intel", "--no-show-raw-insn", obj], check: false)?
+    if dr.status != 0 { return Err(Error(f"objdump failed: {dr.stderr}", Status(dr.status))) }
+    mut out = Map<String, List<String>>()
+    for part in dr.stdout.split("\n\n") {
+        let lines = part.trim().split('\n').collect()
+        if lines.is_empty() || !lines[0].ends_with(">:") { continue }
+        let hdr = lines[0]
+        if let Some(p1) = hdr.find("<") {
+            if let Some(p2) = hdr.find(">") {
+                mut name = hdr[p1 + 1..p2]
+                while name.starts_with("_") { name = name[1..] }
+                mut body = List<String>()
+                for i in 1..lines.len() { body.push(lines[i]) }
+                out[name] = body
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn parse_hex_int(s: str) -> int ! Error {
+    let neg = s.starts_with("-")
+    let body = if neg { s[1..] } else { s }
+    let digits = if body.starts_with("0x") { body[2..] } else { body }
+    mut v = 0
+    for ch in digits.bytes() {
+        let d = if ch >= '0' && ch <= '9' {
+            int(ch - '0')
+        } else if ch >= 'a' && ch <= 'f' {
+            int(ch - 'a') + 10
+        } else if ch >= 'A' && ch <= 'F' {
+            int(ch - 'A') + 10
+        } else {
+            return Err(Error(f"bad hex: {s}", Format))
+        }
+        v = (v << 4) | d
+    }
+    Ok(if neg { -v } else { v })
+}
+
+struct LoopInfo {
+    step: int,
+    body: List<String>,
+}
+
+struct Ins {
+    addr: int,
+    text: String,
+}
+
+fn find_loops(lines: [String]) -> List<LoopInfo> ! Error {
+    let re_ins = Regex.new("^\\s*([0-9a-f]+):\\s+(.*)")?
+    let re_cmt = Regex.new("\\s*##.*")?
+    let re_jmp = Regex.new("^j\\w+ 0x([0-9a-f]+)")?
+    let re_step = Regex.new("^(add|sub) r\\w+, (-?0x[0-9a-f]+|-?\\d+)$")?
+    let re_inc = Regex.new("^(inc|dec) r")?
+
+    mut ins = List<Ins>()
+    mut where = Map<int, int>()
+    for l in lines {
+        if let Some(m) = re_ins.find(l) {
+            let a = parse_hex_int(m.groups[0] ?? "0")?
+            let t = re_cmt.replace_all(m.groups[1] ?? "", "").replace("\t", " ")
+            where[a] = ins.len()
+            ins.push(Ins(addr: a, text: t))
+        }
+    }
+    mut backs = List<(int, int)>()
+    for (i, item) in ins.enumerate() {
+        if let Some(m) = re_jmp.find(item.text) {
+            let tgt = parse_hex_int(m.groups[0] ?? "0")?
+            if tgt <= item.addr {
+                if let Some(s) = where.get(tgt) {
+                    backs.push((s, i))
+                }
+            }
+        }
+    }
+    mut out = List<LoopInfo>()
+    for (s, e) in backs {
+        mut has_inner = false
+        for (s2, e2) in backs {
+            if (s2 != s || e2 != e) && s2 >= s && e2 <= e {
+                has_inner = true
+                break
+            }
+        }
+        if has_inner { continue }
+        mut body = List<String>()
+        mut max_step = 0
+        for i in s..(e + 1) {
+            let t = ins[i].text
+            body.push(t)
+            if let Some(m) = re_step.find(t) {
+                let raw = m.groups[1] ?? "0"
+                let val = if raw.contains("0x") { parse_hex_int(raw)? } else { int.parse(raw)? }
+                let av = if val < 0 { -val } else { val }
+                if av > max_step { max_step = av }
+            } else if re_inc.is_match(t) {
+                if 1 > max_step { max_step = 1 }
+            }
+        }
+        out.push(LoopInfo(step: max_step, body: body))
+    }
+    Ok(out)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    mut verbose = false
+    mut names = List<str>()
+    for a in args {
+        if a == "-v" { verbose = true } else { names.push(a) }
+    }
+    let root = env.current_dir()
+    let tmp = fs.temp_dir()?
+    let tag = (time.now() - Instant.from_unix(0.0)).as_nanos()
+    let k_rir = path.join(tmp, f"k_{tag}.rir")
+    let k_o = path.join(tmp, f"k_{tag}.o")
+    let a_o = path.join(tmp, f"a_{tag}.o")
+
+    let gr = proc.run(path.join(root, "build/rush"), ["--allow", "fs.read", "--allow", "env", path.join(root, "tests/loops/kernels/kernels.rush")], check: false)?
+    if gr.status != 0 { return Err(Error(f"kernels.rush failed: {gr.stderr}", Status(gr.status))) }
+    fs.write_text(k_rir, gr.stdout)?
+
+    let cflags: List<str> = ["-O3", "-march=x86-64-v3", "-arch", "x86_64", "-ffp-contract=off", "-fno-unroll-loops", "-c"]
+    mut c1 = cflags.copy()
+    c1.push(path.join(root, "tests/loops/kernels/kernels.c")); c1.push("-o"); c1.push(k_o)
+    let r1 = proc.run("clang", c1, check: false)?
+    if r1.status != 0 { return Err(Error(f"clang k failed: {r1.stderr}", Status(r1.status))) }
+
+    mut c2 = cflags.copy()
+    c2.push(path.join(root, "tests/a64/kernels/kernels.c")); c2.push("-o"); c2.push(a_o)
+    let r2 = proc.run("clang", c2, check: false)?
+    if r2.status != 0 { return Err(Error(f"clang a failed: {r2.stderr}", Status(r2.status))) }
+
+    let (mut order, mut ours) = get_listing(root, "1", k_rir)?
+    let raw_clang = objdump_map(k_o)?
+    mut clang = Map<String, List<String>>()
+    for (k, v) in raw_clang {
+        let short = if k.len() > 2 { k[2..] } else { k }
+        clang[short] = v
+    }
+    let (_, more) = get_listing(root, "1", path.join(root, "tests/a64/kernels/kernels.rir"))?
+    let theirs = objdump_map(a_o)?
+    for k in ["k_fib", "k_search"] {
+        if !ours.contains(k) { order.push(k) }
+        ours[k] = more[k]
+        clang[k] = theirs[k]
+    }
+    for f in [k_rir, k_o, a_o] {
+        if fs.exists(f) { _ = fs.remove(f) }
+    }
+
+    mut chosen = List<String>()
+    if names.is_empty() {
+        chosen = order
+    } else {
+        for x in names { chosen.push(f"{x}") }
+    }
+    for k in chosen {
+        let o_lines = ours.get(k) ?? []
+        let c_lines = clang.get(k) ?? []
+        let a = find_loops(o_lines)?
+        let b = find_loops(c_lines)?
+        let astr = if a.is_empty() { "-" } else { a.map(|li| f"{li.body.len()}/{li.step}").join(" ") }
+        let bstr = if b.is_empty() { "-" } else { b.map(|li| f"{li.body.len()}/{li.step}").join(" ") }
+        print(f"{k:<14} ours {astr}  clang {bstr}  all {o_lines.len()} : {c_lines.len()}")
+        if verbose {
+            for (who, loops) in [("ours", a), ("clang", b)] {
+                for li in loops {
+                    print(f"  {who} step {li.step}")
+                    for t in li.body { print(f"      {t}") }
+                }
+            }
+        }
+    }
+}

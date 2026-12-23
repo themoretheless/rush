@@ -35,6 +35,7 @@ fn MK_DEAD() -> int { return 17 }       // never reached
 fn MK_CHKQC() -> int { return 18 }      // x = row in Checks
 fn MK_LOADN() -> int { return 19 }      // w reads from address n into neighbouring registers, then they go where moves x .. x + y - 1 say
 fn MK_STOREN() -> int { return 20 }     // the moves bring values into neighbouring registers, then w writes them to address n
+fn MK_TBLN() -> int { return 21 }       // the moves bring table registers into neighbouring registers, then w looks up m into d
 
 // ---- what an instruction does with its register fields ----------------------------------
 fn RO_D() -> int { return 1 }           // d is written

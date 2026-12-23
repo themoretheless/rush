@@ -1,0 +1,858 @@
+//! make.rush   unified Rush 2 build driver replacing make.sh, tools/parts.sh, tools/build*.sh, tools/values.sh, tools/self.sh.
+//!
+//! Commands:
+//!   rush (default) | rirc | opt | interp | prove | a64 | x64 | mcp | all
+//!   runtime | library | library-folder DIR | home | snap | front-copy
+//!   values RUSH_BIN
+//!   self NEWFOLDER [rush|rirc|rushc]
+//!   custom OUT [--extra "A B"] [--nodbg] [--values] -- FILE.r...
+//!
+//! Environment:
+//!   RUSH1     path to built Rush 1 seed repo (default: build/seed)
+//!   NODBG     non-empty skips .dbg ASan/UBSan build
+//!   PARTS     number of C chunks for sub2c.rush (default: 8 when >2 MB, else 1)
+//!   EXTRA     extra objects/assembly files for custom target
+//!   RUSH_BIN  rush executable used for pack and sub-scripts (default: build/rush, fallback build/rush0)
+//!   RUSH_STD  if set, pass --std RUSH_STD when invoking sub-scripts
+
+fn is_hex(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+fn c_glob(prefix: str, suffix: str = ".r", exclude: [str] = []) -> List<String> ! Error {
+    mut entries = fs.read_dir("compiler")?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut out = List<String>()
+    for e in entries {
+        if e.is_dir { continue }
+        if !e.name.starts_with(prefix) || !e.name.ends_with(suffix) { continue }
+        mut skip = false
+        for ex in exclude {
+            if e.name.contains(ex) { skip = true; break }
+        }
+        if !skip { out.push(f"compiler/{e.name}") }
+    }
+    Ok(out)
+}
+
+fn push_all(mut dst: List<String>, src: [String]) {
+    for x in src { dst.push(x) }
+}
+
+fn push_strs(mut dst: List<String>, src: [str]) {
+    for x in src { dst.push(x) }
+}
+
+struct FileSets {
+    base: List<String>,
+    front: List<String>,
+    ir: List<String>,
+    memory: List<String>,
+    lower: List<String>,
+    opt: List<String>,
+    a64: List<String>,
+    image: List<String>,
+    back: List<String>,
+    gpu: List<String>,
+    prove: List<String>,
+    snap: List<String>,
+    whole: List<String>,
+    server: List<String>,
+}
+
+fn load_sets() -> FileSets ! Error {
+    let base: List<String> = ["compiler/base.r", "compiler/host1.r"]
+    mut front: List<String> = [
+        "compiler/ast.r", "compiler/types.r", "compiler/prog.r", "compiler/tokens.r",
+        "compiler/decfloat.r", "compiler/json.r", "compiler/diag.r", "compiler/format.r",
+        "compiler/format_expr.r", "compiler/format_type.r", "compiler/format_item.r",
+        "compiler/lex.r", "compiler/words.r", "compiler/foreign.r", "compiler/foreign_expr.r",
+        "compiler/foreign_text.r", "compiler/foreign_item.r", "compiler/scan.r",
+        "compiler/parse.r", "compiler/parse_type.r", "compiler/parse_expr.r",
+        "compiler/parse_stmt.r", "compiler/parse_item.r"
+    ]
+    // Match: ls $C/decl.r $C/decl_*.r $C/infer.r $C/check*.r | grep -v 'checktest\|decltest\|declfuzz'
+    mut dci = List<String>()
+    dci.push("compiler/decl.r")
+    push_all(mut dci, c_glob("decl_", ".r", ["decltest", "declfuzz"])?)
+    dci.push("compiler/infer.r")
+    push_all(mut dci, c_glob("check", ".r", ["checktest", "decltest", "declfuzz"])?)
+    dci.sort()
+    push_all(mut front, dci)
+    push_strs(mut front, ["compiler/accum.r", "compiler/secret.r", "compiler/record.r"])
+
+    let ir: List<String> = ["compiler/rir.r", "compiler/rirtext.r", "compiler/cfg.r"]
+    let memory: List<String> = [
+        "compiler/mt.r", "compiler/mtrir.r", "compiler/flowset.r", "compiler/flowrule.r",
+        "compiler/flowhome.r", "compiler/flowexcl.r", "compiler/flow.r", "compiler/flowsay.r",
+        "compiler/mttext.r", "compiler/flowshow.r"
+    ]
+    mut lower: List<String> = ["compiler/low.r", "compiler/lay.r"]
+    push_all(mut lower, c_glob("low_")?)
+    push_all(mut lower, c_glob("consts")?)
+    lower.push("compiler/lower.r")
+
+    mut opt = c_glob("opt")?
+    push_strs(mut opt, [
+        "compiler/loops.r", "compiler/loop_facts.r", "compiler/vec_code.r",
+        "compiler/vec_loop.r", "compiler/vec_lanes.r", "compiler/vec_watch.r"
+    ])
+    mut a64: List<String> = ["compiler/obj.r"]
+    push_all(mut a64, c_glob("a64", ".r", ["a64load"])?)
+    let image: List<String> = ["compiler/image.r", "compiler/macho.r", "compiler/elf.r", "compiler/elf_names.r"]
+    mut back = List<String>()
+    push_all(mut back, opt)
+    push_all(mut back, a64)
+    push_all(mut back, image)
+    push_strs(mut back, ["compiler/interp.r", "compiler/back.r"])
+
+    let gpu: List<String> = [
+        "compiler/gpu_common.r", "compiler/gpu_range.r", "compiler/gpu_narrow.r",
+        "compiler/gpu_bound.r", "compiler/gpu_shape.r", "compiler/gpu_blob.r",
+        "compiler/gpu_out.r", "compiler/gpu_start.r", "compiler/gpu_wait.r",
+        "compiler/msl.r", "compiler/msl_expr.r", "compiler/msl_unit.r",
+        "compiler/ptx.r", "compiler/ptx_ops.r", "compiler/ptx_flow.r", "compiler/ptx_unit.r"
+    ]
+    mut prove = List<String>()
+    push_all(mut prove, c_glob("oblig", ".r", ["provetest"])?)
+    push_all(mut prove, c_glob("prove", ".r", ["provetest"])?)
+    prove.sort()
+    prove.push("compiler/cert.r")
+
+    let snap: List<String> = ["compiler/snap.r", "build/snap_tables.r"]
+    mut whole = List<String>()
+    push_all(mut whole, base)
+    push_all(mut whole, front)
+    push_all(mut whole, ir)
+    push_all(mut whole, memory)
+    push_all(mut whole, prove)
+    push_all(mut whole, lower)
+    push_all(mut whole, back)
+    push_all(mut whole, snap)
+    whole.push("compiler/job.r")
+
+    let server: List<String> = [
+        "compiler/proc.r", "compiler/store.r", "compiler/schema.r", "compiler/rights.r",
+        "compiler/toml.r", "compiler/gen.r", "compiler/rpc.r", "compiler/pool.r",
+        "compiler/files.r", "compiler/runs.r", "compiler/answer.r", "compiler/door.r",
+        "compiler/help.r", "compiler/import.r", "compiler/edit.r", "compiler/dev.r",
+        "compiler/config.r", "compiler/home.r", "compiler/mcp.r", "compiler/serve.r",
+        "compiler/known.r", "compiler/service.r", "compiler/whole.r", "compiler/vars.r",
+        "build/front_copy.r", "compiler/warm.r", "compiler/proofs.r", "compiler/measure.r",
+        "compiler/change.r", "compiler/play.r", "compiler/playrun.r", "compiler/worker.r",
+        "compiler/mcpmain.r"
+    ]
+    Ok(FileSets(base, front, ir, memory, lower, opt, a64, image, back, gpu, prove, snap, whole, server))
+}
+
+fn is_newer(src: str, dst: str) -> bool ! Error {
+    if !fs.exists(dst) { return true }
+    if !fs.exists(src) { return false }
+    Ok(fs.metadata(src)?.modified > fs.metadata(dst)?.modified)
+}
+
+fn any_newer(srcs: [String], dst: str) -> bool ! Error {
+    if !fs.exists(dst) { return true }
+    let dm = fs.metadata(dst)?.modified
+    for s in srcs {
+        if fs.exists(s) && fs.metadata(s)?.modified > dm { return true }
+    }
+    Ok(false)
+}
+
+fn files_same(a: str, b: str) -> bool ! Error {
+    if !fs.exists(a) || !fs.exists(b) { return false }
+    Ok(fs.read_bytes(a)? == fs.read_bytes(b)?)
+}
+
+fn run_checked(prog: str, args: [str], dir: str = ".", timeout: Duration? = None) ! Error {
+    let r = proc.run(prog, args, dir: dir, timeout: timeout, check: false)?
+    if !r.stdout.is_empty() { print(r.stdout, end: "") }
+    if r.status != 0 {
+        if !r.stderr.is_empty() { eprint(r.stderr, end: "") }
+        return Err(Error(f"command failed ({r.status}): {prog} {args.join(" ")}", Status(r.status)))
+    }
+
+}
+
+fn rush_bin_path() -> String {
+    if let Some(p) = env.get("RUSH_BIN") {
+        if !p.is_empty() { return p }
+    }
+    if fs.is_file("build/rush") { return "build/rush" }
+    if fs.is_file("build/rush0") { return "build/rush0" }
+    "build/rush"
+}
+
+fn run_rush_tool(script: str, extra_args: [str]) ! Error {
+    let rb = rush_bin_path()
+    mut args = List<str>()
+    if let Some(s) = env.get("RUSH_STD") {
+        if !s.is_empty() {
+            args.push("--std")
+            args.push(s)
+        }
+    }
+    for r in ["fs.read", "fs.write", "proc", "env"] {
+        args.push("--allow")
+        args.push(r)
+    }
+    args.push(script)
+    for a in extra_args { args.push(a) }
+    run_checked(rb, args)
+}
+
+fn run_pack(algo: str, inp: str, outp: str) ! Error {
+    let rb = rush_bin_path()
+    run_checked(rb, ["pack", algo, inp, outp])
+}
+
+fn list_dir_ext(dir: str, ext: str) -> List<String> ! Error {
+    mut entries = fs.read_dir(dir)?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut out = List<String>()
+    for e in entries {
+        if !e.is_dir && e.name.ends_with(ext) { out.push(f"{dir}/{e.name}") }
+    }
+    Ok(out)
+}
+
+fn list_dir_names(dir: str, ext: str) -> List<String> ! Error {
+    mut entries = fs.read_dir(dir)?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut out = List<String>()
+    for e in entries {
+        if !e.is_dir && e.name.ends_with(ext) { out.push(e.name) }
+    }
+    Ok(out)
+}
+
+fn runtime_objects() ! Error {
+    fs.create_dir("build/runtime")?
+    fs.create_dir("build/runtime_linux")?
+    fs.create_dir("build/host")?
+    let rt_s_files = list_dir_names("runtime/arm64", ".S")?
+    let rt_inc_files = list_dir_ext("runtime/arm64", ".inc")?
+    mut rt_new = false
+    for name in rt_s_files {
+        let stem = name[..name.len() - 2]
+        let src = f"runtime/arm64/{name}"
+        let dst = f"build/runtime/{stem}.o"
+        mut deps = List<String>()
+        deps.push(src)
+        push_all(mut deps, rt_inc_files)
+        if any_newer(deps, dst)? {
+            run_checked("clang", ["-arch", "arm64", "-c", src, "-o", dst])?
+            rt_new = true
+        }
+    }
+    for name in list_dir_names("build/runtime", ".o")? {
+        let stem = name[..name.len() - 2]
+        if !fs.is_file(f"runtime/arm64/{stem}.S") {
+            fs.remove(f"build/runtime/{name}")?
+            rt_new = true
+        }
+    }
+    mut rt_lnew = false
+    for name in rt_s_files {
+        let stem = name[..name.len() - 2]
+        let src = f"runtime/arm64/{name}"
+        let dst = f"build/runtime_linux/{stem}.o"
+        mut deps = List<String>()
+        deps.push(src)
+        push_all(mut deps, rt_inc_files)
+        if any_newer(deps, dst)? {
+            run_checked("clang", ["--target=aarch64-linux-gnu", "-c", src, "-o", dst])?
+            rt_lnew = true
+        }
+    }
+    for name in list_dir_names("build/runtime_linux", ".o")? {
+        let stem = name[..name.len() - 2]
+        if !fs.is_file(f"runtime/arm64/{stem}.S") {
+            fs.remove(f"build/runtime_linux/{name}")?
+            rt_lnew = true
+        }
+    }
+    if rt_lnew || !fs.is_file("build/runtime_linux.a") {
+        if fs.exists("build/runtime_linux.a") { fs.remove("build/runtime_linux.a")? }
+        mut ar_args: List<str> = ["rcS", "build/runtime_linux.a"]
+        for p in list_dir_ext("build/runtime_linux", ".o")? { ar_args.push(p) }
+        run_checked("ar", ar_args)?
+        rt_new = true
+    }
+    for s in ["tools/host_arm64.S", "tools/sha256_arm64.S"] {
+        let base = path.file_name(s)
+        let stem = base[..base.len() - 2]
+        let dst = f"build/host/{stem}.o"
+        if is_newer(s, dst)? {
+            run_checked("clang", ["-arch", "arm64", "-c", s, "-o", dst])?
+            rt_new = true
+        }
+    }
+    if rt_new || !fs.is_file("build/runtime.a") || is_newer("tools/inside.S", "build/inside.o")? || !fs.is_file("build/inside.o") {
+        if fs.exists("build/runtime.a") { fs.remove("build/runtime.a")? }
+        mut ar_args: List<str> = ["rc", "build/runtime.a"]
+        for p in list_dir_ext("build/runtime", ".o")? { ar_args.push(p) }
+        for p in list_dir_ext("build/host", ".o")? { ar_args.push(p) }
+        run_checked("ar", ar_args)?
+        run_pack("lzfse", "build/runtime.a", "build/runtime.z")?
+        run_pack("lzfse", "build/runtime_linux.a", "build/runtime_linux.z")?
+        run_checked("clang", [
+            "-arch", "arm64",
+            "-DRUNTIME=build/runtime.z",
+            "-DRUNTIME_LINUX=build/runtime_linux.z",
+            "-c", "tools/inside.S", "-o", "build/inside.o"
+        ])?
+    }
+
+}
+
+fn copy_tree(from: str, to: str) ! Error {
+    fs.create_dir(to)?
+    mut entries = fs.read_dir(from)?
+    entries.sort_by(|a, b| a.name < b.name)
+    for e in entries {
+        let dst = path.join(to, e.name)
+        if e.is_dir {
+            copy_tree(e.path, dst)?
+        } else {
+            fs.copy(e.path, dst)?
+        }
+    }
+
+}
+
+fn library_folder(to: str) ! Error {
+    if fs.exists(to) { fs.remove(to, all: true)? }
+    copy_tree("std", to)?
+
+}
+
+fn pack_text_bundle(paths: [String], base_prefix: str, out_new: str) ! Error {
+    mut buf = List<u8>()
+    for rel in paths {
+        let full = if base_prefix.is_empty() { rel } else { path.join(base_prefix, rel) }
+        let data = fs.read_bytes(full)?
+        let header = f"{rel} {data.len()}\n"
+        for c in header.bytes() { buf.push(c) }
+        for x in data { buf.push(x) }
+        buf.push('\n')
+    }
+    fs.write_bytes(out_new, buf)?
+
+}
+
+fn walk_files_sorted(root: str, ext: str = "") -> List<String> ! Error {
+    mut list = List<String>()
+    for e in fs.walk(root, skip: [])? {
+        if e.is_dir { continue }
+        if e.name.starts_with(".") { continue }
+        if !ext.is_empty() && !e.name.ends_with(ext) { continue }
+        list.push(e.path)
+    }
+    list.sort()
+    Ok(list)
+}
+
+fn library_object() ! Error {
+    fs.create_dir("build")?
+    library_folder("build/std")?
+    let all = walk_files_sorted("build/std", ".rush")?
+    mut rels = List<String>()
+    for p in all {
+        rels.push(p.strip_prefix("build/") ?? p)
+    }
+    pack_text_bundle(rels, "build", "build/library.new")?
+    if !files_same("build/library.new", "build/library.txt")? || is_newer("tools/inside.S", "build/library.o")? || !fs.is_file("build/library.o") {
+        fs.rename("build/library.new", "build/library.txt")?
+        run_pack("lzfse", "build/library.txt", "build/library.z")?
+        run_checked("clang", ["-arch", "arm64", "-DLIBRARY=build/library.z", "-c", "tools/inside.S", "-o", "build/library.o"])?
+    } else {
+        fs.remove("build/library.new")?
+    }
+
+}
+
+fn home_object() ! Error {
+    fs.create_dir("build")?
+    mut paths = List<String>()
+    push_all(mut paths, walk_files_sorted("agent")?)
+    push_all(mut paths, walk_files_sorted("spec/api")?)
+    paths.sort()
+    push_strs(mut paths, ["spec/card.md", "spec/card-library.md", "spec/01-syntax.md"])
+    pack_text_bundle(paths, "", "build/home.new")?
+    if !files_same("build/home.new", "build/home.txt")? || is_newer("tools/inside.S", "build/home.o")? || !fs.is_file("build/home.o") {
+        fs.rename("build/home.new", "build/home.txt")?
+        run_pack("lzfse", "build/home.txt", "build/home.z")?
+        run_checked("clang", ["-arch", "arm64", "-DHOME=build/home.z", "-c", "tools/inside.S", "-o", "build/home.o"])?
+    } else {
+        fs.remove("build/home.new")?
+    }
+
+}
+
+fn snap_source(sets: FileSets) ! Error {
+    fs.create_dir("build")?
+    mut args: List<str> = ["--out", "build/snap_tables.new", "Front,Values", "-va"]
+    for p in sets.base { args.push(p) }
+    for p in sets.front { args.push(p) }
+    run_rush_tool("tools/snapgen.rush", args)?
+    if files_same("build/snap_tables.new", "build/snap_tables.r")? {
+        fs.remove("build/snap_tables.new")?
+    } else {
+        fs.rename("build/snap_tables.new", "build/snap_tables.r")?
+    }
+
+}
+
+fn front_copy() ! Error {
+    fs.create_dir("build")?
+    run_rush_tool("tools/front_copy.rush", ["build/front_copy.r"])
+}
+
+fn server_files() ! Error {
+    home_object()?
+    front_copy()?
+    run_checked("clang", ["-arch", "arm64", "-c", "tools/cell_arm64.S", "-o", "build/cell.o"])
+}
+
+fn build_one_value(rush_bin: str, name: str, define: str, opt: str, algo: str) -> bool ! Error {
+    let new_p = f"build/{name}.new"
+    let bin_p = f"build/{name}.bin"
+    let z_p = f"build/{name}.z"
+    let o_p = f"build/{name}.o"
+    let log_p = f"build/{name}.log"
+    let r = proc.run(rush_bin, ["check", opt, "-o", new_p], timeout: Duration.from_secs(60), check: false)?
+    fs.write_text(log_p, r.stderr)?
+    if r.status != 0 || !fs.is_file(new_p) || fs.size(new_p)? == 0 { return Ok(false) }
+    if !files_same(new_p, bin_p)? || !fs.is_file(o_p) || is_newer("tools/inside.S", o_p)? {
+        fs.rename(new_p, bin_p)?
+        let rb = rush_bin_path()
+        let packer = if fs.is_file(rush_bin) { rush_bin } else { rb }
+        run_checked(packer, ["pack", algo, bin_p, z_p])?
+        run_checked("clang", ["-arch", "arm64", f"-D{define}={z_p}", "-c", "tools/inside.S", "-o", o_p])?
+    } else {
+        fs.remove(new_p)?
+    }
+    Ok(true)
+}
+
+fn build_values(rush_bin: str) -> List<String> ! Error {
+    mut objs = List<String>()
+    if build_one_value(rush_bin, "values", "VALUES", "--constants", "lzfse")? {
+        objs.push("build/values.o")
+    }
+    if build_one_value(rush_bin, "tables", "TABLES", "--tables", "lz4")? {
+        objs.push("build/tables.o")
+    }
+    Ok(objs)
+}
+
+/// Replaces `.long 0x0badXXXX` with `bl _rt_ext_XXXX` byte-for-byte.
+fn patch_seed_asm(src: [u8]) -> List<u8> {
+    let needle = ".long 0x0bad".bytes()
+    let rep_pre = "bl _rt_ext_".bytes()
+    mut out = List<u8>()
+    mut i = 0
+    while i < src.len() {
+        if i + needle.len() <= src.len() && src[i..i + needle.len()] == needle {
+            for c in rep_pre { out.push(c) }
+            i += needle.len()
+            while i < src.len() && is_hex(src[i]) {
+                out.push(src[i])
+                i += 1
+            }
+        } else {
+            out.push(src[i])
+            i += 1
+        }
+    }
+    out
+}
+
+fn rush1_root() -> String {
+    if let Some(r) = env.get("RUSH1") {
+        if !r.is_empty() { return r }
+    }
+    "build/seed"
+}
+
+fn build_target(out: str, files: [String], extra: [String], with_values: bool, nodbg: bool) ! Error {
+    let r1 = rush1_root()
+    let tmp = f"build/tmp_build_{out.replace("/", "_")}"
+    if fs.exists(tmp) { fs.remove(tmp, all: true)? }
+    fs.create_dir(tmp)?
+    if fs.exists(out) { fs.remove(out)? }
+
+    mut all_bytes = List<u8>()
+    for f in files {
+        let data = fs.read_bytes(f)?
+        for x in data { all_bytes.push(x) }
+    }
+    for c in "\nmain()\n".bytes() { all_bytes.push(c) }
+    let all_r = f"{tmp}/all.r"
+    fs.write_bytes(all_r, all_bytes)?
+
+    let seed_bin = f"{r1}/build/rush"
+    let r = proc.run(seed_bin, ["--io", "--status", "--emit-asm", all_r], check: false)?
+    if r.status != 0 {
+        if fs.exists(out) { fs.remove(out)? }
+        fs.remove(tmp, all: true)?
+        eprint(r.stderr, end: "")
+        return Err(Error(f"make.rush: the seed cannot compile {out}", Status(r.status)))
+    }
+    let all_s = f"{tmp}/all.s"
+    fs.write_bytes(all_s, patch_seed_asm(r.stdout.bytes()))?
+    let all_o = f"{tmp}/all.o"
+    run_checked("clang", ["-arch", "arm64", "-c", all_s, "-o", all_o])?
+
+    mut link_args: List<str> = ["-arch", "arm64", all_o, "tools/host_arm64.S", "tools/sha256_arm64.S"]
+    for x in extra { link_args.push(x) }
+    link_args.push(f"{r1}/build/obj/aot_main.o")
+    link_args.push(f"{r1}/build/librush_asm.a")
+    link_args.push("-lcompression")
+    link_args.push("-o")
+    link_args.push(out)
+    run_checked("clang", link_args)?
+
+    if with_values {
+        let more = build_values(out)?
+        if !more.is_empty() {
+            mut relink: List<str> = ["-arch", "arm64", all_o, "tools/host_arm64.S", "tools/sha256_arm64.S"]
+            for x in extra { relink.push(x) }
+            for x in more { relink.push(x) }
+            relink.push(f"{r1}/build/obj/aot_main.o")
+            relink.push(f"{r1}/build/librush_asm.a")
+            relink.push("-lcompression")
+            relink.push("-o")
+            relink.push(out)
+            run_checked("clang", relink)?
+        }
+    }
+
+    if !nodbg {
+        let tail_r = f"{tmp}/tail.r"
+        fs.write_text(tail_r, "main()\n")?
+        let parts_n = match env.get("PARTS") {
+            Some(p) if !p.is_empty() => int.parse(p) ?? 1
+            _ => if all_bytes.len() > 2000000 { 8 } else { 1 }
+        }
+        let all_c = f"{tmp}/all.c"
+        mut sub_args: List<str> = [all_c]
+        for f in files { sub_args.push(f) }
+        sub_args.push(tail_r)
+        // Invoke sub2c.rush with PARTS via env
+        let rb = rush_bin_path()
+        mut sargs: List<str> = []
+        if let Some(s) = env.get("RUSH_STD") {
+            if !s.is_empty() { sargs.push("--std"); sargs.push(s) }
+        }
+        for rt in ["fs.read", "fs.write", "proc", "env"] { sargs.push("--allow"); sargs.push(rt) }
+        sargs.push("tools/sub2c.rush")
+        for a in sub_args { sargs.push(a) }
+        if parts_n > 1 {
+            mut env_args: List<str> = [f"PARTS={parts_n}", rb]
+            for a in sargs { env_args.push(a) }
+            run_checked("env", env_args)?
+        } else {
+            run_checked(rb, sargs)?
+        }
+        mut cflags: List<str> = ["-std=gnu2x", "-g", "-O1", "-fsanitize=address,undefined", "-Wno-everything"]
+        if fs.is_file(all_c) {
+            mut cmd = cflags
+            cmd.push(all_c)
+            cmd.push("tools/host_arm64.S")
+            cmd.push("tools/sha256_arm64.S")
+            for x in extra { cmd.push(x) }
+            cmd.push("-o")
+            cmd.push(f"{out}.dbg")
+            run_checked("clang", cmd)?
+        } else {
+            mut objs = List<String>()
+            for k in 0..parts_n {
+                let cp = f"{all_c}.{k}.c"
+                let op = f"{all_c}.{k}.o"
+                mut cmd = cflags
+                cmd.push("-c")
+                cmd.push(cp)
+                cmd.push("-o")
+                cmd.push(op)
+                run_checked("clang", cmd)?
+                objs.push(op)
+            }
+            mut cmd = cflags
+            for op in objs { cmd.push(op) }
+            cmd.push("tools/host_arm64.S")
+            cmd.push("tools/sha256_arm64.S")
+            for x in extra { cmd.push(x) }
+            cmd.push("-o")
+            cmd.push(f"{out}.dbg")
+            run_checked("clang", cmd)?
+            let _ = proc.run("dsymutil", [f"{out}.dbg"], check: false)?
+        }
+    }
+
+    fs.remove(tmp, all: true)?
+
+}
+
+fn nodbg_env() -> bool {
+    match env.get("NODBG") {
+        Some(v) => !v.is_empty()
+        None => false
+    }
+}
+
+fn runtime_obj_list() -> List<String> ! Error {
+    list_dir_ext("build/runtime", ".o")
+}
+
+fn build_rush(sets: FileSets, nodbg: bool) ! Error {
+    runtime_objects()?
+    library_object()?
+    snap_source(sets)?
+    server_files()?
+    mut files = List<String>()
+    push_all(mut files, sets.whole)
+    push_all(mut files, sets.server)
+    files.push("compiler/probe0.r")
+    push_all(mut files, sets.gpu)
+    files.push("compiler/rush_kernel.r")
+    files.push("compiler/rush_safety.r")
+    files.push("compiler/rush.r")
+    mut extra = runtime_obj_list()?
+    push_strs(mut extra, ["build/inside.o", "build/library.o", "build/home.o", "build/cell.o"])
+    build_target("build/rush", files, extra, true, nodbg)
+}
+
+fn build_rirc(sets: FileSets, nodbg: bool) ! Error {
+    runtime_objects()?
+    mut files = List<String>()
+    push_all(mut files, sets.base)
+    push_all(mut files, sets.ir)
+    push_all(mut files, sets.back)
+    files.push("compiler/rirc.r")
+    mut extra = runtime_obj_list()?
+    extra.push("build/inside.o")
+    build_target("build/rirc", files, extra, false, nodbg)
+}
+
+fn build_opt(sets: FileSets, nodbg: bool) ! Error {
+    mut files: List<String> = [
+        "compiler/base.r", "compiler/rir.r", "compiler/rirtext.r",
+        "compiler/cfg.r", "compiler/host1.r", "compiler/interp.r"
+    ]
+    push_all(mut files, sets.opt)
+    files.push("compiler/tool_opt.r")
+    build_target("build/opt", files, [], false, nodbg)
+}
+
+fn build_interp(nodbg: bool) ! Error {
+    let files: List<String> = [
+        "compiler/base.r", "compiler/rir.r", "compiler/rirtext.r",
+        "compiler/cfg.r", "compiler/host1.r", "compiler/interp.r", "compiler/tool_interp.r"
+    ]
+    build_target("build/interp", files, [], false, nodbg)
+}
+
+fn build_prove(sets: FileSets, nodbg: bool) ! Error {
+    mut files = List<String>()
+    push_all(mut files, sets.base)
+    push_all(mut files, sets.front)
+    files.push("compiler/low_about.r")
+    for p in sets.prove {
+        if !p.contains("oblig_give") { files.push(p) }
+    }
+    files.push("compiler/tool_prove.r")
+    build_target("build/tool_prove", files, [], false, nodbg)
+}
+
+fn build_a64(nodbg: bool) ! Error {
+    let names: [str] = [
+        "base", "rir", "rirtext", "cfg", "obj", "host1",
+        "a64sum", "a64way", "a64pre", "a64enc", "a64mir", "a64cut", "a64sel", "a64int", "a64mem",
+        "a64flt", "a64fun", "a64live", "a64ra", "a64mov", "a64frm", "a64lay", "a64out", "a64emit",
+        "a64", "a64load", "tool_a64"
+    ]
+    mut files = List<String>()
+    for n in names { files.push(f"compiler/{n}.r") }
+    build_target("build/tool_a64", files, ["tools/a64_testrt.S"], false, nodbg)
+}
+
+fn build_x64(sets: FileSets, nodbg: bool) ! Error {
+    run_checked("clang", ["-arch", "x86_64", "-O1", "-mavx2", "tests/x64/loader.c", "-o", "build/x64_loader"])?
+    mut files = List<String>()
+    push_all(mut files, sets.base)
+    push_all(mut files, sets.ir)
+    push_all(mut files, sets.opt)
+    files.push("compiler/interp.r")
+    let names: [str] = [
+        "obj", "a64sum", "a64way", "a64pre", "a64enc", "a64mir", "a64cut", "a64sel", "a64int",
+        "a64mem", "a64flt", "a64fun", "a64live", "a64ra", "a64mov", "a64frm", "a64lay", "a64out",
+        "a64emit", "a64",
+        "x64enc", "x64mir", "x64sel", "x64int", "x64mem", "x64flt", "x64vec", "x64fun", "x64live",
+        "x64ra", "x64mov", "x64frm", "x64lay", "x64out", "x64emit", "x64", "tool_x64"
+    ]
+    for n in names { files.push(f"compiler/{n}.r") }
+    build_target("build/tool_x64", files, [], false, nodbg)
+}
+
+fn build_mcp(sets: FileSets, nodbg: bool) ! Error {
+    runtime_objects()?
+    library_object()?
+    snap_source(sets)?
+    front_copy()?
+    run_checked("clang", ["-arch", "arm64", "-c", "tools/cell_arm64.S", "-o", "build/cell.o"])?
+    mut files = List<String>()
+    push_all(mut files, sets.whole)
+    push_all(mut files, sets.server)
+    files.push("compiler/probe0.r")
+    files.push("compiler/mcpalone.r")
+    mut extra = runtime_obj_list()?
+    push_strs(mut extra, ["build/inside.o", "build/library.o", "build/cell.o"])
+    build_target("build/rush-mcp", files, extra, false, nodbg)
+}
+
+fn build_self(sets: FileSets, folder: str, kind: str) ! Error {
+    if folder.is_empty() || fs.exists(folder) {
+        return Err(Error("usage: make.rush self NEWFOLDER [rush|rirc|rushc]", Format))
+    }
+    snap_source(sets)?
+    fs.create_dir(folder)?
+    copy_tree("std", path.join(folder, "std"))?
+    fs.copy("compiler/self/host2.rush", path.join(folder, "std/core/host2.rush"))?
+    mut files = List<String>()
+    if kind == "rush" {
+        push_all(mut files, sets.base)
+        push_all(mut files, sets.front)
+        push_all(mut files, sets.ir)
+        push_all(mut files, sets.memory)
+        push_all(mut files, sets.prove)
+        push_all(mut files, sets.lower)
+        push_all(mut files, sets.back)
+        push_strs(mut files, ["compiler/schema.r", "compiler/rights.r"])
+        push_all(mut files, sets.snap)
+        files.push("compiler/job.r")
+        push_all(mut files, sets.gpu)
+        push_strs(mut files, ["compiler/rush_kernel.r", "compiler/rush_safety.r", "compiler/rush.r"])
+    } else if kind == "rirc" {
+        push_all(mut files, sets.base)
+        push_all(mut files, sets.ir)
+        push_all(mut files, sets.back)
+        files.push("compiler/rirc.r")
+    } else if kind == "rushc" {
+        push_all(mut files, sets.base)
+        push_all(mut files, sets.front)
+        push_all(mut files, sets.ir)
+        push_all(mut files, sets.memory)
+        push_strs(mut files, ["compiler/opt_fold.r", "compiler/interp.r"])
+        push_all(mut files, sets.prove)
+        push_all(mut files, sets.lower)
+        files.push("compiler/rushc.r")
+    } else {
+        return Err(Error("make.rush self: rush, rirc or rushc", Format))
+    }
+    if kind != "rushc" {
+        runtime_objects()?
+        library_object()?
+        let inside_dir = path.join(folder, "c/inside")
+        fs.create_dir(inside_dir)?
+        fs.copy("build/runtime.a", path.join(inside_dir, "runtime.a"))?
+        fs.copy("build/library.txt", path.join(inside_dir, "library.txt"))?
+        if fs.is_file("build/values.bin") {
+            fs.copy("build/values.bin", path.join(inside_dir, "values.bin"))?
+        } else {
+            fs.write_text(path.join(inside_dir, "values.bin"), "")?
+        }
+    }
+    mut args: List<str> = [path.join(folder, "c")]
+    for f in files { args.push(f) }
+    run_rush_tool("tools/self.rush", args)
+}
+
+fn main() ! Error {
+    fs.create_dir("build")?
+    let args = env.args()
+    let cmd = if args.is_empty() { "rush" } else { args[0] }
+    let nodbg = nodbg_env()
+    let sets = load_sets()?
+    match cmd {
+        "rush" => build_rush(sets, nodbg)?
+        "rirc" => build_rirc(sets, nodbg)?
+        "opt" => build_opt(sets, nodbg)?
+        "interp" => build_interp(nodbg)?
+        "prove" => build_prove(sets, nodbg)?
+        "a64" => build_a64(nodbg)?
+        "x64" => build_x64(sets, nodbg)?
+        "mcp" => build_mcp(sets, nodbg)?
+        "all" => {
+            build_rush(sets, nodbg)?
+            build_rirc(sets, nodbg)?
+            build_opt(sets, nodbg)?
+            build_interp(nodbg)?
+            build_prove(sets, nodbg)?
+            build_a64(nodbg)?
+            build_x64(sets, nodbg)?
+            build_mcp(sets, nodbg)?
+        }
+        "runtime" => runtime_objects()?
+        "library" => library_object()?
+        "library-folder" => {
+            if args.len() < 2 { return Err(Error("usage: make.rush library-folder DIR", Format)) }
+            library_folder(args[1])?
+        }
+        "home" => home_object()?
+        "snap" => snap_source(sets)?
+        "front-copy" => front_copy()?
+        "values" => {
+            if args.len() < 2 { return Err(Error("usage: make.rush values RUSH_BIN", Format)) }
+            let objs = build_values(args[1])?
+            if !objs.is_empty() { print(objs.join(" ")) }
+        }
+        "self" => {
+            if args.len() < 2 { return Err(Error("usage: make.rush self NEWFOLDER [rush|rirc|rushc]", Format)) }
+            let kind = if args.len() >= 3 { args[2] } else { "rush" }
+            build_self(sets, args[1], kind)?
+        }
+        "custom" => {
+            if args.len() < 2 { return Err(Error("usage: make.rush custom OUT [--extra \"...\"] [--nodbg] [--values] -- FILE.r...", Format)) }
+            let out = args[1]
+            mut extra = List<String>()
+            if let Some(ev) = env.get("EXTRA") {
+                for w in ev.split_whitespace() { extra.push(w) }
+            }
+            mut c_nodbg = nodbg
+            mut c_values = false
+            mut files = List<String>()
+            mut i = 2
+            mut in_files = false
+            while i < args.len() {
+                if in_files {
+                    files.push(args[i])
+                    i += 1
+                } else if args[i] == "--" {
+                    in_files = true
+                    i += 1
+                } else if args[i] == "--extra" && i + 1 < args.len() {
+                    for w in args[i + 1].split_whitespace() { extra.push(w) }
+                    i += 2
+                } else if args[i] == "--nodbg" {
+                    c_nodbg = true
+                    i += 1
+                } else if args[i] == "--values" {
+                    c_values = true
+                    i += 1
+                } else {
+                    files.push(args[i])
+                    i += 1
+                }
+            }
+            build_target(out, files, extra, c_values, c_nodbg)?
+        }
+        _ => {
+            eprint(f"make.rush: unknown command '{cmd}'")
+            exit(2)
+        }
+    }
+
+}

@@ -1,0 +1,67 @@
+//! text.rush [MODULE...]: std/base64, bytes, url, json, csv, toml, html, cli, diff, regex, cbor, yaml
+//! and the other text formats as machine code (or on the reference model with MODEL=1).
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/std/text")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn last_line(text: str) -> String {
+    let ls = text.trim_end().split('\n')
+    if ls.is_empty() { "" } else { ls[^1].to_string() }
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    let mem = env.get("RUSH_MEMORY_MB") ?? "2048"
+    let model = !(env.get("MODEL") ?? "").is_empty()
+    let count = env.get("COUNT") ?? "60"
+    let seed = env.get("SEED") ?? "1"
+    let run_str = f"{rush} run --std {path.join(root, "std")}"
+
+    let args = env.args()
+    mut mods = List<str>()
+    if !args.is_empty() {
+        for a in args { mods.push(a) }
+    } else {
+        mods = ["base64", "bytes", "url", "json", "csv", "toml", "html", "cli", "diff", "regex", "cbor", "yaml"]
+    }
+
+    mut all = 0
+    for m in mods {
+        let (a_ok, a_txt) = if model {
+            let r1 = proc.run("env", [f"RUSH_MEMORY_MB={mem}", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/onmodel.rush", "examples", m, "--time", "200"], dir: root, check: false)?
+            let r2 = proc.run("env", [f"RUSH_MEMORY_MB={mem}", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/onmodel.rush", "test", f"std/{m}.rush", "--time", "200"], dir: root, check: false)?
+            (r1.status == 0 && r2.status == 0, r1.stdout + r1.stderr + r2.stdout + r2.stderr)
+        } else {
+            let r = proc.run("env", [f"RUSH_MEMORY_MB={mem}", f"RUSH={rush}", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/native.rush", m], dir: root, check: false)?
+            (r.status == 0, r.stdout + r.stderr)
+        }
+        mut c_env: List<str> = [f"RUSH_MEMORY_MB={mem}"]
+        if !model { c_env.push(f"RUSH={run_str}") }
+        for x in ["nice", "-n", "15", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", f"tests/std/text/check_{m}.rush", count, seed] { c_env.push(x) }
+        let cr = proc.run("env", c_env, dir: root, check: false)?
+        let c_txt = cr.stdout + cr.stderr
+        if a_ok && cr.status == 0 {
+            print(f"text: {last_line(a_txt)}; {last_line(c_txt)}")
+        } else {
+            print(a_txt + c_txt, end: "")
+            print(f"text: {m} FAILED")
+            all = 1
+        }
+    }
+    if all != 0 { exit(all) }
+}

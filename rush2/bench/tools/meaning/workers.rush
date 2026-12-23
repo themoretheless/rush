@@ -1,0 +1,105 @@
+//! Jobs in a few worker tasks/processes with timeouts and cleanup.
+//! Uses Rush 2's `spawn` + `Channel` for ordering and `proc.run(..., timeout: ...)` for isolated child execution.
+
+pub const DEFAULT_WORKERS: int = 2
+
+pub struct JobCmd {
+    pub program: String,
+    pub args: List<String>,
+    pub label: String,
+}
+
+pub struct JobResult {
+    pub index: int,
+    pub ok: bool,
+    pub timed_out: bool,
+    pub stdout: String,
+    pub stderr: String,
+    pub status: int,
+    pub error: String,
+}
+
+/// Runs `jobs` across up to `count` concurrent worker tasks, returning results in job order.
+/// Each job runs as an isolated subprocess via `proc.run` with `timeout`, which kills the
+/// subprocess's whole process group on timeout or cancellation.
+pub fn run_jobs(jobs: [JobCmd], limit_secs: f64 = 60.0, count: int = DEFAULT_WORKERS) -> List<JobResult> {
+    let n = jobs.len()
+    if n == 0 { return List<JobResult>() }
+    let wcount = if count < 1 { 1 } else if count > n { n } else { count }
+    let in_ch = Channel<int>(capacity: n)
+    let out_ch = Channel<JobResult>(capacity: n)
+    for i in 0..n { in_ch.send(i) }
+    in_ch.close()
+    mut tasks = List<Task<int>>()
+    let timeout_d = Duration.from_secs(limit_secs)
+    for _ in 0..wcount {
+        let jobs_snap = jobs
+        let t = spawn {
+            while let Some(idx) = in_ch.recv() {
+                let job = jobs_snap[idx]
+                let res = proc.run(job.program, job.args, timeout: Some(timeout_d), check: false)
+                match res {
+                    Ok(out) => {
+                        out_ch.send(JobResult(
+                            index: idx, ok: out.status == 0, timed_out: false,
+                            stdout: out.stdout, stderr: out.stderr, status: out.status, error: String.new(),
+                        ))
+                    }
+                    Err(e) => {
+                        let is_to = e.kind == Timeout
+                        let msg = if is_to {
+                            String.from(f"more than {int(limit_secs)} s of wall time")
+                        } else {
+                            String.from(e.text)
+                        }
+                        out_ch.send(JobResult(
+                            index: idx, ok: false, timed_out: is_to,
+                            stdout: String.new(), stderr: String.new(), status: -1, error: msg,
+                        ))
+                    }
+                }
+            }
+            0
+        }
+        tasks.push(t)
+    }
+    mut results = List<JobResult>()
+    for _ in 0..n {
+        if let Some(r) = out_ch.recv() {
+            results.push(r)
+        }
+    }
+    while let Some(t) = tasks.pop() { let _ = t.join() }
+    results.sort_by_key(|r| r.index)
+    results
+}
+
+/// Runs in-process jobs across `count` concurrent worker tasks, returning results in order.
+pub fn run_inline<T, R>(jobs: [T], work: dyn fn(T) -> R, count: int = DEFAULT_WORKERS) -> List<R> {
+    let n = jobs.len()
+    if n == 0 { return List<R>() }
+    let wcount = if count < 1 { 1 } else if count > n { n } else { count }
+    let in_ch = Channel<int>(capacity: n)
+    let out_ch = Channel<(int, R)>(capacity: n)
+    for i in 0..n { in_ch.send(i) }
+    in_ch.close()
+    mut tasks = List<Task<int>>()
+    for _ in 0..wcount {
+        let t = spawn {
+            while let Some(idx) = in_ch.recv() {
+                out_ch.send((idx, work(jobs[idx])))
+            }
+            0
+        }
+        tasks.push(t)
+    }
+    mut pairs = List<(int, R)>()
+    for _ in 0..n {
+        if let Some(p) = out_ch.recv() { pairs.push(p) }
+    }
+    while let Some(t) = tasks.pop() { let _ = t.join() }
+    pairs.sort_by_key(|p| p.0)
+    mut out = List<R>()
+    for p in pairs { out.push(p.1) }
+    out
+}

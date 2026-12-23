@@ -1,0 +1,276 @@
+//! unicode.rush UCD_DIR [VERSION] > std/core/unicode.rush
+//! Generates the Unicode character tables from standard Unicode Character Database text files
+//! (`UnicodeData.txt` and optionally `DerivedCoreProperties.txt` inside UCD_DIR).
+//!
+//! A table is a text of numbers: five bits in each character, the lowest first, 32 is added when more follow.
+//! `sets` holds the positions where a set of characters begins and ends in turn, each as the distance from the one before.
+//! `cases` holds ranges of characters that are equally far away from their other form: distance from the end of the last range,
+//! count, step, way * 2 + (1 for minus).
+
+const N: int = 0x110000
+
+fn parse_hex(s: str) -> int? {
+    let t = s.trim()
+    if t.is_empty() { return None }
+    mut v = 0
+    for c in t.bytes() {
+        let d = if c >= '0' && c <= '9' {
+            int(c - '0')
+        } else if c >= 'a' && c <= 'f' {
+            int(c - 'a') + 10
+        } else if c >= 'A' && c <= 'F' {
+            int(c - 'A') + 10
+        } else {
+            return None
+        }
+        v = (v << 4) + d
+    }
+    Some(v)
+}
+
+fn encode_number(v_in: int, mut out: List<u8>) {
+    mut v = v_in
+    loop {
+        let d = v & 31
+        v >>= 5
+        let c = 48 + d + (if v > 0 { 32 } else { 0 })
+        out.push(u8(if c >= 92 { c + 1 } else { c }))
+        if v == 0 { return }
+    }
+}
+
+fn encode_sets(flags: [bool]) -> (int, String) {
+    mut ends = List<int>()
+    mut inside = false
+    for i in 128..(N + 1) {
+        let now = i < N && !(i >= 0xD800 && i < 0xE000) && flags[i]
+        if now != inside {
+            ends.push(i)
+            inside = now
+        }
+    }
+    mut last = 0
+    mut out = List<u8>()
+    for e in ends {
+        encode_number(e - last, mut out)
+        last = e
+    }
+    (ends.len(), str.from_utf8_lossy(out))
+}
+
+fn encode_cases(m: Map<int, int>) -> (int, String) {
+    mut keys = List<int>()
+    for (k, _) in m { keys.push(k) }
+    keys.sort()
+    mut out = List<u8>()
+    mut count = 0
+    mut last = 0
+    mut i = 0
+    while i < keys.len() {
+        mut best_n = 1
+        mut best_step = 1
+        let base_diff = m[keys[i]] - keys[i]
+        for step in [1, 2] {
+            mut j = i
+            while j + 1 < keys.len() && keys[j + 1] == keys[j] + step && m[keys[j + 1]] - keys[j + 1] == base_diff {
+                j += 1
+            }
+            if j - i + 1 > best_n {
+                best_n = j - i + 1
+                best_step = step
+            }
+        }
+        let way = base_diff
+        encode_number(keys[i] - last, mut out)
+        encode_number(best_n, mut out)
+        encode_number(best_step, mut out)
+        encode_number(if way > 0 { way * 2 } else { -way * 2 + 1 }, mut out)
+        last = keys[i + best_n - 1]
+        i += best_n
+        count += 1
+    }
+    (count, str.from_utf8_lossy(out))
+}
+
+fn print_table(name: str, kind: str, count: int, text: str, doc: str) {
+    let maker = if kind == "u32" { "spread" } else { "ranges" }
+    print(f"/// {doc}")
+    print(f"pub const {name}: [{kind}; {count}] = {maker}(\"{text}\")")
+}
+
+fn mark_range(start: int, end: int, cat: str, num_nonempty: bool, mut alpha: [bool], mut numeric: [bool], mut punct: [bool], mut is_up: [bool], mut is_lo: [bool]) {
+    let first = if !cat.is_empty() { cat.byte_at(0) } else { 0 }
+    let a = first == 'L'
+    let p = first == 'P'
+    let nu = first == 'N' || num_nonempty
+    let up = cat == "Lu"
+    let lo = cat == "Ll"
+    let hi = end.min(N - 1)
+    for cp in start.max(0)..(hi + 1) {
+        if cp >= 0xD800 && cp < 0xE000 { continue }
+        if a { alpha[cp] = true }
+        if p { punct[cp] = true }
+        if nu { numeric[cp] = true }
+        if up { is_up[cp] = true }
+        if lo { is_lo[cp] = true }
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: unicode.rush UCD_DIR [VERSION] > std/core/unicode.rush")
+        eprint("  UCD_DIR must contain UnicodeData.txt (and optionally DerivedCoreProperties.txt)")
+        exit(2)
+    }
+    let ucd_dir = args[0]
+    mut version = if args.len() > 1 { String.from(args[1]) } else { String.from("unknown") }
+
+    let data_path = path.join(ucd_dir, "UnicodeData.txt")
+    let data = fs.read_text(data_path)?
+
+    mut alpha = [false; N]
+    mut numeric = [false; N]
+    mut punct = [false; N]
+    mut is_up = [false; N]
+    mut is_lo = [false; N]
+    mut up_map = Map<int, int>()
+    mut low_map = Map<int, int>()
+
+    mut range_start = -1
+    for line in data.lines() {
+        if line.is_empty() || line.starts_with("#") { continue }
+        let fields = line.split(";").collect()
+        if fields.len() < 15 { continue }
+        let Some(cp) = parse_hex(fields[0]) else { continue }
+        if cp >= N { continue }
+        let name = fields[1]
+        let cat = fields[2]
+        let num_nonempty = !fields[6].is_empty() || !fields[7].is_empty() || !fields[8].is_empty()
+        if name.ends_with(", First>") {
+            range_start = cp
+            continue
+        }
+        if name.ends_with(", Last>") && range_start >= 0 {
+            mark_range(range_start, cp, cat, num_nonempty, mut alpha, mut numeric, mut punct, mut is_up, mut is_lo)
+            range_start = -1
+            continue
+        }
+        mark_range(cp, cp, cat, num_nonempty, mut alpha, mut numeric, mut punct, mut is_up, mut is_lo)
+        if cp >= 128 && !(cp >= 0xD800 && cp < 0xE000) {
+            if let Some(u) = parse_hex(fields[12]) {
+                if u != cp { up_map[cp] = u }
+            }
+            if let Some(l) = parse_hex(fields[13]) {
+                if l != cp { low_map[cp] = l }
+            }
+        }
+    }
+
+    // Refine Alphabetic using DerivedCoreProperties.txt when present
+    let dcp_path = path.join(ucd_dir, "DerivedCoreProperties.txt")
+    if fs.exists(dcp_path) {
+        let dcp = fs.read_text(dcp_path)?
+        let ver_re = re(r"^# DerivedCoreProperties-([0-9.]+)\.txt")
+        mut saw_alpha = false
+        for line in dcp.lines() {
+            if args.len() <= 1 {
+                if let Some(m) = ver_re.find(line) {
+                    version = String.from(m.groups[0] ?? version)
+                }
+            }
+            if line.contains("; Alphabetic ") {
+                if !saw_alpha {
+                    for i in 0..N { alpha[i] = false }
+                    saw_alpha = true
+                }
+                let lhs = match line.split_once(";") {
+                    Some((a, _)) => a.trim()
+                    None => ""
+                }
+                match lhs.split_once("..") {
+                    Some((s, e)) => {
+                        if let (Some(a), Some(b)) = (parse_hex(s), parse_hex(e)) {
+                            for cp in a.max(0)..(b.min(N - 1) + 1) {
+                                if !(cp >= 0xD800 && cp < 0xE000) { alpha[cp] = true }
+                            }
+                        }
+                    }
+                    None => {
+                        if let Some(cp) = parse_hex(lhs) {
+                            if cp < N && !(cp >= 0xD800 && cp < 0xE000) { alpha[cp] = true }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mut upper_odd = [false; N]
+    mut lower_odd = [false; N]
+    for i in 128..N {
+        if i >= 0xD800 && i < 0xE000 { continue }
+        upper_odd[i] = is_up[i] != low_map.contains(i)
+        lower_odd[i] = is_lo[i] != up_map.contains(i)
+    }
+
+    print(f"//! Characters beyond ASCII, Unicode {version}. Written by tools/unicode.rush, which explains the texts; they become tables while a program is")
+    print("//! compiled that needs them")
+    print("")
+    print("/// Characters that are equally far away from their other form")
+    print("pub struct CaseRange { from: u32, to: u32, step: u32, way: i32 }")
+    print("/// The other form of c, c itself when there is none")
+    print("pub fn other_case(table: [CaseRange], c: u32) -> u32 {")
+    print("    let i = table.partition_point(|r| r.to < c)")
+    print("    if i < table.len() && table[i].from <= c && (c - table[i].from) % table[i].step == 0 { u32.wrapping(int(c) + table[i].way) } else { c }")
+    print("}")
+    print("/// Does c stand between a beginning and an end?")
+    print("pub fn is_in(table: [u32], c: u32) -> bool { table.partition_point(|x| x <= c) % 2 == 1 }")
+    print("")
+    print("/// The next number of a table, and the position behind it")
+    print("fn number(s: str, at: int) -> (int, int) {")
+    print("    mut (v, shift, i) = (0, 0, at)")
+    print("    loop {")
+    print("        let b = int(s.byte_at(i))")
+    print("        let d = if b > 92 { b - 49 } else { b - 48 }")
+    print("        v += (d & 31) << shift")
+    print("        shift += 5")
+    print("        i += 1")
+    print("        if d < 32 { return (v, i) }")
+    print("    }")
+    print("}")
+    print("@comptime fn spread<n>(s: str) -> [u32; n] {")
+    print("    mut (out, last, at) = ([u32(0); n], 0, 0)")
+    print("    for i in 0..n { let (d, next) = number(s, at); last += d; at = next; out[i] = u32(last) }")
+    print("    out")
+    print("}")
+    print("@comptime fn ranges<n>(s: str) -> [CaseRange; n] {")
+    print("    mut (out, last, at) = ([CaseRange(0, 0, 1, 0); n], 0, 0)")
+    print("    for i in 0..n {")
+    print("        let (gap, a) = number(s, at)")
+    print("        let (count, b) = number(s, a)")
+    print("        let (step, c) = number(s, b)")
+    print("        let (way, next) = number(s, c)")
+    print("        at = next")
+    print("        last += gap + (count - 1) * step")
+    print("        out[i] = CaseRange(u32(last - (count - 1) * step), u32(last), u32(step), i32(if way % 2 == 0 { way / 2 } else { -(way / 2) }))")
+    print("    }")
+    print("    out")
+    print("}")
+    print("")
+
+    let (ac, at) = encode_sets(alpha)
+    print_table("ALPHABETIC", "u32", ac, at, "Letters")
+    let (nc, nt) = encode_sets(numeric)
+    print_table("NUMERIC", "u32", nc, nt, "Digits and other signs for numbers")
+    let (pc, pt) = encode_sets(punct)
+    print_table("PUNCTUATION", "u32", pc, pt, "Punctuation")
+    let (uoc, uot) = encode_sets(upper_odd)
+    print_table("UPPER_ODD", "u32", uoc, uot, "Capitals without a small form, and what has a small form but is no capital")
+    let (loc, lot) = encode_sets(lower_odd)
+    print_table("LOWER_ODD", "u32", loc, lot, "Small letters without a capital, and what has a capital but is no small letter")
+    let (tuc, tut) = encode_cases(up_map)
+    print_table("TO_UPPER", "CaseRange", tuc, tut, "From small letters to capitals")
+    let (tlc, tlt) = encode_cases(low_map)
+    print_table("TO_LOWER", "CaseRange", tlc, tlt, "From capitals to small letters")
+}

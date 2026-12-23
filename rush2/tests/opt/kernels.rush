@@ -1,0 +1,201 @@
+//! kernels.rush [TOOL]   the programs of tests/opt/kernels, written in C.
+//!   1. Translated to RIR as clang -O1 sees them before its own optimiser, once more with checks as a front end makes them,
+//!      and as clang -O2 leaves them; all three go through TOOL and the interpreter and have to print what the machine prints.
+//!   2. A line for every function: instructions the program executes, ours against clang -O2 behind which TOOL has cleaned up.
+//! Results in build/kernels. NAMES="nbody sha" takes only these.
+
+struct Row {
+    kernel: String
+    func: String
+    ours: int
+    clang_n: int
+    ratio: f64
+    loads_o: int
+    loads_c: int
+    stores_o: int
+    stores_c: int
+    branch_o: int
+    branch_c: int
+}
+
+fn find_root() -> String {
+    let cwd = env.current_dir()
+    if fs.is_file(path.join(cwd, "tests/opt/print.c")) {
+        return cwd
+    }
+    if fs.is_file(path.join(cwd, "print.c")) {
+        return path.parent(path.parent(cwd))
+    }
+    cwd
+}
+
+fn run_one(root: str, tool: str, dir: str, n: str) -> List<String> {
+    mut errs: List<String> = []
+    let c = path.join(root, f"tests/opt/kernels/{n}.c")
+    let print_c = path.join(root, "tests/opt/print.c")
+    let exe = path.join(dir, f"{n}.exe")
+    let r_clang = proc.run("clang", ["-O1", "-o", exe, c, print_c], check: false)
+    let ok_clang = match r_clang {
+        Ok(o) => o.status == 0
+        Err(_) => false
+    }
+    if !ok_clang {
+        errs.push(f"{n}: clang failed")
+        return errs
+    }
+    let want_out = match proc.run(exe, [], check: false) {
+        Ok(o) => {
+            if o.status != 0 {
+                errs.push(f"{n}: exe failed")
+                return errs
+            }
+            o.stdout
+        }
+        Err(_) => {
+            errs.push(f"{n}: exe failed")
+            return errs
+        }
+    }
+    let _ = fs.write_text(path.join(dir, f"{n}.want"), want_out)
+
+    let rush_bin = path.join(root, "build/rush")
+    let c2rir = path.join(root, "tests/opt/c2rir.rush")
+    let variants: [(str, [str])] = [
+        ("", [c2rir, c]),
+        (".chk", [c2rir, "--checked", c]),
+        (".o2", [c2rir, "--clang", c]),
+    ]
+    for (suffix, args) in variants {
+        let rir_path = path.join(dir, f"{n}{suffix}.rir")
+        match proc.run(rush_bin, args, check: false) {
+            Ok(o) => {
+                if o.status != 0 {
+                    errs.push(f"{n}{suffix}: c2rir failed")
+                    return errs
+                }
+                let _ = fs.write_text(rir_path, o.stdout)
+            }
+            Err(e) => {
+                errs.push(f"{n}{suffix}: c2rir error: {e}")
+                return errs
+            }
+        }
+        let got_path = path.join(dir, f"{n}{suffix}.got")
+        let tool_out = match proc.run(tool, ["run", rir_path, "--strict"], check: false) {
+            Ok(o) => o.stdout + o.stderr
+            Err(e) => f"error: {e}\n"
+        }
+        mut filtered: List<str> = []
+        for line in tool_out.split("\n") {
+            if !line.starts_with("= 0") { filtered.push(line) }
+        }
+        let got = filtered.join("\n")
+        let _ = fs.write_text(got_path, got)
+        if got != want_out {
+            errs.push(f"{n}{suffix}: DIFFERENT OUTPUT")
+        }
+    }
+    if let Ok(o) = proc.run(tool, ["count", path.join(dir, f"{n}.rir")], check: false) {
+        let _ = fs.write_text(path.join(dir, f"{n}.ours"), o.stdout)
+    }
+    if let Ok(o) = proc.run(tool, ["count", path.join(dir, f"{n}.o2.rir")], check: false) {
+        let _ = fs.write_text(path.join(dir, f"{n}.clang"), o.stdout)
+    }
+    errs
+}
+
+fn parse_count_line(line: str) -> List<String> {
+    mut out: List<String> = []
+    for p in line.split_whitespace() { out.push(p) }
+    out
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let args = env.args()
+    let tool = if args.is_empty() { path.join(root, "build/opt") } else { args[0] }
+    let dir = path.join(root, "build/kernels")
+    fs.create_dir(dir)?
+
+    mut names: List<String> = []
+    if let Some(env_names) = env.get("NAMES") {
+        for n in env_names.split_whitespace() { names.push(n) }
+    }
+    if names.is_empty() {
+        let kdir = path.join(root, "tests/opt/kernels")
+        for entry in fs.read_dir(kdir)? {
+            if entry.name.ends_with(".c") {
+                names.push(entry.name[..(entry.name.len() - 2)])
+            }
+        }
+        names.sort()
+    }
+
+    mut all_errs: List<String> = []
+    mut tasks: List<Task<List<String>>> = []
+    for n in names {
+        let r = root
+        let t = tool
+        let d = dir
+        let name = n
+        tasks.push(spawn run_one(r, t, d, name))
+        if tasks.len() >= 4 {
+            for tk in tasks {
+                for e in tk.join() { all_errs.push(e) }
+            }
+            tasks = []
+        }
+    }
+    for tk in tasks {
+        for e in tk.join() { all_errs.push(e) }
+    }
+    for e in all_errs { print(e) }
+    let _ = fs.write_text(path.join(dir, "log"), if all_errs.is_empty() { "" } else { all_errs.join("\n") + "\n" })
+
+    mut table_lines: List<String> = []
+    print(f"{"kernel":<10} {"function":<13} {"ours":>8} {"clang":>8} {"ratio":>6} | {"loads":>6} {"clang":>6} | {"stores":>6} {"clang":>6} | {"branch":>6} {"clang":>6}")
+    mut log_sum = 0.0
+    mut count = 0
+    for n in names {
+        let ours_txt = fs.read_text(path.join(dir, f"{n}.ours")) ?? ""
+        let clang_txt = fs.read_text(path.join(dir, f"{n}.clang")) ?? ""
+        mut ours_map = Map<str, List<String>>()
+        for line in ours_txt.lines() {
+            let cols = parse_count_line(line)
+            if cols.len() >= 6 { ours_map[cols[0]] = cols }
+        }
+        for line in clang_txt.lines() {
+            let c = parse_count_line(line)
+            if c.len() < 6 { continue }
+            let fn_name = c[0]
+            if fn_name == "main" { continue }
+            if let Some(o) = ours_map.get(fn_name) {
+                let oc = int.parse(o[2]) ?? 0
+                let cc = int.parse(c[2]) ?? 0
+                let denom = if cc != 0 { cc } else { 1 }
+                let ratio = f64(oc) / f64(denom)
+                let ol = int.parse(o[3]) ?? 0
+                let cl = int.parse(c[3]) ?? 0
+                let os_ = int.parse(o[4]) ?? 0
+                let cs = int.parse(c[4]) ?? 0
+                let ob = int.parse(o[5]) ?? 0
+                let cb = int.parse(c[5]) ?? 0
+                let row = f"{n:<10} {fn_name:<13} {oc:>8} {cc:>8} {ratio:>6.2} | {ol:>6} {cl:>6} | {os_:>6} {cs:>6} | {ob:>6} {cb:>6}"
+                print(row)
+                table_lines.push(row)
+                if ratio > 0.0 {
+                    log_sum += ratio.ln()
+                    count += 1
+                }
+            }
+        }
+    }
+    let _ = fs.write_text(path.join(dir, "table"), if table_lines.is_empty() { "" } else { table_lines.join("\n") + "\n" })
+    if count > 0 {
+        let mean = (log_sum / f64(count)).exp()
+        print(f"{count} functions, mean ratio {mean:.3}")
+    }
+    if !all_errs.is_empty() {
+        return Err(f"{all_errs.len()} kernel check(s) failed")
+    }
+}

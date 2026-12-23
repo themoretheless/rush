@@ -1,0 +1,183 @@
+//! examples.rush [MODULE...]   takes the examples out of the documentation comments of std/*.rush, a program for each.
+//! They run on the reference model (onmodel.rush) or via `build/rush` in a folder of their own.
+
+const MINE: [str] = ["duration", "path", "url", "civil", "wire", "time", "fs", "term", "env", "cli", "proc", "entropy", "log", "net", "http", "sql"]
+
+struct ExampleItem {
+    mod_name: String
+    name: String
+    line: int
+    text: String?
+}
+
+fn find_root() -> String {
+    let cwd = env.current_dir()
+    if fs.is_dir(path.join(cwd, "std")) && fs.is_dir(path.join(cwd, "tests/sys")) { return cwd }
+    if fs.is_file(path.join(cwd, "examples.rush")) { return path.parent(path.parent(cwd)) }
+    cwd
+}
+
+fn file_of(root: str, name: str) -> String {
+    let rel = match name {
+        "duration" => "core/duration"
+        "wire" => "http/wire"
+        _ => name
+    }
+    path.join(root, f"std/{rel}.rush")
+}
+
+fn read_examples(mod_name: str, file_path: str) -> List<ExampleItem> ! Error {
+    let content = fs.read_text(file_path)?
+    let owner_rx = Regex.new(r"^(?:pub )?(?:struct|enum) (\w+)|^impl(?:<.*?>)? (?:\w+(?:<.*?>)? for )?(\w+)|^(?:pub )?trait (\w+)")?
+    let attr_rx = Regex.new(r"^(?:@\w+(?:\([^)]*\))? )+")?
+    let decl_rx = Regex.new(r"^pub (?:fn|struct|enum) (\w+)")?
+    let trait_fn_rx = Regex.new(r"^fn (\w+).*\{")?
+    mut out: List<ExampleItem> = []
+    mut doc: List<(int, String)> = []
+    mut cur_lines: List<String>? = None
+    mut cur_start = 0
+    mut owner = ""
+    mut is_trait = false
+    for (idx, l) in content.split("\n").enumerate() {
+        let line_no = idx + 1
+        let s = l.trim()
+        if let Some(m) = owner_rx.find(l) {
+            let g0 = m.groups[0]
+            let g1 = m.groups[1]
+            let g2 = m.groups[2]
+            let nm = g0 ?? g1 ?? g2 ?? ""
+            owner = f"{nm}."
+            is_trait = g2.is_some()
+        }
+        if l.starts_with("}") {
+            owner = ""
+            is_trait = false
+        }
+        if s.starts_with("///") {
+            let after = s[3..]
+            let t = if after.starts_with(" ") { after[1..] } else { after }
+            if t.trim() == "```" {
+                match cur_lines {
+                    None => {
+                        cur_lines = Some([])
+                        cur_start = line_no + 1
+                    }
+                    Some(lines) => {
+                        doc.push((cur_start, lines.join("\n")))
+                        cur_lines = None
+                    }
+                }
+            } else if let Some(lines) = cur_lines {
+                mut next = lines
+                next.push(t)
+                cur_lines = Some(next)
+            }
+            continue
+        }
+        mut l_eff = l
+        mut s_eff = s
+        if let Some(cm) = attr_rx.find(s) {
+            let rest = s[cm.end..]
+            if rest.starts_with("pub ") {
+                if let Some(pos) = l.find(cm.text) {
+                    l_eff = l[0..pos] + l[(pos + cm.end)..]
+                }
+                s_eff = rest
+            }
+        }
+        let g_pub = decl_rx.find(s_eff)
+        let g_tr = if is_trait { trait_fn_rx.find(s_eff) } else { None }
+        let matched = if g_pub.is_some() { g_pub } else { g_tr }
+        if let Some(gm) = matched {
+            let raw_nm = gm.groups[0] ?? ""
+            let nm = if s_eff.starts_with("pub struct") || s_eff.starts_with("pub enum") || l_eff.starts_with("pub fn") {
+                raw_nm
+            } else {
+                f"{owner}{raw_nm}"
+            }
+            if !doc.is_empty() {
+                for (a, b) in doc {
+                    out.push(ExampleItem(mod_name, nm, a, Some(b)))
+                }
+            } else if s_eff.contains("fn ") {
+                out.push(ExampleItem(mod_name, nm, line_no, None))
+            }
+        }
+        if !s_eff.is_empty() && !s_eff.starts_with("@") {
+            doc = []
+        }
+    }
+    out
+}
+
+fn run_one(root: str, item: ExampleItem, text: str) -> String? {
+    let base_tmp = env.get("TMPDIR") ?? "/tmp"
+    let d = path.join(base_tmp, f"rush-example-{time.now().unix()}-{item.line}")
+    if fs.create_dir(d).is_err() { return Some(f"{item.mod_name}.{item.name}, line {item.line}: cannot make temp dir") }
+    let f = path.join(d, "example.rush")
+    if fs.write_text(f, text + "\n").is_err() {
+        let _ = fs.remove(d, all: true)
+        return Some(f"{item.mod_name}.{item.name}, line {item.line}: cannot write example")
+    }
+    let rush = path.join(root, "build/rush")
+    let onmodel = path.join(root, "tests/sys/onmodel.rush")
+    let res = if fs.is_file(onmodel) {
+        proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", onmodel, f], dir: d, timeout: Duration.from_secs(60), check: false)
+    } else {
+        proc.run(rush, ["run", "--std", path.join(root, "std"), f], dir: d, timeout: Duration.from_secs(60), check: false)
+    }
+    let _ = fs.remove(d, all: true)
+    match res {
+        Ok(o) => if o.status != 0 {
+            let said = (o.stdout + o.stderr).trim()
+            Some(f"{item.mod_name}.{item.name}, line {item.line}: {said}")
+        } else { None }
+        Err(e) => Some(f"{item.mod_name}.{item.name}, line {item.line}: {e}")
+    }
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let args = env.args()
+    mut names: List<String> = []
+    if !args.is_empty() {
+        for a in args { names.push(a) }
+    } else {
+        for m in MINE {
+            if fs.exists(file_of(root, m)) { names.push(m) }
+        }
+    }
+    mut jobs: List<(ExampleItem, String)> = []
+    mut bare: List<String> = []
+    for m in names {
+        for item in read_examples(m, file_of(root, m))? {
+            match item.text {
+                None => bare.push(f"{m}.{item.name}")
+                Some(t) => jobs.push((item, t))
+            }
+        }
+    }
+    mut bad: List<String> = []
+    mut tasks: List<Task<String?>> = []
+    for (item, text) in jobs {
+        let r = root
+        tasks.push(spawn run_one(r, item, text))
+        if tasks.len() >= 4 {
+            for tk in tasks {
+                if let Some(msg) = tk.join() { bad.push(msg) }
+            }
+            tasks = []
+        }
+    }
+    for tk in tasks {
+        if let Some(msg) = tk.join() { bad.push(msg) }
+    }
+    for b in bad { print(b) }
+    if !bare.is_empty() {
+        print(f"without an example: {bare.join(", ")}")
+    }
+    print(f"examples: {jobs.len()} ran, {bad.len()} failed, {bare.len()} public names have none")
+    if !bad.is_empty() || !bare.is_empty() {
+        return Err("examples check failed")
+    }
+}

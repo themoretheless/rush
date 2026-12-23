@@ -1,0 +1,622 @@
+//! check.rush write|fixed|parse COUNT SEED [--run COMMAND]
+//! Compares std/core/decimal.rush with exact arbitrary-precision arithmetic.
+//! Without --run, invokes tools/onmodel.rush run.
+
+const BASE: u64 = 1_000_000_000
+
+struct Big { d: List<u64> }
+
+impl Big {
+    fn zero() -> Big { Big(d: []) }
+    fn from_u64(v: u64) -> Big {
+        if v == 0 { return Big(d: []) }
+        if v < BASE { return Big(d: [v]) }
+        let hi = v / BASE
+        if hi < BASE { return Big(d: [v % BASE, hi]) }
+        Big(d: [v % BASE, hi % BASE, hi / BASE])
+    }
+    fn trim(mut self) {
+        while !self.d.is_empty() && self.d[^1] == 0 { let _ = self.d.pop() }
+    }
+    fn is_zero(self) -> bool { self.d.is_empty() }
+    fn is_even(self) -> bool { self.d.is_empty() || (self.d[0] & 1) == 0 }
+    fn cmp(self, o: Big) -> int {
+        if self.d.len() != o.d.len() { return if self.d.len() < o.d.len() { -1 } else { 1 } }
+        mut i = self.d.len()
+        while i > 0 {
+            i -= 1
+            if self.d[i] != o.d[i] { return if self.d[i] < o.d[i] { -1 } else { 1 } }
+        }
+        0
+    }
+    fn add(self, o: Big) -> Big {
+        let n = self.d.len().max(o.d.len())
+        mut out: List<u64> = []
+        mut carry: u64 = 0
+        for i in 0..n {
+            let a = if i < self.d.len() { self.d[i] } else { 0 }
+            let b = if i < o.d.len() { o.d[i] } else { 0 }
+            let s = a + b + carry
+            if s >= BASE { out.push(s - BASE); carry = 1 } else { out.push(s); carry = 0 }
+        }
+        if carry > 0 { out.push(carry) }
+        Big(d: out)
+    }
+    fn sub(self, o: Big) -> Big {
+        mut out: List<u64> = []
+        mut borrow: u64 = 0
+        for i in 0..self.d.len() {
+            let a = self.d[i]
+            let b = (if i < o.d.len() { o.d[i] } else { 0 }) + borrow
+            if a >= b { out.push(a - b); borrow = 0 } else { out.push(a + BASE - b); borrow = 1 }
+        }
+        mut r = Big(d: out)
+        r.trim()
+        r
+    }
+    fn mul_small(self, m: u64) -> Big {
+        if self.is_zero() || m == 0 { return Big.zero() }
+        mut out: List<u64> = []
+        mut carry: u64 = 0
+        for x in self.d {
+            let p = x * m + carry
+            out.push(p % BASE)
+            carry = p / BASE
+        }
+        while carry > 0 { out.push(carry % BASE); carry /= BASE }
+        Big(d: out)
+    }
+    fn shl1(self) -> Big { self.mul_small(2) }
+    fn shr1(self) -> Big {
+        mut out: List<u64> = List.from([u64(0); self.d.len()])
+        mut rem: u64 = 0
+        mut i = self.d.len()
+        while i > 0 {
+            i -= 1
+            let cur = rem * BASE + self.d[i]
+            out[i] = cur / 2
+            rem = cur % 2
+        }
+        mut r = Big(d: out)
+        r.trim()
+        r
+    }
+    fn pow_small(b: u64, e: int) -> Big {
+        mut r = Big.from_u64(1)
+        mut cur = Big.from_u64(b)
+        mut k = e
+        while k > 0 {
+            if (k & 1) == 1 { r = r.mul(cur) }
+            k >>= 1
+            if k > 0 { cur = cur.mul(cur) }
+        }
+        r
+    }
+    fn mul(self, o: Big) -> Big {
+        if self.is_zero() || o.is_zero() { return Big.zero() }
+        mut out: List<u64> = List.from([u64(0); self.d.len() + o.d.len()])
+        for i in 0..self.d.len() {
+            mut carry: u64 = 0
+            for j in 0..o.d.len() {
+                let p = self.d[i] * o.d[j] + out[i + j] + carry
+                out[i + j] = p % BASE
+                carry = p / BASE
+            }
+            mut k = i + o.d.len()
+            while carry > 0 {
+                let s = out[k] + carry
+                out[k] = s % BASE
+                carry = s / BASE
+                k += 1
+            }
+        }
+        mut r = Big(d: out)
+        r.trim()
+        r
+    }
+    fn div_mod(self, den: Big) -> (Big, Big) {
+        if self.cmp(den) < 0 { return (Big.zero(), self) }
+        mut p = den
+        mut shifts = 0
+        while p.cmp(self) <= 0 { p = p.shl1(); shifts += 1 }
+        mut q = Big.zero()
+        mut rem = self
+        for _ in 0..shifts {
+            p = p.shr1()
+            q = q.shl1()
+            if rem.cmp(p) >= 0 { rem = rem.sub(p); q = q.add(Big.from_u64(1)) }
+        }
+        (q, rem)
+    }
+    fn to_str(self) -> String {
+        if self.is_zero() { return "0" }
+        mut s = f"{self.d[^1]}"
+        mut i = self.d.len() - 1
+        while i > 0 { i -= 1; s += f"{self.d[i]:09}" }
+        s
+    }
+    fn bit_len(self) -> int {
+        if self.is_zero() { return 0 }
+        mut x = self
+        mut n = 0
+        while !x.is_zero() { x = x.shr1(); n += 1 }
+        n
+    }
+    fn from_decimal(s: str) -> Big {
+        mut r = Big.zero()
+        for b in s.bytes() {
+            if b >= '0' && b <= '9' { r = r.mul_small(10).add(Big.from_u64(u64(b - '0'))) }
+        }
+        r
+    }
+    fn from_digits_base(s: str, base: u64) -> Big {
+        mut r = Big.zero()
+        for b in s.bytes() {
+            let d: u64 = if b >= '0' && b <= '9' { u64(b - '0') } else if b >= 'a' && b <= 'f' { u64(b - 'a' + 10) } else if b >= 'A' && b <= 'F' { u64(b - 'A' + 10) } else { continue }
+            r = r.mul_small(base).add(Big.from_u64(d))
+        }
+        r
+    }
+}
+
+struct Dyadic { num: Big, den: Big }
+
+impl Dyadic {
+    fn from_bits_abs(bits: u64, d: int, w: int) -> Dyadic {
+        let mask_e = (u64(1) << w) - 1
+        let mask_m = (u64(1) << d) - 1
+        let e = int((bits >> d) & mask_e)
+        let m = bits & mask_m
+        let bias = (1 << (w - 1)) - 1
+        let mant = if e == 0 { m } else { m | (u64(1) << d) }
+        let exp = (if e == 0 { 1 } else { e }) - bias - d
+        if exp >= 0 { Dyadic(num: Big.from_u64(mant).mul(Big.pow_small(2, exp)), den: Big.from_u64(1)) } else { Dyadic(num: Big.from_u64(mant), den: Big.pow_small(2, -exp)) }
+    }
+    fn cmp(self, o: Dyadic) -> int { self.num.mul(o.den).cmp(o.num.mul(self.den)) }
+    fn add(self, o: Dyadic) -> Dyadic { Dyadic(num: self.num.mul(o.den).add(o.num.mul(self.den)), den: self.den.mul(o.den)) }
+    fn sub_abs(self, o: Dyadic) -> Dyadic {
+        let a = self.num.mul(o.den)
+        let b = o.num.mul(self.den)
+        Dyadic(num: if a.cmp(b) >= 0 { a.sub(b) } else { b.sub(a) }, den: self.den.mul(o.den))
+    }
+    fn div2(self) -> Dyadic { Dyadic(num: self.num, den: self.den.shl1()) }
+    fn pow10(e: int) -> Dyadic {
+        if e >= 0 { Dyadic(num: Big.pow_small(10, e), den: Big.from_u64(1)) } else { Dyadic(num: Big.from_u64(1), den: Big.pow_small(10, -e)) }
+    }
+}
+
+fn form(kind: str) -> (int, int) {
+    match kind { "f64" => (52, 11), "f32" => (23, 8), "f16" => (10, 5), _ => (7, 8) }
+}
+
+fn nearest(x: Dyadic, kind: str) -> u64 {
+    let (d, w) = form(kind)
+    let bias = (1 << (w - 1)) - 1
+    let least = 1 - bias - d
+    if x.num.is_zero() { return 0 }
+    mut e = x.num.bit_len() - x.den.bit_len() - d - 1
+    let hi_b = Big.from_u64(u64(1) << (d + 1))
+    let lo_b = Big.from_u64(u64(1) << d)
+    loop {
+        let qn = if e >= 0 { x.num } else { x.num.mul(Big.pow_small(2, -e)) }
+        let qd = if e >= 0 { x.den.mul(Big.pow_small(2, e)) } else { x.den }
+        if qn.cmp(hi_b.mul(qd)) >= 0 { e += 1 } else if qn.cmp(lo_b.mul(qd)) < 0 { e -= 1 } else { break }
+    }
+    if e < least { e = least }
+    let qn = if e >= 0 { x.num } else { x.num.mul(Big.pow_small(2, -e)) }
+    let qd = if e >= 0 { x.den.mul(Big.pow_small(2, e)) } else { x.den }
+    let (f, rem) = qn.div_mod(qd)
+    let c = rem.shl1().cmp(qd)
+    let fb = if c > 0 || (c == 0 && !f.is_even()) { f.add(Big.from_u64(1)) } else { f }
+    mut fv: u64 = 0
+    for i in (0..fb.d.len()).rev() { fv = fv * BASE + fb.d[i] }
+    let b = (u64(e - least) << d) + fv
+    let inf = ((u64(1) << w) - 1) << d
+    if b < inf { b } else { inf }
+}
+
+fn oracle_text(bits: u64, kind: str) -> String {
+    let (d, w) = form(kind)
+    let mask_e = (u64(1) << w) - 1
+    let mask_m = (u64(1) << d) - 1
+    let e = (bits >> d) & mask_e
+    let m = bits & mask_m
+    let neg = (bits >> (d + w)) != 0
+    if e == mask_e {
+        if m != 0 { return "NaN" }
+        return if neg { "-inf" } else { "inf" }
+    }
+    let mag = bits & ((u64(1) << (d + w)) - 1)
+    if mag == 0 { return if neg { "-0.0" } else { "0.0" } }
+    let x = Dyadic.from_bits_abs(mag, d, w)
+    let lo = Dyadic.from_bits_abs(mag - 1, d, w)
+    let inf_bits = ((u64(1) << w) - 1) << d
+    let hi = if mag + 1 == inf_bits { Dyadic(num: x.num.shl1(), den: x.den).sub_abs(lo) } else { Dyadic.from_bits_abs(mag + 1, d, w) }
+    let a = lo.add(x).div2()
+    let b = x.add(hi).div2()
+    let even = (mag & 1) == 0
+    mut exp = x.num.to_str().len() - x.den.to_str().len()
+    while Dyadic.pow10(exp).cmp(x) > 0 { exp -= 1 }
+    while Dyadic.pow10(exp + 1).cmp(x) <= 0 { exp += 1 }
+    for n in 1..20 {
+        let u = Dyadic.pow10(exp - n + 1)
+        let (f, _) = x.num.mul(u.den).div_mod(x.den.mul(u.num))
+        mut has_best = false
+        mut best_d = Dyadic(num: Big.zero(), den: Big.from_u64(1))
+        mut best_c = Big.zero()
+        for delta in 0..2 {
+            let c = if delta == 0 { f } else { f.add(Big.from_u64(1)) }
+            let v = Dyadic(num: c.mul(u.num), den: u.den)
+            let ca = v.cmp(a)
+            let cb = v.cmp(b)
+            if (ca > 0 && cb < 0) || (even && (ca == 0 || cb == 0)) {
+                let dist = v.sub_abs(x)
+                let better = !has_best || dist.cmp(best_d) < 0 || (dist.cmp(best_d) == 0 && c.is_even())
+                if better { has_best = true; best_d = dist; best_c = c }
+            }
+        }
+        if has_best {
+            mut s = best_c.to_str()
+            let orig = s.len()
+            while s.len() > 1 && s.ends_with("0") { s = s[0..s.len() - 1] }
+            let fe = exp + orig - n
+            let laid = if fe >= 16 || fe < -4 {
+                s[0..1] + (if s.len() > 1 { "." + s[1..] } else { "" }) + f"e{fe}"
+            } else if fe < 0 {
+                "0." + "0".repeat(-fe - 1) + s
+            } else if s.len() <= fe + 1 {
+                s + "0".repeat(fe + 1 - s.len()) + ".0"
+            } else {
+                s[0..fe + 1] + "." + s[fe + 1..]
+            }
+            return (if neg { "-" } else { "" }) + laid
+        }
+    }
+    panic("no digits")
+}
+
+fn rand_bits(mut rng: Rng, nbits: int) -> u64 {
+    let v = rng.u64()
+    if nbits >= 64 { v } else { v & ((u64(1) << nbits) - 1) }
+}
+
+fn sample64(n: int, mut rng: Rng) -> List<u64> {
+    mut out: List<u64> = []
+    for i in 0..n {
+        let k = i % 8
+        let b = if k == 0 {
+            rng.u64()
+        } else if k == 1 {
+            let sign = if rng.bool() { 1.0 } else { -1.0 }
+            let scale = (10.0).pow(f64(rng.range(0..10)))
+            let places = rng.range(0..10)
+            let p10 = (10.0).pow(f64(places))
+            let x = sign * (rng.f64() * scale * p10).round() / p10
+            u64.from_bits(x)
+        } else if k == 2 {
+            let e = u64(rng.range(1..2047))
+            let offs: [u64] = [0, 0, 1, 2, (u64(1) << 52) - 1, (u64(1) << 52) - 2]
+            (e << 52) + offs[rng.range(0..offs.len())]
+        } else if k == 3 {
+            let exp = rng.range(-323..309)
+            let x = f64.parse(f"1e{exp}") ?? 1.0
+            u64.from_bits(x) +% u64.wrapping(rng.range(-2..3))
+        } else if k == 4 {
+            rand_bits(mut rng, rng.range(1..53))
+        } else if k == 5 {
+            u64.from_bits(f64(rand_bits(mut rng, rng.range(1..64))))
+        } else if k == 6 {
+            let m = rng.range(1..100000)
+            let e = rng.range(-30..31)
+            u64.from_bits(f64.parse(f"{m}e{e}") ?? 1.0)
+        } else {
+            (u64(rng.range(1000..1101)) << 52) + rand_bits(mut rng, 52)
+        }
+        out.push(b)
+    }
+    out
+}
+
+fn in_base(v: u64, r: u64) -> String {
+    mut v = v
+    let alpha = "0123456789abcdefghijklmnopqrstuvwxyz"
+    if v == 0 { return "0" }
+    mut rev: List<u8> = []
+    while v > 0 {
+        rev.push(alpha.byte_at(int(v % r)))
+        v /= r
+    }
+    mut out: List<u8> = []
+    mut i = rev.len()
+    while i > 0 { i -= 1; out.push(rev[i]) }
+    str.from_utf8_lossy(out)
+}
+
+fn repo_root() -> str {
+    let here = env.current_dir()
+    if fs.is_file(path.join(here, "tools/onmodel.rush")) { return here }
+    mut p = here
+    for _ in 0..5 {
+        p = path.parent(p)
+        if fs.is_file(path.join(p, "tools/onmodel.rush")) { return p }
+    }
+    here
+}
+
+fn run_prog(program: str, command: str) -> (List<String>, String) ! Error {
+    let tmp = path.join(fs.temp_dir()?, f"rush_dec_{time.now().unix()}.rush")
+    fs.write_text(tmp, program)?
+    mut cmd = path.join(repo_root(), "build/rush")
+    mut args: List<str> = []
+    if command.is_empty() {
+        args = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(repo_root(), "tools/onmodel.rush"), "run", tmp, "--time", "300"]
+    } else {
+        let parts: List<str> = command.split_whitespace().collect()
+        cmd = parts[0]
+        for p in parts[1..] { args.push(p) }
+        args.push(tmp)
+    }
+    let r = proc.run(cmd, args, check: false)?
+    let _ = fs.remove(tmp)
+    mut lines: List<String> = []
+    for l in r.stdout.split('\n') {
+        if !l.is_empty() && !l.starts_with("= ") { lines.push(String.from(l)) }
+    }
+    (lines, r.stderr)
+}
+
+fn parse_dyadic_str(raw: str) -> Dyadic {
+    let clean = raw.replace("_", "").to_lowercase()
+    let parts: List<str> = clean.split('e').collect()
+    let mant_s = parts[0]
+    let exp_in = if parts.len() > 1 { int.parse(parts[1]) ?? 0 } else { 0 }
+    let mp: List<str> = mant_s.split('.').collect()
+    let int_part = mp[0]
+    let frac_part = if mp.len() > 1 { mp[1] } else { "" }
+    let all = int_part + frac_part
+    let e = exp_in - frac_part.len()
+    let num = Big.from_decimal(all)
+    if num.is_zero() { return Dyadic(num: Big.zero(), den: Big.from_u64(1)) }
+    if e >= 0 { Dyadic(num: num.mul(Big.pow_small(10, e)), den: Big.from_u64(1)) } else { Dyadic(num: num, den: Big.pow_small(10, -e)) }
+}
+
+fn read_float_bits(t: str, kind: str) -> u64 {
+    let clean = t.replace("_", "").to_lowercase()
+    let parts: List<str> = clean.split('e').collect()
+    let e = if parts.len() > 1 { int.parse(parts[1]) ?? 0 } else { 0 }
+    let (d, w) = form(kind)
+    if e.abs() > 5000 {
+        let stripped = parts[0].replace(".", "").replace("0", "")
+        return if e < 0 || stripped.is_empty() { 0 } else { ((u64(1) << w) - 1) << d }
+    }
+    if kind == "f64" {
+        return u64.from_bits(f64.parse(clean) ?? 0.0)
+    }
+    nearest(parse_dyadic_str(clean), kind)
+}
+
+fn read_whole_str(t: str, lo: Big, hi: Big, neg_allowed: bool) -> String {
+    if t.is_empty() { return "no" }
+    mut s = t
+    mut neg = false
+    if s.starts_with("-") {
+        if !neg_allowed { return "no" }
+        neg = true
+        s = s[1..]
+    } else if s.starts_with("+") {
+        s = s[1..]
+    }
+    if s.is_empty() { return "no" }
+    mut base: u64 = 10
+    if s.starts_with("0x") || s.starts_with("0X") { base = 16; s = s[2..] } else if s.starts_with("0b") || s.starts_with("0B") { base = 2; s = s[2..] } else if s.starts_with("0o") || s.starts_with("0O") { base = 8; s = s[2..] }
+    if s.is_empty() || s.starts_with("_") || s.ends_with("_") || s.contains("__") { return "no" }
+    for b in s.bytes() {
+        if b == '_' { continue }
+        let ok = if base == 10 { b >= '0' && b <= '9' } else if base == 2 { b == '0' || b == '1' } else if base == 8 { b >= '0' && b <= '7' } else { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') }
+        if !ok { return "no" }
+    }
+    let v = Big.from_digits_base(s, base)
+    if v.is_zero() {
+        return if !lo.is_zero() || true { "0" } else { "no" }
+    }
+    if neg {
+        // lo is negative magnitude stored as Big if we pass magnitudes; check separately
+        if v.cmp(lo) > 0 { return "no" }
+        "-" + v.to_str()
+    } else {
+        if v.cmp(hi) > 0 { return "no" }
+        v.to_str()
+    }
+}
+
+fn write_cases(n: int, mut rng: Rng) -> (String, List<String>, List<String>) {
+    let kinds: [str] = ["f64", "f32", "f16", "bf16"]
+    let us: [str] = ["u64", "u32", "u16", "u16"]
+    mut buckets: List<List<u64>> = [[], [], [], []]
+    for b in sample64(n, mut rng) { buckets[0].push(b) }
+    for i in 0..4 { buckets[i].push(1) }
+    for ki in 1..4 {
+        let (d, w) = form(kinds[ki])
+        for i in 0..n / 2 {
+            let k = i % 4
+            let b = if k < 2 {
+                rand_bits(mut rng, d + w + 1)
+            } else if k == 2 {
+                let offs: [u64] = [0, 1, (u64(1) << d) - 1]
+                (u64(rng.range(0..1 << w)) << d) + offs[rng.range(0..3)]
+            } else {
+                let m = Big.from_u64(u64(rng.range(1..10000)))
+                let e = rng.range(-8..5)
+                let x = if e >= 0 { Dyadic(num: m.mul(Big.pow_small(10, e)), den: Big.from_u64(1)) } else { Dyadic(num: m, den: Big.pow_small(10, -e)) }
+                nearest(x, kinds[ki])
+            }
+            buckets[ki].push(b)
+        }
+    }
+    mut src = "fn show<T: Float>(x: T) { mut out: [u8; 32] = [0; 32]; let n = decimal.write_float(x, mut out); print(str.from_utf8(out[..n]) ?? \"?\") }\n"
+    mut main = "fn main() {\n"
+    mut names: List<String> = []
+    mut want: List<String> = []
+    for ki in 0..4 {
+        let k = kinds[ki]
+        let u = us[ki]
+        let bs = buckets[ki]
+        let lit = bs.map(|b| f"0x{b:x}").join(", ")
+        src += f"const {k.to_uppercase()}_BITS: [{u}; {bs.len()}] = [{lit}]\n"
+        main += f"    for b in {k.to_uppercase()}_BITS {{ show({k}.from_bits(b)) }}\n"
+        for b in bs {
+            want.push(oracle_text(b, k))
+            names.push(f"{k} with the bits 0x{b:x}")
+        }
+    }
+    (src + main + "}\n", names, want)
+}
+
+fn fixed_cases(n: int, mut rng: Rng) -> (String, List<String>, List<String>) {
+    mut lines: List<String> = []
+    mut want: List<String> = []
+    let ps: [int] = [0, 0, 1, 2, 2, 3, 6, 10, 17]
+    for b in sample64(n, mut rng) {
+        let x = f64.from_bits(b)
+        if x.is_finite() && x.abs() < 1.0e20 {
+            let p = ps[rng.range(0..ps.len())]
+            lines.push(f"fixed(f64.from_bits(u64(0x{b:x})), {p})")
+            want.push(f"{x:.{p}}")
+        }
+    }
+    for _ in 0..n / 4 {
+        let v = int.from_bits(rand_bits(mut rng, rng.range(1..63))) * (if rng.bool() { 1 } else { -1 })
+        lines.push(f"whole({v})")
+        want.push(f"{v}")
+        let u = rand_bits(mut rng, rng.range(1..65))
+        let bases: [u64] = [2, 3, 8, 10, 16, 36]
+        let r = bases[rng.range(0..bases.len())]
+        lines.push(f"base(0x{u:x}, {r})")
+        want.push(in_base(u, r))
+    }
+    lines.push("whole(int.MIN)")
+    want.push(f"{int.MIN}")
+    lines.push("base(u64.MAX, 10)")
+    want.push(f"{u64.MAX}")
+    lines.push("base(0, 7)")
+    want.push("0")
+    let src = """fn say(b: [u8]) { print(str.from_utf8(b) ?? "?") }
+fn fixed(x: f64, p: int) { mut out: List<u8> = [0; decimal.fixed_room(x, p)]; let n = decimal.write_fixed(x, p, mut out); say(out[..n]) }
+fn whole(x: int) { mut out: [u8; 32] = [0; 32]; let n = decimal.write_int(x, mut out); say(out[..n]) }
+fn base(x: u64, r: int) { mut out: [u8; 64] = [0; 64]; let n = decimal.write_u64(x, mut out, r); say(out[..n]) }
+"""
+    (src + "fn main() {\n    " + lines.join("\n    ") + "\n}\n", lines, want)
+}
+
+fn parse_cases(n: int, mut rng: Rng) -> (String, List<String>, List<String>) {
+    let kinds: [str] = ["f64", "f64", "f32", "f16", "bf16"]
+    let known: [str] = [
+        "0", "0.0", "00012", ".5", "5.", "1e400", "1e-400", "1_000.5", "1e1_0",
+        "9007199254740993", "9007199254740992.5", "2.2250738585072011e-308",
+        "4.9406564584124654e-324", "1.7976931348623158e308", "3.4028235677973366e38",
+        "16777217", "33554435",
+    ]
+    mut lines: List<String> = []
+    mut want: List<String> = []
+    for i in 0..n {
+        let kind = kinds[i % 5]
+        let t = if i % 3 == 0 {
+            known[rng.range(0..known.len())]
+        } else if i % 3 == 1 {
+            f"{rng.range(0..1000000)}.{rng.range(0..1000000)}"
+        } else {
+            f"{rng.range(1..1000000)}e{rng.range(-40..41)}"
+        }
+        let minus = rng.bool(0.2)
+        let prefix = if minus { "-" } else if rng.bool(0.3) { "+" } else { "" }
+        let (d, w) = form(kind)
+        let b = read_float_bits(t, kind) | (if minus { u64(1) << (d + w) } else { 0 })
+        lines.push(f"float_{kind}(\"{prefix}{t}\")")
+        want.push(f"{b}")
+    }
+    let bad: [str] = [
+        "", "-", "+", ".", "-.", "e5", ".e5", "1e", "1e+", "1e-", "1 ", " 1", "1.2.3",
+        "--1", "+-1", "1_", "_1", "1__0", "1_.5", "1._5", "1e_5", "1e5_", "0x10", "1f",
+        "in", "infinit", "infinityy", "na", "nann", "1,5", "1e5.", "0b1", "- 1", "1e 5",
+    ]
+    for t in bad {
+        lines.push(f"float_f64(\"{t}\")")
+        want.push("no")
+    }
+    for (t, b) in [("inf", u64(0x7ff) << 52), ("-inf", u64(0xfff) << 52), ("+Infinity", u64(0x7ff) << 52), ("NaN", u64(0x7ff8) << 48), ("nan", u64(0x7ff8) << 48), ("-NAN", u64(0x7ff8) << 48)] {
+        lines.push(f"float_f64(\"{t}\")")
+        want.push(f"{b}")
+    }
+    for i in 0..n {
+        let v = rand_bits(mut rng, rng.range(1..64))
+        let t = match i % 5 {
+            0 => f"{v}"
+            1 => f"0x{v:x}"
+            2 => f"0b{in_base(v, 2)}"
+            3 => f"0o{in_base(v, 8)}"
+            _ => f"000{v}"
+        }
+        let sign = if rng.bool(0.25) { "-" } else { "" }
+        let full = sign + t
+        let lo = Big.from_u64(u64(1) << 63)
+        let hi = Big.from_u64((u64(1) << 63) - 1)
+        lines.push(f"whole(\"{full}\", int.MIN, int.MAX)")
+        want.push(read_whole_str(full, lo, hi, true))
+        if sign.is_empty() {
+            lines.push(f"unsigned(\"{full}\")")
+            want.push(read_whole_str(full, Big.zero(), Big.from_u64(u64.MAX), false))
+        }
+    }
+    let src = """fn float_f64(t: str) { print(match decimal.parse_float<f64>(t) { Ok(x) => f"{u64.from_bits(x)}", Err(_) => "no" }) }
+fn float_f32(t: str) { print(match decimal.parse_float<f32>(t) { Ok(x) => f"{u32.from_bits(x)}", Err(_) => "no" }) }
+fn float_f16(t: str) { print(match decimal.parse_float<f16>(t) { Ok(x) => f"{u16.from_bits(x)}", Err(_) => "no" }) }
+fn float_bf16(t: str) { print(match decimal.parse_float<bf16>(t) { Ok(x) => f"{u16.from_bits(x)}", Err(_) => "no" }) }
+fn whole(t: str, least: int, most: int) { print(match decimal.parse_int(t, least, most) { Ok(x) => f"{x}", Err(_) => "no" }) }
+fn unsigned(t: str) { print(match decimal.parse_u64(t, u64.MAX) { Ok(x) => f"{x}", Err(_) => "no" }) }
+"""
+    (src + "fn main() {\n    " + lines.join("\n    ") + "\n}\n", lines, want)
+}
+
+fn main() ! Error {
+    let raw = env.args()
+    mut args: List<str> = []
+    mut command = ""
+    mut i = 0
+    while i < raw.len() {
+        if raw[i] == "--run" && i + 1 < raw.len() {
+            command = String.from(raw[i + 1])
+            i += 2
+        } else {
+            args.push(raw[i])
+            i += 1
+        }
+    }
+    if args.len() < 3 {
+        eprint("usage: check.rush write|fixed|parse COUNT SEED [--run COMMAND]")
+        exit(2)
+    }
+    let what = args[0]
+    let n = int.parse(args[1])?
+    let seed = int.parse(args[2])?
+    mut rng = Rng(seed: seed)
+    let (program, names, want) = match what {
+        "write" => write_cases(n, mut rng)
+        "fixed" => fixed_cases(n, mut rng)
+        _ => parse_cases(n, mut rng)
+    }
+    let (got, err) = run_prog(program, command)?
+    mut wrong = 0
+    let limit = got.len().min(want.len())
+    for k in 0..limit {
+        if got[k] != want[k] {
+            if wrong < 20 { print(f"{names[k]}: {got[k]}, not {want[k]}") }
+            wrong += 1
+        }
+    }
+    if got.len() != want.len() {
+        print(f"{got.len()} answers of {want.len()}: {err}")
+    }
+    let total_wrong = wrong + (want.len() - got.len()).abs()
+    print(f"{what}: {want.len()} texts, {total_wrong} wrong")
+    if total_wrong > 0 { exit(1) }
+}

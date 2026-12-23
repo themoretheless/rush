@@ -162,6 +162,29 @@ fn mask_used(mut g: Low, n: int, j: int) -> int {
 // Is any lane true, are all
 fn mask_any(mut g: Low, v: int, n: int, all: bool) -> int {
     if g.dead == 1 { return 0 - 1 }
+    let first = part(g, v, 0)
+    mut i = g.s.ext.lanes.key.n
+    while i > 0 {
+        i -= 1
+        let at = g.s.ext.lanes.at.d[i]
+        if g.s.ext.lanes.key.d[i] == first {
+            let size = g.s.ext.lanes.pool.d[at]
+            if size > 1 {
+                let bytes = n * size
+                let regs = regs_of(bytes)
+                mut x = 0 - 1
+                for j in irange(0, regs) {
+                    mut y = g.s.ext.lanes.pool.d[at + 1 + j]
+                    let used = mask_used(g, bytes, j)
+                    if used >= 0 { y = if all { vec_both(g, O_VOR(), y, vec_op(g, O_VNOT(), 0, used, 0 - 1, 0 - 1, 0)) } else { vec_both(g, O_VAND(), y, used) } }
+                    x = if x == 0 - 1 { y } else { vec_both(g, if all { O_VAND() } else { O_VOR() }, x, y) }
+                }
+                if g.dead == 1 { return 0 - 1 }
+                let z = emit(g.m, if all { O_VUMINV() } else { O_VUMAXV() }, T_I32(), real(g, x), 0 - 1, 0 - 1, 0, if all { 0 } else { 2 })
+                return icmp(g, C_NE(), T_I32(), z, kst(g, T_I32(), 0))
+            }
+        }
+    }
     let regs = regs_of(n)
     mut x = 0 - 1
     for j in irange(0, regs) {
@@ -188,6 +211,67 @@ fn mask_word(mut g: Low, v: int, n: int) -> int {
         all = iop(g, O_OR(), T_I64(), all, iop(g, O_SHL(), T_I64(), y, num(g, 16 * j)))
     }
     return all
+}
+// 4 bits per lane (0x0 or 0xF) via shrn.8b for n <= 16
+fn mask_nibbles(mut g: Low, v: int, n: int) -> int {
+    if g.dead == 1 { return 0 - 1 }
+    if n <= 16 {
+        let y = vec_op(g, O_VSHRN(), 0, part(g, v, 0), 0 - 1, 0 - 1, 4)
+        if g.dead == 1 { return 0 - 1 }
+        mut w = emit(g.m, O_VEXT(), T_I64(), real(g, y), 0 - 1, 0 - 1, 0, 3)
+        if n < 16 { w = iop(g, O_AND(), T_I64(), w, num(g, (1 << (4 * n)) - 1)) }
+        return w
+    }
+    return mask_word(g, v, n)
+}
+// Number of true lanes: sum wide mask registers (each lane is 0 or -1) directly with O_VADD + O_VADDV, then negate
+fn mask_count(mut g: Low, v: int, n: int) -> int {
+    if g.dead == 1 { return 0 - 1 }
+    let first = part(g, v, 0)
+    mut i = g.s.ext.lanes.key.n
+    while i > 0 {
+        i -= 1
+        let at = g.s.ext.lanes.at.d[i]
+        if g.s.ext.lanes.key.d[i] == first {
+            let size = g.s.ext.lanes.pool.d[at]
+            if size > 1 && n <= 64 {
+                let bytes = n * size
+                let regs = regs_of(bytes)
+                let sh = ctz64(size)
+                mut x = 0 - 1
+                for j in irange(0, regs) {
+                    mut y = g.s.ext.lanes.pool.d[at + 1 + j]
+                    let used = mask_used(g, bytes, j)
+                    if used >= 0 { y = vec_both(g, O_VAND(), y, used) }
+                    x = if x == 0 - 1 { y } else { vec_op(g, O_VADD(), sh, x, y, 0 - 1, 0) }
+                }
+                if g.dead == 1 { return 0 - 1 }
+                if sh == 3 {
+                    let z = emit(g.m, O_VADDV(), T_I64(), real(g, x), 0 - 1, 0 - 1, 0, 3)
+                    return iop(g, O_SUB(), T_I64(), num(g, 0), z)
+                }
+                let z = emit(g.m, O_VADDV(), T_I32(), real(g, x), 0 - 1, 0 - 1, 0, sh)
+                mut pos = iop(g, O_SUB(), T_I32(), kst(g, T_I32(), 0), z)
+                if sh == 1 { pos = iop(g, O_AND(), T_I32(), pos, kst(g, T_I32(), 65535)) }
+                return put_conv(g, O_ZEXT(), T_I64(), pos, 0)
+            }
+        }
+    }
+    if n < 256 {
+        let regs = regs_of(n)
+        mut x = 0 - 1
+        for j in irange(0, regs) {
+            mut y = part(g, v, j)
+            let used = mask_used(g, n, j)
+            if used >= 0 { y = vec_both(g, O_VAND(), y, used) }
+            x = if x == 0 - 1 { y } else { vec_op(g, O_VADD(), 0, x, y, 0 - 1, 0) }
+        }
+        if g.dead == 1 { return 0 - 1 }
+        let z = emit(g.m, O_VADDV(), T_I32(), real(g, x), 0 - 1, 0 - 1, 0, 0)
+        let pos = iop(g, O_AND(), T_I32(), iop(g, O_SUB(), T_I32(), kst(g, T_I32(), 0), z), kst(g, T_I32(), 255))
+        return put_conv(g, O_ZEXT(), T_I64(), pos, 0)
+    }
+    return iun(g, O_POPCNT(), T_I64(), mask_word(g, v, n))
 }
 fn mask_choose(mut f: Front, mut g: Low, m: int, a: int, b: int, ty: int) -> int {
     let regs = lay_parts(g, row(f, g, ty))
@@ -550,7 +634,7 @@ fn simd_write(mut f: Front, mut g: Low, ty: int, at: int, v: int) {
 }
 
 // ---- the built-in functions ----------------------------------------------------------------------------------------------------------------------------------
-fn is_simd_prim(b: int) -> bool { return b >= B_V_SPLAT() && b <= B_V_SAME() }
+fn is_simd_prim(b: int) -> bool { return (b >= B_V_SPLAT() && b <= B_V_SAME()) || (b >= B_V_NIBBLES() && b <= B_V_STORE4()) }
 // A function of numbers for lanes: fma(v, a, b), sqrt
 fn simd_named(b: int) -> int {
     if b == B_FMA() { return B_V_FMA() }
@@ -561,7 +645,42 @@ fn simd_named(b: int) -> int {
     return b
 }
 
+fn simd_loadn(mut f: Front, mut g: Low, n: int, c: int, k: int, rty: int) -> int {
+    let p = cl_get(g, c, 0)
+    let pty = cl_ty(g, c, 0)
+    let e = ty_head(f.ty, f.ty.a.d[pty])
+    let size = lane_size(e)
+    let q = ptr_place(f, g, p, pty, num(g, 0))
+    mem_use_place(g, q, n)
+    if g.dead == 1 { return none_of(f, g, rty) }
+    let x = emit(g.m, O_LOADN(), T_V(), real(g, place_addr(g, q)), 0 - 1, 0 - 1, k, ctz64(size))
+    let r = val_new(g, k)
+    part_set(g, r, 0, x)
+    for j in irange(1, k) {
+        part_set(g, r, j, emit(g.m, O_PROJ(), T_V(), x, 0 - 1, 0 - 1, j, 0))
+    }
+    return r
+}
+
+fn simd_storen(mut f: Front, mut g: Low, n: int, c: int, k: int) -> int {
+    let p = cl_get(g, c, 0)
+    let pty = cl_ty(g, c, 0)
+    let e = ty_head(f.ty, f.ty.a.d[pty])
+    let size = lane_size(e)
+    let q = ptr_place(f, g, p, pty, num(g, 0))
+    mem_write(g, q, 0, n)
+    if g.dead == 1 { return no_val() }
+    let addr = real(g, place_addr(g, q))
+    let at = g.m.pool.n
+    ints_push(g.m.pool, addr)
+    for j in irange(0, k) { ints_push(g.m.pool, real(g, part(g, cl_get(g, c, j + 1), 0))) }
+    emit(g.m, O_STOREN(), T_NONE(), at, k + 1, 0 - 1, 0, ctz64(size))
+    return no_val()
+}
+
 fn prim_simd(mut f: Front, mut g: Low, n: int, b: int, c: int, rty: int) -> int {
+    if b >= B_V_LOAD2() && b <= B_V_LOAD4() { return simd_loadn(f, g, n, c, b - B_V_LOAD2() + 2, rty) }
+    if b >= B_V_STORE2() && b <= B_V_STORE4() { return simd_storen(f, g, n, c, b - B_V_STORE2() + 2) }
     let v = cl_get(g, c, 0)
     let ty = cl_ty(g, c, 0)
     if b == B_V_SPLAT() { return simd_splat(f, g, rty, part(g, v, 0)) }
@@ -572,6 +691,8 @@ fn prim_simd(mut f: Front, mut g: Low, n: int, b: int, c: int, rty: int) -> int 
     if b == B_V_LEAST() || b == B_V_MOST() { return val1(g, simd_join(f, g, n, ty, v, b - B_V_LEAST() + 1)) }
     if b == B_V_ANY() || b == B_V_ALL() { return val1(g, mask_any(g, v, count, b == B_V_ALL())) }
     if b == B_V_BITS() { return val1(g, mask_word(g, v, count)) }
+    if b == B_V_NIBBLES() { return val1(g, mask_nibbles(g, v, count)) }
+    if b == B_V_COUNT() { return val1(g, mask_count(g, v, count)) }
     if b == B_V_SELECT() { return mask_choose(f, g, v, cl_get(g, c, 1), cl_get(g, c, 2), rty) }
     if b == B_V_TABLE() { return simd_table(f, g, n, ty, v, cl_get(g, c, 1), rty) }
     if b == B_V_SHUFFLE() { return simd_shuffle(f, g, n, ty, v, cl_get(g, c, 1), cl_get(g, c, 2)) }

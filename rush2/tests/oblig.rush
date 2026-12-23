@@ -1,0 +1,129 @@
+//! oblig.rush [long]: the way from programs to proofs: every program of tests/prove/ok and bad
+//! has the outcomes that it says (//~ outcome kind at the end of a line; what is not said has to be proved),
+//! in both builds; then some random programs against their truth.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/prove/ok")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn is_stale(root: str, target: str) -> bool ! Error {
+    let bin = path.join(root, target)
+    let dbg = bin + ".dbg"
+    if !fs.is_file(bin) || !fs.is_file(dbg) { return true }
+    let mt = fs.metadata(dbg)?.modified
+    for dir in ["compiler", "std/core"] {
+        let d = path.join(root, dir)
+        if !fs.is_dir(d) { continue }
+        for e in fs.walk(d, skip: [])? {
+            if !e.is_dir && fs.metadata(e.path)?.modified > mt { return true }
+        }
+    }
+    Ok(false)
+}
+
+fn run_rand(root: str, cmd: [str]) -> (bool, String) {
+    let mem = env.get("RUSH_MEMORY_MB") ?? "2000"
+    mut full: List<str> = [f"RUSH_MEMORY_MB={mem}", "PYTHONDONTWRITEBYTECODE=1"]
+    for c in cmd { full.push(c) }
+    match proc.run("env", full, dir: root, timeout: Duration.from_secs(600), check: false) {
+        Ok(r) => (r.status == 0, r.stdout + r.stderr)
+        Err(_) => (false, "timeout\n")
+    }
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    let mem = env.get("RUSH_MEMORY_MB") ?? "2000"
+    fs.create_dir(path.join(root, "build"))?
+
+    if is_stale(root, "build/tool_prove")? {
+        let mr = proc.run("env", [f"RUSH_MEMORY_MB={mem}", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "prove"], dir: root, check: false)?
+        fs.write_text(path.join(root, "build/oblig.log"), mr.stdout + mr.stderr)?
+        if mr.status != 0 {
+            print("oblig: 0 passed, 1 failed")
+            exit(1)
+        }
+    }
+
+    mut core_files = List<String>()
+    for e in fs.read_dir(path.join(root, "std/core"))? {
+        if !e.is_dir && e.name.ends_with(".rush") { core_files.push(f"std/core/{e.name}") }
+    }
+    core_files.sort()
+
+    mut progs = List<String>()
+    for sub in ["ok", "bad"] {
+        let d = path.join(root, f"tests/prove/{sub}")
+        mut entries = List<String>()
+        for e in fs.read_dir(d)? {
+            if !e.is_dir && e.name.ends_with(".rush") { entries.push(e.path) }
+        }
+        entries.sort()
+        for p in entries { progs.push(p) }
+    }
+
+    mut good = 0
+    mut bad = 0
+    for p in progs {
+        for t in ["build/tool_prove", "build/tool_prove.dbg"] {
+            mut cargs: List<str> = [f"RUSH_MEMORY_MB={mem}", path.join(root, t), "-t"]
+            for cf in core_files { cargs.push(cf) }
+            cargs.push(p)
+            match proc.run("env", cargs, dir: root, timeout: Duration.from_secs(60), check: false) {
+                Ok(r) if r.status == 0 && (r.stdout + r.stderr).contains(", 0 differences") => {
+                    good += 1
+                }
+                Ok(r) => {
+                    bad += 1
+                    print(f"FAILED {p} with {t}, status {r.status}")
+                    mut shown = 0
+                    for l in (r.stdout + r.stderr).split('\n') {
+                        if l.contains("line") || l.starts_with("error") {
+                            print(l)
+                            shown += 1
+                            if shown >= 4 { break }
+                        }
+                    }
+                }
+                Err(_) => {
+                    bad += 1
+                    print(f"FAILED {p} with {t}, timeout")
+                }
+            }
+        }
+    }
+
+    let gr = proc.run("git", ["rev-list", "--count", "HEAD"], dir: root, check: false)?
+    let seed = if gr.status == 0 && !gr.stdout.trim().is_empty() { gr.stdout.trim() } else { "1" }
+    let args = env.args()
+    let is_long = !args.is_empty() && args[0] == "long"
+    let n = if is_long { 10 } else { 1 }
+
+    let (ok1, out1) = run_rand(root, [rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/prove/fuzz/rounds.rush", seed, f"{n * 100}"])
+    if ok1 { good += 1 } else { bad += 1; print("FAILED tests/prove/fuzz/rounds.rush"); print(out1.trim_end()) }
+
+    if fs.is_file(rush) {
+        let (ok2, out2) = run_rand(root, [f"SECONDS={n * 10}", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/prove/fuzz/chains.rush", seed, "1000"])
+        if ok2 { good += 1 } else { bad += 1; print("FAILED tests/prove/fuzz/chains.rush"); print(out2.trim_end()) }
+    }
+    if is_long {
+        let (ok3, out3) = run_rand(root, [rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/prove/repairs.rush"])
+        if ok3 { good += 1 } else { bad += 1; print("FAILED tests/prove/repairs.rush"); print(out3.trim_end()) }
+    }
+    print(f"oblig: {good} passed, {bad} failed")
+    if bad > 0 { exit(1) }
+}

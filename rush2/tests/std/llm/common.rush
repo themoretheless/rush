@@ -1,0 +1,71 @@
+//! common.rush — shared helpers for llm stdlib tests: running generated programs, f32/f16 conversion, line comparison.
+
+pub fn repo_root() -> str {
+    let here = env.current_dir()
+    if fs.is_file(path.join(here, "tools/onmodel.rush")) { return here }
+    mut p = here
+    for _ in 0..5 {
+        p = path.parent(p)
+        if fs.is_file(path.join(p, "tools/onmodel.rush")) { return p }
+    }
+    here
+}
+
+pub fn is_onmodel() -> bool {
+    let env_run = env.get("RUSH_RUN") ?? ""
+    env_run.is_empty() || env_run.contains("onmodel")
+}
+
+pub fn run_rush(text: str, name: str, files: [(str, [u8])] = [], allow: [str] = []) -> List<String> ! Error {
+    let env_run = env.get("RUSH_RUN") ?? ""
+    let timeout_s = env.get("RUSH_TIME") ?? "300"
+    let dir = path.join(fs.temp_dir()?, f"rush_llm_{name}_{time.now().unix()}")
+    fs.create_dir(dir)?
+    let p = path.join(dir, f"{name}.rush")
+    fs.write_text(p, text)?
+    for (fname, data) in files {
+        fs.write_bytes(path.join(dir, fname), data)?
+    }
+    mut allow_parts: List<String> = []
+    for a in allow { allow_parts.push(f"--allow {a}") }
+    allow_parts.push(String.from(p))
+    let repl = allow_parts.join(" ")
+    let tmpl = if env_run.is_empty() {
+        f"{path.join(repo_root(), \"build/rush\")} --allow fs.read --allow fs.write --allow proc --allow env {path.join(repo_root(), \"tools/onmodel.rush\")} run {{}} --time {timeout_s}"
+    } else {
+        String.from(env_run)
+    }
+    let full = tmpl.replace("{}", repl)
+    let parts: List<str> = full.split_whitespace().collect()
+    mut args: List<str> = []
+    for a in parts[1..] { args.push(a) }
+    let r = proc.run(parts[0], args, dir: dir, check: false)?
+    let _ = fs.remove(dir, all: true)
+    if r.status != 0 {
+        return Err(Error(f"{p}: status {r.status}\n{r.stdout}{r.stderr}"))
+    }
+    mut out: List<String> = []
+    for l in r.stdout.split('\n') { out.push(String.from(l)) }
+    if !out.is_empty() && out[^1].is_empty() { let _ = out.pop() }
+    out
+}
+
+pub fn bits_f32(x: f32) -> u32 { u32.from_bits(x) }
+pub fn hex_of(b: [u8]) -> String { hex.encode(b) }
+
+pub fn same_lines(what: str, got: [String], want: [String]) ! Error {
+    if got.len() != want.len() {
+        return Err(Error(f"{what}: {got.len()} lines, {want.len()} expected"))
+    }
+    for i in 0..got.len() {
+        if got[i] != want[i] {
+            return Err(Error(f"{what}: line {i + 1} is {got[i]}, expected {want[i]}"))
+        }
+    }
+}
+
+fn main() {
+    assert bits_f32(f32(1.0)) == 0x3f80_0000
+    assert hex_of([0xab, 0xcd]) == "abcd"
+    print("common ok")
+}

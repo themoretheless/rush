@@ -1,0 +1,117 @@
+//! scene.rush: tests of colours, pictures, scenes, rendering, inspection, GLB files and moving bodies,
+//! all as machine code with the memory analysis. KEEP=1 keeps the files.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/std/scene")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn fail_scene(msg: str, log_txt: str) {
+    print(f"scene: FAILED: {msg}")
+    let ls = log_txt.trim_end().split('\n')
+    mut filtered = List<String>()
+    for l in ls {
+        if !l.starts_with("note") && !l.contains(": note: ") { filtered.push(l) }
+    }
+    for i in (filtered.len() - 12).max(0)..filtered.len() {
+        let l = filtered[i]
+        print(if l.len() > 300 { l[..300] } else { l })
+    }
+    exit(1)
+}
+
+fn build_prog(root: str, rush: str, mem: str, std_dir: str, src: str, out_exe: str) ! Error {
+    let r = proc.run("env", [f"RUSH_MEMORY_MB={mem}", "PYTHONDONTWRITEBYTECODE=1", rush, "build", "-m", "--std", std_dir, "-o", out_exe, src], dir: root, check: false)?
+    if r.status != 0 || !fs.is_file(out_exe) {
+        fail_scene(f"building {src}", r.stdout + r.stderr)
+    }
+}
+
+fn count_right(txt: str) -> int? {
+    for l in txt.split('\n') {
+        if l.ends_with(" right") {
+            let num = l[..l.len() - 6]
+            return match int.parse(num) { Ok(v) => Some(v), Err(_) => None }
+        }
+    }
+    None
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    if !fs.is_file(rush) {
+        print("scene: no compiler at build/rush, tools/make.rush rush makes it")
+        exit(1)
+    }
+    let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
+    let out = path.join(root, "build/blocks")
+    if fs.exists(out) { fs.remove(out, all: true)? }
+    fs.create_dir(path.join(out, "glb"))?
+
+    let mods: [str] = ["color", "image", "scene", "render", "inspect", "glb", "phys"]
+    mut n_args: List<str> = [rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/std/scene/native.rush", out]
+    for m in mods { n_args.push(m) }
+    let nr = proc.run("env", n_args, dir: root, check: false)?
+    if nr.status != 0 { fail_scene("writing the programs", nr.stdout + nr.stderr) }
+
+    mut blocks = 0
+    mut examples = 0
+    for m in mods {
+        for k in ["tests", "examples"] {
+            let lib = if k == "tests" { path.join(out, "std") } else { path.join(root, "std") }
+            let src = path.join(out, f"{m}_{k}.rush")
+            let exe = path.join(out, f"{m}_{k}")
+            build_prog(root, rush, mem, lib, src, exe)?
+            let r = proc.run(exe, [], dir: root, check: false)?
+            let txt = r.stdout + r.stderr
+            if r.status != 0 { fail_scene(f"{k} of {m}", txt) }
+            match count_right(txt) {
+                Some(n) => {
+                    if k == "tests" { blocks += n } else { examples += n }
+                }
+                None => fail_scene(f"{k} of {m} have no end", txt)
+            }
+        }
+    }
+
+    let std_dir = path.join(root, "std")
+    let cv = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "tests/std/scene/curve_ref.rush"], dir: root, check: false)?
+    fs.write_text(path.join(out, "curve.txt"), cv.stdout)?
+    build_prog(root, rush, mem, std_dir, "tests/std/scene/curve.rush", path.join(out, "curve"))?
+    let cvr = proc.run(path.join(out, "curve"), [], dir: root, check: false)?
+    if cvr.status != 0 { fail_scene("sRGB curve", cvr.stdout + cvr.stderr) }
+
+    let im = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "tests/std/scene/image_check.rush", path.join(out, "img")], dir: root, check: false)?
+    if im.status != 0 { fail_scene("image reference", im.stdout + im.stderr) }
+    build_prog(root, rush, mem, std_dir, "tests/std/scene/image.rush", path.join(out, "image"))?
+    let imr = proc.run(path.join(out, "image"), [], dir: root, check: false)?
+    if imr.status != 0 { fail_scene("image check", imr.stdout + imr.stderr) }
+
+    let ap = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "tests/std/scene/apng.rush", path.join(out, "apng")], dir: root, check: false)?
+    if ap.status != 0 { fail_scene("apng check", ap.stdout + ap.stderr) }
+    build_prog(root, rush, mem, std_dir, "tests/std/scene/film.rush", path.join(out, "film"))?
+    let flr = proc.run(path.join(out, "film"), [], dir: root, check: false)?
+    if flr.status != 0 { fail_scene("film check", flr.stdout + flr.stderr) }
+
+    build_prog(root, rush, mem, std_dir, "tests/std/scene/files.rush", path.join(out, "files"))?
+    let fr = proc.run(path.join(out, "files"), [], dir: root, check: false)?
+    if fr.status != 0 { fail_scene("glb files", fr.stdout + fr.stderr) }
+    let glb = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "tests/std/scene/glb.rush", path.join(out, "glb")], dir: root, check: false)?
+    if glb.status != 0 { fail_scene("glb check", glb.stdout + glb.stderr) }
+
+    print(f"scene: {blocks} test blocks, {examples} examples, references ok")
+    if (env.get("KEEP") ?? "").is_empty() { _ = fs.remove(out, all: true) }
+}

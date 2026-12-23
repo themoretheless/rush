@@ -1,0 +1,214 @@
+//! hosted.rush — tests llm.remote against a real local HTTP/1.1 server on 127.0.0.1
+//! returning chunked SSE streams (Messages, Completions, Responses, retries on 429/529, 400 error, cut stream).
+
+fn repo_root() -> str {
+    let here = env.current_dir()
+    if fs.is_file(path.join(here, "tools/onmodel.rush")) { return here }
+    mut p = here
+    for _ in 0..5 {
+        p = path.parent(p)
+        if fs.is_file(path.join(p, "tools/onmodel.rush")) { return p }
+    }
+    here
+}
+
+fn sse(events: [(str, str)]) -> String {
+    mut out = ""
+    for (ev, data) in events {
+        if !ev.is_empty() { out += f"event: {ev}\n" }
+        out += f"data: {data}\n\n"
+    }
+    out
+}
+
+fn msg_text_sse(text: str) -> String {
+    sse([
+        ("message_start", "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}"),
+        ("content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"),
+        ("content_block_delta", f"{{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":{json.stringify(text)}}}}}"),
+        ("content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}"),
+        ("message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}"),
+        ("message_stop", "{\"type\":\"message_stop\"}"),
+    ])
+}
+
+fn send_chunked(sock: net.Socket, status: int, extra_headers: str, body: str) ! Error {
+    let reason = match status { 200 => "OK", 400 => "Bad Request", 429 => "Too Many Requests", _ => "Overloaded" }
+    let head = f"HTTP/1.1 {status} {reason}\r\n{extra_headers}transfer-encoding: chunked\r\nconnection: close\r\n\r\n"
+    sock.write(head.bytes())?
+    let bs = body.bytes()
+    mut i = 0
+    while i < bs.len() {
+        let end = (i + 120).min(bs.len())
+        let chunk = bs[i..end]
+        sock.write(f"{chunk.len():x}\r\n".bytes())?
+        sock.write(chunk)?
+        sock.write("\r\n".bytes())?
+        i = end
+    }
+    sock.write("0\r\n\r\n".bytes())?
+}
+
+fn serve_loop(listener: net.Listener, expected_reqs: int) -> int ! Error {
+    mut again_n = 0
+    mut tools_n = 0
+    mut chat_n = 0
+    mut resp_n = 0
+    mut handled = 0
+    while handled < expected_reqs {
+        let sock = listener.accept()?
+        mut buf: List<u8> = List.from([u8(0); 8192])
+        let n = sock.read(mut buf)?
+        let req = str.from_utf8_lossy(buf[0..n])
+        let first = req.split('\n').first() ?? ""
+        let req_path = first.split(' ').skip(1).first() ?? "/"
+        if req_path == "/tools" {
+            if tools_n == 0 {
+                let body = sse([
+                    ("message_start", "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}"),
+                    ("content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}"),
+                    ("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"hm\"}}"),
+                    ("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig\"}}"),
+                    ("content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}"),
+                    ("content_block_start", "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"),
+                    ("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Let me see\"}}"),
+                    ("content_block_stop", "{\"type\":\"content_block_stop\",\"index\":1}"),
+                    ("content_block_start", "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"weather\",\"input\":{}}}"),
+                    ("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"city\\\":\\\"París\\\"}\"}}"),
+                    ("content_block_stop", "{\"type\":\"content_block_stop\",\"index\":2}"),
+                    ("message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":5}}"),
+                    ("message_stop", "{\"type\":\"message_stop\"}"),
+                ])
+                send_chunked(sock, 200, "", body)?
+            } else {
+                send_chunked(sock, 200, "", msg_text_sse("Rain ☂"))?
+            }
+            tools_n += 1
+        } else if req_path == "/again" {
+            if again_n == 0 {
+                send_chunked(sock, 429, "retry-after: 1\r\n", "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow down\"}}")?
+            } else if again_n == 1 {
+                send_chunked(sock, 529, "retry-after: 0\r\n", "busy")?
+            } else {
+                send_chunked(sock, 200, "", msg_text_sse("yes"))?
+            }
+            again_n += 1
+        } else if req_path == "/wrong" {
+            send_chunked(sock, 400, "", "{\"error\":{\"message\":\"no such model\"}}")?
+        } else if req_path == "/inside" {
+            let body = sse([
+                ("message_start", "{\"type\":\"message_start\",\"message\":{}}"),
+                ("error", "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"),
+            ])
+            send_chunked(sock, 200, "", body)?
+        } else if req_path == "/cut" {
+            let full = msg_text_sse("half")
+            send_chunked(sock, 200, "", full[0..full.len() - 60])?
+        } else if req_path == "/chat" {
+            let body = if chat_n == 0 {
+                sse([
+                    ("", "{\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}"),
+                    ("", "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"weather\",\"arguments\":\"{\\\"city\\\":\\\"Rome\\\"}\"}}]}}]}"),
+                    ("", "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}"),
+                    ("", "{\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}"),
+                    ("", "[DONE]"),
+                ])
+            } else {
+                sse([
+                    ("", "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Sun!\"}}]}"),
+                    ("", "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}"),
+                    ("", "{\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}"),
+                    ("", "[DONE]"),
+                ])
+            }
+            send_chunked(sock, 200, "", body)?
+            chat_n += 1
+        } else if req_path == "/responses" {
+            let body = if resp_n == 0 {
+                sse([
+                    ("", "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"r1\",\"name\":\"weather\",\"arguments\":\"{\\\"city\\\":\\\"Oslo\\\"}\"}}"),
+                    ("", "{\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}"),
+                ])
+            } else {
+                sse([
+                    ("", "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Snow\"}"),
+                    ("", "{\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}"),
+                ])
+            }
+            send_chunked(sock, 200, "", body)?
+            resp_n += 1
+        } else {
+            send_chunked(sock, 200, "", msg_text_sse("{\"number\":\"17\",\"total\":120.5,\"note\":null}"))?
+        }
+        sock.close()
+        handled += 1
+    }
+    listener.close()
+    handled
+}
+
+fn main() ! Error {
+    let listener = net.listen("127.0.0.1:0")?
+    let port = listener.port()
+    let srv = spawn serve_loop(listener, 12)
+
+    let program = f"""
+struct Invoice {{ number: str, total: f64, note: str? }}
+struct Place {{ city: str }}
+fn weather(city: str) -> String {{ f"rain in {{city}}" }}
+fn speaker(api: llm.Api, path: str) -> llm.Remote {{ llm.remote(api, "m-1", crypto.Secret.from_text("key-123"), url: f"http://127.0.0.1:{port}{{path}}") }}
+fn ask(path: str, api: llm.Api = Messages) -> String {{
+    let t = tools.Tool(name: "weather", doc: "The weather in a city, now", input: json.schema<Place>(), call: |j| Ok(json.Json.from(weather(json.parse<Place>(json.stringify(j))?.city))))
+    mut c = llm.chat(speaker(api, path), system: "Be brief.", tools: [t])
+    mut seen = ""
+    let r = c.send("How is it?", on: |e| match e {{ Text(t) => seen += t, Thinking(t) => seen += f"<{{t}}>", Called(x) => seen += f"[{{x.name}}]", Answered(x) => seen += f"[{{x.text}}]", Stopped(w) => seen += f" {{w}}" }})
+    match r {{ Ok(r) => f"{{seen}} | {{r.text}} {{r.input_tokens}} {{r.output_tokens}} {{c.messages.len()}}", Err(e) => f"{{e.kind}} {{e.text}} {{c.messages.len()}}" }}
+}}
+fn main() {{
+    for p in ["/tools", "/again", "/wrong", "/inside", "/cut"] {{ print(ask(p)) }}
+    print(ask("/chat", Completions))
+    print(ask("/responses", Responses))
+    mut c = llm.chat(speaker(Messages, "/ask"))
+    let i = c.ask<Invoice>("copy").unwrap()
+    print(f"{{i.number}} {{i.total}} {{i.note is None}}")
+}}
+"""
+    let dir = path.join(fs.temp_dir()?, f"rush_llm_hosted_{time.now().unix()}")
+    fs.create_dir(dir)?
+    let p = path.join(dir, "hosted_client.rush")
+    fs.write_text(p, program)?
+    let env_run = env.get("RUSH_RUN") ?? ""
+    let allow = f"net:127.0.0.1:{port}"
+    let tmpl = if env_run.is_empty() {
+        f"{path.join(repo_root(), \"build/rush\")} --allow fs.read --allow fs.write --allow proc --allow env {path.join(repo_root(), \"tools/onmodel.rush\")} run {{}} --time 300"
+    } else {
+        String.from(env_run)
+    }
+    let full = tmpl.replace("{}", f"--allow {allow} {p}")
+    let parts: List<str> = full.split_whitespace().collect()
+    mut args: List<str> = []
+    for a in parts[1..] { args.push(a) }
+    let r = proc.run(parts[0], args, dir: dir, check: false)?
+    let _ = fs.remove(dir, all: true)
+    let handled = srv.join()?
+    if r.status != 0 { return Err(Error(f"client failed {r.status}: {r.stdout}{r.stderr}")) }
+    mut got: List<String> = []
+    for l in r.stdout.split('\n') {
+        if !l.is_empty() { got.push(String.from(l)) }
+    }
+    let want: [str] = [
+        "<hm>Let me see[weather][rain in París]Rain ☂ End | Rain ☂ 20 10 5",
+        "yes End | yes 10 5 3",
+        "Status(400) the service answers 400: no such model 1",
+        "Status(529) the service reports overloaded_error: Overloaded 1",
+        "Closed the service ended the answer in the middle 1",
+        "[weather][rain in Rome]Sun! End | Sun! 20 10 5",
+        "[weather][rain in Oslo]Snow End | Snow 20 10 5",
+        "17 120.5 true",
+    ]
+    if got.len() != want.len() { return Err(Error(f"got {got.len()} lines, want {want.len()}")) }
+    for i in 0..want.len() {
+        if got[i] != want[i] { return Err(Error(f"line {i}: got {got[i]}, want {want[i]}")) }
+    }
+    print(f"hosted: service {handled} requests of three kinds, answers in pieces")
+}

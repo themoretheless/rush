@@ -1,0 +1,71 @@
+//! errors.rush TASKS FOLDER LIBRARY [N]
+//! Lets each call of the CUDA driver fail at its first N uses and at a late one:
+//! the program must neither crash nor hang.
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 3 {
+        eprint("usage: errors.rush TASKS FOLDER LIBRARY [N]")
+        exit(2)
+    }
+    let tasks = args[0]
+    let folder = args[1]
+    let library = args[2]
+    let n = if args.len() >= 4 { int.parse(args[3])? } else { 3 }
+
+    let calls = [
+        "cuInit", "cuDeviceGet", "cuDeviceGetAttribute", "cuDeviceGetName", "cuDevicePrimaryCtxRetain",
+        "cuCtxSetCurrent", "cuStreamCreate", "cuModuleLoadDataEx", "cuModuleGetFunction",
+        "cuFuncGetAttribute", "cuLaunchKernelEx", "cuMemAlloc", "cuMemFree", "cuMemHostAlloc",
+        "cuMemFreeHost", "cuMemHostRegister", "cuMemHostUnregister", "cuMemHostGetDevicePointer",
+        "cuMemcpyHtoDAsync", "cuMemcpyDtoHAsync", "cuEventCreate", "cuEventRecord", "cuEventQuery",
+        "cuEventSynchronize", "cuEventElapsedTime",
+    ]
+
+    mut wrong = 0
+    mut ended = Map<String, int>()
+    mut total = 0
+    mut ats = List<int>()
+    for a in 1..=n { ats.push(a) }
+    ats.push(25)
+
+    for world in ["linux", "jetson", "ats"] {
+        for call in calls {
+            for at in ats {
+                let code = if call.contains("Alloc") { 2 } else { 719 }
+                let env_args = [
+                    f"RUSH_CUDA_LIBRARY={library}",
+                    f"FAKECUDA=world={world} fail={call}:{at}:{code}",
+                    "RUSH_MEMORY_MB=1024",
+                    tasks, folder, "quick",
+                ]
+                mut status_key = "hangs"
+                mut out_tail = ""
+                mut err_tail = ""
+                mut ok_status = false
+                match proc.run("env", env_args, timeout: Duration.from_secs(30), check: false) {
+                    Ok(r) => {
+                        status_key = f"{r.status}"
+                        ok_status = r.status == 0 || r.status == 1 || r.status == 3 || r.status == 101
+                        out_tail = if r.stdout.len() > 200 { r.stdout.slice(r.stdout.len() - 200) } else { r.stdout }
+                        err_tail = if r.stderr.len() > 300 { r.stderr.slice(r.stderr.len() - 300) } else { r.stderr }
+                    }
+                    Err(e) if e.kind is Timeout => {
+                        status_key = "hangs"
+                    }
+                    Err(e) => return Err(e)
+                }
+                ended.entry(status_key, 0) += 1
+                total += 1
+                if !ok_status {
+                    wrong += 1
+                    print(f"{world} {call} {at}: {status_key} {out_tail} {err_tail}")
+                }
+            }
+        }
+    }
+    mut parts = List<String>()
+    for (k, v) in ended { parts.push(f"{k}: {v}") }
+    print(f"errors in assembly: {total} runs, ended with {{{parts.join(", ")}}}, {wrong} wrong")
+    if wrong > 0 { exit(1) }
+}

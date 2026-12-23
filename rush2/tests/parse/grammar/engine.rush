@@ -1,0 +1,671 @@
+//! Finds ALL readings of a token list under a grammar written in the notation of the specification.
+
+const LIMIT: int = 4
+
+struct LexTok {
+    k: str,
+    t: String,
+    nl: bool,
+    sp: bool,
+}
+
+enum GExpr {
+    Tok(t: String),
+    Kind(k: String),
+    Rule(id: int),
+    Alt(xs: List<GExpr>),
+    Seq(xs: List<GExpr>),
+    Opt(x: GExpr),
+    Star(x: GExpr),
+    Plus(x: GExpr),
+    List0(x: GExpr),
+    List1(x: GExpr),
+    Same(x: GExpr),
+    Tight(x: GExpr),
+    Not(x: GExpr),
+    Longest(x: GExpr),
+    First(xs: List<GExpr>),
+    Header(x: GExpr),
+    Free(x: GExpr),
+}
+
+struct Grammar {
+    names: List<String>,
+    ids: Map<String, int>,
+    rules: List<GExpr>,
+    noh: List<bool>,
+    seprule: bool,
+}
+
+fn is_lower_ascii(b: u8) -> bool { b >= 'a' && b <= 'z' }
+fn is_upper_ascii(b: u8) -> bool { b >= 'A' && b <= 'Z' }
+fn is_alpha_ascii(b: u8) -> bool { is_lower_ascii(b) || is_upper_ascii(b) }
+fn is_digit_ascii(b: u8) -> bool { b >= '0' && b <= '9' }
+fn is_ident_ascii(b: u8) -> bool { is_alpha_ascii(b) || is_digit_ascii(b) || b == '_' || b == '-' }
+
+fn is_all_upper(s: str) -> bool {
+    mut any = false
+    for b in s.bytes() {
+        if is_lower_ascii(b) { return false }
+        if is_upper_ascii(b) { any = true }
+    }
+    any
+}
+
+fn tokenize_rule(src: str) -> List<String> ! Error {
+    mut out = List<String>()
+    mut i = 0
+    let n = src.len()
+    while i < n {
+        let c = src.byte_at(i)
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' { i += 1; continue }
+        if c == '\'' {
+            mut j = i + 1
+            while j < n && src.byte_at(j) != '\'' { j += 1 }
+            if j >= n || j == i + 1 { return Err(Error(f"bad quoted token in: {src}")) }
+            out.push(src[i..(j + 1)].to_string())
+            i = j + 1
+            continue
+        }
+        if is_alpha_ascii(c) || c == '_' {
+            mut j = i + 1
+            while j < n && is_ident_ascii(src.byte_at(j)) { j += 1 }
+            out.push(src[i..j].to_string())
+            i = j
+            continue
+        }
+        if c == ',' && i + 1 < n && (src.byte_at(i + 1) == '*' || src.byte_at(i + 1) == '+') {
+            out.push(src[i..(i + 2)].to_string())
+            i += 2
+            continue
+        }
+        if c == '(' || c == ')' || c == '|' || c == '*' || c == '?' || c == '+' || c == '~' || c == '^' || c == '!' || c == '&' {
+            out.push(src[i..(i + 1)].to_string())
+            i += 1
+            continue
+        }
+        return Err(Error(f"cannot read rule token at {i}: {src}"))
+    }
+    Ok(out)
+}
+
+struct RuleCompiler {
+    toks: List<String>,
+    pos: int,
+    ids: Map<String, int>,
+    rule_name: str,
+}
+
+impl RuleCompiler {
+    fn peek(self) -> str {
+        if self.pos < self.toks.len() { self.toks[self.pos] } else { "" }
+    }
+
+    fn take(mut self) -> String {
+        let t = self.toks[self.pos]
+        self.pos += 1
+        t
+    }
+
+    fn parse_alt(mut self) -> GExpr ! Error {
+        mut xs = List<GExpr>()
+        xs.push(self.parse_seq()?)
+        while self.peek() == "|" {
+            self.pos += 1
+            xs.push(self.parse_seq()?)
+        }
+        if xs.len() == 1 { Ok(xs[0]) } else { Ok(GExpr.Alt(xs: xs)) }
+    }
+
+    fn parse_seq(mut self) -> GExpr ! Error {
+        mut xs = List<GExpr>()
+        loop {
+            let t = self.peek()
+            if t.is_empty() || t == "|" || t == ")" { break }
+            xs.push(self.parse_post()?)
+        }
+        if xs.len() == 1 { Ok(xs[0]) } else { Ok(GExpr.Seq(xs: xs)) }
+    }
+
+    fn parse_post(mut self) -> GExpr ! Error {
+        let t = self.peek()
+        if t == "&" {
+            self.pos += 1
+            mut a = self.parse_atom()?
+            let s = self.parse_suffix(mut a)?
+            return Ok(GExpr.Not(x: GExpr.Not(x: s)))
+        }
+        if t == "~" || t == "^" || t == "!" {
+            self.pos += 1
+            mut e = self.parse_atom()?
+            if t == "!" { e = self.parse_suffix(mut e)? }
+            mut wrapped = match t {
+                "~" => GExpr.Same(x: e)
+                "^" => GExpr.Tight(x: e)
+                _ => GExpr.Not(x: e)
+            }
+            return self.parse_suffix(mut wrapped)
+        }
+        mut a = self.parse_atom()?
+        self.parse_suffix(mut a)
+    }
+
+    fn parse_suffix(mut self, mut e: GExpr) -> GExpr ! Error {
+        loop {
+            let t = self.peek()
+            if t == "*" { self.pos += 1; e = GExpr.Star(x: e) }
+            else if t == "?" { self.pos += 1; e = GExpr.Opt(x: e) }
+            else if t == "+" { self.pos += 1; e = GExpr.Plus(x: e) }
+            else if t == ",*" { self.pos += 1; e = GExpr.List0(x: e) }
+            else if t == ",+" { self.pos += 1; e = GExpr.List1(x: e) }
+            else { break }
+        }
+        Ok(e)
+    }
+
+    fn parse_atom(mut self) -> GExpr ! Error {
+        let t = self.take()
+        if t == "(" {
+            let e = self.parse_alt()?
+            if self.peek() != ")" { return Err(Error(f"missing ')' in rule {self.rule_name}")) }
+            self.pos += 1
+            return Ok(e)
+        }
+        if t.byte_at(0) == '\'' {
+            return Ok(GExpr.Tok(t: t[1..(t.len() - 1)].to_string()))
+        }
+        if (t == "h" || t == "free" || t == "longest" || t == "first") && self.peek() == "(" {
+            self.pos += 1
+            let e = self.parse_alt()?
+            if self.peek() != ")" { return Err(Error(f"missing ')' after {t}( in rule {self.rule_name}")) }
+            self.pos += 1
+            return match t {
+                "h" => Ok(GExpr.Header(x: e))
+                "free" => Ok(GExpr.Free(x: e))
+                "longest" => Ok(GExpr.Longest(x: e))
+                _ => match e {
+                    GExpr.Alt(xs) => Ok(GExpr.First(xs: xs))
+                    _ => Ok(GExpr.First(xs: [e]))
+                }
+            }
+        }
+        if is_all_upper(t) {
+            return Ok(GExpr.Kind(k: t))
+        }
+        match self.ids.get(t) {
+            Some(id) => Ok(GExpr.Rule(id: id))
+            None => Err(Error(f"undefined rule: {t} (in {self.rule_name})"))
+        }
+    }
+}
+
+fn compile_grammar(text: str, seprule: bool = false) -> Grammar ! Error {
+    mut names = List<String>()
+    mut ids = Map<String, int>()
+    mut srcs = List<String>()
+    mut noh = List<bool>()
+    mut cur = -1
+    let head_re = re(r"^([a-z][a-z0-9_-]*)(\s*\[no h\])?\s*=\s+(.*)$")
+    for raw in text.lines() {
+        mut line = raw
+        match raw.find(" //") {
+            Some(idx) => { line = raw[..idx] }
+            None => {}
+        }
+        line = line.trim_end()
+        if line.trim().is_empty() { continue }
+        let starts_ws = line.byte_at(0) == ' ' || line.byte_at(0) == '\t'
+        mut matched = false
+        if !starts_ws {
+            if let Some(m) = head_re.find(line) {
+                let nm = (m.groups[0] ?? "").to_string()
+                if ids.contains(nm) { return Err(Error(f"rule twice: {nm}")) }
+                cur = names.len()
+                ids[nm] = cur
+                names.push(nm)
+                let rhs = (m.groups[2] ?? "").to_string()
+                srcs.push(rhs)
+                noh.push(m.groups[1] is Some(_))
+                matched = true
+            }
+        }
+        if !matched {
+            if cur < 0 { return Err(Error(f"orphan grammar line: {line}")) }
+            srcs[cur] += " "
+            srcs[cur] += line.trim()
+        }
+    }
+    mut rules = List<GExpr>()
+    for i in 0..names.len() {
+        let toks = tokenize_rule(srcs[i])?
+        mut c = RuleCompiler(toks: toks, pos: 0, ids: ids, rule_name: names[i])
+        let e = c.parse_alt()?
+        if c.pos != toks.len() { return Err(Error(f"trailing tokens in rule {names[i]}")) }
+        rules.push(e)
+    }
+    Ok(Grammar(names: names, ids: ids, rules: rules, noh: noh, seprule: seprule))
+}
+
+struct NodeRec {
+    kind: int, // 0=nil, 1=leaf(tok_idx), 2=rule(rule_id, child), 3=cons(a, b)
+    a: int,
+    b: int,
+}
+
+enum CTree {
+    Leaf(tok_idx: int),
+    Node(rule_id: int, kids: List<CTree>),
+}
+
+struct MemoEntry {
+    state: int, // 1=in_progress, 2=done
+    res: Map<int, List<int>>,
+}
+
+struct GParser {
+    g: Grammar,
+    t: List<LexTok>,
+    memo: Map<(int, int, bool), MemoEntry>,
+    far: int,
+    want: Set<String>,
+    overflow: bool,
+    node_ids: Map<(int, int, int), int>,
+    nodes: List<NodeRec>,
+    labels: Set<String>,
+    sep_id: int,
+    nil_id: int,
+}
+
+fn new_gparser(g: Grammar, toks: List<LexTok>) -> GParser {
+    mut labels = Set<String>()
+    if toks.len() >= 3 {
+        for i in 0..(toks.len() - 2) {
+            if toks[i].k == "NAME" && toks[i + 1].t == ":" {
+                let nt = toks[i + 2].t
+                if nt == "for" || nt == "while" || nt == "loop" {
+                    labels.insert(toks[i].t)
+                }
+            }
+        }
+    }
+    mut node_ids = Map<(int, int, int), int>()
+    mut nodes = List<NodeRec>()
+    node_ids[(0, 0, 0)] = 0
+    nodes.push(NodeRec(kind: 0, a: 0, b: 0))
+    let sep_id = g.ids.get("sep") ?? -1
+    GParser(
+        g: g, t: toks, memo: Map<(int, int, bool), MemoEntry>(),
+        far: 0, want: Set<String>(), overflow: false,
+        node_ids: node_ids, nodes: nodes, labels: labels,
+        sep_id: sep_id, nil_id: 0,
+    )
+}
+
+impl GParser {
+    fn mk(mut self, kind: int, a: int, b: int) -> int {
+        let key = (kind, a, b)
+        match self.node_ids.get(key) {
+            Some(id) => id
+            None => {
+                let id = self.nodes.len()
+                self.node_ids[key] = id
+                self.nodes.push(NodeRec(kind: kind, a: a, b: b))
+                id
+            }
+        }
+    }
+
+    fn cat(mut self, a: int, b: int) -> int {
+        if self.nodes[a].kind == 0 { return b }
+        if self.nodes[b].kind == 0 { return a }
+        self.mk(3, a, b)
+    }
+
+    fn join(mut self, mut r: Map<int, List<int>>, k: int, vs: [int]) {
+        mut have = r.get(k) ?? List<int>()
+        for v in vs {
+            mut dup = false
+            for h in have {
+                if h == v { dup = true; break }
+            }
+            if !dup {
+                if have.len() < LIMIT { have.push(v) }
+                else { self.overflow = true }
+            }
+        }
+        r[k] = have
+    }
+
+    fn miss(mut self, i: int, what: str) {
+        if i > self.far {
+            self.far = i
+            self.want = Set<String>()
+        }
+        if i == self.far {
+            self.want.insert(what.to_string())
+        }
+    }
+
+    fn collect(self, id: int, mut out: List<CTree>) {
+        let n = self.nodes[id]
+        if n.kind == 1 {
+            out.push(CTree.Leaf(tok_idx: n.a))
+        } else if n.kind == 2 {
+            mut kids = List<CTree>()
+            self.collect(n.b, mut kids)
+            out.push(CTree.Node(rule_id: n.a, kids: kids))
+        } else if n.kind == 3 {
+            self.collect(n.a, mut out)
+            self.collect(n.b, mut out)
+        }
+    }
+
+    fn p(mut self, e: GExpr, i: int, h: bool) -> Map<int, List<int>> ! Error {
+        match e {
+            GExpr.Tok(tok) => {
+                let t = self.t[i]
+                if t.t == tok && (t.k == "P" || t.k == "NAME") {
+                    mut m = Map<int, List<int>>()
+                    m[i + 1] = [self.mk(1, i, 0)]
+                    return Ok(m)
+                }
+                self.miss(i, tok)
+                Ok(Map<int, List<int>>())
+            }
+            GExpr.Kind(k) => {
+                let t = self.t[i]
+                if k == "END" {
+                    if t.k == "P" && t.t == ";" {
+                        mut m = Map<int, List<int>>()
+                        m[i + 1] = [self.nil_id]
+                        return Ok(m)
+                    }
+                    if t.nl || t.t == "}" || t.k == "END" {
+                        mut m = Map<int, List<int>>()
+                        m[i] = [self.nil_id]
+                        return Ok(m)
+                    }
+                    self.miss(i, "line end")
+                    return Ok(Map<int, List<int>>())
+                }
+                if k == "EOF" {
+                    if t.k == "END" {
+                        mut m = Map<int, List<int>>()
+                        m[i] = [self.nil_id]
+                        return Ok(m)
+                    }
+                    self.miss(i, "end of the text")
+                    return Ok(Map<int, List<int>>())
+                }
+                if k == "BAR" {
+                    let next_sp = if i + 1 < self.t.len() { self.t[i + 1].sp } else { false }
+                    if t.t == "|" && t.k == "P" && (!t.nl || next_sp) {
+                        mut m = Map<int, List<int>>()
+                        m[i + 1] = [self.mk(1, i, 0)]
+                        return Ok(m)
+                    }
+                    self.miss(i, "|")
+                    return Ok(Map<int, List<int>>())
+                }
+                if k == "LABEL" {
+                    if t.k == "NAME" && self.labels.contains(t.t) {
+                        mut m = Map<int, List<int>>()
+                        m[i + 1] = [self.mk(1, i, 0)]
+                        return Ok(m)
+                    }
+                    self.miss(i, "a label")
+                    return Ok(Map<int, List<int>>())
+                }
+                if k == "WORD" && (t.k == "NAME" || (t.k == "P" && !t.t.is_empty() && is_alpha_ascii(t.t.byte_at(0)))) {
+                    mut m = Map<int, List<int>>()
+                    m[i + 1] = [self.mk(1, i, 0)]
+                    return Ok(m)
+                }
+                if t.k == k {
+                    mut m = Map<int, List<int>>()
+                    m[i + 1] = [self.mk(1, i, 0)]
+                    return Ok(m)
+                }
+                self.miss(i, k)
+                Ok(Map<int, List<int>>())
+            }
+            GExpr.Rule(id) => {
+                let key = (id, i, h)
+                if let Some(ent) = self.memo.get(key) {
+                    if ent.state == 1 { return Err(Error(f"left recursion in {self.g.names[id]}")) }
+                    return Ok(ent.res)
+                }
+                if h && self.g.noh[id] { return Ok(Map<int, List<int>>()) }
+                self.memo[key] = MemoEntry(state: 1, res: Map<int, List<int>>())
+                let raw = self.p(self.g.rules[id], i, h)?
+                mut wrapped = Map<int, List<int>>()
+                for (k, vs) in raw {
+                    mut wvs = List<int>()
+                    for v in vs {
+                        if self.nodes[v].kind == 0 { wvs.push(v) }
+                        else { wvs.push(self.mk(2, id, v)) }
+                    }
+                    wrapped[k] = wvs
+                }
+                self.memo[key] = MemoEntry(state: 2, res: wrapped)
+                Ok(wrapped)
+            }
+            GExpr.Alt(xs) => {
+                mut r = Map<int, List<int>>()
+                for x in xs {
+                    let sub = self.p(x, i, h)?
+                    for (k, vs) in sub { self.join(mut r, k, vs) }
+                }
+                Ok(r)
+            }
+            GExpr.Seq(xs) => {
+                mut r = Map<int, List<int>>()
+                r[i] = [self.nil_id]
+                for x in xs {
+                    mut n = Map<int, List<int>>()
+                    for (k, vs) in r {
+                        let sub = self.p(x, k, h)?
+                        for (k2, vs2) in sub {
+                            mut joined = List<int>()
+                            for a in vs {
+                                for b in vs2 { joined.push(self.cat(a, b)) }
+                            }
+                            self.join(mut n, k2, joined)
+                        }
+                    }
+                    r = n
+                    if r.is_empty() { break }
+                }
+                Ok(r)
+            }
+            GExpr.Opt(x) => {
+                mut r = Map<int, List<int>>()
+                r[i] = [self.nil_id]
+                let sub = self.p(x, i, h)?
+                for (k, vs) in sub { self.join(mut r, k, vs) }
+                Ok(r)
+            }
+            GExpr.Star(x) => {
+                mut r = Map<int, List<int>>()
+                r[i] = [self.nil_id]
+                mut front = Map<int, List<int>>()
+                front[i] = [self.nil_id]
+                while !front.is_empty() {
+                    mut n = Map<int, List<int>>()
+                    for (k, vs) in front {
+                        let sub = self.p(x, k, h)?
+                        for (k2, vs2) in sub {
+                            if k2 == k { continue }
+                            mut joined = List<int>()
+                            for a in vs {
+                                for b in vs2 { joined.push(self.cat(a, b)) }
+                            }
+                            self.join(mut n, k2, joined)
+                        }
+                    }
+                    for (k, vs) in n { self.join(mut r, k, vs) }
+                    front = n
+                }
+                Ok(r)
+            }
+            GExpr.Plus(x) => {
+                mut r = Map<int, List<int>>()
+                mut front = Map<int, List<int>>()
+                front[i] = [self.nil_id]
+                while !front.is_empty() {
+                    mut n = Map<int, List<int>>()
+                    for (k, vs) in front {
+                        let sub = self.p(x, k, h)?
+                        for (k2, vs2) in sub {
+                            if k2 == k { continue }
+                            mut joined = List<int>()
+                            for a in vs {
+                                for b in vs2 { joined.push(self.cat(a, b)) }
+                            }
+                            self.join(mut n, k2, joined)
+                        }
+                    }
+                    for (k, vs) in n { self.join(mut r, k, vs) }
+                    front = n
+                }
+                Ok(r)
+            }
+            GExpr.List0(x) => self.parse_list(x, i, h, true)
+            GExpr.List1(x) => self.parse_list(x, i, h, false)
+            GExpr.Same(x) => {
+                if self.t[i].nl {
+                    self.miss(i, "the same line")
+                    return Ok(Map<int, List<int>>())
+                }
+                self.p(x, i, h)
+            }
+            GExpr.Tight(x) => {
+                if self.t[i].sp || self.t[i].nl { return Ok(Map<int, List<int>>()) }
+                self.p(x, i, h)
+            }
+            GExpr.Not(x) => {
+                let save_far = self.far
+                let save_want = self.want
+                let r = self.p(x, i, h)?
+                self.far = save_far
+                self.want = save_want
+                if !r.is_empty() { return Ok(Map<int, List<int>>()) }
+                mut m = Map<int, List<int>>()
+                m[i] = [self.nil_id]
+                Ok(m)
+            }
+            GExpr.Longest(x) => {
+                let r = self.p(x, i, h)?
+                if r.is_empty() { return Ok(r) }
+                mut best = -1
+                for (k, _) in r {
+                    if k > best { best = k }
+                }
+                mut m = Map<int, List<int>>()
+                m[best] = r[best]
+                Ok(m)
+            }
+            GExpr.First(xs) => {
+                for x in xs {
+                    let r = self.p(x, i, h)?
+                    if !r.is_empty() { return Ok(r) }
+                }
+                Ok(Map<int, List<int>>())
+            }
+            GExpr.Header(x) => self.p(x, i, true)
+            GExpr.Free(x) => self.p(x, i, false)
+        }
+    }
+
+    fn parse_list(mut self, x: GExpr, i: int, h: bool, allow_empty: bool) -> Map<int, List<int>> ! Error {
+        mut r = Map<int, List<int>>()
+        if allow_empty { r[i] = [self.nil_id] }
+        mut front = Map<int, List<int>>()
+        front[i] = [self.nil_id]
+        let sep = if self.g.seprule && self.sep_id >= 0 { GExpr.Rule(id: self.sep_id) } else { GExpr.Tok(t: ",".to_string()) }
+        while !front.is_empty() {
+            mut n = Map<int, List<int>>()
+            mut aft = Map<int, List<int>>()
+            for (k, vs) in front {
+                let sub = self.p(x, k, h)?
+                for (k2, vs2) in sub {
+                    if k2 == k { continue }
+                    mut joined = List<int>()
+                    for a in vs {
+                        for b in vs2 { joined.push(self.cat(a, b)) }
+                    }
+                    self.join(mut n, k2, joined)
+                }
+            }
+            for (k, vs) in n {
+                self.join(mut r, k, vs)
+                let sres = self.p(sep, k, h)?
+                for (k2, _) in sres {
+                    if k2 >= k {
+                        self.join(mut aft, k2, vs)
+                        if k2 > k && (allow_empty || self.g.seprule) {
+                            self.join(mut r, k2, vs)
+                        }
+                    }
+                }
+            }
+            front = aft
+        }
+        Ok(r)
+    }
+}
+
+struct Readings {
+    trees: List<CTree>,
+    msg: String,
+}
+
+fn readings(g: Grammar, toks: List<LexTok>, rule_name: str) -> Readings ! Error {
+    let Some(rid) = g.ids.get(rule_name) else { return Err(Error(f"unknown start rule: {rule_name}")) }
+    mut p = new_gparser(g, toks)
+    let e = GExpr.Seq(xs: [GExpr.Rule(id: rid), GExpr.Kind(k: "EOF".to_string())])
+    let r = p.p(e, 0, false)?
+    mut trees = List<CTree>()
+    for (_, vs) in r {
+        for v in vs {
+            mut out = List<CTree>()
+            p.collect(v, mut out)
+            if !out.is_empty() { trees.push(out[0]) }
+        }
+    }
+    mut wants = List<String>()
+    for w in p.want { wants.push(w) }
+    wants.sort()
+    let joined = wants.join(" or ")
+    let cut = if joined.len() > 160 { joined[..160] } else { joined }
+    let msg = f"stopped at '{toks[p.far].t}' (token {p.far}), wanted {cut}"
+    Ok(Readings(trees: trees, msg: msg))
+}
+
+fn show_tree(t: CTree, g: Grammar, toks: [LexTok], keep: Set<String>) -> String {
+    match t {
+        CTree.Leaf(idx) => toks[idx].t
+        CTree.Node(rid, kids) => {
+            mut parts = List<String>()
+            for k in kids { parts.push(show_tree(k, g, toks, keep)) }
+            let nm = g.names[rid]
+            if parts.len() == 1 && !keep.contains(nm) {
+                parts[0]
+            } else {
+                f"{nm}[{parts.join(" ")}]"
+            }
+        }
+    }
+}
+
+fn main() ! Error {
+    let g = compile_grammar("a = 'x' '+' 'y'\n")?
+    let toks = [
+        LexTok(k: "NAME", t: "x".to_string(), nl: true, sp: true),
+        LexTok(k: "P", t: "+".to_string(), nl: false, sp: true),
+        LexTok(k: "NAME", t: "y".to_string(), nl: false, sp: true),
+        LexTok(k: "END", t: "<end>".to_string(), nl: true, sp: true),
+    ]
+    let r = readings(g, toks, "a")?
+    print(f"engine: {r.trees.len()} reading(s)")
+}

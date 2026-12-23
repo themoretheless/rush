@@ -1,0 +1,91 @@
+//! What a loop adds up (spec 2.1 rule 5 and 6.1): fused multiply-add, chains, 32 lanes in blocks of 16384.
+//! Part of the reference model package (port of sums.py).
+
+enum SumRound {
+    Empty,
+    One(v: f64),
+    Prod(a: f64, b: f64),
+}
+
+fn sum_round_to(x: f64, t: str) -> f64 {
+    val_fround(x, t)
+}
+
+fn sum_fma(a: f64, b: f64, c: f64, t: str) -> f64 {
+    if a.is_nan() || b.is_nan() || c.is_nan() || a.is_infinite() || b.is_infinite() || c.is_infinite() || a == 0.0 || b == 0.0 {
+        return val_fround(a * b + c, t)
+    }
+    if t == "f32" || t == "f16" {
+        let p = a * b
+        mut s = p + c
+        let q = s - p
+        let e = (p - (s - q)) + (c - q)
+        if e != 0.0 && (u64.from_bits(s) & 1) == 0 {
+            let bits = u64.from_bits(s)
+            let nb = if s == 0.0 {
+                if e > 0.0 { u64(1) } else { (u64(1) << 63) | u64(1) }
+            } else if (s > 0.0) == (e > 0.0) {
+                bits + 1
+            } else {
+                bits - 1
+            }
+            s = f64.from_bits(nb)
+        }
+        return val_fround(s, t)
+    }
+    fma(a, b, c)
+}
+
+fn sum_one(acc: f64, r: SumRound, t: str, is_mul: bool) -> f64 {
+    match r {
+        Empty => acc
+        One(v) => {
+            if is_mul { val_fround(acc * v, t) } else { val_fround(acc + v, t) }
+        }
+        Prod(a, b) => {
+            if is_mul { val_fround(acc * val_fround(a * b, t), t) }
+            else { sum_fma(a, b, acc, t) }
+        }
+    }
+}
+
+fn sum_in_order(v0: f64, rounds: [SumRound], t: str, is_mul: bool = false) -> f64 {
+    mut v = v0
+    for r in rounds {
+        v = sum_one(v, r, t, is_mul)
+    }
+    v
+}
+
+fn sum_in_lanes(rounds: [SumRound], t: str, is_mul: bool) -> f64 {
+    let z = if is_mul { 1.0 } else { -0.0 }
+    mut lanes = List<f64>()
+    for _ in 0..32 { lanes.push(z) }
+    for i in 0..rounds.len() {
+        let k = i % 32
+        lanes[k] = sum_one(lanes[k], rounds[i], t, is_mul)
+    }
+    mut w = 16
+    while w > 0 {
+        for j in 0..w {
+            lanes[j] = sum_one(lanes[j], One(lanes[j + w]), t, is_mul)
+        }
+        w = w / 2
+    }
+    lanes[0]
+}
+
+fn sum_add_up(v: f64, rounds: [SumRound], t: str, is_mul: bool = false, chain: bool = false) -> f64 {
+    if chain || rounds.len() < 16 {
+        return sum_in_order(v, rounds, t, is_mul)
+    }
+    mut blocks = List<SumRound>()
+    mut i = 0
+    while i < rounds.len() {
+        let end = (i + 16384).min(rounds.len())
+        blocks.push(One(sum_in_lanes(rounds[i..end], t, is_mul)))
+        i = end
+    }
+    let z = if is_mul { 1.0 } else { -0.0 }
+    sum_one(v, One(sum_add_up(z, blocks, t, is_mul, false)), t, is_mul)
+}

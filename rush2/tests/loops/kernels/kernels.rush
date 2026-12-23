@@ -1,0 +1,170 @@
+//! kernels.rush > kernels.rir: the kernels as the front end writes them, with the checks of the language.
+
+fn numbered(text: str) -> String {
+    let val_re = re("%\\w+")
+    let blk_re = re("\\bb\\d+b?\\b")
+    mut out = String()
+    mut part = String()
+    mut lines = List<str>()
+    for l in text.split('\n') { lines.push(l) }
+    mut parts = List<List<str>>()
+    mut cur = List<str>()
+    for l in lines {
+        if l.starts_with("func ") && !cur.is_empty() {
+            parts.push(cur)
+            cur = List<str>()
+        }
+        cur.push(l)
+    }
+    if !cur.is_empty() { parts.push(cur) }
+    for p in parts {
+        mut names = Map<str, int>()
+        mut blocks = Map<str, int>()
+        for (li, l) in p.enumerate() {
+            if li > 0 { out += "\n" }
+            if l.starts_with(";") || l.starts_with("func") {
+                out += l
+                continue
+            }
+            // Replace %name with %N
+            mut s1 = String()
+            mut pos = 0
+            for m in val_re.find_all(l) {
+                s1 += l[pos..m.start]
+                if !names.contains(m.text) {
+                    names[m.text] = names.len()
+                }
+                s1 += f"%{names[m.text]}"
+                pos = m.end
+            }
+            s1 += l[pos..]
+            // Replace block labels b... with bN
+            mut s2 = String()
+            pos = 0
+            for m in blk_re.find_all(s1) {
+                s2 += s1[pos..m.start]
+                if !blocks.contains(m.text) {
+                    blocks[m.text] = blocks.len()
+                }
+                s2 += f"b{blocks[m.text]}"
+                pos = m.end
+            }
+            s2 += s1[pos..]
+            out += s2
+        }
+        if !part.is_empty() { out += "\n" }
+        part = String()
+    }
+    out
+}
+
+fn is_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for c in s.chars() {
+        if !c.is_digit() { return false }
+    }
+    true
+}
+
+fn runs_for(name: str) -> str {
+    match name {
+        "sum_i64" => "a n 8",
+        "sum_i32" => "a n 4",
+        "dot_i8" => "a n 1 b m 1",
+        "saxpy_f32" => "x n 4 y m 4",
+        "saxpy_f64" => "x n 8 y m 8",
+        "convert" => "a n 2 b n 4",
+        "count_over" => "a n 4",
+        "least_most" => "a n 4",
+        "clamp" => "a n 1 b n 1",
+        "prefix" => "a n 4 b n 8",
+        "reverse" => "a m 4 b n 4",
+        "stencil" => "a n 4 b n 4",
+        "histogram" => "a n 1 h 256 8",
+        "gather" => "a n 4 w m 8",
+        "count_byte" => "a n 1",
+        "blend" => "a n 1 b n 1",
+        "structs" => "a n 32",
+        "find" => "a n 4",
+        "interleave" => "a n 2 b n 2",
+        "sum_f32" => "a n 4",
+        _ => "",
+    }
+}
+
+fn mk_kernel(name: str, params: str, result: str, body: str) -> String {
+    let run_str = runs_for(name)
+    mut ext = String()
+    if !run_str.is_empty() {
+        mut ws = List<str>()
+        for w in run_str.split_whitespace() { ws.push(w) }
+        mut i = 0
+        while i + 2 < ws.len() {
+            let p = ws[i]
+            let n = ws[i + 1]
+            let z = ws[i + 2]
+            let nn = if is_digits(n) { n.to_string() } else { f"%{n}" }
+            ext += f"  extent %{p}, {nn}, {z}\n"
+            i += 3
+        }
+    }
+    mut ptys = List<str>()
+    mut head = String()
+    mut idx = 0
+    for item in params.split_whitespace() {
+        let (pn, pt) = match item.split_once(":") {
+            Some((a, b)) => (a, b),
+            None => (item, "i64"),
+        }
+        ptys.push(pt)
+        head += f"  %{pn} = param.{pt} {idx}\n"
+        idx += 1
+    }
+    let raw = f"func @{name}({ptys.join(", ")}) -> ({result}) export {{\nb0:\n{head}{ext}{body}}}\n"
+    numbered(raw)
+}
+
+fn mk_loop(body: str, phis: str = "", result: str = "", start: str = "0", bound: str = "%n") -> String {
+    let ret_tail = if result.is_empty() { "" } else { f" {result}" }
+    f"  jmp b1\nb1:\n  %i = phi.i64 [b0 {start}] [b9 %in]\n{phis}  %go = icmp.lt.i64 %i, {bound}\n  br %go, b2, b3\nb2:\n{body}  jmp b9\nb9:\n  %in = add.i64 %i, 1\n  jmp b1\nb3:\n  ret{ret_tail}\n"
+}
+
+fn main() {
+    let s_phi = "  %s = phi.i64 [b0 0] [b9 %s1]\n"
+    mut outs = List<String>()
+    outs.push(mk_kernel("sum_i64", "a n", "i64", mk_loop("  %x = load.i64 %a[%i*8] ro\n  %s1 = saddt.i64 %s, %x, site 1\n", s_phi, "%s")))
+    outs.push(mk_kernel("sum_i32", "a n", "i64", mk_loop("  %x = load.i32 %a[%i*4] ro\n  %s1 = saddt.i64 %s, %x, site 1\n", s_phi, "%s")))
+    outs.push(mk_kernel("dot_i8", "a b n m", "i64", mk_loop("  %x = load.i8 %a[%i] ro\n  chkidx %i, %m, site 1\n  %y = load.i8 %b[%i] ro\n  %p = mul.i64 %x, %y\n  %s1 = saddt.i64 %s, %p, site 2\n", s_phi, "%s")))
+    let fspecs: [(str, int)] = [("f32", 4), ("f64", 8)]
+    for (f, z) in fspecs {
+        outs.push(mk_kernel(f"saxpy_{f}", f"x y n m k:{f}", "", mk_loop(f"  %v = load.{f} %x[%i*{z}] ro\n  chkidx %i, %m, site 1\n  %w = load.{f} %y[%i*{z}] tag 1\n  %p = fmul.{f} %v, %k\n  %q = fadd.{f} %w, %p\n  store.{f} %q, %y[%i*{z}] tag 1\n")))
+    }
+    outs.push(mk_kernel("convert", "a b n k:f32", "", mk_loop("  %x = load.i16 %a[%i*2] ro\n  %f = sitof.f32.i64 %x\n  %g = fmul.f32 %f, %k\n  store.f32 %g, %b[%i*4] tag 1\n")))
+    outs.push(mk_kernel("count_over", "a n t", "i64", mk_loop("  %x = load.i32 %a[%i*4] ro\n  %q = icmp.gt.i64 %x, %t\n  br %q, b4, b5\nb4:\n  %s2 = add.i64 %s, 1\n  jmp b5\nb5:\n  %s1 = phi.i64 [b2 %s] [b4 %s2]\n", s_phi, "%s")))
+    let lm = mk_loop("  %x = load.i32 %a[%i*4] ro\n  %l1 = smin.i64 %l, %x\n  %h1 = smax.i64 %h, %x\n", "  %l = phi.i64 [b0 9223372036854775807] [b9 %l1]\n  %h = phi.i64 [b0 -9223372036854775808] [b9 %h1]\n").replace("  ret\n", "  %d = sub.i64 %h, %l\n  ret %d\n")
+    outs.push(mk_kernel("least_most", "a n", "i64", lm))
+    outs.push(mk_kernel("clamp", "a b n lo hi", "", mk_loop("  %x = load.u8 %a[%i] ro\n  %y = smax.i64 %x, %lo\n  %z = smin.i64 %y, %hi\n  store.u8 %z, %b[%i] tag 1\n")))
+    outs.push(mk_kernel("prefix", "a b n", "", mk_loop("  %x = load.i32 %a[%i*4] ro\n  %s1 = saddt.i64 %s, %x, site 1\n  store.i64 %s1, %b[%i*8] tag 1\n", s_phi)))
+    outs.push(mk_kernel("reverse", "a b n m", "", mk_loop("  %l = add.i64 %n, -1\n  %j = sub.i64 %l, %i\n  chkidx %j, %m, site 1\n  %x = load.i32 %a[%j*4] ro\n  store.i32 %x, %b[%i*4] tag 1\n")))
+    outs.push(mk_kernel("matmul", "a b c n", "", "  jmp b1\nb1:\n  %i = phi.i64 [b0 0] [b8 %in]\n  %c1 = icmp.lt.i64 %i, %n\n  br %c1, b2, b9\nb2:\n  jmp b3\nb3:\n  %k = phi.i64 [b2 0] [b7 %kn]\n  %c2 = icmp.lt.i64 %k, %n\n  br %c2, b4, b8\nb4:\n  %r = mul.i64 %i, %n\n  %rk = add.i64 %r, %k\n  %x = load.f64 %a[%rk*8] ro\n  jmp b5\nb5:\n  %j = phi.i64 [b4 0] [b6 %jn]\n  %c3 = icmp.lt.i64 %j, %n\n  br %c3, b6, b7\nb6:\n  %rb = mul.i64 %k, %n\n  %at = add.i64 %rb, %j\n  %y = load.f64 %b[%at*8] ro\n  %to = add.i64 %r, %j\n  %z = load.f64 %c[%to*8] tag 1\n  %w = fma.f64 %x, %y, %z\n  store.f64 %w, %c[%to*8] tag 1\n  %jn = add.i64 %j, 1\n  jmp b5\nb7:\n  %kn = add.i64 %k, 1\n  jmp b3\nb8:\n  %in = add.i64 %i, 1\n  jmp b1\nb9:\n  ret\n"))
+    outs.push(mk_kernel("stencil", "a b n k:f32", "", f"  %e = add.i64 %n, -1\n{mk_loop("  %h = add.i64 %i, -1\n  %x = load.f32 %a[%h*4] ro\n  %y = load.f32 %a[%i*4] ro\n  %j = add.i64 %i, 1\n  %z = load.f32 %a[%j*4] ro\n  %p = fadd.f32 %x, %y\n  %q = fadd.f32 %p, %z\n  %w = fmul.f32 %q, %k\n  store.f32 %w, %b[%i*4] tag 1\n", "", "", "1", "%e")}"))
+    outs.push(mk_kernel("histogram", "a h n", "", mk_loop("  %x = load.u8 %a[%i] ro\n  %y = load.i64 %h[%x*8] tag 1\n  %z = saddt.i64 %y, 1, site 1\n  store.i64 %z, %h[%x*8] tag 1\n")))
+    outs.push(mk_kernel("gather", "a w n m", "i64", mk_loop("  %x = load.u32 %a[%i*4] ro\n  chkidx %x, %m, site 1\n  %y = load.i64 %w[%x*8] ro\n  %s1 = saddt.i64 %s, %y, site 2\n", s_phi, "%s")))
+    outs.push(mk_kernel("count_byte", "a n t", "i64", mk_loop("  %x = load.u8 %a[%i] ro\n  %q = icmp.eq.i64 %x, %t\n  %z = zext.i64 %q\n  %s1 = add.i64 %s, %z\n", s_phi, "%s")))
+    outs.push(mk_kernel("blend", "a b n k", "", mk_loop("  %x = load.u8 %a[%i] ro\n  %y = load.u8 %b[%i] tag 1\n  %k1 = and.i64 %k, 255\n  %k2 = sub.i64 256, %k1\n  %p = mul.i64 %x, %k1\n  %q = mul.i64 %y, %k2\n  %r = add.i64 %p, %q\n  %t = add.i64 %r, 128\n  %u = sar.i64 %t, 8\n  store.u8 %u, %b[%i] tag 1\n")))
+    outs.push(mk_kernel("structs", "a n", "f64", mk_loop("  %o = mul.i64 %i, 32\n  %p = add.i64 %a, %o\n  %x = load.f64 %p[+0] ro\n  %y = load.f64 %p[+8] ro\n  %z = load.f64 %p[+16] ro\n  %q = fmul.f64 %x, %y\n  %r = fadd.f64 %q, %z\n  %s1 = fadd.f64 %s, %r\n", "  %s = phi.f64 [b0 0] [b9 %s1]\n", "%s")))
+    outs.push(mk_kernel("triangle", "a n", "i64", "  jmp b1\nb1:\n  %i = phi.i64 [b0 0] [b5 %in]\n  %s = phi.i64 [b0 0] [b5 %t]\n  %c1 = icmp.lt.i64 %i, %n\n  br %c1, b2, b6\nb2:\n  jmp b3\nb3:\n  %j = phi.i64 [b2 0] [b4 %jn]\n  %t = phi.i64 [b2 %s] [b4 %t1]\n  %c2 = icmp.le.i64 %j, %i\n  br %c2, b4, b5\nb4:\n  %r = mul.i64 %i, %n\n  %at = add.i64 %r, %j\n  %x = load.i32 %a[%at*4] ro\n  %t1 = saddt.i64 %t, %x, site 1\n  %jn = add.i64 %j, 1\n  jmp b3\nb5:\n  %in = add.i64 %i, 1\n  jmp b1\nb6:\n  ret %s\n"))
+    outs.push(mk_kernel("find", "a n t", "i64", mk_loop("  %x = load.i32 %a[%i*4] ro\n  %q = icmp.eq.i64 %x, %t\n  br %q, b4, b5\nb4:\n  ret %i\nb5:\n", "", "-1")))
+    outs.push(mk_kernel("interleave", "a b c n", "", mk_loop("  %x = load.i16 %a[%i*2] ro\n  %y = load.i16 %b[%i*2] ro\n  %j = shl.i64 %i, 1\n  store.i16 %x, %c[%j*2] tag 1\n  %k = add.i64 %j, 1\n  store.i16 %y, %c[%k*2] tag 1\n")))
+    mut s_phis = String()
+    mut s_body = String()
+    for q in 0..8 {
+        s_phis += f"  %s{q} = phi.f32 [b0 0] [b2 %t{q}]\n"
+        s_body += f"  %x{q} = load.f32 %a[%i*4+{4 * q}] ro\n  %t{q} = fadd.f32 %s{q}, %x{q}\n"
+    }
+    outs.push(mk_kernel("sum_f32", "a n", "f32", f"  %w = and.i64 %n, -8\n  jmp b1\nb1:\n  %i = phi.i64 [b0 0] [b2 %in]\n{s_phis}  %go = icmp.lt.i64 %i, %w\n  br %go, b2, b3\nb2:\n{s_body}  %in = add.i64 %i, 8\n  jmp b1\nb3:\n  %u0 = fadd.f32 %s0, %s1\n  %u1 = fadd.f32 %s2, %s3\n  %u2 = fadd.f32 %s4, %s5\n  %u3 = fadd.f32 %s6, %s7\n  %v0 = fadd.f32 %u0, %u1\n  %v1 = fadd.f32 %u2, %u3\n  %z = fadd.f32 %v0, %v1\n  ret %z\n"))
+    for (i, o) in outs.enumerate() {
+        if i > 0 { print("") }
+        print(o, end: "")
+    }
+}

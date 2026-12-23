@@ -1,0 +1,1475 @@
+//! Elementary functions with arbitrary decimal precision in pure Rush 2.
+//! Used as the reference engine for minimax.rush (polynomial coefficients for std/math.rush).
+//! CLI usage: hp.rush [FUNC X [PREC]]   (or `hp.rush --self-test`)
+
+const BASE: u64 = 1_000_000_000
+const BASE_DIGS: int = 9
+
+// ---- BigInt (sign-magnitude, base 10^9, little-endian limbs) -------------------------------------------------------
+
+struct BigInt { neg: bool, d: List<u64> }
+
+fn bi_zero() -> BigInt { BigInt(false, List<u64>()) }
+fn bi_one() -> BigInt { BigInt(false, [u64(1)]) }
+
+fn bi_norm(neg: bool, d: List<u64>) -> BigInt {
+    mut d = d
+    while !d.is_empty() && d[^1] == 0 { d.pop() }
+    BigInt(neg && !d.is_empty(), d)
+}
+
+fn bi_from_int(n: int) -> BigInt {
+    if n == 0 { return bi_zero() }
+    let neg = n < 0
+    mut x = if neg { 0 -% u64.wrapping(n) } else { u64.wrapping(n) }
+    mut d = List<u64>()
+    while x > 0 {
+        d.push(x % BASE)
+        x = x / BASE
+    }
+    BigInt(neg, d)
+}
+
+fn bi_from_u64(x: u64) -> BigInt {
+    if x == 0 { return bi_zero() }
+    mut v = x
+    mut d = List<u64>()
+    while v > 0 {
+        d.push(v % BASE)
+        v = v / BASE
+    }
+    BigInt(false, d)
+}
+
+fn bi_is_zero(a: BigInt) -> bool { a.d.is_empty() }
+fn bi_neg(a: BigInt) -> BigInt { if a.d.is_empty() { a } else { BigInt(!a.neg, a.d) } }
+fn bi_abs(a: BigInt) -> BigInt { BigInt(false, a.d) }
+
+fn bi_cmp_abs(a: [u64], b: [u64]) -> int {
+    if a.len() != b.len() { return if a.len() < b.len() { -1 } else { 1 } }
+    mut i = a.len()
+    while i > 0 {
+        i -= 1
+        if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 } }
+    }
+    0
+}
+
+fn bi_cmp(a: BigInt, b: BigInt) -> int {
+    if a.neg != b.neg { return if a.neg { -1 } else { 1 } }
+    let c = bi_cmp_abs(a.d, b.d)
+    if a.neg { -c } else { c }
+}
+
+fn bi_add_abs(a: [u64], b: [u64]) -> List<u64> {
+    let n = a.len().max(b.len())
+    mut out = List<u64>.with_capacity(n + 1)
+    mut carry: u64 = 0
+    for i in 0..n {
+        let av = if i < a.len() { a[i] } else { u64(0) }
+        let bv = if i < b.len() { b[i] } else { u64(0) }
+        let s = av + bv + carry
+        if s >= BASE {
+            out.push(s - BASE)
+            carry = 1
+        } else {
+            out.push(s)
+            carry = 0
+        }
+    }
+    if carry > 0 { out.push(carry) }
+    out
+}
+
+fn bi_sub_abs(a: [u64], b: [u64]) -> List<u64> {
+    // requires a >= b
+    mut out = List<u64>.with_capacity(a.len())
+    mut borrow: i64 = 0
+    for i in 0..a.len() {
+        let av = i64(a[i])
+        let bv = if i < b.len() { i64(b[i]) } else { i64(0) }
+        mut diff = av - bv - borrow
+        if diff < 0 {
+            diff += i64(BASE)
+            borrow = 1
+        } else {
+            borrow = 0
+        }
+        out.push(u64(diff))
+    }
+    while !out.is_empty() && out[^1] == 0 { out.pop() }
+    out
+}
+
+fn bi_add(a: BigInt, b: BigInt) -> BigInt {
+    if a.neg == b.neg { return bi_norm(a.neg, bi_add_abs(a.d, b.d)) }
+    let c = bi_cmp_abs(a.d, b.d)
+    if c == 0 { return bi_zero() }
+    if c > 0 { bi_norm(a.neg, bi_sub_abs(a.d, b.d)) } else { bi_norm(b.neg, bi_sub_abs(b.d, a.d)) }
+}
+
+fn bi_sub(a: BigInt, b: BigInt) -> BigInt { bi_add(a, bi_neg(b)) }
+
+fn bi_mul_u64_abs(a: [u64], m: u64) -> List<u64> {
+    if m == 0 || a.is_empty() { return List<u64>() }
+    mut out = List<u64>.with_capacity(a.len() + 1)
+    mut carry: u64 = 0
+    for x in a {
+        let prod = x * m + carry
+        out.push(prod % BASE)
+        carry = prod / BASE
+    }
+    if carry > 0 { out.push(carry) }
+    out
+}
+
+fn bi_mul(a: BigInt, b: BigInt) -> BigInt {
+    if a.d.is_empty() || b.d.is_empty() { return bi_zero() }
+    mut out = [u64(0); a.d.len() + b.d.len()]
+    for (i, ai) in a.d.enumerate() {
+        mut carry: u64 = 0
+        for (j, bj) in b.d.enumerate() {
+            let cur = out[i + j] + ai * bj + carry
+            out[i + j] = cur % BASE
+            carry = cur / BASE
+        }
+        mut k = i + b.d.len()
+        while carry > 0 {
+            let cur = out[k] + carry
+            out[k] = cur % BASE
+            carry = cur / BASE
+            k += 1
+        }
+    }
+    bi_norm(a.neg != b.neg, out)
+}
+
+fn bi_div_mod_abs(a: [u64], b: [u64]) -> (List<u64>, List<u64>) {
+    if b.is_empty() { panic("BigInt division by zero") }
+    if bi_cmp_abs(a, b) < 0 { return (List<u64>(), List.from(a)) }
+    if b.len() == 1 {
+        let d = b[0]
+        mut q = [u64(0); a.len()]
+        mut rem: u64 = 0
+        mut i = a.len()
+        while i > 0 {
+            i -= 1
+            let cur = rem * BASE + a[i]
+            q[i] = cur / d
+            rem = cur % d
+        }
+        while !q.is_empty() && q[^1] == 0 { q.pop() }
+        let r = if rem == 0 { List<u64>() } else { [rem] }
+        return (q, r)
+    }
+    mut q = [u64(0); a.len()]
+    mut rem = List<u64>()
+    mut i = a.len()
+    while i > 0 {
+        i -= 1
+        // rem = rem * BASE + a[i]
+        mut next_rem = List<u64>.with_capacity(rem.len() + 1)
+        if a[i] != 0 || !rem.is_empty() {
+            next_rem.push(a[i])
+            next_rem.extend(rem)
+        }
+        rem = next_rem
+        if bi_cmp_abs(rem, b) < 0 {
+            q[i] = 0
+            continue
+        }
+        // Binary search quotient digit in [1, BASE - 1]
+        mut lo: u64 = 1
+        mut hi: u64 = BASE - 1
+        mut best: u64 = 0
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2
+            let prod = bi_mul_u64_abs(b, mid)
+            let cmp = bi_cmp_abs(prod, rem)
+            if cmp <= 0 {
+                best = mid
+                if cmp == 0 { break }
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        q[i] = best
+        let prod = bi_mul_u64_abs(b, best)
+        rem = bi_sub_abs(rem, prod)
+    }
+    while !q.is_empty() && q[^1] == 0 { q.pop() }
+    (q, rem)
+}
+
+fn bi_div(a: BigInt, b: BigInt) -> BigInt {
+    let (mut q, _) = bi_div_mod_abs(a.d, b.d)
+    bi_norm(a.neg != b.neg, q)
+}
+
+fn bi_mod_abs(a: [u64], b: [u64]) -> List<u64> {
+    let (_, r) = bi_div_mod_abs(a, b)
+    r
+}
+
+fn bi_gcd_abs(a: List<u64>, b: List<u64>) -> List<u64> {
+    mut a = a
+    mut b = b
+    while !b.is_empty() {
+        let r = bi_mod_abs(a, b)
+        a = b
+        b = r
+    }
+    a
+}
+
+fn pow10_u64(k: int) -> u64 {
+    mut p: u64 = 1
+    for _ in 0..k { p *= 10 }
+    p
+}
+
+fn bi_scale_up(a: BigInt, digits: int) -> BigInt {
+    if a.d.is_empty() || digits <= 0 { return a }
+    let full = digits / BASE_DIGS
+    let rem = digits % BASE_DIGS
+    mut d = [u64(0); full]
+    if rem == 0 {
+        d.extend(a.d)
+    } else {
+        d.extend(bi_mul_u64_abs(a.d, pow10_u64(rem)))
+    }
+    bi_norm(a.neg, d)
+}
+
+fn bi_digits_abs(d: [u64]) -> int {
+    if d.is_empty() { return 0 }
+    mut top = d[^1]
+    mut n = 0
+    while top > 0 { top /= 10; n += 1 }
+    (d.len() - 1) * BASE_DIGS + n
+}
+
+fn bi_to_digits(a: BigInt) -> String {
+    if a.d.is_empty() { return "0" }
+    mut out = f"{a.d[^1]}"
+    mut i = a.d.len() - 1
+    while i > 0 {
+        i -= 1
+        out += f"{a.d[i]:09}"
+    }
+    out
+}
+
+fn bi_from_digits(s: str) -> BigInt {
+    mut end = s.len()
+    mut start = 0
+    while start < end && s.byte_at(start) == '0' { start += 1 }
+    if start >= end { return bi_zero() }
+    mut d = List<u64>()
+    while end > start {
+        let lo = (end - BASE_DIGS).max(start)
+        let chunk = int.parse(s[lo..end]) ?? 0
+        d.push(u64(chunk))
+        end = lo
+    }
+    bi_norm(false, d)
+}
+
+fn bi_to_i64(a: BigInt) -> int {
+    mut v: u64 = 0
+    mut i = a.d.len()
+    while i > 0 {
+        i -= 1
+        v = v * BASE + a.d[i]
+    }
+    if a.neg { -int(v) } else { int(v) }
+}
+
+fn bi_mod_i64(a: BigInt, m: int) -> int {
+    let mu = u64(m)
+    mut r: u64 = 0
+    mut i = a.d.len()
+    while i > 0 {
+        i -= 1
+        r = (r * (BASE % mu) + a.d[i]) % mu
+    }
+    let ri = int(r)
+    if a.neg && ri != 0 { m - ri } else { ri }
+}
+
+// ---- BigRat (for exact Bernoulli numbers) ---------------------------------------------------------------------------
+
+struct BigRat { num: BigInt, den: BigInt }
+
+fn br_norm(n: BigInt, d: BigInt) -> BigRat {
+    if n.d.is_empty() { return BigRat(bi_zero(), bi_one()) }
+    let neg = n.neg != d.neg
+    let g = bi_gcd_abs(n.d, d.d)
+    if g.len() == 1 && g[0] == 1 {
+        return BigRat(BigInt(neg, n.d), BigInt(false, d.d))
+    }
+    let (mut nq, _) = bi_div_mod_abs(n.d, g)
+    let (mut dq, _) = bi_div_mod_abs(d.d, g)
+    BigRat(bi_norm(neg, nq), bi_norm(false, dq))
+}
+
+fn br_sub(a: BigRat, b: BigRat) -> BigRat {
+    br_norm(bi_sub(bi_mul(a.num, b.den), bi_mul(b.num, a.den)), bi_mul(a.den, b.den))
+}
+
+fn br_mul_int(a: BigRat, k: int) -> BigRat {
+    br_norm(bi_mul(a.num, bi_from_int(k)), a.den)
+}
+
+// ---- BigDec (value = m * 10^e) --------------------------------------------------------------------------------------
+
+struct BigDec { m: BigInt, e: int }
+
+fn bd_zero() -> BigDec { BigDec(bi_zero(), 0) }
+fn bd_int(n: int) -> BigDec { BigDec(bi_from_int(n), 0) }
+
+fn bd_is_zero(x: BigDec) -> bool { x.m.d.is_empty() }
+fn bd_neg(x: BigDec) -> BigDec { BigDec(bi_neg(x.m), x.e) }
+fn bd_abs(x: BigDec) -> BigDec { BigDec(bi_abs(x.m), x.e) }
+fn bd_copy_sign(x: BigDec, y: BigDec) -> BigDec {
+    if x.m.d.is_empty() { x } else { BigDec(BigInt(y.m.neg, x.m.d), x.e) }
+}
+
+fn bd_adjusted(x: BigDec) -> int {
+    if x.m.d.is_empty() { 0 } else { bi_digits_abs(x.m.d) + x.e - 1 }
+}
+
+fn bd_round(x: BigDec, prec: int) -> BigDec {
+    if x.m.d.is_empty() { return bd_zero() }
+    let nd = bi_digits_abs(x.m.d)
+    if nd <= prec { return x }
+    let drop = nd - prec
+    let div_full = drop / BASE_DIGS
+    let div_rem = drop % BASE_DIGS
+    mut div_d = [u64(0); div_full]
+    div_d.push(pow10_u64(div_rem))
+    let (mut q, r) = bi_div_mod_abs(x.m.d, div_d)
+    if !r.is_empty() {
+        let two_r = bi_mul_u64_abs(r, 2)
+        let cmp = bi_cmp_abs(two_r, div_d)
+        let round_up = cmp > 0 || (cmp == 0 && !q.is_empty() && (q[0] & 1) == 1)
+        if round_up {
+            q = bi_add_abs(q, [u64(1)])
+        }
+    }
+    BigDec(bi_norm(x.m.neg, q), x.e + drop)
+}
+
+fn bd_from_str(raw: str) -> BigDec {
+    let s = raw.trim()
+    if s.is_empty() { return bd_zero() }
+    mut idx = 0
+    mut neg = false
+    if s.byte_at(idx) == '-' {
+        neg = true
+        idx += 1
+    } else if s.byte_at(idx) == '+' {
+        idx += 1
+    }
+    let body = s[idx..]
+    mut mant_part = body
+    mut exp_val = 0
+    if let Some(ei) = body.find("e") {
+        mant_part = body[..ei]
+        exp_val = int.parse(body[ei + 1..]) ?? 0
+    } else if let Some(ei) = body.find("E") {
+        mant_part = body[..ei]
+        exp_val = int.parse(body[ei + 1..]) ?? 0
+    }
+    mut digits = ""
+    if let Some((ip, fp)) = mant_part.split_once(".") {
+        digits = f"{ip}{fp}"
+        exp_val -= fp.len()
+    } else {
+        digits = mant_part
+    }
+    let bi = bi_from_digits(digits)
+    if bi.d.is_empty() { return bd_zero() }
+    BigDec(BigInt(neg, bi.d), exp_val)
+}
+
+fn bi_pow_u64(base_v: u64, exp_n: int) -> BigInt {
+    mut res = bi_one()
+    mut b = bi_from_u64(base_v)
+    mut e = exp_n
+    while e > 0 {
+        if (e & 1) == 1 { res = bi_mul(res, b) }
+        e >>= 1
+        if e > 0 { b = bi_mul(b, b) }
+    }
+    res
+}
+
+fn bd_from_f64(x: f64) -> BigDec {
+    if x == 0.0 { return bd_zero() }
+    let bits = u64.from_bits(x)
+    let neg = (bits >> 63) != 0
+    let exp_bits = int((bits >> 52) & 0x7ff)
+    let frac = bits & 0x000f_ffff_ffff_ffff
+    let (mant, exp2) = if exp_bits == 0 {
+        (frac, -1074)
+    } else {
+        (frac | (u64(1) << 52), exp_bits - 1075)
+    }
+    mut m = BigInt(neg, bi_from_u64(mant).d)
+    if exp2 >= 0 {
+        return BigDec(bi_mul(m, bi_pow_u64(2, exp2)), 0)
+    }
+    let k = -exp2
+    m = bi_mul(m, bi_pow_u64(5, k))
+    bd_round(BigDec(m, -k), 80)
+}
+
+fn bd_to_str(x: BigDec) -> String {
+    if x.m.d.is_empty() { return "0" }
+    let sign = if x.m.neg { "-" } else { "" }
+    let ds = bi_to_digits(x.m)
+    let adj = ds.len() + x.e - 1
+    if x.e <= 0 && adj >= -6 {
+        let dot = ds.len() + x.e
+        if dot <= 0 {
+            let zeros = "0".repeat(-dot)
+            return f"{sign}0.{zeros}{ds}"
+        }
+        if dot == ds.len() {
+            return f"{sign}{ds}"
+        }
+        return f"{sign}{ds[..dot]}.{ds[dot..]}"
+    }
+    if ds.len() == 1 {
+        f"{sign}{ds}e{adj}"
+    } else {
+        f"{sign}{ds[..1]}.{ds[1..]}e{adj}"
+    }
+}
+
+fn bd_to_f64(x: BigDec) -> f64 {
+    if x.m.d.is_empty() { return 0.0 }
+    f64.parse(bd_to_str(bd_round(x, 20))) ?? 0.0
+}
+
+fn bd_cmp(a: BigDec, b: BigDec) -> int {
+    if a.m.d.is_empty() && b.m.d.is_empty() { return 0 }
+    if a.m.d.is_empty() { return if b.m.neg { 1 } else { -1 } }
+    if b.m.d.is_empty() { return if a.m.neg { -1 } else { 1 } }
+    if a.m.neg != b.m.neg { return if a.m.neg { -1 } else { 1 } }
+    let adj_a = bd_adjusted(a)
+    let adj_b = bd_adjusted(b)
+    if adj_a != adj_b {
+        let r = if adj_a < adj_b { -1 } else { 1 }
+        return if a.m.neg { -r } else { r }
+    }
+    let e = a.e.min(b.e)
+    let ma = bi_scale_up(a.m, a.e - e)
+    let mb = bi_scale_up(b.m, b.e - e)
+    bi_cmp(ma, mb)
+}
+
+fn bd_add(a: BigDec, b: BigDec, prec: int) -> BigDec {
+    if a.m.d.is_empty() { return bd_round(b, prec) }
+    if b.m.d.is_empty() { return bd_round(a, prec) }
+    let adj_a = bd_adjusted(a)
+    let adj_b = bd_adjusted(b)
+    let max_adj = adj_a.max(adj_b)
+    // Drop digits way below precision so huge exponent differences stay fast
+    let min_e = max_adj - prec - 6
+    mut aa = a
+    mut bb = b
+    if adj_a < min_e { return bd_round(b, prec) }
+    if adj_b < min_e { return bd_round(a, prec) }
+    let e = aa.e.min(bb.e)
+    let ma = bi_scale_up(aa.m, aa.e - e)
+    let mb = bi_scale_up(bb.m, bb.e - e)
+    bd_round(BigDec(bi_add(ma, mb), e), prec)
+}
+
+fn bd_sub(a: BigDec, b: BigDec, prec: int) -> BigDec { bd_add(a, bd_neg(b), prec) }
+
+fn bd_mul(a: BigDec, b: BigDec, prec: int) -> BigDec {
+    if a.m.d.is_empty() || b.m.d.is_empty() { return bd_zero() }
+    bd_round(BigDec(bi_mul(a.m, b.m), a.e + b.e), prec)
+}
+
+fn bd_div(a: BigDec, b: BigDec, prec: int) -> BigDec {
+    if b.m.d.is_empty() { panic("BigDec division by zero") }
+    if a.m.d.is_empty() { return bd_zero() }
+    let na = bi_digits_abs(a.m.d)
+    let nb = bi_digits_abs(b.m.d)
+    let shift = (prec + 4 + nb - na).max(0)
+    let num = bi_scale_up(a.m, shift)
+    let (mut q, r) = bi_div_mod_abs(num.d, b.m.d)
+    let neg = a.m.neg != b.m.neg
+    // Add extra round digit if remainder is non-zero
+    mut qm = bi_norm(neg, q)
+    if !r.is_empty() {
+        let two_r = bi_mul_u64_abs(r, 2)
+        let cmp = bi_cmp_abs(two_r, b.m.d)
+        if cmp > 0 || (cmp == 0 && !qm.d.is_empty() && (qm.d[0] & 1) == 1) {
+            qm = bi_norm(neg, bi_add_abs(qm.d, [u64(1)]))
+        }
+    }
+    bd_round(BigDec(qm, a.e - b.e - shift), prec)
+}
+
+fn bd_pow10(k: int) -> BigDec { BigDec(bi_one(), k) }
+
+fn bd_to_integral_round(x: BigDec) -> BigDec {
+    if x.m.d.is_empty() { return bd_zero() }
+    if x.e >= 0 { return x }
+    let drop = -x.e
+    let nd = bi_digits_abs(x.m.d)
+    if drop > nd + 1 { return bd_zero() }
+    let div_full = drop / BASE_DIGS
+    let div_rem = drop % BASE_DIGS
+    mut div_d = [u64(0); div_full]
+    div_d.push(pow10_u64(div_rem))
+    let (mut q, r) = bi_div_mod_abs(x.m.d, div_d)
+    if !r.is_empty() {
+        let two_r = bi_mul_u64_abs(r, 2)
+        let cmp = bi_cmp_abs(two_r, div_d)
+        if cmp > 0 || (cmp == 0 && !q.is_empty() && (q[0] & 1) == 1) {
+            q = bi_add_abs(q, [u64(1)])
+        }
+    }
+    BigDec(bi_norm(x.m.neg, q), 0)
+}
+
+fn bd_is_integral(x: BigDec) -> bool {
+    if x.m.d.is_empty() || x.e >= 0 { return true }
+    let r = bd_to_integral_round(x)
+    bd_cmp(x, r) == 0
+}
+
+fn bd_sqrt(x: BigDec, prec: int) -> BigDec {
+    if x.m.neg { panic("sqrt of negative BigDec") }
+    if x.m.d.is_empty() { return bd_zero() }
+    let p = prec + 8
+    let adj = bd_adjusted(x)
+    let half_adj = adj.div_floor(2)
+    let f = bd_to_f64(BigDec(x.m, x.e - 2 * half_adj))
+    mut y = bd_mul(bd_from_f64(f.sqrt()), bd_pow10(half_adj), p)
+    if bd_is_zero(y) { y = bd_pow10(half_adj) }
+    let half = bd_from_str("0.5")
+    for _ in 0..16 {
+        let prev = y
+        y = bd_mul(half, bd_add(y, bd_div(x, y, p), p), p)
+        if bd_cmp(bd_abs(bd_sub(y, prev, p)), bd_mul(bd_abs(y), bd_pow10(-p + 3), p)) <= 0 {
+            break
+        }
+    }
+    bd_round(y, prec)
+}
+
+// ---- Elementary functions matching tools/hp.py ----------------------------------------------------------------------
+
+fn hp_pi(prec: int) -> BigDec {
+    let p = prec + 14
+    let eps = bd_pow10(-p)
+    let ns = [(12, 49), (32, 57), (-5, 239), (12, 110443)]
+    mut total = bd_zero()
+    for (coef, n) in ns {
+        let n_bd = bd_int(n)
+        let neg_n2 = bd_int(-n * n)
+        mut t = bd_div(bd_int(1), n_bd, p)
+        mut s = t
+        mut k = 1
+        loop {
+            t = bd_div(t, neg_n2, p)
+            k += 2
+            let u = bd_div(t, bd_int(k), p)
+            if bd_cmp(bd_abs(u), eps) < 0 { break }
+            s = bd_add(s, u, p)
+        }
+        total = bd_add(total, bd_mul(bd_int(coef), s, p), p)
+    }
+    bd_round(bd_mul(bd_int(4), total, p), prec)
+}
+
+fn hp_exp(x: BigDec, prec: int) -> BigDec {
+    if bd_is_zero(x) { return bd_int(1) }
+    let p = prec + 16
+    let xf = bd_to_f64(x)
+    if xf > 1.0e8 { return bd_pow10(1_000_000) }
+    if xf < -1.0e8 { return bd_zero() }
+    // Argument reduction: exp(x) = exp(x / 2^k)^(2^k) so |x/2^k| <= 0.1
+    mut r = x
+    mut k = 0
+    let bound = bd_from_str("0.1")
+    while bd_cmp(bd_abs(r), bound) > 0 {
+        r = bd_mul(r, bd_from_str("0.5"), p)
+        k += 1
+    }
+    mut s = bd_int(1)
+    mut t = bd_int(1)
+    mut n = 1
+    let eps = bd_pow10(-p + 2)
+    loop {
+        t = bd_div(bd_mul(t, r, p), bd_int(n), p)
+        if bd_is_zero(t) || bd_cmp(bd_abs(t), bd_mul(bd_abs(s), eps, p)) <= 0 { break }
+        s = bd_add(s, t, p)
+        n += 1
+    }
+    for _ in 0..k {
+        s = bd_mul(s, s, p)
+    }
+    bd_round(s, prec)
+}
+
+fn hp_expm1(x: BigDec, prec: int) -> BigDec {
+    let p = prec + 20
+    if bd_cmp(bd_abs(x), bd_from_str("0.1")) > 0 {
+        return bd_round(bd_sub(hp_exp(x, p), bd_int(1), p), prec)
+    }
+    mut s = x
+    mut t = x
+    mut k = 1
+    let eps = bd_pow10(-p + 2)
+    loop {
+        k += 1
+        t = bd_div(bd_mul(t, x, p), bd_int(k), p)
+        if bd_is_zero(t) || bd_cmp(bd_abs(t), bd_mul(bd_abs(s), eps, p)) <= 0 { break }
+        s = bd_add(s, t, p)
+    }
+    bd_round(s, prec)
+}
+
+fn hp_ln_raw(x: BigDec, p: int) -> BigDec {
+    // ln(x) = adj * ln10 + ln(m) via argument reduction m -> sqrt(m) until near 1, then 2 atanh((m-1)/(m+1))
+    // Use Newton on exp or direct series with halving (1 + t -> sqrt)
+    mut r = x
+    mut sqrts = 0
+    let lo = bd_from_str("0.9")
+    let hi = bd_from_str("1.1")
+    while bd_cmp(r, lo) < 0 || bd_cmp(r, hi) > 0 {
+        r = bd_sqrt(r, p)
+        sqrts += 1
+    }
+    let y = bd_div(bd_sub(r, bd_int(1), p), bd_add(r, bd_int(1), p), p)
+    let y2 = bd_mul(y, y, p)
+    mut s = y
+    mut t = y
+    mut k = 1
+    let eps = bd_pow10(-p + 2)
+    loop {
+        k += 2
+        t = bd_mul(t, y2, p)
+        let u = bd_div(t, bd_int(k), p)
+        if bd_is_zero(u) || bd_cmp(bd_abs(u), bd_mul(bd_abs(s), eps, p)) <= 0 { break }
+        s = bd_add(s, u, p)
+    }
+    mut res = bd_mul(bd_int(2), s, p)
+    for _ in 0..sqrts {
+        res = bd_add(res, res, p)
+    }
+    res
+}
+
+fn hp_ln(x: BigDec, prec: int) -> BigDec {
+    if x.m.neg || bd_is_zero(x) { panic("ln of non-positive BigDec") }
+    let p = prec + 20
+    let adj = bd_adjusted(x)
+    if adj.abs() <= 2 {
+        return bd_round(hp_ln_raw(x, p), prec)
+    }
+    let mant = BigDec(x.m, x.e - adj)
+    let ln10 = hp_ln_raw(bd_int(10), p + 4)
+    bd_round(bd_add(hp_ln_raw(mant, p), bd_mul(bd_int(adj), ln10, p), p), prec)
+}
+
+fn hp_ln2(prec: int) -> BigDec { hp_ln(bd_int(2), prec) }
+
+fn hp_log1p(x: BigDec, prec: int) -> BigDec {
+    let p = prec + 20
+    if bd_cmp(bd_abs(x), bd_from_str("0.01")) > 0 {
+        return bd_round(hp_ln(bd_add(bd_int(1), x, p), p), prec)
+    }
+    let y = bd_div(x, bd_add(bd_int(2), x, p), p)
+    let y2 = bd_mul(y, y, p)
+    mut s = y
+    mut t = y
+    mut k = 1
+    let eps = bd_pow10(-p + 2)
+    loop {
+        k += 2
+        t = bd_mul(t, y2, p)
+        let u = bd_div(t, bd_int(k), p)
+        if bd_is_zero(u) || bd_cmp(bd_abs(u), bd_mul(bd_abs(s), eps, p)) <= 0 { break }
+        s = bd_add(s, u, p)
+    }
+    bd_round(bd_mul(bd_int(2), s, p), prec)
+}
+
+fn sin_series(x: BigDec, p: int) -> BigDec {
+    let x2 = bd_mul(x, x, p)
+    mut s = x
+    mut t = x
+    mut k = 1
+    let eps = bd_pow10(-p + 2)
+    loop {
+        k += 2
+        t = bd_div(bd_mul(bd_neg(t), x2, p), bd_int(k * (k - 1)), p)
+        if bd_is_zero(t) || bd_cmp(bd_abs(t), bd_mul(bd_abs(s), eps, p)) <= 0 { break }
+        s = bd_add(s, t, p)
+    }
+    s
+}
+
+fn cos_series(x: BigDec, p: int) -> BigDec {
+    let x2 = bd_mul(x, x, p)
+    mut s = bd_int(1)
+    mut t = bd_int(1)
+    mut k = 0
+    let eps = bd_pow10(-p + 2)
+    loop {
+        k += 2
+        t = bd_div(bd_mul(bd_neg(t), x2, p), bd_int(k * (k - 1)), p)
+        if bd_is_zero(t) || bd_cmp(bd_abs(t), eps) <= 0 { break }
+        s = bd_add(s, t, p)
+    }
+    s
+}
+
+fn reduce_quad(x: BigDec, prec: int) -> (int, BigDec) {
+    let p = prec + bd_adjusted(x).max(0) + 40
+    let half = bd_mul(hp_pi(p), bd_from_str("0.5"), p)
+    let n = bd_to_integral_round(bd_div(x, half, p))
+    let r = bd_sub(x, bd_mul(n, half, p), p)
+    (bi_mod_i64(n.m, 4), bd_round(r, prec + 12))
+}
+
+fn hp_sin(x: BigDec, prec: int) -> BigDec {
+    let p = prec + 12
+    let (q, r) = reduce_quad(x, prec)
+    let v = if q % 2 == 0 { sin_series(r, p) } else { cos_series(r, p) }
+    bd_round(if q >= 2 { bd_neg(v) } else { v }, prec)
+}
+
+fn hp_cos(x: BigDec, prec: int) -> BigDec {
+    let p = prec + 12
+    let (q, r) = reduce_quad(x, prec)
+    let v = if q % 2 == 0 { cos_series(r, p) } else { sin_series(r, p) }
+    bd_round(if (q + 1) % 4 >= 2 { bd_neg(v) } else { v }, prec)
+}
+
+fn hp_tan(x: BigDec, prec: int) -> BigDec {
+    let p = prec + 12
+    let (q, r) = reduce_quad(x, prec)
+    let s = sin_series(r, p)
+    let c = cos_series(r, p)
+    bd_round(if q % 2 == 0 { bd_div(s, c, p) } else { bd_div(bd_neg(c), s, p) }, prec)
+}
+
+fn hp_atan(x: BigDec, prec: int) -> BigDec {
+    let p = prec + 16
+    if x.m.neg { return bd_neg(hp_atan(bd_neg(x), prec)) }
+    if bd_cmp(x, bd_int(1)) > 0 {
+        return bd_round(bd_sub(bd_mul(hp_pi(p), bd_from_str("0.5"), p), hp_atan(bd_div(bd_int(1), x, p), p), p), prec)
+    }
+    mut r = x
+    mut k = 0
+    let bound = bd_from_str("0.05")
+    while bd_cmp(r, bound) > 0 {
+        r = bd_div(r, bd_add(bd_int(1), bd_sqrt(bd_add(bd_int(1), bd_mul(r, r, p), p), p), p), p)
+        k += 1
+    }
+    let r2 = bd_mul(r, r, p)
+    mut s = r
+    mut t = r
+    mut n = 1
+    let eps = bd_pow10(-p + 2)
+    loop {
+        n += 2
+        t = bd_mul(bd_neg(t), r2, p)
+        let u = bd_div(t, bd_int(n), p)
+        if bd_is_zero(u) || bd_cmp(bd_abs(u), bd_mul(bd_abs(s), eps, p)) <= 0 { break }
+        s = bd_add(s, u, p)
+    }
+    for _ in 0..k { s = bd_add(s, s, p) }
+    bd_round(s, prec)
+}
+
+fn hp_asin(x: BigDec, prec: int) -> BigDec {
+    let p = prec + 16
+    if bd_cmp(bd_abs(x), bd_int(1)) == 0 {
+        return bd_round(bd_mul(bd_mul(hp_pi(p), bd_from_str("0.5"), p), x, p), prec)
+    }
+    let denom = bd_sqrt(bd_mul(bd_sub(bd_int(1), x, p), bd_add(bd_int(1), x, p), p), p)
+    bd_round(hp_atan(bd_div(x, denom, p), p), prec)
+}
+
+fn hp_acos(x: BigDec, prec: int) -> BigDec {
+    let p = prec + 16
+    if bd_cmp(x, bd_int(1)) == 0 { return bd_zero() }
+    if bd_cmp(x, bd_int(-1)) == 0 { return hp_pi(prec) }
+    let root = bd_sqrt(bd_div(bd_sub(bd_int(1), x, p), bd_add(bd_int(1), x, p), p), p)
+    bd_round(bd_mul(bd_int(2), hp_atan(root, p), p), prec)
+}
+
+fn hp_sinh(x: BigDec, prec: int) -> BigDec {
+    let p = prec + 20
+    if bd_cmp(bd_abs(x), bd_from_str("0.5")) < 0 {
+        let x2 = bd_mul(x, x, p)
+        mut s = x
+        mut t = x
+        mut k = 1
+        let eps = bd_pow10(-p + 2)
+        loop {
+            k += 2
+            t = bd_div(bd_mul(t, x2, p), bd_int(k * (k - 1)), p)
+            if bd_is_zero(t) || bd_cmp(bd_abs(t), bd_mul(bd_abs(s), eps, p)) <= 0 { break }
+            s = bd_add(s, t, p)
+        }
+        return bd_round(s, prec)
+    }
+    let e = hp_exp(x, p)
+    bd_round(bd_mul(bd_sub(e, bd_div(bd_int(1), e, p), p), bd_from_str("0.5"), p), prec)
+}
+
+fn hp_cosh(x: BigDec, prec: int) -> BigDec {
+    let p = prec + 8
+    let e = hp_exp(x, p)
+    bd_round(bd_mul(bd_add(e, bd_div(bd_int(1), e, p), p), bd_from_str("0.5"), p), prec)
+}
+
+fn hp_tanh(x: BigDec, prec: int) -> BigDec {
+    let p = prec + 8
+    bd_round(bd_div(hp_sinh(x, p), hp_cosh(x, p), p), prec)
+}
+
+fn hp_cbrt(x: BigDec, prec: int) -> BigDec {
+    if bd_is_zero(x) { return x }
+    let p = prec + 12
+    let a = bd_abs(x)
+    mut y = hp_exp(bd_div(hp_ln(a, p), bd_int(3), p), p)
+    for _ in 0..4 {
+        let y2 = bd_mul(y, y, p)
+        let y3 = bd_mul(y2, y, p)
+        y = bd_sub(y, bd_div(bd_sub(y3, a, p), bd_mul(bd_int(3), y2, p), p), p)
+    }
+    bd_round(bd_copy_sign(y, x), prec)
+}
+
+fn hp_power(x: BigDec, y: BigDec, prec: int) -> BigDec {
+    let p = prec + 8
+    if !x.m.neg && !bd_is_zero(x) {
+        return bd_round(hp_exp(bd_mul(y, hp_ln(x, p), p), p), prec)
+    }
+    if bd_is_integral(y) {
+        let r = hp_exp(bd_mul(y, hp_ln(bd_neg(x), p), p), p)
+        let yi = bi_mod_i64(bd_to_integral_round(y).m, 2)
+        return bd_round(if yi != 0 { bd_neg(r) } else { r }, prec)
+    }
+    panic("power of a negative number")
+}
+
+fn hp_hypot(x: BigDec, y: BigDec, prec: int) -> BigDec {
+    let p = prec + 8
+    bd_round(bd_sqrt(bd_add(bd_mul(x, x, p), bd_mul(y, y, p), p), p), prec)
+}
+
+fn hp_erf(x: BigDec, prec: int) -> BigDec {
+    if x.m.neg { return bd_neg(hp_erf(bd_neg(x), prec)) }
+    if bd_cmp(x, bd_int(40)) > 0 { return bd_int(1) }
+    let p = prec + 12
+    let x2 = bd_mul(bd_int(2), bd_mul(x, x, p), p)
+    mut s = x
+    mut t = x
+    mut k = 1
+    let eps = bd_pow10(-p + 2)
+    loop {
+        k += 2
+        t = bd_div(bd_mul(t, x2, p), bd_int(k), p)
+        if bd_is_zero(t) || bd_cmp(t, bd_mul(s, eps, p)) <= 0 { break }
+        s = bd_add(s, t, p)
+    }
+    let scale = bd_div(bd_mul(bd_int(2), hp_exp(bd_neg(bd_mul(x, x, p)), p), p), bd_sqrt(hp_pi(p), p), p)
+    bd_round(bd_mul(s, scale, p), prec)
+}
+
+fn hp_erfc(x: BigDec, prec: int) -> BigDec {
+    if bd_cmp(x, bd_from_str("0.5")) < 0 {
+        return bd_round(bd_sub(bd_int(1), hp_erf(x, prec + 8), prec + 8), prec)
+    }
+    if bd_cmp(x, bd_int(100)) > 0 { return bd_zero() }
+    if bd_cmp(x, bd_int(4)) < 0 {
+        let extra = int(bd_to_f64(bd_mul(bd_mul(x, x, 20), bd_from_str("0.4343"), 20))) + 16
+        let p = prec + extra
+        return bd_round(bd_sub(bd_int(1), hp_erf(x, p), p), prec)
+    }
+    let p = prec + 12
+    let n = int(400.0 / bd_to_f64(x)) + 60 + prec
+    mut f = x
+    let half = bd_from_str("0.5")
+    mut k = n
+    while k >= 1 {
+        f = bd_add(x, bd_div(bd_mul(bd_int(k), half, p), f, p), p)
+        k -= 1
+    }
+    let num = hp_exp(bd_neg(bd_mul(x, x, p)), p)
+    let den = bd_mul(f, bd_sqrt(hp_pi(p), p), p)
+    bd_round(bd_div(num, den, p), prec)
+}
+
+fn bernoulli_table(n: int) -> List<BigRat> {
+    mut a = [BigRat(bi_zero(), bi_one()); n + 1]
+    mut b = List<BigRat>()
+    for m in 0..(n + 1) {
+        a[m] = BigRat(bi_one(), bi_from_int(m + 1))
+        mut j = m
+        while j >= 1 {
+            a[j - 1] = br_mul_int(br_sub(a[j - 1], a[j]), j)
+            j -= 1
+        }
+        b.push(a[0])
+    }
+    b
+}
+
+fn hp_lgamma(x0: BigDec, prec: int, bern: [BigRat]) -> BigDec {
+    let p = prec + 25
+    mut x = x0
+    mut q = bd_int(1)
+    let lim = bd_int(prec / 2 + 25)
+    while bd_cmp(x, lim) < 0 {
+        q = bd_mul(q, x, p)
+        x = bd_add(x, bd_int(1), p)
+    }
+    let two_pi = bd_mul(bd_int(2), hp_pi(p), p)
+    mut s = bd_add(
+        bd_sub(bd_mul(bd_sub(x, bd_from_str("0.5"), p), hp_ln(x, p), p), x, p),
+        bd_mul(hp_ln(two_pi, p), bd_from_str("0.5"), p),
+        p,
+    )
+    let x2 = bd_mul(x, x, p)
+    mut t = x
+    let eps = bd_pow10(-(prec + 22))
+    for k in 1..60 {
+        let bk = bern[2 * k]
+        let coef = bd_div(BigDec(bk.num, 0), BigDec(bk.den, 0), p)
+        let u = bd_div(bd_div(coef, bd_int(2 * k * (2 * k - 1)), p), t, p)
+        s = bd_add(s, u, p)
+        t = bd_mul(t, x2, p)
+        if bd_cmp(bd_abs(u), eps) < 0 { break }
+    }
+    bd_round(bd_sub(s, hp_ln(q, p), p), prec)
+}
+
+fn hp_gamma(x: BigDec, prec: int, bern: [BigRat]) -> BigDec {
+    let p = prec + 25
+    if !x.m.neg && !bd_is_zero(x) {
+        return bd_round(hp_exp(hp_lgamma(x, p, bern), p), prec)
+    }
+    if bd_is_integral(x) { panic("pole") }
+    let pi_v = hp_pi(p)
+    let denom = bd_mul(hp_sin(bd_mul(pi_v, x, p), p), hp_exp(hp_lgamma(bd_sub(bd_int(1), x, p), p, bern), p), p)
+    bd_round(bd_div(pi_v, denom, p), prec)
+}
+
+
+// ---- vectors.rush: exact values of elementary functions for f64_all ------------------------------------------------
+
+const INF: f64 = 1.0 / 0.0
+const NAN: f64 = 0.0 / 0.0
+
+struct VecRng {
+    state: u64,
+}
+
+impl VecRng {
+    fn from_name(name: str) -> VecRng {
+        mut h: u64 = 14695981039346656037
+        for b in name.bytes() {
+            h = (h ^ u64(b)) *% 1099511628211
+        }
+        mut s = h +% 0x9e3779b97f4a7c15
+        s = (s ^ (s >> 30)) *% 0xbf58476d1ce4e5b9
+        s = (s ^ (s >> 27)) *% 0x94d049bb133111eb
+        VecRng(state: s ^ (s >> 31))
+    }
+
+    fn next_u64(mut self) -> u64 {
+        self.state = self.state +% 0x9e3779b97f4a7c15
+        mut z = self.state
+        z = (z ^ (z >> 30)) *% 0xbf58476d1ce4e5b9
+        z = (z ^ (z >> 27)) *% 0x94d049bb133111eb
+        z ^ (z >> 31)
+    }
+
+    fn rand_unit(mut self) -> f64 {
+        f64(self.next_u64() >> 11) / 9007199254740992.0
+    }
+
+    fn uniform(mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * self.rand_unit()
+    }
+
+    fn randint(mut self, lo: int, hi: int) -> int {
+        lo + int(self.next_u64() % u64(hi - lo + 1))
+    }
+
+    fn randrange(mut self, n: int) -> int {
+        if n <= 1 { return 0 }
+        int(self.next_u64() % u64(n))
+    }
+
+    fn randbits53(mut self) -> u64 {
+        self.next_u64() >> 11
+    }
+
+    fn bits(mut self, low: int = 0, high: int = 2046) -> f64 {
+        let sign = self.next_u64() & 1
+        let exp = u64(self.randint(low, high))
+        let frac = self.next_u64() & 0x000fffffffffffff
+        f64.from_bits((sign << 63) | (exp << 52) | frac)
+    }
+}
+
+fn f64_is_nan(x: f64) -> bool { x != x }
+fn f64_is_inf(x: f64) -> bool { !f64_is_nan(x) && (x == INF || x == -INF) }
+fn f64_signbit(x: f64) -> bool { (u64.from_bits(x) >> 63) != 0 }
+fn f64_copysign(mag: f64, sgn: f64) -> f64 {
+    f64.from_bits((u64.from_bits(mag) & 0x7fff_ffff_ffff_ffff) | (u64.from_bits(sgn) & (u64(1) << 63)))
+}
+fn f64_nextafter_inf(x: f64) -> f64 {
+    if f64_is_nan(x) { return x }
+    if x == INF { return x }
+    if x == 0.0 { return f64.from_bits(1) }
+    let b = u64.from_bits(x)
+    if x > 0.0 { f64.from_bits(b + 1) } else { f64.from_bits(b - 1) }
+}
+fn f64_frexp_exp(x: f64) -> int {
+    let a = x.abs()
+    if a == 0.0 || f64_is_nan(a) || f64_is_inf(a) { return 0 }
+    let b = u64.from_bits(a)
+    let raw_e = int((b >> 52) & 0x7ff)
+    if raw_e != 0 {
+        return raw_e - 1022
+    }
+    mut m = b & 0x000fffffffffffff
+    mut e = -1021
+    while (m & 0x0010000000000000) == 0 && m != 0 {
+        m = m << 1
+        e -= 1
+    }
+    e
+}
+fn f64_is_exact_pow2(x: f64) -> bool {
+    let a = x.abs()
+    if a == 0.0 || f64_is_nan(a) || f64_is_inf(a) { return false }
+    let b = u64.from_bits(a)
+    let raw_e = int((b >> 52) & 0x7ff)
+    let frac = b & 0x000fffffffffffff
+    if raw_e != 0 {
+        return frac == 0
+    }
+    frac != 0 && (frac & (frac - 1)) == 0
+}
+fn f64_floor(x: f64) -> f64 {
+    if f64_is_nan(x) || f64_is_inf(x) || x == 0.0 { return x }
+    let t = x.abs()
+    if t >= 4503599627370496.0 { return x }
+    let i = int(x)
+    let f = f64(i)
+    if x < 0.0 && f > x { f - 1.0 } else { f }
+}
+fn f64_is_whole(x: f64) -> bool {
+    !f64_is_nan(x) && !f64_is_inf(x) && x == f64_floor(x)
+}
+fn f64_fmod(x: f64, y: f64) -> f64 {
+    if y == 0.0 || f64_is_inf(x) || f64_is_nan(x) || f64_is_nan(y) { return NAN }
+    if f64_is_inf(y) { return x }
+    let q = (x / y)
+    if f64_is_inf(q) || f64_is_nan(q) { return NAN }
+    let t = if q >= 0.0 { f64_floor(q) } else { -f64_floor(-q) }
+    x - t * y
+}
+
+fn hex_digits_trim(frac: u64) -> String {
+    if frac == 0 { return "0" }
+    let hex = "0123456789abcdef".bytes()
+    mut out = List<u8>()
+    mut started = false
+    mut shift = 48
+    while shift >= 0 {
+        let nib = int((frac >> u64(shift)) & 0xf)
+        if nib != 0 || started {
+            out.push(hex[nib])
+            started = true
+        }
+        shift -= 4
+    }
+    while out.len() > 1 && out[^1] == '0' { out.pop() }
+    str.from_utf8_lossy(out)
+}
+
+fn f64_hex(x: f64) -> String {
+    if f64_is_nan(x) { return "nan" }
+    let b = u64.from_bits(x)
+    let neg = (b >> 63) != 0
+    let exp = int((b >> 52) & 0x7ff)
+    let frac = b & 0x000fffffffffffff
+    let sign = if neg { "-" } else { "" }
+    if exp == 0x7ff { return f"{sign}inf" }
+    if exp == 0 && frac == 0 { return f"{sign}0x0.0p+0" }
+    let fstr = hex_digits_trim(frac)
+    if exp == 0 {
+        return f"{sign}0x0.{fstr}p-1022"
+    }
+    let e = exp - 1023
+    let esign = if e >= 0 { "+" } else { "" }
+    f"{sign}0x1.{fstr}p{esign}{e}"
+}
+
+fn fmt_low(low: f64) -> String {
+    if low == 0.0 { return "0" }
+    f"{low:.6e}"
+}
+
+fn bd_pow2_int(k: int, prec: int) -> BigDec {
+    if k == 0 { return bd_int(1) }
+    mut base = if k > 0 { bd_int(2) } else { bd_div(bd_int(1), bd_int(2), prec + 8) }
+    mut e = if k > 0 { k } else { -k }
+    mut acc = bd_int(1)
+    while e > 0 {
+        if (e & 1) != 0 { acc = bd_mul(acc, base, prec + 8) }
+        e = e >> 1
+        if e > 0 { base = bd_mul(base, base, prec + 8) }
+    }
+    bd_round(acc, prec)
+}
+
+enum VecVal {
+    Exact(v: BigDec),
+    Float(v: f64),
+}
+
+fn clamp_bd(x: BigDec, lo: int, hi: int) -> BigDec {
+    if bd_cmp(x, bd_int(lo)) < 0 { return bd_int(lo) }
+    if bd_cmp(x, bd_int(hi)) > 0 { return bd_int(hi) }
+    x
+}
+
+fn vec_exp_bd(x: BigDec, p: int) -> BigDec {
+    hp_exp(clamp_bd(x, -3000, 3000), p)
+}
+
+fn vec_tanh_f(x: f64, p: int) -> VecVal {
+    if x > 30.0 {
+        return VecVal.Exact(bd_sub(bd_int(1), bd_mul(bd_int(2), vec_exp_bd(bd_from_f64(-2.0 * x), p), p), p))
+    }
+    if x < -30.0 {
+        match vec_tanh_f(-x, p) {
+            VecVal.Exact(v) => return VecVal.Exact(bd_neg(v))
+            VecVal.Float(v) => return VecVal.Float(-v)
+        }
+    }
+    VecVal.Exact(hp_tanh(bd_from_f64(x), p))
+}
+
+fn vec_sigmoid_bd(x: f64, p: int) -> BigDec {
+    bd_div(bd_int(1), bd_add(bd_int(1), vec_exp_bd(bd_neg(bd_from_f64(x)), p), p), p)
+}
+
+fn vec_gamma(x: f64, p: int, bern: [BigRat]) -> VecVal {
+    if f64_is_whole(x) && x <= 0.0 {
+        return VecVal.Float(if x == 0.0 { f64_copysign(INF, x) } else { NAN })
+    }
+    if x < -190.0 {
+        let fl = f64_floor(x)
+        let odd = f64_fmod(fl.abs(), 2.0) == 1.0
+        return VecVal.Float(if odd { -0.0 } else { 0.0 })
+    }
+    if x > 180.0 { return VecVal.Float(INF) }
+    VecVal.Exact(hp_gamma(bd_from_f64(x), p, bern))
+}
+
+fn vec_pow(x: f64, y: f64, p: int) -> VecVal {
+    if x == 1.0 || y == 0.0 { return VecVal.Float(1.0) }
+    if f64_is_nan(x) || f64_is_nan(y) { return VecVal.Float(NAN) }
+    let r = x.pow(y)
+    if r == 0.0 || f64_is_inf(r) || f64_is_nan(r) || x == 0.0 || f64_is_inf(y) {
+        return VecVal.Float(r)
+    }
+    let v = hp_power(bd_from_f64(x.abs()), bd_from_f64(y), p)
+    VecVal.Exact(if r < 0.0 { bd_neg(v) } else { v })
+}
+
+fn vec_atan2(y: f64, x: f64, p: int) -> VecVal {
+    if f64_is_nan(y) || f64_is_nan(x) { return VecVal.Float(NAN) }
+    let y_neg = f64_signbit(y)
+    let x_neg = f64_signbit(x)
+    if y == 0.0 || x == 0.0 || f64_is_inf(x) || f64_is_inf(y) {
+        if y == 0.0 || (f64_is_inf(x) && !f64_is_inf(y)) {
+            if x_neg {
+                let pv = hp_pi(p)
+                return VecVal.Exact(if y_neg { bd_neg(pv) } else { pv })
+            }
+            return VecVal.Float(f64_copysign(0.0, y))
+        }
+        if f64_is_inf(x) && f64_is_inf(y) {
+            let mult = if x_neg { 3 } else { 1 }
+            let pv = bd_div(bd_mul(hp_pi(p), bd_int(mult), p), bd_int(4), p)
+            return VecVal.Exact(if y_neg { bd_neg(pv) } else { pv })
+        }
+        let half = bd_div(hp_pi(p), bd_int(2), p)
+        return VecVal.Exact(if y_neg { bd_neg(half) } else { half })
+    }
+    let a = hp_atan(bd_abs(bd_div(bd_from_f64(y), bd_from_f64(x), p)), p)
+    let r = if x < 0.0 { bd_sub(hp_pi(p), a, p) } else { a }
+    VecVal.Exact(if y_neg { bd_neg(r) } else { r })
+}
+
+fn nearest(v: VecVal, p: int) -> (f64, f64) {
+    match v {
+        VecVal.Float(f) => (f, 0.0)
+        VecVal.Exact(bv) => {
+            let f = bd_to_f64(bv)
+            if f64_is_inf(f) || f64_is_nan(f) || bd_is_zero(bv) { return (f, 0.0) }
+            let d = bd_sub(bv, bd_from_f64(f), p + 12)
+            mut e = f64_frexp_exp(f) - 53
+            if f != 0.0 && f64_is_exact_pow2(f) && !bd_is_zero(d) && (d.m.neg == (f > 0.0)) {
+                e -= 1
+            }
+            let shift = if -e < 1074 { -e } else { 1074 }
+            let ulp = bd_to_f64(bd_mul(d, bd_pow2_int(shift, p + 12), p + 12))
+            (f, ulp)
+        }
+    }
+}
+
+fn is_pair(name: str) -> bool {
+    name == "pow" || name == "atan2" || name == "hypot" || name == "rem"
+}
+
+fn unary_bounds(name: str) -> (f64, f64, f64, f64) {
+    match name {
+        "exp" => (0.0, INF, -746.0, 710.0)
+        "exp2" => (0.0, INF, -1075.0, 1024.0)
+        "exp_m1" => (-1.0, INF, -2.0, 2.0)
+        "ln" => (NAN, INF, 0.5, 2.0)
+        "log2" => (NAN, INF, 0.5, 2.0)
+        "log10" => (NAN, INF, 0.5, 2.0)
+        "ln_1p" => (NAN, INF, -0.75, 1.5)
+        "sin" => (NAN, NAN, -10.0, 10.0)
+        "cos" => (NAN, NAN, -10.0, 10.0)
+        "tan" => (NAN, NAN, -10.0, 10.0)
+        "asin" => (NAN, NAN, -1.0, 1.0)
+        "acos" => (NAN, NAN, -1.0, 1.0)
+        "atan" => (-1.5707963267948966, 1.5707963267948966, -4.0, 4.0)
+        "sinh" => (-INF, INF, -3.0, 3.0)
+        "cosh" => (INF, INF, -3.0, 3.0)
+        "tanh" => (-1.0, 1.0, -3.0, 3.0)
+        "sigmoid" => (0.0, 1.0, -40.0, 40.0)
+        "silu" => (-0.0, INF, -40.0, 40.0)
+        "softplus" => (0.0, INF, -40.0, 40.0)
+        "cbrt" => (-INF, INF, 1.0, 8.0)
+        "erf" => (-1.0, 1.0, -6.0, 6.0)
+        "gelu" => (-0.0, INF, -10.0, 10.0)
+        "gamma" => (NAN, INF, -10.0, 20.0)
+        "rsqrt" => (NAN, 0.0, 1.0, 4.0)
+        _ => (NAN, NAN, -1.0, 1.0)
+    }
+}
+
+fn eval_value(name: str, x: f64, y: f64, bern: [BigRat]) -> (VecVal, int) {
+    mut p = 45
+    if is_pair(name) {
+        if f64_is_nan(x) || f64_is_nan(y) {
+            if name == "pow" && (x == 1.0 || y == 0.0) { return (VecVal.Float(1.0), p) }
+            if name == "hypot" && (f64_is_inf(x) || f64_is_inf(y)) { return (VecVal.Float(INF), p) }
+            return (VecVal.Float(NAN), p)
+        }
+        if name == "hypot" && (f64_is_inf(x) || f64_is_inf(y)) { return (VecVal.Float(INF), p) }
+        let v = match name {
+            "pow" => vec_pow(x, y, p)
+            "atan2" => vec_atan2(x, y, p)
+            "hypot" => VecVal.Exact(hp_hypot(bd_from_f64(x), bd_from_f64(y), p))
+            "rem" => VecVal.Float(f64_fmod(x, y))
+            _ => VecVal.Float(NAN)
+        }
+        return (v, p)
+    }
+    let (neg_inf_v, pos_inf_v, _, _) = unary_bounds(name)
+    if f64_is_nan(x) { return (VecVal.Float(x), p) }
+    if f64_is_inf(x) {
+        if name == "atan" {
+            let half = bd_div(hp_pi(p), bd_int(2), p)
+            return (VecVal.Exact(if x < 0.0 { bd_neg(half) } else { half }), p)
+        }
+        return (VecVal.Float(if x < 0.0 { neg_inf_v } else { pos_inf_v }), p)
+    }
+    if x == 0.0 && (name == "exp_m1" || name == "ln_1p" || name == "sin" || name == "tan" || name == "asin" || name == "atan" || name == "sinh" || name == "tanh" || name == "silu" || name == "cbrt" || name == "erf" || name == "gelu") {
+        return (VecVal.Float(x), p)
+    }
+    if (name == "sin" || name == "cos" || name == "tan") && x.abs() > 1e6 {
+        let e = f64_frexp_exp(x)
+        p = 45 + (if e > 0 { int(f64(e) * 0.30103) + 2 } else { 0 })
+    }
+    let xd = bd_from_f64(x)
+    let v = match name {
+        "exp" => VecVal.Exact(vec_exp_bd(xd, p))
+        "exp2" => VecVal.Exact(vec_exp_bd(bd_mul(xd, hp_ln2(p), p), p))
+        "exp_m1" => {
+            if x.abs() < 2000.0 { VecVal.Exact(hp_expm1(xd, p)) }
+            else { VecVal.Exact(bd_sub(vec_exp_bd(xd, p), bd_int(1), p)) }
+        }
+        "ln" => {
+            if x > 0.0 { VecVal.Exact(hp_ln(xd, p)) }
+            else if x == 0.0 { VecVal.Float(-INF) }
+            else { VecVal.Float(NAN) }
+        }
+        "log2" => {
+            if x > 0.0 { VecVal.Exact(bd_div(hp_ln(xd, p), hp_ln2(p), p)) }
+            else if x == 0.0 { VecVal.Float(-INF) }
+            else { VecVal.Float(NAN) }
+        }
+        "log10" => {
+            if x > 0.0 { VecVal.Exact(bd_div(hp_ln(xd, p), hp_ln(bd_int(10), p), p)) }
+            else if x == 0.0 { VecVal.Float(-INF) }
+            else { VecVal.Float(NAN) }
+        }
+        "ln_1p" => {
+            if x > -1.0 { VecVal.Exact(hp_log1p(xd, p)) }
+            else if x == -1.0 { VecVal.Float(-INF) }
+            else { VecVal.Float(NAN) }
+        }
+        "sin" => VecVal.Exact(hp_sin(xd, p))
+        "cos" => VecVal.Exact(hp_cos(xd, p))
+        "tan" => VecVal.Exact(hp_tan(xd, p))
+        "asin" => if x.abs() <= 1.0 { VecVal.Exact(hp_asin(xd, p)) } else { VecVal.Float(NAN) }
+        "acos" => if x.abs() <= 1.0 { VecVal.Exact(hp_acos(xd, p)) } else { VecVal.Float(NAN) }
+        "atan" => VecVal.Exact(hp_atan(xd, p))
+        "sinh" => VecVal.Exact(hp_sinh(clamp_bd(xd, -2000, 2000), p))
+        "cosh" => VecVal.Exact(hp_cosh(clamp_bd(xd, -2000, 2000), p))
+        "tanh" => vec_tanh_f(x, p)
+        "sigmoid" => VecVal.Exact(vec_sigmoid_bd(x, p))
+        "silu" => VecVal.Exact(bd_mul(xd, vec_sigmoid_bd(x, p), p))
+        "softplus" => {
+            let m = if x > 0.0 { x } else { 0.0 }
+            let e = vec_exp_bd(bd_neg(bd_abs(xd)), p)
+            VecVal.Exact(bd_add(bd_from_f64(m), hp_log1p(e, p), p))
+        }
+        "cbrt" => VecVal.Exact(hp_cbrt(xd, p))
+        "erf" => {
+            if x.abs() < 27.0 { VecVal.Exact(hp_erf(xd, p)) }
+            else { VecVal.Exact(bd_copy_sign(bd_int(1), xd)) }
+        }
+        "gelu" => {
+            if x > -39.0 && x < 39.0 {
+                let half_sqrt = bd_sqrt(bd_from_str("0.5"), p)
+                let norm = bd_div(hp_erfc(bd_neg(bd_mul(xd, half_sqrt, p)), p), bd_int(2), p)
+                VecVal.Exact(bd_mul(xd, norm, p))
+            } else if x > 0.0 {
+                VecVal.Float(x)
+            } else {
+                VecVal.Float(-0.0)
+            }
+        }
+        "gamma" => vec_gamma(x, p, bern)
+        "rsqrt" => {
+            if x > 0.0 { VecVal.Exact(bd_div(bd_int(1), bd_sqrt(xd, p), p)) }
+            else if x == 0.0 { VecVal.Float(f64_copysign(INF, x)) }
+            else { VecVal.Float(NAN) }
+        }
+        _ => VecVal.Float(NAN)
+    }
+    (v, p)
+}
+
+fn special_values() -> List<f64> {
+    [
+        0.0, 5e-324, 1e-310, 2.2250738585072014e-308, 1e-300, 1e-60, f64.from_bits(0x3e10000000000000),
+        0.25, 0.5, 0.9999999999999999, 1.0, 1.0000000000000002, 1.5, 2.0, 3.0, 4.0, 5.0, 7.0, 10.0,
+        20.0, 33.5, 39.0, 170.0, 171.5, 172.0, 709.0, 709.782712893384, 709.8, 710.4, 710.5,
+        745.13321910194, 745.2, 1023.0, 1024.0, 1074.0, 1075.0,
+        1099511627776.0, 1099511627776.5, 4503599627370495.5, 9007199254740994.0,
+        f64.from_bits(0x7506ac5b262ca1ff), 1.7976931348623157e308, INF, NAN
+    ]
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: vectors.rush FILE [NAME...]")
+        exit(2)
+    }
+    let out_file = args[0]
+    mut names = List<str>()
+    if args.len() > 1 {
+        for i in 1..args.len() { names.push(args[i]) }
+    } else {
+        names = [
+            "exp", "exp2", "exp_m1", "ln", "log2", "log10", "ln_1p",
+            "sin", "cos", "tan", "asin", "acos", "atan",
+            "sinh", "cosh", "tanh", "sigmoid", "silu", "softplus",
+            "cbrt", "erf", "gelu", "gamma", "rsqrt",
+            "pow", "atan2", "hypot", "rem"
+        ]
+    }
+    let specials = special_values()
+    let bern = bernoulli_table(120)
+    mut out = String()
+    for name in names {
+        mut rng = VecRng.from_name(name)
+        mut pts = List<(f64, f64)>()
+        if !is_pair(name) {
+            let (_, _, lo, hi) = unary_bounds(name)
+            for x in specials {
+                pts.push((x, 0.0))
+                pts.push((-x, 0.0))
+            }
+            for _ in 0..60 { pts.push((rng.uniform(lo, hi), 0.0)) }
+            for _ in 0..30 { pts.push((rng.bits(1023 - 60, 1023 + 12), 0.0)) }
+            for _ in 0..15 { pts.push((rng.bits(0, 2046), 0.0)) }
+            if name == "sin" || name == "cos" || name == "tan" {
+                let half_pi = bd_div(hp_pi(400), bd_int(2), 400)
+                for _ in 0..25 {
+                    let sh = rng.randrange(52)
+                    let m = rng.randbits53() >> u64(sh)
+                    let e_pick = rng.randrange(4)
+                    let ex = if e_pick == 3 { rng.randrange(900) } else { 0 }
+                    let val = bd_mul(bd_mul(half_pi, BigDec(bi_from_u64(m), 0), 400), bd_pow2_int(ex, 400), 400)
+                    let x = bd_to_f64(val)
+                    pts.push((x, 0.0))
+                    pts.push((f64_nextafter_inf(x), 0.0))
+                }
+            }
+        } else {
+            for _ in 0..150 {
+                let sx = if (rng.next_u64() & 1) == 0 { 1.0 } else { -1.0 }
+                let sy = if (rng.next_u64() & 1) == 0 { 1.0 } else { -1.0 }
+                let x = specials[rng.randrange(specials.len())] * sx
+                let y = specials[rng.randrange(specials.len())] * sy
+                pts.push((x, y))
+            }
+            for _ in 0..100 {
+                mut x = rng.bits(1, 2046)
+                if name == "pow" {
+                    x = if rng.rand_unit() < 0.5 { x.abs() } else { rng.uniform(0.5, 2.0) }
+                    let lx = x.log2()
+                    let y = if lx != 0.0 { rng.uniform(-1100.0, 1100.0) / lx } else { 0.0 }
+                    pts.push((x, y))
+                } else {
+                    let e = f64_frexp_exp(x) + 1022
+                    let span = if (rng.next_u64() & 1) == 0 { 2 } else { 60 }
+                    let lo = (e - span).max(0)
+                    let hi = (e + span).min(2046)
+                    pts.push((x, rng.bits(lo, hi)))
+                }
+            }
+        }
+        for (px, py) in pts {
+            let (vv, p) = eval_value(name, px, py, bern)
+            let (high, low) = nearest(vv, p)
+            let ys = if is_pair(name) { f64_hex(py) } else { "0".to_string() }
+            out += f"{name} {f64_hex(px)} {ys} {f64_hex(high)} {fmt_low(low)}\n"
+        }
+    }
+    fs.write_text(out_file, out)?
+}

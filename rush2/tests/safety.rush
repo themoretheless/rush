@@ -1,0 +1,161 @@
+//! safety.rush: end-to-end tests for all 5 Rush 2 Safety & Contracts pillars:
+//!   1. Checked arithmetic + `-p` proof elimination + `--paranoid`
+//!   2. `prove fn` + `pv_project` hints + `rush prove` (text & JSON) + `.rush/proofs/cache.bin`
+//!   3. `contracts.lock` (`rush contracts lock` + `rush check --contracts`: ok / stronger / weaker)
+//!   4. `Secret<T>` constant-time API + `N616` leak detection (f-string, print, fs.write_text, div/shift)
+//!   5. `rush rights`, `rush audit`, `uses none` runtime bound, and `rush run --sandbox`
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "compiler")) && fs.is_file(path.join(d, "build/rush")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn check(cond: bool, msg: str, bad: int) -> int {
+    if !cond {
+        print(f"FAILED: {msg}")
+        return bad + 1
+    }
+    bad
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    let tmp = fs.temp_dir()?
+    mut ok = 0
+    mut bad = 0
+
+    // 1. Checked arithmetic overflow trap + `-p` + `--paranoid`
+    let ovf_p = path.join(tmp, "ovf.rush")
+    fs.write_text(ovf_p, "fn mul(a: int, b: int) -> int { a * b }\nfn main() { print(mul(1_000_000_000_000, 1_000_000_000_000)) }\n")?
+    let ovf_r = proc.run(rush, ["run", ovf_p], dir: tmp, check: false)?
+    bad = check(ovf_r.status == 101, f"overflow trap status={ovf_r.status} stderr={ovf_r.stderr}", bad)
+    if ovf_r.status == 101 { ok += 1 }
+
+    let proved_p = path.join(tmp, "proved_sum.rush")
+    fs.write_text(proved_p, "fn sum_idx(xs: [int]) -> int {\n    mut s = 0\n    for i in 0..xs.len() { s += xs[i] }\n    s\n}\nfn main() { print(sum_idx([1, 2, 3, 4])) }\n")?
+    let pr1 = proc.run(rush, ["run", "-p", proved_p], dir: tmp, check: false)?
+    bad = check(pr1.status == 0 && pr1.stdout.trim() == "10", f"-p run status={pr1.status} out={pr1.stdout} err={pr1.stderr}", bad)
+    if pr1.status == 0 && pr1.stdout.trim() == "10" { ok += 1 }
+    let pr2 = proc.run(rush, ["run", "--paranoid", proved_p], dir: tmp, check: false)?
+    bad = check(pr2.status == 0 && pr2.stdout.trim() == "10" && !pr2.stderr.contains("proved, but failed"), f"--paranoid status={pr2.status} err={pr2.stderr}", bad)
+    if pr2.status == 0 && pr2.stdout.trim() == "10" { ok += 1 }
+
+    // 2. `prove fn` missing requires hint + `rush prove` text/JSON + certificate cache hit
+    let hint_p = path.join(tmp, "hint.rush")
+    fs.write_text(hint_p, "prove fn head(xs: [int]) -> int { xs[0] }\nfn main() { print(0) }\n")?
+    let hr = proc.run(rush, ["check", hint_p], dir: tmp, check: false)?
+    let h_out = hr.stdout + hr.stderr
+    bad = check(hr.status != 0 && h_out.contains("E0606"), f"prove fn missing requires should emit E0606: {h_out}", bad)
+    bad = check(h_out.contains("try: requires"), f"prove fn E0606 should include pv_project hint: {h_out}", bad)
+    if hr.status != 0 && h_out.contains("E0606") && h_out.contains("try: requires") { ok += 1 }
+
+    let cache_dir = path.join(tmp, "cache_proj")
+    fs.create_dir(cache_dir)?
+    let cp = path.join(cache_dir, "main.rush")
+    fs.write_text(cp, "prove fn get_ok(xs: [int], i: int) -> int requires 0 <= i && i < xs.len() { xs[i] }\nfn main() { print(get_ok([10, 20], 1)) }\n")?
+    let pv1 = proc.run(rush, ["prove", "--json", cp], dir: cache_dir, check: false)?
+    bad = check(pv1.status == 0 && pv1.stdout.contains("\"refuted\":0") && pv1.stdout.contains("\"kept\":0"), f"rush prove 1st run: {pv1.stdout} {pv1.stderr}", bad)
+    let cache_bin = path.join(cache_dir, ".rush/proofs/cache.bin")
+    bad = check(fs.is_file(cache_bin), f"proof cache file should exist at {cache_bin}", bad)
+    let pv2 = proc.run(rush, ["prove", "--json", cp], dir: cache_dir, check: false)?
+    bad = check(pv2.status == 0 && !pv2.stdout.contains("\"cache_hits\":0"), f"rush prove 2nd run should hit cache: {pv2.stdout}", bad)
+    if pv1.status == 0 && fs.is_file(cache_bin) && pv2.status == 0 && !pv2.stdout.contains("\"cache_hits\":0") { ok += 1 }
+
+    let pv_txt = proc.run(rush, ["prove", cp], dir: cache_dir, check: false)?
+    bad = check(pv_txt.status == 0 && pv_txt.stdout.contains("get_ok: proved"), f"rush prove text output: {pv_txt.stdout} {pv_txt.stderr}", bad)
+    if pv_txt.status == 0 && pv_txt.stdout.contains("get_ok: proved") { ok += 1 }
+
+    // 3. `contracts.lock` (`rush contracts lock` + `rush check --contracts`)
+    let ct_dir = path.join(tmp, "ct_proj")
+    fs.create_dir(ct_dir)?
+    let ct_p = path.join(ct_dir, "main.rush")
+    fs.write_text(ct_p, "pub fn inc(x: int) -> int notrap uses none\n    requires x > 0\n    ensures result >= 0\n{ x }\nfn main() { print(inc(1)) }\n")?
+    let lk = proc.run(rush, ["contracts", "lock", ct_p], dir: ct_dir, check: false)?
+    bad = check(lk.status == 0 && fs.is_file(path.join(ct_dir, "contracts.lock")), f"contracts lock: {lk.stdout} {lk.stderr}", bad)
+    let c_same = proc.run(rush, ["check", "--contracts", ct_p], dir: ct_dir, check: false)?
+    bad = check(c_same.status == 0, f"contracts unchanged: {c_same.stdout} {c_same.stderr}", bad)
+    if lk.status == 0 && c_same.status == 0 { ok += 1 }
+
+    // Stronger contract (weaker requires x >= 0, stronger ensures result > 0) -> OK
+    fs.write_text(ct_p, "pub fn inc(x: int) -> int notrap uses none\n    requires x >= 0\n    ensures result > 0\n{ if x == 0 { 1 } else { x } }\nfn main() { print(inc(1)) }\n")?
+    let c_strong = proc.run(rush, ["check", "--contracts", ct_p], dir: ct_dir, check: false)?
+    bad = check(c_strong.status == 0, f"contracts stronger should pass: {c_strong.stdout} {c_strong.stderr}", bad)
+    if c_strong.status == 0 { ok += 1 }
+
+    // Weaker contract (stricter requires x > 1) -> FAIL
+    fs.write_text(ct_p, "pub fn inc(x: int) -> int notrap uses none\n    requires x > 1\n    ensures result >= 0\n{ x }\nfn main() { print(inc(2)) }\n")?
+    let c_weak_req = proc.run(rush, ["check", "--contracts", ct_p], dir: ct_dir, check: false)?
+    bad = check(c_weak_req.status != 0 && c_weak_req.stdout.contains("weaker"), f"contracts weaker requires should fail: {c_weak_req.stdout}", bad)
+    if c_weak_req.status != 0 { ok += 1 }
+
+    // Weaker contract (removed notrap) -> FAIL
+    fs.write_text(ct_p, "pub fn inc(x: int) -> int uses none\n    requires x > 0\n    ensures result >= 0\n{ x }\nfn main() { print(inc(1)) }\n")?
+    let c_weak_fl = proc.run(rush, ["check", "--contracts", ct_p], dir: ct_dir, check: false)?
+    bad = check(c_weak_fl.status != 0 && c_weak_fl.stdout.contains("notrap"), f"contracts removed notrap should fail: {c_weak_fl.stdout}", bad)
+    if c_weak_fl.status != 0 { ok += 1 }
+
+    // Weaker contract (removed uses none) -> FAIL
+    fs.write_text(ct_p, "pub fn inc(x: int) -> int notrap\n    requires x > 0\n    ensures result >= 0\n{ x }\nfn main() { print(inc(1)) }\n")?
+    let c_weak_uses = proc.run(rush, ["check", "--contracts", ct_p], dir: ct_dir, check: false)?
+    bad = check(c_weak_uses.status != 0 && c_weak_uses.stdout.contains("uses"), f"contracts removed uses should fail: {c_weak_uses.stdout}", bad)
+    if c_weak_uses.status != 0 { ok += 1 }
+
+    // 4. Secret<T> new API + N616 leak detection
+    let sec_ok_p = path.join(tmp, "sec_api.rush")
+    fs.write_text(sec_ok_p, "fn main() {\n    let z = crypto.Secret.zeroed(16)\n    assert z.len() == 16 && !z.is_empty()\n    assert z.ct_eq(crypto.Secret.zeroed(16))\n    assert z.ct_eq_bytes([0u8; 16])\n    let r = crypto.Secret.random(32)\n    assert r.len() == 32\n    let t = crypto.Secret.from_text(\"hunter2\")\n    assert t.len() == 7 && !t.is_empty()\n    assert t.ct_eq(crypto.Secret.from_text(\"hunter2\"))\n    assert t.ct_eq_str(\"hunter2\")\n    assert !t.ct_eq_str(\"hunter3\")\n    print(\"sec_ok\")\n}\n")?
+    let sr = proc.run(rush, ["run", sec_ok_p], dir: tmp, check: false)?
+    bad = check(sr.status == 0 && sr.stdout.trim() == "sec_ok", f"Secret API failed: status={sr.status} out={sr.stdout} err={sr.stderr}", bad)
+    if sr.status == 0 && sr.stdout.trim() == "sec_ok" { ok += 1 }
+
+    let sec_leak_p = path.join(tmp, "sec_leak.rush")
+    fs.write_text(sec_leak_p, "fn leak(s: Secret<str>, b: Secret<[u8]>) {\n    let _m = f\"tok={s.expose()}\"\n    print(s.expose())\n    let _d = 100 / (int(b.expose()[0]) + 1)\n}\nfn main() {}\n")?
+    let slr = proc.run(rush, ["check", "--json", sec_leak_p], dir: tmp, check: false)?
+    let n616_cnt = slr.stdout.split("N616").count() - 1
+    bad = check(n616_cnt >= 3, f"expected >=3 N616 leak notes, got {n616_cnt}: {slr.stdout}", bad)
+    if n616_cnt >= 3 { ok += 1 }
+
+    // 5. `rush rights`, `rush audit`, `uses none` runtime bound, `--sandbox`
+    let rt_p = path.join(tmp, "rights_demo.rush")
+    fs.write_text(rt_p, "fn read_cfg() -> String ! Error {\n    fs.read_text(\"config.txt\")\n}\nfn main() ! Error {\n    let _ = read_cfg()?\n}\n")?
+    let rr = proc.run(rush, ["rights", "--json", rt_p], dir: tmp, check: false)?
+    bad = check(rr.status == 0 && rr.stdout.contains("fs.read"), f"rush rights json: {rr.stdout} {rr.stderr}", bad)
+    if rr.status == 0 && rr.stdout.contains("fs.read") { ok += 1 }
+
+    let aud = proc.run(rush, ["audit", "--json", rt_p], dir: tmp, check: false)?
+    bad = check(aud.status == 0 && aud.stdout.contains("\"trusted\"") && aud.stdout.contains("\"secret_expose\""), f"rush audit json: {aud.stdout} {aud.stderr}", bad)
+    if aud.status == 0 && aud.stdout.contains("\"trusted\"") { ok += 1 }
+
+    let un_p = path.join(tmp, "uses_none_rt.rush")
+    fs.write_text(path.join(tmp, "x.txt"), "secret")?
+    fs.write_text(un_p, "fn run_it(f: fn() -> String ! Error) -> String ! Error uses none { f() }\nfn reader() -> String ! Error { fs.read_text(\"x.txt\") }\nfn main() {\n    match run_it(reader) {\n        Ok(_) => print(\"LEAKED\"),\n        Err(e) => print(f\"DENIED:{e.kind}\"),\n    }\n}\n")?
+    let unr = proc.run(rush, ["run", "--allow", "fs.read:./", un_p], dir: tmp, check: false)?
+    bad = check(unr.status == 0 && unr.stdout.contains("DENIED:Denied"), f"uses none runtime bound: status={unr.status} out={unr.stdout} err={unr.stderr}", bad)
+    if unr.status == 0 && unr.stdout.contains("DENIED:Denied") { ok += 1 }
+
+    let sb_ok_p = path.join(tmp, "sb_ok.rush")
+    fs.write_text(sb_ok_p, "fn main() uses none { print(40 + 2) }\n")?
+    let sbr = proc.run(rush, ["run", "--sandbox", "--only-allow", "fs.read:./", sb_ok_p], dir: tmp, check: false)?
+    if sbr.status == 2 && sbr.stderr.contains("already sandboxed") {
+        print("note: --sandbox skipped (host is already inside an outer sandbox)")
+    } else {
+        bad = check(sbr.status == 0 && sbr.stdout.trim() == "42", f"--sandbox pure run: status={sbr.status} out={sbr.stdout} err={sbr.stderr}", bad)
+        if sbr.status == 0 && sbr.stdout.trim() == "42" { ok += 1 }
+    }
+
+    _ = fs.remove(tmp, all: true)
+    print(f"safety: {ok} passed, {bad} failed")
+    if bad > 0 { exit(1) }
+}

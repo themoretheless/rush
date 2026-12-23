@@ -1,0 +1,42 @@
+//! random.rush TOOL FIRST COUNT [JOBS]
+//! Random programs of every kind through TOOL (for example build/tool_a64), COUNT of each kind,
+//! compared with the reference interpreter build/interp. Programs that differ stay in build/fuzz.
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 3 {
+        eprint("usage: tests/a64/random.rush TOOL FIRST COUNT [JOBS]")
+        exit(2)
+    }
+    let here = env.current_dir()
+    let raw_tool = args[0]
+    let tool = if path.is_absolute(raw_tool) { raw_tool } else { path.join(here, raw_tool) }
+    let first = int.parse(args[1])?
+    let count = int.parse(args[2])?
+    let jobs = if args.len() >= 4 { args[3] } else { "4" }
+    let kinds: List<[str]> = [
+        [],
+        ["--calls", "--pressure"],
+        ["--loops"],
+        ["--pressure"],
+        ["--statements", "10"],
+        ["--statements", "60", "--functions", "6"],
+        ["--no-float", "--no-vector", "--pressure"],
+        ["--nesting", "5", "--loops", "--pressure"],
+        ["--calls", "--functions", "8", "--statements", "16"],
+    ]
+    mut failed = false
+    for (kind, options) in kinds.enumerate() {
+        let seed = first + kind * 100000
+        mut cmd: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/rirfuzz.rush", f"{seed}", f"{count}", "-j", jobs, "--tool", tool]
+        for o in options { cmd.push(o) }
+        let r = proc.run("./build/rush", cmd, check: false)?
+        if r.status != 0 { failed = true }
+        let combined = r.stdout + r.stderr
+        let lines = combined.trim().split('\n')
+        let last = if lines.is_empty() { "" } else { lines[^1] }
+        let label = if options.is_empty() { "default" } else { options.join(" ") }
+        print(f"{last}   ({label}, from {seed})")
+    }
+    if failed { exit(1) }
+}

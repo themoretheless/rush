@@ -559,13 +559,243 @@ fn late_stores(mut m: Ir, mut o: Opt) -> bool {
     return false
 }
 
+// Inline overlap-safe fast path for dynamic O_MCOPY inside loops: <= 32 bytes without calling memmove
+fn late_mcopy_one(mut m: Ir, v: int) -> bool {
+    let dst = m.ins.a[v]
+    let src = m.ins.b[v]
+    let n = m.ins.c[v]
+    if is_constant(m, n) || m.ins.ty[n] != T_I64() { return false }
+    let b = m.ins.blk[v]
+    let pos = m.ins.pos[v]
+    let next = split_after(m, v)
+    ins_remove(m, v)
+    let b_sm = blk_new(m) ; blk_place_after(m, b_sm, b)
+    let b16 = blk_new(m) ; blk_place_after(m, b16, b_sm)
+    let b_t8 = blk_new(m) ; blk_place_after(m, b_t8, b16)
+    let b8 = blk_new(m) ; blk_place_after(m, b8, b_t8)
+    let b_t4 = blk_new(m) ; blk_place_after(m, b_t4, b8)
+    let b4 = blk_new(m) ; blk_place_after(m, b4, b_t4)
+    let b_t1 = blk_new(m) ; blk_place_after(m, b_t1, b4)
+    let b1 = blk_new(m) ; blk_place_after(m, b1, b_t1)
+    let big = blk_new(m) ; blk_place_after(m, big, b1)
+    m.blk.facts[big] = LF_RARE()
+    m.pos = pos
+    // b: if n <=u 32 goto b_sm else goto big
+    m.cur = b
+    let c32 = ir_const(m, T_I64(), 32)
+    ir_br(m, emit(m, O_ICMP(), T_I32(), n, c32, 0 - 1, 0, C_ULE() + (T_I64() << 8)), b_sm, big)
+    // b_sm: if n >=u 16 goto b16 else goto b_t8
+    m.cur = b_sm
+    let c16 = ir_const(m, T_I64(), 16)
+    ir_br(m, emit(m, O_ICMP(), T_I32(), n, c16, 0 - 1, 0, C_UGE() + (T_I64() << 8)), b16, b_t8)
+    // b16: 16..32 bytes, two overlapping vector loads then two stores
+    m.cur = b16
+    let off16 = emit(m, O_SUB(), T_I64(), n, c16, 0 - 1, 0, 0)
+    let s16 = emit(m, O_ADD(), T_I64(), src, off16, 0 - 1, 0, 0)
+    let d16 = emit(m, O_ADD(), T_I64(), dst, off16, 0 - 1, 0, 0)
+    let v0 = emit(m, O_LOAD(), T_V(), src, 0 - 1, 0 - 1, 0, M_V())
+    let v1 = emit(m, O_LOAD(), T_V(), s16, 0 - 1, 0 - 1, 0, M_V())
+    emit(m, O_STORE(), T_NONE(), dst, 0 - 1, v0, 0, M_V())
+    emit(m, O_STORE(), T_NONE(), d16, 0 - 1, v1, 0, M_V())
+    ir_jmp(m, next)
+    // b_t8: if n >=u 8 goto b8 else goto b_t4
+    m.cur = b_t8
+    let c8 = ir_const(m, T_I64(), 8)
+    ir_br(m, emit(m, O_ICMP(), T_I32(), n, c8, 0 - 1, 0, C_UGE() + (T_I64() << 8)), b8, b_t4)
+    // b8: 8..15 bytes
+    m.cur = b8
+    let off8 = emit(m, O_SUB(), T_I64(), n, c8, 0 - 1, 0, 0)
+    let s8 = emit(m, O_ADD(), T_I64(), src, off8, 0 - 1, 0, 0)
+    let d8 = emit(m, O_ADD(), T_I64(), dst, off8, 0 - 1, 0, 0)
+    let q0 = emit(m, O_LOAD(), T_I64(), src, 0 - 1, 0 - 1, 0, M_I64())
+    let q1 = emit(m, O_LOAD(), T_I64(), s8, 0 - 1, 0 - 1, 0, M_I64())
+    emit(m, O_STORE(), T_NONE(), dst, 0 - 1, q0, 0, M_I64())
+    emit(m, O_STORE(), T_NONE(), d8, 0 - 1, q1, 0, M_I64())
+    ir_jmp(m, next)
+    // b_t4: if n >=u 4 goto b4 else goto b_t1
+    m.cur = b_t4
+    let c4 = ir_const(m, T_I64(), 4)
+    ir_br(m, emit(m, O_ICMP(), T_I32(), n, c4, 0 - 1, 0, C_UGE() + (T_I64() << 8)), b4, b_t1)
+    // b4: 4..7 bytes
+    m.cur = b4
+    let off4 = emit(m, O_SUB(), T_I64(), n, c4, 0 - 1, 0, 0)
+    let s4 = emit(m, O_ADD(), T_I64(), src, off4, 0 - 1, 0, 0)
+    let d4 = emit(m, O_ADD(), T_I64(), dst, off4, 0 - 1, 0, 0)
+    let w0 = emit(m, O_LOAD(), T_I32(), src, 0 - 1, 0 - 1, 0, M_U32())
+    let w1 = emit(m, O_LOAD(), T_I32(), s4, 0 - 1, 0 - 1, 0, M_U32())
+    emit(m, O_STORE(), T_NONE(), dst, 0 - 1, w0, 0, M_U32())
+    emit(m, O_STORE(), T_NONE(), d4, 0 - 1, w1, 0, M_U32())
+    ir_jmp(m, next)
+    // b_t1: if n >=u 1 goto b1 else goto next
+    m.cur = b_t1
+    let c1 = ir_const(m, T_I64(), 1)
+    ir_br(m, emit(m, O_ICMP(), T_I32(), n, c1, 0 - 1, 0, C_UGE() + (T_I64() << 8)), b1, next)
+    // b1: 1..3 bytes
+    m.cur = b1
+    let mid = emit(m, O_SHR(), T_I64(), n, c1, 0 - 1, 0, 0)
+    let last = emit(m, O_SUB(), T_I64(), n, c1, 0 - 1, 0, 0)
+    let sm = emit(m, O_ADD(), T_I64(), src, mid, 0 - 1, 0, 0)
+    let sl = emit(m, O_ADD(), T_I64(), src, last, 0 - 1, 0, 0)
+    let dm = emit(m, O_ADD(), T_I64(), dst, mid, 0 - 1, 0, 0)
+    let dl = emit(m, O_ADD(), T_I64(), dst, last, 0 - 1, 0, 0)
+    let x0 = emit(m, O_LOAD(), T_I32(), src, 0 - 1, 0 - 1, 0, M_U8())
+    let x1 = emit(m, O_LOAD(), T_I32(), sm, 0 - 1, 0 - 1, 0, M_U8())
+    let x2 = emit(m, O_LOAD(), T_I32(), sl, 0 - 1, 0 - 1, 0, M_U8())
+    emit(m, O_STORE(), T_NONE(), dst, 0 - 1, x0, 0, M_U8())
+    emit(m, O_STORE(), T_NONE(), dm, 0 - 1, x1, 0, M_U8())
+    emit(m, O_STORE(), T_NONE(), dl, 0 - 1, x2, 0, M_U8())
+    ir_jmp(m, next)
+    // big: fallback to memmove
+    m.cur = big
+    emit(m, O_MCOPY(), T_NONE(), dst, src, n, 0, 0)
+    ir_jmp(m, next)
+    return true
+}
+
+// ---- two adjacent byte loads become one 16-bit load ----------------------------------------------------------------
+// Two M_U8 loads at off and off + 1 with the same base/index and no intervening aliasing store or trap become one M_U16 load
+// followed by `and #255` and `shr #8`. Reads the exact same two bytes (little-endian).
+fn late_pair_loads(mut m: Ir, mut o: Opt, b: int) -> bool {
+    mut any = false
+    mut v = m.blk.first[b]
+    while v >= 0 {
+        mut next = m.ins.nx[v]
+        if m.ins.op[v] == O_LOAD() && (m.ins.k[v] & 15) == M_U8() && (m.ins.k[v] & MF_ANY()) == 0 {
+            mut found = 0 - 1
+            mut w = m.ins.nx[v]
+            mut steps = 0
+            while w >= 0 && steps < 48 {
+                let ow = m.ins.op[w]
+                if ow == O_LOAD() && (m.ins.k[w] & 15) == M_U8() && (m.ins.k[w] & MF_ANY()) == 0 && ((m.ins.k[v] ^ m.ins.k[w]) & 240) == 0 && m.ins.a[v] == m.ins.a[w] && m.ins.b[v] == m.ins.b[w] {
+                    let d = m.ins.x[w] - m.ins.x[v]
+                    if d == 1 || d == 0 - 1 {
+                        found = w
+                        break
+                    }
+                }
+                if ow == O_STORE() {
+                    if !no_alias(m, o, w, v) { break }
+                    let d = m.ins.x[w] - m.ins.x[v]
+                    if m.ins.a[w] == m.ins.a[v] && m.ins.b[w] == m.ins.b[v] && d >= 0 - 8 && d <= 8 { break }
+                } else if ow == O_CHKIDX() || ow == O_CHK() || ow == O_TRAP() || ow == O_UNREACH() || ow == O_MCOPY() || ow == O_MFILL() || op_is_call(ow) || (lp_effect(m, w) & (EF_WRITES() + EF_BARRIER())) != 0 {
+                    break
+                }
+                w = m.ins.nx[w]
+                steps += 1
+            }
+            if found >= 0 {
+                let lo = if m.ins.x[v] < m.ins.x[found] { v } else { found }
+                let hi = if lo == v { found } else { v }
+                if next == found { next = m.ins.nx[found] }
+                let flags = (m.ins.k[lo] & 240) + (m.ins.k[v] & m.ins.k[found] & (MF_RO() + MF_NT())) + M_U16()
+                m.pos = m.ins.pos[lo]
+                let pair = put_in(m, v, O_LOAD(), T_I32(), m.ins.a[lo], m.ins.b[lo], m.ins.x[lo], flags)
+                mut lo_val = put_in(m, v, O_AND(), T_I32(), pair, put_number(m, v, T_I32(), 255), 0, 0)
+                mut hi_val = put_in(m, v, O_SHR(), T_I32(), pair, put_number(m, v, T_I32(), 8), 0, 0)
+                if m.ins.ty[lo] == T_I64() { lo_val = put_in(m, v, O_ZEXT(), T_I64(), lo_val, 0 - 1, 0, 0) }
+                if m.ins.ty[hi] == T_I64() { hi_val = put_in(m, v, O_ZEXT(), T_I64(), hi_val, 0 - 1, 0, 0) }
+                m.ins.fwd[lo] = lo_val
+                m.ins.fwd[hi] = hi_val
+                ins_remove(m, v)
+                ins_remove(m, found)
+                any = true
+            }
+        }
+        v = next
+    }
+    return any
+}
+
+// ---- sink loop-invariant dead stores to private stack slots ---------------------------------------------------------
+// For an innermost loop with a single exit block (whose sole predecessor is the latch) and no calls/barriers, any O_STORE to a
+// constant offset of a non-escaping O_SLOT that dominates the latch and does not alias any load or other store inside the loop
+// can be sunk to the loop exit block.
+fn late_sink_slot_stores(mut m: Ir, mut o: Opt) -> bool {
+    lp_table(o.g, m)
+    if o.g.w.t.n == 0 { return false }
+    mut any = false
+    mut cands = ints_new(16)
+    mut r = 0
+    while r < o.g.w.t.n {
+        mut inner = true
+        mut q = 0
+        while q < o.g.w.t.n {
+            if o.g.w.t.up.d[q] == r { inner = false ; break }
+            q += 1
+        }
+        let latch = o.g.w.t.latch.d[r]
+        if !inner || latch < 0 || !lp_one_exit(o.g, m, r) {
+            r += 1
+            continue
+        }
+        let exit = ve_exit(m, o.g, r)
+        if exit < 0 || n_preds(o.g, exit) != 1 || pred_at(o.g, exit, 0) != latch {
+            r += 1
+            continue
+        }
+        mut safe = true
+        cands.n = 0
+        mut i = 0
+        while i < o.g.w.t.count.d[r] && safe {
+            let b = lp_block(o.g.w.t, r, i)
+            mut v = m.blk.first[b]
+            while v >= 0 {
+                let op = m.ins.op[v]
+                if op_is_call(op) || op == O_MCOPY() || op == O_MFILL() || op == O_STOREN() || ((lp_effect(m, v) & (EF_BARRIER() + EF_WRITES())) != 0 && op != O_STORE()) {
+                    safe = false
+                    break
+                }
+                if op == O_STORE() && m.ins.b[v] < 0 && dominates(o.g, b, latch) {
+                    let slot = gv_place_root(m, v)
+                    if is_own_slot(m, o, slot) { ints_push(cands, v) }
+                }
+                v = m.ins.nx[v]
+            }
+            i += 1
+        }
+        if safe && cands.n > 0 {
+            mut at = m.blk.first[exit]
+            while at >= 0 && m.ins.op[at] == O_PHI() { at = m.ins.nx[at] }
+            mut k = 0
+            while k < cands.n {
+                let s = cands.d[k]
+                mut ok = true
+                mut j = 0
+                while j < o.g.w.t.count.d[r] && ok {
+                    mut u = m.blk.first[lp_block(o.g.w.t, r, j)]
+                    while u >= 0 {
+                        let ou = m.ins.op[u]
+                        if u != s && (ou == O_LOAD() || ou == O_STORE()) {
+                            if !no_alias(m, o, s, u) { ok = false ; break }
+                        }
+                        u = m.ins.nx[u]
+                    }
+                    j += 1
+                }
+                if ok && at >= 0 {
+                    ins_unlink(m, s)
+                    ins_link_before(m, s, at)
+                    any = true
+                }
+                k += 1
+            }
+        }
+        r += 1
+    }
+    return any
+}
+
 fn late(mut m: Ir, mut o: Opt) -> bool {
     mut any = false
     mut at = ints_new(8)
     gv_open_slots(m, o)
+    if late_sink_slot_stores(m, o) { any = true }
     for i in irange(0, o.g.order.n) {
         let b = o.g.order.d[i]
-        if o.g.depth.d[b] > 0 { if late_words(m, o, b, at) { any = true } }
+        if o.g.depth.d[b] > 0 {
+            if late_words(m, o, b, at) { any = true }
+            if late_pair_loads(m, o, b) { any = true }
+        }
     }
     for i in irange(0, o.g.order.n) { if late_memory(m, o, o.g.order.d[i]) { any = true } }
     if any {
@@ -581,5 +811,17 @@ fn late(mut m: Ir, mut o: Opt) -> bool {
     for i in irange(0, o.g.order.n) { if late_sums(m, o, o.g.order.d[i]) { any = true } }
     count_uses(m, o)
     for i in irange(0, o.g.order.n) { if late_split(m, o, o.g.order.d[i]) { any = true } }
+    mut copies = ints_new(8)
+    for i in irange(0, o.g.order.n) {
+        let b = o.g.order.d[i]
+        if o.g.depth.d[b] > 0 {
+            mut v = m.blk.first[b]
+            while v >= 0 {
+                if m.ins.op[v] == O_MCOPY() && !is_constant(m, m.ins.c[v]) && m.ins.ty[m.ins.c[v]] == T_I64() { ints_push(copies, v) }
+                v = m.ins.nx[v]
+            }
+        }
+    }
+    for i in irange(0, copies.n) { if late_mcopy_one(m, copies.d[i]) { any = true } }
     return any
 }

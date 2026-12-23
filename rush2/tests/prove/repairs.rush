@@ -1,0 +1,177 @@
+//! repairs.rush [NAME...]: takes out one repair of a hole after the other; the programs of tests/prove/bad and ok have to notice each time.
+
+struct Repair {
+    name: str,
+    file: str,
+    repair: str,
+    without: str,
+}
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "compiler")) && fs.is_dir(path.join(d, "tests/prove/bad")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn copy_tree(src: str, dst: str) ! Error {
+    fs.create_dir(dst)?
+    mut entries = fs.read_dir(src)?
+    for e in entries {
+        let target = path.join(dst, e.name)
+        if e.is_dir {
+            copy_tree(e.path, target)?
+        } else {
+            fs.copy(e.path, target)?
+        }
+    }
+}
+
+fn count_sub(hay: str, needle: str) -> int {
+    if needle.is_empty() { return 0 }
+    mut n = 0
+    mut i = 0
+    while i + needle.len() <= hay.len() {
+        match hay[i..].find(needle) {
+            Some(pos) => {
+                n += 1
+                i += pos + needle.len()
+            },
+            None => break,
+        }
+    }
+    n
+}
+
+fn replace_first(text: str, old: str, by: str) -> String {
+    match text.find(old) {
+        Some(idx) => {
+            mut out = String()
+            out += text[..idx]
+            out += by
+            out += text[(idx + old.len())..]
+            out
+        },
+        None => text.to_string(),
+    }
+}
+
+fn build_variant(root: str, file: str, old: str, by: str) -> String ! Error {
+    let d = path.join(root, "build/mistake")
+    if fs.exists(d) { fs.remove(d, all: true)? }
+    fs.create_dir(d)?
+    copy_tree(path.join(root, "compiler"), path.join(d, "compiler"))?
+    copy_tree(path.join(root, "tools"), path.join(d, "tools"))?
+    let p = path.join(d, f"compiler/{file}")
+    let t = fs.read_text(p)?
+    let cnt = count_sub(t, old)
+    if cnt != 1 {
+        return Err(Error(f"repair: {cnt} places in {file} for\n{old}"))
+    }
+    fs.write_text(p, replace_first(t, old, by))?
+    let rush1 = env.get("RUSH1") ?? path.join(path.parent(path.parent(root)), "seed")
+    let _ = proc.run("nice", ["-n", "15", "env", "NODBG=1", f"RUSH1={rush1}", "sh", "tools/build_prove.sh"], dir: d, timeout: Duration.from_secs(300), check: false)?
+    let tool = path.join(d, "build/tool_prove")
+    if !fs.exists(tool) {
+        return Err(Error("repair is not built"))
+    }
+    Ok(tool)
+}
+
+fn differs(root: str, tool: str) -> String ! Error {
+    let core_dir = path.join(root, "std/core")
+    mut lib = List<str>()
+    mut core_entries = fs.read_dir(core_dir)?
+    for e in core_entries {
+        if e.name.ends_with(".rush") { lib.push(f"std/core/{e.name}") }
+    }
+    lib.sort()
+    let dirs: [str] = ["bad", "ok"]
+    for sub in dirs {
+        let dir_p = path.join(root, f"tests/prove/{sub}")
+        mut entries = fs.read_dir(dir_p)?
+        for e in entries {
+            mut cmd = List<str>()
+            cmd.push("-t")
+            for l in lib { cmd.push(l) }
+            cmd.push(e.path)
+            let ok = match proc.run(tool, cmd, dir: root, timeout: Duration.from_secs(60), check: false) {
+                Ok(r) => r.status == 0 && r.stdout.contains(", 0 differences"),
+                Err(_) => false,
+            }
+            if !ok { return Ok(f"{sub}/{e.name}") }
+        }
+    }
+    Ok("")
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let repairs: [Repair] = [
+        Repair(name: "equal elements", file: "oblig_val.r", repair: "ob_shape(f, o, e) != SH_INT() || ob_own_eq(f, o, e) { return f_and(", without: "ob_shape(f, o, e) != SH_INT() { return f_and("),
+        Repair(name: "trait default", file: "oblig_call.r", repair: "    if r < 0 && open { r = ob_unknown_call(f, o, n, base, np, ty) }\n", without: ""),
+        Repair(name: "converted error", file: "oblig_expr.r", repair: "ob_part_ty(f, o, rt, there) == ob_part_ty(f, o, o.v.ty.d[x], here) {", without: "here > 0 {"),
+        Repair(name: "part of a variant", file: "oblig_val.r", repair: "    if at > 0 { for i in irange(at, min2(ob_variant_end(", without: "    if at < 0 { for i in irange(at, min2(ob_variant_end("),
+        Repair(name: "late places", file: "oblig_call.r", repair: "    let late = k == RK_METHOD() && ", without: "    let late = false && "),
+        Repair(name: "index before the place", file: "oblig_expr.r", repair: "    if ob_index_changes(f, o, n) { ob_before(f, o, n) }\n", without: ""),
+        Repair(name: "names in patterns", file: "oblig_loop.r", repair: "    o.lp.s.cap = min2(cap, lev)\n", without: ""),
+        Repair(name: "leaving with a total", file: "oblig_stmt.r", repair: "    ob_totals_leave(f, o, 0)\n", without: ""),
+        Repair(name: "total that is a name", file: "oblig_loop.r", repair: "            if !found && o.lp.node.d[q] == o.tt.lp.d[i] {", without: "            if false && o.lp.node.d[q] == o.tt.lp.d[i] {"),
+        Repair(name: "own equality", file: "oblig_val.r", repair: "found = s == SH_FLOAT() || ob_own_eq(f, o, t) || ", without: "found = s == SH_FLOAT() || "),
+        Repair(name: "width of floats", file: "oblig_val.r", repair: "ob_args3(o, t_int(o.p, o.v.a.d[v] * 65536 + ty), x, y)", without: "ob_args3(o, t_int(o.p, o.v.a.d[v]), x, y)"),
+        Repair(name: "numbers of types", file: "oblig_expr.r", repair: "ob_name(o, 0, 0, 0), t_int(o.p, 0), ob_hi(f, o, TY_INT()))", without: "ob_name(o, 0, 0, 0), t_int(o.p, 0), t_int(o.p, 1 << LEN_BITS()))"),
+        Repair(name: "open promise in a prove fn", file: "oblig.r", repair: "    if x == f_true(o.p) { return }\n    o.x.softs = 1\n", without: "    if x == f_true(o.p) { return }\n    if o.x.strict != 0 && o.x.quiet == 0 { ob_fact(o, x) ; return }\n    o.x.softs = 1\n"),
+        Repair(name: "shaky call", file: "oblig_call.r", repair: "    let shaky = o.x.cl != 0 && ob_shaky(f, o, base, np)\n", without: "    let shaky = false\n"),
+        Repair(name: "circular lemma", file: "oblig_call.r", repair: "    en_call(f, o, n, a, d)\n", without: ""),
+        Repair(name: "endless loop", file: "oblig_loop.r", repair: "    en_loop(f, o, q)\n", without: ""),
+        Repair(name: "library body", file: "oblig_call.r", repair: "    if f.de.kind.d[d] == D_FN() && f.de.state.d[d] < 4 { ob_about(f, o, d) }\n", without: ""),
+        Repair(name: "forgotten closure", file: "oblig_loop.r", repair: "        ob_escape(f, o, old)\n    }\n    o.lp.l.d[q] = pv_loop(o.p)\n", without: "    }\n    o.lp.l.d[q] = pv_loop(o.p)\n"),
+        Repair(name: "search without end", file: "prove_rows.r", repair: "        p.a.now.d[a] = 0\n        p.a.stamp.d[a] = p.stamp\n    }\n    let v = mo_wish(p, a)\n", without: "    }\n    let v = mo_wish(p, a)\n"),
+        Repair(name: "word of the trait", file: "oblig_stmt.r", repair: "    im_promises(f, o, d, n, v)\n", without: ""),
+        Repair(name: "notrap", file: "oblig_call.r", repair: "    im_calm(f, o, n, d)\n", without: ""),
+    ]
+    let start = differs(root, path.join(root, "build/tool_prove"))?
+    if !start.is_empty() {
+        print(f"repairs: the present state differs at {start}")
+        exit(1)
+    }
+    let args = env.args()
+    mut chosen = List<Repair>()
+    if args.is_empty() {
+        for r in repairs { chosen.push(r) }
+    } else {
+        for nm in args {
+            for r in repairs {
+                if r.name == nm { chosen.push(r) }
+            }
+        }
+    }
+    mut bad = 0
+    for r in chosen {
+        match build_variant(root, r.file, r.repair, r.without) {
+            Ok(tool) => {
+                let x = differs(root, tool)?
+                if x.is_empty() { bad += 1 }
+                let msg = if !x.is_empty() { f"noticed by {x}" } else { "NOBODY NOTICES" }
+                print(f"{r.name:<28} {msg}")
+            },
+            Err(e) => {
+                let cut = if e.text.len() > 300 { e.text[..300] } else { e.text }
+                print(f"{r.name:<28} {cut}")
+                bad += 1
+            },
+        }
+    }
+    print(f"repairs: {chosen.len()} taken out, {bad} not noticed")
+    if bad != 0 { exit(1) }
+}

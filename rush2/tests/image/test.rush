@@ -1,0 +1,970 @@
+//! Tests of the image writer: programs in memory and in files, linking of object files, archives
+//! and libraries, damaged input. Results are looked at with the tools of the system.
+//!
+//! usage: tests/image/test.rush [WORD...]     only the cases whose names contain one of the words
+//! Needs build/tool_image and build/tool_image.dbg (tests/image/run.rush makes them).
+
+fn need(ok: bool, what: str) ! Error {
+    if !ok { return Err(Error(what, Format)) }
+}
+
+fn same(got: str, want: str, what: str = "") ! Error {
+    if got != want {
+        return Err(Error(f"{what}\n   got  {got}\n   want {want}", Format))
+    }
+}
+
+// ---- Mach-O checker (inlined from macho.rush for standalone execution) --------------------------
+
+fn m_u16(b: [u8], off: int) -> int { int(b[off]) | (int(b[off + 1]) << 8) }
+fn m_u32(b: [u8], off: int) -> u64 {
+    u64(b[off]) | (u64(b[off + 1]) << 8) | (u64(b[off + 2]) << 16) | (u64(b[off + 3]) << 24)
+}
+fn m_u64(b: [u8], off: int) -> u64 {
+    mut v: u64 = 0
+    for i in 0..8 { v = v | (u64(b[off + i]) << (i * 8)) }
+    v
+}
+fn m_i64(b: [u8], off: int) -> int { int.from_bits(m_u64(b, off)) }
+fn m_fixed(b: [u8], off: int, len: int) -> String {
+    mut end = off + len
+    while end > off && b[end - 1] == 0 { end -= 1 }
+    str.from_utf8_lossy(b[off..end])
+}
+fn m_cstr(b: [u8], off: int) -> String {
+    mut i = off
+    while i < b.len() && b[i] != 0 { i += 1 }
+    str.from_utf8_lossy(b[off..i])
+}
+
+struct MSeg { name: String, vm: u64, vmsize: u64, off: u64, fsize: u64 }
+struct MSec { name: String, seg: String, addr: u64, size: u64, off: u64, align: int, kind: int, code: bool }
+struct MSym { name: String, ty: int, sect: int, desc: int, value: u64 }
+
+struct MachO {
+    b: List<u8>,
+    segs: List<MSeg>,
+    secs: List<MSec>,
+    cmds: Map<int, int>,
+    libs: List<String>,
+    base: u64,
+    syms: List<MSym>,
+    dysym: List<u64>,
+    starts: List<u64>,
+}
+
+fn macho_open(fpath: str) -> MachO ! Error {
+    let b = fs.read_bytes(fpath)?
+    need(m_u32(b, 0) == 0xfeedfacf && m_u32(b, 4) == 0x0100000c, "header")?
+    let ncmds = int(m_u32(b, 16))
+    let size = int(m_u32(b, 20))
+    mut segs = List<MSeg>()
+    mut secs = List<MSec>()
+    mut cmds = Map<int, int>()
+    mut libs = List<String>()
+    mut at = 32
+    for _ in 0..ncmds {
+        let cmd = m_u32(b, at)
+        let n = int(m_u32(b, at + 4))
+        need(n % 8 == 0 && at + n <= 32 + size, "load command")?
+        if cmd == 0x19 {
+            segs.push(MSeg(name: m_fixed(b, at + 8, 16), vm: m_u64(b, at + 24), vmsize: m_u64(b, at + 32), off: m_u64(b, at + 40), fsize: m_u64(b, at + 48)))
+            let nsects = int(m_u32(b, at + 64))
+            for i in 0..nsects {
+                let s = at + 72 + 80 * i
+                let sf = m_u32(b, s + 64)
+                secs.push(MSec(name: m_fixed(b, s, 16), seg: m_fixed(b, s + 16, 16), addr: m_u64(b, s + 32), size: m_u64(b, s + 40), off: m_u32(b, s + 48), align: int(m_u32(b, s + 52)), kind: int(sf & 255), code: (sf & 0x80000400) != 0))
+            }
+        } else if cmd == 0xc {
+            libs.push(m_cstr(b, at + int(m_u32(b, at + 8))))
+        } else {
+            cmds[int(cmd & 0x7fffffff)] = at
+        }
+        at += n
+    }
+    need(at == 32 + size, "size of the load commands")?
+    mut first = u64.MAX
+    for s in secs { if s.off != 0 && s.off < first { first = s.off } }
+    need(first >= u64(at), "the first section lies in the header")?
+    mut base: u64 = 0
+    for g in segs { if g.name == "__TEXT" { base = g.vm; break } }
+    let sym_at = cmds[2]
+    let so = int(m_u32(b, sym_at + 8))
+    let ns = int(m_u32(b, sym_at + 12))
+    let st = int(m_u32(b, sym_at + 16))
+    mut syms = List<MSym>()
+    for i in 0..ns {
+        let p = so + 16 * i
+        syms.push(MSym(name: m_cstr(b, st + int(m_u32(b, p))), ty: int(b[p + 4]), sect: int(b[p + 5]), desc: m_u16(b, p + 6), value: m_u64(b, p + 8)))
+    }
+    let dy_at = cmds[11]
+    mut dysym = List<u64>()
+    for i in 0..18 { dysym.push(m_u32(b, dy_at + 8 + 4 * i)) }
+    Ok(MachO(b: b, segs: segs, secs: secs, cmds: cmds, libs: libs, base: base, syms: syms, dysym: dysym, starts: []))
+}
+
+fn macho_sec(m: MachO, name: str) -> MSec? {
+    for s in m.secs { if s.name == name { return Some(s) } }
+    None
+}
+
+fn macho_check(mut m: MachO) ! Error {
+    mut vm = m.segs[0].vm
+    mut off: u64 = 0
+    for g in m.segs {
+        need(g.vm == vm && g.vm % 16384 == 0 && g.vmsize % 16384 == 0, f"{g.name}: place")?
+        vm = g.vm + g.vmsize
+        if g.name == "__PAGEZERO" { continue }
+        need(g.off == off && g.fsize <= g.vmsize, f"{g.name}: file")?
+        off = g.off + g.fsize
+    }
+    need(off == u64(m.b.len()), "length of the file")?
+    mut last = Map<String, u64>()
+    for s in m.secs {
+        mut sg = m.segs[0]
+        for g in m.segs { if g.name == s.seg { sg = g; break } }
+        let prev = last.get(s.seg) ?? 0
+        let lo = if prev > sg.vm { prev } else { sg.vm }
+        need(s.addr >= lo && s.addr + s.size <= sg.vm + sg.vmsize, f"{s.name}: outside")?
+        need(s.addr % (u64(1) << s.align) == 0, f"{s.name}: alignment")?
+        if s.kind == 1 || s.kind == 18 { need(s.off == 0, f"{s.name}: has contents")? }
+        else { need(s.off - sg.off == s.addr - sg.vm && s.off + s.size <= sg.off + sg.fsize, f"{s.name}: offset")? }
+        last[s.seg] = s.addr + s.size
+    }
+    let sym_at = m.cmds[2]
+    let so = m_u32(m.b, sym_at + 8); let ns = m_u32(m.b, sym_at + 12)
+    let st = m_u32(m.b, sym_at + 16); let sts = m_u32(m.b, sym_at + 20)
+    mut parts = List<(u64, u64)>()
+    for c in [0x34, 0x33, 0x26, 0x1d] {
+        let ca = m.cmds[c]
+        parts.push((m_u32(m.b, ca + 8), m_u32(m.b, ca + 12)))
+    }
+    parts.push((so, 16 * ns)); parts.push((st, sts))
+    if m.dysym[13] != 0 { parts.push((m.dysym[12], 4 * m.dysym[13])) }
+    parts.sort_by(|a, b| if a.0 != b.0 { a.0 < b.0 } else { a.1 < b.1 })
+    mut cur = m.segs[^1].off
+    for (a, n) in parts {
+        need(a >= cur && a + n <= u64(m.b.len()), "tables of __LINKEDIT overlap")?
+        cur = a + n
+    }
+    need(cur == u64(m.b.len()), "the signature is not the end")?
+    let il = m.dysym[0]; let nl = m.dysym[1]; let ie = m.dysym[2]; let ne = m.dysym[3]; let iu = m.dysym[4]; let nu = m.dysym[5]
+    need(il == 0 && ie == nl && iu == nl + ne && iu + nu == ns, "order of symbols")?
+    for (i, sym) in m.syms.enumerate() {
+        let ui = u64(i)
+        let want = if ui < nl { 0x0e } else if ui < nl + ne { 0x0f } else { 1 }
+        need(sym.ty == want, f"{sym.name}: type of symbol")?
+        if sym.ty != 1 {
+            let s = m.secs[sym.sect - 1]
+            need(s.addr <= sym.value && sym.value <= s.addr + s.size, f"{sym.name}: not in its section")?
+        } else {
+            let li = sym.desc >> 8
+            need(li >= 1 && li <= m.libs.len(), f"{sym.name}: library")?
+        }
+    }
+    let fa_at = m.cmds[0x26]
+    let fo = int(m_u32(m.b, fa_at + 8)); let fsz = int(m_u32(m.b, fa_at + 12))
+    mut v: u64 = 0; mut shift = 0; mut place = m.base
+    mut starts = List<u64>()
+    for i in fo..(fo + fsz) {
+        let c = u64(m.b[i])
+        v = v | ((c & 127) << shift)
+        shift += 7
+        if c < 128 {
+            if v == 0 { break }
+            place += v; starts.push(place)
+            v = 0; shift = 0
+        }
+    }
+    for p in starts {
+        mut ok = false
+        for s in m.secs { if s.code && s.addr <= p && p < s.addr + s.size { ok = true; break } }
+        need(ok, "starts of functions")?
+    }
+    m.starts = starts
+}
+
+fn macho_unwind(m: MachO) -> List<(u64, u64)> ! Error {
+    let s = macho_sec(m, "__unwind_info") ?? return Ok([])
+    let at = int(s.off)
+    let version = m_u32(m.b, at)
+    let common = int(m_u32(m.b, at + 4)); let ncommon = int(m_u32(m.b, at + 8))
+    let nwho = m_u32(m.b, at + 16)
+    let index = int(m_u32(m.b, at + 20)); let nindex = int(m_u32(m.b, at + 24))
+    need(version == 1, "version of __unwind_info")?
+    mut rows = List<(u64, u64)>()
+    for i in 0..(nindex - 1) {
+        let first = m_u32(m.b, at + index + 12 * i)
+        let page = int(m_u32(m.b, at + index + 12 * i + 4))
+        let table = int(m_u32(m.b, at + index + 12 * i + 8))
+        let after = m_u32(m.b, at + index + 12 * i + 12)
+        let table_end = int(m_u32(m.b, at + index + 12 * i + 20))
+        mut tables = Set<u64>()
+        mut t = table
+        while t < table_end { tables.insert(m_u32(m.b, at + t)); t += 8 }
+        let kind = m_u32(m.b, at + page)
+        let places = m_u32(m.b, at + page + 4)
+        let entries = int(places & 65535); let n = int(places >> 16)
+        mut got = List<(u64, u64)>()
+        if kind == 2 {
+            for k in 0..n {
+                let p = at + page + entries + 8 * k
+                got.push((m_u32(m.b, p), m_u32(m.b, p + 4)))
+            }
+        } else {
+            let codes = int(m_u32(m.b, at + page + 8) & 65535)
+            for k in 0..n {
+                let e = m_u32(m.b, at + page + entries + 4 * k)
+                let c = int(e >> 24)
+                let coff = if c < ncommon { common + 4 * c } else { page + codes + 4 * (c - ncommon) }
+                got.push((first + (e & 0xffffff), m_u32(m.b, at + coff)))
+            }
+        }
+        need(!got.is_empty() && got[0].0 == first && got[^1].0 <= after, "a page of __unwind_info")?
+        for (a, code) in got {
+            need(((code & 0x40000000) != 0) == tables.contains(a), f"tables for exceptions of {a:x}")?
+            need(((code >> 28) & 3) <= nwho, "a routine for exceptions")?
+            rows.push((a, code))
+        }
+    }
+    for i in 1..rows.len() { need(rows[i - 1].0 < rows[i].0, "order of __unwind_info")? }
+    Ok(rows)
+}
+
+fn macho_unwind_of(m: MachO, address: u64, rows: [(u64, u64)]) -> u64 {
+    let place = address - m.base
+    mut found: u64 = 0
+    for (a, code) in rows { if a <= place { found = code & 0x4fffffff } }
+    found
+}
+
+fn info_str(ib: [u8], text_off: int, text_bytes: int, off: int) -> String ! Error {
+    let n = int(m_u32(ib, text_off + off))
+    need(off + 4 + n <= text_bytes, "string")?
+    Ok(str.from_utf8_lossy(ib[text_off + off + 4..text_off + off + 4 + n]))
+}
+
+fn macho_info_same_as(m: MachO, obj_path: str) ! Error {
+    let s = macho_sec(m, "__rush_info") ?? return Err(Error("missing __rush_info", Format))
+    let ib = m.b[int(s.off)..int(s.off) + int(s.size)]
+    need(ib.len() >= 72 && str.from_utf8_lossy(ib[0..8]) == "RUSHINF1", "magic")?
+    let _ = m_i64(ib, 8)
+    let ntrap = int(m_u32(ib, 24)); let trap_off = int(m_u32(ib, 28))
+    let nline = int(m_u32(ib, 32)); let line_off = int(m_u32(ib, 36))
+    let nfun = int(m_u32(ib, 40)); let fun_off = int(m_u32(ib, 44))
+    let nsite = int(m_u32(ib, 48)); let site_off = int(m_u32(ib, 52))
+    let nfile = int(m_u32(ib, 56)); let files_off = int(m_u32(ib, 60))
+    let text_off = int(m_u32(ib, 64)); let text_bytes = int(m_u32(ib, 68))
+    need(text_off + text_bytes <= ib.len(), "strings")?
+    mut files = List<String>()
+    for i in 0..nfile { files.push(info_str(ib, text_off, text_bytes, int(m_u32(ib, files_off + 4 * i)))?) }
+    need(!files.is_empty() && files[0].is_empty(), "the unknown file")?
+    mut sites = List<String>()
+    for i in 0..nsite {
+        let p = site_off + 32 * i
+        let k = m_u32(ib, p); let fi = int(m_u32(ib, p + 4))
+        let ln = m_u32(ib, p + 8); let col = m_u32(ib, p + 12)
+        let t = info_str(ib, text_off, text_bytes, int(m_u32(ib, p + 16)))?
+        let l = info_str(ib, text_off, text_bytes, int(m_u32(ib, p + 20)))?
+        let r = info_str(ib, text_off, text_bytes, int(m_u32(ib, p + 24)))?
+        need(m_u32(ib, p + 28) == 0, "site")?
+        sites.push(f"{k}\t{files[fi]}\t{ln}\t{col}\t{t}\t{l}\t{r}")
+    }
+    mut my_traps = List<String>()
+    mut prev_t: u64 = 0
+    for i in 0..ntrap {
+        let p = trap_off + 16 * i
+        let a = m_u32(ib, p); let si = m_u32(ib, p + 4); let l = m_u32(ib, p + 8); let r = m_u32(ib, p + 12)
+        if i > 0 { need(prev_t <= a, "traps are not sorted")? }
+        prev_t = a
+        my_traps.push(f"{a}\t{sites[int(si & 0x7fffffff)]}\t{l}\t{r}\t{si >> 31}")
+    }
+    mut my_lines = List<String>()
+    mut prev_l: u64 = 0
+    for i in 0..nline {
+        let p = line_off + 16 * i
+        let a = m_u32(ib, p); let ln = m_u32(ib, p + 4); let cf = m_u32(ib, p + 8)
+        if i > 0 { need(prev_l <= a, "lines are not sorted")? }
+        prev_l = a
+        my_lines.push(f"{a}\t{files[int(cf >> 16)]}\t{ln}\t{cf & 65535}")
+    }
+    mut my_funs = List<String>()
+    mut prev_f: u64 = 0
+    for i in 0..nfun {
+        let p = fun_off + 12 * i
+        let a = m_u32(ib, p); let n = m_u32(ib, p + 4)
+        let nm = info_str(ib, text_off, text_bytes, int(m_u32(ib, p + 8)))?
+        if i > 0 { need(prev_f <= a, "functions are not sorted")? }
+        prev_f = a
+        my_funs.push(f"{nm}\t{a}\t{n}")
+    }
+
+    let text = fs.read_text(obj_path)?
+    mut funs = List<String>(); mut wsites = List<String>()
+    mut traps = List<String>(); mut lines = List<String>()
+    for raw in text.lines() {
+        let ws = raw.split_whitespace().map(|y| if y == "_" { "" } else { y }).collect()
+        if ws.is_empty() { continue }
+        match ws[0] {
+            "fun" => funs.push(f"{ws[1]}\t{ws[2]}\t{ws[3]}")
+            "site" => wsites.push(f"{ws[1]}\t{ws[2]}\t{ws[3]}\t{ws[4]}\t{ws[5]}\t{ws[6]}\t{ws[7]}")
+            "trap" => traps.push(f"{ws[1]}\t{ws[2]}\t{ws[3]}\t{ws[4]}\t{ws[5]}")
+            "line" => lines.push(f"{ws[1]}\t{ws[2]}\t{ws[3]}\t{ws[4]}")
+            _ => {}
+        }
+    }
+    my_funs.sort(); funs.sort()
+    need(my_funs == funs, "functions differ")?
+    my_lines.sort(); lines.sort()
+    need(my_lines == lines, "lines differ")?
+    mut want_traps = List<String>()
+    for tr in traps {
+        let ps = tr.split('\t').collect()
+        let si = int.parse(ps[1])?
+        want_traps.push(f"{ps[0]}\t{wsites[si]}\t{ps[2]}\t{ps[3]}\t{ps[4]}")
+    }
+    my_traps.sort(); want_traps.sort()
+    need(my_traps == want_traps, "traps differ")?
+}
+
+// ---- Test harness -------------------------------------------------------------------------------
+
+struct Ctx {
+    root: String,
+    here: String,
+    work: String,
+    tool0: String,
+    tool1: String,
+}
+
+fn wpath(ctx: Ctx, name: str) -> String { path.join(ctx.work, name) }
+
+fn run_raw(ctx: Ctx, prog: str, args: [str], cwd: str = "") -> (int, String, String) ! Error {
+    let dir = if cwd.is_empty() { ctx.work } else { cwd }
+    let r = proc.run(prog, args, dir: dir, timeout: Duration.from_secs(55), check: false)?
+    Ok((r.status, r.stdout, r.stderr))
+}
+
+fn run_st(ctx: Ctx, prog: str, args: [str], status: int = 0) -> String ! Error {
+    let (code, out, err) = run_raw(ctx, prog, args)?
+    if code != status {
+        return Err(Error(f"{prog} {args.join(" ")}\n   status {code}, expected {status}\n   {out}{err}", Format))
+    }
+    Ok(out)
+}
+
+fn compile_c(ctx: Ctx, src: str, out_name: str, flags: [str] = []) -> String ! Error {
+    mut args: List<str> = ["-O2", "-Wall", "-c", path.join(ctx.here, src), "-o", wpath(ctx, out_name)]
+    for f in flags { args.push(f) }
+    _ = run_st(ctx, "clang", args)?
+    Ok(wpath(ctx, out_name))
+}
+
+fn convert_obj(ctx: Ctx, o_path: str, name: str, entry: str, exports: [str] = []) -> String ! Error {
+    mut args: List<str> = ["--allow", "fs.read", "--allow", "env", path.join(ctx.here, "objof.rush"), o_path, entry]
+    for e in exports { args.push(e) }
+    let text = run_st(ctx, path.join(ctx.root, "build/rush"), args)?
+    let out = wpath(ctx, f"{name}.obj")
+    fs.write_text(out, text)?
+    Ok(out)
+}
+
+fn build_module(ctx: Ctx, src: str, name: str, entry: str, exports: [str] = [], flags: [str] = []) -> String ! Error {
+    mut all_flags: List<str> = ["-fno-jump-tables", "-fno-stack-protector", "-fno-inline"]
+    for f in flags { all_flags.push(f) }
+    let o = compile_c(ctx, src, f"{name}.o", all_flags)?
+    convert_obj(ctx, o, name, entry, exports)
+}
+
+fn clean_bin(ctx: Ctx, p: str) ! Error {
+    mut m = macho_open(p)?
+    macho_check(mut m)?
+    _ = run_st(ctx, "codesign", ["--verify", "--strict", p])?
+    let dy = run_st(ctx, "dyld_info", ["-validate_only", p])?
+    need(dy.trim().split('\n').collect().len() == 1, dy)?
+    let ot = run_st(ctx, "otool", ["-l", p])?
+    let od = run_st(ctx, "objdump", ["--macho", "--all-headers", p])?
+    need(!ot.contains("malformed") && !od.is_empty(), "load commands")?
+}
+
+fn write_bin(ctx: Ctx, name: str, args: [str], status: int = 0, runtime: bool = true) -> (String, String) ! Error {
+    let out = wpath(ctx, name)
+    mut full: List<str> = ["write", out]
+    for a in args { full.push(a) }
+    if runtime {
+        full.push("-r")
+        full.push(wpath(ctx, "runtime.o"))
+    }
+    let r0 = run_raw(ctx, ctx.tool0, full)?
+    need(r0.0 == status, f"write {name}: status {r0.0}\n{r0.1}{r0.2}")?
+    let b0 = if status == 0 { fs.read_bytes(out)? } else { List<u8>() }
+
+    let r1 = run_raw(ctx, ctx.tool1, full)?
+    need(r1.0 == status, f"write {name} .dbg: status {r1.0}\n{r1.1}{r1.2}")?
+    if status == 0 {
+        let b1 = fs.read_bytes(out)?
+        need(b0 == b1, f"{name}: the two builds of the tool disagree")?
+        clean_bin(ctx, out)?
+        return Ok((out, ""))
+    }
+    need(r0.2 == r1.2, f"{name}: the two builds of the tool disagree on error")?
+    Ok((out, r0.2))
+}
+
+fn same_frames(ours: str, theirs: str) ! Error {
+    let a = macho_open(ours)?
+    let b = macho_open(theirs)?
+    let x = macho_unwind(a)?
+    let y = macho_unwind(b)?
+    mut where = Map<String, u64>()
+    for s in b.syms {
+        if s.ty != 1 { where[s.name] = s.value }
+    }
+    mut count = 0
+    for s in a.syms {
+        if s.ty != 1 && a.secs[s.sect - 1].name == "__text" {
+            if let Some(wv) = where.get(s.name) {
+                count += 1
+                let ua = macho_unwind_of(a, s.value, x)
+                let ub = macho_unwind_of(b, wv, y)
+                same(f"{ua:x}", f"{ub:x}", f"frame of {s.name}")?
+            }
+        }
+    }
+    need(count > 5, "functions to compare")?
+}
+
+fn fuzz_run(ctx: Ctx, seed: int, times: int, files: [str]) ! Error {
+    mut args: List<str> = ["fuzz", f"{seed}", f"{times}"]
+    for f in files { args.push(f) }
+    let out = run_st(ctx, ctx.tool1, args)?
+    let rx = Regex.new(f"^{times} damaged files, linked in spite of it \\d+\n$")?
+    need(rx.is_match(out), out)?
+}
+
+// ---- Cases --------------------------------------------------------------------------------------
+
+const CALLS_OUT = "two three 5 0.841 1 2 3 4 5\n9731\n4950\n385\n25\n"
+
+fn case_calls_of_the_system(ctx: Ctx) ! Error {
+    let o = build_module(ctx, "calls.c", "calls", "demo")?
+    for tool in [ctx.tool0, ctx.tool1] {
+        same(run_st(ctx, tool, ["run", "-o", o])?, CALLS_OUT + "result 34\n")?
+    }
+    let (p, _) = write_bin(ctx, "calls", ["-o", o])?
+    same(run_st(ctx, p, [], status: 34)?, CALLS_OUT)?
+    let f = macho_open(p)?
+    macho_info_same_as(f, o)?
+    need(f.libs.len() == 1 && f.libs[0] == "/usr/lib/libSystem.B.dylib", "libraries")?
+    need(fs.size(p)? < 60000, "zeros do not belong into the file")?
+    mut names = Set<String>()
+    for s in f.syms { names.insert(s.name) }
+    need(names.contains("_demo") && names.contains("_helper") && names.contains("_rt_run"), "names of functions")?
+    need(!names.contains("_rt_nobody") && !names.contains("_getpid"), "dead code of the runtime")?
+    let (q, _) = write_bin(ctx, "calls-n", ["-o", o, "-n"])?
+    same(run_st(ctx, q, [], status: 34)?, CALLS_OUT)?
+    for s in macho_open(q)?.syms { need(s.ty == 1, "names were to be left out")? }
+}
+
+fn case_failed_checks(ctx: Ctx) ! Error {
+    let re_line = Regex.new("line \\d+")?
+    let flags: List<str> = ["-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer"]
+    let want_idx = "151\nerror: kind 1 at demo.rush:100:1, text0, left0 = 5, right = 5\n  called from sum, line L\n  called from bad_index, line L\n"
+    let want_leaf = "42\nerror: kind 2 at demo.rush:101:2, text1, left1 = 77, right = 7\n  called from bad_leaf, line L\n"
+    for entry in ["good", "bad_index", "bad_leaf"] {
+        let o = build_module(ctx, "trap.c", entry, entry, flags: flags)?
+        let (p, _) = write_bin(ctx, entry, ["-o", o])?
+        macho_info_same_as(macho_open(p)?, o)?
+        if entry == "good" {
+            for tool in [ctx.tool0, ctx.tool1] {
+                same(run_st(ctx, tool, ["run", "-t", "3", "-o", o])?, "151\n42\nresult 7\n".repeat(3))?
+            }
+            same(run_st(ctx, p, [], status: 7)?, "151\n42\n")?
+            continue
+        }
+        let want = if entry == "bad_index" { want_idx } else { want_leaf }
+        let c1 = run_raw(ctx, ctx.tool0, ["run", "-o", o])?
+        need(c1.0 == 3, f"status {c1.0}")?
+        same(c1.1 + re_line.replace_all(c1.2, "line L"), want)?
+        let c2 = run_raw(ctx, ctx.tool1, ["run", "-o", o])?
+        need(c2.0 == 3, f"status {c2.0}")?
+        same(c2.1 + re_line.replace_all(c2.2, "line L"), want)?
+        let c3 = run_raw(ctx, p, [])?
+        need(c3.0 == 101, f"status {c3.0}")?
+        same(c3.1 + re_line.replace_all(c3.2, "line L"), want)?
+    }
+}
+
+fn case_ten_thousand_functions(ctx: Ctx) ! Error {
+    mut rng = Rng(seed: 5)
+    let n = 10000
+    mut names = List<String>()
+    for i in 0..200 { names.push(f"\"name {i}\"") }
+    mut out = List<String>()
+    out.push("typedef long i64; void rt_test_print(i64);")
+    out.push(f"static i64 table[{n}];")
+    out.push(f"static const char *const names[] = {{{names.join(",")}}};")
+    out.push("i64 f0(i64 a, i64 b) { return a + b; }")
+    for i in 1..n {
+        let b = rng.range(0..i)
+        let c = rng.range(3..99999)
+        if i % 40 == 0 {
+            out.push(f"i64 f{i}(i64 a, i64 b) {{ table[{i}] += a; if ((a ^ b) & 64) return f{i - 40}(b, a) + table[{b}]; return a * {c} + (names[{i % 200}][5] ^ b); }}")
+        } else {
+            out.push(f"i64 f{i}(i64 a, i64 b) {{ i64 t = table[{b}] + a * {c}; if (t > b) t -= f{(i / 40) * 40}(b >> 1, t & 7); table[{i}] = t; return t ^ (b << {i % 13}); }}")
+        }
+    }
+    out.push(f"i64 demo(void) {{ i64 s = 0; for (int i = 0; i < 100; i++) s += f{n - 1}(i, s & 1023) + f{n / 2}(s & 255, i); rt_test_print(s); return s & 127; }}")
+    fs.write_text(wpath(ctx, "many.c"), out.join("\n"))?
+    _ = run_st(ctx, "clang", ["-O2", "-fno-inline", "-fno-stack-protector", "-c", "many.c", "-o", "many.o"])?
+    let o = convert_obj(ctx, wpath(ctx, "many.o"), "many", "demo")?
+    let out0 = run_st(ctx, ctx.tool0, ["run", "-o", o])?
+    same(run_st(ctx, ctx.tool1, ["run", "-o", o])?, out0)?
+    let lines = out0.trim().split('\n').collect()
+    let number = lines[0]
+    let result = int.parse(lines[1][7..])?
+    let (p, _) = write_bin(ctx, "many", ["-o", o])?
+    same(run_st(ctx, p, [], status: result)?, number + "\n")?
+    mut f = macho_open(p)?
+    macho_check(mut f)?
+    macho_info_same_as(f, o)?
+    mut fc = 0
+    for s in f.syms { if s.name.starts_with("_f") { fc += 1 } }
+    need(f.starts.len() > 10000 && fc >= 10000, "functions")?
+}
+
+fn case_names_of_the_runtime_and_of_the_program(ctx: Ctx) ! Error {
+    fs.write_text(wpath(ctx, "own.c"), "typedef long i64; void rt_test_print(i64); i64 write(i64 x) { return x + 1; }\ni64 demo(void) { rt_test_print(write(41)); return 5; }")?
+    _ = run_st(ctx, "clang", ["-O2", "-fno-inline", "-Wno-everything", "-c", "own.c", "-o", "own.o"])?
+    let o = convert_obj(ctx, wpath(ctx, "own.o"), "own", "demo", exports: ["write"])?
+    for tool in [ctx.tool0, ctx.tool1] {
+        same(run_st(ctx, tool, ["run", "-o", o])?, "42\nresult 5\n")?
+    }
+    let (p, _) = write_bin(ctx, "own", ["-o", o])?
+    same(run_st(ctx, p, [], status: 5)?, "42\n")?
+    need(run_st(ctx, "dyld_info", ["-exports", p])?.contains("_write"), "the export")?
+}
+
+fn case_session(ctx: Ctx) ! Error {
+    let specs: List<(str, [str])> = [
+        ("i64 count; i64 first(i64 x) { count += x; return count; } i64 demo(void) { rt_test_print(first(1)); return 10; }", ["first"]),
+        ("i64 first(i64); i64 second(i64 x) { return first(x) * 100; } i64 demo(void) { rt_test_print(second(2)); return 20; }", ["second"]),
+        ("i64 first(i64); i64 second(i64); i64 demo(void) { rt_test_print(second(3) + first(1)); return 30; }", []),
+    ]
+    mut files = List<String>()
+    for (i, pair) in specs.enumerate() {
+        fs.write_text(wpath(ctx, f"s{i}.c"), "typedef long i64; void rt_test_print(i64); " + pair.0)?
+        _ = run_st(ctx, "clang", ["-O2", "-fno-inline", "-c", f"s{i}.c", "-o", f"s{i}.o"])?
+        files.push(convert_obj(ctx, wpath(ctx, f"s{i}.o"), f"s{i}", "demo", exports: pair.1)?)
+    }
+    let want = "1\nresult 10\n300\nresult 20\n607\nresult 30\n1011\nresult 30\n1300\nresult 20\n14\nresult 10\n"
+    for tool in [ctx.tool0, ctx.tool1] {
+        mut sargs: List<str> = ["session"]
+        for f in files { sargs.push(f) }
+        same(run_st(ctx, tool, sargs)?, want)?
+    }
+}
+
+fn case_damaged_programs(ctx: Ctx) ! Error {
+    let o = build_module(ctx, "calls.c", "errors", "demo")?
+    fs.write_text(wpath(ctx, "want.c"), "long nowhere(long), nothing(void); long demo(void) { return nowhere(1) + nothing(); }")?
+    _ = run_st(ctx, "clang", ["-O2", "-c", "want.c", "-o", "want.o"])?
+    let w = convert_obj(ctx, wpath(ctx, "want.o"), "want", "demo")?
+    let missing = "nobody defines _nowhere, asked for by the program, _nothing, asked for by the program\n"
+    for tool in [ctx.tool0, ctx.tool1] {
+        let r = run_raw(ctx, tool, ["run", "-o", w])?
+        need(r.0 == 2 && r.1.is_empty() && r.2 == missing, "missing symbols in memory")?
+    }
+    let (_, e1) = write_bin(ctx, "want", ["-o", w], status: 1)?
+    same(e1, missing)?
+    let (_, e2) = write_bin(ctx, "bare", ["-o", o], status: 1, runtime: false)?
+    need(e2.contains("_rt_start"), "a program without a runtime")?
+    let kept = fs.read_text(o)?.split('\n').filter(|x| !x.starts_with("entry")).collect().join("\n")
+    fs.write_text(wpath(ctx, "noentry.obj"), kept)?
+    let (_, e3) = write_bin(ctx, "noentry", ["-o", wpath(ctx, "noentry.obj")], status: 1)?
+    same(e3, "the program has no entry\n")?
+    let (_, e4) = write_bin(ctx, "a/b/c", ["-o", o], status: 1)?
+    same(e4, f"cannot make a file next to {wpath(ctx, "a/b/c")}\n")?
+    let (_, e5) = write_bin(ctx, ".", ["-o", o], status: 1)?
+    same(e5.replace(ctx.work, ""), "cannot write /.\n")?
+    for e in fs.read_dir(ctx.work)? { need(!e.name.starts_with(".."), "files left behind")? }
+}
+
+fn case_files_of_a_c_compiler(ctx: Ctx) ! Error {
+    let a = compile_c(ctx, "parts_a.c", "parts_a.o")?
+    let b = compile_c(ctx, "parts_b.c", "parts_b.o", flags: ["-fcommon"])?
+    _ = run_st(ctx, "clang", [a, b, "-o", "parts-ref", "-Wl,-dead_strip,-U,_absent"])?
+    let (p, _) = write_bin(ctx, "parts", ["-f", a, "-f", b], runtime: false)?
+    let got = run_raw(ctx, p, ["x"])?
+    let want = run_raw(ctx, wpath(ctx, "parts-ref"), ["x"])?
+    need(got.0 == want.0 && got.1 == want.1 && got.2 == want.2 && got.0 == 44 && got.1.contains("weak 2"), f"{got.0} {got.1}")?
+    for s in macho_open(p)?.syms {
+        need(!s.name.contains("nobody") && !s.name.contains("undefined"), "dead code")?
+    }
+    let (_, ed) = write_bin(ctx, "dead", ["-f", b], status: 1, runtime: false)?
+    same(ed, "nobody defines _main, asked for by the program\n")?
+    fs.write_text(wpath(ctx, "twice.c"), "int main(void) { return 1; } int unasked;")?
+    _ = run_st(ctx, "clang", ["-c", "twice.c", "-o", "twice.o"])?
+    if fs.exists(wpath(ctx, "parts.a")) { _ = fs.remove(wpath(ctx, "parts.a")) }
+    _ = run_st(ctx, "ar", ["rc", "parts.a", "twice.o", "parts_b.o"])?
+    let (pa, _) = write_bin(ctx, "parts", ["-f", a, "-f", wpath(ctx, "parts.a")], runtime: false)?
+    let ga = run_raw(ctx, pa, ["x"])?
+    need(ga.0 == got.0 && ga.1 == got.1 && ga.2 == got.2, "archive")?
+    let (_, et) = write_bin(ctx, "twice", ["-f", a, "-f", b, "-f", wpath(ctx, "twice.o")], status: 1, runtime: false)?
+    same(et.replace(ctx.work, ""), "_main is defined twice: by /parts_a.o and by /twice.o\n")?
+}
+
+fn case_every_kind_of_reference(ctx: Ctx) ! Error {
+    let a = compile_c(ctx, "odd.S", "odd.o")?
+    let b = compile_c(ctx, "odd2.S", "odd2.o")?
+    _ = run_st(ctx, "clang", [a, b, "-o", "odd-ref", "-Wl,-undefined,dynamic_lookup"])?
+    let want = run_st(ctx, wpath(ctx, "odd-ref"), [], status: 9)?
+    let (p, _) = write_bin(ctx, "odd", ["-f", a, "-f", b], runtime: false)?
+    same(run_st(ctx, p, [], status: 9)?, want)?
+    for s in macho_open(p)?.syms {
+        need(s.name != "_unused" && s.name != "_does_not_exist", "dead code")?
+    }
+}
+
+fn case_address_of_a_cell(ctx: Ctx) ! Error {
+    let src = ".data\n.p2align 3\n_cell: .quad _puts@GOT\n.text\n.p2align 2\n.globl _main\n_main:\n  stp x29, x30, [sp, #-16]!\n  adrp x9, _cell@PAGE\n  ldr x9, [x9, _cell@PAGEOFF]\n  ldr x9, [x9]\n  adrp x0, Ltext@PAGE\n  add x0, x0, Ltext@PAGEOFF\n  blr x9\n  mov w0, #4\n  ldp x29, x30, [sp], #16\n  ret\n.cstring\nLtext: .asciz \"through a cell\"\n.subsections_via_symbols\n"
+    fs.write_text(wpath(ctx, "cell.S"), src)?
+    _ = run_st(ctx, "clang", ["-c", "cell.S", "-o", "cell.o"])?
+    let (p, _) = write_bin(ctx, "cell", ["-f", wpath(ctx, "cell.o")], runtime: false)?
+    same(run_st(ctx, p, [], status: 4)?, "through a cell\n")?
+}
+
+fn case_wrong_kinds_of_files(ctx: Ctx) ! Error {
+    fs.write_text(wpath(ctx, "m.c"), "int main(void) { return 0; }")?
+    let builds: List<(str, [str])> = [
+        ("w-x86.o", ["-arch", "x86_64"]),
+        ("w-lto.o", ["-flto"]),
+        ("w-good.o", []),
+        ("w-ios.o", ["-target", "arm64-apple-ios17"]),
+        ("w-both.o", ["-arch", "arm64", "-arch", "x86_64"]),
+    ]
+    for (name, flags) in builds {
+        mut cargs = flags.copy()
+        for x in ["-c", "m.c", "-o", name] { cargs.push(x) }
+        _ = run_st(ctx, "clang", cargs)?
+    }
+    let good = fs.read_bytes(wpath(ctx, "w-good.o"))?
+    fs.write_bytes(wpath(ctx, "w-empty.o"), [])?
+    fs.write_text(wpath(ctx, "w-text.o"), "int main(void) { return 0; } // the source")?
+    fs.write_bytes(wpath(ctx, "w-cut.o"), good[0..200])?
+    _ = run_st(ctx, "clang", ["w-good.o", "-o", "w-program"])?
+    let checks = [
+        ("w-x86.o", "is made for another processor"),
+        ("w-lto.o", "is not an object file for this processor"),
+        ("w-ios.o", "is made for another system than macOS"),
+        ("w-empty.o", "is too short for an object file"),
+        ("w-text.o", "is not an object file for this processor"),
+        ("w-cut.o", "is damaged: the load commands do not fit"),
+        ("w-program", "is a Mach-O file but not an object file"),
+    ]
+    for (name, why) in checks {
+        let (_, err) = write_bin(ctx, "wrong", ["-f", wpath(ctx, name)], status: 1, runtime: false)?
+        same(err, f"{wpath(ctx, name)}: {why}\n")?
+    }
+    _ = write_bin(ctx, "w-out", ["-f", wpath(ctx, "w-both.o")], runtime: false)?
+}
+
+fn case_object_files_in_memory(ctx: Ctx) ! Error {
+    let a = compile_c(ctx, "odd.S", "odd-m.o", flags: ["-DMEMORY"])?
+    let b = compile_c(ctx, "odd2.S", "odd2-m.o")?
+    fs.write_text(wpath(ctx, "host.c"), "int odd_main(void); int fflush(void *); long demo(void) { long r = odd_main(); fflush(0); return r; }")?
+    _ = run_st(ctx, "clang", ["-O2", "-c", "host.c", "-o", "host.o"])?
+    let o = convert_obj(ctx, wpath(ctx, "host.o"), "host", "demo")?
+    _ = run_st(ctx, "clang", ["-DMEMORY", path.join(ctx.here, "odd.S"), path.join(ctx.here, "odd2.S"), "host.o", "-x", "c", "-", "-o", "odd-m-ref", "-Wl,-undefined,dynamic_lookup,-e,_demo"])?
+    let want = run_st(ctx, wpath(ctx, "odd-m-ref"), [], status: 9)?
+    for tool in [ctx.tool0, ctx.tool1] {
+        same(run_st(ctx, tool, ["run", "-o", o, "-f", a, "-f", b])?, want + "result 9\n")?
+    }
+    let (p, _) = write_bin(ctx, "host", ["-o", o, "-f", a, "-f", b])?
+    same(run_st(ctx, p, [], status: 9)?, want)?
+    let at = compile_c(ctx, "odd.S", "odd-t.o", flags: ["-DMEMORY", "-DTHREADS"])?
+    for tool in [ctx.tool0, ctx.tool1] {
+        let r = run_raw(ctx, tool, ["run", "-o", o, "-f", at, "-f", b])?
+        need(r.2.contains("thread variables"), "thread variables")?
+    }
+}
+
+fn case_exceptions_of_cpp(ctx: Ctx) ! Error {
+    let src = path.join(ctx.here, "exceptions.cpp")
+    _ = run_st(ctx, "clang++", ["-std=c++20", "-O2", "-c", src, "-o", "ex1.o"])?
+    _ = run_st(ctx, "clang++", ["-std=c++20", "-O1", "-DSECOND", "-c", src, "-o", "ex2.o"])?
+    _ = run_st(ctx, "clang++", ["ex1.o", "ex2.o", "-o", "ex-ref", "-Wl,-dead_strip"])?
+    let want = run_st(ctx, wpath(ctx, "ex-ref"), [], status: 6)?
+    need(want.contains("left deep\nleft middle\ncaught too large: 10\n") && want.contains("caught -7\n"), want)?
+    let (p, _) = write_bin(ctx, "ex", ["-f", wpath(ctx, "ex1.o"), "-f", wpath(ctx, "ex2.o"), "-l", "c++"], runtime: false)?
+    same(run_st(ctx, p, [], status: 6)?, want)?
+    same_frames(p, wpath(ctx, "ex-ref"))?
+}
+
+fn case_objects_of_objective_c(ctx: Ctx) ! Error {
+    let libs: List<str> = ["-l", "objc", "-l", "Foundation", "-l", "CoreFoundation"]
+    let specs: List<(str, [str])> = [("objects", []), ("objects-old", ["-fno-objc-msgsend-selector-stubs"])]
+    for (name, flags) in specs {
+        let o = wpath(ctx, f"{name}.o")
+        mut cargs: List<str> = ["-O2", "-c", path.join(ctx.here, "objects.m"), "-o", o]
+        for f in flags { cargs.push(f) }
+        _ = run_st(ctx, "clang", cargs)?
+        _ = run_st(ctx, "clang", [o, "-o", f"{name}-ref", "-framework", "Foundation", "-Wl,-dead_strip"])?
+        mut wargs: List<str> = ["-f", o]
+        for l in libs { wargs.push(l) }
+        let (p, _) = write_bin(ctx, name, wargs, runtime: false)?
+        same(run_st(ctx, p, [], status: 12)?, run_st(ctx, wpath(ctx, f"{name}-ref"), [], status: 12)?)?
+        same(run_st(ctx, p, [], status: 12)?, "cat x3 4\nabab\n6 1\ncaught NSRangeException\n")?
+        same_frames(p, wpath(ctx, f"{name}-ref"))?
+    }
+    mut found = false
+    for s in macho_open(wpath(ctx, "objects"))?.syms {
+        if s.name == "_objc_msgSend$twice" { found = true; break }
+    }
+    need(found, "routines for selectors")?
+    fs.write_text(wpath(ctx, "calls-objects.c"), "int main(void); long demo(void) { return main(); }")?
+    _ = run_st(ctx, "clang", ["-c", "calls-objects.c", "-o", "calls-objects.o"])?
+    let o = convert_obj(ctx, wpath(ctx, "calls-objects.o"), "calls-objects", "demo")?
+    for tool in [ctx.tool0, ctx.tool1] {
+        mut rargs: List<str> = ["run", "-o", o, "-f", wpath(ctx, "objects.o")]
+        for l in libs { rargs.push(l) }
+        let r = run_raw(ctx, tool, rargs)?
+        need(r.2.contains("is Objective-C"), "refused in memory")?
+    }
+}
+
+fn case_thousands_of_frames(ctx: Ctx) ! Error {
+    mut src = List<String>()
+    src.push("#include <cstdio>\nextern \"C\" int puts(const char *); int sink; struct G { int x; ~G() { sink += x; } };")
+    for i in 0..2000 {
+        if i == 0 {
+            src.push("__attribute__((noinline)) int f0(int x) { G g{0}; if (x == 3) throw x; return x; }")
+        } else {
+            src.push(f"__attribute__((noinline)) int f{i}(int x) {{ G g{{{i}}}; return f{i - 1}(x) + {i % 7}; }}")
+        }
+    }
+    src.push("int main() { int a = f1999(1), b = 0; try { f1999(3); } catch (int e) { b = e; } printf(\"%d %d %d\\n\", a, b, sink); return 0; }")
+    fs.write_text(wpath(ctx, "frames.cpp"), src.join("\n"))?
+    _ = run_st(ctx, "clang++", ["-O1", "-fno-optimize-sibling-calls", "-c", "frames.cpp", "-o", "frames.o"])?
+    _ = run_st(ctx, "clang++", ["frames.o", "-o", "frames-ref", "-Wl,-dead_strip"])?
+    let (p, _) = write_bin(ctx, "frames", ["-f", wpath(ctx, "frames.o"), "-l", "c++"], runtime: false)?
+    same(run_st(ctx, p, [])?, run_st(ctx, wpath(ctx, "frames-ref"), [])?)?
+    need(macho_unwind(macho_open(p)?)?.len() > 2000, "rows")?
+    same_frames(p, wpath(ctx, "frames-ref"))?
+}
+
+fn case_library_of_a_program(ctx: Ctx) ! Error {
+    let o = build_module(ctx, "plugin.c", "plugin", "plug_calls", exports: ["plug_add", "plug_adder", "plug_calls"])?
+    let (p, _) = write_bin(ctx, "libplugin.dylib", ["-d", "-i", "@rpath/libplugin.dylib", "-o", o])?
+    let out = run_st(ctx, "dyld_info", ["-exports", p])?
+    let rx = Regex.new("\\s(_\\w+)")?
+    mut found = rx.find_all(out).map(|m| m.groups[0] ?? "").collect()
+    found.sort()
+    need(found == ["_plug_add", "_plug_adder", "_plug_calls"], f"exports: {found.join(", ")}")?
+    macho_info_same_as(macho_open(p)?, o)?
+    let user = compile_c(ctx, "user.c", "user.o")?
+    _ = run_st(ctx, "clang", [user, p, "-o", "user-ref", "-Wl,-rpath,@executable_path"])?
+    let want = "22 42\n2\n1 1 1\n"
+    same(run_st(ctx, wpath(ctx, "user-ref"), [p], status: 33)?, want)?
+    let (q, _) = write_bin(ctx, "user", ["-f", user, "-l", p, "-p", "@executable_path"], runtime: false)?
+    same(run_st(ctx, q, [p], status: 33)?, want)?
+    need(macho_open(q)?.libs == ["/usr/lib/libSystem.B.dylib", "@rpath/libplugin.dylib"], "libraries")?
+}
+
+fn case_library_of_object_files(ctx: Ctx) ! Error {
+    let b1 = compile_c(ctx, "parts_b.c", "lib_b.o")?
+    let (_, e1) = write_bin(ctx, "libparts.dylib", ["-d", "-i", wpath(ctx, "libparts.dylib"), "-f", b1], status: 1, runtime: false)?
+    need(e1.contains("_undefined_thing"), "a library keeps everything it exports")?
+    let b2 = compile_c(ctx, "parts_b.c", "lib_b.o", flags: ["-Dundefined_thing=abs"])?
+    let (p, _) = write_bin(ctx, "libparts.dylib", ["-d", "-i", wpath(ctx, "libparts.dylib"), "-f", b2], runtime: false)?
+    let a = compile_c(ctx, "parts_a.c", "lib_a.o")?
+    _ = run_st(ctx, "clang", [a, p, "-o", "uses-ref", "-Wl,-U,_absent"])?
+    let want = run_raw(ctx, wpath(ctx, "uses-ref"), ["x"])?
+    let (q, _) = write_bin(ctx, "uses", ["-f", a, "-l", p], runtime: false)?
+    let got = run_raw(ctx, q, ["x"])?
+    need(got.0 == want.0 && got.1 == want.1 && got.2 == want.2 && want.0 == 44 && want.1.contains("thread 42 2 1005"), want.1)?
+}
+
+fn case_frameworks(ctx: Ctx) ! Error {
+    fs.write_text(wpath(ctx, "gpu.c"), "#include <CoreFoundation/CoreFoundation.h>\n#include <stdio.h>\n#include <zlib.h>\nvoid *MTLCopyAllDevices(void);\nint main(void) { CFStringRef s = CFSTR(\"constant\"); printf(\"%ld %d %d\\n\", CFStringGetLength(s), MTLCopyAllDevices() != 0, crc32(0, (const Bytef *)\"abc\", 3) == 0x352441c2); return 0; }")?
+    _ = run_st(ctx, "clang", ["-O2", "-c", "gpu.c", "-o", "gpu.o"])?
+    let (p, _) = write_bin(ctx, "gpu", ["-f", wpath(ctx, "gpu.o"), "-l", "CoreFoundation", "-l", "Metal.framework", "-l", "z"], runtime: false)?
+    same(run_st(ctx, p, [])?, "8 1 1\n")?
+    let text = run_st(ctx, "dyld_info", ["-fixups", p])?
+    for x in ["CoreFoundation/_CFStringGetLength", "Metal/_MTLCopyAllDevices", "libz/_crc32", "libSystem/_printf"] {
+        need(text.contains(x), f"{x} is bound to another library")?
+    }
+    let (_, e) = write_bin(ctx, "none", ["-f", wpath(ctx, "gpu.o"), "-l", "NoSuchThing"], status: 1, runtime: false)?
+    same(e, "there is no library NoSuchThing for this processor\n")?
+}
+
+fn case_writing_is_atomic(ctx: Ctx) ! Error {
+    let a = build_module(ctx, "calls.c", "atomic1", "demo")?
+    let b = build_module(ctx, "trap.c", "atomic2", "good")?
+    let (p, _) = write_bin(ctx, "atomic", ["-o", a])?
+    let before = run_st(ctx, "stat", ["-f", "%i", p])?.trim()
+    _ = write_bin(ctx, "atomic", ["-o", b])?
+    let after = run_st(ctx, "stat", ["-f", "%i", p])?.trim()
+    need(after != before, "the old file was changed")?
+    same(run_st(ctx, p, [], status: 7)?, "151\n42\n")?
+    for e in fs.read_dir(ctx.work)? { need(!e.name.starts_with("atomic."), "files left behind")? }
+}
+
+fn case_tools_of_the_system(ctx: Ctx) ! Error {
+    let o = build_module(ctx, "calls.c", "tools", "demo")?
+    let (p, _) = write_bin(ctx, "tools", ["-o", o])?
+    let cmds: List<(str, [str])> = [("strip", ["-x"]), ("codesign", ["-f", "-s", "-"])]
+    for (prog, flags) in cmds {
+        let q = wpath(ctx, f"tools-{prog}")
+        fs.copy(p, q)?
+        mut args = flags.copy()
+        args.push(q)
+        _ = run_st(ctx, prog, args)?
+        same(run_st(ctx, q, [], status: 34)?, CALLS_OUT)?
+        _ = run_st(ctx, "codesign", ["--verify", "--strict", q])?
+    }
+    mut places = List<str>()
+    for s in macho_open(p)?.syms {
+        if s.name == "_demo" || s.name == "_helper" || s.name == "_rt_run" {
+            places.push(f"0x{s.value:x}")
+        }
+    }
+    mut aargs: List<str> = ["-o", p]
+    for pl in places { aargs.push(pl) }
+    mut atos_lines = run_st(ctx, "atos", aargs)?.trim().split('\n').collect()
+    atos_lines.sort()
+    need(atos_lines == ["demo (in tools) + 0", "helper (in tools) + 0", "rt_run (in tools) + 0"], "atos")?
+    let (_, out, _) = run_raw(ctx, "lldb", ["-b", "-o", "b helper", "-o", "run", "-o", "bt", "-o", "image lookup -n many", p])?
+    for x in ["tools`helper", "tools`demo", "tools`rt_run", "tools`rt_start", "Summary: tools`many"] {
+        need(out.contains(x), f"{x} is missing")?
+    }
+}
+
+fn case_digests(ctx: Ctx) ! Error {
+    _ = run_st(ctx, "clang", ["-O2", "-Wno-everything", path.join(ctx.here, "sha_test.c"), path.join(ctx.root, "tools/sha256_arm64.S"), "-o", "sha_test"])?
+    need(run_st(ctx, wpath(ctx, "sha_test"), [])?.contains(" 0 bad"), "digests")?
+}
+
+fn case_damaged_object_files(ctx: Ctx) ! Error {
+    _ = compile_c(ctx, "parts_a.c", "fuzz_a.o")?
+    _ = compile_c(ctx, "parts_b.c", "fuzz_b.o")?
+    _ = compile_c(ctx, "odd.S", "fuzz_o.o")?
+    _ = compile_c(ctx, "odd2.S", "fuzz_p.o")?
+    fuzz_run(ctx, 1, 4000, ["fuzz_a.o", "fuzz_b.o"])?
+    fuzz_run(ctx, 2, 4000, ["fuzz_o.o", "fuzz_p.o"])?
+}
+
+fn case_damaged_objects_with_exceptions(ctx: Ctx) ! Error {
+    _ = run_st(ctx, "clang++", ["-std=c++20", "-O2", "-c", path.join(ctx.here, "exceptions.cpp"), "-o", "fuzz_x.o"])?
+    _ = run_st(ctx, "clang", ["-O2", "-c", path.join(ctx.here, "objects.m"), "-o", "fuzz_m.o"])?
+    fuzz_run(ctx, 5, 1500, ["fuzz_x.o", "-l", "c++"])?
+    fuzz_run(ctx, 6, 1500, ["fuzz_m.o", "-l", "objc", "-l", "Foundation", "-l", "CoreFoundation"])?
+}
+
+fn case_damaged_archives_and_libraries(ctx: Ctx) ! Error {
+    _ = compile_c(ctx, "parts_a.c", "fuzz_c.o")?
+    _ = compile_c(ctx, "parts_b.c", "fuzz_d.o")?
+    _ = compile_c(ctx, "odd2.S", "fuzz_e.o")?
+    for x in ["fuzz.a", "fuzz.dylib"] {
+        if fs.exists(wpath(ctx, x)) { _ = fs.remove(wpath(ctx, x)) }
+    }
+    _ = run_st(ctx, "ar", ["rc", "fuzz.a", "fuzz_d.o", "fuzz_e.o"])?
+    _ = run_st(ctx, "clang", ["-dynamiclib", "fuzz_d.o", "-o", "fuzz.dylib", "-Wl,-undefined,dynamic_lookup"])?
+    fuzz_run(ctx, 3, 4000, ["fuzz_c.o", "fuzz.a"])?
+    fuzz_run(ctx, 4, 4000, ["fuzz_c.o", "fuzz.dylib"])?
+}
+
+fn run_case(ctx: Ctx, name: str) ! Error {
+    match name {
+        "calls_of_the_system" => case_calls_of_the_system(ctx)
+        "failed_checks" => case_failed_checks(ctx)
+        "ten_thousand_functions" => case_ten_thousand_functions(ctx)
+        "names_of_the_runtime_and_of_the_program" => case_names_of_the_runtime_and_of_the_program(ctx)
+        "session" => case_session(ctx)
+        "damaged_programs" => case_damaged_programs(ctx)
+        "files_of_a_c_compiler" => case_files_of_a_c_compiler(ctx)
+        "every_kind_of_reference" => case_every_kind_of_reference(ctx)
+        "address_of_a_cell" => case_address_of_a_cell(ctx)
+        "wrong_kinds_of_files" => case_wrong_kinds_of_files(ctx)
+        "object_files_in_memory" => case_object_files_in_memory(ctx)
+        "exceptions_of_cpp" => case_exceptions_of_cpp(ctx)
+        "objects_of_objective_c" => case_objects_of_objective_c(ctx)
+        "thousands_of_frames" => case_thousands_of_frames(ctx)
+        "library_of_a_program" => case_library_of_a_program(ctx)
+        "library_of_object_files" => case_library_of_object_files(ctx)
+        "frameworks" => case_frameworks(ctx)
+        "writing_is_atomic" => case_writing_is_atomic(ctx)
+        "tools_of_the_system" => case_tools_of_the_system(ctx)
+        "digests" => case_digests(ctx)
+        "damaged_object_files" => case_damaged_object_files(ctx)
+        "damaged_objects_with_exceptions" => case_damaged_objects_with_exceptions(ctx)
+        "damaged_archives_and_libraries" => case_damaged_archives_and_libraries(ctx)
+        _ => Err(Error(f"unknown case: {name}", Format))
+    }
+}
+
+fn main() ! Error {
+    let root = env.current_dir()
+    let here = path.join(root, "tests/image")
+    let work = path.join(root, "build/image-test")
+    fs.create_dir(work)?
+    let ctx = Ctx(
+        root: root,
+        here: here,
+        work: work,
+        tool0: path.join(root, "build/tool_image"),
+        tool1: path.join(root, "build/tool_image.dbg"),
+    )
+    _ = run_st(ctx, "clang", ["-c", path.join(here, "runtime.S"), "-o", "runtime.o"])?
+    let all_cases = [
+        "calls_of_the_system",
+        "failed_checks",
+        "ten_thousand_functions",
+        "names_of_the_runtime_and_of_the_program",
+        "session",
+        "damaged_programs",
+        "files_of_a_c_compiler",
+        "every_kind_of_reference",
+        "address_of_a_cell",
+        "wrong_kinds_of_files",
+        "object_files_in_memory",
+        "exceptions_of_cpp",
+        "objects_of_objective_c",
+        "thousands_of_frames",
+        "library_of_a_program",
+        "library_of_object_files",
+        "frameworks",
+        "writing_is_atomic",
+        "tools_of_the_system",
+        "digests",
+        "damaged_object_files",
+        "damaged_objects_with_exceptions",
+        "damaged_archives_and_libraries",
+    ]
+    let words = env.args()
+    mut chosen = List<str>()
+    for name in all_cases {
+        if words.is_empty() {
+            chosen.push(name)
+        } else {
+            for w in words {
+                if name.contains(w) { chosen.push(name); break }
+            }
+        }
+    }
+    let start = time.now()
+    mut bad = 0
+    for name in chosen {
+        let label = name.replace("_", " ")
+        match run_case(ctx, name) {
+            Ok(_) => print(f"ok    {label}")
+            Err(e) => {
+                bad += 1
+                print(f"WRONG {label}: {e}")
+            }
+        }
+    }
+    let elapsed = start.elapsed().as_secs()
+    print(f"{chosen.len() - bad} of {chosen.len()} cases passed in {elapsed:.1} s")
+    if bad != 0 { exit(1) }
+}

@@ -1,0 +1,914 @@
+//! Development aid: writes RIR with variables, loops and branches; the phis come by themselves.
+//!
+//!   mut p = Program.new("sum of the numbers below n")
+//!   mut fi = p.add_fun("sum", ["i64"], ["i64"])
+//!   let total = p.funs[fi].new_var(Opnd.Imm(0))
+//!   let lp = p.funs[fi].count_begin(Opnd.Imm(0), p.funs[fi].p[0])
+//!   let nxt = p.funs[fi].add(p.funs[fi].get_var(total), lp.idx)
+//!   p.funs[fi].set_var(total, nxt)
+//!   p.funs[fi].count_end(lp)
+//!   let ans = p.funs[fi].get_var(total)
+//!   p.funs[fi].ret([ans])
+//!   print(p.text())
+
+enum Opnd {
+    Val(id: int),
+    Imm(n: int),
+    Blk(id: int),
+}
+
+struct ValueInfo {
+    ty: String,
+    num: int,
+    same: int,
+    same_is_imm: bool,
+    same_imm: int,
+}
+
+struct Line {
+    res: int,
+    tmpl: String,
+    args: List<Opnd>,
+}
+
+struct PhiDef {
+    res: int,
+    ty: String,
+    arms: List<(int, Opnd)>,
+}
+
+struct BlockInfo {
+    phis: List<PhiDef>,
+    lines: List<Line>,
+    end_tmpl: String,
+    end_to: List<int>,
+    end_args: List<Opnd>,
+    has_end: bool,
+    num: int,
+    fact: String,
+}
+
+struct BranchState {
+    yes: int,
+    no: int,
+    after: int,
+    saved_env: Map<int, Opnd>,
+    ends: List<(int, Map<int, Opnd>)>,
+}
+
+struct WhenState {
+    after: int,
+    ends: List<(int, Map<int, Opnd>)>,
+}
+
+struct CasesState {
+    after: int,
+    blocks: List<int>,
+    other: int,
+    skip: bool,
+    saved_env: Map<int, Opnd>,
+    ends: List<(int, Map<int, Opnd>)>,
+}
+
+struct TangleState {
+    a: int,
+    b: int,
+    out_blk: int,
+    exits: List<(int, Map<int, Opnd>)>,
+    edges_a: List<(int, Map<int, Opnd>)>,
+    edges_b: List<(int, Map<int, Opnd>)>,
+    phis_a: List<(int, int)>,
+    phis_b: List<(int, int)>,
+}
+
+struct LoopState {
+    head: int,
+    exit_blk: int,
+    entry_blk: int,
+    entry_env: Map<int, Opnd>,
+    phis: List<(int, int)>,
+    rounds: List<(int, Map<int, Opnd>)>,
+    exits: List<(int, Map<int, Opnd>)>,
+}
+
+struct CountState {
+    lp: LoopState,
+    ivar: int,
+    idx: Opnd,
+    end_op: Opnd,
+    step: int,
+    bottom: bool,
+}
+
+fn format_tmpl(tmpl: str, args: [String]) -> String {
+    mut out = String.new()
+    let b = tmpl.bytes()
+    mut i = 0
+    mut ai = 0
+    while i < b.len() {
+        if b[i] == '{' && i + 1 < b.len() && b[i + 1] == '}' && ai < args.len() {
+            out += args[ai]
+            ai += 1
+            i += 2
+        } else {
+            out += str.from_utf8_lossy(b[i..i + 1])
+            i += 1
+        }
+    }
+    out
+}
+
+fn opnd_eq(a: Opnd, b: Opnd) -> bool {
+    match (a, b) {
+        (Opnd.Val(x), Opnd.Val(y)) => x == y,
+        (Opnd.Imm(x), Opnd.Imm(y)) => x == y,
+        (Opnd.Blk(x), Opnd.Blk(y)) => x == y,
+        _ => false,
+    }
+}
+
+fn opnd_key(a: Opnd) -> String {
+    match a {
+        Opnd.Val(x) => f"v{x}",
+        Opnd.Imm(x) => f"i{x}",
+        Opnd.Blk(x) => f"b{x}",
+    }
+}
+
+fn copy_env(e: Map<int, Opnd>) -> Map<int, Opnd> {
+    mut out = Map<int, Opnd>()
+    for (k, v) in e { out[k] = v }
+    out
+}
+
+struct FunBuilder {
+    name: String,
+    params: List<String>,
+    rets: List<String>,
+    attrs: String,
+    values: List<ValueInfo>,
+    blocks: List<BlockInfo>,
+    block_order: List<int>,
+    var_types: List<String>,
+    env: Map<int, Opnd>,
+    cur: int,
+    p: List<Opnd>,
+}
+
+impl FunBuilder {
+    fn new(name: str, params: [str], rets: [str], attrs: str = "") -> FunBuilder {
+        mut ps = List<String>()
+        for t in params { ps.push(t) }
+        mut rs = List<String>()
+        for t in rets { rs.push(t) }
+        mut f = FunBuilder(
+            name: name, params: ps, rets: rs, attrs: attrs,
+            values: [], blocks: [], block_order: [], var_types: [], env: Map(), cur: -1, p: [],
+        )
+        let entry = f.new_block()
+        f.start(entry)
+        for (i, t) in params.enumerate() {
+            f.p.push(f.ins(t, f"param.{t} {i}", []))
+        }
+        f
+    }
+
+    fn real_opnd(self, x: Opnd) -> Opnd {
+        mut cur = x
+        loop {
+            match cur {
+                Opnd.Val(id) => {
+                    let v = self.values[id]
+                    if v.same_is_imm { return Opnd.Imm(v.same_imm) }
+                    if v.same >= 0 { cur = Opnd.Val(v.same); continue }
+                    return cur
+                }
+                _ => return cur,
+            }
+        }
+    }
+
+    fn new_block(mut self) -> int {
+        let id = self.blocks.len()
+        self.blocks.push(BlockInfo(
+            phis: [], lines: [], end_tmpl: "", end_to: [], end_args: [], has_end: false, num: -1, fact: "",
+        ))
+        id
+    }
+
+    fn start(mut self, bid: int) {
+        self.block_order.push(bid)
+        self.cur = bid
+    }
+
+    fn finish(mut self, tmpl: str, to: [int], args: [Opnd]) {
+        if self.cur >= 0 {
+            mut tos = List<int>()
+            for t in to { tos.push(t) }
+            mut ags = List<Opnd>()
+            for a in args { ags.push(a) }
+            self.blocks[self.cur].end_tmpl = tmpl
+            self.blocks[self.cur].end_to = tos
+            self.blocks[self.cur].end_args = ags
+            self.blocks[self.cur].has_end = true
+        }
+        self.cur = -1
+    }
+
+    fn jmp(mut self, b: int) { self.finish("jmp {}", [b], []) }
+    fn br(mut self, c: Opnd, yes: int, no: int) { self.finish("br {}, {}, {}", [yes, no], [c]) }
+    fn trap(mut self, site: int) { self.finish(f"trap site {site}", [], []) }
+    fn unreachable(mut self) { self.finish("unreachable", [], []) }
+
+    fn ret(mut self, vals: [Opnd]) {
+        mut ph = List<String>()
+        mut ags = List<Opnd>()
+        for i in 0..vals.len() {
+            ph.push("{}")
+            let t = if i < self.rets.len() { self.rets[i] } else { "i64" }
+            ags.push(self.of_opnd(vals[i], t))
+        }
+        self.finish(f"ret {ph.join(", ")}", [], ags)
+    }
+
+    fn switch_on(mut self, x: Opnd, default_blk: int, cases: [(int, int)]) {
+        mut tmpl = "switch {}, {}".to_string()
+        mut to = List<int>()
+        to.push(default_blk)
+        for (n, b) in cases {
+            tmpl += f" [{n} {{}}]"
+            to.push(b)
+        }
+        self.finish(tmpl, to, [x])
+    }
+
+    fn new_val(mut self, ty: str) -> int {
+        let id = self.values.len()
+        self.values.push(ValueInfo(ty: ty, num: -1, same: -1, same_is_imm: false, same_imm: 0))
+        id
+    }
+
+    fn add_phi(mut self, bid: int, ty: str) -> int {
+        let vid = self.new_val(ty)
+        self.blocks[bid].phis.push(PhiDef(res: vid, ty: ty, arms: []))
+        vid
+    }
+
+    fn set_phi_arms(mut self, bid: int, vid: int, arms: [(int, Opnd)]) {
+        for i in 0..self.blocks[bid].phis.len() {
+            if self.blocks[bid].phis[i].res == vid {
+                for a in arms { self.blocks[bid].phis[i].arms.push(a) }
+                return
+            }
+        }
+    }
+
+    fn ins(mut self, ty: str, tmpl: str, args: [Opnd]) -> Opnd {
+        mut ags = List<Opnd>()
+        for a in args { ags.push(a) }
+        if ty.is_empty() {
+            if self.cur >= 0 {
+                self.blocks[self.cur].lines.push(Line(res: -1, tmpl: tmpl, args: ags))
+            }
+            return Opnd.Imm(0)
+        }
+        let vid = self.new_val(ty)
+        if self.cur >= 0 {
+            self.blocks[self.cur].lines.push(Line(res: vid, tmpl: tmpl, args: ags))
+        }
+        Opnd.Val(vid)
+    }
+
+    fn ins_none(mut self, tmpl: str, args: [Opnd]) {
+        let _ = self.ins("", tmpl, args)
+    }
+
+    fn type_of(self, x: Opnd) -> String {
+        match x {
+            Opnd.Val(id) => self.values[id].ty,
+            _ => "i64",
+        }
+    }
+
+    fn const_val(mut self, ty: str, x: int) -> Opnd {
+        if ty.starts_with("f") {
+            let u = u64.from_bits(x)
+            return self.ins(ty, f"const.{ty} 0x{u:x}", [])
+        }
+        self.ins(ty, f"const.{ty} {x}", [])
+    }
+
+    fn const_float(mut self, ty: str, x: f64) -> Opnd {
+        let bits: u64 = if ty == "f32" { u64(u32.from_bits(f32(x))) } else { u64.from_bits(x) }
+        self.ins(ty, f"const.{ty} 0x{bits:x}", [])
+    }
+
+    fn of_opnd(mut self, x: Opnd, ty: str) -> Opnd {
+        match x {
+            Opnd.Val(_) | Opnd.Blk(_) => x,
+            Opnd.Imm(n) => {
+                if ty == "i32" { return self.const_val("i32", n) }
+                if ty == "f32" || ty == "f64" { return self.const_float(ty, f64(n)) }
+                x
+            }
+        }
+    }
+
+    fn op(mut self, name: str, args: [Opnd]) -> Opnd {
+        mut ty = "i64"
+        for a in args {
+            match a { Opnd.Val(id) => { ty = self.values[id].ty; break }, _ => {} }
+        }
+        mut ph = List<String>()
+        mut ags = List<Opnd>()
+        for a in args {
+            ph.push("{}")
+            ags.push(self.of_opnd(a, ty))
+        }
+        self.ins(ty, f"{name}.{ty} {ph.join(", ")}", ags)
+    }
+
+    fn checked_op(mut self, name: str, a: Opnd, b: Opnd, site: int) -> Opnd {
+        let ty = match a { Opnd.Val(id) => self.values[id].ty, _ => self.type_of(b) }
+        self.ins(ty, f"{name}.{ty} {{}}, {{}}, site {site}", [a, b])
+    }
+
+    fn conv(mut self, name: str, to: str, a: Opnd) -> Opnd {
+        let need_src = name == "sitof" || name == "uitof" || name == "ftosi" || name == "ftoui" || name == "bits"
+        let suf = if need_src { f".{self.type_of(a)}" } else { "" }
+        self.ins(to, f"{name}.{to}{suf} {{}}", [a])
+    }
+
+    fn sext(mut self, a: Opnd) -> Opnd { self.conv("sext", "i64", a) }
+    fn zext(mut self, a: Opnd) -> Opnd { self.conv("zext", "i64", a) }
+    fn trunc(mut self, a: Opnd) -> Opnd { self.conv("trunc", "i32", a) }
+
+    fn select_op(mut self, c: Opnd, a: Opnd, b: Opnd) -> Opnd {
+        mut ty = "i64"
+        match a {
+            Opnd.Val(id) => ty = self.values[id].ty,
+            _ => match b { Opnd.Val(id) => ty = self.values[id].ty, _ => {} },
+        }
+        let aa = self.of_opnd(a, ty)
+        let bb = self.of_opnd(b, ty)
+        self.ins(ty, f"select.{ty} {{}}, {{}}, {{}}", [c, aa, bb])
+    }
+
+    fn vec(mut self, name: str, shape: str, args: [Opnd], ty: str = "v") -> Opnd {
+        mut ph = List<String>()
+        for _ in args { ph.push("{}") }
+        self.ins(ty, f"{name}.{ty}.{shape} {ph.join(", ")}", args)
+    }
+
+    fn cmp(mut self, cond: str, a: Opnd, b: Opnd) -> Opnd {
+        let ty = self.type_of(a)
+        let op = if ty.starts_with("f") { "fcmp" } else { "icmp" }
+        let bb = self.of_opnd(b, ty)
+        self.ins("i32", f"{op}.{cond}.{ty} {{}}, {{}}", [a, bb])
+    }
+
+    fn add(mut self, a: Opnd, b: Opnd) -> Opnd {
+        let ty = self.type_of(a)
+        self.op(if ty.starts_with("f") { "fadd" } else { "add" }, [a, b])
+    }
+    fn sub(mut self, a: Opnd, b: Opnd) -> Opnd {
+        let ty = self.type_of(a)
+        self.op(if ty.starts_with("f") { "fsub" } else { "sub" }, [a, b])
+    }
+    fn mul(mut self, a: Opnd, b: Opnd) -> Opnd {
+        let ty = self.type_of(a)
+        self.op(if ty.starts_with("f") { "fmul" } else { "mul" }, [a, b])
+    }
+
+    fn chk(mut self, c: Opnd, site: int) { self.ins_none(f"chk {{}}, site {site}", [c]) }
+    fn chkidx(mut self, i: Opnd, n: Opnd, site: int) { self.ins_none(f"chkidx {{}}, {{}}, site {site}", [i, n]) }
+
+    fn place_text(self, a: Opnd, idx: Opnd?, scale: int, at_in: int) -> (String, List<Opnd>) {
+        mut at = at_in
+        if let Some(ix) = idx {
+            match ix {
+                Opnd.Imm(iv) => at += iv * scale,
+                _ => {
+                    let sign = if at >= 0 { "+" } else { "" }
+                    return (f"{{}}[{{}}*{scale}{sign}{at}]", [a, ix])
+                }
+            }
+        }
+        (f"{{}}[{at}]", [a])
+    }
+
+    fn load(mut self, fmt: str, a: Opnd, idx: Opnd? = None, scale: int = 1, at: int = 0, ty: str = "", flags: str = "") -> Opnd {
+        let (text, args) = self.place_text(a, idx, scale, at)
+        let to = if !ty.is_empty() {
+            ty
+        } else {
+            match fmt {
+                "f16" | "bf16" | "f32" => "f32",
+                "f64" => "f64",
+                "v" => "v",
+                _ => "i64",
+            }
+        }
+        let i32s = if to == "i32" { ".i32" } else { "" }
+        let fl = if flags.is_empty() { "" } else { f" {flags}" }
+        self.ins(to, f"load.{fmt}{i32s} {text}{fl}", args)
+    }
+
+    fn store(mut self, fmt: str, x: Opnd, a: Opnd, idx: Opnd? = None, scale: int = 1, at: int = 0, flags: str = "") {
+        let (text, args) = self.place_text(a, idx, scale, at)
+        let fl = if flags.is_empty() { "" } else { f" {flags}" }
+        let xv = self.of_opnd(x, fmt)
+        mut all = List<Opnd>()
+        all.push(xv)
+        for ag in args { all.push(ag) }
+        self.ins_none(f"store.{fmt} {{}}, {text}{fl}", all)
+    }
+
+    fn slot(mut self, size: int, align: int = 8) -> Opnd {
+        self.ins("i64", f"slot.i64 {size} align {align}", [])
+    }
+
+    fn addr(mut self, name: str) -> Opnd {
+        self.ins("i64", f"addr.i64 @{name}", [])
+    }
+
+    fn call_fun(mut self, cname: str, params: [str], rets: [str], args: [Opnd], attrs: str = "", through: Opnd? = None) -> List<Opnd> {
+        mut ags = List<Opnd>()
+        mut ph = List<String>()
+        for i in 0..args.len() {
+            let pt = if i < params.len() { params[i] } else { "i64" }
+            ags.push(self.of_opnd(args[i], pt))
+            ph.push("{}")
+        }
+        let r = if rets.is_empty() { "" } else { rets[0] }
+        let rsuf = if r.is_empty() { "" } else { f".{r}" }
+        let fl = if attrs.is_empty() { "" } else { f" {attrs}" }
+        let v = if let Some(th) = through {
+            let comma = if args.is_empty() { "" } else { ", " }
+            mut call_ags = List<Opnd>()
+            call_ags.push(th)
+            for a in ags { call_ags.push(a) }
+            self.ins(r, f"callp{rsuf}({{}}{comma}{ph.join(", ")}){fl}", call_ags)
+        } else {
+            self.ins(r, f"call{rsuf} @{cname}({ph.join(", ")}){fl}", ags)
+        }
+        if rets.is_empty() { return [] }
+        mut out = List<Opnd>()
+        out.push(v)
+        for i in 1..rets.len() {
+            out.push(self.ins(rets[i], f"proj.{rets[i]} {{}}, {i}", [v]))
+        }
+        out
+    }
+
+    fn callx(mut self, ret: str, name: str, args: [Opnd], attrs: str = "") -> Opnd {
+        mut ph = List<String>()
+        for _ in args { ph.push("{}") }
+        let rsuf = if ret.is_empty() { "" } else { f".{ret}" }
+        let fl = if attrs.is_empty() { "" } else { f" {attrs}" }
+        self.ins(ret, f"callx{rsuf} @{name}({ph.join(", ")}){fl}", args)
+    }
+
+    fn show(mut self, x_in: Opnd, nan: bool = false) {
+        mut x = x_in
+        let ty = self.type_of(x)
+        if ty == "v" {
+            for lane in 0..2 {
+                let lv = self.ins("i64", f"vext.i64.2d {{}}, {lane}", [x])
+                self.show(lv, nan)
+            }
+            return
+        }
+        if ty == "i32" { x = self.sext(x) }
+        if ty == "i32" || ty == "i64" {
+            let _ = self.callx("", "rt_test_print", [x])
+            return
+        }
+        if ty == "f32" { x = self.conv("fext", "f64", x) }
+        if nan {
+            let eq = self.cmp("eq", x, x)
+            let nan_c = self.const_val("f64", 0x7ff8000000000000)
+            x = self.select_op(eq, x, nan_c)
+        }
+        let _ = self.callx("", "rt_test_print_f64", [x])
+    }
+
+    // ---- Variables & structured CFG
+    fn new_var(mut self, x: Opnd) -> int {
+        let vx = self.of_opnd(x, "i64")
+        let ty = self.type_of(vx)
+        let id = self.var_types.len()
+        self.var_types.push(ty)
+        self.env[id] = vx
+        id
+    }
+
+    fn get_var(self, id: int) -> Opnd { self.env[id] }
+    fn set_var(mut self, id: int, x: Opnd) { self.env[id] = self.of_opnd(x, self.var_types[id]) }
+
+    fn join(mut self, bid: int, edges_in: [(int, Map<int, Opnd>)]) {
+        mut edges = List<(int, Map<int, Opnd>)>()
+        for (e, env) in edges_in {
+            if e >= 0 { edges.push((e, env)) }
+        }
+        if edges.is_empty() { self.cur = -1; return }
+        self.start(bid)
+        mut next_env = Map<int, Opnd>()
+        for (vid, _) in edges[0].1 {
+            mut all_have = true
+            for (_, e) in edges {
+                if !e.contains(vid) { all_have = false; break }
+            }
+            if !all_have { continue }
+            let first = edges[0].1[vid]
+            mut same = true
+            for i in 1..edges.len() {
+                if !opnd_eq(edges[i].1[vid], first) { same = false; break }
+            }
+            if same {
+                next_env[vid] = first
+                continue
+            }
+            let phi_id = self.add_phi(bid, self.var_types[vid])
+            mut arms = List<(int, Opnd)>()
+            for (e, env) in edges { arms.push((e, env[vid])) }
+            self.set_phi_arms(bid, phi_id, arms)
+            next_env[vid] = Opnd.Val(phi_id)
+        }
+        self.env = next_env
+    }
+
+    fn branch_begin(mut self, c: Opnd) -> BranchState {
+        let yes = self.new_block()
+        let no = self.new_block()
+        let after = self.new_block()
+        let saved = copy_env(self.env)
+        self.br(c, yes, no)
+        self.env = copy_env(saved)
+        self.start(yes)
+        BranchState(yes: yes, no: no, after: after, saved_env: saved, ends: [])
+    }
+
+    fn branch_else(mut self, mut st: BranchState) {
+        st.ends.push((self.cur, copy_env(self.env)))
+        self.jmp(st.after)
+        self.env = copy_env(st.saved_env)
+        self.start(st.no)
+    }
+
+    fn branch_end(mut self, mut st: BranchState) {
+        st.ends.push((self.cur, copy_env(self.env)))
+        self.jmp(st.after)
+        self.join(st.after, st.ends)
+    }
+
+    fn when_begin(mut self, c: Opnd) -> WhenState {
+        let yes = self.new_block()
+        let after = self.new_block()
+        let ends: List<(int, Map<int, Opnd>)> = [(self.cur, copy_env(self.env))]
+        self.br(c, yes, after)
+        self.start(yes)
+        WhenState(after: after, ends: ends)
+    }
+
+    fn when_end(mut self, mut st: WhenState) {
+        st.ends.push((self.cur, copy_env(self.env)))
+        self.jmp(st.after)
+        self.join(st.after, st.ends)
+    }
+
+    fn cases_begin(mut self, x: Opnd, groups: [List<int>], skip: bool = false) -> CasesState {
+        let after = self.new_block()
+        mut blocks = List<int>()
+        for _ in groups { blocks.push(self.new_block()) }
+        let other = if skip { after } else { self.new_block() }
+        let saved = copy_env(self.env)
+        mut ends = List<(int, Map<int, Opnd>)>()
+        if skip { ends.push((self.cur, copy_env(saved))) }
+        mut switch_cases = List<(int, int)>()
+        for (k, g) in groups.enumerate() {
+            for n in g { switch_cases.push((n, blocks[k])) }
+        }
+        self.switch_on(x, other, switch_cases)
+        CasesState(after: after, blocks: blocks, other: other, skip: skip, saved_env: saved, ends: ends)
+    }
+
+    fn cases_enter(mut self, st: CasesState, bid: int) {
+        self.env = copy_env(st.saved_env)
+        self.start(bid)
+    }
+
+    fn cases_leave(mut self, mut st: CasesState) {
+        st.ends.push((self.cur, copy_env(self.env)))
+        self.jmp(st.after)
+    }
+
+    fn cases_end(mut self, st: CasesState) {
+        self.join(st.after, st.ends)
+    }
+
+    fn tangle_begin(mut self, c: Opnd) -> TangleState {
+        let a = self.new_block()
+        let b = self.new_block()
+        let out_blk = self.new_block()
+        let saved = copy_env(self.env)
+        let entry = self.cur
+        self.br(c, a, b)
+        TangleState(
+            a: a, b: b, out_blk: out_blk, exits: [],
+            edges_a: [(entry, copy_env(saved))], edges_b: [(entry, saved)],
+            phis_a: [], phis_b: [],
+        )
+    }
+
+    fn tangle_enter(mut self, mut st: TangleState, is_a: bool) {
+        let here = if is_a { st.a } else { st.b }
+        let src = if is_a { st.edges_a[0].1 } else { st.edges_b[0].1 }
+        self.start(here)
+        mut next_env = Map<int, Opnd>()
+        mut phis = List<(int, int)>()
+        for (vid, _) in src {
+            let pid = self.add_phi(here, self.var_types[vid])
+            next_env[vid] = Opnd.Val(pid)
+            phis.push((vid, pid))
+        }
+        self.env = next_env
+        if is_a { st.phis_a = phis } else { st.phis_b = phis }
+    }
+
+    fn tangle_turn(mut self, mut st: TangleState, is_a: bool, c: Opnd) {
+        let other = if is_a { st.b } else { st.a }
+        st.exits.push((self.cur, copy_env(self.env)))
+        if is_a { st.edges_b.push((self.cur, copy_env(self.env))) }
+        else { st.edges_a.push((self.cur, copy_env(self.env))) }
+        self.br(c, st.out_blk, other)
+    }
+
+    fn tangle_end(mut self, st: TangleState) {
+        for (vid, pid) in st.phis_a {
+            mut arms = List<(int, Opnd)>()
+            for (e, env) in st.edges_a { arms.push((e, env[vid])) }
+            self.set_phi_arms(st.a, pid, arms)
+        }
+        for (vid, pid) in st.phis_b {
+            mut arms = List<(int, Opnd)>()
+            for (e, env) in st.edges_b { arms.push((e, env[vid])) }
+            self.set_phi_arms(st.b, pid, arms)
+        }
+        self.join(st.out_blk, st.exits)
+    }
+
+    fn loop_begin(mut self, fact: str = "") -> LoopState {
+        let head = self.new_block()
+        let exit_blk = self.new_block()
+        let entry_blk = self.cur
+        let entry_env = copy_env(self.env)
+        self.jmp(head)
+        self.start(head)
+        self.blocks[head].fact = fact
+        mut next_env = Map<int, Opnd>()
+        mut phis = List<(int, int)>()
+        for (vid, _) in entry_env {
+            let pid = self.add_phi(head, self.var_types[vid])
+            next_env[vid] = Opnd.Val(pid)
+            phis.push((vid, pid))
+        }
+        self.env = next_env
+        LoopState(head: head, exit_blk: exit_blk, entry_blk: entry_blk, entry_env: entry_env, phis: phis, rounds: [], exits: [])
+    }
+
+    fn loop_leave(mut self, mut lp: LoopState, c: Opnd?, to: int, is_exit: bool) {
+        if self.cur < 0 { return }
+        if is_exit { lp.exits.push((self.cur, copy_env(self.env))) }
+        else { lp.rounds.push((self.cur, copy_env(self.env))) }
+        if let Some(cond) = c {
+            let on = self.new_block()
+            self.br(cond, to, on)
+            self.start(on)
+        } else {
+            self.jmp(to)
+        }
+    }
+
+    fn loop_stop(mut self, mut lp: LoopState, c: Opnd? = None) { self.loop_leave(mut lp, c, lp.exit_blk, true) }
+    fn loop_again(mut self, mut lp: LoopState, c: Opnd? = None) { self.loop_leave(mut lp, c, lp.head, false) }
+
+    fn loop_last(mut self, mut lp: LoopState, c: Opnd) {
+        if self.cur < 0 { return }
+        lp.exits.push((self.cur, copy_env(self.env)))
+        lp.rounds.push((self.cur, copy_env(self.env)))
+        self.br(c, lp.exit_blk, lp.head)
+    }
+
+    fn loop_end(mut self, mut lp: LoopState) {
+        if self.cur >= 0 { self.loop_again(mut lp, None) }
+        for (vid, pid) in lp.phis {
+            mut arms = List<(int, Opnd)>()
+            arms.push((lp.entry_blk, lp.entry_env[vid]))
+            for (b, env) in lp.rounds { arms.push((b, env[vid])) }
+            self.set_phi_arms(lp.head, pid, arms)
+        }
+        self.join(lp.exit_blk, lp.exits)
+    }
+
+    fn count_begin(mut self, first: Opnd, end_op: Opnd, step: int = 1, bottom: bool = false, fact: str = "") -> CountState {
+        let ivar = self.new_var(first)
+        mut lp = self.loop_begin(fact)
+        if !bottom {
+            let cond = if step > 0 { self.cmp("ge", self.get_var(ivar), end_op) } else { self.cmp("le", self.get_var(ivar), end_op) }
+            self.loop_stop(mut lp, Some(cond))
+        }
+        CountState(lp: lp, ivar: ivar, idx: self.get_var(ivar), end_op: end_op, step: step, bottom: bottom)
+    }
+
+    fn count_end(mut self, mut cs: CountState) {
+        if self.cur >= 0 {
+            let next = self.add(self.get_var(cs.ivar), Opnd.Imm(cs.step))
+            self.set_var(cs.ivar, next)
+            if cs.bottom {
+                let cond = if cs.step > 0 { self.cmp("ge", self.get_var(cs.ivar), cs.end_op) } else { self.cmp("le", self.get_var(cs.ivar), cs.end_op) }
+                self.loop_last(mut cs.lp, cond)
+            }
+        }
+        self.loop_end(mut cs.lp)
+    }
+
+    // ---- Text output
+    fn clean_phis(mut self) {
+        mut change = true
+        while change {
+            change = false
+            for bid in 0..self.blocks.len() {
+                mut kept = List<PhiDef>()
+                for p in self.blocks[bid].phis {
+                    mut seen_key = ""
+                    mut seen_op = Opnd.Imm(0)
+                    mut count = 0
+                    for (_, a) in p.arms {
+                        let ra = self.real_opnd(a)
+                        let is_self = match ra { Opnd.Val(id) => id == p.res, _ => false }
+                        if is_self { continue }
+                        let k = opnd_key(ra)
+                        if count == 0 {
+                            seen_key = k
+                            seen_op = ra
+                            count = 1
+                        } else if k != seen_key {
+                            count = 2
+                            break
+                        }
+                    }
+                    if count == 1 {
+                        match seen_op {
+                            Opnd.Val(sid) => self.values[p.res].same = sid,
+                            Opnd.Imm(iv) => {
+                                self.values[p.res].same_is_imm = true
+                                self.values[p.res].same_imm = iv
+                            }
+                            _ => {}
+                        }
+                        change = true
+                    } else {
+                        kept.push(p)
+                    }
+                }
+                self.blocks[bid].phis = kept
+            }
+        }
+    }
+
+    fn fmt_opnd(self, x: Opnd) -> String {
+        match x {
+            Opnd.Val(_) => {
+                let r = self.real_opnd(x)
+                match r {
+                    Opnd.Val(id) => f"%{self.values[id].num}",
+                    Opnd.Imm(iv) => f"{iv}",
+                    Opnd.Blk(bid) => f"b{self.blocks[bid].num}",
+                }
+            }
+            Opnd.Blk(bid) => f"b{self.blocks[bid].num}",
+            Opnd.Imm(iv) => f"{iv}",
+        }
+    }
+
+    fn text(mut self, order_in: [int] = []) -> String {
+        self.clean_phis()
+        mut order = List<int>()
+        if order_in.is_empty() {
+            for b in self.block_order { order.push(b) }
+        } else {
+            for b in order_in { order.push(b) }
+        }
+        for (i, b) in self.block_order.enumerate() {
+            self.blocks[b].num = i
+        }
+        mut n = 0
+        for b in order {
+            for p in self.blocks[b].phis {
+                self.values[p.res].num = n
+                n += 1
+            }
+            for l in self.blocks[b].lines {
+                if l.res >= 0 {
+                    self.values[l.res].num = n
+                    n += 1
+                }
+            }
+        }
+        let attrs_part = if self.attrs.is_empty() { "" } else { f" {self.attrs}" }
+        mut out = List<String>()
+        out.push(f"func @{self.name}({self.params.join(", ")}) -> ({self.rets.join(", ")}){attrs_part} {{")
+        for b in order {
+            let blk = self.blocks[b]
+            let fact_part = if blk.fact.is_empty() { "" } else { f" {blk.fact}" }
+            out.push(f"b{blk.num}:{fact_part}")
+            for p in blk.phis {
+                mut arms = List<String>()
+                for (eb, av) in p.arms {
+                    arms.push(f"[b{self.blocks[eb].num} {self.fmt_opnd(av)}]")
+                }
+                out.push(f"  %{self.values[p.res].num} = phi.{p.ty} {arms.join(" ")}")
+            }
+            for l in blk.lines {
+                mut ags = List<String>()
+                for a in l.args { ags.push(self.fmt_opnd(a)) }
+                let rhs = format_tmpl(l.tmpl, ags)
+                if l.res >= 0 {
+                    out.push(f"  %{self.values[l.res].num} = {rhs}")
+                } else {
+                    out.push(f"  {rhs}")
+                }
+            }
+            if blk.has_end {
+                mut ags = List<String>()
+                for a in blk.end_args { ags.push(self.fmt_opnd(a)) }
+                for t in blk.end_to { ags.push(f"b{self.blocks[t].num}") }
+                out.push(f"  {format_tmpl(blk.end_tmpl, ags).trim_end()}")
+            } else {
+                out.push("  unreachable")
+            }
+        }
+        out.push("}")
+        out.join("\n")
+    }
+}
+
+struct Program {
+    about: String,
+    data: List<String>,
+    funs: List<FunBuilder>,
+    sites: int,
+}
+
+impl Program {
+    fn new(about: str = "") -> Program {
+        Program(about: about, data: [], funs: [], sites: 0)
+    }
+
+    fn new_site(mut self) -> int {
+        self.sites += 1
+        self.sites
+    }
+
+    fn add_fun(mut self, name: str, params: [str], rets: [str], attrs: str = "") -> int {
+        let idx = self.funs.len()
+        self.funs.push(FunBuilder.new(name, params, rets, attrs))
+        idx
+    }
+
+    fn add_bytes(mut self, name: str, raw: [u8], align: int = 8, mode: str = "") {
+        mut hex = String.new()
+        for b in raw { hex += f"{b:02x}" }
+        let mpart = if mode.is_empty() { "" } else { f" {mode}" }
+        self.data.push(f"data @{name} align {align}{mpart} x\"{hex}\"")
+    }
+
+    fn add_zero(mut self, name: str, n: int, align: int = 8, mode: str = "") {
+        let mpart = if mode.is_empty() { "" } else { f" {mode}" }
+        self.data.push(f"data @{name} align {align}{mpart} zero {n}")
+    }
+
+    fn text(mut self) -> String {
+        mut out = List<String>()
+        if !self.about.is_empty() { out.push(f"; {self.about}") }
+        for d in self.data { out.push(d) }
+        for f in mut self.funs { out.push(f.text()) }
+        f"{out.join("\n")}\n"
+    }
+}
+
+fn main() {
+    mut p = Program.new("sum of the numbers below n")
+    let fi = p.add_fun("sum", ["i64"], ["i64"])
+    let total = p.funs[fi].new_var(Opnd.Imm(0))
+    let p0 = p.funs[fi].p[0]
+    mut cs = p.funs[fi].count_begin(Opnd.Imm(0), p0)
+    let cur = p.funs[fi].get_var(total)
+    let nxt = p.funs[fi].add(cur, cs.idx)
+    p.funs[fi].set_var(total, nxt)
+    p.funs[fi].count_end(mut cs)
+    let ans = p.funs[fi].get_var(total)
+    p.funs[fi].ret([ans])
+    print(p.text(), end: "")
+}

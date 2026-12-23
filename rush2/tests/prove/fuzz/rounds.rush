@@ -1,0 +1,380 @@
+//! rounds.rush SEED [COUNT] — random par loops: which are proved to be apart, which are refused with E0701, against all pairs of rounds counted here.
+
+fn find_root() -> String {
+    mut d = env.current_dir().to_string()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "compiler")) && fs.is_dir(path.join(d, "std/core")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = p.to_string()
+    }
+    env.current_dir().to_string()
+}
+
+fn gen_index(mut rng: Rng, inner: bool) -> String {
+    let a_choices: [int] = [1, 1, 2, 3, 4]
+    let a = a_choices[rng.range(0..a_choices.len())]
+    let b = rng.range(0..5)
+    mut forms: List<String> = [
+        "i".to_string(),
+        f"i + {b}",
+        f"{a} * i + {b}",
+        "n - 1 - i".to_string(),
+        f"i / {a}",
+        f"i % {a + 1}",
+        f"(i + {b}) % n",
+        f"i ^ {b}",
+        f"i >> {b % 3}",
+        f"{b}",
+        f"max(i, {b})",
+        f"min(i, {b})",
+        "i * i".to_string(),
+        "p".to_string(),
+        "i * w".to_string(),
+        f"(i + {b % 2}) * w",
+    ]
+    if inner {
+        let extra: [String] = [
+            "i * w + j".to_string(),
+            "i * w + j".to_string(),
+            "j * n + i".to_string(),
+            "i + j".to_string(),
+            f"i * {a} + j",
+            "(i + 1) * w + j".to_string(),
+            "i * w + w - 1 - j".to_string(),
+            "j".to_string(),
+        ]
+        for _ in 0..2 {
+            for e in extra { forms.push(e) }
+        }
+    }
+    forms[rng.range(0..forms.len())]
+}
+
+fn gen_test(mut rng: Rng, inner: bool) -> String {
+    mut forms: List<String> = [
+        "i % 2 == 0".to_string(),
+        "i > 2".to_string(),
+        "i == 3".to_string(),
+        "i < p".to_string(),
+        "i != p".to_string(),
+        "i >= n / 2".to_string(),
+    ]
+    if inner {
+        forms.push("j > 0".to_string())
+        forms.push("j == p".to_string())
+    }
+    forms[rng.range(0..forms.len())]
+}
+
+// Tiny recursive-descent evaluator for generated index and condition expressions.
+struct Ev {
+    s: str,
+    pos: int,
+    i: int,
+    j: int,
+    n: int,
+    w: int,
+    p: int,
+}
+
+impl Ev {
+    fn skip_ws(mut self) {
+        while self.pos < self.s.len() {
+            let c = self.s.byte_at(self.pos)
+            if c == ' ' || c == '\t' { self.pos += 1 } else { break }
+        }
+    }
+
+    fn starts(mut self, tok: str) -> bool {
+        self.skip_ws()
+        if self.pos + tok.len() > self.s.len() { return false }
+        for k in 0..tok.len() {
+            if self.s.byte_at(self.pos + k) != tok.byte_at(k) { return false }
+        }
+        true
+    }
+
+    fn eat(mut self, tok: str) -> bool {
+        if self.starts(tok) {
+            self.pos += tok.len()
+            return true
+        }
+        false
+    }
+
+    fn parse_cmp(mut self) -> int {
+        let a = self.parse_xor()
+        if self.eat("==") { return if a == self.parse_xor() { 1 } else { 0 } }
+        if self.eat("!=") { return if a != self.parse_xor() { 1 } else { 0 } }
+        if self.eat("<=") { return if a <= self.parse_xor() { 1 } else { 0 } }
+        if self.eat(">=") { return if a >= self.parse_xor() { 1 } else { 0 } }
+        if self.eat("<") { return if a < self.parse_xor() { 1 } else { 0 } }
+        if self.eat(">") { return if a > self.parse_xor() { 1 } else { 0 } }
+        a
+    }
+
+    fn parse_xor(mut self) -> int {
+        mut v = self.parse_shift()
+        while self.eat("^") {
+            v = v ^ self.parse_shift()
+        }
+        v
+    }
+
+    fn parse_shift(mut self) -> int {
+        mut v = self.parse_add()
+        while self.eat(">>") {
+            let s = self.parse_add()
+            v = v >> s
+        }
+        v
+    }
+
+    fn parse_add(mut self) -> int {
+        mut v = self.parse_mul()
+        loop {
+            if self.eat("+") { v += self.parse_mul() }
+            else if self.eat("-") { v -= self.parse_mul() }
+            else { break }
+        }
+        v
+    }
+
+    fn parse_mul(mut self) -> int {
+        mut v = self.parse_atom()
+        loop {
+            if self.eat("*") { v *= self.parse_atom() }
+            else if self.eat("/") {
+                let d = self.parse_atom()
+                v = if d != 0 { v.div_floor(d) } else { 0 }
+            } else if self.eat("%") {
+                let d = self.parse_atom()
+                v = if d != 0 { v.mod_floor(d) } else { 0 }
+            } else { break }
+        }
+        v
+    }
+
+    fn parse_atom(mut self) -> int {
+        self.skip_ws()
+        if self.eat("(") {
+            let v = self.parse_cmp()
+            let _ = self.eat(")")
+            return v
+        }
+        if self.eat("max(") {
+            let a = self.parse_cmp()
+            let _ = self.eat(",")
+            let b = self.parse_cmp()
+            let _ = self.eat(")")
+            return if a > b { a } else { b }
+        }
+        if self.eat("min(") {
+            let a = self.parse_cmp()
+            let _ = self.eat(",")
+            let b = self.parse_cmp()
+            let _ = self.eat(")")
+            return if a < b { a } else { b }
+        }
+        if self.pos < self.s.len() {
+            let c = self.s.byte_at(self.pos)
+            if c >= '0' && c <= '9' {
+                mut v = 0
+                while self.pos < self.s.len() {
+                    let d = self.s.byte_at(self.pos)
+                    if d >= '0' && d <= '9' {
+                        v = v * 10 + int(d - '0')
+                        self.pos += 1
+                    } else { break }
+                }
+                return v
+            }
+            self.pos += 1
+            if c == 'i' { return self.i }
+            if c == 'j' { return self.j }
+            if c == 'n' { return self.n }
+            if c == 'w' { return self.w }
+            if c == 'p' { return self.p }
+        }
+        0
+    }
+}
+
+fn eval_val(expr: str, i: int, j: int, n: int, w: int, p: int) -> int {
+    mut ev = Ev(s: expr, pos: 0, i: i, j: j, n: n, w: w, p: p)
+    ev.parse_cmp()
+}
+
+struct UseItem {
+    expr: String,
+    wr: bool,
+    cond: String,
+    size: String,
+}
+
+struct Fact {
+    inner: bool,
+    uses: List<UseItem>,
+    n0: int, // 0 means None (range 0..10)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let seed = if args.len() > 0 { int.parse(args[0])? } else { 1 }
+    let count = if args.len() > 1 { int.parse(args[1])? } else { 400 }
+    let root = find_root()
+    let tool = env.get("PROVE_BIN") ?? path.join(root, "build/tool_prove")
+    let tmp = env.get("PROVE_TMP") ?? path.join(root, "build/prove-fuzz")
+    if !fs.exists(tmp) { fs.create_dir(tmp)? }
+
+    mut rng = Rng(seed: seed)
+    mut text = List<String>()
+    mut facts = List<Fact>()
+    for k in 0..count {
+        let inner = rng.f64() < 0.45
+        mut uses = List<UseItem>()
+        let extra_choices: [int] = [0, 0, 1, 1, 2]
+        let n_extra = extra_choices[rng.range(0..extra_choices.len())]
+        let parts = rng.f64() < 0.2
+        mut lines = List<String>()
+        for u in 0..(1 + n_extra) {
+            let e = gen_index(mut rng, inner)
+            let wr = if u == 0 { true } else { rng.f64() < 0.3 }
+            let c = if rng.f64() < 0.3 { gen_test(mut rng, inner) } else { String() }
+            let sizes: [str] = ["w", "2", "1"]
+            let sz = if parts { sizes[rng.range(0..sizes.len())].to_string() } else { String() }
+            let place = if !sz.is_empty() { f"xs[({e})..({e}) + {sz}]" } else { f"xs[{e}]" }
+            let s = if !sz.is_empty() {
+                if wr { f"{place}.fill(1)" } else { f"for z in {place} {{ t = t +% z }}" }
+            } else if wr {
+                f"{place} = i"
+            } else {
+                f"t = t +% {place}"
+            }
+            if !c.is_empty() { lines.push(f"if {c} {{ {s} }}") } else { lines.push(s) }
+            uses.push(UseItem(expr: e, wr: wr, cond: c, size: sz))
+        }
+        mut body = f"mut t = 0; {lines.join("; ")}"
+        if inner { body = f"for j in 0..w {{ {body} }}" }
+        let n0 = if rng.f64() < 0.5 { 0 } else { rng.range(2..8) }
+        let n_expr = if n0 == 0 { "n0".to_string() } else { f"{n0}" }
+        let head = f"fn f{k}(mut xs: List<int>, n0: int, w: int, p: int) {{ let n = {n_expr}; if n < 0 || n > 9 || w < 0 || w > 4 || p < 0 || p > 9 || xs.len() < 200 {{ return }}; "
+        text.push(f"{head}par for i in 0..n {{ {body} }} }}")
+        facts.push(Fact(inner: inner, uses: uses, n0: n0))
+    }
+
+    let file_path = path.join(tmp, f"rounds_{seed}_{time.now().unix()}.rush")
+    fs.write_text(file_path, f"{text.join("\n")}\n")?
+    let core_dir = path.join(root, "std/core")
+    mut entries = fs.read_dir(core_dir)?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut cmd: List<str> = ["-n", "15", tool, "-v"]
+    for e in entries {
+        if !e.is_dir && e.name.ends_with(".rush") {
+            cmd.push(f"std/core/{e.name}")
+        }
+    }
+    cmd.push(file_path)
+    let (st, out, _) = match proc.run("nice", cmd, dir: root, timeout: Duration.from_secs(120), check: false) {
+        Ok(r) => (r.status, r.stdout, r.stderr)
+        Err(e) => (-1, String(), e.text.to_string())
+    }
+
+    let said_re = re(r"^  (\d+) (\w+) apart ")
+    let ref_re = re(r"error\[E0701\][^\n]*\n\s*--> [^\n]*:(\d+):\d+")
+    let oth_re = re(r"error\[[^\n]*\n[^\n]*")
+    mut said = Map<int, String>()
+    for l in out.lines() {
+        if let Some(m) = said_re.find(l) {
+            if let Ok(ln) = int.parse(m.groups[0] ?? "0") {
+                said[ln] = (m.groups[1] ?? "").to_string()
+            }
+        }
+    }
+    mut refused = Set<int>()
+    for m in ref_re.find_all(out) {
+        if let Ok(ln) = int.parse(m.groups[0] ?? "0") {
+            refused.insert(ln)
+        }
+    }
+    mut other_count = 0
+    mut first_other = String()
+    for m in oth_re.find_all(out) {
+        if !m.text.starts_with("error[E0701]") {
+            other_count += 1
+            if first_other.is_empty() {
+                let cut = if m.text.len() > 200 { m.text[..200] } else { m.text }
+                first_other = cut.to_string()
+            }
+        }
+    }
+
+    mut n_apart = 0
+    mut n_proved = 0
+    mut n_meet = 0
+    mut n_refused = 0
+    mut bad = 0
+    let ps: [int] = [0, 1, 3, 5, 9]
+    for k in 0..facts.len() {
+        let f = facts[k]
+        mut meets = false
+        let n_lo = if f.n0 > 0 { f.n0 } else { 0 }
+        let n_hi = if f.n0 > 0 { f.n0 + 1 } else { 10 }
+        for n in n_lo..n_hi {
+            if meets { break }
+            for w in 0..5 {
+                if meets { break }
+                for p in ps {
+                    if meets { break }
+                    mut own_who = Map<int, int>()   // -1 means multiple distinct i
+                    mut own_wr = Map<int, bool>()
+                    for i in 0..n {
+                        let j_hi = if f.inner { w } else { 1 }
+                        for j in 0..j_hi {
+                            for u in f.uses {
+                                if !u.cond.is_empty() && eval_val(u.cond, i, j, n, w, p) == 0 { continue }
+                                let x = eval_val(u.expr, i, j, n, w, p)
+                                let span = if !u.size.is_empty() { eval_val(u.size, i, j, n, w, p) } else { 1 }
+                                for z in 0..span {
+                                    let idx = x + z
+                                    let prev_who = own_who.get(idx) ?? -2
+                                    if prev_who == -2 {
+                                        own_who[idx] = i
+                                        own_wr[idx] = u.wr
+                                    } else {
+                                        let new_who = if prev_who == i { i } else { -1 }
+                                        let new_wr = (own_wr.get(idx) ?? false) || u.wr
+                                        own_who[idx] = new_who
+                                        own_wr[idx] = new_wr
+                                        if new_who == -1 && new_wr { meets = true }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if meets { n_meet += 1 } else { n_apart += 1 }
+        let sv = said.get(k + 1) ?? ""
+        if sv == "proved" {
+            n_proved += 1
+            if meets {
+                bad += 1
+                print(f"HOLE proved apart, but rounds meet: {text[k]}")
+            }
+        }
+        if refused.contains(k + 1) {
+            n_refused += 1
+            if !meets {
+                bad += 1
+                print(f"HOLE refused, but no rounds meet: {text[k]}")
+            }
+        }
+    }
+    print(f"{{'apart': {n_apart}, 'proved': {n_proved}, 'meet': {n_meet}, 'refused': {n_refused}}} status {st} | other errors: {other_count} {first_other}")
+    if bad > 0 { exit(1) }
+}

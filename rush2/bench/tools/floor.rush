@@ -1,0 +1,28 @@
+//! What the core allows for the array loops of the suite: builds and runs bench/tools/floor.c.
+//! -mcpu, not -march=armv9: the M4 has SVE only in streaming mode, ordinary code with SVE stops with SIGILL.
+
+fn find_bench_root() -> String {
+    let cwd = env.current_dir()
+    if fs.is_file(path.join(cwd, "implementations.json")) { return cwd }
+    if fs.is_file(path.join(cwd, "bench/implementations.json")) { return path.join(cwd, "bench") }
+    let p = path.parent(cwd)
+    if fs.is_file(path.join(p, "implementations.json")) { return p }
+    cwd
+}
+
+fn main() ! Error {
+    let root = find_bench_root()
+    let build_dir = path.join(root, "build")
+    fs.create_dir(build_dir)?
+    let out = path.join(build_dir, "floor")
+    let src = path.join(root, "tools/floor.c")
+    let c = proc.run("clang", ["-O3", "-mcpu=apple-m4", "-fno-vectorize", "-fno-slp-vectorize", "-o", out, src], check: false)?
+    if c.status != 0 {
+        eprint(c.stderr, end: "")
+        exit(c.status)
+    }
+    let r = proc.run(out, [], check: false)?
+    print(r.stdout, end: "")
+    eprint(r.stderr, end: "")
+    exit(r.status)
+}

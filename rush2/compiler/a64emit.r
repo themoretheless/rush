@@ -547,15 +547,38 @@ fn out_loads(mut c: A64, m: Ir, gap: int) {
     }
 }
 
+// If all table registers of MK_TBLN are already in contiguous physical vector registers v_p0..v_{p0+count-1}
+// and no reloads are pending, return p0 to skip all par_* moves; otherwise -1
+fn tbln_direct(mut c: A64, i: int, gap: int) -> int {
+    if c.out.load.n > 0 { return 0 - 1 }
+    let from = c.p.x[i]
+    let count = c.p.y[i]
+    if count < 2 { return 0 - 1 }
+    let p0 = rg_place(c, c.l.src.d[from], gap)
+    if p0 < 32 || p0 + count > 64 { return 0 - 1 }
+    for q in irange(1, count) {
+        if rg_place(c, c.l.src.d[from + q], gap) != p0 + q { return 0 - 1 }
+    }
+    return p0
+}
+
 fn out_ins(mut c: A64, m: Ir, i: int, s: int, gap: int) {
     if m.dense == 1 && c.p.v[i] >= 0 { if m.ins.pos[c.p.v[i]] != 0 { ints_push(c.out.line, c.out.w.n) ; ints_push(c.out.line, m.ins.pos[c.p.v[i]]) } }
     let f = c.p.f[i]
     let kind = f >> KIND_SHIFT()
+    mut tbl_reg = 0 - 1
     if kind == MK_CALL() {
         let row = c.p.x[i]
         par_list(c, c.c.list.d[row], c.c.count.d[row], gap)
         par_around(c, s, gap, s, gap << 1)
         par_run(c, m)
+    } else if kind == MK_TBLN() {
+        tbl_reg = tbln_direct(c, i, gap)
+        if tbl_reg < 0 {
+            par_list(c, c.p.x[i], c.p.y[i], gap)
+            par_around(c, s, gap, s, gap << 1)
+            par_run(c, m)
+        }
     }
     if c.out.load.n > 0 { out_loads(c, m, gap) }
     if kind == MK_OP() { out_plain(c, i, gap) }
@@ -584,6 +607,10 @@ fn out_ins(mut c: A64, m: Ir, i: int, s: int, gap: int) {
         par_around(c, s, gap, s, gap << 1)
         par_run(c, m)
         out_word(c, c.p.w[i] + (rg(c, c.p.n[i], gap << 2) << 5))
+    }
+    else if kind == MK_TBLN() {
+        let w = if tbl_reg >= 0 { (c.p.w[i] & (0 - 1 - (31 << 5))) + ((tbl_reg - 32) << 5) } else { c.p.w[i] }
+        out_word(c, w + (rg(c, c.p.d[i], gap << 3) & 31) + ((rg(c, c.p.m[i], gap << 2) & 31) << 16))
     }
     else if kind == MK_CHK() { out_check(c, m, i, gap) }
     else if kind == MK_CHKQC() {
@@ -730,6 +757,7 @@ fn out_clobbers(mut c: A64, f: int) {
     while i < c.p.cnt {
         let kind = c.p.f[i] >> KIND_SHIFT() & 255
         if kind == MK_LOADN() || kind == MK_STOREN() { mask = bor(mask, 15 << (32 + (c.p.w[i] & 31))) }
+        if kind == MK_TBLN() { mask = bor(mask, ((1 << (((c.p.w[i] >> 13) & 3) + 1)) - 1) << (32 + ((c.p.w[i] >> 5) & 31))) }
         i += 1
     }
     c.sel.clob.d[f] = mask

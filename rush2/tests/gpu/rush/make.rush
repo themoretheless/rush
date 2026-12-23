@@ -1,0 +1,203 @@
+//! make.rush RUSH TOOL_CUDA OUT
+//! Extracts kernels of the programs in tests/gpu/rush: `rush kernel --target rir` becomes a test case in OUT;
+//! the memory the kernel leaves has to lead to the number the program prints.
+//! Texts for CUDA of all levels go to OUT/texts.cases for ptxi_check, and refused.rush must match refused.txt.
+
+fn hex_f32(xs: [f32]) -> String {
+    mut buf = List<u8>()
+    for x in xs { buf.push_le(x) }
+    hex.encode(buf)
+}
+
+fn hex_i64(xs: [int]) -> String {
+    mut buf = List<u8>()
+    for x in xs { buf.push_le(x) }
+    hex.encode(buf)
+}
+
+fn unpack_f32(data: [u8]) -> List<f64> ! Error {
+    mut r = bytes.Reader(data)
+    mut out = List<f64>()
+    let count = data.len() / 4
+    for _ in 0..count {
+        out.push(f64(r.read_le<f32>()?))
+    }
+    Ok(out)
+}
+
+fn unpack_i64(data: [u8]) -> List<f64> ! Error {
+    mut r = bytes.Reader(data)
+    mut out = List<f64>()
+    let count = data.len() / 8
+    for _ in 0..count {
+        out.push(f64(r.read_le<int>()?))
+    }
+    Ok(out)
+}
+
+fn rep_f32(v: f32, n: int) -> List<f32> {
+    mut out = List<f32>()
+    for _ in 0..n { out.push(v) }
+    out
+}
+
+fn rep_i64(v: int, n: int) -> List<int> {
+    mut out = List<int>()
+    for _ in 0..n { out.push(v) }
+    out
+}
+
+struct MemSpec {
+    fmt: str,
+    count: int,
+    hex_data: String,
+}
+
+struct ProgCase {
+    name: str,
+    gx: int,
+    gy: int,
+    gz: int,
+    mem: List<MemSpec>,
+}
+
+fn compute_answer(name: str, mems: [List<f64>]) -> f64 {
+    match name {
+        "saxpy" => mems[1][99]
+        "mandel" => mems[0].sum()
+        "bodies" => 6.0 * mems[1][21]
+        "planes" => mems[1].sum()
+        _ => f64.NAN
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 3 {
+        eprint("usage: make.rush RUSH TOOL_CUDA OUT")
+        exit(2)
+    }
+    let rush_bin = args[0]
+    let tool = args[1]
+    let out = args[2]
+    let root = env.current_dir()
+    let here = path.join(root, "tests/gpu/rush")
+
+    mut bodies_m1 = List<f32>()
+    for _ in 0..50 {
+        bodies_m1.push(0.0)
+        bodies_m1.push(0.0)
+        bodies_m1.push(2.0)
+    }
+    let cases = [
+        ProgCase(name: "saxpy", gx: 100, gy: 1, gz: 1, mem: [
+            MemSpec(fmt: "f32", count: 100, hex_data: hex_f32(rep_f32(2.0, 100))),
+            MemSpec(fmt: "f32", count: 100, hex_data: hex_f32(rep_f32(1.0, 100))),
+        ]),
+        ProgCase(name: "mandel", gx: 60, gy: 20, gz: 1, mem: [
+            MemSpec(fmt: "i64", count: 1200, hex_data: hex_i64(rep_i64(0, 1200))),
+        ]),
+        ProgCase(name: "bodies", gx: 50, gy: 1, gz: 1, mem: [
+            MemSpec(fmt: "f32", count: 50, hex_data: hex_f32(rep_f32(4.0, 50))),
+            MemSpec(fmt: "f32", count: 150, hex_data: hex_f32(bodies_m1)),
+        ]),
+        ProgCase(name: "planes", gx: 4, gy: 3, gz: 2, mem: [
+            MemSpec(fmt: "i64", count: 7, hex_data: hex_i64([7, 1, 8, 2, 9, 3, 5])),
+            MemSpec(fmt: "i64", count: 24, hex_data: hex_i64(rep_i64(0, 24))),
+        ]),
+    ]
+
+    fs.create_dir(out)?
+    mut bad = 0
+    mut texts = "x\nBODY\n"
+    mut valid_count = 0
+
+    for c in cases {
+        let src = path.join(here, f"{c.name}.rush")
+        let r = proc.run(rush_bin, ["kernel", src, "--target", "rir"], timeout: Duration.from_secs(60), check: false)?
+        if r.status != 0 {
+            eprint(f"{c.name}: {r.stderr}")
+            exit(1)
+        }
+        let after_func = r.stdout.split_once("func @").and_then(|(_, rest)| rest.split_once("("))
+        let fun = match after_func {
+            Some((f, _)) => f
+            None => return Err(Error(f"{c.name}: no func @ found in rir output", Format))
+        }
+        mut head = [f"; {c.name}.rush", f"; kernel @{fun} {c.gx} {c.gy} {c.gz}"]
+        for (i, m) in c.mem.enumerate() {
+            head.push(f"; buf m{i} {m.fmt} {m.count} hex {m.hex_data}")
+        }
+        mut next_place = 0
+        mut body_lines = List<String>()
+        for l in r.stdout.split('\n') {
+            if l.starts_with(";   field ") {
+                let w = l.split_whitespace()
+                if w.len() >= 4 {
+                    let at = w[2]
+                    let what = w[3]
+                    if what.starts_with("address") {
+                        head.push(f"; env {at} ptr m{next_place} 0")
+                        next_place += 1
+                    } else {
+                        let last_count = c.mem[^1].count
+                        head.push(f"; env {at} i64 {last_count}")
+                    }
+                }
+            }
+            if !l.starts_with(";") {
+                body_lines.push(l)
+            }
+        }
+        let rir_path = path.join(out, f"{c.name}.rir")
+        fs.write_text(rir_path, head.join("\n") + "\n" + body_lines.join("\n"))?
+
+        let w = proc.run(tool, ["x", "w", rir_path], timeout: Duration.from_secs(60), check: false)?.stdout
+        let first_block = match w.split_once("\ncase ") {
+            Some((a, _)) => a
+            None => w
+        }
+        mut after_mems = List<List<f64>>()
+        mut mi = 0
+        for l in first_block.split('\n') {
+            if l.starts_with("memory ") {
+                let parts = l.split_whitespace().collect()
+                if parts.count() >= 4 && mi < c.mem.len() {
+                    let raw = hex.decode(parts[3])?
+                    let vals = if c.mem[mi].fmt == "f32" { unpack_f32(raw)? } else { unpack_i64(raw)? }
+                    after_mems.push(vals)
+                    mi += 1
+                }
+            }
+        }
+        let mine = compute_answer(c.name, after_mems)
+        let said = proc.run(rush_bin, [src], timeout: Duration.from_secs(60), check: false)?.stdout.trim()
+        let said_val = f64.parse(said) ?? f64.NAN
+        if !w.contains("failed\n") || said_val != mine {
+            bad += 1
+            print(f"{c.name}: the program prints {said}, its kernel gives {mine}")
+        }
+        let cuda_out = proc.run(rush_bin, ["kernel", src, "--target", "cuda", "--all"], timeout: Duration.from_secs(60), check: false)?.stdout
+        let marked = cuda_out.replace("// rush-ptx", "==! valid\n// rush-ptx")
+        texts += marked
+    }
+    fs.write_text(path.join(out, "texts.cases"), texts)?
+    for l in texts.split('\n') {
+        if l.starts_with("==! valid") { valid_count += 1 }
+    }
+
+    let no = proc.run(rush_bin, ["kernel", path.join(here, "refused.rush"), "--target", "cuda"], timeout: Duration.from_secs(60), check: false)?
+    mut got_msgs = List<String>()
+    for l in no.stderr.trim().split('\n') {
+        if let Some((_, msg)) = l.split_once(": ") {
+            got_msgs.push(msg)
+        }
+    }
+    let want_msgs = fs.read_text(path.join(here, "refused.txt"))?.trim().split('\n').map(|s| String.from(s)).collect()
+    if no.status != 1 || !no.stdout.is_empty() || got_msgs != want_msgs {
+        bad += 1
+        print(f"refused.rush: other messages\n{no.stderr}")
+    }
+    print(f"programs: {cases.len()} kernels give what the program prints, {valid_count} texts, {bad} wrong")
+    if bad > 0 { exit(1) }
+}

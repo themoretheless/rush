@@ -1,0 +1,227 @@
+//! Ports of tests/integers.py, tests/sums.py, and tests/workers.py.
+
+struct IntCase {
+    name: str,
+    before: str,
+    body: str,
+    want: str,
+    any_ok: bool,
+}
+
+fn integer_cases() -> List<IntCase> {
+    let hash_src = """fn hash(data: [u8]) -> u64 {
+    mut h = 5381
+    for b in data { h = h *% 33 ^ b }
+    h
+}
+"""
+    List.from([
+        IntCase("let: a name for the number", "", "let m = 0x5555555555555555; mut x: u64 = 0xffffffffffffffff; x &= m; print(x)", "6148914691236517205", false),
+        IntCase("let: beside a float", "", "let k = 3; let f: f32 = 0.5; print(f * k)", "1.5", false),
+        IntCase("mut: an int from its first line", "", "mut h = 0; let x: u64 = 1; h ^= x; print(h)", "mistake", false),
+        IntCase("mut: a part of a value is an int", "", "let (a, b) = (0, 1); let x: u64 = 1; print(a ^ x)", "mistake", false),
+        IntCase("mut 0.0: the first float is an f32", "", "let x: [f32] = [0.1, 0.2, 0.3]; mut s = 0.0; for e in x { s += e }; print(s)", "0.6", false),
+        IntCase("mut 0.0: the first float is an f64", "", "let x: [f64] = [0.1, 0.2, 0.3]; mut s = 0.0; for e in x { s += e }; print(s)", "0.6000000000000001", false),
+        IntCase("an int for a u64, it fits", hash_src, "print(hash(\"ten letter\".bytes()))", "", true),
+        IntCase("an int for a u64, it does not fit", hash_src, "print(hash(\"eleven char\".bytes()))", "trap", false),
+        IntCase("a constant that does not fit", "", "let b: u8 = 300; print(b)", "mistake", false),
+        IntCase("all values fit", "fn f(x: u8) -> u32 { x }", "print(f(200))", "200", false),
+        IntCase("not all values fit", "fn f(x: u32) -> u8 { x }", "print(f(200))", "mistake", false),
+        IntCase("a signed one for a u64", "fn f(x: i32) -> u64 { x }", "print(f(200))", "mistake", false),
+        IntCase("an f64 for an f32", "fn f(x: f64) -> f32 { x }", "print(f(0.5))", "mistake", false),
+        IntCase("an integer for a float", "fn f(x: int) -> f32 { x }", "print(f(7))", "7.0", false),
+        IntCase("a char constant for a u8", "", "let b: u8 = 'a'; print(b)", "97", false),
+        IntCase("a char constant above 127 for a u8", "", "let b: u8 = '\\u{e9}'; print(b)", "mistake", false),
+        IntCase("a char for an int", "fn f(c: char) -> int { c }", "print(f('a'))", "97", false),
+        IntCase("a char for a u8", "fn f(c: char) -> u8 { c }", "print(f('a'))", "mistake", false),
+        IntCase("a char counts as its number", "", "print('0' + 3)", "51", false),
+        IntCase("a char beside -%", "", "let t: [u8] = [51, 52]; print(t[0] -% '0')", "mistake", false),
+        IntCase("small integers become an int", "", "let a: u8 = 200; print(a + a)", "400", false),
+        IntCase("the type that holds both", "", "let a: u8 = 255; let b: u16 = 65535; print(a +% b)", "254", false),
+        IntCase("no type holds both", "", "let a: u8 = 1; let b: i8 = 1; print(a +% b)", "mistake", false),
+        IntCase("a u64 with an int", "", "let a: u64 = 1; let b = [1][0]; print(a + b)", "mistake", false),
+        IntCase("the elements of a list are ints", "", "let xs = [1, 2]; let a: u64 = 1; print(a + xs[0])", "mistake", false),
+        IntCase("[0; n] has ints", "", "mut xs = [0; 3]; let a: u64 = 1; xs[1] = a; print(xs[1])", "mistake", false),
+        IntCase("[0; n] where another type is wanted", "", "mut xs: [u64; 3] = [0; 3]; let a: u64 = 1; xs[1] = a; print(xs[1])", "1", false),
+        IntCase("a list where another type is wanted", "fn f(xs: [u64]) -> u64 { xs[1] }", "print(f([1, 0xffffffffffffffff]))", "18446744073709551615", false),
+        IntCase("Some of a constant is an int", "", "let a: u64 = 1; print(a + (Some(1) ?? 2))", "mistake", false),
+        IntCase("Some where another type is wanted", "fn f(x: u64?) -> u64 { x ?? 7 }", "print(f(Some(1)) + f(None))", "8", false),
+        IntCase("constants beside an f32 in a list", "", "let x: f32 = 0.5; let xs = [1, x]; print(xs[0] + xs[1])", "1.5", false),
+        IntCase("the type of the left side", "", "let a: u8 = 129; let b: u64 = 1; print(a << b)", "2", false),
+        IntCase("op= goes back, it fits", "", "mut a: u32 = 1; let b: u64 = 6; a ^= b; print(a)", "7", false),
+        IntCase("op= goes back, it does not fit", "", "mut a: u32 = 1; let b: u64 = 5000000000; a ^= b; print(a)", "trap", false),
+        IntCase("op= of a small one", "", "mut a: u8 = 250; for _ in 0..6 { a += 1 }; print(a)", "trap", false),
+    ])
+}
+
+pub fn run_integers_test(verbose: bool) -> int ! Error {
+    let cases = integer_cases()
+    mut bad = 0
+    for (i, c) in cases.enumerate() {
+        let body_lines = c.body.replace("; ", "\n    ")
+        let src = f"{c.before}\nfn main() {{\n    {body_lines}\n}}\n"
+        let (ok, out, _) = run_source(src, f"case{i}.rush", List<String>(), "")
+        mut good = false
+        mut got = String.from(out.trim())
+        if c.any_ok {
+            good = ok
+        } else if c.want == "trap" || c.want == "mistake" {
+            // out has format "caseN.rush:line: kind: msg"
+            let parts = out.split(": ").collect()
+            let got_kind = if parts.len() >= 2 { parts[1] } else { "" }
+            good = !ok && got_kind == c.want
+            got = out
+        } else {
+            good = ok && got == c.want
+        }
+        if !good { bad += 1 }
+        if !good || verbose {
+            let tag = if good { "ok   " } else { "WRONG" }
+            let suffix = if good { String.new() } else { String.from(f", not {c.want}") }
+            print(f"{tag} {c.name}: {got}{suffix}")
+        }
+    }
+    print(f"{cases.len()} cases, {bad} wrong")
+    if bad > 0 { 1 } else { 0 }
+}
+
+fn find_spec_06(start_dir: str) -> str? {
+    mut cur = start_dir
+    for _ in 0..8 {
+        let cand = path.join(path.join(cur, "spec"), "06-parallel-data.md")
+        if fs.is_file(cand) { return Some(cand) }
+        let p = path.parent(cur)
+        if p == cur { break }
+        cur = p
+    }
+    None
+}
+
+fn extract_definition(spec_path: str) -> (String, String) ! Error {
+    let text = fs.read_text(spec_path)?
+    let at = match text.find("fn add_up(") { Some(i) => i, None => return Err(Error(text: "fn add_up( not found in spec")) }
+    let tail = text.slice(at)
+    let end = match tail.find("```") { Some(i) => i, None => tail.len() }
+    let def_src = tail.slice(0, end)
+    let rx = Regex.new("x\\.len\\(\\) < (\\d+)")?
+    let short_s = match rx.find(def_src) {
+        Some(m) => match m.groups[0] { Some(g) => String.from(g), None => String.from("16") },
+        None => String.from("16"),
+    }
+    Ok((String.from(def_src), short_s))
+}
+
+pub fn run_sums_test(meaning_dir: str, lengths_arg: [str]) -> int ! Error {
+    let spec_path = match find_spec_06(meaning_dir) {
+        Some(p) => p,
+        None => return Err(Error(text: "spec/06-parallel-data.md not found")),
+    }
+    let (def_text, short_s) = extract_definition(spec_path)?
+    let tmpl_path = path.join(path.join(meaning_dir, "tests"), "sums.rush")
+    let tmpl = fs.read_text(tmpl_path)?
+    mut lengths = List<int>()
+    if lengths_arg.is_empty() {
+        for x in 0..71 { lengths.push(x) }
+        for x in [95, 96, 97, 111, 112, 113, 447, 448, 449, 1000, 16383, 16384, 16385, 16420, 40000] {
+            lengths.push(x)
+        }
+    } else {
+        for a in lengths_arg { lengths.push(int.parse(a)?) }
+    }
+    mut bad = 0
+    mut total = 0
+    let def_num = def_text.replace("f32", "Num")
+    for kind_name in ["f32", "f64"] {
+        let bits_name = if kind_name == "f32" { "u32" } else { "u64" }
+        for n in lengths {
+            total += 1
+            let src = tmpl
+                .replace("\nDEFINITION\n", f"\n{def_num}\n")
+                .replace("SHORT", short_s)
+                .replace("Num", kind_name)
+                .replace("Bits", bits_name)
+            let (ok, out, _) = run_source(src, f"sums_{kind_name}_{n}.rush", List.from([f"{n}"]), "")
+            if !ok || out.trim() != "done" {
+                bad += 1
+                if bad <= 5 {
+                    print(f"{kind_name}, {n} elements: {out}")
+                }
+            }
+        }
+    }
+    print(f"{total} runs, {bad} with differences")
+    if bad > 0 { 1 } else { 0 }
+}
+
+pub fn run_workers_test(rush_bin: str, main_rush: str) -> int ! Error {
+    mut bad = 0
+    // 1. Quick jobs in order
+    let quick_jobs = (0..50).collect()
+    let quick_out = run_inline(quick_jobs, |x: int| x * x, 2)
+    mut quick_ok = quick_out.len() == 50
+    for i in 0..50 {
+        if quick_out[i] != i * i { quick_ok = false }
+    }
+    print(f"{"quick jobs in their order":<50} {if quick_ok { "ok" } else { "FAILED" }}")
+    if !quick_ok { bad += 1 }
+
+    // 2. Job without end (timeout kills subprocess group)
+    let busy_cmd = List.from([JobCmd(
+        program: String.from(rush_bin),
+        args: List.from([String.from(main_rush), String.from("worker-busy")]),
+        label: String.from("busy"),
+    )])
+    let busy_res = run_jobs(busy_cmd, 2.0, 2)
+    let busy_ok = !busy_res.is_empty() && busy_res[0].timed_out
+    print(f"{"a job without end":<50} {if busy_ok { "ok, killed after timeout" } else { f"FAILED: {busy_res[0].error}" }}")
+    if !busy_ok { bad += 1 }
+
+    // 3. Deadlock / stalled job (timeout kills it)
+    let dl_cmd = List.from([JobCmd(
+        program: String.from(rush_bin),
+        args: List.from([String.from(main_rush), String.from("worker-deadlock")]),
+        label: String.from("deadlock"),
+    )])
+    let dl_res = run_jobs(dl_cmd, 2.0, 2)
+    let dl_ok = !dl_res.is_empty() && dl_res[0].timed_out
+    print(f"{"tasks that wait for each other":<50} {if dl_ok { "ok, killed after timeout" } else { f"FAILED: {dl_res[0].error}" }}")
+    if !dl_ok { bad += 1 }
+
+    // 4. Failing job reports non-zero status
+    let fail_cmd = List.from([
+        JobCmd(program: String.from(rush_bin), args: List.from([String.from(main_rush), String.from("worker-fail")]), label: String.from("f0")),
+        JobCmd(program: String.from(rush_bin), args: List.from([String.from(main_rush), String.from("worker-fail")]), label: String.from("f1")),
+    ])
+    let fail_res = run_jobs(fail_cmd, 10.0, 2)
+    let fail_ok = fail_res.len() == 2 && !fail_res[0].ok && !fail_res[1].ok && !fail_res[0].timed_out
+    print(f"{"a mistake in a job":<50} {if fail_ok { "ok" } else { "FAILED" }}")
+    if !fail_ok { bad += 1 }
+
+    // 5. Subprocess kill cleans up running worker
+    let child = proc.spawn(rush_bin, [main_rush, "worker-busy"])?
+    time.sleep(Duration.from_millis(300))
+    child.kill()
+    let st = child.wait()?
+    let kill_ok = st > 128
+    print(f"{"the caller kills a busy worker":<50} {if kill_ok { f"ok, status {st}" } else { f"FAILED: status {st}" }}")
+    if !kill_ok { bad += 1 }
+
+    // 6. Parallel quick subprocesses keep order
+    mut pcmds = List<JobCmd>()
+    for i in 0..4 {
+        pcmds.push(JobCmd(
+            program: String.from(rush_bin),
+            args: List.from([String.from(main_rush), String.from("worker-square"), f"{i}"]),
+            label: f"sq-{i}",
+        ))
+    }
+    let pres = run_jobs(pcmds, 10.0, 2)
+    mut p_ok = pres.len() == 4
+    for i in 0..4 {
+        if !pres[i].ok || pres[i].stdout.trim() != f"{i * i}" { p_ok = false }
+    }
+    print(f"{"parallel worker processes keep order":<50} {if p_ok { "ok" } else { "FAILED" }}")
+    if !p_ok { bad += 1 }
+
+    if bad > 0 { 1 } else { 0 }
+}

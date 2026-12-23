@@ -60,10 +60,10 @@ LLVM, системного ассемблера и компоновщика в �
 
 ## Сборка и запуск
 
-Нужны macOS на Apple Silicon, git, make, clang из Command Line Tools и python3. Компилятор пока собирает исправленный Rush 1: сценарий берёт его из истории этого репозитория (коммит 3515673) и накладывает `tools/seed/seed.patch`. В папке `rush2`:
+Нужны macOS на Apple Silicon, git, make и clang из Command Line Tools. Компилятор собирает исправленный Rush 1 из истории этого репозитория (коммит 3515673) с патчем `tools/seed/seed.patch`. В папке `rush2`:
 
 ```bash
-sh make.sh
+NODBG=1 make rush
 ```
 
 ```bash
@@ -74,7 +74,7 @@ sh make.sh
 ./build/rush mcp install
 ```
 
-Другие команды: `rush check`, `test`, `build`, `fmt`, `fix`, `asm`. Ключ `-m` включает анализ памяти: быстрее и меньше памяти, но последняя сверка перед тем, как сделать его обычным режимом, не закончена. Программа останавливается, когда берёт больше 3 ГиБ; меньший предел задаёт `RUSH_MEMORY_MB`. Подключение к моделям: [13-mcp-start.md](13-mcp-start.md).
+Другие команды: `rush check [--contracts]`, `test`, `build`, `fmt`, `fix`, `asm`, `prove [--all] [--json]`, `rights [--json]`, `audit [--all] [--json]`, `contracts lock`. При запуске доступны `--sandbox` (ядровой Seatbelt macOS), `--rights-file` (гранты из `~/.config/rush/rights.toml`), `-p` (убрать доказанные проверки), `--paranoid` (оставить доказанные и поймать ошибку прувера), `--no-proof-cache`. Ключ `-m` включён по умолчанию. Программа останавливается, когда берёт больше 3 ГиБ; меньший предел задаёт `RUSH_MEMORY_MB`. Подключение к моделям: [13-mcp-start.md](13-mcp-start.md).
 
 ## Состояние частей
 

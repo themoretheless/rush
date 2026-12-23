@@ -1,0 +1,130 @@
+//! llm.rush: tensors, training, model files, tokens and language models:
+//! std/{tensor,nn,weights,gguf,safetensors,token,tools,llm,eval}.rush.
+//! The tests and examples inside of the modules, then the programs of tests/std/llm.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/std/llm")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn run_one(root: str, out_dir: str, name: str, cmd: [str], extra_env: [str]) -> (String, bool, String) ! Error {
+    mut full = List<str>()
+    for e in extra_env { full.push(e) }
+    full.push("nice")
+    full.push("-n")
+    full.push("15")
+    for c in cmd { full.push(c) }
+    let (ok, txt) = match proc.run("env", full, dir: root, timeout: Duration.from_secs(300), check: false) {
+        Ok(r) => (r.status == 0, r.stdout + r.stderr)
+        Err(_) => (false, "timeout\n")
+    }
+    fs.write_text(path.join(out_dir, f"{name}.txt"), txt)?
+    Ok((name, ok, txt))
+}
+
+fn run_modules(root: str, out_dir: str, rush: str, mods: [String], extra_env: [str], use_rush_run: bool) -> (List<String>, int) ! Error {
+    mut failed = List<String>()
+    mut examples = 0
+    let re_ex = Regex.new("([0-9]+) examples|examples: ([0-9]+)")?
+    for m in mods {
+        if use_rush_run {
+            let (nm, ok, txt) = run_one(root, out_dir, f"module-{m}", [rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/libtest.rush", m], extra_env)?
+            if !ok { failed.push(nm) }
+            for mt in re_ex.find_all(txt) {
+                match mt.groups[0] { Some(g) => { examples += int.parse(g) ?? 0 }, None => {} }
+                match mt.groups[1] { Some(g) => { examples += int.parse(g) ?? 0 }, None => {} }
+            }
+        } else {
+            let (tnm, tok, _) = run_one(root, out_dir, f"test-{m}", [rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/onmodel.rush", "test", f"std/{m}.rush", "--time", "300"], extra_env)?
+            if !tok { failed.push(tnm) }
+            let (enm, eok, txt) = run_one(root, out_dir, f"module-{m}", [rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/onmodel.rush", "examples", m, "--time", "300"], extra_env)?
+            if !eok { failed.push(enm) }
+            for mt in re_ex.find_all(txt) {
+                match mt.groups[0] { Some(g) => { examples += int.parse(g) ?? 0 }, None => {} }
+                match mt.groups[1] { Some(g) => { examples += int.parse(g) ?? 0 }, None => {} }
+            }
+        }
+    }
+    Ok((failed, examples))
+}
+
+fn run_programs(root: str, out_dir: str, rush: str, extra_env: [str]) -> (List<String>, List<String>) ! Error {
+    mut failed = List<String>()
+    mut said = List<String>()
+    let llm_dir = path.join(root, "tests/std/llm")
+    mut scripts = List<String>()
+    for e in fs.read_dir(llm_dir)? {
+        if !e.is_dir && e.name.ends_with(".rush") && e.name != "common.rush" && e.name != "chain.rush" { scripts.push(e.name) }
+    }
+    scripts.sort()
+    for fn_name in scripts {
+        let nm = fn_name[..fn_name.len() - 5]
+        let (_, ok, txt) = run_one(root, out_dir, nm, [rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(llm_dir, fn_name)], extra_env)?
+        if !ok { failed.push(nm) }
+        let ls = txt.trim_end().split('\n')
+        if !ls.is_empty() && !ls[^1].is_empty() { said.push(ls[^1]) }
+    }
+    Ok((failed, said))
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let out_dir = path.join(root, "build/llm")
+    if fs.exists(out_dir) {
+        for e in fs.read_dir(out_dir)? {
+            if !e.is_dir && e.name.ends_with(".txt") { _ = fs.remove(e.path) }
+        }
+    }
+    fs.create_dir(out_dir)?
+
+    let raw_rush = env.get("RUSH") ?? path.join(root, "build/rush")
+    let rush = if path.is_absolute(raw_rush) { raw_rush } else { path.join(root, raw_rush) }
+    let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
+    let model = !(env.get("MODEL") ?? "").is_empty()
+    let use_rush_run = !model && fs.is_file(rush)
+    mut extra_env: List<str> = [f"RUSH={rush}", f"RUSH_MEMORY_MB={mem}"]
+    if use_rush_run { extra_env.push(f"RUSH_RUN={rush} run {{}}") }
+
+    let raw_mods = env.get("MODULES") ?? "tensor nn weights gguf safetensors jinja token tools llm eval"
+    mut mods = List<String>()
+    for m in raw_mods.split_whitespace() {
+        if fs.is_file(path.join(root, f"std/{m}.rush")) { mods.push(m) }
+    }
+
+    let ta = spawn run_modules(root, out_dir, rush, mods, extra_env, use_rush_run)
+    let tb = spawn run_programs(root, out_dir, rush, extra_env)
+    let (f_mods, examples) = ta.join()?
+    let (f_progs, said) = tb.join()?
+
+    mut all_failed = List<String>()
+    for x in f_mods { all_failed.push(x) }
+    for x in f_progs { all_failed.push(x) }
+    if !all_failed.is_empty() {
+        all_failed.sort()
+        for nm in all_failed {
+            print(f"== {nm}")
+            let txt = fs.read_text(path.join(out_dir, f"{nm}.txt"))?
+            let ls = txt.trim_end().split('\n')
+            for i in (ls.len() - 12).max(0)..ls.len() {
+                let l = ls[i]
+                print(if l.len() > 300 { l[..300] } else { l })
+            }
+        }
+        print(f"llm: FAILED: {all_failed.join(" ")}")
+        exit(1)
+    }
+    print(f"llm: {mods.len()} modules, {examples} examples; {said.join(" ")}")
+    if (env.get("KEEP") ?? "").is_empty() { _ = fs.remove(out_dir, all: true) }
+}

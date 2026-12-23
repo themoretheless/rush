@@ -1,0 +1,185 @@
+//! apng.rush FILE COUNT FPS — reads an animated PNG by its specification and prints the MD5 hash of each frame.
+//! Every chunk checksum, sequence number and frame header must match.
+
+fn md5_hex(data: [u8]) -> String {
+    let shifts: [u32] = [
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+        5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    ]
+    let k: [u32] = [
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+    ]
+    mut msg = List.from(data)
+    let bit_len = u64(data.len()) * 8
+    msg.push(0x80)
+    while msg.len() % 64 != 56 { msg.push(0) }
+    msg.push_le(bit_len)
+
+    mut a0: u32 = 0x67452301
+    mut b0: u32 = 0xefcdab89
+    mut c0: u32 = 0x98badcfe
+    mut d0: u32 = 0x10325476
+
+    mut off = 0
+    while off < msg.len() {
+        mut m: [u32; 16] = [0; 16]
+        for i in 0..16 {
+            mut r = bytes.Reader(msg[off + 4 * i..])
+            m[i] = r.read_le<u32>().unwrap()
+        }
+        mut a = a0
+        mut b = b0
+        mut c = c0
+        mut d = d0
+        for i in 0..64 {
+            mut f: u32 = 0
+            mut g = 0
+            if i < 16 {
+                f = (b & c) | ((b ^ 0xffffffff) & d)
+                g = i
+            } else if i < 32 {
+                f = (d & b) | ((d ^ 0xffffffff) & c)
+                g = (5 * i + 1) % 16
+            } else if i < 48 {
+                f = b ^ c ^ d
+                g = (3 * i + 5) % 16
+            } else {
+                f = c ^ (b | (d ^ 0xffffffff))
+                g = (7 * i) % 16
+            }
+            let tmp = d
+            d = c
+            c = b
+            let s = shifts[i]
+            let x = a +% f +% k[i] +% m[g]
+            b = b +% ((x << s) | (x >> (32 - s)))
+            a = tmp
+        }
+        a0 = a0 +% a
+        b0 = b0 +% b
+        c0 = c0 +% c
+        d0 = d0 +% d
+        off += 64
+    }
+    mut out: List<u8> = []
+    out.push_le(a0)
+    out.push_le(b0)
+    out.push_le(c0)
+    out.push_le(d0)
+    hex.encode(out)
+}
+
+fn paeth(a: int, b: int, c: int) -> int {
+    let p = a + b - c
+    let pa = (p - a).abs()
+    let pb = (p - b).abs()
+    let pc = (p - c).abs()
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 3 {
+        eprint("usage: apng.rush FILE COUNT FPS")
+        exit(2)
+    }
+    let d = fs.read_bytes(args[0])?
+    let want_count = int.parse(args[1])?
+    let want_fps = int.parse(args[2])?
+    let sig: [u8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    assert d.len() >= 8 && d[0..8] == sig, "PNG signature"
+    mut i = 8
+    mut seq: u32 = 0
+    mut frames: List<List<u8>> = []
+    mut names: List<String> = []
+    mut w = 0
+    mut h = 0
+    mut px = 0
+    mut count = 0
+    mut plays = 0
+    while i < d.len() {
+        mut rh = bytes.Reader(d[i..i + 8])
+        let n = int(rh.read_be<u32>()?)
+        let k_bytes = d[i + 4..i + 8]
+        let k = str.from_utf8(k_bytes) ?? ""
+        let b = d[i + 8..i + 8 + n]
+        mut rc = bytes.Reader(d[i + 8 + n..i + 12 + n])
+        let got_crc = rc.read_be<u32>()?
+        assert got_crc == checksum.crc32(d[i + 4..i + 8 + n]), "checksum"
+        i += 12 + n
+        names.push(String.from(k))
+        if k == "IHDR" {
+            mut r = bytes.Reader(b)
+            w = int(r.read_be<u32>()?)
+            h = int(r.read_be<u32>()?)
+            let _bits = r.read_be<u8>()?
+            let kind = int(r.read_be<u8>()?)
+            px = if kind == 2 { 3 } else { 4 }
+        } else if k == "acTL" {
+            mut r = bytes.Reader(b)
+            count = int(r.read_be<u32>()?)
+            plays = int(r.read_be<u32>()?)
+        } else if k == "fcTL" {
+            mut r = bytes.Reader(b)
+            let s = r.read_be<u32>()?
+            let fw = int(r.read_be<u32>()?)
+            let fh = int(r.read_be<u32>()?)
+            let x = int(r.read_be<u32>()?)
+            let y = int(r.read_be<u32>()?)
+            let num = int(r.read_be<u16>()?)
+            let den = int(r.read_be<u16>()?)
+            let dispose = int(r.read_be<u8>()?)
+            let blend = int(r.read_be<u8>()?)
+            assert s == seq && fw == w && fh == h && x == 0 && y == 0 && num == 1 && den == want_fps && dispose == 0 && blend == 0, "fcTL"
+            seq += 1
+            frames.push([])
+        } else if k == "IDAT" {
+            assert frames.len() == 1, "IDAT frame count"
+            frames[^1].extend(b)
+        } else if k == "fdAT" {
+            mut r = bytes.Reader(b)
+            let s = r.read_be<u32>()?
+            assert s == seq && frames.len() > 1, "fdAT sequence"
+            seq += 1
+            frames[^1].extend(b[4..])
+        }
+    }
+    assert names.len() >= 3 && names[0] == "IHDR" && names[1] == "acTL" && names[^1] == "IEND", "chunk order"
+    assert count == frames.len() && count == want_count && plays == 0, "frame count/plays"
+    for f in frames {
+        let raw = zlib.decompress(f)?
+        let l = w * px
+        assert raw.len() == h * (l + 1), "decompressed length"
+        mut up: List<u8> = List.from([u8(0); l])
+        mut out: List<u8> = []
+        for y in 0..h {
+            let t = int(raw[y * (l + 1)])
+            mut row = List.from(raw[y * (l + 1) + 1..(y + 1) * (l + 1)])
+            for x in 0..l {
+                let a = if x >= px { int(row[x - px]) } else { 0 }
+                let bv = int(up[x])
+                let c = if x >= px { int(up[x - px]) } else { 0 }
+                let pred = match t {
+                    0 => 0
+                    1 => a
+                    2 => bv
+                    3 => (a + bv) / 2
+                    _ => paeth(a, bv, c)
+                }
+                row[x] = u8.wrapping(int(row[x]) + pred)
+            }
+            out.extend(row)
+            up = row
+        }
+        print(md5_hex(out))
+    }
+}

@@ -1,0 +1,445 @@
+//! Every order of steps of the ring in runtime/arm64/ring.S with the way of send and recv in std/core/task.rush, for a few tasks.
+//!
+//!   tests/rt/ring_model.rush                   some seconds
+//!   tests/rt/ring_model.rush 2 1 2 1,1 0,1     places, capacity, takers, values of each sender, 1 = asked to end
+
+const GIVE = 0
+const TAKE = 1
+
+const A_BEGIN = 0
+const A_DONE = 1
+const A_COUNTER = 2
+const A_LOOK = 3
+const A_END = 4
+const A_OVER = 5
+const A_COUNT = 6
+const A_MARK = 7
+const A_SLEEP = 8
+const A_ASLEEP = 9
+const A_LEAVE = 10
+const A_LEAVE_SIGNAL = 11
+const A_LEAVE_WAKE = 12
+const A_CLAIM = 13
+const A_TURN = 14
+const A_OTHERS = 15
+const A_ASK = 16
+const A_COMPARE = 17
+const A_SIGNAL = 18
+const A_WAKE = 19
+const A_LAST = 20
+const A_CLOSE = 21
+const A_CLOSE_SIGNAL = 22
+const A_CLOSE_WAKE = 23
+
+struct RTask {
+    side: int,
+    at: int,
+    left: int,
+    n: int,
+    bit: int,
+    counted: int,
+    saw: int,
+    wakes: int,
+    got: int,
+    ends: int,
+}
+
+struct Words {
+    comes: int,
+    comes_bit: int,
+    goes: int,
+    goes_bit: int,
+    shut: int,
+    turns: List<int>,
+    waits0: int,
+    waits1: int,
+    open_: int,
+}
+
+struct RState {
+    w: Words,
+    ts: List<RTask>,
+}
+
+fn task_less(a: RTask, b: RTask) -> bool {
+    if a.side != b.side { return a.side < b.side }
+    if a.at != b.at { return a.at < b.at }
+    if a.left != b.left { return a.left < b.left }
+    if a.n != b.n { return a.n < b.n }
+    if a.bit != b.bit { return a.bit < b.bit }
+    if a.counted != b.counted { return a.counted < b.counted }
+    if a.saw != b.saw { return a.saw < b.saw }
+    if a.wakes != b.wakes { return a.wakes < b.wakes }
+    if a.got != b.got { return a.got < b.got }
+    a.ends < b.ends
+}
+
+fn sort_tasks(mut ts: List<RTask>) {
+    ts.sort_by(|a, b| task_less(a, b))
+}
+
+fn state_key(s: RState) -> List<int> {
+    mut k = List<int>()
+    k.push(s.w.comes)
+    k.push(s.w.comes_bit)
+    k.push(s.w.goes)
+    k.push(s.w.goes_bit)
+    k.push(s.w.shut)
+    k.push(s.w.waits0)
+    k.push(s.w.waits1)
+    k.push(s.w.open_)
+    for t in s.w.turns { k.push(t) }
+    for t in s.ts {
+        k.push(t.side)
+        k.push(t.at)
+        k.push(t.left)
+        k.push(t.n)
+        k.push(t.bit)
+        k.push(t.counted)
+        k.push(t.saw)
+        k.push(t.wakes)
+        k.push(t.got)
+        k.push(t.ends)
+    }
+    k
+}
+
+fn rise(t: RTask) -> RTask {
+    RTask(side: t.side, at: A_BEGIN, left: t.left, n: 0, bit: 0, counted: t.counted, saw: 0, wakes: 0, got: t.got, ends: t.ends)
+}
+
+fn emit(
+    mut out: List<RState>,
+    ts: [RTask], i: int, me: RTask, w: Words,
+    woken: int, all_: bool, sig: int,
+) {
+    mut new_ts = ts.copy()
+    let m = if me.at == A_BEGIN || me.at == A_DONE {
+        RTask(side: me.side, at: me.at, left: me.left, n: 0, bit: 0, counted: me.counted, saw: 0, wakes: 0, got: me.got, ends: me.ends)
+    } else {
+        me
+    }
+    new_ts[i] = m
+    if sig >= 0 {
+        for k in 0..new_ts.len() {
+            if new_ts[k].side == sig {
+                let tk = new_ts[k]
+                new_ts[k] = RTask(side: tk.side, at: tk.at, left: tk.left, n: tk.n, bit: tk.bit, counted: tk.counted, saw: 0, wakes: tk.wakes, got: tk.got, ends: tk.ends)
+            }
+        }
+    }
+    mut sleepers = List<int>()
+    if woken >= 0 {
+        for k in 0..new_ts.len() {
+            if new_ts[k].at == A_ASLEEP && new_ts[k].side == woken {
+                sleepers.push(k)
+            }
+        }
+    }
+    if sleepers.is_empty() {
+        sort_tasks(mut new_ts)
+        out.push(RState(w: w, ts: new_ts))
+    } else if all_ {
+        for k in sleepers { new_ts[k] = rise(new_ts[k]) }
+        sort_tasks(mut new_ts)
+        out.push(RState(w: w, ts: new_ts))
+    } else {
+        for k in sleepers {
+            mut c = new_ts.copy()
+            c[k] = rise(c[k])
+            sort_tasks(mut c)
+            out.push(RState(w: w, ts: c))
+        }
+    }
+}
+
+fn add_wait(w: Words, side: int, delta: int) -> Words {
+    if side == 0 {
+        Words(comes: w.comes, comes_bit: w.comes_bit, goes: w.goes, goes_bit: w.goes_bit, shut: w.shut, turns: w.turns, waits0: w.waits0 + delta, waits1: w.waits1, open_: w.open_)
+    } else {
+        Words(comes: w.comes, comes_bit: w.comes_bit, goes: w.goes, goes_bit: w.goes_bit, shut: w.shut, turns: w.turns, waits0: w.waits0, waits1: w.waits1 + delta, open_: w.open_)
+    }
+}
+
+fn waits_of(w: Words, side: int) -> int { if side == 0 { w.waits0 } else { w.waits1 } }
+
+fn step_task(s: RState, i: int, places: int, most: int, mut out: List<RState>) {
+    let w = s.w
+    let t = s.ts[i]
+    let side = t.side
+    let left = t.left
+    let n = t.n
+    let bit = t.bit
+    let counted = t.counted
+    let saw = t.saw
+    let wakes = t.wakes
+    let got = t.got
+    let ends = t.ends
+
+    match t.at {
+        A_BEGIN => {
+            if side == GIVE && left == 0 {
+                emit(mut out, s.ts, i, RTask(side, A_LAST, left, n, bit, counted, saw, wakes, got, ends), w, -1, false, -1)
+            } else if left < 0 {
+                emit(mut out, s.ts, i, RTask(side, A_DONE, left, n, bit, counted, saw, wakes, got, ends), w, -1, false, -1)
+            } else {
+                emit(mut out, s.ts, i, RTask(side, A_COUNTER, left, n, bit, counted, 1, 0, got, ends), w, -1, false, -1)
+            }
+        }
+        A_COUNTER => {
+            if side == GIVE {
+                emit(mut out, s.ts, i, RTask(side, A_LOOK, left, w.comes, w.comes_bit, counted, saw, wakes, got, ends), w, -1, false, -1)
+            } else {
+                emit(mut out, s.ts, i, RTask(side, A_LOOK, left, w.goes, w.goes_bit, counted, saw, wakes, got, ends), w, -1, false, -1)
+            }
+        }
+        A_LOOK => {
+            let turn = w.turns[n % places]
+            mut ready = false
+            mut late = false
+            if side == GIVE {
+                let prev = ((n - most) % places + places) % places
+                ready = turn == n && w.turns[prev] >= n - most + places
+                late = turn > n
+            } else {
+                ready = turn == n + 1
+                late = turn > n + 1
+            }
+            let next_at = if ready {
+                A_CLAIM
+            } else if late {
+                A_COUNTER
+            } else if side == TAKE {
+                A_END
+            } else if counted != 0 {
+                A_MARK
+            } else {
+                A_COUNT
+            }
+            emit(mut out, s.ts, i, RTask(side, next_at, left, n, bit, counted, saw, wakes, got, ends), w, -1, false, -1)
+        }
+        A_END => {
+            let next_at = if w.shut != 0 && w.comes == n {
+                if counted != 0 { A_OVER } else { A_DONE }
+            } else if counted != 0 {
+                A_MARK
+            } else {
+                A_COUNT
+            }
+            emit(mut out, s.ts, i, RTask(side, next_at, left, n, bit, counted, saw, wakes, got, ends), w, -1, false, -1)
+        }
+        A_OVER => {
+            emit(mut out, s.ts, i, RTask(side, A_DONE, left, n, bit, 0, saw, wakes, got, ends), add_wait(w, side, -1), -1, false, -1)
+        }
+        A_COUNT => {
+            emit(mut out, s.ts, i, RTask(side, A_COUNTER, left, n, bit, 1, saw, wakes, got, ends), add_wait(w, side, 1), -1, false, -1)
+        }
+        A_MARK => {
+            if side == GIVE {
+                let next_at = if w.goes <= n - most { A_SLEEP } else { A_BEGIN }
+                let nw = Words(w.comes, w.comes_bit, w.goes, 1, w.shut, w.turns, w.waits0, w.waits1, w.open_)
+                emit(mut out, s.ts, i, RTask(side, next_at, left, n, bit, counted, saw, wakes, got, ends), nw, -1, false, -1)
+            } else {
+                let next_at = if w.comes > n { A_BEGIN } else if w.shut != 0 { A_OVER } else { A_SLEEP }
+                let nw = Words(w.comes, 1, w.goes, w.goes_bit, w.shut, w.turns, w.waits0, w.waits1, w.open_)
+                emit(mut out, s.ts, i, RTask(side, next_at, left, n, bit, counted, saw, wakes, got, ends), nw, -1, false, -1)
+            }
+        }
+        A_SLEEP => {
+            let next_at = if saw != 0 { A_ASLEEP } else { A_BEGIN }
+            emit(mut out, s.ts, i, RTask(side, next_at, left, n, bit, counted, saw, wakes, got, ends), w, -1, false, -1)
+        }
+        A_ASLEEP => {
+            if ends != 0 {
+                emit(mut out, s.ts, i, RTask(side, A_LEAVE, left, n, bit, counted, saw, wakes, got, ends), w, -1, false, -1)
+            }
+        }
+        A_LEAVE => {
+            emit(mut out, s.ts, i, RTask(side, A_LEAVE_SIGNAL, left, n, bit, 0, saw, wakes, got, ends), add_wait(w, side, -1), -1, false, -1)
+        }
+        A_LEAVE_SIGNAL => {
+            emit(mut out, s.ts, i, RTask(side, A_LEAVE_WAKE, left, n, bit, counted, saw, wakes, got, ends), w, -1, false, side)
+        }
+        A_LEAVE_WAKE => {
+            emit(mut out, s.ts, i, RTask(side, A_DONE, left, n, bit, counted, saw, wakes, got, ends), w, side, true, -1)
+        }
+        A_CLAIM => {
+            if side == GIVE {
+                if w.comes != n || w.comes_bit != bit {
+                    emit(mut out, s.ts, i, RTask(side, A_COUNTER, left, n, bit, counted, saw, wakes, got, ends), w, -1, false, -1)
+                } else {
+                    let nw = Words(n + 1, 0, w.goes, w.goes_bit, w.shut, w.turns, w.waits0, w.waits1, w.open_)
+                    emit(mut out, s.ts, i, RTask(side, A_TURN, left, n, bit, counted, saw, bit, got, ends), nw, -1, false, -1)
+                }
+            } else if w.goes != n || w.goes_bit != bit {
+                emit(mut out, s.ts, i, RTask(side, A_COUNTER, left, n, bit, counted, saw, wakes, got, ends), w, -1, false, -1)
+            } else {
+                let nw = Words(w.comes, w.comes_bit, n + 1, 0, w.shut, w.turns, w.waits0, w.waits1, w.open_)
+                emit(mut out, s.ts, i, RTask(side, A_TURN, left, n, bit, counted, saw, bit, got, ends), nw, -1, false, -1)
+            }
+        }
+        A_TURN => {
+            mut nt = w.turns.copy()
+            nt[n % places] = if side == GIVE { n + 1 } else { n + places }
+            let nleft = if side == GIVE { left - 1 } else if left == 1 { -1 } else { left }
+            let next_at = if counted != 0 { A_OTHERS } else { A_SIGNAL }
+            let nw = Words(w.comes, w.comes_bit, w.goes, w.goes_bit, w.shut, nt, w.waits0, w.waits1, w.open_)
+            emit(mut out, s.ts, i, RTask(side, next_at, nleft, n, bit, counted, saw, wakes, got + side, ends), nw, -1, false, -1)
+        }
+        A_OTHERS => {
+            let next_at = if waits_of(w, side) > 1 { A_ASK } else { A_SIGNAL }
+            emit(mut out, s.ts, i, RTask(side, next_at, left, n, bit, 0, saw, wakes, got, ends), add_wait(w, side, -1), -1, false, -1)
+        }
+        A_ASK => {
+            if side == GIVE {
+                let nw = Words(w.comes, w.comes_bit, w.goes, 1, w.shut, w.turns, w.waits0, w.waits1, w.open_)
+                emit(mut out, s.ts, i, RTask(side, A_COMPARE, left, w.goes, bit, counted, saw, wakes, got, ends), nw, -1, false, -1)
+            } else {
+                let next_at = if w.shut != 0 { A_SIGNAL } else { A_COMPARE }
+                let nwakes = wakes | (if w.shut != 0 { 4 } else { 0 })
+                let nw = Words(w.comes, 1, w.goes, w.goes_bit, w.shut, w.turns, w.waits0, w.waits1, w.open_)
+                emit(mut out, s.ts, i, RTask(side, next_at, left, w.comes, bit, counted, saw, nwakes, got, ends), nw, -1, false, -1)
+            }
+        }
+        A_COMPARE => {
+            let there = if side == GIVE { w.comes - most < n } else { n > w.goes }
+            let nwakes = wakes | (if there { 4 } else { 0 })
+            emit(mut out, s.ts, i, RTask(side, A_SIGNAL, left, n, bit, counted, saw, nwakes, got, ends), w, -1, false, -1)
+        }
+        A_SIGNAL => {
+            if (wakes & 1) != 0 {
+                emit(mut out, s.ts, i, RTask(side, A_WAKE, left, n, bit, counted, saw, wakes, got, ends), w, -1, false, 1 - side)
+            } else if (wakes & 4) != 0 {
+                emit(mut out, s.ts, i, RTask(side, A_WAKE, left, n, bit, counted, saw, wakes, got, ends), w, -1, false, side)
+            } else {
+                emit(mut out, s.ts, i, RTask(side, A_BEGIN, left, n, bit, counted, saw, wakes, got, ends), w, -1, false, -1)
+            }
+        }
+        A_WAKE => {
+            let target = if (wakes & 1) != 0 { 1 - side } else { side }
+            let nwakes = if (wakes & 1) != 0 { wakes & 4 } else { 0 }
+            emit(mut out, s.ts, i, RTask(side, A_SIGNAL, left, n, bit, counted, saw, nwakes, got, ends), w, target, false, -1)
+        }
+        A_LAST => {
+            let next_at = if w.open_ == 1 { A_CLOSE } else { A_DONE }
+            let nw = Words(w.comes, w.comes_bit, w.goes, w.goes_bit, w.shut, w.turns, w.waits0, w.waits1, w.open_ - 1)
+            emit(mut out, s.ts, i, RTask(side, next_at, left, n, bit, counted, saw, wakes, got, ends), nw, -1, false, -1)
+        }
+        A_CLOSE => {
+            let nw = Words(w.comes, w.comes_bit, w.goes, w.goes_bit, 1, w.turns, w.waits0, w.waits1, w.open_)
+            emit(mut out, s.ts, i, RTask(side, A_CLOSE_SIGNAL, left, n, bit, counted, saw, wakes, got, ends), nw, -1, false, -1)
+        }
+        A_CLOSE_SIGNAL => {
+            emit(mut out, s.ts, i, RTask(side, A_CLOSE_WAKE, left, n, bit, counted, saw, wakes, got, ends), w, -1, false, TAKE)
+        }
+        A_CLOSE_WAKE => {
+            emit(mut out, s.ts, i, RTask(side, A_DONE, left, n, bit, counted, saw, wakes, got, ends), w, TAKE, true, -1)
+        }
+        _ => {}
+    }
+}
+
+fn explore(places: int, most: int, senders: [int], takers: int, enders: int, once: bool) -> (int, str) {
+    mut tasks = List<RTask>()
+    mut total = 0
+    for n in senders {
+        total += n
+        tasks.push(RTask(GIVE, A_BEGIN, n, 0, 0, 0, 0, 0, 0, 0))
+    }
+    let once_i = if once { 1 } else { 0 }
+    for i in 0..takers {
+        let e = if i < enders { 1 } else { 0 }
+        tasks.push(RTask(TAKE, A_BEGIN, once_i, 0, 0, 0, 0, 0, 0, e))
+    }
+    sort_tasks(mut tasks)
+    mut turns = List<int>()
+    for i in 0..places { turns.push(i) }
+    let w0 = Words(0, 0, 0, 0, 0, turns, 0, 0, if once { 0 } else { senders.len() })
+    let start = RState(w: w0, ts: tasks)
+    mut seen = Set<List<int>>()
+    seen.insert(state_key(start))
+    mut todo: List<RState> = [start]
+    mut ends = 0
+
+    while !todo.is_empty() {
+        let st = todo.pop() ?? break
+        mut after = List<RState>()
+        for i in 0..st.ts.len() {
+            step_task(st, i, places, most, mut after)
+        }
+        if after.is_empty() {
+            mut asleep = false
+            mut got = 0
+            for t in st.ts {
+                if t.at != A_DONE { asleep = true }
+                got += t.got
+            }
+            if asleep || (got != total && enders < takers) {
+                return (seen.len(), "STUCK or lost")
+            }
+            ends += 1
+        }
+        for s in after {
+            let diff = s.w.comes - s.w.goes
+            if diff < 0 || diff > most {
+                return (seen.len(), "above the capacity")
+            }
+            if seen.len() > 1500000 {
+                return (seen.len(), "too many states")
+            }
+            let k = state_key(s)
+            if !seen.contains(k) {
+                seen.insert(k)
+                todo.push(s)
+            }
+        }
+    }
+    if ends == 0 { (seen.len(), "no end") } else { (seen.len(), "") }
+}
+
+struct Case {
+    places: int,
+    most: int,
+    senders: List<int>,
+    takers: int,
+    enders: int,
+    once: bool,
+}
+
+fn main() ! Error {
+    let args = env.args()
+    mut cases = List<Case>()
+    if !args.is_empty() {
+        let places = int.parse(args[0])?
+        let most = int.parse(args[1])?
+        let takers = int.parse(args[2])?
+        mut senders = List<int>()
+        for x in args[3].split(',') { senders.push(int.parse(x)?) }
+        let enders = if args.len() > 4 { int.parse(args[4])? } else { 0 }
+        cases.push(Case(places, most, senders, takers, enders, false))
+    } else {
+        cases = [
+            Case(2, 1, [3], 1, 0, false),
+            Case(2, 2, [4], 1, 0, false),
+            Case(2, 1, [1, 1], 1, 0, false),
+            Case(2, 2, [2, 1], 1, 0, false),
+            Case(2, 1, [2], 2, 0, false),
+            Case(2, 2, [2], 2, 0, false),
+            Case(2, 1, [1, 1], 2, 0, false),
+            Case(2, 1, [1], 2, 1, false),
+            Case(2, 2, [2], 2, 1, false),
+            Case(2, 1, [2], 2, 0, true),
+            Case(2, 2, [2], 2, 0, true),
+            Case(2, 1, [1, 1], 2, 0, true),
+        ]
+    }
+    mut bad = 0
+    for c in cases {
+        let (states, wrong) = explore(c.places, c.most, c.senders, c.takers, c.enders, c.once)
+        let sstr = c.senders.map(|x| f"{x}").join(",")
+        let label = if wrong.is_empty() { "right" } else { wrong }
+        print(f"places {c.places} capacity {c.most} senders ({sstr}) takers {c.takers} asked to end {c.enders}: {states} states {label}")
+        if !wrong.is_empty() { bad += 1 }
+    }
+    if bad > 0 { exit(1) }
+}

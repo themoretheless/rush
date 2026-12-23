@@ -1,0 +1,383 @@
+//! image_check.rush OUTPUT — recomputes the pictures of image.rush from definitions in f64 and compares.
+//! Every channel may be at most 1 step away (rounding), and at most 1 in 1000 channels may differ by 1.
+
+struct Px { r: int, g: int, b: int, a: int }
+struct Lin { r: f64, g: f64, b: f64, a: f64 }
+
+fn lin_ch(c: int) -> f64 {
+    let u = f64(c) / 255.0
+    if u <= 0.04045 { u / 12.92 } else { ((u + 0.055) / 1.055).pow(2.4) }
+}
+fn code_ch(l_in: f64) -> int {
+    let l = l_in.clamp(0.0, 1.0)
+    let v = if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.pow(1.0 / 2.4) - 0.055 }
+    int((255.0 * v + 0.5).floor())
+}
+fn byte_ch(v: f64) -> int { int((v + 0.5).floor()).clamp(0, 255) }
+fn to_light(p: Px) -> Lin { Lin(r: lin_ch(p.r), g: lin_ch(p.g), b: lin_ch(p.b), a: f64(p.a) / 255.0) }
+fn cov(p: Px) -> Lin { let c = to_light(p); Lin(r: c.r * c.a, g: c.g * c.a, b: c.b * c.a, a: c.a) }
+fn uncov(c: Lin) -> Px {
+    if c.a <= 0.0 { return Px(r: 0, g: 0, b: 0, a: 0) }
+    Px(r: code_ch(c.r / c.a), g: code_ch(c.g / c.a), b: code_ch(c.b / c.a), a: byte_ch(c.a * 255.0))
+}
+fn lum(c: Lin) -> f64 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+fn mix_lin(ws: [f64], cs: [Lin]) -> Lin {
+    mut r = 0.0; mut g = 0.0; mut b = 0.0; mut a = 0.0
+    for i in 0..ws.len() {
+        r += ws[i] * cs[i].r
+        g += ws[i] * cs[i].g
+        b += ws[i] * cs[i].b
+        a += ws[i] * cs[i].a
+    }
+    Lin(r: r, g: g, b: b, a: a)
+}
+
+fn turn_lin(m: [[Lin]]) -> List<List<Lin>> {
+    let h = m.len()
+    let w = m[0].len()
+    mut out: List<List<Lin>> = []
+    for x in 0..w {
+        mut col: List<Lin> = []
+        for y in 0..h { col.push(m[y][x]) }
+        out.push(col)
+    }
+    out
+}
+
+fn noise(w: int, h: int, seed: int, clear: bool) -> List<List<Px>> {
+    mut s = seed
+    mut img: List<List<Px>> = []
+    for _ in 0..h {
+        mut row: List<Px> = []
+        for _ in 0..w {
+            mut v = [0, 0, 0, 255]
+            let cnt = if clear { 4 } else { 3 }
+            for k in 0..cnt {
+                s = (s * 16807) % 2147483647
+                v[k] = (s >> 8) & 255
+            }
+            row.push(Px(r: v[0], g: v[1], b: v[2], a: v[3]))
+        }
+        img.push(row)
+    }
+    img
+}
+
+fn cubic(t_in: f64) -> f64 {
+    let t = t_in.abs()
+    if t <= 1.0 { 1.5 * t * t * t - 2.5 * t * t + 1.0 } else if t < 2.0 { -0.5 * t * t * t + 2.5 * t * t - 4.0 * t + 2.0 } else { 0.0 }
+}
+
+fn scale_rows(m: [[Lin]], n: int) -> List<List<Lin>> {
+    let k = m[0].len()
+    mut out: List<List<Lin>> = []
+    for r in m {
+        mut row: List<Lin> = []
+        if n < k {
+            for x in 0..n {
+                mut ws: List<f64> = []
+                let lo_x = f64(x) * f64(k) / f64(n)
+                let hi_x = f64(x + 1) * f64(k) / f64(n)
+                for i in 0..k {
+                    let ov = ((f64(i + 1).min(hi_x)) - (f64(i).max(lo_x))).max(0.0)
+                    ws.push(ov * f64(n) / f64(k))
+                }
+                row.push(mix_lin(ws, r))
+            }
+        } else {
+            for x in 0..n {
+                let c = (f64(x) + 0.5) * f64(k) / f64(n) - 0.5
+                let base = int(c.floor())
+                mut ws: List<f64> = []
+                mut cs: List<Lin> = []
+                for i in base - 1..base + 3 {
+                    ws.push(cubic(c - f64(i)))
+                    cs.push(r[i.clamp(0, k - 1)])
+                }
+                row.push(mix_lin(ws, cs))
+            }
+        }
+        out.push(row)
+    }
+    out
+}
+
+fn resize_img(m: [[Px]], w: int, h: int) -> List<List<Px>> {
+    let lm: List<List<Lin>> = m.map(|r| r.map(cov).collect()).collect()
+    let r2 = turn_lin(scale_rows(turn_lin(scale_rows(lm, w)), h))
+    r2.map(|r| r.map(uncov).collect()).collect()
+}
+
+fn box_weights(dev: f64) -> (List<f64>, int) {
+    let v = dev * dev / 3.0
+    mut l = 0
+    loop {
+        mut sum_sq = 0.0
+        for i in -(l + 1)..=l + 1 { sum_sq += f64(i * i) }
+        if sum_sq / f64(2 * l + 3) <= v { l += 1 } else { break }
+    }
+    mut lo = 0.0
+    mut hi = 1.0
+    mut sum_inner = 0.0
+    for i in -l..=l { sum_inner += f64(i * i) }
+    let edge = f64((l + 1) * (l + 1))
+    for _ in 0..100 {
+        let a = (lo + hi) / 2.0
+        let var = (sum_inner + 2.0 * a * edge) / (f64(2 * l + 1) + 2.0 * a)
+        if var < v { lo = a } else { hi = a }
+    }
+    let a = (lo + hi) / 2.0
+    let t = f64(2 * l + 1) + 2.0 * a
+    mut ws: List<f64> = []
+    for i in -(l + 1)..=l + 1 {
+        ws.push((if i.abs() > l { a } else { 1.0 }) / t)
+    }
+    (ws, l + 1)
+}
+
+fn blur_rows(m_in: [[Lin]], ws: [f64], l: int) -> List<List<Lin>> {
+    mut m: List<List<Lin>> = m_in.map(|r| List.from(r)).collect()
+    for _ in 0..3 {
+        mut next: List<List<Lin>> = []
+        for r in m {
+            mut row: List<Lin> = []
+            for x in 0..r.len() {
+                mut cs: List<Lin> = []
+                for i in -l..=l { cs.push(r[(x + i).clamp(0, r.len() - 1)]) }
+                row.push(mix_lin(ws, cs))
+            }
+            next.push(row)
+        }
+        m = next
+    }
+    m
+}
+
+fn blur_img(m: [[Px]], dev: f64) -> List<List<Px>> {
+    let (ws, l) = box_weights(dev)
+    let lm: List<List<Lin>> = m.map(|r| r.map(cov).collect()).collect()
+    let r2 = turn_lin(blur_rows(turn_lin(blur_rows(lm, ws, l)), ws, l))
+    r2.map(|r| r.map(uncov).collect()).collect()
+}
+
+fn sharpen_img(m: [[Px]], k: f64) -> List<List<Px>> {
+    let h = m.len()
+    let w = m[0].len()
+    mut out: List<List<Px>> = []
+    for y in 0..h {
+        mut row: List<Px> = []
+        for x in 0..w {
+            mut ar = 0.0; mut ag = 0.0; mut ab = 0.0
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let wt = f64((2 - dy.abs()) * (2 - dx.abs()))
+                    let q = m[(y + dy).clamp(0, h - 1)][(x + dx).clamp(0, w - 1)]
+                    ar += wt * f64(q.r)
+                    ag += wt * f64(q.g)
+                    ab += wt * f64(q.b)
+                }
+            }
+            let p = m[y][x]
+            row.push(Px(
+                r: byte_ch(f64(p.r) + k * (f64(p.r) - ar / 16.0)),
+                g: byte_ch(f64(p.g) + k * (f64(p.g) - ag / 16.0)),
+                b: byte_ch(f64(p.b) + k * (f64(p.b) - ab / 16.0)),
+                a: p.a,
+            ))
+        }
+        out.push(row)
+    }
+    out
+}
+
+fn adjust_img(m: [[Px]], e: f64, k: f64, s: f64) -> List<List<Px>> {
+    let mul = (2.0).pow(e)
+    m.map(|r| r.map(|p| {
+        let l = to_light(p)
+        let cr = 0.18 * (l.r * mul / 0.18).pow(k)
+        let cg = 0.18 * (l.g * mul / 0.18).pow(k)
+        let cb = 0.18 * (l.b * mul / 0.18).pow(k)
+        let g = lum(Lin(r: cr, g: cg, b: cb, a: 1.0))
+        Px(r: code_ch(g + (cr - g) * s), g: code_ch(g + (cg - g) * s), b: code_ch(g + (cb - g) * s), a: p.a)
+    }).collect()).collect()
+}
+
+fn neutral_tm(c0: [f64]) -> [f64] {
+    let x = c0[0].min(c0[1]).min(c0[2])
+    let f = if x < 0.08 { x - 6.25 * x * x } else { 0.04 }
+    let c = [c0[0] - f, c0[1] - f, c0[2] - f]
+    let p = c[0].max(c[1]).max(c[2])
+    if p < 0.76 { return c }
+    let d = 0.24
+    let n = 1.0 - d * d / (p + d - 0.76)
+    let sc = n / p
+    let g = 1.0 / (0.15 * (p - n) + 1.0)
+    [n * (1.0 - g) + c[0] * sc * g, n * (1.0 - g) + c[1] * sc * g, n * (1.0 - g) + c[2] * sc * g]
+}
+
+fn agx_tm(c: [f64]) -> [f64] {
+    let film = |v: f64| -> f64 {
+        let lv = v.max(1.0e-10).log2().clamp(-12.47393, 4.026069)
+        let x = (lv + 12.47393) / (12.47393 + 4.026069)
+        15.5 * x.pow(6) - 40.14 * x.pow(5) + 31.96 * x.pow(4) - 6.868 * x.pow(3) + 0.4298 * x * x + 0.1191 * x - 0.00232
+    }
+    let v0 = film(0.842479062253094 * c[0] + 0.0784335999999992 * c[1] + 0.0792237451477643 * c[2])
+    let v1 = film(0.0423282422610123 * c[0] + 0.878468636469772 * c[1] + 0.0791661274605434 * c[2])
+    let v2 = film(0.0423756549057051 * c[0] + 0.0784336 * c[1] + 0.879142973793104 * c[2])
+    let o0 = (1.19687900512017 * v0 - 0.0980208811401368 * v1 - 0.0990297440797205 * v2).max(0.0).pow(2.2)
+    let o1 = (-0.0528968517574562 * v0 + 1.15190312990417 * v1 - 0.0989611768448433 * v2).max(0.0).pow(2.2)
+    let o2 = (-0.0529716355144438 * v0 - 0.0980434501171241 * v1 + 1.15107367264116 * v2).max(0.0).pow(2.2)
+    [o0, o1, o2]
+}
+
+fn tonemap_img(m: [[Px]], e: f64, kind: str) -> List<List<Px>> {
+    let mul = 3.0 * (2.0).pow(e)
+    m.map(|r| r.map(|p| {
+        let l = to_light(p)
+        let inp = [mul * l.r, mul * l.g, mul * l.b]
+        let o = match kind { "Neutral" => neutral_tm(inp), "Agx" => agx_tm(inp), _ => inp }
+        Px(r: code_ch(o[0]), g: code_ch(o[1]), b: code_ch(o[2]), a: byte_ch(l.a * 255.0 * 3.0))
+    }).collect()).collect()
+}
+
+fn over_px(p: Px, cr: f64, cg: f64, cb: f64, ca: f64, cover: f64) -> Px {
+    let a = ca * cover.clamp(0.0, 1.0)
+    if a == 0.0 { return p }
+    let q = to_light(p)
+    let t = a + q.a * (1.0 - a)
+    Px(
+        r: code_ch((cr * a + q.r * q.a * (1.0 - a)) / t),
+        g: code_ch((cg * a + q.g * q.a * (1.0 - a)) / t),
+        b: code_ch((cb * a + q.b * q.a * (1.0 - a)) / t),
+        a: byte_ch(t * 255.0),
+    )
+}
+
+fn draw_line(m: [[Px]], ax: f64, ay: f64, bx: f64, by: f64, cr: f64, cg: f64, cb: f64, ca: f64, w: f64) -> List<List<Px>> {
+    let dx = bx - ax
+    let dy = by - ay
+    let len2 = dx * dx + dy * dy
+    mut out: List<List<Px>> = []
+    for (y, r) in m.enumerate() {
+        mut row: List<Px> = []
+        for (x, p) in r.enumerate() {
+            let t = (((f64(x) - ax) * dx + (f64(y) - ay) * dy) / len2).clamp(0.0, 1.0)
+            let dist = ((f64(x) - ax - t * dx).pow(2) + (f64(y) - ay - t * dy).pow(2)).sqrt()
+            row.push(over_px(p, cr, cg, cb, ca, w / 2.0 + 0.5 - dist))
+        }
+        out.push(row)
+    }
+    out
+}
+
+fn draw_scene(m0: [[Px]]) -> List<List<Px>> {
+    mut m = draw_line(m0, 3.0, 2.0, 30.0, 17.0, 1.0, 0.25, 0.0, 1.0, 1.0)
+    m = draw_line(m, 33.0, 20.0, 5.0, 9.0, 0.0, 0.5, 1.0, 0.6, 4.0)
+    m = draw_line(m, 20.0, 30.0, 22.0, -9.0, 1.0, 1.0, 1.0, 1.0, 2.0)
+    mut c1: List<List<Px>> = []
+    for (y, r) in m.enumerate() {
+        mut row: List<Px> = []
+        for (x, p) in r.enumerate() {
+            let dist = ((f64(x - 30)).pow(2) + (f64(y - 5)).pow(2)).sqrt()
+            row.push(over_px(p, 0.2, 1.0, 0.2, 0.5, 5.0 - dist))
+        }
+        c1.push(row)
+    }
+    mut c2: List<List<Px>> = []
+    for (y, r) in c1.enumerate() {
+        mut row: List<Px> = []
+        for (x, p) in r.enumerate() {
+            let covv = if x < 6 && y >= 15 && y < 35 { 1.0 } else { 0.0 }
+            row.push(over_px(p, 1.0, 1.0, 0.0, 0.3, covv))
+        }
+        c2.push(row)
+    }
+    c2
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: image_check.rush OUTPUT")
+        exit(2)
+    }
+    let img_a = noise(37, 23, 7, false)
+    let img_b = noise(37, 23, 8, true)
+    let img_c = noise(2, 2, 5, false)
+
+    let text = fs.read_text(args[0])?
+    let lines: List<str> = text.split('\n').collect()
+    mut at = 0
+    mut pictures = 0
+    mut numbers = 0
+    mut near = 0
+    while at < lines.len() && !lines[at].is_empty() {
+        let line = lines[at]
+        if line.starts_with("diff") {
+            mut max_d = 0
+            mut sum_d = 0.0
+            mut sum_sq = 0.0
+            mut count_d = 0
+            mut diff_px = 0
+            for y in 0..img_a.len() {
+                for x in 0..img_a[0].len() {
+                    let p = img_a[y][x]
+                    let q = img_b[y][x]
+                    if p != q { diff_px += 1 }
+                    for d in [(p.r - q.r).abs(), (p.g - q.g).abs(), (p.b - q.b).abs(), (p.a - q.a).abs()] {
+                        max_d = max_d.max(d)
+                        sum_d += f64(d)
+                        sum_sq += f64(d * d)
+                        count_d += 1
+                    }
+                }
+            }
+            let psnr = 10.0 * (65025.0 * f64(count_d) / sum_sq).log10()
+            let want = f"diff {max_d} {sum_d / f64(count_d):.9} {psnr:.9} {diff_px}"
+            if line != want { return Err(Error(f"{line} but {want}")) }
+            at += 1
+            continue
+        }
+        let parts: List<str> = line.split_whitespace().collect()
+        let h = int.parse(parts[^1])?
+        let w = int.parse(parts[^2])?
+        let name = parts[0..parts.len() - 2].join(" ")
+        let m = match parts[0] { "a" => img_a, "b" => img_b, _ => img_c }
+        let want_img = if parts.len() == 3 {
+            m
+        } else if parts[1] == "resize" {
+            resize_img(m, int.parse(parts[2])?, int.parse(parts[3])?)
+        } else if parts[1] == "tonemap" {
+            tonemap_img(m, -0.5, parts[2])
+        } else if parts[1] == "to_u8" {
+            m.map(|r| r.map(|p| { let c = code_ch((lum(to_light(p)) - 0.1) / 0.6); Px(r: c, g: c, b: c, a: 255) }).collect()).collect()
+        } else if parts[1] == "draw" {
+            draw_scene(m)
+        } else if parts[1] == "blur" {
+            blur_img(m, f64.parse(parts[2])?)
+        } else if parts[1] == "sharpen" {
+            sharpen_img(m, f64.parse(parts[2])?)
+        } else {
+            adjust_img(m, f64.parse(parts[2])?, f64.parse(parts[3])?, f64.parse(parts[4])?)
+        }
+        mut want_flat: List<Px> = []
+        for r in want_img { for p in r { want_flat.push(p) } }
+        let total = w * h
+        if total != want_flat.len() { return Err(Error(f"{name}: {total} pixels, not {want_flat.len()}")) }
+        for i in 0..total {
+            let ps: List<str> = lines[at + 1 + i].split_whitespace().collect()
+            let g = Px(r: int.parse(ps[0])?, g: int.parse(ps[1])?, b: int.parse(ps[2])?, a: int.parse(ps[3])?)
+            let q = want_flat[i]
+            for (av, bv) in [(g.r, q.r), (g.g, q.g), (g.b, q.b), (g.a, q.a)] {
+                if (av - bv).abs() > 1 { return Err(Error(f"{name}: pixel {i % w}, {i / w} is {g}, not {q}")) }
+                if av != bv { near += 1 }
+                numbers += 1
+            }
+        }
+        at += 1 + total
+        pictures += 1
+    }
+    if near * 1000 > numbers { return Err(Error(f"{near} of {numbers} numbers are one step away")) }
+    print(f"{pictures} pictures, {numbers} numbers, {near} of them one step away")
+}

@@ -68,6 +68,14 @@ fn goal_put(mut s: Service, mut o: Ob, from: int, i: int, most: int, mut to: Byt
             x = o.fc.up.d[x]
         }
         j_shut(to)
+        mut hint = bytes_new(128)
+        let hkind = er_hint(s.f, o, g, hint)
+        if hkind > 0 {
+            mut full = bytes_new(160)
+            put_str(full, if hkind == 1 { "requires " } else { "invariant " })
+            put_slice(full, hint.d, 0, hint.n)
+            j_kall(to, "hint", full)
+        }
         j_end(to)
         return
     }

@@ -1,0 +1,469 @@
+//! Reads what the image writer wrote and checks that every part of it is consistent.
+//! usage: tests/image/macho.rush FILE [OBJ_TEXT]
+
+pub fn need(ok: bool, what: str) ! Error {
+    if !ok { return Err(Error(what, Format)) }
+}
+
+pub fn m_u16(b: [u8], off: int) -> int {
+    int(b[off]) | (int(b[off + 1]) << 8)
+}
+
+pub fn m_u32(b: [u8], off: int) -> u64 {
+    u64(b[off]) | (u64(b[off + 1]) << 8) | (u64(b[off + 2]) << 16) | (u64(b[off + 3]) << 24)
+}
+
+pub fn m_u64(b: [u8], off: int) -> u64 {
+    mut v: u64 = 0
+    for i in 0..8 { v = v | (u64(b[off + i]) << (i * 8)) }
+    v
+}
+
+pub fn m_i64(b: [u8], off: int) -> int {
+    int.from_bits(m_u64(b, off))
+}
+
+pub fn m_fixed_str(b: [u8], off: int, len: int) -> String {
+    mut end = off + len
+    while end > off && b[end - 1] == 0 { end -= 1 }
+    str.from_utf8_lossy(b[off..end])
+}
+
+pub fn m_cstr(b: [u8], off: int) -> String {
+    mut i = off
+    while i < b.len() && b[i] != 0 { i += 1 }
+    str.from_utf8_lossy(b[off..i])
+}
+
+pub struct MSeg {
+    pub name: String,
+    pub vm: u64,
+    pub vmsize: u64,
+    pub off: u64,
+    pub fsize: u64,
+    pub prot: u64,
+    pub flags: u64,
+}
+
+pub struct MSec {
+    pub name: String,
+    pub seg: String,
+    pub addr: u64,
+    pub size: u64,
+    pub off: u64,
+    pub align: int,
+    pub kind: int,
+    pub code: bool,
+    pub r1: u64,
+    pub r2: u64,
+}
+
+pub struct MSym {
+    pub name: String,
+    pub ty: int,
+    pub sect: int,
+    pub desc: int,
+    pub value: u64,
+}
+
+pub struct MInfo {
+    pub code: u64,
+    pub size: u64,
+    pub files: List<String>,
+    pub sites: List<String>,
+    pub traps: List<(u64, u64, u64, u64)>,
+    pub lines: List<(u64, String, u64, u64)>,
+    pub funs: List<(String, u64, u64)>,
+}
+
+pub struct MachO {
+    pub b: List<u8>,
+    pub kind: u64,
+    pub flags: u64,
+    pub segs: List<MSeg>,
+    pub secs: List<MSec>,
+    pub cmds: Map<int, int>,
+    pub libs: List<String>,
+    pub base: u64,
+    pub syms: List<MSym>,
+    pub dysym: List<u64>,
+    pub starts: List<u64>,
+}
+
+pub fn macho_open(fpath: str) -> MachO ! Error {
+    let b = fs.read_bytes(fpath)?
+    let magic = m_u32(b, 0)
+    let cpu = m_u32(b, 4)
+    let kind = m_u32(b, 12)
+    let ncmds = int(m_u32(b, 16))
+    let size = int(m_u32(b, 20))
+    let flags = m_u32(b, 24)
+    need(magic == 0xfeedfacf && cpu == 0x0100000c, "header")?
+
+    mut segs = List<MSeg>()
+    mut secs = List<MSec>()
+    mut cmds = Map<int, int>()
+    mut libs = List<String>()
+    mut at = 32
+    for _ in 0..ncmds {
+        let cmd = m_u32(b, at)
+        let n = int(m_u32(b, at + 4))
+        need(n % 8 == 0 && at + n <= 32 + size, "load command")?
+        if cmd == 0x19 {
+            let name = m_fixed_str(b, at + 8, 16)
+            let vm = m_u64(b, at + 24)
+            let vmsize = m_u64(b, at + 32)
+            let off = m_u64(b, at + 40)
+            let fsize = m_u64(b, at + 48)
+            let prot = m_u32(b, at + 60)
+            let nsects = int(m_u32(b, at + 64))
+            let sflags = m_u32(b, at + 68)
+            segs.push(MSeg(name: name, vm: vm, vmsize: vmsize, off: off, fsize: fsize, prot: prot, flags: sflags))
+            for i in 0..nsects {
+                let s = at + 72 + 80 * i
+                let sflags_raw = m_u32(b, s + 64)
+                secs.push(MSec(
+                    name: m_fixed_str(b, s, 16),
+                    seg: m_fixed_str(b, s + 16, 16),
+                    addr: m_u64(b, s + 32),
+                    size: m_u64(b, s + 40),
+                    off: m_u32(b, s + 48),
+                    align: int(m_u32(b, s + 52)),
+                    kind: int(sflags_raw & 255),
+                    code: (sflags_raw & 0x80000400) != 0,
+                    r1: m_u32(b, s + 68),
+                    r2: m_u32(b, s + 72),
+                ))
+            }
+        } else if cmd == 0xc {
+            let so = int(m_u32(b, at + 8))
+            libs.push(m_cstr(b, at + so))
+        } else {
+            cmds[int(cmd & 0x7fffffff)] = at
+        }
+        at += n
+    }
+    need(at == 32 + size, "size of the load commands")?
+    mut base: u64 = 0
+    for g in segs {
+        if g.name == "__TEXT" { base = g.vm; break }
+    }
+    mut first = u64.MAX
+    for s in secs {
+        if s.off != 0 && s.off < first { first = s.off }
+    }
+    need(first >= u64(at), "the first section lies in the header")?
+
+    let sym_at = cmds[2]
+    let so = int(m_u32(b, sym_at + 8))
+    let ns = int(m_u32(b, sym_at + 12))
+    let st = int(m_u32(b, sym_at + 16))
+    mut syms = List<MSym>()
+    for i in 0..ns {
+        let p = so + 16 * i
+        let strx = int(m_u32(b, p))
+        let ty = int(b[p + 4])
+        let sect = int(b[p + 5])
+        let desc = m_u16(b, p + 6)
+        let val = m_u64(b, p + 8)
+        syms.push(MSym(name: m_cstr(b, st + strx), ty: ty, sect: sect, desc: desc, value: val))
+    }
+    let dy_at = cmds[11]
+    mut dysym = List<u64>()
+    for i in 0..18 { dysym.push(m_u32(b, dy_at + 8 + 4 * i)) }
+
+    Ok(MachO(b: b, kind: kind, flags: flags, segs: segs, secs: secs, cmds: cmds, libs: libs, base: base, syms: syms, dysym: dysym, starts: []))
+}
+
+pub fn macho_section(m: MachO, name: str) -> MSec? {
+    for s in m.secs {
+        if s.name == name { return Some(s) }
+    }
+    None
+}
+
+pub fn macho_check(mut m: MachO) ! Error {
+    let page: u64 = 16384
+    mut vm = m.segs[0].vm
+    mut off: u64 = 0
+    for g in m.segs {
+        need(g.vm == vm && g.vm % page == 0 && g.vmsize % page == 0, f"{g.name}: place")?
+        vm = g.vm + g.vmsize
+        if g.name == "__PAGEZERO" { continue }
+        need(g.off == off && g.fsize <= g.vmsize, f"{g.name}: file")?
+        off = g.off + g.fsize
+    }
+    need(off == u64(m.b.len()), "length of the file")?
+
+    mut last = Map<String, u64>()
+    for s in m.secs {
+        mut found_seg = m.segs[0]
+        for g in m.segs {
+            if g.name == s.seg { found_seg = g; break }
+        }
+        let prev = last.get(s.seg) ?? 0
+        let lo = if prev > found_seg.vm { prev } else { found_seg.vm }
+        need(s.addr >= lo && s.addr + s.size <= found_seg.vm + found_seg.vmsize, f"{s.name}: outside")?
+        need(s.addr % (u64(1) << s.align) == 0, f"{s.name}: alignment")?
+        if s.kind == 1 || s.kind == 18 {
+            need(s.off == 0, f"{s.name}: has contents")?
+        } else {
+            need(s.off - found_seg.off == s.addr - found_seg.vm && s.off + s.size <= found_seg.off + found_seg.fsize, f"{s.name}: offset")?
+        }
+        last[s.seg] = s.addr + s.size
+    }
+
+    let sym_at = m.cmds[2]
+    let so = m_u32(m.b, sym_at + 8)
+    let ns = m_u32(m.b, sym_at + 12)
+    let st = m_u32(m.b, sym_at + 16)
+    let sts = m_u32(m.b, sym_at + 20)
+    mut parts = List<(u64, u64)>()
+    for c in [0x34, 0x33, 0x26, 0x1d] {
+        let ca = m.cmds[c]
+        parts.push((m_u32(m.b, ca + 8), m_u32(m.b, ca + 12)))
+    }
+    parts.push((so, 16 * ns))
+    parts.push((st, sts))
+    if m.dysym[13] != 0 {
+        parts.push((m.dysym[12], 4 * m.dysym[13]))
+    }
+    parts.sort_by(|a, b| if a.0 != b.0 { a.0 < b.0 } else { a.1 < b.1 })
+    mut cur = m.segs[^1].off
+    for (a, n) in parts {
+        need(a >= cur && a + n <= u64(m.b.len()), "tables of __LINKEDIT overlap")?
+        cur = a + n
+    }
+    need(cur == u64(m.b.len()), "the signature is not the end")?
+
+    let il = m.dysym[0]; let nl = m.dysym[1]
+    let ie = m.dysym[2]; let ne = m.dysym[3]
+    let iu = m.dysym[4]; let nu = m.dysym[5]
+    need(il == 0 && ie == nl && iu == nl + ne && iu + nu == ns, "order of symbols")?
+    for (i, sym) in m.syms.enumerate() {
+        let ui = u64(i)
+        let want = if ui < nl { 0x0e } else if ui < nl + ne { 0x0f } else { 1 }
+        need(sym.ty == want, f"{sym.name}: type of symbol")?
+        if sym.ty != 1 {
+            let s = m.secs[sym.sect - 1]
+            need(s.addr <= sym.value && sym.value <= s.addr + s.size, f"{sym.name}: not in its section")?
+        } else {
+            let lib_idx = sym.desc >> 8
+            need(lib_idx >= 1 && lib_idx <= m.libs.len(), f"{sym.name}: library")?
+        }
+    }
+
+    let fa_at = m.cmds[0x26]
+    let fo = int(m_u32(m.b, fa_at + 8))
+    let fn_sz = int(m_u32(m.b, fa_at + 12))
+    mut v: u64 = 0
+    mut shift = 0
+    mut place = m.base
+    mut starts = List<u64>()
+    for i in fo..(fo + fn_sz) {
+        let c = u64(m.b[i])
+        v = v | ((c & 127) << shift)
+        shift += 7
+        if c < 128 {
+            if v == 0 { break }
+            place += v
+            starts.push(place)
+            v = 0
+            shift = 0
+        }
+    }
+    for p in starts {
+        mut ok = false
+        for s in m.secs {
+            if s.code && s.addr <= p && p < s.addr + s.size { ok = true; break }
+        }
+        need(ok, "starts of functions")?
+    }
+    m.starts = starts
+}
+
+pub fn macho_unwind(m: MachO) -> List<(u64, u64)> ! Error {
+    let s = macho_section(m, "__unwind_info") ?? return Ok([])
+    let at = int(s.off)
+    let version = m_u32(m.b, at)
+    let common = int(m_u32(m.b, at + 4))
+    let ncommon = int(m_u32(m.b, at + 8))
+    let nwho = m_u32(m.b, at + 16)
+    let index = int(m_u32(m.b, at + 20))
+    let nindex = int(m_u32(m.b, at + 24))
+    need(version == 1, "version of __unwind_info")?
+    mut rows = List<(u64, u64)>()
+    for i in 0..(nindex - 1) {
+        let first = m_u32(m.b, at + index + 12 * i)
+        let page = int(m_u32(m.b, at + index + 12 * i + 4))
+        let table = int(m_u32(m.b, at + index + 12 * i + 8))
+        let after = m_u32(m.b, at + index + 12 * i + 12)
+        let table_end = int(m_u32(m.b, at + index + 12 * i + 20))
+        mut tables = Set<u64>()
+        mut t = table
+        while t < table_end {
+            tables.insert(m_u32(m.b, at + t))
+            t += 8
+        }
+        let kind = m_u32(m.b, at + page)
+        let places = m_u32(m.b, at + page + 4)
+        let entries = int(places & 65535)
+        let n = int(places >> 16)
+        mut got = List<(u64, u64)>()
+        if kind == 2 {
+            for k in 0..n {
+                let p = at + page + entries + 8 * k
+                got.push((m_u32(m.b, p), m_u32(m.b, p + 4)))
+            }
+        } else {
+            let codes = int(m_u32(m.b, at + page + 8) & 65535)
+            for k in 0..n {
+                let e = m_u32(m.b, at + page + entries + 4 * k)
+                let c = int(e >> 24)
+                let code_off = if c < ncommon { common + 4 * c } else { page + codes + 4 * (c - ncommon) }
+                got.push((first + (e & 0xffffff), m_u32(m.b, at + code_off)))
+            }
+        }
+        need(!got.is_empty() && got[0].0 == first && got[^1].0 <= after, "a page of __unwind_info")?
+        for (a, code) in got {
+            need(((code & 0x40000000) != 0) == tables.contains(a), f"tables for exceptions of {a:x}")?
+            need(((code >> 28) & 3) <= nwho, "a routine for exceptions")?
+            rows.push((a, code))
+        }
+    }
+    for i in 1..rows.len() {
+        need(rows[i - 1].0 < rows[i].0, "order of __unwind_info")?
+    }
+    Ok(rows)
+}
+
+pub fn macho_unwind_of(m: MachO, address: u64, rows: [(u64, u64)]) -> u64? {
+    let place = address - m.base
+    mut found: u64? = None
+    for (a, code) in rows {
+        if a <= place { found = Some(code & 0x4fffffff) }
+    }
+    found
+}
+
+fn info_str(ib: [u8], text_off: int, text_bytes: int, off: int) -> String ! Error {
+    let n = int(m_u32(ib, text_off + off))
+    need(off + 4 + n <= text_bytes, "string")?
+    Ok(str.from_utf8_lossy(ib[text_off + off + 4..text_off + off + 4 + n]))
+}
+
+pub fn macho_info(m: MachO) -> MInfo? ! Error {
+    let s = macho_section(m, "__rush_info") ?? return Ok(None)
+    let start = int(s.off)
+    let end = start + int(s.size)
+    let ib = m.b[start..end]
+    need(ib.len() >= 72 && str.from_utf8_lossy(ib[0..8]) == "RUSHINF1", "magic")?
+    let dist = m_i64(ib, 8)
+    let size = m_u64(ib, 16)
+    let ntrap = int(m_u32(ib, 24)); let trap_off = int(m_u32(ib, 28))
+    let nline = int(m_u32(ib, 32)); let line_off = int(m_u32(ib, 36))
+    let nfun = int(m_u32(ib, 40)); let fun_off = int(m_u32(ib, 44))
+    let nsite = int(m_u32(ib, 48)); let site_off = int(m_u32(ib, 52))
+    let nfile = int(m_u32(ib, 56)); let files_off = int(m_u32(ib, 60))
+    let text_off = int(m_u32(ib, 64)); let text_bytes = int(m_u32(ib, 68))
+    need(text_off + text_bytes <= ib.len(), "strings")?
+
+    mut files = List<String>()
+    for i in 0..nfile {
+        files.push(info_str(ib, text_off, text_bytes, int(m_u32(ib, files_off + 4 * i)))?)
+    }
+    need(!files.is_empty() && files[0].is_empty(), "the unknown file")?
+
+    mut sites = List<String>()
+    for i in 0..nsite {
+        let p = site_off + 32 * i
+        let k = m_u32(ib, p); let fi = int(m_u32(ib, p + 4))
+        let ln = m_u32(ib, p + 8); let col = m_u32(ib, p + 12)
+        let t = info_str(ib, text_off, text_bytes, int(m_u32(ib, p + 16)))?
+        let l = info_str(ib, text_off, text_bytes, int(m_u32(ib, p + 20)))?
+        let r = info_str(ib, text_off, text_bytes, int(m_u32(ib, p + 24)))?
+        need(m_u32(ib, p + 28) == 0, "site")?
+        sites.push(f"{k}\t{files[fi]}\t{ln}\t{col}\t{t}\t{l}\t{r}")
+    }
+    mut traps = List<(u64, u64, u64, u64)>()
+    for i in 0..ntrap {
+        let p = trap_off + 16 * i
+        traps.push((m_u32(ib, p), m_u32(ib, p + 4), m_u32(ib, p + 8), m_u32(ib, p + 12)))
+    }
+    mut lines = List<(u64, String, u64, u64)>()
+    for i in 0..nline {
+        let p = line_off + 16 * i
+        let at = m_u32(ib, p); let ln = m_u32(ib, p + 4); let cf = m_u32(ib, p + 8)
+        lines.push((at, files[int(cf >> 16)], ln, cf & 65535))
+    }
+    mut funs = List<(String, u64, u64)>()
+    for i in 0..nfun {
+        let p = fun_off + 12 * i
+        let at = m_u32(ib, p); let n = m_u32(ib, p + 4)
+        let nm = info_str(ib, text_off, text_bytes, int(m_u32(ib, p + 8)))?
+        funs.push((nm, at, n))
+    }
+    for i in 1..traps.len() { need(traps[i - 1].0 <= traps[i].0, "traps are not sorted")? }
+    for i in 1..lines.len() { need(lines[i - 1].0 <= lines[i].0, "lines are not sorted")? }
+    for i in 1..funs.len() { need(funs[i - 1].1 <= funs[i].1, "functions are not sorted")? }
+    let code = u64.from_bits(int.from_bits(s.addr) +% dist)
+    Ok(Some(MInfo(code: code, size: size, files: files, sites: sites, traps: traps, lines: lines, funs: funs)))
+}
+
+pub fn info_same_as(info: MInfo, obj_path: str) ! Error {
+    let text = fs.read_text(obj_path)?
+    mut funs = List<String>()
+    mut sites = List<String>()
+    mut traps = List<String>()
+    mut lines = List<String>()
+    for raw in text.lines() {
+        let ws = raw.split_whitespace().map(|y| if y == "_" { "" } else { y }).collect()
+        if ws.is_empty() { continue }
+        match ws[0] {
+            "fun" => funs.push(f"{ws[1]}\t{ws[2]}\t{ws[3]}")
+            "site" => sites.push(f"{ws[1]}\t{ws[2]}\t{ws[3]}\t{ws[4]}\t{ws[5]}\t{ws[6]}\t{ws[7]}")
+            "trap" => traps.push(f"{ws[1]}\t{ws[2]}\t{ws[3]}\t{ws[4]}\t{ws[5]}")
+            "line" => lines.push(f"{ws[1]}\t{ws[2]}\t{ws[3]}\t{ws[4]}")
+            _ => {}
+        }
+    }
+    mut my_funs = List<String>()
+    for f in info.funs { my_funs.push(f"{f.0}\t{f.1}\t{f.2}") }
+    mut my_lines = List<String>()
+    for l in info.lines { my_lines.push(f"{l.0}\t{l.1}\t{l.2}\t{l.3}") }
+    my_funs.sort(); funs.sort()
+    need(my_funs == funs, "functions differ")?
+    my_lines.sort(); lines.sort()
+    need(my_lines == lines, "lines differ")?
+
+    mut my_traps = List<String>()
+    for (a, s, l, r) in info.traps {
+        my_traps.push(f"{a}\t{info.sites[int(s & 0x7fffffff)]}\t{l}\t{r}\t{s >> 31}")
+    }
+    mut want_traps = List<String>()
+    for tr in traps {
+        let ps = tr.split('\t').collect()
+        let si = int.parse(ps[1])?
+        want_traps.push(f"{ps[0]}\t{sites[si]}\t{ps[2]}\t{ps[3]}\t{ps[4]}")
+    }
+    my_traps.sort(); want_traps.sort()
+    need(my_traps == want_traps, "traps differ")?
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: tests/image/macho.rush FILE [OBJ_TEXT]")
+        exit(2)
+    }
+    mut m = macho_open(args[0])?
+    macho_check(mut m)?
+    if args.len() > 1 {
+        if let Some(info) = macho_info(m)? {
+            info_same_as(info, args[1])?
+        } else {
+            return Err(Error("missing __rush_info", Format))
+        }
+    }
+    print(f"ok {args[0]}")
+}

@@ -245,7 +245,7 @@ fn lp_rotate_header(mut m: Ir, mut g: Cfg, h: int, latch: int, body: int, out: i
 // ---- code that does not change -----------------------------------------------------------------------
 // May the load be done in front of the loop? g.w.a holds the stores of the loop
 fn lp_load_moves(m: Ir, mut g: Cfg, r: int, v: int, effects: int) -> bool {
-    if (m.ins.k[v] & MF_RO()) != 0 { return true }
+    if (m.ins.k[v] & MF_RO()) != 0 || lp_is_ro_const(m, v) { return true }
     if (effects & EF_WRITES()) != 0 { return false }
     mut i = 0
     while i < g.w.a.n {
@@ -274,9 +274,24 @@ fn lp_steady(g: Cfg, m: Ir, r: int, v: int) -> bool {
     return true
 }
 
+// Does loop r contain any call instruction (which clobbers 128-bit vector registers)?
+fn lp_has_call(m: Ir, g: Cfg, r: int) -> bool {
+    mut i = 0
+    while i < g.w.t.count.d[r] {
+        mut v = m.blk.first[lp_block(g.w.t, r, i)]
+        while v >= 0 {
+            if lp_is_call(m.ins.op[v]) { return true }
+            v = m.ins.nx[v]
+        }
+        i += 1
+    }
+    return false
+}
+
 // Moves what gives the same result in every round to the block in front
 fn lp_hoist(mut m: Ir, mut g: Cfg, r: int) -> bool {
     let effects = lp_effects(m, g, r)
+    let has_call = lp_has_call(m, g, r)
     let to = m.blk.last[g.w.t.pre.d[r]]
     lp_copies(g, m)
     g.w.a.n = 0
@@ -320,6 +335,7 @@ fn lp_hoist(mut m: Ir, mut g: Cfg, r: int) -> bool {
                     moves = (flags & (OF_KEEP() + OF_READ() + OF_WRITE())) == 0
                 }
             }
+            if moves && m.ins.ty[v] == T_V() && has_call { moves = false }
             if moves {
                 // Where no round comes to it, nobody may have written the bytes
                 if op == O_LOAD() && (!sure || guarded) { m.ins.k[v] = bor(m.ins.k[v], MF_ANY()) }

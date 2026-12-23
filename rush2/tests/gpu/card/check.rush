@@ -1,0 +1,743 @@
+//! check.rush [cases.xz] [--library PATH] [--only WORD]
+//! Checks the kernels of the compiler on a real card of NVIDIA (or fakecuda).
+//! Decompresses cases.xz with `xz` and compiles a small embedded C driver shim using dlopen + cuGetProcAddress_v2
+//! because Rush 2 scripts do not expose dynamic C library FFI directly.
+
+fn shell_quote(s: str) -> String {
+    "'" + s.replace("'", "'\\''") + "'"
+}
+
+const HELPER_C = r"""
+#define _GNU_SOURCE
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#include <sys/utsname.h>
+#endif
+
+typedef struct {
+    int level;
+    int gx, gy, gz;
+    char *name;
+    uint8_t *env;
+    size_t env_len;
+    int (*addrs)[3];
+    size_t n_addrs, cap_addrs;
+    struct MemEntry *mems;
+    size_t n_mems, cap_mems;
+    int *sites;
+    size_t n_sites;
+    int64_t *failed;
+    size_t n_failed;
+    uint8_t *text;
+    size_t text_len;
+} Case;
+
+struct MemEntry {
+    int fmt;
+    uint8_t *before;
+    size_t before_len;
+    uint8_t *want;
+    size_t want_len;
+};
+
+static int hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static uint8_t *decode_hex(const char *s, size_t *out_len) {
+    if (strcmp(s, "-") == 0) { *out_len = 0; return NULL; }
+    size_t n = strlen(s) / 2;
+    uint8_t *b = (uint8_t *)malloc(n ? n : 1);
+    for (size_t i = 0; i < n; i++) b[i] = (uint8_t)((hexval(s[2*i]) << 4) | hexval(s[2*i+1]));
+    *out_len = n;
+    return b;
+}
+
+static Case *read_cases(const char *path, size_t *out_n) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { fprintf(stderr, "cannot open %s\n", path); exit(2); }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *data = (uint8_t *)malloc((size_t)sz + 1);
+    if ((long)fread(data, 1, (size_t)sz, f) != sz) { fprintf(stderr, "short read\n"); exit(2); }
+    fclose(f);
+    data[sz] = 0;
+
+    Case *cases = NULL;
+    size_t nc = 0, capc = 0;
+    size_t p = 0;
+    while (p < (size_t)sz) {
+        uint8_t *nl = (uint8_t *)memchr(data + p, '\n', (size_t)sz - p);
+        if (!nl) break;
+        size_t q = (size_t)(nl - data);
+        data[q] = 0;
+        char *line = (char *)(data + p);
+        p = q + 1;
+
+        char *sp = strchr(line, ' ');
+        char *kw = line;
+        char *rest = sp ? (*sp = 0, sp + 1) : (char *)"";
+
+        if (strcmp(kw, "case") == 0) {
+            if (nc == capc) { capc = capc ? capc * 2 : 64; cases = (Case *)realloc(cases, capc * sizeof(Case)); }
+            Case *c = &cases[nc++];
+            memset(c, 0, sizeof(*c));
+            char name[256];
+            sscanf(rest, "%255s %d %d %d %d", name, &c->level, &c->gx, &c->gy, &c->gz);
+            c->name = strdup(name);
+        } else if (strcmp(kw, "env") == 0 && nc > 0) {
+            cases[nc-1].env = decode_hex(rest, &cases[nc-1].env_len);
+        } else if (strcmp(kw, "address") == 0 && nc > 0) {
+            Case *c = &cases[nc-1];
+            if (c->n_addrs == c->cap_addrs) {
+                c->cap_addrs = c->cap_addrs ? c->cap_addrs * 2 : 8;
+                c->addrs = (int (*)[3])realloc(c->addrs, c->cap_addrs * sizeof(*c->addrs));
+            }
+            sscanf(rest, "%d %d %d", &c->addrs[c->n_addrs][0], &c->addrs[c->n_addrs][1], &c->addrs[c->n_addrs][2]);
+            c->n_addrs++;
+        } else if (strcmp(kw, "memory") == 0 && nc > 0) {
+            Case *c = &cases[nc-1];
+            if (c->n_mems == c->cap_mems) {
+                c->cap_mems = c->cap_mems ? c->cap_mems * 2 : 8;
+                c->mems = (struct MemEntry *)realloc(c->mems, c->cap_mems * sizeof(*c->mems));
+            }
+            struct MemEntry *m = &c->mems[c->n_mems++];
+            char *s1 = strchr(rest, ' ');
+            if (!s1) continue;
+            *s1++ = 0;
+            char *s2 = strchr(s1, ' ');
+            if (!s2) continue;
+            *s2++ = 0;
+            m->fmt = atoi(rest);
+            m->before = decode_hex(s1, &m->before_len);
+            m->want = decode_hex(s2, &m->want_len);
+        } else if (strcmp(kw, "sites") == 0 && nc > 0) {
+            Case *c = &cases[nc-1];
+            size_t cap = 8, n = 0;
+            int *arr = (int *)malloc(cap * sizeof(int));
+            char *tok = strtok(rest, " ");
+            while (tok) {
+                if (*tok) {
+                    if (n == cap) { cap *= 2; arr = (int *)realloc(arr, cap * sizeof(int)); }
+                    arr[n++] = atoi(tok);
+                }
+                tok = strtok(NULL, " ");
+            }
+            c->sites = arr; c->n_sites = n;
+        } else if (strcmp(kw, "failed") == 0 && nc > 0) {
+            Case *c = &cases[nc-1];
+            size_t cap = 8, n = 0;
+            int64_t *arr = (int64_t *)malloc(cap * sizeof(int64_t));
+            char *tok = strtok(rest, " ");
+            while (tok) {
+                if (*tok) {
+                    if (n == cap) { cap *= 2; arr = (int64_t *)realloc(arr, cap * sizeof(int64_t)); }
+                    arr[n++] = strtoll(tok, NULL, 10);
+                }
+                tok = strtok(NULL, " ");
+            }
+            c->failed = arr; c->n_failed = n;
+        } else if (strcmp(kw, "text") == 0 && nc > 0) {
+            size_t n = (size_t)strtoull(rest, NULL, 10);
+            Case *c = &cases[nc-1];
+            c->text = (uint8_t *)malloc(n + 1);
+            memcpy(c->text, data + p, n);
+            c->text[n] = 0;
+            c->text_len = n;
+            p += n + 1;
+        }
+    }
+    free(data);
+    *out_n = nc;
+    return cases;
+}
+
+static const char *err_name(int e) {
+    switch (e) {
+        case 218: return "the assembler refuses the text";
+        case 700: return "illegal address";
+        case 716: return "misaligned address";
+        case 715: return "illegal instruction";
+        case 719: return "launch failed";
+        case 714: return "hardware stack error";
+        case 702: return "timeout";
+        case 2:   return "out of memory";
+        default:  return "error";
+    }
+}
+
+typedef int (*GetProcAddrFn)(const char *, void **, int, uint64_t, int *);
+
+static void *sym_get(GetProcAddrFn gpa, const char *name) {
+    void *p = NULL;
+    int st = 0;
+    if (gpa(name, &p, 12000, 0, &st) != 0 || !p) return NULL;
+    return p;
+}
+
+static char g_err[17000];
+static int g_is_cu_err = 0;
+static int g_is_nan = 0;
+
+static void set_err(int is_cu, int is_nan, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_err, sizeof(g_err), fmt, ap);
+    va_end(ap);
+    g_is_cu_err = is_cu;
+    g_is_nan = is_nan;
+}
+
+typedef struct {
+    GetProcAddrFn gpa;
+    int version;
+    int dev;
+    char name[200];
+    int sm;
+    void *ctx;
+    void *stream;
+} Card;
+
+static int card_open(Card *card, const char *lib_path) {
+    void *handle = NULL;
+#ifdef _WIN32
+    if (lib_path) handle = LoadLibraryA(lib_path);
+    else handle = LoadLibraryA("nvcuda.dll");
+    if (!handle) { fprintf(stderr, "no driver of NVIDIA here\n"); exit(2); }
+    card->gpa = (GetProcAddrFn)GetProcAddress((HMODULE)handle, "cuGetProcAddress_v2");
+#else
+    if (lib_path) {
+        handle = dlopen(lib_path, RTLD_NOW);
+    } else {
+        handle = dlopen("libcuda.so.1", RTLD_NOW);
+        if (!handle) handle = dlopen("libcuda.so", RTLD_NOW);
+    }
+    if (!handle) { fprintf(stderr, "no driver of NVIDIA here: %s\n", dlerror()); exit(2); }
+    card->gpa = (GetProcAddrFn)dlsym(handle, "cuGetProcAddress_v2");
+#endif
+    if (!card->gpa) { fprintf(stderr, "cuGetProcAddress_v2 not found\n"); exit(2); }
+
+    int (*cuInit)(unsigned) = (int(*)(unsigned))sym_get(card->gpa, "cuInit");
+    int (*cuDriverGetVersion)(int*) = (int(*)(int*))sym_get(card->gpa, "cuDriverGetVersion");
+    int (*cuDeviceGetCount)(int*) = (int(*)(int*))sym_get(card->gpa, "cuDeviceGetCount");
+    int (*cuDeviceGet)(int*, int) = (int(*)(int*, int))sym_get(card->gpa, "cuDeviceGet");
+    int (*cuDeviceGetName)(char*, int, int) = (int(*)(char*, int, int))sym_get(card->gpa, "cuDeviceGetName");
+    int (*cuDeviceGetAttribute)(int*, int, int) = (int(*)(int*, int, int))sym_get(card->gpa, "cuDeviceGetAttribute");
+    int (*cuDevicePrimaryCtxRetain)(void**, int) = (int(*)(void**, int))sym_get(card->gpa, "cuDevicePrimaryCtxRetain");
+    int (*cuCtxSetCurrent)(void*) = (int(*)(void*))sym_get(card->gpa, "cuCtxSetCurrent");
+    int (*cuStreamCreate)(void**, unsigned) = (int(*)(void**, unsigned))sym_get(card->gpa, "cuStreamCreate");
+
+    int e = cuInit(0);
+    if (e) { set_err(1, 0, "cuInit: %s (%d)", err_name(e), e); return -1; }
+    e = cuDriverGetVersion(&card->version);
+    if (e) { set_err(1, 0, "cuDriverGetVersion: %s (%d)", err_name(e), e); return -1; }
+    int count = 1;
+    if (cuDeviceGetCount) {
+        e = cuDeviceGetCount(&count);
+        if (e) { set_err(1, 0, "cuDeviceGetCount: %s (%d)", err_name(e), e); return -1; }
+    }
+    if (count == 0) { fprintf(stderr, "the driver finds no card\n"); exit(2); }
+    e = cuDeviceGet(&card->dev, 0);
+    if (e) { set_err(1, 0, "cuDeviceGet: %s (%d)", err_name(e), e); return -1; }
+    memset(card->name, 0, sizeof(card->name));
+    e = cuDeviceGetName(card->name, 200, card->dev);
+    if (e) { set_err(1, 0, "cuDeviceGetName: %s (%d)", err_name(e), e); return -1; }
+    int a = 0;
+    e = cuDeviceGetAttribute(&a, 75, card->dev);
+    if (e) { set_err(1, 0, "cuDeviceGetAttribute: %s (%d)", err_name(e), e); return -1; }
+    card->sm = a * 10;
+    e = cuDeviceGetAttribute(&a, 76, card->dev);
+    if (e) { set_err(1, 0, "cuDeviceGetAttribute: %s (%d)", err_name(e), e); return -1; }
+    card->sm += a;
+    e = cuDevicePrimaryCtxRetain(&card->ctx, card->dev);
+    if (e) { set_err(1, 0, "cuDevicePrimaryCtxRetain: %s (%d)", err_name(e), e); return -1; }
+    e = cuCtxSetCurrent(card->ctx);
+    if (e) { set_err(1, 0, "cuCtxSetCurrent: %s (%d)", err_name(e), e); return -1; }
+    e = cuStreamCreate(&card->stream, 0);
+    if (e) { set_err(1, 0, "cuStreamCreate: %s (%d)", err_name(e), e); return -1; }
+    return 0;
+}
+
+static void *load_module(Card *card, const uint8_t *text) {
+    int (*cuModuleLoadDataEx)(void**, const void*, unsigned, int*, void**) =
+        (int(*)(void**, const void*, unsigned, int*, void**))sym_get(card->gpa, "cuModuleLoadDataEx");
+    void *m = NULL;
+    char log[16384];
+    memset(log, 0, sizeof(log));
+    int opt[2] = {5, 6};
+    void *val[2] = { log, (void*)(uintptr_t)16384 };
+    int e = cuModuleLoadDataEx(&m, text, 2, opt, val);
+    if (e) {
+        size_t len = strlen(log);
+        while (len > 0 && (log[len-1] == '\n' || log[len-1] == '\r' || log[len-1] == ' ')) log[--len] = 0;
+        set_err(1, 0, "cuModuleLoadDataEx: %s (%d)\n      %s", err_name(e), e, log);
+        return NULL;
+    }
+    return m;
+}
+
+static int mem_put(Card *card, const uint8_t *data, size_t n, uint64_t *out_p) {
+    int (*cuMemAlloc)(uint64_t*, size_t) = (int(*)(uint64_t*, size_t))sym_get(card->gpa, "cuMemAlloc");
+    int (*cuMemcpyHtoDAsync)(uint64_t, const void*, size_t, void*) =
+        (int(*)(uint64_t, const void*, size_t, void*))sym_get(card->gpa, "cuMemcpyHtoDAsync");
+    int (*cuStreamSynchronize)(void*) = (int(*)(void*))sym_get(card->gpa, "cuStreamSynchronize");
+    uint64_t p = 0;
+    int e = cuMemAlloc(&p, n > 16 ? n : 16);
+    if (e) { set_err(1, 0, "cuMemAlloc: %s (%d)", err_name(e), e); return -1; }
+    if (n > 0) {
+        e = cuMemcpyHtoDAsync(p, data, n, card->stream);
+        if (e) { set_err(1, 0, "cuMemcpyHtoDAsync: %s (%d)", err_name(e), e); return -1; }
+        e = cuStreamSynchronize(card->stream);
+        if (e) { set_err(1, 0, "cuStreamSynchronize: %s (%d)", err_name(e), e); return -1; }
+    }
+    *out_p = p;
+    return 0;
+}
+
+static int mem_get(Card *card, uint64_t p, uint8_t *buf, size_t n) {
+    int (*cuMemcpyDtoHAsync)(void*, uint64_t, size_t, void*) =
+        (int(*)(void*, uint64_t, size_t, void*))sym_get(card->gpa, "cuMemcpyDtoHAsync");
+    int (*cuStreamSynchronize)(void*) = (int(*)(void*))sym_get(card->gpa, "cuStreamSynchronize");
+    if (n > 0) {
+        int e = cuMemcpyDtoHAsync(buf, p, n, card->stream);
+        if (e) { set_err(1, 0, "cuMemcpyDtoHAsync: %s (%d)", err_name(e), e); return -1; }
+        e = cuStreamSynchronize(card->stream);
+        if (e) { set_err(1, 0, "cuStreamSynchronize: %s (%d)", err_name(e), e); return -1; }
+    }
+    return 0;
+}
+
+static int format_diff(int k, int fmt, const uint8_t *want, const uint8_t *got, size_t n) {
+    static const size_t sizes[11] = {1, 1, 2, 2, 4, 4, 8, 2, 2, 4, 8};
+    size_t sz = (fmt >= 0 && fmt < 11) ? sizes[fmt] : 1;
+    uint64_t top = 0;
+    int is_float = 0;
+    if (fmt == 7) { top = 0x7c00ULL; is_float = 1; }
+    else if (fmt == 8) { top = 0x7f80ULL; is_float = 1; }
+    else if (fmt == 9) { top = 0x7f800000ULL; is_float = 1; }
+    else if (fmt == 10) { top = 0x7ff0000000000000ULL; is_float = 1; }
+    uint64_t mask = (sz == 8) ? 0x7fffffffffffffffULL : ((1ULL << (8 * sz - 1)) - 1ULL);
+
+    size_t bad = 0, first = 0;
+    int all_nan = is_float;
+    for (size_t i = 0; i < n; i += sz) {
+        if (memcmp(want + i, got + i, sz) != 0) {
+            if (bad == 0) first = i;
+            bad++;
+            if (all_nan) {
+                uint64_t wv = 0, gv = 0;
+                memcpy(&wv, want + i, sz);
+                memcpy(&gv, got + i, sz);
+                if ((wv & mask) <= top || (gv & mask) <= top) all_nan = 0;
+            }
+        }
+    }
+    if (all_nan && bad > 0) {
+        set_err(0, 1, "memory %d: only other bits of NaN in %zu numbers (allowed by the language)", k, bad);
+        return -1;
+    }
+    char wh[32] = {0}, gh[32] = {0};
+    for (size_t j = 0; j < sz; j++) {
+        sprintf(wh + 2*j, "%02x", want[first + sz - 1 - j]);
+        sprintf(gh + 2*j, "%02x", got[first + sz - 1 - j]);
+    }
+    set_err(0, 0, "memory %d: %zu of %zu elements differ, first [%zu]: expected %s, got %s",
+            k, bad, n / sz, first / sz, wh, gh);
+    return -1;
+}
+
+static int run_case(Card *card, const Case *c, int parts) {
+    int (*cuModuleGetFunction)(void**, void*, const char*) =
+        (int(*)(void**, void*, const char*))sym_get(card->gpa, "cuModuleGetFunction");
+    int (*cuModuleUnload)(void*) = (int(*)(void*))sym_get(card->gpa, "cuModuleUnload");
+    int (*cuMemFree)(uint64_t) = (int(*)(uint64_t))sym_get(card->gpa, "cuMemFree");
+    int (*cuLaunchKernelEx)(void*, void*, void**, void*) =
+        (int(*)(void*, void*, void**, void*))sym_get(card->gpa, "cuLaunchKernelEx");
+    int (*cuStreamSynchronize)(void*) = (int(*)(void*))sym_get(card->gpa, "cuStreamSynchronize");
+
+    const char *nl = (const char *)memchr(c->text, '\n', c->text_len);
+    size_t hlen = nl ? (size_t)(nl - (const char *)c->text) : c->text_len;
+    char *head = (char *)malloc(hlen + 1);
+    memcpy(head, c->text, hlen);
+    head[hlen] = 0;
+
+    int env_size = 0, byref = 0;
+    char entry[256] = {0};
+    char *tok = strtok(head, " ");
+    int idx = 0;
+    char prev[64] = {0};
+    while (tok) {
+        if (idx >= 3) {
+            if (strcmp(prev, "env") == 0) env_size = atoi(tok);
+            else if (strcmp(prev, "byref") == 0) byref = atoi(tok);
+            else if (strcmp(prev, "entry") == 0) strncpy(entry, tok, 255);
+        }
+        strncpy(prev, tok, 63);
+        tok = strtok(NULL, " ");
+        idx++;
+    }
+    free(head);
+
+    void *m = load_module(card, c->text);
+    if (!m) return -1;
+    void *fun = NULL;
+    int e = cuModuleGetFunction(&fun, m, entry);
+    if (e) { set_err(1, 0, "cuModuleGetFunction: %s (%d)", err_name(e), e); return -1; }
+
+    uint64_t *mem = (uint64_t *)calloc(c->n_mems ? c->n_mems : 1, sizeof(uint64_t));
+    for (size_t k = 0; k < c->n_mems; k++) {
+        if (mem_put(card, c->mems[k].before, c->mems[k].before_len, &mem[k]) < 0) { free(mem); return -1; }
+    }
+
+    size_t esz = (size_t)env_size > c->env_len ? (size_t)env_size : c->env_len;
+    uint8_t *env = (uint8_t *)calloc(esz ? esz : 1, 1);
+    if (c->env_len) memcpy(env, c->env, c->env_len);
+    for (size_t k = 0; k < c->n_addrs; k++) {
+        int off = c->addrs[k][0], buf = c->addrs[k][1], add = c->addrs[k][2];
+        uint64_t addr = mem[buf] + (uint64_t)(int64_t)add;
+        memcpy(env + off, &addr, 8);
+    }
+
+    uint64_t far = 0;
+    void *env_arg = env;
+    if (byref == 1) {
+        if (mem_put(card, env, esz, &far) < 0) { free(env); free(mem); return -1; }
+        env_arg = &far;
+    }
+
+    uint32_t g[3] = {(uint32_t)c->gx, (uint32_t)c->gy, (uint32_t)c->gz};
+    int axis = g[2] > 1 ? 2 : (g[1] > 1 ? 1 : 0);
+    uint32_t n = g[axis];
+    uint32_t thick = axis == 0 ? 32 : (axis == 1 ? 4 : 1);
+    uint32_t mid = parts == 2 ? ((n / 2) / thick * thick) : 0;
+    uint32_t pieces[2][2] = {{0, mid}, {mid, n}};
+    int npieces = mid ? 2 : 1;
+    int first_piece = mid ? 0 : 1;
+
+    int64_t failed[6] = {0};
+    size_t n_failed = 0;
+    for (int pi = first_piece; pi < 2; pi++) {
+        uint32_t a = pieces[pi][0], b = pieces[pi][1];
+        uint8_t ff[40]; memset(ff, 0xff, 40);
+        uint64_t record = 0;
+        if (mem_put(card, ff, 40, &record) < 0) { free(env); free(mem); return -1; }
+
+        uint32_t at[3] = {0, 0, 0}; at[axis] = a;
+        uint32_t size[3] = {g[0], g[1], g[2]}; size[axis] = b - a;
+        uint32_t block[3] = {size[0] < 32 ? size[0] : 32, size[1] < 4 ? size[1] : 4, 1};
+        uint32_t blocks[3] = {
+            (size[0] + block[0] - 1) / block[0],
+            (size[1] + block[1] - 1) / block[1],
+            (size[2] + block[2] - 1) / block[2],
+        };
+        uint64_t rval = record;
+        uint32_t params[6] = {g[0], g[1], g[2], at[0], at[1], at[2]};
+        void *ptrs[8] = {&rval, &params[0], &params[1], &params[2], &params[3], &params[4], &params[5], env_arg};
+        uint8_t cfg[64]; memset(cfg, 0, 64);
+        memcpy(cfg + 0, blocks, 12);
+        memcpy(cfg + 12, block, 12);
+        uint64_t sptr = (uint64_t)(uintptr_t)card->stream;
+        memcpy(cfg + 32, &sptr, 8);
+        e = cuLaunchKernelEx(cfg, fun, ptrs, NULL);
+        if (e) { set_err(1, 0, "cuLaunchKernelEx: %s (%d)", err_name(e), e); free(env); free(mem); return -1; }
+        e = cuStreamSynchronize(card->stream);
+        if (e) { set_err(1, 0, "cuStreamSynchronize: %s (%d)", err_name(e), e); free(env); free(mem); return -1; }
+
+        uint64_t r[5];
+        if (mem_get(card, record, (uint8_t *)r, 40) < 0) { free(env); free(mem); return -1; }
+        cuMemFree(record);
+        if (r[0] != UINT64_MAX) {
+            uint64_t round = r[0] >> 32;
+            for (int j = 1; j < 5; j++) {
+                if ((r[j] >> 32) != round) {
+                    set_err(0, 0, "the words of the record belong to different rounds");
+                    free(env); free(mem); return -1;
+                }
+            }
+            uint32_t l0 = (uint32_t)r[0], l1 = (uint32_t)r[1], l2 = (uint32_t)r[2], l3 = (uint32_t)r[3], l4 = (uint32_t)r[4];
+            int64_t left = (int64_t)(((uint64_t)l2 << 32) | l1);
+            int64_t right = (int64_t)(((uint64_t)l4 << 32) | l3);
+            failed[0] = c->sites[l0];
+            failed[1] = (int64_t)(round % g[0] + at[0]);
+            failed[2] = (int64_t)((round / g[0]) % g[1] + at[1]);
+            failed[3] = (int64_t)(round / g[0] / g[1] + at[2]);
+            failed[4] = left;
+            failed[5] = right;
+            n_failed = 6;
+            break;
+        }
+        (void)npieces;
+    }
+
+    int same = (n_failed == c->n_failed);
+    if (same) {
+        for (size_t k = 0; k < n_failed; k++) {
+            if (failed[k] != c->failed[k]) { same = 0; break; }
+        }
+    }
+    if (!same) {
+        char exp[256] = "none", got[256] = "none";
+        if (c->n_failed > 0) snprintf(exp, 255, "[%lld, %lld, %lld, %lld, %lld, %lld]",
+            (long long)c->failed[0], (long long)c->failed[1], (long long)c->failed[2],
+            (long long)c->failed[3], (long long)c->failed[4], (long long)c->failed[5]);
+        if (n_failed > 0) snprintf(got, 255, "[%lld, %lld, %lld, %lld, %lld, %lld]",
+            (long long)failed[0], (long long)failed[1], (long long)failed[2],
+            (long long)failed[3], (long long)failed[4], (long long)failed[5]);
+        set_err(0, 0, "failed check (site, x, y, z, left, right): expected %s, got %s", exp, got);
+        free(env); free(mem);
+        return -1;
+    }
+
+    if (!(n_failed && mid)) {
+        for (size_t k = 0; k < c->n_mems; k++) {
+            size_t wn = c->mems[k].want_len;
+            uint8_t *got = (uint8_t *)malloc(wn ? wn : 1);
+            if (mem_get(card, mem[k], got, wn) < 0) { free(got); free(env); free(mem); return -1; }
+            if (wn > 0 && memcmp(got, c->mems[k].want, wn) != 0) {
+                format_diff((int)k, c->mems[k].fmt, c->mems[k].want, got, wn);
+                free(got); free(env); free(mem);
+                return -1;
+            }
+            free(got);
+        }
+    }
+
+    for (size_t k = 0; k < c->n_mems; k++) cuMemFree(mem[k]);
+    if (far) cuMemFree(far);
+    cuModuleUnload(m);
+    free(env); free(mem);
+    return 0;
+}
+
+static const uint8_t EDGE_PTX[] =
+"// rush-ptx 1 env 0 byref 0 dims 1 checks 0 entry edge\n"
+".version 7.0\n"
+".target sm_80\n"
+".address_size 64\n"
+".visible .entry edge(.param .u64 mem) {\n"
+"\t.reg .b64 %rd<2>;\n"
+"\t.reg .f32 %f<8>;\n"
+"\tld.param.u64 %rd0, [mem];\n"
+"\tld.global.f32 %f0, [%rd0];\n"
+"\tld.global.f32 %f1, [%rd0+4];\n"
+"\tld.global.f32 %f2, [%rd0+8];\n"
+"\tmul.rn.ftz.f32 %f3, %f0, %f1;\n"
+"\tst.global.f32 [%rd0+12], %f3;\n"
+"\tmov.f32 %f5, 0f00000000;\n"
+"\tfma.rn.ftz.f32 %f4, %f0, %f1, %f5;\n"
+"\tst.global.f32 [%rd0+16], %f4;\n"
+"\tdiv.rn.ftz.f32 %f6, %f0, %f2;\n"
+"\tst.global.f32 [%rd0+20], %f6;\n"
+"\tmin.ftz.f32 %f7, %f0, %f2;\n"
+"\tst.global.f32 [%rd0+24], %f7;\n"
+"\tret;\n"
+"}\n";
+
+static void run_edge(Card *card) {
+    int (*cuModuleGetFunction)(void**, void*, const char*) =
+        (int(*)(void**, void*, const char*))sym_get(card->gpa, "cuModuleGetFunction");
+    int (*cuLaunchKernelEx)(void*, void*, void**, void*) =
+        (int(*)(void*, void*, void**, void*))sym_get(card->gpa, "cuLaunchKernelEx");
+    int (*cuStreamSynchronize)(void*) = (int(*)(void*))sym_get(card->gpa, "cuStreamSynchronize");
+    void *m = load_module(card, EDGE_PTX);
+    if (!m) { printf("at the limit 2^-126: %s\n", g_err); return; }
+    void *fun = NULL;
+    int e = cuModuleGetFunction(&fun, m, "edge");
+    if (e) { printf("at the limit 2^-126: cuModuleGetFunction: %d\n", e); return; }
+    uint32_t init[7] = {0x00ffffffu, 0x3f000001u, 0x40000000u, 0, 0, 0, 0};
+    uint64_t p = 0;
+    if (mem_put(card, (uint8_t *)init, 28, &p) < 0) { printf("at the limit 2^-126: %s\n", g_err); return; }
+    uint64_t v = p;
+    void *ptrs[1] = { &v };
+    uint8_t cfg[64]; memset(cfg, 0, 64);
+    uint32_t ones[6] = {1, 1, 1, 1, 1, 1};
+    memcpy(cfg, ones, 24);
+    uint64_t sptr = (uint64_t)(uintptr_t)card->stream;
+    memcpy(cfg + 32, &sptr, 8);
+    e = cuLaunchKernelEx(cfg, fun, ptrs, NULL);
+    if (e) { printf("at the limit 2^-126: cuLaunchKernelEx: %d\n", e); return; }
+    e = cuStreamSynchronize(card->stream);
+    if (e) { printf("at the limit 2^-126: cuStreamSynchronize: %d\n", e); return; }
+    uint32_t out[7] = {0};
+    if (mem_get(card, p, (uint8_t *)out, 28) < 0) { printf("at the limit 2^-126: %s\n", g_err); return; }
+    printf("at the limit 2^-126 (product, fma, quotient, minimum): %08x %08x %08x %08x\n",
+           out[3], out[4], out[5], out[6]);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 5) { fprintf(stderr, "usage: check_shim CASES.TXT ONLY FROM [LIB]\n"); return 2; }
+    const char *path = argv[1];
+    const char *only = argv[2];
+    size_t first = (size_t)strtoull(argv[3], NULL, 10);
+    const char *lib = strcmp(argv[4], "-") == 0 ? NULL : argv[4];
+
+    size_t n_cases = 0;
+    Case *cases = read_cases(path, &n_cases);
+    size_t *sel = (size_t *)malloc((n_cases * 2 + 1) * sizeof(size_t));
+    int *parts_arr = (int *)malloc((n_cases * 2 + 1) * sizeof(int));
+    size_t total = 0;
+    for (size_t i = 0; i < n_cases; i++) {
+        if (!*only || strstr(cases[i].name, only)) {
+            sel[total] = i; parts_arr[total] = 1; total++;
+            sel[total] = i; parts_arr[total] = 2; total++;
+        }
+    }
+
+    Card card;
+    if (card_open(&card, lib) < 0) { fprintf(stderr, "%s\n", g_err); return 2; }
+    if (first == 0) {
+#ifdef _WIN32
+        printf("%s, sm_%d, driver %d, Windows x86_64; %zu launches, each whole and in two parts\n",
+               card.name, card.sm, card.version, total / 2);
+#else
+        struct utsname u; uname(&u);
+        printf("%s, sm_%d, driver %d, %s %s; %zu launches, each whole and in two parts\n",
+               card.name, card.sm, card.version, u.sysname, u.machine, total / 2);
+#endif
+    }
+    int good = 0, nans = 0, bad = 0;
+    for (size_t i = first; i < total; i++) {
+        Case *c = &cases[sel[i]];
+        int parts = parts_arr[i];
+        if (run_case(&card, c, parts) == 0) {
+            good++;
+        } else if (g_is_nan) {
+            nans++;
+        } else {
+            bad++;
+            printf("  DIFFERENT %s level %d, %d part(s): %s\n", c->name, c->level, parts, g_err);
+            if (g_is_cu_err && strncmp(g_err, "cu", 2) == 0 && !strstr(g_err, "refuses")) {
+                printf("# %zu %d %d %d\n", i + 1, good, nans, bad);
+                return 3;
+            }
+        }
+    }
+    printf("# %zu %d %d %d\n", total, good, nans, bad);
+    run_edge(&card);
+    return 0;
+}
+"""
+
+fn run_child_loop(shim_bin: str, txt_path: str, only: str, lib_arg: str, start_from: int) -> (int, int, int, int, int) ! Error {
+    mut at = start_from
+    mut good = 0
+    mut nans = 0
+    mut bad = 0
+    mut total = 0
+    mut status = 3
+    while status == 3 {
+        let r = proc.run(shim_bin, [txt_path, only, f"{at}", lib_arg], check: false)?
+        status = r.status
+        let before = at
+        for l in r.stdout.split('\n') {
+            if l.starts_with("# ") {
+                let parts = l[2..].split_whitespace().collect()
+                if parts.count() >= 4 {
+                    at = int.parse(parts[0]) ?? at
+                    if at > total { total = at }
+                    good += int.parse(parts[1]) ?? 0
+                    nans += int.parse(parts[2]) ?? 0
+                    bad += int.parse(parts[3]) ?? 0
+                }
+            } else if !l.is_empty() {
+                print(l)
+            }
+        }
+        if !r.stderr.is_empty() { eprint(r.stderr, end: "") }
+        if at == before {
+            print(f"the process ended with status {status} at launch {at}")
+            bad += 1
+            break
+        }
+        if status != 3 { break }
+    }
+    Ok((total, at, good, nans, bad))
+}
+
+fn main() ! Error {
+    let args = env.args()
+    mut lib_path: str? = None
+    mut only = ""
+    mut from_idx: int? = None
+    mut positional = List<String>()
+    mut i = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--library" && i + 1 < args.len() {
+            lib_path = Some(args[i + 1])
+            i += 2
+        } else if a == "--only" && i + 1 < args.len() {
+            only = args[i + 1]
+            i += 2
+        } else if a == "--from" && i + 1 < args.len() {
+            from_idx = int.parse(args[i + 1]).ok()
+            i += 2
+        } else {
+            positional.push(a)
+            i += 1
+        }
+    }
+    let root = env.current_dir()
+    let cases_path = if !positional.is_empty() {
+        positional[0]
+    } else {
+        path.join(root, "tests/gpu/card/cases.xz")
+    }
+
+    let tmp = path.join(root, f"build/tmp_card_check_{time.now().unix()}")
+    fs.create_dir(tmp)?
+    let txt_path = path.join(tmp, "cases.txt")
+    let c_path = path.join(tmp, "check_shim.c")
+    let bin_path = path.join(tmp, "check_shim")
+
+    let xz_cmd = f"xz -dc {shell_quote(cases_path)} >{shell_quote(txt_path)}"
+    let xr = proc.run("sh", ["-c", xz_cmd], check: false)?
+    if xr.status != 0 {
+        eprint(xr.stderr, end: "")
+        let _ = fs.remove(tmp, all: true)
+        exit(xr.status)
+    }
+
+    fs.write_text(c_path, HELPER_C)?
+    let cr = proc.run("cc", ["-O2", "-o", bin_path, c_path, "-ldl"], check: false)?
+    if cr.status != 0 {
+        eprint(cr.stderr, end: "")
+        let _ = fs.remove(tmp, all: true)
+        exit(cr.status)
+    }
+
+    let lib_arg = lib_path ?? "-"
+    if let Some(f) = from_idx {
+        let r = proc.run(bin_path, [txt_path, only, f"{f}", lib_arg], check: false)?
+        if !r.stdout.is_empty() { print(r.stdout, end: "") }
+        if !r.stderr.is_empty() { eprint(r.stderr, end: "") }
+        let _ = fs.remove(tmp, all: true)
+        if r.status != 0 { exit(r.status) }
+        return
+    }
+
+    let (total, at, good, nans, mut bad) = run_child_loop(bin_path, txt_path, only, lib_arg, 0)?
+    let _ = fs.remove(tmp, all: true)
+    print(f"result: {good} launches as expected, {nans} with other NaN, {bad} different, {total - at} not reached")
+    if at < total { bad += 1 }
+    if bad > 0 {
+        print("Please send all of this output back.")
+        exit(1)
+    } else if good == 0 {
+        print("Please send all of this output back.")
+        exit(1)
+    } else {
+        print("Everything agrees. Please send these lines back.")
+    }
+}

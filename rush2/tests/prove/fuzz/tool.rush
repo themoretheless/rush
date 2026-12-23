@@ -1,0 +1,137 @@
+//! Runs the prover (tool_prove) on a program and reads its answers.
+
+const PROVE_FIRST: int = 4000
+
+struct ProverError {
+    line: int,
+    msg: String,
+}
+
+struct ProverAnswer {
+    line: int,
+    kind: String,
+    text: String,
+    outcome: String,
+}
+
+struct Answers {
+    out: String,
+    err: String,
+    status: int,
+    why: String,
+    items: List<ProverAnswer>,
+    errors: List<ProverError>,
+}
+
+fn find_rush2_root() -> String {
+    mut d = env.current_dir().to_string()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "compiler")) && fs.is_dir(path.join(d, "std/core")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = p.to_string()
+    }
+    env.current_dir().to_string()
+}
+
+fn parse_answers(out: str, err: str, status: int, why: str) -> Answers {
+    let line_re = re(r"^  (\d+) (proved|proved_if|hoisted|kept|refuted|trusted|open|none) (\w+) (.*)$")
+    let place_re = re(r"^  --> .*?:(\d+):(\d+)")
+    mut items = List<ProverAnswer>()
+    for l in out.lines() {
+        if let Some(m) = line_re.find(l) {
+            let ln_s = m.groups[0] ?? "0"
+            let ln = match int.parse(ln_s) {
+                Ok(v) => v
+                Err(_) => 0
+            }
+            if ln >= PROVE_FIRST {
+                items.push(ProverAnswer(
+                    line: ln,
+                    outcome: (m.groups[1] ?? "").to_string(),
+                    kind: (m.groups[2] ?? "").to_string(),
+                    text: (m.groups[3] ?? "").to_string(),
+                ))
+            }
+        }
+    }
+    mut errors = List<ProverError>()
+    mut cur_msg = String()
+    for l in err.lines() {
+        if l.starts_with("error") {
+            cur_msg = l.to_string()
+        }
+        if !cur_msg.is_empty() {
+            if let Some(m) = place_re.find(l) {
+                let ln = match int.parse(m.groups[0] ?? "0") {
+                    Ok(v) => v
+                    Err(_) => 0
+                }
+                errors.push(ProverError(line: ln, msg: cur_msg))
+                cur_msg = String()
+            }
+        }
+    }
+    if !cur_msg.is_empty() {
+        errors.push(ProverError(line: 0, msg: cur_msg))
+    }
+    Answers(out: out.to_string(), err: err.to_string(), status: status, why: why.to_string(), items: items, errors: errors)
+}
+
+fn core_lib_files(src: str) -> List<String> ! Error {
+    let dir = path.join(src, "std/core")
+    mut entries = fs.read_dir(dir)?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut out = List<String>()
+    for e in entries {
+        if !e.is_dir && e.name.ends_with(".rush") {
+            out.push(f"std/core/{e.name}")
+        }
+    }
+    Ok(out)
+}
+
+fn run_prove(text: str, name: str = "p", flags: [str] = ["-v"], binary: str = "", src_in: str = "", limit_s: int = 60) -> Answers ! Error {
+    let src = if src_in.is_empty() {
+        env.get("PROVE_SRC") ?? find_rush2_root()
+    } else {
+        src_in.to_string()
+    }
+    let bin = if !binary.is_empty() {
+        binary.to_string()
+    } else {
+        env.get("PROVE_BIN") ?? path.join(src, "build/tool_prove")
+    }
+    let tmp = env.get("PROVE_TMP") ?? path.join(src, "build/prove-fuzz")
+    if !fs.exists(tmp) { fs.create_dir(tmp)? }
+    let file_path = path.join(tmp, f"{name}_{time.now().unix()}.rush")
+    fs.write_text(file_path, text)?
+    let lib = core_lib_files(src)?
+    mut args = List<str>()
+    for fl in flags { args.push(fl) }
+    for l in lib { args.push(l) }
+    args.push(file_path)
+    match proc.run(bin, args, dir: src, timeout: Duration.from_secs(limit_s), check: false) {
+        Ok(r) => Ok(parse_answers(r.stdout, r.stderr, r.status, ""))
+        Err(e) => {
+            let why = if e.kind == Timeout { "time" } else { "error" }
+            Ok(parse_answers("", e.text, -1, why))
+        }
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        print(f"tool: PROVE_FIRST={PROVE_FIRST}")
+        return
+    }
+    let text = fs.read_text(args[0])?
+    let a = run_prove(text, name: "cli")?
+    print(f"status={a.status} why={a.why} answers={a.items.len()} errors={a.errors.len()}")
+    for e in a.errors {
+        print(f"  error line {e.line}: {e.msg}")
+    }
+}

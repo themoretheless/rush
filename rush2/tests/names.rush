@@ -1,0 +1,95 @@
+//! names.rush: the files of the compiler become one program, and the seed knows no modules: every function
+//! and every structure needs a name of its own, also across parts that are not joined yet.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "compiler")) && fs.is_file(path.join(d, "tools/fields.rush")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn is_skip(name: str) -> bool {
+    name == "a64load.r" || name == "objtext.r" || name == "treetext.r" || name == "mttext.r" || name == "damage.r"
+}
+
+fn decl_name(line: str) -> str? {
+    let rest = if line.starts_with("fn ") {
+        line[3..]
+    } else if line.starts_with("struct ") {
+        line[7..]
+    } else {
+        return None
+    }
+    mut cut = rest.len()
+    for i in 0..rest.len() {
+        let c = rest.bytes()[i]
+        if c == '(' || c == '{' || c == ' ' || c == '\t' {
+            cut = i
+            break
+        }
+    }
+    if cut == 0 { return None }
+    Some(rest[..cut])
+}
+
+fn main() ! Error {
+    let root = find_root()
+    mut entries = fs.read_dir(path.join(root, "compiler"))?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut files = List<String>()
+    for e in entries {
+        if e.is_dir || !e.name.ends_with(".r") { continue }
+        if is_skip(e.name) { continue }
+        let text = fs.read_text(e.path)?
+        mut has_main = false
+        for l in text.split('\n') {
+            if l.starts_with("fn main()") { has_main = true; break }
+        }
+        if !has_main {
+            files.push(f"compiler/{e.name}")
+        }
+    }
+    if fs.is_file(path.join(root, "compiler/rush.r")) {
+        files.push("compiler/rush.r")
+    }
+    mut at = Map<String, String>()
+    mut all = 0
+    mut bad = 0
+    for f in files {
+        let text = fs.read_text(path.join(root, f))?
+        for l in text.split('\n') {
+            match decl_name(l) {
+                Some(n) => {
+                    all += 1
+                    match at.get(n) {
+                        Some(prev) => {
+                            print(f"FAILED {n} stands in {prev} and in {f}")
+                            bad += 1
+                        }
+                        None => { at[n] = f }
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    print(f"names: {all - bad} passed, {bad} failed")
+    if bad > 0 { exit(1) }
+    let rush = path.join(root, "build/rush")
+    mut args: List<str> = ["--allow", "fs.read", "--allow", "env", "tools/fields.rush"]
+    for f in files { args.push(f) }
+    let r = proc.run(rush, args, dir: root, check: false)?
+    print(r.stdout, end: "")
+    eprint(r.stderr, end: "")
+    if r.status != 0 { exit(r.status) }
+}

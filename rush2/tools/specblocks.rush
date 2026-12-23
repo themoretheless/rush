@@ -1,0 +1,78 @@
+//! specblocks.rush PARSER [FILE.md...] — reads every ```rush block of the specification with the parser of the compiler (build/asttest).
+//! An example that the parser does not accept is a mistake of the text or of the parser. `…` stands for something left out.
+
+fn rel_path(p: str, root: str) -> str {
+    let prefix = if root.ends_with("/") { root } else { f"{root}/" }
+    p.strip_prefix(prefix) ?? p
+}
+
+fn find_spec_files(root: str) -> List<String> ! Error {
+    let spec_dir = path.join(root, "spec")
+    mut out = List<String>()
+    for e in fs.walk(spec_dir)? {
+        if e.name.ends_with(".md") {
+            out.push(e.path)
+        }
+    }
+    out.sort()
+    out
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: specblocks.rush PARSER [FILE.md...]")
+        exit(2)
+    }
+    let parser = args[0]
+    let cwd = env.current_dir()
+    let root = if fs.is_dir(path.join(cwd, "spec")) { cwd } else { path.parent(cwd) }
+    mut files = List<String>()
+    if args.len() > 1 {
+        for a in args[1..] { files.push(a) }
+    } else {
+        files = find_spec_files(root)?
+    }
+    let err_re = re(r"(?m)^error\[(\w+)\]: (.*)\n\s*--> [^:]*:(\d+):(\d+)")
+    mut blocks = 0
+    mut bad = 0
+    let d = fs.temp_dir()?
+    let p = path.join(d, "block.rush")
+    for f in files {
+        let s = fs.read_text(f)?
+        let lines = s.split("\n").collect()
+        mut i = 0
+        while i < lines.len() {
+            if lines[i] == "```rush" {
+                let start = i + 1
+                mut j = start
+                while j < lines.len() && lines[j] != "```" { j += 1 }
+                if j < lines.len() {
+                    blocks += 1
+                    let body = lines[start..j].join("\n").replace("…", "")
+                    let body_text = f"{body}\n"
+                    fs.write_text(p, body_text)?
+                    let r = proc.run(parser, [p, "text"], timeout: Duration.from_secs(20), check: false)?
+                    for m in err_re.find_all(r.stdout) {
+                        bad += 1
+                        let code = m.groups[0] ?? ""
+                        let msg = m.groups[1] ?? ""
+                        let eline = int.parse(m.groups[2] ?? "1") ?? 1
+                        let ecol = m.groups[3] ?? "1"
+                        print(f"{rel_path(f, root)}:{start + eline}:{ecol}: {code}: {msg}")
+                    }
+                    if r.status != 0 {
+                        bad += 1
+                        print(f"{rel_path(f, root)}:{start + 1}: the parser ends with status {r.status}")
+                    }
+                    i = j + 1
+                    continue
+                }
+            }
+            i += 1
+        }
+    }
+    let _ = fs.remove(d, all: true)
+    print(f"specification: {blocks} blocks read, {bad} mistakes")
+    if bad > 0 || blocks == 0 { exit(1) }
+}

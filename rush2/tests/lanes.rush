@@ -1,0 +1,149 @@
+//! lanes.rush: What loops add up, and tensors: the programs of tests/lanes/run as machine code and in the
+//! interpreter, against X.want, against the reference model, or with a check that fails (X.trap);
+//! random loops for the vectoriser; damaged programs.
+//! Longer: tests/lanes/fuzz.rush COUNT SEED, tests/lanes/rings.rush COUNT SEED, tests/lanes/damage.rush COUNT SEED,
+//!         tests/lanes/records.rush, masks.rush and watched.rush FIRST COUNT
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/lanes/run")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn first_lines(text: str, max_n: int) -> String {
+    mut lines = text.split('\n').collect()
+    mut out = List<String>()
+    let n = lines.count().min(max_n)
+    for i in 0..n { out.push(lines[i]) }
+    out.join("\n")
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
+    for x in ["rush", "interp", "opt"] {
+        if !fs.is_file(path.join(root, f"build/{x}")) {
+            print(f"lanes: build/{x} is missing (tools/make.rush {x})")
+            exit(1)
+        }
+    }
+    let rush = path.join(root, "build/rush")
+    mut run_dir = path.join(root, "tests/lanes/run")
+    mut files = List<String>()
+    for e in fs.read_dir(run_dir)? {
+        if !e.is_dir && e.name.ends_with(".rush") {
+            files.push(e.name)
+        }
+    }
+    files.sort()
+
+    mut model_bin = ""
+    mut need_model = false
+    for name in files {
+        let p = path.join(run_dir, name)
+        let stem = p[..p.len() - 5]
+        if !fs.exists(stem + ".want") && !fs.exists(stem + ".trap") { need_model = true; break }
+    }
+    if need_model {
+        let tmp_bin = path.join(root, "build/lanes_model_tmp")
+        match proc.run(rush, ["build", "-o", tmp_bin, path.join(root, "tests/lang/tools/model")], dir: root, timeout: Duration.from_secs(60), check: false) {
+            Ok(br) if br.status == 0 && fs.is_file(tmp_bin) => { model_bin = tmp_bin }
+            _ => {}
+        }
+    }
+
+    mut good = 0
+    mut bad = 0
+    for name in files {
+        let p = path.join(run_dir, name)
+        let stem = p[..p.len() - 5]
+        let want_p = stem + ".want"
+        let trap_p = stem + ".trap"
+        let is_trap = fs.exists(trap_p)
+        mut want = ""
+        if fs.exists(want_p) {
+            want = fs.read_text(want_p)?
+        } else if is_trap {
+            want = "101\n"
+        } else if !model_bin.is_empty() {
+            match proc.run(model_bin, [p], dir: root, timeout: Duration.from_secs(30), check: false) {
+                Ok(mr) => { want = mr.stdout }
+                Err(_) => { want = "" }
+            }
+        }
+        for interp in [false, true] {
+            mut cmd: List<str> = [f"RUSH_MEMORY_MB={mem}", rush]
+            if interp { cmd.push("--interp") }
+            cmd.push(p)
+            let how = if interp { "--interp" } else { "" }
+            match proc.run("env", cmd, dir: root, timeout: Duration.from_secs(30), check: false) {
+                Ok(r) => {
+                    let got = if is_trap { f"{r.status}\n" } else { r.stdout }
+                    if !want.is_empty() && got == want {
+                        good += 1
+                    } else {
+                        bad += 1
+                        print(f"FAILED tests/lanes/run/{name} {how}")
+                        if !r.stderr.is_empty() { print(first_lines(r.stderr.trim_end(), 3)) }
+                        let gl = got.split('\n')
+                        let wl = want.split('\n')
+                        let mx = gl.len().max(wl.len())
+                        mut shown = 0
+                        for i in 0..mx {
+                            let gv = if i < gl.len() { gl[i] } else { "" }
+                            let wv = if i < wl.len() { wl[i] } else { "" }
+                            if gv != wv {
+                                print(f"  line {i + 1}: got '{gv}', want '{wv}'")
+                                shown += 1
+                                if shown >= 4 { break }
+                            }
+                        }
+                    }
+                }
+                Err(_) => {
+                    bad += 1
+                    print(f"FAILED tests/lanes/run/{name} {how}: timeout")
+                }
+            }
+        }
+    }
+
+    let checks: List<[str]> = [
+        ["tests/lanes/rings.rush", "25", "1"],
+        ["tests/lanes/damage.rush", "25", "1"],
+        ["tests/lanes/records.rush", "1", "25"],
+        ["tests/lanes/masks.rush", "1", "60"],
+        ["tests/lanes/watched.rush", "1", "60"],
+    ]
+    for c in checks {
+        mut args: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env"]
+        for a in c { args.push(a) }
+        mut cmd: List<str> = [f"RUSH_MEMORY_MB={mem}", rush]
+        for a in args { cmd.push(a) }
+        match proc.run("env", cmd, dir: root, timeout: Duration.from_secs(60), check: false) {
+            Ok(r) if r.status == 0 => { good += 1 }
+            Ok(r) => {
+                bad += 1
+                print(first_lines((r.stdout + r.stderr).trim_end(), 4))
+            }
+            Err(_) => {
+                bad += 1
+                print(f"FAILED {c[0]}: timeout")
+            }
+        }
+    }
+    if !model_bin.is_empty() && fs.exists(model_bin) { let _ = fs.remove(model_bin) }
+    print(f"lanes: {good} passed, {bad} failed")
+    if bad > 0 { exit(1) }
+}

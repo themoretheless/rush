@@ -1,0 +1,108 @@
+//! build.rush FOLDER PROGRAM...
+//! Builds the runtime and test programs (`tests/gpu/PROGRAM.c`, or `window`: `tests/window/window.m`) into FOLDER.
+
+fn run_checked(prog: str, args: [str]) ! Error {
+    let r = proc.run(prog, args, check: false)?
+    if !r.stdout.is_empty() { print(r.stdout, end: "") }
+    if r.status != 0 {
+        if !r.stderr.is_empty() { eprint(r.stderr, end: "") }
+        return Err(Error(f"{prog} exited with {r.status}", Status(r.status)))
+    }
+}
+
+fn any_newer(srcs: [String], dst: str) -> bool ! Error {
+    if !fs.exists(dst) { return true }
+    let dm = fs.metadata(dst)?.modified
+    for s in srcs {
+        if fs.exists(s) && fs.metadata(s)?.modified > dm { return true }
+    }
+    Ok(false)
+}
+
+fn list_inc(dir: str) -> List<String> ! Error {
+    mut out = List<String>()
+    for e in fs.read_dir(dir)? {
+        if !e.is_dir && e.name.ends_with(".inc") {
+            out.push(path.join(dir, e.name))
+        }
+    }
+    out.sort()
+    Ok(out)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: build.rush FOLDER PROGRAM...")
+        exit(2)
+    }
+    let root = env.current_dir()
+    let out = if args[0].starts_with("/") { args[0] } else { path.join(root, args[0]) }
+    fs.create_dir(out)?
+
+    let rt_dir = path.join(root, "runtime/arm64")
+    let rt_test_dir = path.join(root, "tests/rt")
+    let gpu_dir = path.join(root, "tests/gpu")
+    let window_dir = path.join(root, "tests/window")
+
+    let parts = [
+        "macos", "macos_sys", "linux", "linux_sys", "memory", "thread", "region", "entry",
+        "pieces", "lock", "task", "scope", "image", "trap", "text", "signal", "pool",
+        "ring", "par", "stall", "output", "start", "stress", "sys", "sysnet", "sysproc", "door",
+        "gpu", "window",
+    ]
+    let incs = list_inc(rt_dir)?
+    mut objects = List<String>()
+    for p in parts {
+        let src = path.join(rt_dir, f"{p}.S")
+        let obj = path.join(out, f"{p}.o")
+        objects.push(obj)
+        mut deps = List<String>()
+        deps.push(src)
+        for inc in incs { deps.push(inc) }
+        if any_newer(deps, obj)? {
+            run_checked("clang", ["-c", src, "-o", obj])?
+        }
+    }
+    for p in ["code", "regs"] {
+        let src = path.join(rt_test_dir, f"{p}.S")
+        let obj = path.join(out, f"{p}.o")
+        run_checked("clang", ["-I", rt_dir, "-c", src, "-o", obj])?
+    }
+    let code_o = path.join(out, "code.o")
+    let regs_o = path.join(out, "regs.o")
+
+    for i in 1..args.len() {
+        let prog = args[i]
+        if prog == "window" {
+            mut cmd: List<str> = [
+                "-O1", "-g", "-w",
+                "-I", rt_test_dir,
+                "-o", path.join(out, "window"),
+                path.join(window_dir, "window.m"),
+            ]
+            for o in objects { cmd.push(o) }
+            cmd.push(code_o)
+            cmd.push(regs_o)
+            cmd.push("-framework")
+            cmd.push("AppKit")
+            cmd.push("-framework")
+            cmd.push("Metal")
+            cmd.push("-framework")
+            cmd.push("QuartzCore")
+            run_checked("clang", cmd)?
+        } else {
+            mut cmd: List<str> = [
+                "-O1", "-g", "-w",
+                "-I", rt_test_dir,
+                "-I", gpu_dir,
+                "-o", path.join(out, prog),
+                path.join(gpu_dir, f"{prog}.c"),
+            ]
+            for o in objects { cmd.push(o) }
+            cmd.push(code_o)
+            cmd.push(regs_o)
+            run_checked("clang", cmd)?
+        }
+    }
+}

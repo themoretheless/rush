@@ -1,0 +1,585 @@
+//! Development aid: makes a program in the text form of RIR smaller as long as two tools still disagree about it.
+//!
+//! usage: rirreduce.rush FILE.rir 'REFERENCE --strict' 'TOOL [OPTIONS]' SMALLER.rir
+//!
+//! Both run as "COMMAND run FILE [OPTIONS]". The reference has to accept the program (exit code 0) at every step. It can be
+//! several commands with ", " between them that have to agree: two interpreters which give memory different addresses
+//! keep the reducer away from programs that show an address.
+
+const JOBS: int = 4
+
+struct Fun {
+    head: String,
+    blocks: Map<String, List<String>>,
+    order: List<String>,
+}
+
+struct Parsed {
+    data: List<String>,
+    funs: List<Fun>,
+}
+
+enum Edit {
+    DropFun(fidx: int),
+    Jump(fidx: int, blk: String, target: String),
+    DropIns(fidx: int, blk: String, ins: String),
+    ConstIns(fidx: int, blk: String, ins: String, k: int),
+    SameIns(fidx: int, blk: String, ins: String, replacement: String),
+    DropData(d: String),
+}
+
+fn parse(text: str) -> Parsed {
+    mut data = List<String>()
+    mut funs = List<Fun>()
+    mut cur_f: int? = None
+    mut cur_b = ""
+    let b_re = re(r"^b\d+")
+    for line in text.split("\n") {
+        let t = (line.split(";")[0]).trim_end()
+        if t.is_empty() { continue }
+        if t.starts_with("data") {
+            data.push(t)
+        } else if t.starts_with("func") {
+            funs.push(Fun(head: t, blocks: Map(), order: []))
+            cur_f = Some(funs.len() - 1)
+        } else if t == "}" {
+            cur_f = None
+        } else if !t.starts_with(" ") {
+            if let Some(m) = b_re.find(t) {
+                cur_b = m.text
+                if let Some(fi) = cur_f {
+                    funs[fi].blocks[cur_b] = []
+                    funs[fi].order.push(cur_b)
+                }
+            }
+        } else if let Some(fi) = cur_f {
+            funs[fi].blocks[cur_b].push(t.trim())
+        }
+    }
+    Parsed(data: data, funs: funs)
+}
+
+fn write_rir(p: Parsed) -> String {
+    mut o = List<String>()
+    for d in p.data { o.push(d) }
+    for f in p.funs {
+        o.push(f.head)
+        for b in f.order {
+            o.push(f"{b}:")
+            for ins in f.blocks[b] {
+                o.push(f"  {ins}")
+            }
+        }
+        o.push("}")
+    }
+    f"{o.join("\n")}\n"
+}
+
+fn op_of(ins: str) -> String {
+    let stripped = re(r"^%\d+ = ").replace_all(ins, "")
+    let p0 = stripped.split(".")[0]
+    let p1 = p0.split(" ")[0]
+    p1.split("(")[0]
+}
+
+fn succ_of(ins: str) -> List<String> {
+    let o = op_of(ins)
+    if o == "br" || o == "jmp" || o == "switch" {
+        mut out = List<String>()
+        for m in re(r"\bb\d+\b").find_all(ins) { out.push(m.text) }
+        return out
+    }
+    []
+}
+
+fn uses_of(ins: str) -> List<String> {
+    let rhs = re(r"^%\d+ = ").replace_all(ins, "")
+    mut seen = Set<String>()
+    mut out = List<String>()
+    for m in re(r"%\d+").find_all(rhs) {
+        if !seen.contains(m.text) {
+            seen.insert(m.text)
+            out.push(m.text)
+        }
+    }
+    out
+}
+
+fn name_of(ins: str) -> String {
+    if ins.starts_with("%") { return ins.split(" ")[0] }
+    ""
+}
+
+fn has_effect(ins: str) -> bool {
+    let o = op_of(ins)
+    if o == "call" || o == "callp" || o == "callx" || o == "param" { return true }
+    re(r"site|^%\d+ = a(add|and|or|xor|swap|cas|load)").is_match(ins)
+}
+
+fn through_callp(f: Fun, ins: str) -> bool {
+    let us = uses_of(ins)
+    if us.is_empty() { return false }
+    let call = us[0]
+    for b in f.order {
+        for j in f.blocks[b] {
+            if name_of(j) == call && op_of(j) == "callp" { return true }
+        }
+    }
+    false
+}
+
+fn clean_fun(mut f: Fun) {
+    if f.order.is_empty() { return }
+    mut seen = Set<String>()
+    mut todo = List<String>()
+    todo.push(f.order[0])
+    while let Some(b) = todo.pop() {
+        if seen.contains(b) { continue }
+        seen.insert(b)
+        let insns = f.blocks[b]
+        if !insns.is_empty() {
+            for s in succ_of(insns[insns.len() - 1]) { todo.push(s) }
+        }
+    }
+    mut new_order = List<String>()
+    for b in f.order { if seen.contains(b) { new_order.push(b) } }
+    f.order = new_order
+
+    mut preds = Map<String, Set<String>>()
+    for b in f.order { preds[b] = Set() }
+    for b in f.order {
+        let insns = f.blocks[b]
+        if !insns.is_empty() {
+            for s in succ_of(insns[insns.len() - 1]) {
+                if preds.contains(s) {
+                    preds[s].insert(b)
+                }
+            }
+        }
+    }
+    let phi_arm_re = re(r" \[(b\d+) [^\]]*\]")
+    for b in f.order {
+        mut updated = List<String>()
+        for ins in f.blocks[b] {
+            if op_of(ins) == "phi" {
+                mut cur = ins
+                mut rm = List<String>()
+                for m in phi_arm_re.find_all(ins) {
+                    if let Some(pb) = m.groups[0] {
+                        if !preds[b].contains(pb) { rm.push(m.text) }
+                    }
+                }
+                for r in rm { cur = cur.replace(r, "") }
+                updated.push(cur)
+            } else {
+                updated.push(ins)
+            }
+        }
+        f.blocks[b] = updated
+    }
+
+    mut where_def = Map<String, String>()
+    mut calls = Set<String>()
+    for b in f.order {
+        for ins in f.blocks[b] {
+            let nm = name_of(ins)
+            if !nm.is_empty() {
+                where_def[nm] = ins
+                if op_of(ins) == "callp" { calls.insert(nm) }
+            }
+        }
+    }
+    mut live = List<String>()
+    mut keep = Set<String>()
+    for b in f.order {
+        for ins in f.blocks[b] {
+            let nm = name_of(ins)
+            let is_callp_proj = op_of(ins) == "proj" && {
+                let us = uses_of(ins)
+                !us.is_empty() && calls.contains(us[0])
+            }
+            if nm.is_empty() || has_effect(ins) || is_callp_proj {
+                if !keep.contains(ins) {
+                    keep.insert(ins)
+                    live.push(ins)
+                }
+            }
+        }
+    }
+    while let Some(ins) = live.pop() {
+        for u in uses_of(ins) {
+            if let Some(def) = where_def.get(u) {
+                if !keep.contains(def) {
+                    keep.insert(def)
+                    live.push(def)
+                }
+            }
+        }
+    }
+    for b in f.order {
+        mut kept = List<String>()
+        for ins in f.blocks[b] {
+            if keep.contains(ins) { kept.push(ins) }
+        }
+        f.blocks[b] = kept
+    }
+}
+
+fn type_of(ins: str) -> String? {
+    let eq_parts = ins.split(" = ").collect()
+    if eq_parts.count() < 2 { return None }
+    let head = eq_parts[1].split(" ")[0].split("(")[0]
+    let parts = head.split(".")
+    if parts[0] == "icmp" || parts[0] == "fcmp" { return Some("i32") }
+    if parts[0] == "load" {
+        if parts.len() > 2 { return Some(parts[2]) }
+        if parts.len() > 1 {
+            return Some(match parts[1] {
+                "f16" | "bf16" | "f32" => "f32",
+                "f64" => "f64",
+                "v" => "v",
+                _ => "i64",
+            })
+        }
+        return Some("i64")
+    }
+    if parts.len() > 1 { return Some(parts[1]) }
+    None
+}
+
+fn const_ins(ins: str, k: int) -> String? {
+    let nm = name_of(ins)
+    let Some(ty) = type_of(ins) else { return None }
+    if ty == "v" { return Some(f"{nm} = vsplat.v.2d {k}") }
+    let val = if (ty == "f32" || ty == "f64") && k != 0 {
+        if ty == "f32" { 0x3f800000 } else { 0x3ff0000000000000 }
+    } else {
+        k
+    }
+    Some(f"{nm} = const.{ty} {val}")
+}
+
+fn collect_edits(p: Parsed) -> List<Edit> {
+    mut l = List<Edit>()
+    for x in 0..p.funs.len() {
+        if !p.funs[x].head.contains(" @main(") {
+            l.push(Edit.DropFun(x))
+        }
+    }
+    for (x, f) in p.funs.enumerate() {
+        for b in f.order {
+            let insns = f.blocks[b]
+            if insns.is_empty() { continue }
+            let t = insns[insns.len() - 1]
+            let ot = op_of(t)
+            if ot == "br" || ot == "switch" {
+                mut uniq = Set<String>()
+                for s in succ_of(t) { uniq.insert(s) }
+                mut sorted = List<String>()
+                for s in uniq { sorted.push(s) }
+                sorted.sort()
+                for s in sorted { l.push(Edit.Jump(x, b, s)) }
+            }
+        }
+    }
+    for (x, f) in p.funs.enumerate() {
+        for b in f.order {
+            let insns = f.blocks[b]
+            if insns.len() < 2 { continue }
+            for idx in 0..insns.len() - 1 {
+                let ins = insns[idx]
+                if !ins.starts_with("%") {
+                    l.push(Edit.DropIns(x, b, ins))
+                } else {
+                    let o = op_of(ins)
+                    if o != "const" && o != "param" && o != "slot" && !(o == "proj" && through_callp(f, ins)) {
+                        if let Some(_) = const_ins(ins, 0) {
+                            l.push(Edit.ConstIns(x, b, ins, 0))
+                            l.push(Edit.ConstIns(x, b, ins, 1))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (x, f) in p.funs.enumerate() {
+        mut types = Map<String, String>()
+        for b in f.order {
+            for ins in f.blocks[b] {
+                let nm = name_of(ins)
+                if !nm.is_empty() {
+                    if let Some(ty) = type_of(ins) { types[nm] = ty }
+                }
+            }
+        }
+        for b in f.order {
+            let insns = f.blocks[b]
+            if insns.len() < 2 { continue }
+            for idx in 0..insns.len() - 1 {
+                let ins = insns[idx]
+                if ins.starts_with("%") {
+                    let o = op_of(ins)
+                    if o != "const" && o != "param" && o != "slot" && o != "phi" && o != "proj" {
+                        let it = type_of(ins)
+                        for a in uses_of(ins) {
+                            if let Some(at) = types.get(a) {
+                                if it == Some(at) {
+                                    l.push(Edit.SameIns(x, b, ins, a))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for d in p.data { l.push(Edit.DropData(d)) }
+    l
+}
+
+fn find_ins(xs: [String], target: str) -> int? {
+    for (i, x) in xs.enumerate() {
+        if x == target { return Some(i) }
+    }
+    None
+}
+
+fn apply_edits(text: str, edits: [Edit]) -> String {
+    mut p = parse(text)
+    mut gone = Set<int>()
+    let ret_re = re(r"-> \(([^)]*)\)")
+    for e in edits {
+        match e {
+            Edit.DropData(d) => {
+                if let Some(idx) = find_ins(p.data, d) { let _ = p.data.remove(idx) }
+            }
+            Edit.DropFun(x) => {
+                if gone.contains(x) || x >= p.funs.len() { continue }
+                let head = p.funs[x].head
+                mut rets = List<String>()
+                if let Some(m) = ret_re.find(head) {
+                    if let Some(inner) = m.groups[0] {
+                        for t in inner.split(", ") {
+                            if !t.is_empty() { rets.push(t) }
+                        }
+                    }
+                }
+                let entry = p.funs[x].order[0]
+                mut body = List<String>()
+                for ins in p.funs[x].blocks[entry] {
+                    if op_of(ins) == "param" { body.push(ins) }
+                }
+                mut ret_vals = List<String>()
+                for (k, t) in rets.enumerate() {
+                    let vn = f"%{900 + k}"
+                    if t == "v" {
+                        body.push(f"{vn} = vsplat.v.2d 0")
+                    } else {
+                        body.push(f"{vn} = const.{t} 0")
+                    }
+                    ret_vals.push(vn)
+                }
+                body.push(f"ret {ret_vals.join(", ")}")
+                mut new_blks = Map<String, List<String>>()
+                new_blks["b0"] = body
+                p.funs[x].blocks = new_blks
+                p.funs[x].order = ["b0"]
+                gone.insert(x)
+            }
+            Edit.Jump(x, b, target) => {
+                if gone.contains(x) || x >= p.funs.len() { continue }
+                if !p.funs[x].blocks.contains(b) { continue }
+                let last = p.funs[x].blocks[b].len() - 1
+                if succ_of(p.funs[x].blocks[b][last]).contains(target) {
+                    p.funs[x].blocks[b][last] = f"jmp {target}"
+                }
+            }
+            Edit.DropIns(x, b, ins) => {
+                if gone.contains(x) || x >= p.funs.len() { continue }
+                if !p.funs[x].blocks.contains(b) { continue }
+                if let Some(k) = find_ins(p.funs[x].blocks[b], ins) {
+                    let _ = p.funs[x].blocks[b].remove(k)
+                }
+            }
+            Edit.SameIns(x, b, ins, repl) => {
+                if gone.contains(x) || x >= p.funs.len() { continue }
+                if !p.funs[x].blocks.contains(b) { continue }
+                if let Some(k) = find_ins(p.funs[x].blocks[b], ins) {
+                    let nm = ins.split(" ")[0]
+                    let _ = p.funs[x].blocks[b].remove(k)
+                    if let Ok(nre) = Regex.new(f"{nm}\\b") {
+                        for c in p.funs[x].order {
+                            mut next = List<String>()
+                            for cur in p.funs[x].blocks[c] {
+                                if uses_of(cur).contains(nm) {
+                                    next.push(nre.replace_all(cur, repl))
+                                } else {
+                                    next.push(cur)
+                                }
+                            }
+                            p.funs[x].blocks[c] = next
+                        }
+                    }
+                }
+            }
+            Edit.ConstIns(x, b, ins, k_val) => {
+                if gone.contains(x) || x >= p.funs.len() { continue }
+                if !p.funs[x].blocks.contains(b) { continue }
+                if let Some(k) = find_ins(p.funs[x].blocks[b], ins) {
+                    if let Some(c_str) = const_ins(ins, k_val) {
+                        let _ = p.funs[x].blocks[b].remove(k)
+                        mut at = k
+                        for (j, cur) in p.funs[x].blocks[b].enumerate() {
+                            if op_of(cur) == "phi" && j + 1 > at { at = j + 1 }
+                        }
+                        p.funs[x].blocks[b].insert(at, c_str)
+                    }
+                }
+            }
+        }
+    }
+    for f in mut p.funs { clean_fun(mut f) }
+    write_rir(p)
+}
+
+fn unused_functions(text: str) -> String {
+    let p = parse(text)
+    let sym_re = re(r"@[\w.$]+")
+    mut names = Map<String, Fun>()
+    mut order = List<String>()
+    for f in p.funs {
+        if let Some(m) = sym_re.find(f.head) {
+            names[m.text] = f
+            order.push(m.text)
+        }
+    }
+    mut seen = Set<String>()
+    mut todo = List<String>()
+    todo.push("@main")
+    while let Some(n) = todo.pop() {
+        if seen.contains(n) || !names.contains(n) { continue }
+        seen.insert(n)
+        let f = names[n]
+        for b in f.order {
+            for ins in f.blocks[b] {
+                for m in sym_re.find_all(ins) { todo.push(m.text) }
+            }
+        }
+    }
+    for d in p.data {
+        for m in sym_re.find_all(d) { seen.insert(m.text) }
+    }
+    mut kept = List<Fun>()
+    for n in order {
+        if seen.contains(n) { kept.push(names[n]) }
+    }
+    write_rir(Parsed(data: p.data, funs: kept))
+}
+
+fn split_words(s: str) -> List<String> {
+    mut out = List<String>()
+    for w in s.split_whitespace() { out.push(w) }
+    out
+}
+
+fn run_tool(command: str, file_path: str) -> (String, int) {
+    let parts = split_words(command)
+    mut args = List<str>()
+    args.push("run")
+    args.push(file_path)
+    for i in 1..parts.len() { args.push(parts[i]) }
+    match proc.run(parts[0], args, timeout: Duration.from_secs(1), check: false) {
+        Ok(r) => {
+            let out = re("trap site .*").replace_all(f"{r.stdout}{r.stderr}", "trap")
+            (out, r.status)
+        }
+        Err(_) => ("time", 1),
+    }
+}
+
+fn differs(text: str, refs: [str], tool: str, tmp_path: str) -> bool ! Error {
+    fs.write_text(tmp_path, text)?
+    let a = run_tool(refs[0], tmp_path)
+    if a.1 != 0 { return Ok(false) }
+    for i in 1..refs.len() {
+        if run_tool(refs[i], tmp_path) != a { return Ok(false) }
+    }
+    let b = run_tool(tool, tmp_path)
+    Ok(a != b && b.1 != 2)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 4 {
+        eprint("usage: rirreduce.rush FILE.rir 'REFERENCE --strict' 'TOOL [OPTIONS]' SMALLER.rir")
+        exit(2)
+    }
+    let src_path = args[0]
+    let refs = args[1].split(", ")
+    let tool = args[2]
+    let out_path = args[3]
+    let tmp_dir = fs.temp_dir()?
+    mut text = write_rir(parse(fs.read_text(src_path)?))
+    if !differs(text, refs, tool, path.join(tmp_dir, "check.rir"))? {
+        eprint("the tools agree")
+        exit(1)
+    }
+    mut size = -1
+    while size != text.len() {
+        size = text.len()
+        let t0 = unused_functions(text)
+        if differs(t0, refs, tool, path.join(tmp_dir, "u.rir"))? {
+            text = t0
+            fs.write_text(out_path, text)?
+        }
+        let edits = collect_edits(parse(text))
+        mut n = (edits.len() / 2).max(1)
+        while n >= 1 {
+            mut k = 0
+            while k < edits.len() {
+                mut tries = List<String>()
+                mut j = 0
+                while j < JOBS && k + j * n < edits.len() {
+                    let lo = k + j * n
+                    let hi = (lo + n).min(edits.len())
+                    mut part = List<Edit>()
+                    for idx in lo..hi { part.push(edits[idx]) }
+                    tries.push(apply_edits(text, part))
+                    j += 1
+                }
+                mut tasks = List<Task<bool ! Error>>()
+                for idx in 0..tries.len() {
+                    let cand = tries[idx]
+                    let ok_len = cand != text && cand.len() < text.len()
+                    if ok_len {
+                        let tp = path.join(tmp_dir, f"cand_{idx}.rir")
+                        tasks.push(spawn differs(cand, refs, tool, tp))
+                    } else {
+                        tasks.push(spawn always_false())
+                    }
+                }
+                mut matched: int? = None
+                mut idx = 0
+                for t in tasks {
+                    let g = t.join()?
+                    if g && match matched { None => true, _ => false } {
+                        matched = Some(idx)
+                    }
+                    idx += 1
+                }
+                if let Some(hit) = matched {
+                    text = tries[hit]
+                    fs.write_text(out_path, text)?
+                    k += (hit + 1) * n
+                } else {
+                    k += tries.len() * n
+                }
+            }
+            n = n / 2
+        }
+        eprint(f"{text.len()} characters")
+    }
+    fs.write_text(out_path, text)?
+}
+
+fn always_false() -> bool ! Error { Ok(false) }

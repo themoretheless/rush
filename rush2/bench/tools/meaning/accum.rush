@@ -1,0 +1,859 @@
+//! What a loop adds up (06, 6.1): which places are accumulators, and whether the values of the rounds are added in lanes, in
+//! order, or where they stand. The same questions as compiler/accum.r, asked of the tree of syntax.rush.
+
+pub const LANES: int = 0
+pub const CHAIN: int = 1
+pub const PLACE: int = 2
+
+fn group_op(op: str) -> str? {
+    match op {
+        "+=" => Some("+"),
+        "-=" => Some("+"),
+        "*=" => Some("*"),
+        "&=" => Some("&"),
+        "|=" => Some("|"),
+        "^=" => Some("^"),
+        _ => None,
+    }
+}
+
+fn mirror_op(op: str) -> str? {
+    match op {
+        ">" => Some("<"),
+        ">=" => Some("<="),
+        "<" => Some(">"),
+        "<=" => Some(">="),
+        _ => None,
+    }
+}
+
+fn is_pure_method(name: str) -> bool {
+    match name {
+        "abs" | "min" | "max" | "sqrt" | "floor" | "ceil" | "clamp" | "exp" | "ln" => true,
+        _ => false,
+    }
+}
+
+pub fn children(ast: Ast, id: int) -> List<int> {
+    mut out = List<int>()
+    if id < 0 { return out }
+    match ast.nodes[id].data {
+        NodeData.Fn(_, params, result, _, clauses, body, _) => {
+            for p in params {
+                if p.ty >= 0 { out.push(p.ty) }
+                if p.default_val >= 0 { out.push(p.default_val) }
+            }
+            if result >= 0 { out.push(result) }
+            for c in clauses { if c.expr >= 0 { out.push(c.expr) } }
+            if body >= 0 { out.push(body) }
+        }
+        NodeData.Struct(_, _, fields, _, members, invs, _) => {
+            for f in fields {
+                if f.ty >= 0 { out.push(f.ty) }
+                if f.default_val >= 0 { out.push(f.default_val) }
+            }
+            for m in members { out.push(m) }
+            for iv in invs { out.push(iv) }
+        }
+        NodeData.Enum(_, _, variants, base) => {
+            for v in variants {
+                for vf in v.fields { if vf.ty >= 0 { out.push(vf.ty) } }
+                if v.number >= 0 { out.push(v.number) }
+            }
+            if base >= 0 { out.push(base) }
+        }
+        NodeData.Impl(t, s, members, _) => {
+            if t >= 0 { out.push(t) }
+            if s >= 0 { out.push(s) }
+            for m in members { out.push(m) }
+        }
+        NodeData.Const(_, ty, val) => {
+            if ty >= 0 { out.push(ty) }
+            if val >= 0 { out.push(val) }
+        }
+        NodeData.Block(stmts, last) => {
+            for s in stmts { out.push(s) }
+            if last >= 0 { out.push(last) }
+        }
+        NodeData.Do(e) | NodeData.Defer(e) | NodeData.Return(e) | NodeData.Unary(_, e)
+        | NodeData.MutPlace(e) | NodeData.Field(e, _) | NodeData.Try(e) | NodeData.FromEnd(e)
+        | NodeData.Ranged(_, e) | NodeData.As(e, _) | NodeData.Spawn(e) | NodeData.Attempt(e)
+        | NodeData.Scope(e) | NodeData.Region(e) | NodeData.PLit(e) => {
+            if e >= 0 { out.push(e) }
+        }
+        NodeData.Let(pat, ty, val, _, orelse) => {
+            if pat >= 0 { out.push(pat) }
+            if ty >= 0 { out.push(ty) }
+            if val >= 0 { out.push(val) }
+            if orelse >= 0 { out.push(orelse) }
+        }
+        NodeData.TLet(_, indices, val) => {
+            for idx in indices { if idx.range_node >= 0 { out.push(idx.range_node) } }
+            if val >= 0 { out.push(val) }
+        }
+        NodeData.For(pat, src, body, invs, _, _, _, par_args) => {
+            if pat >= 0 { out.push(pat) }
+            if src >= 0 { out.push(src) }
+            if body >= 0 { out.push(body) }
+            for iv in invs { out.push(iv) }
+            for a in par_args { out.push(a.node) }
+        }
+        NodeData.While(cond, body, invs, _, _, par_args) => {
+            if cond >= 0 { out.push(cond) }
+            if body >= 0 { out.push(body) }
+            for iv in invs { out.push(iv) }
+            for a in par_args { out.push(a.node) }
+        }
+        NodeData.Loop(body, _, _, par_args) => {
+            if body >= 0 { out.push(body) }
+            for a in par_args { out.push(a.node) }
+        }
+        NodeData.Assert(e, msg) => {
+            if e >= 0 { out.push(e) }
+            if msg >= 0 { out.push(msg) }
+        }
+        NodeData.Assign(p, _, v) => {
+            if p >= 0 { out.push(p) }
+            if v >= 0 { out.push(v) }
+        }
+        NodeData.LetCond(p, e) => {
+            if p >= 0 { out.push(p) }
+            if e >= 0 { out.push(e) }
+        }
+        NodeData.AllOf(parts) | NodeData.Tuple(parts) | NodeData.ListLit(parts)
+        | NodeData.POr(parts) | NodeData.PTuple(parts) => {
+            for p in parts { out.push(p) }
+        }
+        NodeData.FText(parts) => {
+            for p in parts { if p.is_expr && p.expr >= 0 { out.push(p.expr) } }
+        }
+        NodeData.Repeat(v, c) | NodeData.Or(v, c) | NodeData.And(v, c) | NodeData.Is(v, c)
+        | NodeData.Else(v, c) | NodeData.Binary(_, v, c) | NodeData.Range(v, c, _)
+        | NodeData.PRange(v, c, _) => {
+            if v >= 0 { out.push(v) }
+            if c >= 0 { out.push(c) }
+        }
+        NodeData.If(c, t, e) => {
+            if c >= 0 { out.push(c) }
+            if t >= 0 { out.push(t) }
+            if e >= 0 { out.push(e) }
+        }
+        NodeData.Match(v, arms) => {
+            if v >= 0 { out.push(v) }
+            for a in arms {
+                if a.pat >= 0 { out.push(a.pat) }
+                if a.guard >= 0 { out.push(a.guard) }
+                if a.body >= 0 { out.push(a.body) }
+            }
+        }
+        NodeData.Closure(params, body) => {
+            for p in params {
+                if p.pat >= 0 { out.push(p.pat) }
+                if p.ty >= 0 { out.push(p.ty) }
+            }
+            if body >= 0 { out.push(body) }
+        }
+        NodeData.Forall(_, _, src, body) => {
+            if src >= 0 { out.push(src) }
+            if body >= 0 { out.push(body) }
+        }
+        NodeData.Compare(exprs, _) => {
+            for e in exprs { out.push(e) }
+        }
+        NodeData.Call(callee, args) => {
+            if callee >= 0 { out.push(callee) }
+            for a in args { out.push(a.node) }
+        }
+        NodeData.Index(base, idxs) => {
+            if base >= 0 { out.push(base) }
+            for x in idxs { out.push(x) }
+        }
+        NodeData.Inst(base, args) => {
+            if base >= 0 { out.push(base) }
+            for x in args { out.push(x) }
+        }
+        NodeData.PBind(_, sub, _) => {
+            if sub >= 0 { out.push(sub) }
+        }
+        NodeData.PRun(front, back, _, _) => {
+            for x in front { out.push(x) }
+            for x in back { out.push(x) }
+        }
+        NodeData.PCtor(_, parts) => {
+            for p in parts { out.push(p.pat) }
+        }
+        _ => {}
+    }
+    out
+}
+
+pub fn path_of(ast: Ast, id: int) -> List<String>? {
+    if id < 0 { return None }
+    mut names = List<String>()
+    mut cur = id
+    loop {
+        match ast.nodes[cur].data {
+            NodeData.Field(base, fname) => {
+                names.push(fname)
+                cur = base
+            }
+            NodeData.Name(nm) => {
+                mut out = List<String>()
+                out.push(nm)
+                mut i = names.len() - 1
+                while i >= 0 {
+                    out.push(names[i])
+                    i -= 1
+                }
+                return Some(out)
+            }
+            _ => return None,
+        }
+    }
+}
+
+pub fn path_key(p: [str]) -> String {
+    p.join(".")
+}
+
+pub fn path_eq(a: [String], b: [String]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+pub fn meet(p: [String], q: [String]) -> bool {
+    let m = p.len().min(q.len())
+    for i in 0..m {
+        if p[i] != q[i] { return false }
+    }
+    true
+}
+
+pub fn is_product(ast: Ast, id: int) -> bool {
+    if id < 0 { return false }
+    match ast.nodes[id].data {
+        NodeData.Binary(op, _, _) => op == "*",
+        _ => false,
+    }
+}
+
+pub fn leaves(ast: Ast, id: int, label: str, inside: [String]) -> bool {
+    if id < 0 { return false }
+    mut next_inside = List.from(inside)
+    match ast.nodes[id].data {
+        NodeData.Return(_) | NodeData.Try(_) => return true,
+        NodeData.Break(bl, has_bl) => {
+            if has_bl {
+                return !inside.any(|x| x == bl)
+            } else {
+                return inside.is_empty()
+            }
+        }
+        NodeData.Continue(cl, has_cl) => {
+            if has_cl {
+                return !inside.any(|x| x == cl) && cl != label
+            } else {
+                return false
+            }
+        }
+        NodeData.Closure(_, _) | NodeData.Spawn(_) | NodeData.Attempt(_) => return false,
+        NodeData.For(_, _, _, _, _, lbl, _, _) => next_inside.push(lbl),
+        NodeData.While(_, _, _, lbl, _, _) => next_inside.push(lbl),
+        NodeData.Loop(_, lbl, _, _) => next_inside.push(lbl),
+        _ => {}
+    }
+    for ch in children(ast, id) {
+        if leaves(ast, ch, label, next_inside) { return true }
+    }
+    false
+}
+
+pub struct Change {
+    pub path: List<String>,
+    pub place: int,
+    pub op: String,
+    pub one: int,
+    pub alone: bool,
+}
+
+pub struct Scan {
+    pub rows: List<Change>,
+    pub uses: List<List<String>>,
+    pub inside: Set<String>,
+    pub order: int,
+    pub acc_indices: List<int>,
+}
+
+impl Scan {
+    pub fn is_acc(self, idx: int) -> bool {
+        self.acc_indices.contains(idx)
+    }
+}
+
+struct Pair {
+    place: int,
+    value: int,
+}
+
+fn is_const_node(ast: Ast, id: int) -> bool {
+    match ast.nodes[id].data {
+        NodeData.IntLit(_, _) | NodeData.FloatLit(_) | NodeData.CharLit(_)
+        | NodeData.BoolLit(_) | NodeData.StrLit(_) | NodeData.NoneLit => true,
+        _ => false,
+    }
+}
+
+fn same(ast: Ast, x: int, y: int) -> bool {
+    if x < 0 || y < 0 { return false }
+    match (ast.nodes[x].data, ast.nodes[y].data) {
+        (NodeData.Name(a), NodeData.Name(b)) => a == b,
+        (NodeData.IntLit(a, _), NodeData.IntLit(b, _)) => a == b,
+        (NodeData.FloatLit(a), NodeData.FloatLit(b)) => u64.from_bits(a) == u64.from_bits(b),
+        (NodeData.CharLit(a), NodeData.CharLit(b)) => a == b,
+        (NodeData.BoolLit(a), NodeData.BoolLit(b)) => a == b,
+        (NodeData.StrLit(a), NodeData.StrLit(b)) => a == b,
+        (NodeData.NoneLit, NodeData.NoneLit) => true,
+        (NodeData.Field(ba, na), NodeData.Field(bb, nb)) => na == nb && same(ast, ba, bb),
+        (NodeData.Index(ba, ia), NodeData.Index(bb, ib)) => {
+            if !same(ast, ba, bb) || ia.len() != ib.len() { return false }
+            for i in 0..ia.len() {
+                if !same(ast, ia[i], ib[i]) { return false }
+            }
+            true
+        }
+        (NodeData.Unary(oa, ea), NodeData.Unary(ob, eb)) => oa == ob && same(ast, ea, eb),
+        (NodeData.Binary(oa, la, ra), NodeData.Binary(ob, lb, rb)) => oa == ob && same(ast, la, lb) && same(ast, ra, rb),
+        (NodeData.Call(ca, aa), NodeData.Call(cb, ab)) => {
+            if aa.len() != ab.len() { return false }
+            match (ast.nodes[ca].data, ast.nodes[cb].data) {
+                (NodeData.Field(ba, na), NodeData.Field(bb, nb)) => {
+                    if na != nb || !is_pure_method(na) || !same(ast, ba, bb) { return false }
+                    for i in 0..aa.len() {
+                        if !same(ast, aa[i].node, ab[i].node) { return false }
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn collect_pairs(ast: Ast, place: int, value: int, mut out: List<Pair>) -> bool {
+    match (ast.nodes[place].data, ast.nodes[value].data) {
+        (NodeData.Tuple(ps), NodeData.Tuple(vs)) if ps.len() == vs.len() => {
+            for i in 0..ps.len() {
+                if !collect_pairs(ast, ps[i], vs[i], mut out) { return false }
+            }
+            true
+        }
+        _ => {
+            out.push(Pair(place: place, value: value))
+            path_of(ast, place) is Some(_)
+        }
+    }
+}
+
+fn settings(ast: Ast, block_id: int) -> List<Pair>? {
+    if block_id < 0 { return None }
+    match ast.nodes[block_id].data {
+        NodeData.Block(stmts, last) => {
+            if last >= 0 { return None }
+            mut out = List<Pair>()
+            for s in stmts {
+                match ast.nodes[s].data {
+                    NodeData.Assign(p, op, v) if op == "=" => {
+                        if !collect_pairs(ast, p, v, mut out) { return None }
+                    }
+                    _ => return None,
+                }
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+fn extreme(ast: Ast, path: [String], value: int) -> (String, int)? {
+    if value < 0 { return None }
+    match ast.nodes[value].data {
+        NodeData.Call(callee, args) => {
+            match ast.nodes[callee].data {
+                NodeData.Field(base, mname) if (mname == "min" || mname == "max") && args.len() == 1 => {
+                    if let Some(bp) = path_of(ast, base) {
+                        if path_eq(bp, path) { return Some((mname, args[0].node)) }
+                    }
+                }
+                NodeData.Name(fname) if (fname == "min" || fname == "max") && args.len() == 2 => {
+                    let x = args[0].node
+                    let y = args[1].node
+                    if let Some(xp) = path_of(ast, x) {
+                        if path_eq(xp, path) { return Some((fname, y)) }
+                    }
+                    if let Some(yp) = path_of(ast, y) {
+                        if path_eq(yp, path) { return Some((fname, x)) }
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
+pub fn bound_here(ast: Ast, id: int, mut out: Set<String>) {
+    if id < 0 { return }
+    match ast.nodes[id].data {
+        NodeData.PBind(nm, _, _) => { out.insert(nm) }
+        NodeData.PRun(_, _, rest_mode, rest_name) if rest_mode == 2 => { out.insert(rest_name) }
+        NodeData.Forall(_, nm, _, _) => { out.insert(nm) }
+        NodeData.TLet(_, indices, _) => {
+            for idx in indices { out.insert(idx.name) }
+        }
+        NodeData.Call(callee, _) => {
+            match ast.nodes[callee].data {
+                NodeData.Index(base, idxs) => {
+                    match ast.nodes[base].data {
+                        NodeData.Name(_) => {
+                            for x in idxs {
+                                match ast.nodes[x].data {
+                                    NodeData.Name(nm) => { out.insert(nm) }
+                                    NodeData.Ranged(nm, _) => { out.insert(nm) }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn bound_below(ast: Ast, id: int, mut out: Set<String>) {
+    if id < 0 { return }
+    bound_here(ast, id, mut out)
+    for ch in children(ast, id) {
+        bound_below(ast, ch, mut out)
+    }
+}
+
+fn bound_pat(ast: Ast, pat: int) -> String? {
+    if pat < 0 { return None }
+    match ast.nodes[pat].data {
+        NodeData.PBind(nm, _, _) => Some(nm),
+        _ => None,
+    }
+}
+
+pub fn counting(ast: Ast, pat: int, source: int) -> String? {
+    mut cur = source
+    while cur >= 0 {
+        match ast.nodes[cur].data {
+            NodeData.Call(callee, _) => {
+                match ast.nodes[callee].data {
+                    NodeData.Field(base, mname) => {
+                        if mname == "enumerate" {
+                            match ast.nodes[pat].data {
+                                NodeData.PTuple(parts) if parts.len() == 2 => return bound_pat(ast, parts[0]),
+                                _ => return None,
+                            }
+                        }
+                        if mname != "rev" && mname != "step_by" && mname != "skip" && mname != "take" {
+                            return None
+                        }
+                        cur = base
+                    }
+                    _ => return None,
+                }
+            }
+            NodeData.Range(_, _, _) => return bound_pat(ast, pat),
+            NodeData.Tuple(_) => {
+                match ast.nodes[pat].data {
+                    NodeData.PTuple(parts) if !parts.is_empty() => return bound_pat(ast, parts[parts.len() - 1]),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn parts_of(ast: Ast, id: int) -> List<int> {
+    mut out = List<int>()
+    if id < 0 { return out }
+    match ast.nodes[id].data {
+        NodeData.Binary(_, l, r) => {
+            if l >= 0 { out.push(l) }
+            if r >= 0 { out.push(r) }
+        }
+        NodeData.Unary(_, e) | NodeData.FromEnd(e) => {
+            if e >= 0 { out.push(e) }
+        }
+        NodeData.Range(a, b, _) => {
+            if a >= 0 { out.push(a) }
+            if b >= 0 { out.push(b) }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn stands_in(ast: Ast, id: int, v: str) -> bool {
+    if id < 0 { return false }
+    match ast.nodes[id].data {
+        NodeData.Name(nm) if nm == v => return true,
+        _ => {}
+    }
+    for x in parts_of(ast, id) {
+        if stands_in(ast, x, v) { return true }
+    }
+    false
+}
+
+fn multiplies(ast: Ast, id: int, v: str) -> bool {
+    if id < 0 { return false }
+    match ast.nodes[id].data {
+        NodeData.Binary(op, _, _) if op == "*" || op == "*%" || op == "<<" => stands_in(ast, id, v),
+        _ => false,
+    }
+}
+
+fn around_in(ast: Ast, id: int, free: dyn fn(str) -> bool, has_v: bool, v: str) -> bool {
+    if id < 0 { return false }
+    if has_v && multiplies(ast, id, v) { return false }
+    match ast.nodes[id].data {
+        NodeData.Name(nm) if free(nm) => return true,
+        _ => {}
+    }
+    for x in parts_of(ast, id) {
+        if around_in(ast, x, free, has_v, v) { return true }
+    }
+    false
+}
+
+fn scaled(ast: Ast, id: int, v: str) -> bool {
+    if multiplies(ast, id, v) { return true }
+    for x in parts_of(ast, id) {
+        if scaled(ast, x, v) { return true }
+    }
+    false
+}
+
+pub fn across_rows(ast: Ast, id: int, v: str, free: dyn fn(str) -> bool) -> bool {
+    if id < 0 { return false }
+    match ast.nodes[id].data {
+        NodeData.Index(base, idxs) => {
+            mut seen = false
+            mut x = base
+            loop {
+                match ast.nodes[x].data {
+                    NodeData.Field(b, _) => x = b,
+                    NodeData.Index(b, bidxs) => {
+                        if !seen {
+                            for e in bidxs {
+                                if stands_in(ast, e, v) { seen = true }
+                            }
+                        }
+                        x = b
+                    }
+                    _ => break,
+                }
+            }
+            for e in idxs {
+                if seen && around_in(ast, e, free, false, "") { return true }
+                if stands_in(ast, e, v) { seen = true }
+                if scaled(ast, e, v) && around_in(ast, e, free, true, v) { return true }
+            }
+        }
+        _ => {}
+    }
+    for ch in children(ast, id) {
+        if across_rows(ast, ch, v, free) { return true }
+    }
+    false
+}
+
+fn factors(ast: Ast, id: int, mut out: List<int>) {
+    if is_product(ast, id) {
+        match ast.nodes[id].data {
+            NodeData.Binary(_, l, r) => {
+                factors(ast, l, mut out)
+                factors(ast, r, mut out)
+                return
+            }
+            _ => {}
+        }
+    }
+    out.push(id)
+}
+
+fn collect_idx_names_expr(ast: Ast, id: int, free: dyn fn(str) -> bool, mut others: Set<String>) {
+    if id < 0 { return }
+    match ast.nodes[id].data {
+        NodeData.Name(nm) if free(nm) => others.insert(nm),
+        _ => {}
+    }
+    for x in parts_of(ast, id) {
+        collect_idx_names_expr(ast, x, free, mut others)
+    }
+}
+
+fn walk_index_names(ast: Ast, id: int, v: str, free: dyn fn(str) -> bool, mut seen: bool, mut others: Set<String>) {
+    if id < 0 { return }
+    match ast.nodes[id].data {
+        NodeData.Index(_, idxs) => {
+            for e in idxs {
+                if stands_in(ast, e, v) { seen = true }
+                collect_idx_names_expr(ast, e, free, mut others)
+            }
+        }
+        _ => {}
+    }
+    for ch in children(ast, id) {
+        walk_index_names(ast, ch, v, free, mut seen, mut others)
+    }
+}
+
+pub fn reduce_in_order(ast: Ast, expr: int, names: [String], around: dyn fn(str) -> bool) -> bool {
+    if names.is_empty() { return false }
+    let v = names[names.len() - 1]
+    mut inside = Set<String>()
+    for nm in names { inside.insert(nm) }
+    bound_below(ast, expr, mut inside)
+    let free = |nm: str| !inside.contains(nm) && around(nm)
+    if across_rows(ast, expr, v, free) { return true }
+    mut facs = List<int>()
+    factors(ast, expr, mut facs)
+    mut found = List<Set<String>>()
+    for f in facs {
+        mut seen = false
+        mut others = Set<String>()
+        walk_index_names(ast, f, v, free, mut seen, mut others)
+        if seen { found.push(others) }
+    }
+    for i in 0..found.len() {
+        for j in (i + 1)..found.len() {
+            let a = found[i]
+            let b = found[j]
+            let ab = a.difference(b)
+            let ba = b.difference(a)
+            if !ab.is_empty() && !ba.is_empty() { return true }
+        }
+    }
+    false
+}
+
+fn change_add(mut rows: List<Change>, assign_id: int, lhs_id: int, path: List<String>, op: str, deep: int) {
+    for i in 0..rows.len() {
+        if path_eq(rows[i].path, path) {
+            rows[i].one = -1
+            rows[i].alone = rows[i].alone && rows[i].op == op
+            return
+        }
+    }
+    rows.push(Change(path: path, place: lhs_id, op: String.from(op), one: if deep == 0 { assign_id } else { -1 }, alone: true))
+}
+
+fn try_greatest(ast: Ast, id: int, mut rows: List<Change>, mut uses: List<List<String>>, mut inside: Set<String>) -> bool {
+    match ast.nodes[id].data {
+        NodeData.If(test, then_b, else_e) => {
+            if else_e >= 0 { return false }
+            match ast.nodes[test].data {
+                NodeData.Compare(exprs, ops) => {
+                    if exprs.len() != 2 || ops.len() != 1 { return false }
+                    let mop = match mirror_op(ops[0]) { Some(m) => m, None => return false }
+                    let pairs = match settings(ast, then_b) { Some(p) => p, None => return false }
+                    mut e = exprs[0]
+                    mut op = ops[0]
+                    mut v = exprs[1]
+                    mut head = -1
+                    if let Some(vp) = path_of(ast, v) {
+                        for i in 0..pairs.len() {
+                            if let Some(pp) = path_of(ast, pairs[i].place) {
+                                if path_eq(pp, vp) && same(ast, e, pairs[i].value) {
+                                    head = i
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    if head < 0 {
+                        e = exprs[1]
+                        op = String.from(mop)
+                        v = exprs[0]
+                        if let Some(vp) = path_of(ast, v) {
+                            for i in 0..pairs.len() {
+                                if let Some(pp) = path_of(ast, pairs[i].place) {
+                                    if path_eq(pp, vp) && same(ast, e, pairs[i].value) {
+                                        head = i
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if head < 0 { return false }
+                    let hp = match path_of(ast, pairs[head].place) { Some(p) => p, None => return false }
+                    rows.push(Change(path: hp, place: pairs[head].place, op: String.from(f"if {op}"), one: id, alone: true))
+                    for i in 0..pairs.len() {
+                        if i != head {
+                            if let Some(pp) = path_of(ast, pairs[i].place) {
+                                rows.push(Change(path: pp, place: pairs[i].place, op: String.from("with"), one: id, alone: true))
+                            }
+                        }
+                    }
+                    scan_walk(ast, e, 2, mut rows, mut uses, mut inside)
+                    for i in 0..pairs.len() {
+                        if i != head {
+                            scan_walk(ast, pairs[i].value, 2, mut rows, mut uses, mut inside)
+                        }
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn scan_walk(ast: Ast, id: int, deep: int, mut rows: List<Change>, mut uses: List<List<String>>, mut inside: Set<String>) {
+    if id < 0 { return }
+    bound_here(ast, id, mut inside)
+    mut next_deep = deep
+    match ast.nodes[id].data {
+        NodeData.If(_, _, _) if deep < 2 => {
+            if try_greatest(ast, id, mut rows, mut uses, mut inside) { return }
+        }
+        NodeData.Assign(lhs, op, rhs) if deep < 2 => {
+            if let Some(p) = path_of(ast, lhs) {
+                if let Some(g) = group_op(op) {
+                    change_add(mut rows, id, lhs, p, g, deep)
+                    scan_walk(ast, rhs, deep, mut rows, mut uses, mut inside)
+                    return
+                }
+                if op == "=" {
+                    if let Some((nm, rest)) = extreme(ast, p, rhs) {
+                        change_add(mut rows, id, lhs, p, nm, deep)
+                        scan_walk(ast, rest, deep, mut rows, mut uses, mut inside)
+                        return
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if let Some(p) = path_of(ast, id) {
+        uses.push(p)
+        return
+    }
+    match ast.nodes[id].data {
+        NodeData.Call(callee, args) => {
+            match ast.nodes[callee].data {
+                NodeData.Field(base, _) => {
+                    scan_walk(ast, base, deep, mut rows, mut uses, mut inside)
+                    for a in args { scan_walk(ast, a.node, deep, mut rows, mut uses, mut inside) }
+                    return
+                }
+                _ => {}
+            }
+        }
+        NodeData.Closure(_, _) | NodeData.Spawn(_) | NodeData.Attempt(_) => {
+            next_deep = 2
+        }
+        NodeData.For(_, _, _, _, _, _, _, _) | NodeData.While(_, _, _, _, _, _) | NodeData.Loop(_, _, _, _) => {
+            if deep == 0 { next_deep = 1 }
+        }
+        _ => {}
+    }
+    for ch in children(ast, id) {
+        scan_walk(ast, ch, next_deep, mut rows, mut uses, mut inside)
+    }
+}
+
+fn is_alone(rows: [Change], uses: [List<String>], inside: Set<String>, idx: int) -> bool {
+    let c = rows[idx]
+    if !c.alone || inside.contains(c.path[0]) { return false }
+    for u in uses {
+        if meet(c.path, u) { return false }
+    }
+    for i in 0..rows.len() {
+        if i != idx && meet(c.path, rows[i].path) { return false }
+    }
+    true
+}
+
+pub fn scan_loop(ast: Ast, loop_id: int, around: dyn fn(str) -> bool) -> Scan {
+    mut rows = List<Change>()
+    mut uses = List<List<String>>()
+    mut inside = Set<String>()
+    mut is_for = false
+    mut is_strict = false
+    mut label = String.new()
+    mut pat = -1
+    mut src = -1
+    mut body = -1
+    match ast.nodes[loop_id].data {
+        NodeData.For(p, s, b, invs, strict, lbl, _, par_args) => {
+            is_for = true
+            is_strict = strict
+            label = lbl
+            pat = p
+            src = s
+            body = b
+            scan_walk(ast, p, 2, mut rows, mut uses, mut inside)
+            for iv in invs { scan_walk(ast, iv, 2, mut rows, mut uses, mut inside) }
+            for a in par_args { scan_walk(ast, a.node, 2, mut rows, mut uses, mut inside) }
+        }
+        NodeData.While(cond, b, invs, lbl, _, par_args) => {
+            label = lbl
+            body = b
+            scan_walk(ast, cond, 2, mut rows, mut uses, mut inside)
+            for iv in invs { scan_walk(ast, iv, 2, mut rows, mut uses, mut inside) }
+            for a in par_args { scan_walk(ast, a.node, 2, mut rows, mut uses, mut inside) }
+        }
+        NodeData.Loop(b, lbl, _, par_args) => {
+            label = lbl
+            body = b
+            for a in par_args { scan_walk(ast, a.node, 2, mut rows, mut uses, mut inside) }
+        }
+        _ => {}
+    }
+    scan_walk(ast, body, 0, mut rows, mut uses, mut inside)
+    mut order = PLACE
+    if is_for && !is_strict && !leaves(ast, body, label, List<String>()) {
+        match counting(ast, pat, src) {
+            Some(v) => {
+                let free = |nm: str| !inside.contains(nm) && around(nm)
+                if across_rows(ast, body, v, free) { order = CHAIN } else { order = LANES }
+            }
+            None => order = LANES,
+        }
+    }
+    mut dead = List<int>()
+    for i in 0..rows.len() {
+        let op = rows[i].op
+        if (op.starts_with("if") || op.starts_with("with")) && !is_alone(rows, uses, inside, i) {
+            dead.push(rows[i].one)
+        }
+    }
+    mut acc_indices = List<int>()
+    for i in 0..rows.len() {
+        if is_alone(rows, uses, inside, i) {
+            let op = rows[i].op
+            let is_dead = (op.starts_with("if") || op.starts_with("with")) && dead.contains(rows[i].one)
+            if !is_dead { acc_indices.push(i) }
+        }
+    }
+    Scan(rows: rows, uses: uses, inside: inside, order: order, acc_indices: acc_indices)
+}

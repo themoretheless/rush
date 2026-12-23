@@ -1,0 +1,391 @@
+//! glb.rush check FILE  — validates a GLB file against glTF 2.0 rules.
+//! glb.rush make DIR    — writes valid and invalid test GLB/glTF files and DIR/expected.txt.
+
+fn need(c: bool, t: str) ! Error {
+    if !c { return Err(Error(f"GLB: {t}")) }
+}
+
+fn comp_size(c: int) -> int {
+    match c { 5120 | 5121 => 1, 5122 | 5123 => 2, _ => 4 }
+}
+
+fn parts_of(t: str) -> int {
+    match t { "SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, _ => 16 }
+}
+
+fn pad4_bytes(b: [u8], fill: u8) -> List<u8> {
+    mut out = List.from(b)
+    while out.len() % 4 != 0 { out.push(fill) }
+    out
+}
+
+fn make_glb(jtext: str, data_in: [u8] = []) -> List<u8> {
+    let j_final = if !data_in.is_empty() && jtext.starts_with("{") && !jtext.contains("\"buffers\"") {
+        f"{{\"buffers\":[{{\"byteLength\":{data_in.len()}}}],{jtext[1..]}"
+    } else {
+        String.from(jtext)
+    }
+    let t = pad4_bytes(j_final.bytes(), ' ')
+    let d = pad4_bytes(data_in, 0)
+    mut body: List<u8> = []
+    body.push_le(u32(t.len()))
+    body.extend("JSON".bytes())
+    body.extend(t)
+    if !d.is_empty() {
+        body.push_le(u32(d.len()))
+        body.extend("BIN\0".bytes())
+        body.extend(d)
+    }
+    mut out: List<u8> = []
+    out.extend("glTF".bytes())
+    out.push_le(u32(2))
+    out.push_le(u32(12 + body.len()))
+    out.extend(body)
+    out
+}
+
+fn make_png(w: int, h: int, px: [u8]) -> List<u8> {
+    let chunk = |k: str, body: [u8]| -> List<u8> {
+        mut c: List<u8> = []
+        c.push_le(u32(body.len()))
+        mut kb: List<u8> = List.from(k.bytes())
+        kb.extend(body)
+        c.extend(kb)
+        c.push_le(checksum.crc32(kb))
+        c
+    }
+    mut ihdr: List<u8> = []
+    ihdr.push_be(u32(w))
+    ihdr.push_be(u32(h))
+    ihdr.push(8)
+    ihdr.push(2)
+    ihdr.push(0)
+    ihdr.push(0)
+    ihdr.push(0)
+    mut raw: List<u8> = []
+    for y in 0..h {
+        raw.push(0)
+        raw.extend(px[y * w * 3..(y + 1) * w * 3])
+    }
+    mut out: List<u8> = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    out.extend(chunk("IHDR", ihdr))
+    out.extend(chunk("IDAT", zlib.compress(raw)))
+    out.extend(chunk("IEND", []))
+    out
+}
+
+fn read_int(j: Json, k: str, def: int) -> int {
+    match j.get(k) { Some(v) => v.as_int() ?? def, None => def }
+}
+fn read_str(j: Json, k: str) -> str {
+    match j.get(k) { Some(v) => v.as_str() ?? "", None => "" }
+}
+fn read_arr(j: Json, k: str) -> [Json] {
+    match j.get(k) { Some(v) => v.as_array() ?? [], None => [] }
+}
+fn read_f64_arr(j: Json, k: str) -> List<f64> {
+    mut out: List<f64> = []
+    for x in read_arr(j, k) {
+        out.push(x.as_f64() ?? 0.0)
+    }
+    out
+}
+
+fn read_accessor(j: Json, data: [u8], idx: int, form: str, kinds: [int], target: int) -> (Json, List<List<f64>>) ! Error {
+    let accs = read_arr(j, "accessors")
+    let views = read_arr(j, "bufferViews")
+    let a = accs[idx]
+    let v = views[read_int(a, "bufferView", 0)]
+    let k = parts_of(read_str(a, "type"))
+    let off = read_int(v, "byteOffset", 0) + read_int(a, "byteOffset", 0)
+    let c = read_int(a, "componentType", 0)
+    let count = read_int(a, "count", 0)
+    let vlen = read_int(v, "byteLength", 0)
+    let vt = read_int(v, "target", target)
+    need(read_str(a, "type") == form && kinds.contains(c) && count >= 1 && off % comp_size(c) == 0 && vt == target, "accessor")?
+    need(count * k * comp_size(c) <= vlen, "accessor too long")?
+    mut rows: List<List<f64>> = []
+    mut r = bytes.Reader(data[off..])
+    for _ in 0..count {
+        mut row: List<f64> = []
+        for _ in 0..k {
+            let val: f64 = match c {
+                5120 => f64(r.read_le<i8>()?)
+                5121 => f64(r.read_le<u8>()?)
+                5122 => f64(r.read_le<i16>()?)
+                5123 => f64(r.read_le<u16>()?)
+                5125 => f64(r.read_le<u32>()?)
+                _ => f64(r.read_le<f32>()?)
+            }
+            row.push(val)
+        }
+        rows.push(row)
+    }
+    (a, rows)
+}
+
+fn collect_ext_keys(j: Json, mut found: Set<String>) {
+    let items = j.items()
+    if !items.is_empty() {
+        for (k, v) in items {
+            if k == "extensions" {
+                for (ek, _) in v.items() { found.insert(String.from(ek)) }
+            }
+            collect_ext_keys(v, mut found)
+        }
+    } else if let Some(xs) = j.as_array() {
+        for x in xs { collect_ext_keys(x, mut found) }
+    }
+}
+
+fn check_glb(name: str) ! Error {
+    let d = fs.read_bytes(name)?
+    need(d.len() >= 20, "short")?
+    mut rh = bytes.Reader(d[0..12])
+    let magic = d[0..4]
+    rh.at = 4
+    let version = int(rh.read_le<u32>()?)
+    let length = int(rh.read_le<u32>()?)
+    need(magic == "glTF".bytes() && version == 2 && length == d.len() && length % 4 == 0, "head")?
+    mut r1 = bytes.Reader(d[12..20])
+    let n = int(r1.read_le<u32>()?)
+    let kind1 = d[16..20]
+    need(kind1 == "JSON".bytes() && n % 4 == 0 && 20 + n <= length, "first part")?
+    let jtext = str.from_utf8(d[20..20 + n]) ?? ""
+    let j = json.parse<Json>(jtext)?
+    mut data: [u8] = []
+    if 20 + n < length {
+        mut r2 = bytes.Reader(d[20 + n..28 + n])
+        let m = int(r2.read_le<u32>()?)
+        let kind2 = d[24 + n..28 + n]
+        need(kind2 == "BIN\0".bytes() && m % 4 == 0 && 28 + n + m == length, "second part")?
+        data = d[28 + n..]
+    }
+    let asset = j.get("asset") ?? return Err(Error("GLB: asset"))
+    need(read_str(asset, "version") == "2.0", "version")?
+    for k in ["nodes", "meshes", "materials", "accessors", "bufferViews", "images", "textures", "cameras", "buffers", "scenes"] {
+        if let Some(v) = j.get(k) {
+            let xs = v.as_array() ?? []
+            need(!xs.is_empty(), f"an empty list {k}")?
+        }
+    }
+    let bufs = read_arr(j, "buffers")
+    for b in bufs {
+        let bl = read_int(b, "byteLength", 0)
+        need(bl > 0 && bl <= data.len() && data.len() <= bl + 3 && b.get("uri") is None, "buffer")?
+    }
+    for v in read_arr(j, "bufferViews") {
+        let bl = read_int(v, "byteLength", 0)
+        let bo = read_int(v, "byteOffset", 0)
+        let bi = read_int(v, "buffer", 0)
+        need(bl >= 1 && bo + bl <= read_int(bufs[bi], "byteLength", 0), "piece")?
+    }
+    mut triangles = 0
+    for m in read_arr(j, "meshes") {
+        let prims = read_arr(m, "primitives")
+        need(!prims.is_empty(), "mesh")?
+        for p in prims {
+            let at = p.get("attributes") ?? return Err(Error("GLB: attributes"))
+            let pos_idx = read_int(at, "POSITION", 0)
+            let (a, pos) = read_accessor(j, data, pos_idx, "VEC3", [5126], 34962)?
+            for q in pos {
+                for x in q { need(x.is_finite(), "positions")? }
+            }
+            let mins = read_f64_arr(a, "min")
+            let maxs = read_f64_arr(a, "max")
+            for ax in 0..3 {
+                mut lo = pos[0][ax]
+                mut hi = pos[0][ax]
+                for q in pos { lo = lo.min(q[ax]); hi = hi.max(q[ax]) }
+                need(f32(mins[ax]) == f32(lo) && f32(maxs[ax]) == f32(hi), "min and max")?
+            }
+            if let Some(ni) = at.get("NORMAL") {
+                let (_, ns) = read_accessor(j, data, ni.as_int() ?? 0, "VEC3", [5126], 34962)?
+                need(ns.len() == pos.len(), "normals len")?
+                for q in ns {
+                    let h = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt()
+                    need((h - 1.0).abs() < 1.0e-4, "normals")?
+                }
+            }
+            if let Some(ti) = at.get("TEXCOORD_0") {
+                let (_, uvs) = read_accessor(j, data, ti.as_int() ?? 0, "VEC2", [5126, 5121, 5123], 34962)?
+                need(uvs.len() == pos.len(), "uvs")?
+            }
+            let (_, idxs) = read_accessor(j, data, read_int(p, "indices", 0), "SCALAR", [5121, 5123, 5125], 34963)?
+            need(idxs.len() % 3 == 0, "indices mod 3")?
+            mut mx = 0
+            for q in idxs { mx = mx.max(int(q[0])) }
+            need(mx < pos.len(), "indices")?
+            triangles += idxs.len() / 3
+            if let Some(mi) = p.get("material") {
+                need((mi.as_int() ?? -1) < read_arr(j, "materials").len(), "material")?
+            }
+        }
+    }
+    let unit_ok = |xs: [f64]| -> bool {
+        for x in xs { if x < 0.0 || x > 1.0 { return false } }
+        true
+    }
+    for m in read_arr(j, "materials") {
+        let p = m.get("pbrMetallicRoughness") ?? return Err(Error("GLB: pbr"))
+        let bcf = read_f64_arr(p, "baseColorFactor")
+        let met = match p.get("metallicFactor") { Some(v) => v.as_f64() ?? 1.0, None => 1.0 }
+        let rgh = match p.get("roughnessFactor") { Some(v) => v.as_f64() ?? 1.0, None => 1.0 }
+        let em = read_f64_arr(m, "emissiveFactor")
+        let am = match m.get("alphaMode") { Some(v) => v.as_str() ?? "OPAQUE", None => "OPAQUE" }
+        need(bcf.len() == 4 && unit_ok(bcf) && unit_ok([met, rgh]) && unit_ok(em) && (am == "OPAQUE" || am == "MASK" || am == "BLEND"), "material")?
+        if let Some(bct) = p.get("baseColorTexture") {
+            let tidx = read_int(bct, "index", 0)
+            let src = read_int(read_arr(j, "textures")[tidx], "source", 0)
+            need(src < read_arr(j, "images").len(), "texture")?
+        }
+    }
+    let png_sig: [u8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    for im in read_arr(j, "images") {
+        let v = read_arr(j, "bufferViews")[read_int(im, "bufferView", 0)]
+        let o = read_int(v, "byteOffset", 0)
+        need(v.get("target") is None && data[o..o + 8] == png_sig && read_str(im, "mimeType") == "image/png", "picture")?
+    }
+    let ns = read_arr(j, "nodes")
+    mut parents: List<int> = List.from([0; ns.len()])
+    for n in ns {
+        if let Some(ch) = n.get("children") {
+            let cs = ch.as_array() ?? []
+            need(!cs.is_empty(), "no children")?
+            for c in cs { parents[c.as_int() ?? 0] += 1 }
+        }
+        let rot = read_f64_arr(n, "rotation")
+        if !rot.is_empty() {
+            need(rot.len() == 4, "rotation")?
+            let h = (rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3]).sqrt()
+            need((h - 1.0).abs() < 1.0e-5, "rotation")?
+        }
+        if let Some(mi) = n.get("mesh") {
+            need((mi.as_int() ?? -1) < read_arr(j, "meshes").len(), "mesh of a node")?
+        }
+    }
+    mut todo: List<int> = []
+    for s in read_arr(j, "scenes") {
+        for r in read_arr(s, "nodes") {
+            let ri = r.as_int() ?? 0
+            parents[ri] += 1
+            todo.push(ri)
+        }
+    }
+    for p in parents { need(p == 1, "every node once")? }
+    mut seen = Set<int>()
+    while let Some(ni) = todo.pop() {
+        need(!seen.contains(ni), "a circle")?
+        seen.insert(ni)
+        for c in read_arr(ns[ni], "children") { todo.push(c.as_int() ?? 0) }
+    }
+    need(seen.len() == ns.len(), "nodes without a scene")?
+    mut used = Set<String>()
+    for x in read_arr(j, "extensionsUsed") {
+        used.insert(String.from(x.as_str() ?? ""))
+    }
+    mut found = Set<String>()
+    collect_ext_keys(j, mut found)
+    need(used == found, "extensions")?
+    for c in read_arr(j, "cameras") {
+        if let Some(p) = c.get("perspective") {
+            let yfov = match p.get("yfov") { Some(v) => v.as_f64() ?? 0.0, None => 0.0 }
+            let znear = match p.get("znear") { Some(v) => v.as_f64() ?? 0.0, None => 0.0 }
+            need(yfov > 0.0 && yfov < PI && znear > 0.0, "camera")?
+        }
+    }
+    print(f"{ns.len()} nodes, {triangles} triangles")
+}
+
+fn put_fixture(out: str, mut want: List<String>, name: str, b: [u8], line: str) ! Error {
+    fs.write_bytes(path.join(out, f"{name}.glb"), b)?
+    want.push(f"{name}: {line}")
+}
+
+fn make_indexed(out: str, mut want: List<String>, pos: [u8], name: str, kind: int, mode: int, order: [int], line: str) ! Error {
+    mut ib: List<u8> = []
+    for idx in order {
+        match kind {
+            5121 => ib.push(u8(idx))
+            5123 => ib.push_le(u16(idx))
+            _ => ib.push_le(u32(idx))
+        }
+    }
+    mut data = List.from(pos)
+    data.extend(ib)
+    let j = f"""{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"mode":{mode}}}]}}],"bufferViews":[{{"buffer":0,"byteLength":72}},{{"buffer":0,"byteOffset":72,"byteLength":{ib.len()}}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3"}},{{"bufferView":1,"componentType":{kind},"count":{order.len()},"type":"SCALAR"}}]}}"""
+    put_fixture(out, mut want, name, make_glb(j, data), line)?
+}
+
+fn make_all(out: str) ! Error {
+    fs.create_dir(out)?
+    mut want: List<String> = []
+    let square: [(f32, f32, f32)] = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0), (0.0, 2.0, 0.0), (1.0, 2.0, 0.0)]
+    mut pos: List<u8> = []
+    for p in square {
+        pos.push_le(p.0)
+        pos.push_le(p.1)
+        pos.push_le(p.2)
+    }
+    let say = |n: int, area: f64, lo: str, hi: str| -> String { f"{n} triangles, area {area:.3}, {lo} to {hi}" }
+    let flat = say(2, 1.0, "(0, 0, 0)", "(1, 2, 0)")
+
+    make_indexed(out, mut want, pos, "list8", 5121, 4, [0, 1, 2, 0, 2, 3], flat)?
+    make_indexed(out, mut want, pos, "list16", 5123, 4, [0, 1, 2, 0, 2, 3], flat)?
+    make_indexed(out, mut want, pos, "list32", 5125, 4, [0, 1, 2, 0, 2, 3], flat)?
+    make_indexed(out, mut want, pos, "strip", 5123, 5, [0, 1, 3, 2, 4, 5], say(4, 2.0, "(0, 0, 0)", "(1, 2, 0)"))?
+    make_indexed(out, mut want, pos, "fan", 5123, 6, [0, 1, 2, 3], flat)?
+
+    let bare = """{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"bufferViews":[{"buffer":0,"byteLength":72}],"accessors":[{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3"}]}"""
+    put_fixture(out, mut want, "bare", make_glb(bare, pos), flat)?
+    let pts = """{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"mode":0}]}],"bufferViews":[{"buffer":0,"byteLength":72}],"accessors":[{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3"}]}"""
+    put_fixture(out, mut want, "points", make_glb(pts, pos), "no triangles")?
+    let noscene = """{"asset":{"version":"2.0"}}"""
+    put_fixture(out, mut want, "noscene", make_glb(noscene), "no triangles")?
+
+    mut both: List<u8> = []
+    for p in square {
+        both.push_le(p.0); both.push_le(p.1); both.push_le(p.2)
+        both.push_le(f32(0.0)); both.push_le(f32(0.0)); both.push_le(f32(2.0))
+        both.push_le(u32(7))
+    }
+    let stride_j = f"""{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1}}}}]}}],"bufferViews":[{{"buffer":0,"byteLength":{both.len()},"byteStride":28}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3"}},{{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3","byteOffset":12}}]}}"""
+    put_fixture(out, mut want, "stride", make_glb(stride_j, both), flat)?
+
+    let px = make_png(2, 1, [10, 20, 30, 200, 100, 50])
+    mut pdata = List.from(pos)
+    pdata.extend(px)
+    let pic_j = f"""{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"material":0}}]}}],"bufferViews":[{{"buffer":0,"byteLength":72}},{{"buffer":0,"byteOffset":72,"byteLength":{px.len()}}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3"}}],"images":[{{"bufferView":1,"mimeType":"image/png"}}],"textures":[{{"source":0}}],"materials":[{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}}}}}}]}}"""
+    put_fixture(out, mut want, "picture", make_glb(pic_j, pdata), flat + ", picture 2 x 1 200 100 50")?
+
+    let uri = "data:application/octet-stream;base64," + base64.encode(pos)
+    let txt_j = f"""{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"buffers":[{{"byteLength":72,"uri":"{uri}"}}],"nodes":[{{"scale":[3,3,3],"children":[1]}},{{"mesh":0,"translation":[1,0,0]}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}},{{"attributes":{{"POSITION":0}}}}]}}],"bufferViews":[{{"buffer":0,"byteLength":72}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3"}}]}}"""
+    put_fixture(out, mut want, "text", txt_j.bytes(), say(4, 18.0, "(3, 0, 0)", "(6, 6, 0)"))?
+
+    // Invalid GLB fixtures
+    put_fixture(out, mut want, "bad-empty", [], "Err empty")?
+    put_fixture(out, mut want, "bad-stl", "solid x\nendsolid".bytes(), "Err description")?
+    let old_j = """{"asset":{"version":"1.0"}}"""
+    put_fixture(out, mut want, "bad-old", make_glb(old_j), "Err version 2")?
+    let circle_j = """{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"children":[1]},{"children":[0]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"bufferViews":[{"buffer":0,"byteLength":72}],"accessors":[{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3"}]}"""
+    put_fixture(out, mut want, "bad-circle", make_glb(circle_j, pos), "Err own parents")?
+    let draco_j = """{"asset":{"version":"2.0"},"extensionsRequired":["KHR_draco_mesh_compression"],"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"bufferViews":[{"buffer":0,"byteLength":72}],"accessors":[{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3"}]}"""
+    put_fixture(out, mut want, "bad-draco", make_glb(draco_j, pos), "Err KHR_draco")?
+    let files_j = """{"asset":{"version":"2.0"},"buffers":[{"uri":"a.bin","byteLength":9}],"images":[{"uri":"../b.png"}]}"""
+    put_fixture(out, mut want, "bad-files", make_glb(files_j), "Err a.bin, ../b.png")?
+    let toolong_j = """{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"bufferViews":[{"buffer":0,"byteLength":72}],"accessors":[{"bufferView":0,"componentType":5126,"count":7,"type":"VEC3"}]}"""
+    put_fixture(out, mut want, "bad-toolong", make_glb(toolong_j, pos), "Err beyond")?
+    let scene_j = """{"asset":{"version":"2.0"},"scene":4,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"bufferViews":[{"buffer":0,"byteLength":72}],"accessors":[{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3"}]}"""
+    put_fixture(out, mut want, "bad-scene", make_glb(scene_j, pos), "Err scene does not exist")?
+
+    fs.write_text(path.join(out, "expected.txt"), want.join("\n") + "\n")?
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 {
+        eprint("usage: glb.rush check FILE | make DIR")
+        exit(2)
+    }
+    if args[0] == "check" { check_glb(args[1])? } else { make_all(args[1])? }
+}

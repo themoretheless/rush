@@ -1,0 +1,68 @@
+//! decimal.rush: tests of std/core/decimal.rush, the digits behind print, f-strings and T.parse,
+//! as machine code: its examples and tests, many numbers there and back, then sampled numbers and
+//! texts against exact arithmetic (tests/std/decimal).
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/std/decimal")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn last_line(text: str) -> String {
+    let ls = text.trim_end().split('\n')
+    if ls.is_empty() { "" } else { ls[^1].to_string() }
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    let mem = env.get("RUSH_MEMORY_MB") ?? "2048"
+    let run_cmd = f"{rush} run --std {path.join(root, "std")}"
+    let out = fs.temp_dir()?
+    mut bad = 0
+
+    let nr = proc.run("env", [f"RUSH_MEMORY_MB={mem}", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/native.rush", "decimal"], dir: root, check: false)?
+    let tests_txt = nr.stdout + nr.stderr
+    if nr.status != 0 { bad = 1 }
+
+    let pdir = path.join(out, "p")
+    fs.create_dir(pdir)?
+    let rp = path.join(pdir, "round.rush")
+    fs.copy(path.join(root, "tests/std/decimal/round.rush"), rp)?
+    let rr = proc.run("env", [f"RUSH_MEMORY_MB={mem}", "nice", "-n", "15", rush, "run", "--std", path.join(root, "std"), rp], dir: root, check: false)?
+    let round_txt = (rr.stdout + rr.stderr).trim()
+    if round_txt != "0 wrong" { bad = 1 }
+
+    let count = env.get("COUNT") ?? "1000"
+    let seed = env.get("SEED") ?? "1"
+    mut w_last = ""
+    mut f_last = ""
+    mut p_last = ""
+    for w in ["write", "fixed", "parse"] {
+        let cr = proc.run("env", [f"RUSH_MEMORY_MB={mem}", "nice", "-n", "15", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/std/decimal/check.rush", w, count, seed, "--run", run_cmd], dir: root, check: false)?
+        let txt = cr.stdout + cr.stderr
+        if cr.status != 0 { bad = 1 }
+        if w == "write" { w_last = last_line(txt) }
+        else if w == "fixed" { f_last = last_line(txt) }
+        else { p_last = last_line(txt) }
+        if cr.status != 0 { print(txt, end: "") }
+    }
+    _ = fs.remove(out, all: true)
+    if bad != 0 {
+        print(tests_txt, end: "")
+        print("decimal: FAILED")
+        exit(1)
+    }
+    print(f"{last_line(tests_txt)}; there and back: {round_txt}; {w_last}, {f_last}, {p_last}")
+}

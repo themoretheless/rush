@@ -1,0 +1,1660 @@
+//! Development aid: random RIR programs full of loops, in the state the scalar passes leave them in.
+//!
+//! usage: loopgen.rush DIR FIRST COUNT      writes DIR/N.rir for N in FIRST..FIRST+COUNT
+//!
+//! Of three programs that follow each other the first has loops of all kinds, the second is made for the vectoriser and the
+//! third for loops that stay scalar. Every program has one function @k with loops over arrays and several functions @main_N that
+//! call it with different numbers of rounds, lengths and data and print the results. Memory is exactly as large as the
+//! program needs, so an access of a wrong place is seen by the evaluator.
+
+// ---- Deterministic PRNG (SplitMix64) --------------------------------------------------------------------------------
+struct Rng64 {
+    state: u64,
+}
+
+impl Rng64 {
+    fn new(seed: int) -> Rng64 {
+        mut s = u64.from_bits(seed) +% 0x9e3779b97f4a7c15
+        s = (s ^ (s >> 30)) *% 0xbf58476d1ce4e5b9
+        s = (s ^ (s >> 27)) *% 0x94d049bb133111eb
+        s = s ^ (s >> 31)
+        Rng64(state: s)
+    }
+
+    fn next_u64(mut self) -> u64 {
+        self.state = self.state +% 0x9e3779b97f4a7c15
+        mut z = self.state
+        z = (z ^ (z >> 30)) *% 0xbf58476d1ce4e5b9
+        z = (z ^ (z >> 27)) *% 0x94d049bb133111eb
+        z ^ (z >> 31)
+    }
+
+    fn random(mut self) -> f64 {
+        let bits = self.next_u64() >> 11
+        f64(bits) / 9007199254740992.0
+    }
+
+    fn p(mut self, prob: f64) -> bool { self.random() < prob }
+
+    fn randrange(mut self, n: int) -> int {
+        if n <= 1 { return 0 }
+        int(self.next_u64() % u64(n))
+    }
+
+    fn randint(mut self, lo: int, hi: int) -> int {
+        lo + self.randrange(hi - lo + 1)
+    }
+
+    fn pick_str(mut self, xs: [str]) -> String {
+        xs[self.randrange(xs.len())].to_string()
+    }
+
+    fn pick_int(mut self, xs: [int]) -> int {
+        xs[self.randrange(xs.len())]
+    }
+
+    fn pick_f64(mut self, xs: [f64]) -> f64 {
+        xs[self.randrange(xs.len())]
+    }
+
+    fn pick_pair(mut self, xs: [(int, int)]) -> (int, int) {
+        xs[self.randrange(xs.len())]
+    }
+}
+
+fn fmt_size(fmt: str) -> int {
+    match fmt {
+        "u8" | "i8" => 1,
+        "u16" | "i16" => 2,
+        "u32" | "i32" | "f32" => 4,
+        _ => 8,
+    }
+}
+
+fn f64_sbits(x: f64) -> int { int.from_bits(u64.from_bits(x)) }
+
+fn is_pure_op(name: str) -> bool {
+    match name {
+        "add" | "sub" | "mul" | "and" | "or" | "xor" | "shl" | "shr" | "sar" | "smin" | "smax" | "umin" | "umax"
+        | "neg" | "not" | "abs" | "sext" | "zext" | "trunc" | "sext8" | "zext8" | "zext16" | "sext16"
+        | "icmp" | "fcmp" | "select" | "fadd" | "fsub" | "fmul" | "fdiv" | "fmin" | "fmax" | "fneg" | "fabs"
+        | "fsqrt" | "fma" | "fext" | "fcut" | "sitof" | "ftosi" | "const" | "sdiv" | "srem" | "ffloor"
+        | "fround" => true,
+        _ => false,
+    }
+}
+
+struct PhiRec {
+    v: String,
+    ty: String,
+    arms: List<(String, String)>,
+}
+
+enum FLine {
+    Raw(text: String),
+    Phi(idx: int),
+}
+
+struct Func {
+    head: String,
+    lines: List<FLine>,
+    phis: List<PhiRec>,
+    n: int,
+    b: int,
+    types: Map<String, String>,
+    scopes: List<Map<String, String>>,
+    cur: String,
+    site: int,
+    params: List<String>,
+}
+
+impl Func {
+    fn new(name: str, params: [str], rets: [str], attrs: str = "") -> Func {
+        mut f = Func(
+            head: f"func @{name}({params.join(", ")}) -> ({rets.join(", ")}){attrs} {{",
+            lines: [], phis: [], n: 0, b: 0, types: Map(), scopes: [Map()], cur: "", site: 0, params: [],
+        )
+        let entry = f.block()
+        f.start(entry)
+        for (i, t) in params.enumerate() {
+            f.params.push(f.op("param", t, f"{i}"))
+        }
+        f
+    }
+
+    fn block(mut self) -> String {
+        let name = f"b{self.b}"
+        self.b += 1
+        name
+    }
+
+    fn start(mut self, b: str, facts: str = "") {
+        self.lines.push(FLine.Raw(f"{b}:{facts}"))
+        self.cur = b
+    }
+
+    fn raw(mut self, text: str) { self.lines.push(FLine.Raw(f"  {text}")) }
+
+    fn value(mut self, ty: str) -> String {
+        self.n += 1
+        let v = f"%{self.n}"
+        self.types[v] = ty
+        v
+    }
+
+    fn op(mut self, name: str, ty: str, args: str, suffix: str = "", tail: str = "") -> String {
+        let key = f"{name}|{ty}|{args}|{suffix}"
+        if is_pure_op(name) {
+            mut i = self.scopes.len() - 1
+            while i >= 0 {
+                if let Some(found) = self.scopes[i].get(key) { return found }
+                i -= 1
+            }
+        }
+        let v = self.value(ty)
+        let op_head = if name == "icmp" || name == "fcmp" || name == "load" {
+            f"{name}.{suffix}"
+        } else if !suffix.is_empty() {
+            f"{name}.{ty}.{suffix}"
+        } else {
+            f"{name}.{ty}"
+        }
+        self.raw(f"{v} = {op_head} {args}{tail}")
+        if is_pure_op(name) {
+            let last = self.scopes.len() - 1
+            self.scopes[last][key] = v
+        }
+        v
+    }
+
+    fn const_val(mut self, ty: str, x: int) -> String { self.op("const", ty, f"{x}") }
+
+    fn new_site(mut self) -> int {
+        self.site += 1
+        self.site
+    }
+
+    fn phi(mut self, ty: str) -> int {
+        let v = self.value(ty)
+        let idx = self.phis.len()
+        self.phis.push(PhiRec(v: v, ty: ty, arms: []))
+        self.lines.push(FLine.Phi(idx))
+        idx
+    }
+
+    fn front(mut self, lines: [str]) {
+        let pos = 1 + self.params.len()
+        mut next = List<FLine>()
+        for i in 0..pos { next.push(self.lines[i]) }
+        for l in lines { next.push(FLine.Raw(f"  {l}")) }
+        for i in pos..self.lines.len() { next.push(self.lines[i]) }
+        self.lines = next
+    }
+
+    fn text(self) -> String {
+        mut out = List<String>()
+        out.push(self.head)
+        for l in self.lines {
+            match l {
+                FLine.Raw(s) => out.push(s),
+                FLine.Phi(idx) => {
+                    let p = self.phis[idx]
+                    mut arms = List<String>()
+                    for (b, v) in p.arms { arms.push(f"[{b} {v}]") }
+                    out.push(f"  {p.v} = phi.{p.ty} {arms.join(" ")}")
+                }
+            }
+        }
+        out.push("}")
+        out.push("")
+        out.join("\n")
+    }
+}
+
+// ---- Array metadata & helpers ---------------------------------------------------------------------------------------
+struct ArrInfo {
+    name: String,
+    fmt: String,
+    tag: int,
+    ro: bool,
+}
+
+fn is_float_fmt(fmt: str) -> bool { fmt == "f32" || fmt == "f64" }
+
+const MODE_GEN: int = 0
+const MODE_VEC: int = 1
+const MODE_SCALAR: int = 2
+const SCALAR_ROOM: int = 64
+
+struct LoopGen {
+    mode: int,
+    r: Rng64,
+    arrays: List<ArrInfo>,
+    outs: List<int>,
+    f: Func,
+    uses: Map<int, (int, int)>,
+    ranges: Map<String, ((int, int), (int, int))>,
+    simple: Set<String>,
+    kinds: Map<String, String>,
+    accs: List<String>,
+    depth: int,
+    budget: int,
+    plain: bool,
+    checks: bool,
+    exits: bool,
+    prints: bool,
+    cell: bool,
+    check_rate: f64,
+    floats: bool,
+    fty: String,
+    ity: String,
+    short: bool,
+    stride_ok: bool,
+    independent: bool,
+    nonzero: bool,
+    last: String,
+    simple_start: f64,
+    extent_rate: f64,
+    near: bool,
+    masks: List<(int, int)>,
+    leaves: bool,
+    products: bool,
+    wide: Map<int, int>,
+    has_second: bool,
+    second_start: int,
+    second_step: int,
+    first: bool,
+}
+
+impl LoopGen {
+    fn new(seed: int, mode: int) -> LoopGen {
+        LoopGen(
+            mode: mode, r: Rng64.new(seed), arrays: [], outs: [],
+            f: Func.new("k", [], ["i64"]), uses: Map(), ranges: Map(), simple: Set(), kinds: Map(), accs: [],
+            depth: 0, budget: 26, plain: false, checks: false, exits: false, prints: false, cell: false,
+            check_rate: 0.0, floats: false, fty: "f64", ity: "i64", short: false, stride_ok: false,
+            independent: false, nonzero: false, last: "", simple_start: 0.8, extent_rate: 0.3, near: false,
+            masks: [], leaves: false, products: false, wide: Map(), has_second: false, second_start: 0,
+            second_step: 1, first: false,
+        )
+    }
+
+    fn settings(mut self) {
+        self.plain = self.r.p(0.55)
+        self.checks = self.r.p(0.6)
+        self.exits = self.r.p(0.25) && !self.plain
+        self.prints = self.r.p(0.08)
+        self.cell = self.r.p(0.15)
+        self.check_rate = self.r.pick_f64([0.0, 0.5, 1.0])
+        self.floats = self.r.p(0.4)
+        self.fty = self.r.pick_str(["f32", "f64"])
+        self.ity = if self.r.p(0.15) { "i32" } else { "i64" }
+        self.short = self.r.p(0.15)
+        self.stride_ok = self.r.p(0.3)
+        self.independent = false
+        self.nonzero = false
+        self.last = ""
+        self.ranges = Map()
+        self.simple = Set()
+        self.kinds = Map()
+        self.simple_start = 0.8
+        self.extent_rate = 0.3
+        self.near = false
+        self.masks = [(15, 0), (255, 0), (-1, 0), (-1, 0), (1, 0), (7, -3), (0, 1), (1023, -500), (0xffffffff, 0)]
+        if self.mode == MODE_VEC {
+            self.plain = true
+            self.exits = false
+            self.prints = false
+            self.cell = false
+            self.stride_ok = false
+            self.checks = self.r.p(0.5)
+            self.leaves = self.r.p(0.15)
+            self.products = self.r.p(0.6)
+            self.extent_rate = if self.leaves { 0.9 } else { 0.4 }
+            self.independent = self.r.p(0.1)
+            self.near = true
+            self.simple_start = 0.6
+        } else if self.mode == MODE_SCALAR {
+            self.plain = self.r.p(0.6)
+            self.exits = self.r.p(0.25)
+            self.cell = self.r.p(0.1)
+            self.prints = self.r.p(0.04)
+            self.checks = self.r.p(0.8)
+            self.stride_ok = true
+            self.near = true
+            self.extent_rate = 0.8
+            self.check_rate = self.r.pick_f64([0.0, 0.0, 0.3, 1.0])
+            self.masks = [(15, 0), (31, 0), (63, 0), (63, 0), (7, 1), (1, 0), (255, 0), (-1, 0), (1023, -500)]
+            self.has_second = false
+            self.first = false
+            self.wide = Map()
+        }
+    }
+
+    fn conv(mut self, v: str, ty: str) -> String {
+        let t = self.f.types[v]
+        if t == ty { return v.to_string() }
+        if t == "i32" && ty == "i64" { return self.f.op("sext", "i64", v) }
+        if t == "i64" && ty == "i32" { return self.f.op("trunc", "i32", v) }
+        if t == "i32" || t == "i64" { return self.f.op("sitof", ty, v, t) }
+        if ty == "i32" || ty == "i64" { return self.f.op("ftosi", ty, v, t) }
+        self.f.op(if ty == "f64" { "fext" } else { "fcut" }, ty, v)
+    }
+
+    fn need(mut self, k: int, a: int, c: int) {
+        let cur = self.uses.get(k) ?? (0, 1)
+        self.uses[k] = (cur.0.max(a), cur.1.max(c))
+    }
+
+    fn of_kind(self, fl: bool) -> List<int> {
+        mut out = List<int>()
+        for (k, a) in self.arrays.enumerate() {
+            if is_float_fmt(a.fmt) == fl { out.push(k) }
+        }
+        out
+    }
+
+    fn load_arr(mut self, env: Map<String, String>, k: int, idx: str, checked: bool, extra: str = "") -> String {
+        let a = self.arrays[k]
+        if checked {
+            let site = self.f.new_site()
+            self.f.raw(f"chkidx {idx}, {env[f"len{k}"]}, site {site}")
+        }
+        let ty = if is_float_fmt(a.fmt) { a.fmt } else { "i64" }
+        let short = ty == "i64" && a.fmt != "i64" && self.short
+        let ro_s = if a.ro { " ro" } else { "" }
+        let tag_s = if a.tag != 0 { f" tag {a.tag}" } else { "" }
+        let tail = f"{ro_s}{tag_s}{extra}"
+        let suf = if short { f"{a.fmt}.i32" } else { a.fmt }
+        let dst_ty = if short { "i32" } else { ty }
+        self.f.op("load", dst_ty, f"{env[f"p{k}"]}[{idx}*{fmt_size(a.fmt)}]", suf, tail)
+    }
+
+    fn store_arr(mut self, env: Map<String, String>, k: int, idx: str, v_in: str, checked: bool) {
+        let a = self.arrays[k]
+        let vt = self.f.types[v_in]
+        let want = if is_float_fmt(a.fmt) {
+            a.fmt
+        } else if a.fmt == "i64" {
+            "i64"
+        } else if vt == "i32" || vt == "i64" {
+            vt
+        } else {
+            "i64"
+        }
+        let v = self.conv(v_in, want)
+        if checked {
+            let site = self.f.new_site()
+            self.f.raw(f"chkidx {idx}, {env[f"len{k}"]}, site {site}")
+        }
+        let tag_s = if a.tag != 0 { f" tag {a.tag}" } else { "" }
+        self.f.raw(f"store.{a.fmt} {v}, {env[f"p{k}"]}[{idx}*{fmt_size(a.fmt)}]{tag_s}")
+    }
+
+    fn adder(mut self) -> String {
+        self.last = if self.checks { self.r.pick_str(["add", "add", "saddt"]) } else { "add" }
+        self.last
+    }
+
+    fn index(mut self, env: Map<String, String>, k: int, var: str) -> (String, bool) {
+        let (_, hi) = self.ranges[var]
+        if self.mode == MODE_VEC && (self.independent || self.r.p(0.5)) {
+            self.need(k, hi.0, hi.1)
+            return (env[var], self.r.p(self.check_rate))
+        }
+        let i = env[var]
+        let kind = self.r.random()
+        let checked = self.r.p(self.check_rate)
+        mut a = 1
+        mut c = 0
+        mut e = i
+        if kind < 0.6 || (!self.stride_ok && kind < 0.8) {
+            a = 1; c = 0; e = i
+        } else if kind < 0.8 {
+            c = self.r.randint(1, 3)
+            let op = self.adder()
+            let cv = self.f.const_val("i64", c)
+            let tail = if op == "saddt" { f", site {self.f.new_site()}" } else { "" }
+            e = self.f.op(op, "i64", f"{i}, {cv}", "", tail)
+        } else if kind < 0.9 {
+            a = 2
+            c = self.r.randint(0, 1)
+            let two = self.f.const_val("i64", 2)
+            e = self.f.op("mul", "i64", f"{i}, {two}")
+            if c != 0 {
+                let one = self.f.const_val("i64", 1)
+                e = self.f.op("add", "i64", f"{e}, {one}")
+            }
+            self.need(k, 2 * hi.0, 2 * hi.1 + c - 1)
+            return (e, checked)
+        } else if self.simple.contains(var) {
+            let neg1 = self.f.const_val("i64", -1)
+            let last = self.f.op("add", "i64", f"{env["n"]}, {neg1}")
+            e = self.f.op("sub", "i64", f"{last}, {i}")
+        }
+        self.need(k, a * hi.0, a * hi.1 + c)
+        (e, checked)
+    }
+
+    fn turned(mut self, env: Map<String, String>, k: int, var: str) -> (String, bool) {
+        let (_, hi) = self.ranges[var]
+        self.need(k, hi.0, hi.1)
+        let neg1 = self.f.const_val("i64", -1)
+        let last = self.f.op("add", "i64", f"{env["n"]}, {neg1}")
+        let e = self.f.op("sub", "i64", f"{last}, {env[var]}")
+        (e, self.r.p(self.check_rate))
+    }
+
+    fn plain_read(mut self, env: Map<String, String>, var: str, k: int) -> String {
+        let (_, hi) = self.ranges[var]
+        if self.has_second && self.depth == 1 && self.r.p(0.3) {
+            self.need(k, self.second_step * hi.0, self.second_step * hi.1 + self.second_start)
+            return self.load_arr(env, k, env["k0"], self.r.p(self.check_rate))
+        }
+        self.need(k, hi.0, hi.1)
+        self.load_arr(env, k, env[var], self.r.p(self.check_rate))
+    }
+
+    fn looked_up(mut self, env: Map<String, String>, var: str, k: int) -> (String, bool)? {
+        let ints = self.of_kind(false)
+        if ints.is_empty() { return None }
+        let src_k = ints[self.r.randrange(ints.len())]
+        let raw = self.plain_read(env, var, src_k)
+        mut x = self.conv(raw, "i64")
+        mut mask = 0
+        if self.r.p(0.5) {
+            mask = self.r.pick_int([7, 15, 31, 63])
+            let mv = self.f.const_val("i64", mask)
+            x = self.f.op("and", "i64", f"{x}, {mv}")
+        }
+        if self.r.p(0.25) {
+            let c = self.r.pick_int([1, 2, -1, 3])
+            mask = 0
+            let cv = self.f.const_val("i64", c)
+            x = self.f.op("add", "i64", f"{x}, {cv}")
+        } else if self.r.p(0.1) {
+            mask = 0
+            let three = self.f.const_val("i64", 3)
+            let iv = self.f.op("and", "i64", f"{env[var]}, {three}")
+            x = self.f.op("xor", "i64", f"{x}, {iv}")
+        }
+        self.need(k, 0, SCALAR_ROOM)
+        Some((x, mask == 0 || self.r.p(0.6)))
+    }
+
+    fn field_addr(mut self, env: Map<String, String>, var: str, k: int) -> (String, int) {
+        let (_, hi) = self.ranges[var]
+        let sz = fmt_size(self.arrays[k].fmt)
+        let w = if let Some(existing) = self.wide.get(k) {
+            existing
+        } else {
+            let nw = self.r.pick_int([2, 3, 3, 4, 5, 7])
+            self.wide[k] = nw
+            nw
+        }
+        self.need(k, w * hi.0, w * hi.1)
+        let stride = self.f.const_val("i64", w * sz)
+        let at = self.f.op("mul", "i64", f"{env[var]}, {stride}")
+        let ptr = self.f.op("add", "i64", f"{env[f"p{k}"]}, {at}")
+        (ptr, self.r.randrange(w) * sz)
+    }
+
+    fn vec_read(mut self, env: Map<String, String>, var: str, fl: bool) -> String {
+        mut ks = self.of_kind(fl)
+        if ks.is_empty() || self.r.p(0.05) {
+            ks = []
+            for k in 0..self.arrays.len() { ks.push(k) }
+        }
+        let k = ks[self.r.randrange(ks.len())]
+        let (idx, ch) = self.index(env, k, var)
+        self.load_arr(env, k, idx, ch)
+    }
+
+    fn vec_two(mut self, env: Map<String, String>, var: str, fl: bool) -> String {
+        let ks = self.of_kind(fl)
+        if ks.is_empty() || self.independent { return self.vec_read(env, var, fl) }
+        let k = ks[self.r.randrange(ks.len())]
+        let (_, hi) = self.ranges[var]
+        let two = self.f.const_val("i64", 2)
+        let one = self.f.const_val("i64", 1)
+        let low = self.f.op("mul", "i64", f"{env[var]}, {two}")
+        let high = self.f.op("add", "i64", f"{low}, {one}")
+        self.need(k, 2 * hi.0, 2 * hi.1)
+        let a = self.load_arr(env, k, low, false)
+        let b = self.load_arr(env, k, high, false)
+        let op = if fl { self.r.pick_str(["fsub", "fmul", "fadd"]) } else { self.r.pick_str(["sub", "add", "xor", "smax"]) }
+        self.f.op(op, self.f.types[a], f"{a}, {b}")
+    }
+
+    fn base_leaf(mut self, env: Map<String, String>, var: str, fl: bool) -> String {
+        let x = self.r.random()
+        if !var.is_empty() && x < 0.65 && !self.arrays.is_empty() {
+            mut ks = self.of_kind(fl)
+            if ks.is_empty() {
+                for k in 0..self.arrays.len() { ks.push(k) }
+            }
+            let k = ks[self.r.randrange(ks.len())]
+            let (idx, ch) = self.index(env, k, var)
+            mut v = self.load_arr(env, k, idx, ch)
+            let af = self.arrays[k].fmt
+            if self.r.p(0.1) && (af == "i32" || af == "u8" || af == "u16" || af == "i64") && !fl {
+                let j = self.r.randrange(self.arrays.len())
+                self.need(j, 1, 0)
+                if is_float_fmt(self.arrays[j].fmt) == fl {
+                    let ji = self.conv(v, "i64")
+                    v = self.load_arr(env, j, ji, true)
+                }
+            }
+            return v
+        }
+        if x < 0.75 && !var.is_empty() && !fl { return env[var] }
+        if x < 0.9 { return if fl { env["x"] } else { env["c"] } }
+        if fl {
+            return self.f.const_val("f64", f64_sbits(self.r.pick_f64([0.5, 1.0, 2.0, -1.5, 3.25])))
+        }
+        self.f.const_val("i64", self.r.pick_int([1, 2, 3, 7, 15, 100, 128, 255, 256, 1000, -1, -7, 65535]))
+    }
+
+    fn leaf(mut self, env: Map<String, String>, var: str, fl: bool) -> String {
+        if self.mode == MODE_VEC {
+            let x = self.r.random()
+            if x < 0.55 { return self.vec_read(env, var, fl) }
+            if x < 0.59 { return self.vec_two(env, var, fl) }
+            if x < 0.64 && !fl {
+                let c = self.cond(env, var, 0)
+                return self.f.op("zext", "i64", c)
+            }
+            if x < 0.70 && !fl { return env[var] }
+            if x < 0.80 { return if fl { env["x"] } else { env["c"] } }
+            if fl {
+                return self.f.const_val("f64", f64_sbits(self.r.pick_f64([0.5, 1.0, 2.0, -1.5, 3.25, 255.0])))
+            }
+            return self.f.const_val("i64", self.r.pick_int([1, 2, 3, 5, 7, 15, 16, 100, 127, 128, 255, 256, -1, -2, -7, -128, 1000, 32767, 65535, 65536]))
+        }
+        if self.mode == MODE_SCALAR {
+            let x = self.r.random()
+            let ks = self.of_kind(fl)
+            if !var.is_empty() && !ks.is_empty() && x < 0.35 {
+                let k = ks[self.r.randrange(ks.len())]
+                if let Some((idx, ch)) = self.looked_up(env, var, k) {
+                    return self.load_arr(env, k, idx, ch)
+                }
+            }
+            if !var.is_empty() && !ks.is_empty() && x < 0.6 {
+                let k = ks[self.r.randrange(ks.len())]
+                let a = self.arrays[k]
+                let (ptr, off) = self.field_addr(env, var, k)
+                let ty = if fl { a.fmt } else { "i64" }
+                let ro_s = if a.ro { " ro" } else { "" }
+                let tag_s = if a.tag != 0 { f" tag {a.tag}" } else { "" }
+                return self.f.op("load", ty, f"{ptr}[{off}]", a.fmt, f"{ro_s}{tag_s}")
+            }
+            if !var.is_empty() && !ks.is_empty() && x < 0.75 {
+                return self.plain_read(env, var, ks[self.r.randrange(ks.len())])
+            }
+            if x < 0.8 && self.depth == 1 && !fl && self.has_second { return env["k0"] }
+        }
+        self.base_leaf(env, var, fl)
+    }
+
+    fn either(mut self, env: Map<String, String>, var: str, fl: bool) -> String {
+        let ty = if fl { self.fty } else { self.ity }
+        let c = self.cond(env, var, 1)
+        let yes = self.f.block()
+        let no = self.f.block()
+        let end = self.f.block()
+        self.f.raw(f"br {c}, {yes}, {no}")
+        mut ways = List<(String, String)>()
+        for b in [yes, no] {
+            self.f.start(b)
+            self.f.scopes.push(Map())
+            mut x = self.expr(env, var, self.r.randint(0, 1), fl)
+            if self.checks && !fl && ty == "i64" && self.r.p(0.5) {
+                let y = if self.r.p(0.5) { env["c"] } else { self.expr(env, var, 0, fl) }
+                let op = self.r.pick_str(["saddt", "ssubt"])
+                let site = self.f.new_site()
+                x = self.f.op(op, ty, f"{x}, {y}", "", f", site {site}")
+            }
+            let _ = self.f.scopes.pop()
+            self.f.raw(f"jmp {end}")
+            ways.push((self.f.cur, x))
+        }
+        self.f.start(end)
+        let pi = self.f.phi(ty)
+        for w in ways { self.f.phis[pi].arms.push(w) }
+        self.f.phis[pi].v
+    }
+
+    fn expr(mut self, env: Map<String, String>, var: str, deep: int, fl: bool) -> String {
+        if self.mode == MODE_VEC {
+            let ty = if fl { self.fty } else { self.ity }
+            let x = self.r.random()
+            if deep <= 0 || x < 0.15 {
+                let lv = self.leaf(env, var, fl)
+                return self.conv(lv, ty)
+            }
+            self.budget -= 1
+            if x < 0.20 && self.budget > 4 { return self.either(env, var, fl) }
+            let a = self.expr(env, var, deep - 1, fl)
+            if x < 0.27 {
+                let c = self.cond(env, var, 1)
+                let b = self.expr(env, var, deep - 1, fl)
+                return self.f.op("select", ty, f"{c}, {a}, {b}")
+            }
+            if fl {
+                if x < 0.33 {
+                    return self.f.op(self.r.pick_str(["fneg", "fabs", "ffloor", "fsqrt", "fround"]), ty, a)
+                }
+                let b = self.expr(env, var, deep - 1, true)
+                if x < 0.42 {
+                    let c = self.expr(env, var, 0, true)
+                    return self.f.op("fma", ty, f"{a}, {b}, {c}")
+                }
+                return self.f.op(self.r.pick_str(["fadd", "fsub", "fmul", "fmin", "fmax"]), ty, f"{a}, {b}")
+            }
+            if x < 0.35 {
+                return self.f.op(self.r.pick_str(["neg", "not", "abs", "zext8", "sext8", "zext16", "sext16"]), ty, a)
+            }
+            if x < 0.50 {
+                let cv = self.f.const_val(ty, self.r.pick_int([0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 31]))
+                return self.f.op(self.r.pick_str(["shl", "shr", "sar", "shr"]), ty, f"{a}, {cv}")
+            }
+            if x < 0.58 {
+                let mv = self.f.const_val(ty, self.r.pick_int([1, 15, 127, 255, 4095, 65535, 65280, -256]))
+                return self.f.op("and", ty, f"{a}, {mv}")
+            }
+            let b = self.expr(env, var, deep - 1, false)
+            if x < 0.62 && self.checks {
+                let op = self.r.pick_str(["saddt", "ssubt"])
+                let site = self.f.new_site()
+                return self.f.op(op, ty, f"{a}, {b}", "", f", site {site}")
+            }
+            mut ops = ["add", "add", "sub", "and", "or", "xor", "smin", "smax", "umin", "umax"]
+            if self.products {
+                ops.push("mul"); ops.push("mul"); ops.push("mul")
+            }
+            return self.f.op(self.r.pick_str(ops), ty, f"{a}, {b}")
+        }
+        let ty = if fl { self.fty } else { self.ity }
+        if deep <= 0 || self.r.p(0.2) {
+            let lv = self.leaf(env, var, fl)
+            return self.conv(lv, ty)
+        }
+        self.budget -= 1
+        if fl {
+            let a = self.expr(env, var, deep - 1, true)
+            let x = self.r.random()
+            if x < 0.12 {
+                return self.f.op(self.r.pick_str(["fneg", "fabs", "fsqrt", "ffloor"]), ty, a)
+            }
+            let b = self.expr(env, var, deep - 1, true)
+            if x < 0.2 {
+                let c = self.expr(env, var, deep - 2, true)
+                return self.f.op("fma", ty, f"{a}, {b}, {c}")
+            }
+            if x < 0.3 {
+                let c = self.cond(env, var, deep - 2)
+                return self.f.op("select", ty, f"{c}, {a}, {b}")
+            }
+            return self.f.op(self.r.pick_str(["fadd", "fsub", "fmul", "fmin", "fmax", "fdiv"]), ty, f"{a}, {b}")
+        }
+        let a = self.expr(env, var, deep - 1, false)
+        let x = self.r.random()
+        if x < 0.08 {
+            return self.f.op(self.r.pick_str(["neg", "not", "abs", "zext8", "sext8", "zext16", "sext16"]), ty, a)
+        }
+        if x < 0.24 {
+            let cv = self.f.const_val(ty, self.r.randint(0, 9))
+            return self.f.op(self.r.pick_str(["shl", "shr", "sar", "sar"]), ty, f"{a}, {cv}")
+        }
+        if x < 0.34 {
+            let mv = self.f.const_val(ty, self.r.pick_int([1, 15, 255, 4095, 65535, 65280, -256]))
+            return self.f.op("and", ty, f"{a}, {mv}")
+        }
+        let b = self.expr(env, var, deep - 1, false)
+        if x < 0.44 {
+            let c = self.cond(env, var, deep - 2)
+            return self.f.op("select", ty, f"{c}, {a}, {b}")
+        }
+        if x < 0.50 && self.checks && ty == "i64" {
+            let op = self.r.pick_str(["saddt", "ssubt", "smult"])
+            let site = self.f.new_site()
+            return self.f.op(op, ty, f"{a}, {b}", "", f", site {site}")
+        }
+        if x < 0.53 {
+            let d = self.f.const_val(ty, self.r.pick_int([3, 10, 255, 7]))
+            return self.f.op(self.r.pick_str(["sdiv", "srem"]), ty, f"{a}, {d}")
+        }
+        self.f.op(self.r.pick_str(["add", "add", "sub", "mul", "and", "or", "xor", "smin", "smax", "umin", "umax"]), ty, f"{a}, {b}")
+    }
+
+    fn cond(mut self, env: Map<String, String>, var: str, deep: int) -> String {
+        if self.mode == MODE_VEC {
+            let x = self.r.random()
+            if x < 0.2 && deep > 0 {
+                let c1 = self.cond(env, var, 0)
+                let c2 = self.cond(env, var, 0)
+                return self.f.op(self.r.pick_str(["and", "or", "xor"]), "i32", f"{c1}, {c2}")
+            }
+            if self.floats && self.r.p(0.4) {
+                let a = self.expr(env, var, 1, true)
+                let b = self.expr(env, var, 0, true)
+                let cc = self.r.pick_str(["eq", "ne", "lt", "le", "gt", "ge"])
+                return self.f.op("fcmp", "i32", f"{a}, {b}", f"{cc}.{self.fty}")
+            }
+            let a = self.expr(env, var, 1, false)
+            let b = self.expr(env, var, 0, false)
+            let cc = self.r.pick_str(["eq", "ne", "lt", "le", "gt", "ge", "ult", "ule", "ugt", "uge"])
+            return self.f.op("icmp", "i32", f"{a}, {b}", f"{cc}.{self.ity}")
+        }
+        if self.r.p(0.12) && !var.is_empty() {
+            let small_k = self.f.const_val("i64", self.r.randint(0, 3))
+            let rhs = self.r.pick_str([env["c"], small_k, env["n"]])
+            let cc = self.r.pick_str(["eq", "ne", "lt", "gt", "ge"])
+            return self.f.op("icmp", "i32", f"{env[var]}, {rhs}", f"{cc}.i64")
+        }
+        if self.r.p(0.10) {
+            let two = self.f.const_val("i64", 2)
+            let cc = self.r.pick_str(["eq", "lt", "gt"])
+            return self.f.op("icmp", "i32", f"{env["c"]}, {two}", f"{cc}.i64")
+        }
+        if self.r.p(0.3) && self.floats {
+            let a = self.expr(env, var, deep, true)
+            let b = self.expr(env, var, deep - 1, true)
+            let cc = self.r.pick_str(["eq", "ne", "lt", "le", "gt", "ge"])
+            return self.f.op("fcmp", "i32", f"{a}, {b}", f"{cc}.{self.fty}")
+        }
+        let a = self.expr(env, var, deep, false)
+        let b = self.expr(env, var, deep - 1, false)
+        let cc = self.r.pick_str(["eq", "ne", "lt", "le", "gt", "ge", "ult", "uge"])
+        mut c = self.f.op("icmp", "i32", f"{a}, {b}", f"{cc}.{self.ity}")
+        if self.r.p(0.15) {
+            let c2 = self.cond(env, var, deep - 1)
+            c = self.f.op(self.r.pick_str(["and", "or"]), "i32", f"{c}, {c2}")
+        }
+        c
+    }
+
+    fn base_update(mut self, mut env: Map<String, String>, var: str) {
+        let name = self.r.pick_str(self.accs)
+        let ty = self.f.types[env[name]]
+        let fl = ty == "f32" || ty == "f64"
+        let ev = self.expr(env, var, self.r.randint(0, 2), fl)
+        let v = self.conv(ev, ty)
+        let a = env[name]
+        if fl {
+            let op = self.r.pick_str(["fadd", "fmin", "fmax", "fadd", "fma"])
+            if self.r.p(0.2) {
+                env[name] = v
+            } else if op == "fma" {
+                let c = self.conv(self.expr(env, var, 0, true), ty)
+                env[name] = self.f.op("fma", ty, f"{v}, {c}, {a}")
+            } else {
+                env[name] = self.f.op(op, ty, f"{a}, {v}")
+            }
+            return
+        }
+        mut op = if let Some(k) = self.kinds.get(name) {
+            k
+        } else {
+            let nk = self.r.pick_str(["add", "add", "saddt", "smin", "smax", "and", "or", "xor", "mix", "umin", "umax"])
+            self.kinds[name] = nk
+            nk
+        }
+        if op == "mix" { op = self.r.pick_str(["add", "xor", "sub", "mul"]) }
+        if ty == "i32" && op == "saddt" { op = "add" }
+        let args = if self.r.p(0.15) { f"{v}, {a}" } else { f"{a}, {v}" }
+        let tail = if op == "saddt" { f", site {self.f.new_site()}" } else { "" }
+        env[name] = self.f.op(op, ty, args, "", tail)
+    }
+
+    fn update(mut self, mut env: Map<String, String>, var: str) {
+        if self.mode == MODE_SCALAR {
+            let name = self.r.pick_str(self.accs)
+            if self.f.types[env[name]] == "i64" && !self.r.p(0.5) {
+                let ev = self.expr(env, var, self.r.randint(0, 1), false)
+                let v = self.conv(ev, "i64")
+                let kind = if let Some(k) = self.kinds.get(name) {
+                    k
+                } else {
+                    let nk = self.r.pick_str(["saddt", "saddt", "add", "mix"])
+                    self.kinds[name] = nk
+                    nk
+                }
+                if kind == "saddt" && self.checks {
+                    let site = self.f.new_site()
+                    env[name] = self.f.op("saddt", "i64", f"{env[name]}, {v}", "", f", site {site}")
+                    return
+                }
+                if kind == "mix" {
+                    let c31 = self.f.const_val("i64", 31)
+                    let prod = self.f.op("mul", "i64", f"{env[name]}, {c31}")
+                    env[name] = self.f.op("xor", "i64", f"{prod}, {v}")
+                    return
+                }
+            }
+        }
+        self.base_update(mut env, var)
+    }
+
+    fn vec_count(mut self, mut env: Map<String, String>, var: str) {
+        let name = self.r.pick_str(self.accs)
+        let k = if let Some(existing) = self.kinds.get(name) {
+            existing
+        } else {
+            self.kinds[name] = "add"
+            "add".to_string()
+        }
+        if (k != "add" && k != "saddt") || self.f.types[env[name]] != "i64" {
+            self.update(mut env, var)
+            return
+        }
+        let one = self.f.const_val("i64", 1)
+        let tail = if k == "saddt" { f", site {self.f.new_site()}" } else { "" }
+        env[name] = self.f.op(k, "i64", f"{env[name]}, {one}", "", tail)
+    }
+
+    fn vec_write(mut self, env: Map<String, String>, var: str) {
+        let k = self.outs[self.r.randrange(self.outs.len())]
+        let fl = is_float_fmt(self.arrays[k].fmt)
+        if self.r.p(0.2) && !self.independent {
+            let (_, hi) = self.ranges[var]
+            let two = self.f.const_val("i64", 2)
+            let one = self.f.const_val("i64", 1)
+            let low = self.f.op("mul", "i64", f"{env[var]}, {two}")
+            let high = self.f.op("add", "i64", f"{low}, {one}")
+            self.need(k, 2 * hi.0, 2 * hi.1 + 1)
+            let v = self.expr(env, var, self.r.randint(0, 3), fl)
+            let u = self.expr(env, var, self.r.randint(0, 3), fl)
+            if self.r.p(0.5) {
+                self.store_arr(env, k, low, v, false)
+                self.store_arr(env, k, high, u, false)
+            } else {
+                self.store_arr(env, k, high, u, false)
+                self.store_arr(env, k, low, v, false)
+            }
+            return
+        }
+        let v = self.expr(env, var, self.r.randint(0, 3), fl)
+        let (idx, ch) = self.index(env, k, var)
+        self.store_arr(env, k, idx, v, ch)
+    }
+
+    fn vec_check(mut self, env: Map<String, String>, var: str) {
+        if self.r.p(0.4) {
+            let v = self.conv(self.vec_read(env, var, false), "i64")
+            let lim = self.f.const_val("i64", self.r.pick_int([256, 65536, 2147483648, 4611686018427387904]))
+            let site = self.f.new_site()
+            self.f.raw(f"chkidx {v}, {lim}, site {site}")
+            return
+        }
+        let a = self.expr(env, var, 1, false)
+        let lim = self.f.const_val(self.ity, self.r.pick_int([255, 65535, 32767, 2147483647]))
+        let cc = self.r.pick_str(["le", "ule", "ne", "lt"])
+        let c = self.f.op("icmp", "i32", f"{a}, {lim}", f"{cc}.{self.ity}")
+        let site = self.f.new_site()
+        self.f.raw(f"chk {c}, site {site}")
+    }
+
+    fn under(mut self, mut env: Map<String, String>, var: str) {
+        mut has_open = false
+        mut open_k = 0
+        mut open_idx = ""
+        mut open_ch = false
+        if !self.outs.is_empty() && self.r.p(0.6) {
+            has_open = true
+            open_k = self.outs[self.r.randrange(self.outs.len())]
+            let (oi, _) = if self.r.p(0.35) && self.simple.contains(var) && !self.independent {
+                self.turned(env, open_k, var)
+            } else {
+                self.index(env, open_k, var)
+            }
+            open_idx = oi
+            open_ch = self.r.p(0.5)
+            if !open_ch { let _ = self.load_arr(env, open_k, open_idx, false) }
+        }
+        let c = self.cond(env, var, 1)
+        let yes = self.f.block()
+        let no = self.f.block()
+        let end = self.f.block()
+        self.f.raw(f"br {c}, {yes}, {no}")
+        mut ways = List<(String, Map<String, String>)>()
+        for b in [yes, no] {
+            self.f.start(b)
+            self.f.scopes.push(Map())
+            mut e = copy_senv(env)
+            let n = self.r.randint(0, 2)
+            for _ in 0..n {
+                let x = self.r.random()
+                if has_open && x < 0.5 {
+                    let fl = is_float_fmt(self.arrays[open_k].fmt)
+                    let v = self.expr(e, var, self.r.randint(0, 3), fl)
+                    self.store_arr(e, open_k, open_idx, v, open_ch)
+                } else if x < 0.6 && self.checks {
+                    self.vec_check(e, var)
+                } else if x < 0.64 {
+                    self.vec_count(mut e, var)
+                } else if x < 0.7 && self.budget > 6 {
+                    self.budget -= 3
+                    self.under(mut e, var)
+                } else {
+                    self.update(mut e, var)
+                }
+            }
+            let _ = self.f.scopes.pop()
+            self.f.raw(f"jmp {end}")
+            ways.push((self.f.cur, e))
+        }
+        self.f.start(end)
+        self.merge(mut env, ways)
+    }
+
+    fn merge(mut self, mut env: Map<String, String>, ways: [(String, Map<String, String>)]) {
+        mut keys = List<String>()
+        for (k, _) in env { keys.push(k) }
+        for k in keys {
+            let first = ways[0].1[k]
+            mut same = true
+            for i in 1..ways.len() {
+                if ways[i].1[k] != first { same = false; break }
+            }
+            if same {
+                env[k] = first
+            } else {
+                let pi = self.f.phi(self.f.types[first])
+                for (b, e) in ways { self.f.phis[pi].arms.push((b, e[k])) }
+                env[k] = self.f.phis[pi].v
+            }
+        }
+    }
+
+    fn leave(mut self, env: Map<String, String>, var: str, end_blk: str, mut breaks: List<(String, Map<String, String>)>) {
+        let c = self.cond(env, var, 1)
+        let out_blk = self.f.block()
+        let on_blk = self.f.block()
+        self.f.raw(f"br {c}, {out_blk}, {on_blk}")
+        self.f.start(out_blk)
+        self.f.scopes.push(Map())
+        if self.r.p(0.6) && !end_blk.is_empty() {
+            self.f.raw(f"jmp {end_blk}")
+            breaks.push((self.f.cur, copy_senv(env)))
+        } else {
+            let acc = self.r.pick_str(self.accs)
+            let v = self.conv(env[acc], "i64")
+            self.f.raw(f"ret {v}")
+        }
+        let _ = self.f.scopes.pop()
+        self.f.start(on_blk)
+    }
+
+    fn branch(mut self, mut env: Map<String, String>, var: str, end_blk: str, mut breaks: List<(String, Map<String, String>)>) {
+        let c = self.cond(env, var, 1)
+        let yes = self.f.block()
+        let no = self.f.block()
+        let end = self.f.block()
+        self.f.raw(f"br {c}, {yes}, {no}")
+        mut ways = List<(String, Map<String, String>)>()
+        let counts = [self.r.randint(1, 2), self.r.randint(0, 2)]
+        let blks = [yes, no]
+        for idx in 0..2 {
+            self.f.start(blks[idx])
+            self.f.scopes.push(Map())
+            mut e = copy_senv(env)
+            self.body(mut e, var, counts[idx], end_blk, mut breaks)
+            let _ = self.f.scopes.pop()
+            self.f.raw(f"jmp {end}")
+            ways.push((self.f.cur, e))
+        }
+        self.f.start(end)
+        self.merge(mut env, ways)
+    }
+
+    fn base_stmt(mut self, mut env: Map<String, String>, var: str, end_blk: str, mut breaks: List<(String, Map<String, String>)>) {
+        let x = self.r.random()
+        self.budget -= 1
+        if x < 0.32 && !self.outs.is_empty() {
+            let k = self.outs[self.r.randrange(self.outs.len())]
+            let fl = is_float_fmt(self.arrays[k].fmt)
+            let v = self.expr(env, var, self.r.randint(0, 3), fl)
+            let (idx, ch) = self.index(env, k, var)
+            self.store_arr(env, k, idx, v, ch)
+        } else if x < 0.62 {
+            self.update(mut env, var)
+        } else if x < 0.76 {
+            self.branch(mut env, var, end_blk, mut breaks)
+        } else if x < 0.82 && self.depth < 2 {
+            self.gen_loop(mut env, var)
+        } else if x < 0.86 && self.exits && !end_blk.is_empty() {
+            self.leave(env, var, end_blk, mut breaks)
+        } else if x < 0.89 && self.checks {
+            let a = self.expr(env, var, 1, false)
+            let lim = self.f.const_val(self.ity, self.r.pick_int([1048576, 300, 1073741824]))
+            let c = self.f.op("icmp", "i32", f"{a}, {lim}", f"lt.{self.ity}")
+            let site = self.f.new_site()
+            self.f.raw(f"chk {c}, site {site}")
+        } else if x < 0.93 && self.cell {
+            let c = self.r.randrange(4) * 8
+            let v = self.f.op("load", "i64", f"{env["cell"]}[{c}]", "i64")
+            let inc = self.conv(self.expr(env, var, 1, false), "i64")
+            let nv = self.f.op("add", "i64", f"{v}, {inc}")
+            self.f.raw(f"store.i64 {nv}, {env["cell"]}[{c}]")
+        } else if x < 0.945 && self.prints {
+            let v = self.conv(self.expr(env, var, 0, false), "i64")
+            self.f.raw(f"callx @rt_test_print({v})")
+        } else {
+            self.update(mut env, var)
+        }
+    }
+
+    fn stmt(mut self, mut env: Map<String, String>, var: str, end_blk: str, mut breaks: List<(String, Map<String, String>)>) {
+        if self.mode == MODE_VEC {
+            let x = self.r.random()
+            self.budget -= 1
+            if self.leaves && !end_blk.is_empty() && self.r.p(0.4) {
+                self.leave(env, var, end_blk, mut breaks)
+            } else if x < 0.4 && !self.outs.is_empty() {
+                self.vec_write(env, var)
+            } else if x < 0.75 {
+                self.update(mut env, var)
+            } else if x < 0.88 {
+                self.under(mut env, var)
+            } else if x < 0.94 && self.checks {
+                self.vec_check(env, var)
+            } else {
+                self.update(mut env, var)
+            }
+            return
+        }
+        if self.mode == MODE_SCALAR {
+            let x = self.r.random()
+            if x <= 0.3 && !self.outs.is_empty() && !var.is_empty() {
+                self.budget -= 1
+                let k = self.outs[self.r.randrange(self.outs.len())]
+                let a = self.arrays[k]
+                let fl = is_float_fmt(a.fmt)
+                if self.r.p(0.5) {
+                    if let Some((idx, ch)) = self.looked_up(env, var, k) {
+                        let old = self.load_arr(env, k, idx, ch)
+                        let ot = self.f.types[old]
+                        let delta = self.conv(self.expr(env, var, 0, fl), ot)
+                        let op = if fl { "fadd" } else { self.r.pick_str(["add", "xor", "smax"]) }
+                        let nv = self.f.op(op, ot, f"{old}, {delta}")
+                        self.store_arr(env, k, idx, nv, false)
+                    }
+                } else {
+                    let (ptr, off) = self.field_addr(env, var, k)
+                    let want = if fl { a.fmt } else { "i64" }
+                    let v = self.conv(self.expr(env, var, 1, fl), want)
+                    let tag_s = if a.tag != 0 { f" tag {a.tag}" } else { "" }
+                    self.f.raw(f"store.{a.fmt} {v}, {ptr}[{off}]{tag_s}")
+                }
+                return
+            }
+        }
+        self.base_stmt(mut env, var, end_blk, mut breaks)
+    }
+
+    fn body(mut self, mut env: Map<String, String>, var: str, n: int, end_blk: str, mut breaks: List<(String, Map<String, String>)>) {
+        let mine = self.mode == MODE_SCALAR && self.first
+        if mine { self.first = false }
+        for _ in 0..n {
+            if self.budget <= 0 { break }
+            self.stmt(mut env, var, end_blk, mut breaks)
+        }
+        if mine && self.has_second {
+            let step = self.f.const_val("i64", self.second_step)
+            env["k0"] = self.f.op("add", "i64", f"{env["k0"]}, {step}")
+        }
+    }
+
+    fn gen_loop(mut self, mut env: Map<String, String>, outer: str) {
+        if self.mode == MODE_SCALAR && self.depth == 0 {
+            self.first = true
+            if self.r.p(0.4) {
+                self.has_second = true
+                self.second_start = self.r.randint(0, 3)
+                self.second_step = self.r.pick_int([1, 1, 2, 3])
+                env["k0"] = self.f.const_val("i64", self.second_start)
+            } else {
+                self.has_second = false
+                env["k0"] = self.f.const_val("i64", 0)
+            }
+        }
+        self.depth += 1
+        let var = f"i{self.depth}"
+        let head = self.f.block()
+        let body_blk = self.f.block()
+        let end_blk = self.f.block()
+        let step = if !self.plain { self.r.pick_int([1, 1, 1, 1, 1, 1, 1, 2, 3]) } else { 1 }
+        let down = self.r.p(0.08) && !self.plain
+        let zero = self.f.const_val("i64", 0)
+        mut lo = zero
+        mut hi = env["n"]
+        mut bound = (1, 0)
+        if !outer.is_empty() && self.r.p(0.3) {
+            lo = env[outer]
+        } else if self.r.p(0.15) {
+            lo = self.f.const_val("i64", self.r.randint(1, 3))
+        }
+        if self.r.p(0.12) {
+            let k = self.r.pick_int([1, 2, 3, 4, 7, 8, 9, 16, 17])
+            hi = self.f.const_val("i64", k)
+            bound = (0, k)
+        } else if !outer.is_empty() && self.depth == 2 && self.r.p(0.4) {
+            hi = env["m"]
+            bound = (0, 12)
+        }
+        let saved = self.ranges.get(var)
+        self.ranges[var] = ((0, 0), bound)
+        if hi == env["n"] && lo == zero && step == 1 && !down {
+            self.simple.insert(var)
+        } else {
+            let _ = self.simple.remove(var)
+        }
+        let bottom = self.r.p(0.06) && !down && (lo == zero || (!outer.is_empty() && lo == env[outer] && hi == env["n"]))
+        let pre = self.f.cur
+        if down {
+            let neg1 = self.f.const_val("i64", -1)
+            lo = self.f.op("add", "i64", f"{hi}, {neg1}")
+            hi = zero
+        }
+        self.f.raw(f"jmp {head}")
+        self.f.scopes.push(Map())
+        self.f.start(head, if self.independent { " independent" } else { "" })
+        let iphi = self.f.phi("i64")
+        self.f.phis[iphi].arms.push((pre, lo))
+        let iv = self.f.phis[iphi].v
+        mut names = List<String>()
+        for (k, _) in env {
+            if k != "n" && k != "c" && k != "x" && k != "m" && k != "cell"
+                && !k.starts_with("p") && !k.starts_with("len") && !k.starts_with("i") {
+                names.push(k)
+            }
+        }
+        mut phis = Map<String, int>()
+        mut inner = copy_senv(env)
+        for k in names {
+            let pi = self.f.phi(self.f.types[env[k]])
+            self.f.phis[pi].arms.push((pre, env[k]))
+            phis[k] = pi
+            inner[k] = self.f.phis[pi].v
+        }
+        inner[var] = iv
+        mut breaks = List<(String, Map<String, String>)>()
+        mut cc = if down { "ge" } else { "lt" }
+        if step == 1 && !down && lo == zero && hi == env["n"] && self.r.p(0.1) { cc = "ne" }
+        if !bottom {
+            let c = self.f.op("icmp", "i32", f"{iv}, {hi}", f"{cc}.i64")
+            self.f.raw(f"br {c}, {body_blk}, {end_blk}")
+            breaks.push((self.f.cur, copy_senv(inner)))
+        } else {
+            self.nonzero = true
+            self.f.raw(f"jmp {body_blk}")
+        }
+        self.f.start(body_blk)
+        let n_stmts = self.r.randint(1, if self.depth == 1 { 3 } else { 2 })
+        self.body(mut inner, var, n_stmts, end_blk, mut breaks)
+        let op = if self.checks && self.r.p(0.4) { "saddt" } else { "add" }
+        let delta = self.f.const_val("i64", if down { -1 } else { step })
+        let tail = if op == "saddt" { f", site {self.f.new_site()}" } else { "" }
+        let nxt = self.f.op(op, "i64", f"{iv}, {delta}", "", tail)
+        let back = self.f.cur
+        if bottom {
+            let c = self.f.op("icmp", "i32", f"{nxt}, {hi}", "lt.i64")
+            self.f.raw(f"br {c}, {head}, {end_blk}")
+            breaks.push((back, copy_senv(inner)))
+        } else {
+            self.f.raw(f"jmp {head}")
+        }
+        self.f.phis[iphi].arms.push((back, nxt))
+        for k in names {
+            self.f.phis[phis[k]].arms.push((back, inner[k]))
+        }
+        let _ = self.f.scopes.pop()
+        self.f.start(end_blk)
+        mut ways = List<(String, Map<String, String>)>()
+        for (b, e) in breaks {
+            mut trimmed = Map<String, String>()
+            for (k, _) in env { trimmed[k] = e[k] }
+            ways.push((b, trimmed))
+        }
+        self.merge(mut env, ways)
+        if let Some(sv) = saved { self.ranges[var] = sv } else { let _ = self.ranges.remove(var) }
+        self.depth -= 1
+    }
+
+    fn lanes(mut self, mut env: Map<String, String>) {
+        let w = self.r.pick_int([4, 8])
+        let ty = self.r.pick_str(["f32", "f64"])
+        let ks = self.of_kind(true)
+        mut matching = List<int>()
+        for j in ks {
+            if self.arrays[j].fmt == ty { matching.push(j) }
+        }
+        if matching.is_empty() { return }
+        let k = matching[self.r.randrange(matching.len())]
+        let j = matching[self.r.randrange(matching.len())]
+        let dot = self.r.p(0.5)
+        let head = self.f.block()
+        let body_blk = self.f.block()
+        let end_blk = self.f.block()
+        let pre = self.f.cur
+        let mask_w = self.f.const_val("i64", -w)
+        let whole = self.f.op("and", "i64", f"{env["n"]}, {mask_w}")
+        let zero = self.f.const_val("i64", 0)
+        let z = self.f.const_val(ty, 0)
+        self.f.raw(f"jmp {head}")
+        self.f.scopes.push(Map())
+        self.f.start(head)
+        let ip = self.f.phi("i64")
+        self.f.phis[ip].arms.push((pre, zero))
+        let iv = self.f.phis[ip].v
+        mut acc_phis = List<int>()
+        for _ in 0..w {
+            let ap = self.f.phi(ty)
+            self.f.phis[ap].arms.push((pre, z))
+            acc_phis.push(ap)
+        }
+        let c = self.f.op("icmp", "i32", f"{iv}, {whole}", "lt.i64")
+        self.f.raw(f"br {c}, {body_blk}, {end_blk}")
+        self.f.start(body_blk)
+        self.need(k, 1, 0)
+        self.need(j, 1, 0)
+        let sz = fmt_size(ty)
+        mut nxts = List<String>()
+        for q in 0..w {
+            let at = sz * q
+            let t = if self.arrays[k].tag != 0 { f" tag {self.arrays[k].tag}" } else { "" }
+            let t2 = if self.arrays[j].tag != 0 { f" tag {self.arrays[j].tag}" } else { "" }
+            let v = self.f.op("load", ty, f"{env[f"p{k}"]}[{iv}*{sz}+{at}]", ty, t)
+            let av = self.f.phis[acc_phis[q]].v
+            if dot {
+                let u = self.f.op("load", ty, f"{env[f"p{j}"]}[{iv}*{sz}+{at}]", ty, t2)
+                nxts.push(self.f.op("fma", ty, f"{v}, {u}, {av}"))
+            } else {
+                nxts.push(self.f.op("fadd", ty, f"{av}, {v}"))
+            }
+        }
+        let wv = self.f.const_val("i64", w)
+        let n2 = self.f.op("add", "i64", f"{iv}, {wv}")
+        self.f.phis[ip].arms.push((self.f.cur, n2))
+        for q in 0..w {
+            self.f.phis[acc_phis[q]].arms.push((self.f.cur, nxts[q]))
+        }
+        self.f.raw(f"jmp {head}")
+        let _ = self.f.scopes.pop()
+        self.f.start(end_blk)
+        mut t = self.f.phis[acc_phis[0]].v
+        for q in 1..w {
+            t = self.f.op("fadd", ty, f"{t}, {self.f.phis[acc_phis[q]].v}")
+        }
+        for name in self.accs {
+            if self.f.types[env[name]] == ty {
+                env[name] = self.f.op("fadd", ty, f"{env[name]}, {t}")
+                return
+            }
+        }
+        let ft = self.f.op("ftosi", "i64", t, ty)
+        env["h"] = self.f.op("xor", "i64", f"{env["h"]}, {ft}")
+    }
+
+    fn extents(mut self, env: Map<String, String>) -> List<String> {
+        mut out = List<String>()
+        for (k, arr) in self.arrays.enumerate() {
+            let (a, c) = self.uses.get(k) ?? (0, 1)
+            let sz = fmt_size(arr.fmt)
+            if self.r.p(0.5) {
+                out.push(f"extent {env[f"p{k}"]}, {env[f"len{k}"]}, {sz}")
+            }
+            if a >= 0 && c >= 0 && self.r.p(self.extent_rate) {
+                mut n = env["n"]
+                if a != 1 {
+                    let v = self.f.value("i64")
+                    out.push(f"{v} = mul.i64 {n}, {a}")
+                    n = v
+                }
+                if c != 0 {
+                    let v = self.f.value("i64")
+                    out.push(f"{v} = add.i64 {n}, {c}")
+                    n = v
+                }
+                out.push(f"extent {env[f"p{k}"]}, {n}, {sz}")
+            }
+        }
+        out
+    }
+
+    fn hashed(mut self, v_in: str) -> String {
+        mut v = v_in.to_string()
+        let t = self.f.types[v]
+        if t == "i64" { return v }
+        if t == "i32" { return self.f.op("sext", "i64", v) }
+        if t == "f32" { v = self.f.op("fext", "f64", v) }
+        let eq = self.f.op("fcmp", "i32", f"{v}, {v}", "eq.f64")
+        let z = self.f.const_val("f64", 0)
+        let sel = self.f.op("select", "f64", f"{eq}, {v}, {z}")
+        self.f.op("bits", "i64", sel, "f64")
+    }
+
+    fn gen_main(mut self, j: int, na: int, tagged: bool) -> String {
+        mut mf = Func.new(f"main_{j}", [], ["i64"])
+        mut n = if j != 0 {
+            self.r.pick_int([0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 23, 31, 32, 33, 40, 47, 63, 64, 65, 100, 130, 200])
+        } else {
+            self.r.pick_int([16, 32, 64, 100])
+        }
+        if self.nonzero && n < 1 { n = 1 }
+        if self.ranges.contains("i2") && n > 24 { n = 24 }
+        let m = self.r.randint(0, 11)
+        mut args = List<String>()
+        mut slots = List<(String, int, String)>()
+        let share = !tagged && self.r.p(0.5) && na > 1 && !self.arrays[0].ro && !self.arrays[1].ro && !self.independent
+        for k in 0..na {
+            let fmt = self.arrays[k].fmt
+            let sz = fmt_size(fmt)
+            let (a, c) = self.uses.get(k) ?? (0, 1)
+            let count = (a * n + c).max(1)
+            let length = if self.r.random() < 0.8 {
+                count
+            } else {
+                count.min(self.r.pick_int([0, 1, (count - 1).max(0), n / 2, n]))
+            }
+            if share && k == 1 && self.arrays[0].fmt == fmt {
+                let off = self.r.pick_int([0, 1, 2, 3, 4, 8, 16, 17])
+                let (base, room, _) = slots[0]
+                if off + count <= room {
+                    let ov = mf.const_val("i64", off * sz)
+                    let ptr = mf.op("add", "i64", f"{base}, {ov}")
+                    args.push(ptr)
+                    args.push(mf.const_val("i64", length))
+                    continue
+                }
+            }
+            let extra = if share && k == 0 { self.r.pick_int([1, 2, 3, 4, 8, 16, 17]) + count } else { 0 }
+            let room = count + extra
+            let ptr = mf.value("i64")
+            let align = self.r.pick_int([sz, 16])
+            mf.raw(f"{ptr} = slot.i64 {room * sz} align {align}")
+            slots.push((ptr, room, fmt))
+            let seed = mf.const_val("i64", self.r.randrange(1099511627776))
+            let room_v = mf.const_val("i64", room)
+            if is_float_fmt(fmt) {
+                mf.raw(f"call @fill_{fmt}({ptr}, {room_v}, {seed})")
+            } else {
+                let (mask, base) = self.r.pick_pair(self.masks)
+                let mv = mf.const_val("i64", mask)
+                let bv = mf.const_val("i64", base)
+                let szv = mf.const_val("i64", sz)
+                mf.raw(f"call @fill_int({ptr}, {room_v}, {seed}, {mv}, {bv}, {szv})")
+                if self.near && self.r.p(0.5) {
+                    let at_i = self.r.pick_int([0, room - 1, room / 2, self.r.randrange(room)]) * sz
+                    let at = mf.const_val("i64", at_i)
+                    let xv = self.r.pick_int([-1, 0, 1, 127, 128, 255, 256, 32767, 32768, 65535, 2147483647, 2147483648, -2147483648, int.MIN, int.MAX, 1099511627776])
+                    let x = mf.const_val("i64", xv)
+                    mf.raw(f"store.{fmt} {x}, {ptr}[{at}]")
+                }
+            }
+            args.push(ptr)
+            args.push(mf.const_val("i64", length))
+        }
+        let cell = mf.value("i64")
+        mf.raw(f"{cell} = slot.i64 32 align 16")
+        let c4 = mf.const_val("i64", 4)
+        let c5 = mf.const_val("i64", 5)
+        let c15 = mf.const_val("i64", 15)
+        let c0 = mf.const_val("i64", 0)
+        let c8 = mf.const_val("i64", 8)
+        mf.raw(f"call @fill_int({cell}, {c4}, {c5}, {c15}, {c0}, {c8})")
+        args.push(mf.const_val("i64", n))
+        args.push(mf.const_val("i64", self.r.pick_int([0, 1, 2, 3, 5, 100, -4, 1099511627776, int.MAX])))
+        args.push(mf.const_val("i64", m))
+        args.push(cell)
+        args.push(mf.const_val("f64", f64_sbits(self.r.pick_f64([0.0, 1.0, 2.5, -3.0]))))
+        let v = mf.op("call", "i64", f"@k({args.join(", ")})")
+        mut all_slots = List<(String, int, String)>()
+        for s in slots { all_slots.push(s) }
+        all_slots.push((cell, 4, "i64"))
+        for (ptr, room, fmt) in all_slots {
+            let hf = if is_float_fmt(fmt) { fmt } else { "bytes" }
+            let sz_arg = if is_float_fmt(fmt) { room } else { room * fmt_size(fmt) }
+            let rv = mf.const_val("i64", sz_arg)
+            let h = mf.op("call", "i64", f"@hash_{hf}({ptr}, {rv})")
+            mf.raw(f"callx @rt_test_print({h})")
+        }
+        mf.raw(f"ret {v}")
+        mf.text()
+    }
+
+    fn program(mut self) -> String {
+        self.settings()
+        let ints = ["u8", "i8", "u16", "i16", "u32", "i32", "i64"]
+        let tagged = self.r.p(0.6)
+        let na = self.r.randint(1, 4)
+        let one = self.r.pick_str(ints)
+        for k in 0..na {
+            mut fmt = if self.r.p(0.5) { one } else { self.r.pick_str(ints) }
+            if self.floats && self.r.p(0.6) { fmt = self.fty }
+            self.arrays.push(ArrInfo(name: f"a{k}", fmt: fmt, tag: if tagged { k + 1 } else { 0 }, ro: false))
+        }
+        self.outs = []
+        for k in 0..na {
+            if self.r.p(0.5) { self.outs.push(k) }
+        }
+        for k in 0..na {
+            self.arrays[k].ro = !self.outs.contains(k) && self.r.p(0.5)
+        }
+        mut params = List<str>()
+        for _ in 0..(2 * na + 4) { params.push("i64") }
+        params.push("f64")
+        self.f = Func.new("k", params, ["i64"])
+        mut env = Map<String, String>()
+        for k in 0..na {
+            env[f"p{k}"] = self.f.params[2 * k]
+            env[f"len{k}"] = self.f.params[2 * k + 1]
+        }
+        env["n"] = self.f.params[2 * na]
+        env["c"] = self.f.params[2 * na + 1]
+        env["m"] = self.f.params[2 * na + 2]
+        env["cell"] = self.f.params[2 * na + 3]
+        env["x"] = self.f.params[self.f.params.len() - 1]
+        env["h"] = self.f.const_val("i64", 0)
+        self.accs = if self.r.randint(1, 2) == 1 { ["s0"] } else { ["s0", "s1"] }
+        if self.floats { self.accs.push("g0") }
+        for a in self.accs {
+            if a == "g0" {
+                env[a] = self.f.const_val(self.fty, 0)
+            } else if self.r.p(self.simple_start) {
+                env[a] = self.f.const_val(self.ity, self.r.pick_int([0, 0, 0, 5, -3]))
+            } else {
+                env[a] = self.conv(env["c"], self.ity)
+            }
+        }
+        let n_loops = self.r.randint(1, 2)
+        for _ in 0..n_loops {
+            self.budget = 26
+            if self.floats && self.r.p(0.15) {
+                self.lanes(mut env)
+            } else {
+                self.gen_loop(mut env, "")
+            }
+        }
+        let exts = self.extents(env)
+        self.f.front(exts)
+        for a in self.accs {
+            let prime = self.f.const_val("i64", 1000003)
+            let mul = self.f.op("mul", "i64", f"{env["h"]}, {prime}")
+            let hv = self.hashed(env[a])
+            env["h"] = self.f.op("xor", "i64", f"{mul}, {hv}")
+        }
+        self.f.raw(f"ret {env["h"]}")
+        mut out = List<String>()
+        out.push(self.f.text())
+        for h in loop_helpers() { out.push(h) }
+        for j in 0..9 { out.push(self.gen_main(j, na, tagged)) }
+        out.join("\n")
+    }
+}
+
+fn copy_senv(e: Map<String, String>) -> Map<String, String> {
+    mut out = Map<String, String>()
+    for (k, v) in e { out[k] = v }
+    out
+}
+
+fn helper_fill_int() -> String {
+    """func @fill_int(i64, i64, i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = param.i64 4
+  %5 = param.i64 5
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b7 %20]
+  %7 = phi.i64 [b0 %2] [b7 %10]
+  %8 = icmp.lt.i64 %6, %1
+  br %8, b2, b8
+b2:
+  %9 = mul.i64 %7, 6364136223846793005
+  %10 = add.i64 %9, 1442695040888963407
+  %11 = sar.i64 %10, 29
+  %12 = xor.i64 %11, %10
+  %13 = and.i64 %12, %3
+  %14 = add.i64 %13, %4
+  %15 = mul.i64 %6, %5
+  %16 = add.i64 %0, %15
+  switch %5, b6 [1 b3] [2 b4] [4 b5]
+b3:
+  store.u8 %14, %16[0]
+  jmp b7
+b4:
+  store.u16 %14, %16[0]
+  jmp b7
+b5:
+  store.i32 %14, %16[0]
+  jmp b7
+b6:
+  store.i64 %14, %16[0]
+  jmp b7
+b7:
+  %20 = add.i64 %6, 1
+  jmp b1
+b8:
+  ret
+}
+"""
+}
+
+fn helper_fill_float(ty: str) -> String {
+    let sz = fmt_size(ty)
+    let cbits = if ty == "f32" { "1040187392" } else { "4593671619917905920" }
+    f"""func @fill_{ty}(i64, i64, i64) -> () {{
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b2 %20]
+  %7 = phi.i64 [b0 %2] [b2 %10]
+  %8 = icmp.lt.i64 %6, %1
+  br %8, b2, b3
+b2:
+  %9 = mul.i64 %7, 6364136223846793005
+  %10 = add.i64 %9, 1442695040888963407
+  %11 = sar.i64 %10, 53
+  %12 = sitof.{ty}.i64 %11
+  %13 = const.{ty} {cbits}
+  %14 = fmul.{ty} %12, %13
+  store.{ty} %14, %0[%6*{sz}]
+  %20 = add.i64 %6, 1
+  jmp b1
+b3:
+  ret
+}}
+"""
+}
+
+fn helper_hash_bytes() -> String {
+    """func @hash_bytes(i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b2 %20]
+  %7 = phi.i64 [b0 7] [b2 %10]
+  %8 = icmp.lt.i64 %6, %1
+  br %8, b2, b3
+b2:
+  %9 = load.u8 %0[%6]
+  %11 = mul.i64 %7, 1000003
+  %10 = add.i64 %11, %9
+  %20 = add.i64 %6, 1
+  jmp b1
+b3:
+  ret %7
+}
+"""
+}
+
+fn helper_hash_float(ty: str) -> String {
+    let bits = if ty == "f64" {
+        "%12 = bits.i64.f64 %13"
+    } else {
+        "%14 = bits.i32.f32 %13\n  %12 = sext.i64 %14"
+    }
+    f"""func @hash_{ty}(i64, i64) -> (i64) {{
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b2 %20]
+  %7 = phi.i64 [b0 7] [b2 %10]
+  %8 = icmp.lt.i64 %6, %1
+  br %8, b2, b3
+b2:
+  %9 = load.{ty} %0[%6*{fmt_size(ty)}]
+  %15 = fcmp.eq.{ty} %9, %9
+  %16 = const.{ty} 0
+  %13 = select.{ty} %15, %9, %16
+  {bits}
+  %11 = mul.i64 %7, 1000003
+  %10 = add.i64 %11, %12
+  %20 = add.i64 %6, 1
+  jmp b1
+b3:
+  ret %7
+}}
+"""
+}
+
+fn loop_helpers() -> List<String> {
+    [
+        helper_fill_int(),
+        helper_fill_float("f32"),
+        helper_fill_float("f64"),
+        helper_hash_bytes(),
+        helper_hash_float("f32"),
+        helper_hash_float("f64"),
+    ]
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 3 {
+        eprint("usage: loopgen.rush DIR FIRST COUNT")
+        exit(2)
+    }
+    let dir = args[0]
+    let first = int.parse(args[1])?
+    let count = int.parse(args[2])?
+    fs.create_dir(dir)?
+    for i in first..first + count {
+        mut g = LoopGen.new(i, i % 3)
+        fs.write_text(path.join(dir, f"{i}.rir"), g.program())?
+    }
+}

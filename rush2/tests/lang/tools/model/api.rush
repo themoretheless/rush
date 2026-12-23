@@ -1,0 +1,136 @@
+//! The names of the library: what spec/api declares for a type, the other names of spec/api/aliases.txt, and the names
+//! under which the model knows the functions. Port of api.py.
+
+struct ApiDb {
+    api: Map<String, Set<String>>,
+    aliases: Map<(String, String), String>,
+}
+
+const API_FLOAT_ONLY = [
+    "sqrt", "rsqrt", "cbrt", "hypot", "exp", "exp2", "exp_m1", "ln", "ln_1p", "log2", "log10",
+    "sin", "cos", "sin_cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
+    "erf", "gamma", "sigmoid", "silu", "gelu", "softplus", "floor", "ceil", "trunc", "fract",
+    "round", "round_ties_even", "signum", "copysign", "lerp", "is_nan", "is_finite", "is_infinite",
+    "to_radians", "to_degrees",
+]
+
+const API_BOTH = ["parse", "from_bits", "abs", "min", "max", "clamp", "sign", "pow"]
+const API_EVERY = ["len", "is_empty", "clear"]
+const API_TENSOR = ["bytes", "matmul", "matvec", "transpose", "reshape", "permute", "flatten", "sum", "max", "min", "mean", "norm", "argmax", "len", "map"]
+
+fn api_find_dir() -> String {
+    let cwd = env.current_dir()
+    let c1 = path.join(cwd, "spec/api")
+    if fs.is_dir(c1) { return c1 }
+    let p1 = path.parent(cwd)
+    if fs.is_dir(path.join(p1, "spec/api")) { return path.join(p1, "spec/api") }
+    let p2 = path.parent(p1)
+    if fs.is_dir(path.join(p2, "spec/api")) { return path.join(p2, "spec/api") }
+    let p3 = path.parent(p2)
+    if fs.is_dir(path.join(p3, "spec/api")) { return path.join(p3, "spec/api") }
+    let p4 = path.parent(p3)
+    if fs.is_dir(path.join(p4, "spec/api")) { return path.join(p4, "spec/api") }
+    c1
+}
+
+fn api_read_lines(dir: str, name: str) -> List<String> {
+    let p = path.join(dir, name)
+    if !fs.is_file(p) { return [] }
+    match fs.read_text(p) {
+        Ok(txt) => txt.split("\n").map(|s| String.from(s)).collect()
+        Err(_) => []
+    }
+}
+
+fn api_strip_generics(s: str) -> String {
+    match s.split_once("<") {
+        Some((a, _)) => a.trim()
+        None => s.trim()
+    }
+}
+
+fn api_load() -> ApiDb {
+    let dir = api_find_dir()
+    mut api = Map<String, Set<String>>()
+    mut own: String? = None
+    let re_impl = Regex.new("^(?:impl(?:<[^>]*>)? (?:[A-Za-z0-9_]+ for )?|trait )(.+?) \\{")
+    let re_top = Regex.new("^(struct|enum|fn|const)\\b")
+    let re_fn = Regex.new("\\bfn ([A-Za-z0-9_]+)")
+    for l in api_read_lines(dir, "0-core.rush") {
+        let code = match l.split_once("//") { Some((a, _)) => a, None => l }
+        mut matched_impl = false
+        if let Ok(rx) = re_impl {
+            if let Some(m) = rx.find(code) {
+                own = Some(api_strip_generics(m.groups[0] ?? ""))
+                matched_impl = true
+            }
+        }
+        if !matched_impl {
+            if let Ok(rt) = re_top {
+                if rt.is_match(code) { own = Some(String.from("")) }
+            }
+        }
+        if let Some(cur) = own {
+            if let Ok(rf) = re_fn {
+                for m in rf.find_all(code) {
+                    let fn_name = m.groups[0] ?? ""
+                    if !api.contains(cur) { api[cur] = Set<String>() }
+                    let s = mut api.entry(cur, Set<String>())
+                    s.insert(fn_name)
+                }
+            }
+        }
+        if code.trim_end().ends_with("}") && (matched_impl || !code.starts_with(" ")) {
+            own = None
+        }
+    }
+
+    mut aliases = Map<(String, String), String>()
+    if let Ok(ra) = Regex.new("^([^#:]+?)\\.([A-Za-z0-9_]+): (.*)") {
+        for l in api_read_lines(dir, "aliases.txt") {
+            if let Some(m) = ra.find(l) {
+                let owner = m.groups[0] ?? ""
+                let canon = m.groups[1] ?? ""
+                let rest = m.groups[2] ?? ""
+                for a in rest.split_whitespace() {
+                    let k = (String.from(owner), String.from(a))
+                    if !aliases.contains(k) { aliases[k] = canon }
+                }
+            }
+        }
+    }
+    ApiDb(api: api, aliases: aliases)
+}
+
+fn api_declared(db: ApiDb, owners: [str]) -> Set<String> {
+    mut out = Set<String>()
+    let nums = db.api.get("T") ?? Set<String>()
+    for o in owners {
+        if o == "Num" {
+            for x in API_BOTH { out.insert(x) }
+        } else if o == "Float" {
+            for x in API_FLOAT_ONLY { out.insert(x) }
+        } else if o == "Int" {
+            for x in nums {
+                if !API_FLOAT_ONLY.contains(x) && !API_BOTH.contains(x) {
+                    out.insert(x)
+                }
+            }
+        } else {
+            let key = if o == "[]" { "[T]" } else { o }
+            if let Some(s) = db.api.get(key) {
+                for x in s { out.insert(x) }
+            }
+        }
+    }
+    out
+}
+
+fn api_canonical(db: ApiDb, owners: [str], name: str) -> String? {
+    for o in owners {
+        if let Some(c) = db.aliases.get((String.from(o), String.from(name))) {
+            return Some(c)
+        }
+    }
+    None
+}

@@ -1,0 +1,104 @@
+//! The reference model of the language tests:
+//!   rush --allow fs.read tests/lang/tools/model FILE [--test] [--debug] [--asks] [--odd] [--other-names]
+//!
+//! Status: 0, 1 (main returned an error, a test failed), 101 (a trap), 2 (rejected), 3 (the specification does not decide
+//! this program), 70 (the model itself is wrong or gives up).
+//! Port of __main__.py.
+
+fn mod_load_files(target: str) -> (String, List<(String, String)>) ! Error {
+    let abs_t = if path.is_absolute(target) { target } else { path.join(env.current_dir(), target) }
+    if !abs_t.ends_with("main.rush") {
+        let base = path.file_name(abs_t)
+        let mod_name = base.strip_suffix(".rush") ?? base
+        let content = fs.read_text(abs_t)?
+        return Ok((mod_name, [(mod_name, content)]))
+    }
+    let top = path.parent(abs_t)
+    mut out: List<(String, String)> = [("main", fs.read_text(abs_t)?)]
+    for e in fs.walk(top)? {
+        if !e.is_dir && e.path.ends_with(".rush") && e.path != abs_t {
+            let rel = e.path.strip_prefix(top) ?? e.name
+            let rel_clean = rel.strip_prefix("/") ?? rel
+            let mn = (rel_clean.strip_suffix(".rush") ?? rel_clean).replace("/", ".")
+            out.push((mn, fs.read_text(e.path)?))
+        }
+    }
+    Ok(("main", out))
+}
+
+fn main() ! Error {
+    let argv = env.args()
+    mut flags = Set<String>()
+    mut target = ""
+    for a in argv {
+        if a.starts_with("--") {
+            flags.insert(a)
+        } else if target.is_empty() {
+            target = a
+        }
+    }
+    if target.is_empty() {
+        eprint("usage: model FILE [--test] [--debug] [--asks] [--odd] [--other-names]")
+        exit(2)
+    }
+    let name = path.file_name(target)
+    let (main_mod, files) = match mod_load_files(target) {
+        Ok(x) => x
+        Err(e) => {
+            eprint(f"{name}: {e.text}")
+            exit(70)
+        }
+    }
+    let debug = flags.contains("--test") || flags.contains("--debug")
+    let strict = !flags.contains("--other-names")
+    let is_test = flags.contains("--test")
+    let (prog, mut st) = match interp_new(files, debug, strict) {
+        Ok(x) => x
+        Err(Reject(code, line, col, msg)) => {
+            eprint(f"{name}:{line}:{col}: {code}: {msg}")
+            exit(2)
+        }
+        Err(Ask(line, msg)) => {
+            eprint(f"{name}: line {line}: the specification does not decide: {msg}")
+            exit(3)
+        }
+        Err(Trap(kind, line, msg)) => {
+            eprint(f"error: {msg}\n  --> {name}:{line}\n   = kind {val_kind_name(kind)}")
+            exit(101)
+        }
+        Err(e) => {
+            eprint(fmt_model_err(e))
+            exit(70)
+        }
+    }
+    let res = st.run(prog, is_test, main_mod)
+    print(st.out.buf, end: "")
+    eprint(st.err.buf, end: "")
+    if flags.contains("--asks") {
+        for (l, s) in prog.asks {
+            eprint(f"ask {name}:{l}: {s}")
+        }
+    }
+    if flags.contains("--odd") {
+        for (l, s) in st.odds {
+            eprint(f"odd {target}:{l}: {s}")
+        }
+    }
+    match res {
+        Ok(status) => exit(status)
+        Err(Reject(code, line, col, msg)) => {
+            eprint(f"{name}:{line}:{col}: {code}: {msg}")
+            exit(2)
+        }
+        Err(Trap(kind, line, msg)) => {
+            eprint(f"error: {msg}\n  --> {name}:{line}\n   = kind {val_kind_name(kind)}")
+            exit(101)
+        }
+        Err(Ask(line, msg)) => {
+            eprint(f"{name}: line {line}: the specification does not decide: {msg}")
+            exit(3)
+        }
+        Err(Exit(code)) => exit(code)
+        Err(Stop) => exit(70)
+    }
+}

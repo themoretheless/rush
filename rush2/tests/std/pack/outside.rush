@@ -1,0 +1,28 @@
+//! outside.rush OUT — writes driver.rush without the two internal functions that reach into the library.
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: outside.rush OUT")
+        exit(2)
+    }
+    let src = fs.read_text("tests/std/pack/driver.rush")?
+    let lines: List<str> = src.split('\n').collect()
+    mut out: List<String> = []
+    mut skip = false
+    for line in lines {
+        if line.starts_with("        15 => ") || line.starts_with("        20 => ") {
+            continue
+        }
+        if line.starts_with("fn sha_in_pieces") || line.starts_with("/// The position behind the stream, then its content") {
+            skip = true
+            continue
+        }
+        if skip {
+            if line == "}" { skip = false }
+            continue
+        }
+        out.push(String.from(line))
+    }
+    fs.write_text(args[0], out.join("\n"))?
+}

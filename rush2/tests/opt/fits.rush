@@ -1,0 +1,229 @@
+//! Writes tests/rir/fits_*.rir: loops with an arm k * x + d of checked steps, called at the last value that fits and at the first one that does not.
+//! The expected numbers are computed here with checked 64-bit arithmetic.
+
+const MIN: int = int.MIN
+const MAX: int = int.MAX
+
+struct Step { op: str, c: int }
+struct Arm { name: str, steps: List<Step> }
+
+fn arms() -> List<Arm> {
+    [
+        Arm("up", [Step("smult", 3), Step("saddt", 1)]),
+        Arm("down", [Step("smult", -3), Step("ssubt", 5)]),
+        Arm("count", [Step("saddt", 1)]),
+        Arm("less", [Step("ssubt", 1)]),
+        Arm("mirror", [Step("smult", -1)]),
+        Arm("wide", [Step("ssubt", 7), Step("smult", 1000)]),
+    ]
+}
+
+fn checked_mul(a: int, b: int) -> int? {
+    if a == 0 || b == 0 { return Some(0) }
+    if a == -1 && b == MIN { return None }
+    if b == -1 && a == MIN { return None }
+    let r = a *% b
+    if r / b != a { return None }
+    Some(r)
+}
+
+fn checked_add(a: int, b: int) -> int? {
+    if b > 0 && a > MAX - b { return None }
+    if b < 0 && a < MIN - b { return None }
+    Some(a +% b)
+}
+
+fn checked_sub(a: int, b: int) -> int? {
+    if b < 0 && a > MAX + b { return None }
+    if b > 0 && a < MIN + b { return None }
+    Some(a -% b)
+}
+
+fn run_steps(x: int, steps: [Step]) -> int? {
+    mut cur = x
+    for st in steps {
+        let next = match st.op {
+            "smult" => checked_mul(cur, st.c)
+            "saddt" => checked_add(cur, st.c)
+            _ => checked_sub(cur, st.c)
+        }
+        cur = match next {
+            Some(v) => v
+            None => return None
+        }
+    }
+    Some(cur)
+}
+
+fn failing(x: int, steps: [Step]) -> int {
+    for i in 0..steps.len() {
+        if run_steps(x, steps[0..(i + 1)]).is_none() { return i }
+    }
+    0
+}
+
+fn edge(steps: [Step], side: int) -> int {
+    let end = if side > 0 { MAX } else { MIN }
+    if run_steps(end, steps).is_some() { return end }
+    mut good = 0
+    mut bad = end
+    while (bad > good && bad - good > 1) || (good > bad && good - bad > 1) {
+        // midpoint rounding towards -inf (matches Python // 2)
+        let sum = (good >> 1) + (bad >> 1) + (good & bad & 1)
+        let x = sum
+        if run_steps(x, steps).is_some() { good = x } else { bad = x }
+    }
+    good
+}
+
+fn simulate(x: int, steps: [Step], rounds: int, when: int, on_yes: bool, other: bool) -> int? {
+    mut cur = x
+    for i in 0..rounds {
+        if (i == when) == on_yes {
+            cur = match run_steps(cur, steps) {
+                Some(v) => v
+                None => return None
+            }
+        } else if other {
+            cur = cur >> 1
+        }
+    }
+    Some(cur)
+}
+
+fn make_fn(name: str, steps: [Step], on_yes: bool, other: bool) -> String {
+    mut v = 10
+    mut at = 1
+    mut body: List<String> = []
+    for (i, st) in steps.enumerate() {
+        let src = if i == 0 { 4 } else { at }
+        body.push(f"  %{v} = {st.op}.i64 %{src}, {st.c}, site {i}")
+        at = v
+        v += 1
+    }
+    let miss = if other { "b3" } else { "b4" }
+    let last = if other { "%30" } else { "%4" }
+    let came = if other { "b3" } else { "b1" }
+    let br_target = if on_yes { f"b2, {miss}" } else { f"{miss}, b2" }
+    mut lines: List<String> = [
+        f"func @{name}(i64, i64, i64) -> (i64) noinline {{",
+        "b0:",
+        "  %1 = param.i64 0",
+        "  %2 = param.i64 1",
+        "  %3 = param.i64 2",
+        "  jmp b1",
+        "b1:",
+        "  %4 = phi.i64 [b0 %1] [b4 %6]",
+        "  %5 = phi.i64 [b0 0] [b4 %7]",
+        "  %8 = icmp.eq.i64 %5, %3",
+        f"  br %8, {br_target}",
+        "b2:",
+    ]
+    for b in body { lines.push(b) }
+    lines.push("  jmp b4")
+    if other {
+        lines.push("b3:")
+        lines.push("  %30 = sar.i64 %4, 1")
+        lines.push("  jmp b4")
+    }
+    lines.push("b4:")
+    lines.push(f"  %6 = phi.i64 [{came} {last}] [b2 %{at}]")
+    lines.push("  %7 = add.i64 %5, 1")
+    lines.push("  %9 = icmp.lt.i64 %7, %2")
+    lines.push("  br %9, b1, b5")
+    lines.push("b5:")
+    lines.push("  ret %6")
+    lines.push("}")
+    lines.join("\n")
+}
+
+fn make_main(calls: [(String, int, int, int)]) -> String {
+    mut lines: List<String> = ["func @main() -> (i64) {", "b0:"]
+    mut v = 1
+    for (f, x, rounds, when) in calls {
+        lines.push(f"  %{v} = call.i64 @{f}({x}, {rounds}, {when})")
+        lines.push(f"  callx @rt_test_print(%{v})")
+        v += 1
+    }
+    lines.push("  ret 0")
+    lines.push("}")
+    lines.join("\n")
+}
+
+fn dedup_sorted(xs: [int]) -> List<int> {
+    mut s = xs.sorted()
+    mut out: List<int> = []
+    for x in s {
+        if out.is_empty() || out[^1] != x { out.push(x) }
+    }
+    out
+}
+
+fn out_dir() -> String {
+    let cwd = env.current_dir()
+    let base = if fs.is_file(path.join(cwd, "fits.rush")) {
+        path.parent(cwd)
+    } else if fs.is_file(path.join(cwd, "tests/opt/fits.rush")) {
+        path.join(cwd, "tests")
+    } else {
+        cwd
+    }
+    path.join(base, "rir")
+}
+
+fn main() ! Error {
+    let dir = out_dir()
+    let all_arms = arms()
+    mut text: List<String> = []
+    mut calls: List<(String, int, int, int)> = []
+    mut out: List<int> = []
+    mut n = 0
+    for arm in all_arms {
+        for on_yes in [true, false] {
+            for other in [false, true] {
+                let oy = if on_yes { 1 } else { 0 }
+                let ot = if other { 1 } else { 0 }
+                let f = f"{arm.name}_{oy}{ot}"
+                text.push(make_fn(f, arm.steps, on_yes, other))
+                let xs = dedup_sorted([edge(arm.steps, 1), edge(arm.steps, -1), 0, 5])
+                for (k, x) in xs.enumerate() {
+                    let cases: [(int, int)] = [(1, 0), (2 + (k % 2), 0), (3, 1)]
+                    for (rounds, when) in cases {
+                        if let Some(got) = simulate(x, arm.steps, rounds, when, on_yes, other) {
+                            calls.push((f, x, rounds, when))
+                            out.push(got)
+                        }
+                    }
+                }
+                let wrong = if run_steps(MAX, arm.steps).is_none() { MAX } else { MIN }
+                for rounds in [1, 2] {
+                    let when = if on_yes { 7 } else { 0 }
+                    if let Some(got) = simulate(wrong, arm.steps, rounds, when, on_yes, other) {
+                        calls.push((f, wrong, rounds, when))
+                        out.push(got)
+                    }
+                }
+            }
+        }
+    }
+    mut head = "; arms with checked steps k * x + d as selections: the last values that fit, and values that do not where the arm is not taken (tests/opt/fits.rush)\n"
+    for x in out { head += f"; out: {x}\n" }
+    head += "; expect: 0\n"
+    fs.write_text(path.join(dir, "fits_arms.rir"), head + text.join("\n") + "\n" + make_main(calls) + "\n")?
+    for arm in all_arms {
+        for side in [1, -1] {
+            let e = edge(arm.steps, side)
+            if (side > 0 && e == MAX) || (side < 0 && e == MIN) { continue }
+            let x = e + side
+            n += 1
+            let side_name = if side > 0 { "above" } else { "below" }
+            let four = run_steps(4, arm.steps) ?? 0
+            let fail = failing(x, arm.steps)
+            let content = f"; the first value {side_name} those that fit into the arm {arm.name} (tests/opt/fits.rush)\n; out: {four}\n; out: 2\n; trap: {fail}\n"
+                + make_fn("f", arm.steps, true, true) + "\n"
+                + make_main([("f", 4, 1, 0), ("f", 5, 1, 7), ("f", x, 2, 0)]) + "\n"
+            fs.write_text(path.join(dir, f"fits_{arm.name}_{side_name}.rir"), content)?
+        }
+    }
+    print(f"{out.len()} calls, {n} programs that end with a failed check")
+}

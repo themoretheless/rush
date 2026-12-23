@@ -1003,3 +1003,104 @@ fn fork_open(mut s: Sys, token: Bytes) -> int {
     return sys(s, C_EXTCONSUME(), t, 0, 0, 0)
 }
 fn fork_shut(mut s: Sys, handle: int) { if handle > 0 { sysi(s, C_EXTRELEASE(), handle, 0, 0, 0) } }
+
+// Escape a path for a Seatbelt string literal: escape backslash and double-quote
+fn sb_put_escaped(mut o: Bytes, d: u8_buf, from: int, to: int) {
+    for i in irange(from, to) {
+        let c = d[i]
+        if c == 92 || c == 34 { put(o, 92) }
+        put(o, c)
+    }
+}
+
+fn sb_put_path_rule(mut o: Bytes, op: str, d: u8_buf, from: int, to: int) {
+    if to <= from {
+        put_str(o, "(allow ") ; put_str(o, op) ; put_str(o, ")")
+        return
+    }
+    let is_dir = d[to - 1] == 47
+    let end = if is_dir && to - from > 1 { to - 1 } else { to }
+    put_str(o, "(allow ") ; put_str(o, op)
+    put_str(o, if is_dir { " (subpath " } else { " (literal " })
+    put(o, 34)
+    sb_put_escaped(o, d, from, end)
+    put(o, 34)
+    put_str(o, "))")
+}
+
+// Apply an OS-level macOS Seatbelt sandbox derived from `rights_text` before executing user code.
+// Returns false if already sandboxed or kernel refuses the profile.
+fn rush_os_sandbox(rights_text: Bytes) -> bool {
+    mut s = sys_new()
+    if lock_outer(s) { return false }
+    let lib = c_str(s, "/usr/lib/libsandbox.1.dylib")
+    sys(s, C_DLOPEN(), lib, 10, 0, 0)
+    mut prof = bytes_new(1024)
+    put_str(prof, "(version 1)(deny default)")
+    put_str(prof, "(deny process-info*)(allow process-info-rusage (target self))(deny nvram*)")
+    put_str(prof, "(deny mach-bootstrap)(deny mach-derive-port)(deny mach-task-special-port*)(deny mach-cross-domain-lookup)")
+    put_str(prof, "(deny system-privilege)(deny system-memorystatus-control)")
+    put_str(prof, "(allow sysctl-read)")
+    mut home = bytes_new(128)
+    mut has_net = false
+    mut has_listen = false
+    mut has_proc = false
+    mut i = 0
+    while i < rights_text.n {
+        mut e = i
+        while e < rights_text.n && rights_text.d[e] != 10 { e += 1 }
+        if e - i > 5 && run_is(rights_text.d, i, e, "home ") {
+            home.n = 0
+            put_slice(home, rights_text.d, i + 5, e - i - 5)
+        } else if e - i >= 13 && run_is(rights_text.d, i, e, "allow fs.read") {
+            if e - i == 13 { sb_put_path_rule(prof, "file-read*", rights_text.d, e, e) }
+            else if rights_text.d[i + 13] == 58 { sb_put_path_rule(prof, "file-read*", rights_text.d, i + 14, e) }
+        } else if e - i >= 14 && run_is(rights_text.d, i, e, "allow fs.write") {
+            if e - i == 14 { sb_put_path_rule(prof, "file-write*", rights_text.d, e, e) }
+            else if rights_text.d[i + 14] == 58 { sb_put_path_rule(prof, "file-write*", rights_text.d, i + 15, e) }
+        } else if e - i >= 9 && run_is(rights_text.d, i, e, "allow net") {
+            has_net = true
+        } else if e - i >= 12 && run_is(rights_text.d, i, e, "allow listen") {
+            has_listen = true
+        } else if e - i >= 10 && run_is(rights_text.d, i, e, "allow proc") {
+            has_proc = true
+        }
+        i = e + 1
+    }
+    if has_net {
+        put_str(prof, "(allow network-outbound)(allow system-socket)")
+        put_str(prof, "(allow mach-lookup (global-name ")
+        put(prof, 34) ; put_str(prof, "com.apple.mDNSResponder") ; put(prof, 34)
+        put_str(prof, "))")
+    }
+    if has_listen { put_str(prof, "(allow network-bind network-inbound)") }
+    if has_proc { put_str(prof, "(allow process-exec* process-fork)") }
+    // Explicit final denials (Seatbelt: last matching rule wins)
+    if home.n > 0 {
+        put_str(prof, "(deny file-read* file-write* (subpath ")
+        put(prof, 34)
+        sb_put_escaped(prof, home.d, 0, home.n)
+        put_str(prof, "/.config/rush")
+        put(prof, 34)
+        put_str(prof, "))")
+        put_str(prof, "(deny file-read* file-write* (subpath ")
+        put(prof, 34)
+        sb_put_escaped(prof, home.d, 0, home.n)
+        put_str(prof, "/Library")
+        put(prof, 34)
+        put_str(prof, "))")
+    }
+    s.lockt.n = 0
+    put_slice(s.lockt, prof.d, 0, prof.n)
+    s.lockp = lock_compile(s)
+    mut r = 0 - 1
+    if s.lockp != 0 {
+        r = sysi(s, C_SBAPPLY(), s.lockp, 0, 0, 0)
+    } else if sys_find(s, C_SBINIT()) != 0 {
+        s.w[0] = 0
+        let text = c_text(s, s.lockt)
+        r = sysi(s, C_SBINIT(), text, 0, host_addr_i(s.w), 0)
+    }
+    if r != 0 { return false }
+    return lock_outer(s)
+}

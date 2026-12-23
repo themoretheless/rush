@@ -1,0 +1,1509 @@
+//! Development aid: translates RIR (docs/ir.md) to C, to check the interpreter against clang.
+//!
+//! usage: rir2c.rush FILE.rir... > OUT.c     clang -O0 -ffp-contract=off -mcpu=apple-m4 OUT.c -o OUT     ./OUT [NUMBER]
+//! Several files make one program; NUMBER (0 when missing) selects the one that runs. It prints what
+//! "tool_interp run FILE" prints. Vector operations become NEON intrinsics and scalar ones the plainest C there is,
+//! so nothing here shares an idea with compiler/interp.r.
+
+enum TokKind { Val, Sym, Str, Word, Num, Op, End }
+struct Tok { kind: TokKind, text: String }
+
+enum Arg {
+    Val(n: int),
+    Num(n: int),
+    NoneArg,
+    Sym(name: String),
+    Block(b: int),
+    CallArgs(args: List<Arg>),
+    PhiArm(b: int, v: Arg),
+    SwitchCases(cases: List<(int, int)>),
+}
+
+struct Ins {
+    num: int?,
+    op: String,
+    ty: String?,
+    suf: List<String>,
+    args: List<Arg>,
+    attrs: List<String>,
+    vararg: int?,
+}
+
+struct Datum {
+    name: String,
+    align: int,
+    raw: List<u8>,
+    ptrs: List<(int, String)>,
+}
+
+struct FunBlock {
+    id: int,
+    insns: List<Ins>,
+}
+
+struct Fun {
+    name: String,
+    params: List<String>,
+    rets: List<String>,
+    attrs: List<String>,
+    blocks: List<FunBlock>,
+}
+
+struct Module {
+    funs: List<Fun>,
+    data: List<Datum>,
+}
+
+fn ctype(t: str) -> String ! Error {
+    match t {
+        "i32" => Ok("int32_t"),
+        "i64" => Ok("int64_t"),
+        "f32" => Ok("float"),
+        "f64" => Ok("double"),
+        "v" => Ok("uint8x16_t"),
+        _ => Err(f"unknown type {t}"),
+    }
+}
+
+fn lane_bits(s: str) -> int ! Error {
+    match s {
+        "16b" => Ok(8),
+        "8h" => Ok(16),
+        "4s" => Ok(32),
+        "2d" => Ok(64),
+        _ => Err(f"unknown lane shape {s}"),
+    }
+}
+
+fn is_attr(s: str) -> bool {
+    match s {
+        "pure" | "reads" | "noret" | "cold" | "inline" | "noinline" | "export" | "total" | "keeps" => true,
+        _ => false,
+    }
+}
+
+fn is_shaped(s: str) -> bool {
+    match s {
+        "vsplat" | "vext" | "vins" | "vadd" | "vsub" | "vmul" | "vmla" | "vand" | "vor" | "vxor" | "vnot" | "vbsl"
+        | "vshl" | "vshr" | "vsar" | "vcmeq" | "vcmgt" | "vcmge" | "vcmhi" | "vcmhs" | "vsmin" | "vsmax" | "vumin"
+        | "vumax" | "vneg" | "vabs" | "vaddv" | "vsminv" | "vsmaxv" | "vuminv" | "vumaxv" | "vtbl" | "vzip1" | "vzip2"
+        | "vuzp1" | "vuzp2" | "vrev" | "vcnt" | "vextq" | "vsxtl" | "vuxtl" | "vxtn" | "vshrn" | "vaddp" | "vsdot"
+        | "vudot" | "vfadd" | "vfsub" | "vfmul" | "vfdiv" | "vfma" | "vfnma" | "vfneg" | "vfabs" | "vfsqrt" | "vfmin"
+        | "vfmax" | "vfcmeq" | "vfcmgt" | "vfcmge" | "vfaddv" | "vfminv" | "vfmaxv" | "vffloor" | "vfceil" | "vftrunc"
+        | "vfround" | "vsitof" | "vuitof" | "vftosi" | "vftoui" | "vfext" | "vfcut" | "vsqadd" | "vsqsub" | "vuqadd"
+        | "vuqsub" | "vsqxtn" | "vuqxtn" | "vsqxtun" | "vsmull" | "vumull" | "vsadalp" | "vuadalp" | "loadn"
+        | "storen" => true,
+        _ => false,
+    }
+}
+
+fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11 || c == 12 }
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+fn is_hex(c: u8) -> bool { is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+fn is_alpha(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+fn is_word_start(c: u8) -> bool { is_alpha(c) || c == '_' || c == '$' }
+fn is_word_char(c: u8) -> bool { is_word_start(c) || is_digit(c) }
+fn is_sym_char(c: u8) -> bool { is_word_char(c) || c == '.' }
+
+fn hex_val(c: u8) -> int {
+    if c >= '0' && c <= '9' { return int(c - '0') }
+    if c >= 'a' && c <= 'f' { return int(c - 'a') + 10 }
+    int(c - 'A') + 10
+}
+
+fn parse_i64_bits(s: str) -> int ! Error {
+    let b = s.bytes()
+    if b.is_empty() { return Err(f"bad integer {s}") }
+    mut i = 0
+    mut neg = false
+    if b[i] == '-' { neg = true; i += 1 } else if b[i] == '+' { i += 1 }
+    if i >= b.len() { return Err(f"bad integer {s}") }
+    mut v: u64 = 0
+    if i + 1 < b.len() && b[i] == '0' && (b[i + 1] == 'x' || b[i + 1] == 'X') {
+        i += 2
+        if i >= b.len() { return Err(f"bad integer {s}") }
+        while i < b.len() {
+            if !is_hex(b[i]) { return Err(f"bad integer {s}") }
+            v = v *% 16 +% u64(hex_val(b[i]))
+            i += 1
+        }
+    } else {
+        while i < b.len() {
+            if !is_digit(b[i]) { return Err(f"bad integer {s}") }
+            v = v *% 10 +% u64(int(b[i] - '0'))
+            i += 1
+        }
+    }
+    if neg { v = 0 -% v }
+    int.from_bits(v)
+}
+
+fn is_shape_at(b: [u8], p: int) -> int {
+    let shapes = ["16b", "8h", "4s", "2d"]
+    for sh in shapes {
+        let sb = sh.bytes()
+        if p + sb.len() <= b.len() {
+            mut ok = true
+            for k in 0..sb.len() {
+                if b[p + k] != sb[k] { ok = false; break }
+            }
+            if ok && (p + sb.len() == b.len() || !is_word_char(b[p + sb.len()])) {
+                return sb.len()
+            }
+        }
+    }
+    0
+}
+
+fn tokenize(text: str) -> List<Tok> ! Error {
+    let b = text.bytes()
+    mut toks = List<Tok>()
+    mut p = 0
+    while p < b.len() {
+        let c = b[p]
+        if is_space(c) {
+            while p < b.len() && is_space(b[p]) { p += 1 }
+            continue
+        }
+        if c == ';' {
+            while p < b.len() && b[p] != '\n' { p += 1 }
+            continue
+        }
+        if c == '%' && p + 1 < b.len() && is_digit(b[p + 1]) {
+            let start = p
+            p += 1
+            while p < b.len() && is_digit(b[p]) { p += 1 }
+            toks.push(Tok(kind: Val, text: str.from_utf8_lossy(b[start..p])))
+            continue
+        }
+        if c == '@' && p + 1 < b.len() && is_sym_char(b[p + 1]) {
+            let start = p
+            p += 1
+            while p < b.len() && is_sym_char(b[p]) { p += 1 }
+            toks.push(Tok(kind: Sym, text: str.from_utf8_lossy(b[start..p])))
+            continue
+        }
+        if c == '"' || (c == 'x' && p + 1 < b.len() && b[p + 1] == '"') {
+            let start = p
+            if c == 'x' { p += 1 }
+            p += 1
+            while p < b.len() && b[p] != '"' { p += 1 }
+            if p >= b.len() {
+                let end = (start + 30).min(b.len())
+                return Err(f"unexpected text {str.from_utf8_lossy(b[start..end])}")
+            }
+            p += 1
+            toks.push(Tok(kind: Str, text: str.from_utf8_lossy(b[start..p])))
+            continue
+        }
+        if is_word_start(c) {
+            let start = p
+            p += 1
+            while p < b.len() && is_word_char(b[p]) { p += 1 }
+            toks.push(Tok(kind: Word, text: str.from_utf8_lossy(b[start..p])))
+            continue
+        }
+        let sh_len = is_shape_at(b, p)
+        if sh_len > 0 {
+            toks.push(Tok(kind: Word, text: str.from_utf8_lossy(b[p..p + sh_len])))
+            p += sh_len
+            continue
+        }
+        // Num: [-+]?(?:0x[0-9A-Fa-f]+|\d+)\b
+        mut np = p
+        if b[np] == '-' || b[np] == '+' { np += 1 }
+        if np < b.len() && is_digit(b[np]) {
+            mut end_n = np
+            if np + 2 < b.len() && b[np] == '0' && b[np + 1] == 'x' && is_hex(b[np + 2]) {
+                end_n = np + 2
+                while end_n < b.len() && is_hex(b[end_n]) { end_n += 1 }
+            } else {
+                while end_n < b.len() && is_digit(b[end_n]) { end_n += 1 }
+            }
+            if end_n == b.len() || !is_word_char(b[end_n]) {
+                toks.push(Tok(kind: Num, text: str.from_utf8_lossy(b[p..end_n])))
+                p = end_n
+                continue
+            }
+        }
+        if c == '-' && p + 1 < b.len() && b[p + 1] == '>' {
+            toks.push(Tok(kind: Op, text: "->"))
+            p += 2
+            continue
+        }
+        match c {
+            '[' | ']' | '(' | ')' | '{' | '}' | ':' | ',' | '.' | '=' | '*' | '+' | '-' => {
+                toks.push(Tok(kind: Op, text: str.from_utf8_lossy(b[p..p + 1])))
+                p += 1
+                continue
+            }
+            _ => {}
+        }
+        let end = (p + 30).min(b.len())
+        return Err(f"unexpected text {str.from_utf8_lossy(b[p..end])}")
+    }
+    toks.push(Tok(kind: End, text: ""))
+    Ok(toks)
+}
+
+fn is_block_label(s: str) -> bool {
+    let b = s.bytes()
+    if b.len() < 2 || b[0] != 'b' { return false }
+    for i in 1..b.len() {
+        if !is_digit(b[i]) { return false }
+    }
+    true
+}
+
+fn decode_hex(s: str) -> List<u8> ! Error {
+    let b = s.bytes()
+    mut out = List<u8>()
+    mut i = 0
+    while i < b.len() {
+        while i < b.len() && is_space(b[i]) { i += 1 }
+        if i >= b.len() { break }
+        if i + 1 >= b.len() || !is_hex(b[i]) || !is_hex(b[i + 1]) {
+            return Err(f"bad hex data {s}")
+        }
+        out.push(u8(hex_val(b[i]) * 16 + hex_val(b[i + 1])))
+        i += 2
+    }
+    Ok(out)
+}
+
+fn decode_data_str(s: str) -> List<u8> {
+    let b = s.bytes()
+    mut out = List<u8>()
+    mut i = 0
+    while i < b.len() {
+        if b[i] == '\\' && i + 2 < b.len() && is_hex(b[i + 1]) && is_hex(b[i + 2]) {
+            out.push(u8(hex_val(b[i + 1]) * 16 + hex_val(b[i + 2])))
+            i += 3
+        } else {
+            out.push(b[i])
+            i += 1
+        }
+    }
+    out
+}
+
+fn sanitize_c_name(s: str) -> String {
+    s.replace(".", "_").replace("$", "_")
+}
+
+struct Reader {
+    t: List<Tok>,
+    i: int,
+    funs: List<Fun>,
+    data: List<Datum>,
+}
+
+impl Reader {
+    fn new(text: str) -> Reader ! Error {
+        Ok(Reader(t: tokenize(text)?, i: 0, funs: [], data: []))
+    }
+
+    fn is_str_kind(self) -> bool {
+        match self.t[self.i].kind { Str => true, _ => false }
+    }
+
+    fn at(self, v: str) -> bool {
+        self.t[self.i].text == v && !self.is_str_kind()
+    }
+
+    fn kind(self) -> TokKind { self.t[self.i].kind }
+
+    fn peek(self) -> String { self.t[self.i].text }
+
+    fn next(mut self) -> String {
+        let s = self.t[self.i].text
+        self.i += 1
+        s
+    }
+
+    fn opt(mut self, v: str) -> bool {
+        if self.at(v) { self.i += 1; return true }
+        false
+    }
+
+    fn eat(mut self, v: str) ! Error {
+        if !self.opt(v) {
+            let lo = (self.i - 2).max(0)
+            let hi = (self.i + 3).min(self.t.len())
+            mut ctx = List<String>()
+            for k in lo..hi { ctx.push(self.t[k].text) }
+            return Err(f"expected '{v}', found [{ctx.join(", ")}]")
+        }
+
+    }
+
+    fn read_int(mut self) -> int ! Error {
+        parse_i64_bits(self.next())
+    }
+
+    fn read_block(mut self) -> int ! Error {
+        let s = self.next()
+        parse_i64_bits(s[1..])
+    }
+
+    fn parse_module(mut self) -> Module ! Error {
+        while match self.kind() { End => false, _ => true } {
+            if self.opt("data") {
+                self.parse_datum()?
+            } else {
+                self.eat("func")?
+                self.parse_function()?
+            }
+        }
+        Ok(Module(funs: self.funs, data: self.data))
+    }
+
+    fn parse_datum(mut self) ! Error {
+        let name = self.next()[1..]
+        self.eat("align")?
+        let align = self.read_int()?
+        let _ = self.opt("rw")
+        if self.opt("zero") {
+            let n = self.read_int()?
+            mut raw = List<u8>()
+            for _ in 0..n { raw.push(0) }
+            self.data.push(Datum(name: name, align: align, raw: raw, ptrs: []))
+            return Ok(())
+        }
+        let tok = self.next()
+        let hexa = tok.starts_with("x")
+        let qi = tok.find("\"") ?? 0
+        let body = tok[qi + 1..tok.len() - 1]
+        let raw = if hexa { decode_hex(body)? } else { decode_data_str(body) }
+        mut ptrs = List<(int, String)>()
+        while self.opt("ptr") {
+            let at = self.read_int()?
+            ptrs.push((at, self.next()[1..]))
+        }
+        self.data.push(Datum(name: name, align: align, raw: raw, ptrs: ptrs))
+
+    }
+
+    fn parse_types(mut self) -> List<String> ! Error {
+        self.eat("(")?
+        mut r = List<String>()
+        while !self.opt(")") {
+            r.push(self.next())
+            let _ = self.opt(",")
+        }
+        Ok(r)
+    }
+
+    fn parse_function(mut self) ! Error {
+        let name = self.next()[1..]
+        let params = self.parse_types()?
+        self.eat("->")?
+        let rets = self.parse_types()?
+        mut attrs = List<String>()
+        while !self.opt("{") {
+            attrs.push(self.next())
+        }
+        mut blocks = List<FunBlock>()
+        while !self.opt("}") {
+            let w = self.peek()
+            let is_word = match self.kind() { Word => true, _ => false }
+            if is_word && is_block_label(w) && self.i + 1 < self.t.len() && self.t[self.i + 1].text == ":" {
+                self.i += 2
+                let _ = self.opt("independent")
+                blocks.push(FunBlock(id: parse_i64_bits(w[1..])?, insns: []))
+            } else {
+                let ins = self.parse_ins()?
+                let last = blocks.len() - 1
+                blocks[last].insns.push(ins)
+            }
+        }
+        self.funs.push(Fun(name: name, params: params, rets: rets, attrs: attrs, blocks: blocks))
+
+    }
+
+    fn parse_value(mut self) -> Arg ! Error {
+        let k = self.kind()
+        let v = self.next()
+        match k {
+            Val => Ok(Arg.Val(parse_i64_bits(v[1..])?)),
+            Num => Ok(Arg.Num(parse_i64_bits(v)?)),
+            _ => {
+                if v == "none" { return Ok(Arg.NoneArg) }
+                Err(f"expected a value, found '{v}'")
+            }
+        }
+    }
+
+    fn parse_ins(mut self) -> Ins ! Error {
+        mut num: int? = None
+        if match self.kind() { Val => true, _ => false } {
+            num = Some(parse_i64_bits(self.next()[1..])?)
+            self.eat("=")?
+        }
+        let op = self.next()
+        mut parts = List<String>()
+        while self.opt(".") { parts.push(self.next()) }
+        mut ty: String? = None
+        mut suf = List<String>()
+        if op == "icmp" || op == "fcmp" {
+            ty = Some("i32")
+            suf = parts
+        } else if op == "load" {
+            let f = parts[0]
+            suf = [f]
+            if parts.len() > 1 {
+                ty = Some(parts[1])
+            } else {
+                let lt = match f {
+                    "f16" | "bf16" | "f32" => "f32",
+                    "f64" => "f64",
+                    "v" => "v",
+                    _ => "i64",
+                }
+                ty = Some(lt)
+            }
+        } else if op == "store" {
+            suf = parts
+        } else if let Some(_) = num {
+            ty = Some(parts[0])
+            for k in 1..parts.len() { suf.push(parts[k]) }
+        } else {
+            suf = parts
+        }
+
+        mut args = List<Arg>()
+        mut attrs = List<String>()
+        mut vararg: int? = None
+
+        if op == "call" || op == "callp" || op == "callx" {
+            if op != "callp" { args.push(Arg.Sym(self.next()[1..])) }
+            self.eat("(")?
+            mut a = List<Arg>()
+            while !self.opt(")") {
+                a.push(self.parse_value()?)
+                let _ = self.opt(",")
+            }
+            args.push(Arg.CallArgs(a))
+            while match self.kind() { Word => true, _ => false } && (is_attr(self.peek()) || self.peek() == "vararg") {
+                let w = self.next()
+                if w == "vararg" { vararg = Some(self.read_int()?) }
+                else { attrs.push(w) }
+            }
+        } else if op == "phi" {
+            while self.opt("[") {
+                let b = self.read_block()?
+                args.push(Arg.PhiArm(b, self.parse_value()?))
+                self.eat("]")?
+            }
+        } else if op == "slot" {
+            let sz = self.read_int()?
+            self.eat("align")?
+            let al = self.read_int()?
+            args.push(Arg.Num(sz))
+            args.push(Arg.Num(al))
+        } else if op == "addr" {
+            args.push(Arg.Sym(self.next()[1..]))
+        } else if op == "load" || op == "store" {
+            if op == "store" {
+                args.push(self.parse_value()?)
+                self.eat(",")?
+            }
+            self.parse_place(mut args)?
+        } else if op == "br" {
+            args.push(self.parse_value()?)
+            self.eat(",")?
+            args.push(Arg.Block(self.read_block()?))
+            self.eat(",")?
+            args.push(Arg.Block(self.read_block()?))
+        } else if op == "jmp" {
+            args.push(Arg.Block(self.read_block()?))
+        } else if op == "switch" {
+            args.push(self.parse_value()?)
+            self.eat(",")?
+            args.push(Arg.Block(self.read_block()?))
+            mut cases = List<(int, int)>()
+            while self.opt("[") {
+                let n = self.read_int()?
+                cases.push((n, self.read_block()?))
+                self.eat("]")?
+            }
+            args.push(Arg.SwitchCases(cases))
+        } else if op == "trap" || op == "chkqc" {
+            self.eat("site")?
+            args.push(Arg.Num(self.read_int()?))
+        } else if op == "unreachable" || op == "undef" || op == "qcclr" || op == "qcget" || op == "fence"
+            || (op == "ret" && match self.kind() { Val | Num => false, _ => true }) {
+            // no args
+        } else {
+            loop {
+                if self.opt("site") {
+                    args.push(Arg.Num(self.read_int()?))
+                    break
+                }
+                args.push(self.parse_value()?)
+                if !self.opt(",") { break }
+            }
+        }
+        Ok(Ins(num: num, op: op, ty: ty, suf: suf, args: args, attrs: attrs, vararg: vararg))
+    }
+
+    fn parse_place(mut self, mut args: List<Arg>) ! Error {
+        args.push(self.parse_value()?)
+        self.eat("[")?
+        mut index = Arg.NoneArg
+        mut scale = 1
+        mut off = 0
+        if match self.kind() { Val => true, _ => false } {
+            index = self.parse_value()?
+            if self.opt("*") { scale = self.read_int()? }
+        }
+        if !self.at("]") { off = self.read_int()? }
+        self.eat("]")?
+        args.push(index)
+        args.push(Arg.Num(scale))
+        args.push(Arg.Num(off))
+        while match self.kind() { Word => true, _ => false } {
+            let w = self.peek()
+            if w == "ro" || w == "nt" || w == "any" || w == "tag" {
+                if self.next() == "tag" { let _ = self.read_int()? }
+            } else {
+                break
+            }
+        }
+
+    }
+}
+
+fn arg_val_id(a: Arg) -> int? {
+    match a { Arg.Val(n) => Some(n), _ => None }
+}
+
+fn arg_num(a: Arg) -> int! Error {
+    match a { Arg.Num(n) => Ok(n), _ => Err("expected numeric argument") }
+}
+
+fn arg_block(a: Arg) -> int ! Error {
+    match a { Arg.Block(b) => Ok(b), _ => Err("expected block argument") }
+}
+
+fn arg_sym(a: Arg) -> String ! Error {
+    match a { Arg.Sym(s) => Ok(s), _ => Err("expected symbol argument") }
+}
+
+fn arg_is_some_val(a: Arg) -> bool {
+    match a { Arg.NoneArg => false, _ => true }
+}
+
+struct Writer {
+    m: Module,
+    p: String,
+    o: List<String>,
+    fun_map: Map<String, Fun>,
+    dat_set: Set<String>,
+    cur_f: Fun,
+    cur_b: int,
+    types: Map<int, String>,
+    calls: Map<int, String>,
+    phis: Map<int, List<Ins>>,
+    records: Map<int, (int, int)>,
+}
+
+impl Writer {
+    fn new(m: Module, prefix: str) -> Writer {
+        mut fm = Map<String, Fun>()
+        for f in m.funs { fm[f.name] = f }
+        mut ds = Set<String>()
+        for d in m.data { ds.insert(d.name) }
+        let empty = Fun(name: "", params: [], rets: [], attrs: [], blocks: [])
+        Writer(
+            m: m, p: prefix, o: [], fun_map: fm, dat_set: ds,
+            cur_f: empty, cur_b: 0, types: Map(), calls: Map(), phis: Map(), records: Map()
+        )
+    }
+
+    fn struct_name(self, types: [String]) -> String {
+        if types.is_empty() { return "R_none" }
+        f"R_{types.join("_")}"
+    }
+
+    fn fname(self, n: str) -> String { sanitize_c_name(f"{self.p}f_{n}") }
+    fn dname(self, n: str) -> String { sanitize_c_name(f"{self.p}d_{n}") }
+
+    fn address(self, n: str) -> String {
+        if self.dat_set.contains(n) { return f"(int64_t)(uintptr_t){self.dname(n)}" }
+        if self.fun_map.contains(n) { return f"(int64_t)(uintptr_t){self.fname(n)}" }
+        f"(int64_t)(uintptr_t)&{n}"
+    }
+
+    fn signature(self, f: Fun) -> String ! Error {
+        mut ps = List<String>()
+        for (i, t) in f.params.enumerate() {
+            ps.push(f"{ctype(t)?} p{i}")
+        }
+        let pstr = if ps.is_empty() { "void" } else { ps.join(", ") }
+        Ok(f"static {self.struct_name(f.rets)} {self.fname(f.name)}({pstr})")
+    }
+
+    fn emit_module(mut self) -> String ! Error {
+        for d in self.m.data {
+            mut end = d.raw.len()
+            while end > 0 && d.raw[end - 1] == 0 { end -= 1 }
+            mut nums = List<String>()
+            for k in 0..end { nums.push(f"{d.raw[k]}") }
+            let init = if nums.is_empty() { "0" } else { nums.join(",") }
+            let sz = d.raw.len().max(1)
+            self.o.push(f"static _Alignas({d.align}) unsigned char {self.dname(d.name)}[{sz}] = {{{init}}};")
+        }
+        for f in self.m.funs { self.o.push(f"{self.signature(f)?};") }
+        for f in self.m.funs { self.emit_function(f)? }
+        self.o.push(f"static void {self.p}run(void) {{")
+        for d in self.m.data {
+            for (at, to) in d.ptrs {
+                self.o.push(f"  {{ int64_t a = {self.address(to)}; memcpy({self.dname(d.name)} + {at}, &a, 8); }}")
+            }
+        }
+        let Some(main_f) = self.fun_map.get("main") else { return Err("missing @main function") }
+        self.o.push(f"  {self.struct_name(main_f.rets)} r = {self.fname("main")}();")
+        for (i, t) in main_f.rets.enumerate() {
+            self.o.push(f"  show_{t}(r.r{i});")
+        }
+        self.o.push("}")
+        Ok(self.o.join("\n"))
+    }
+
+    fn emit_function(mut self, f: Fun) ! Error {
+        self.cur_f = f
+        self.types = Map()
+        self.calls = Map()
+        self.phis = Map()
+        self.records = Map()
+        mut body_map = Map<int, List<Ins>>()
+        for blk in f.blocks {
+            body_map[blk.id] = blk.insns
+            mut ps = List<Ins>()
+            for ins in blk.insns {
+                if ins.op == "phi" { ps.push(ins) }
+                if let Some(n) = ins.num {
+                    if let Some(t) = ins.ty { self.types[n] = t }
+                }
+            }
+            self.phis[blk.id] = ps
+        }
+        for blk in f.blocks {
+            for ins in blk.insns {
+                if ins.op == "call" || ins.op == "callp" {
+                    if let Some(num) = ins.num {
+                        mut rets = List<String>()
+                        if ins.op == "call" {
+                            let cname = arg_sym(ins.args[0])?
+                            let Some(cf) = self.fun_map.get(cname) else { return Err(f"unknown callee @{cname}") }
+                            rets = cf.rets
+                        } else {
+                            mut more = Map<int, String>()
+                            for b2 in f.blocks {
+                                for j in b2.insns {
+                                    if j.op == "proj" {
+                                        if let Some(src) = arg_val_id(j.args[0]) {
+                                            if src == num {
+                                                let idx = arg_num(j.args[1])?
+                                                if let Some(jt) = j.ty { more[idx] = jt }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            mut keys = List<int>()
+                            for (k, _) in more { keys.push(k) }
+                            keys.sort()
+                            for (i, k) in keys.enumerate() {
+                                if k != i + 1 { return Err("callp: the type of a result is not known") }
+                            }
+                            if let Some(t0) = ins.ty { rets.push(t0) }
+                            for k in keys { rets.push(more[k]) }
+                        }
+                        self.calls[num] = self.struct_name(rets)
+                    }
+                }
+            }
+        }
+        self.o.push(f"{self.signature(f)?} {{")
+        for (n, t) in self.types {
+            self.o.push(f"  {ctype(t)?} v{n};")
+        }
+        for (n, t) in self.calls {
+            self.o.push(f"  {t} r{n};")
+        }
+        for blk in f.blocks {
+            for ins in blk.insns {
+                if ins.op == "loadn" {
+                    let w = lane_bits(ins.suf[0])?
+                    let count = arg_num(ins.args[1])?
+                    if let Some(num) = ins.num {
+                        self.o.push(f"  uint{w}x{128 / w}x{count}_t n{num};")
+                    }
+                }
+            }
+        }
+        for blk in f.blocks {
+            for ins in blk.insns {
+                if ins.op == "slot" {
+                    if let Some(num) = ins.num {
+                        let sz = arg_num(ins.args[0])?
+                        let al = arg_num(ins.args[1])?
+                        self.o.push(f"  _Alignas({al}) unsigned char s{num}[{sz.max(1)}];")
+                    }
+                }
+            }
+        }
+        mut reach = Set<int>()
+        reach.insert(f.blocks[0].id)
+        mut work = List<int>()
+        work.push(f.blocks[0].id)
+        while let Some(bid) = work.pop() {
+            let insns = body_map[bid]
+            if !insns.is_empty() {
+                let ts = self.targets(insns[insns.len() - 1])?
+                for t in ts {
+                    if !reach.contains(t) { reach.insert(t); work.push(t) }
+                }
+            }
+        }
+        for blk in f.blocks {
+            if !reach.contains(blk.id) { continue }
+            self.cur_b = blk.id
+            self.o.push(f"b{blk.id}: ;")
+            for ins in blk.insns {
+                if ins.op != "phi" {
+                    self.o.push(f"  {self.emit_ins(ins)?}")
+                }
+            }
+        }
+        self.o.push("}")
+
+    }
+
+    fn targets(self, i: Ins) -> List<int> ! Error {
+        if i.op == "br" {
+            return Ok([arg_block(i.args[1])?, arg_block(i.args[2])?])
+        }
+        if i.op == "jmp" {
+            return Ok([arg_block(i.args[0])?])
+        }
+        if i.op == "switch" {
+            mut r = List<int>()
+            r.push(arg_block(i.args[1])?)
+            match i.args[2] {
+                Arg.SwitchCases(cases) => {
+                    for (_, b) in cases { r.push(b) }
+                }
+                _ => return Err("bad switch cases"),
+            }
+            return Ok(r)
+        }
+        Ok([])
+    }
+
+    fn emit_goto(self, to: int) -> String ! Error {
+        mut reads = List<String>()
+        mut writes = List<String>()
+        let ps = self.phis[to]
+        for (n, p) in ps.enumerate() {
+            mut found: Arg? = None
+            for arm in p.args {
+                match arm {
+                    Arg.PhiArm(b, v) => {
+                        if b == self.cur_b { found = Some(v); break }
+                    }
+                    _ => {}
+                }
+            }
+            let Some(v) = found else { return Err(f"phi missing predecessor b{self.cur_b} in b{to}") }
+            let ty = p.ty ?? "i64"
+            let pnum = p.num ?? 0
+            reads.push(f"{ctype(ty)?} t{n} = {self.val(v, ty)?};")
+            writes.push(f"v{pnum} = t{n};")
+        }
+        mut all = List<String>()
+        for s in reads { all.push(s) }
+        for s in writes { all.push(s) }
+        if all.is_empty() { return Ok(f"{{ goto b{to}; }}") }
+        Ok(f"{{ {all.join(" ")} goto b{to}; }}")
+    }
+
+    fn val(self, a: Arg, ty: str) -> String ! Error {
+        match a {
+            Arg.Val(n) => Ok(f"v{n}"),
+            Arg.Num(n) => Ok(self.fmt_const(n, ty)),
+            _ => Err("expected value or number"),
+        }
+    }
+
+    fn fmt_const(self, n: int, ty: str) -> String {
+        let u = u64.from_bits(n)
+        if ty == "i32" { return f"(int32_t)0x{u32.wrapping(n):x}u" }
+        if ty == "i64" { return f"(int64_t)0x{u:x}ull" }
+        if ty == "f32" { return f"f32_of(0x{u32.wrapping(n):x}u)" }
+        f"f64_of(0x{u:x}ull)"
+    }
+
+    fn type_of(self, a: Arg, default: str = "i64") -> String {
+        match a {
+            Arg.Val(n) => self.types.get(n) ?? default,
+            _ => default,
+        }
+    }
+
+    fn emit_ins(mut self, i: Ins) -> String ! Error {
+        let op = i.op
+        let a = i.args
+        let ty = i.ty ?? "i64"
+        let r = if let Some(n) = i.num { f"v{n} = " } else { "" }
+        if op == "const" { return Ok(f"{r}{self.fmt_const(arg_num(a[0])?, ty)};") }
+        if op == "param" { return Ok(f"{r}p{arg_num(a[0])?};") }
+        if op == "undef" {
+            let n = i.num ?? 0
+            return Ok(f"memset(&v{n}, 0x5b, sizeof v{n});")
+        }
+        if op == "proj" {
+            let src = arg_val_id(a[0]) ?? 0
+            let idx = arg_num(a[1])?
+            if self.records.contains(src) {
+                return Ok(f"{r}(uint8x16_t)n{src}.val[{idx}];")
+            }
+            return Ok(f"{r}r{src}.r{idx};")
+        }
+        if op == "loadn" {
+            let w = lane_bits(i.suf[0])?
+            let n = arg_num(a[1])?
+            let num = i.num ?? 0
+            self.records[num] = (n, w)
+            return Ok(f"n{num} = vld{n}q_u{w}((const uint{w}_t *){self.val(a[0], "i64")?}); {r}(uint8x16_t)n{num}.val[0];")
+        }
+        if op == "storen" {
+            let w = lane_bits(i.suf[0])?
+            let n = a.len() - 1
+            mut sets = List<String>()
+            for k in 0..n {
+                sets.push(f"t.val[{k}] = (uint{w}x{128 / w}_t){self.val(a[k + 1], "v")?};")
+            }
+            return Ok(f"{{ uint{w}x{128 / w}x{n}_t t; {sets.join(" ")} vst{n}q_u{w}((uint{w}_t *){self.val(a[0], "i64")?}, t); }}")
+        }
+        if op == "slot" {
+            let num = i.num ?? 0
+            return Ok(f"{r}(int64_t)(uintptr_t)s{num};")
+        }
+        if op == "addr" { return Ok(f"{r}{self.address(arg_sym(a[0])?)};") }
+        if op == "icmp" || op == "fcmp" {
+            mut c = i.suf[0]
+            let t = i.suf[1]
+            mut x = self.val(a[0], t)?
+            mut y = self.val(a[1], t)?
+            if c.starts_with("u") {
+                let u = if t == "i32" { "uint32_t" } else { "uint64_t" }
+                x = f"({u})({x})"
+                y = f"({u})({y})"
+                c = c[1..]
+            }
+            let cop = match c {
+                "eq" => "==", "ne" => "!=", "lt" => "<", "le" => "<=", "gt" => ">", "ge" => ">=",
+                _ => return Err(f"unknown cmp {c}"),
+            }
+            return Ok(f"{r}{x} {cop} {y};")
+        }
+        if op == "select" {
+            return Ok(f"{r}{self.val(a[0], "i32")?} != 0 ? {self.val(a[1], ty)?} : {self.val(a[2], ty)?};")
+        }
+        if op == "load" || op == "store" { return self.emit_access(i) }
+        if op == "mcopy" || op == "mfill" {
+            let x = self.val(a[0], "i64")?
+            let y = self.val(a[1], "i64")?
+            let n = self.val(a[2], "i64")?
+            if op == "mcopy" { return Ok(f"memmove((void*)({x}), (void*)({y}), (size_t)({n}));") }
+            return Ok(f"memset((void*)({x}), (int)(({y}) & 255), (size_t)({n}));")
+        }
+        if op == "aload" || op == "astore" || op == "aadd" || op == "aand" || op == "aor" || op == "axor" || op == "aswap" || op == "acas" {
+            return self.emit_atomic(i)
+        }
+        if op == "fence" || op == "prefetch" || op == "extent" { return Ok(";") }
+        if op == "chkidx" {
+            let x = self.val(a[0], "i64")?
+            let n = self.val(a[1], "i64")?
+            let site = arg_num(a[2])?
+            return Ok(f"if ({x} < 0 || {x} >= {n}) trap({site});")
+        }
+        if op == "chk" {
+            return Ok(f"if ({self.val(a[0], "i32")?} == 0) trap({arg_num(a[1])?});")
+        }
+        if op == "call" || op == "callp" || op == "callx" { return self.emit_call(i) }
+        if op == "br" {
+            return Ok(f"if ({self.val(a[0], "i32")?} != 0) {self.emit_goto(arg_block(a[1])?)?} else {self.emit_goto(arg_block(a[2])?)?}")
+        }
+        if op == "jmp" { return self.emit_goto(arg_block(a[0])?) }
+        if op == "ret" {
+            mut vals = List<String>()
+            for k in 0..a.len() {
+                if k < self.cur_f.rets.len() {
+                    vals.push(self.val(a[k], self.cur_f.rets[k])?)
+                }
+            }
+            let body = if vals.is_empty() { "0" } else { vals.join(", ") }
+            return Ok(f"return ({self.struct_name(self.cur_f.rets)}){{{body}}};")
+        }
+        if op == "switch" {
+            mut cs = List<String>()
+            match a[2] {
+                Arg.SwitchCases(cases) => {
+                    for (n, b) in cases {
+                        cs.push(f"case {self.fmt_const(n, "i64")}: {self.emit_goto(b)?}")
+                    }
+                }
+                _ => return Err("bad switch cases"),
+            }
+            let cstr = if cs.is_empty() { "" } else { f"{cs.join(" ")} " }
+            return Ok(f"switch ({self.val(a[0], "i64")?}) {{ {cstr}default: {self.emit_goto(arg_block(a[1])?)?} }}")
+        }
+        if op == "trap" { return Ok(f"trap({arg_num(a[0])?});") }
+        if op == "unreachable" { return Ok("abort();") }
+        if op == "qcclr" { return Ok("qc_clear();") }
+        if op == "qcget" { return Ok(f"{r}qc_read();") }
+        if op == "chkqc" { return Ok(f"if (qc_read()) trap({arg_num(a[0])?});") }
+        if is_shaped(op) { return Ok(f"{r}{self.emit_vector(i)?};") }
+        if op == "saddt" || op == "ssubt" || op == "smult" || op == "uaddt" || op == "usubt" || op == "umult" {
+            let u = if op.starts_with("u") { "u" } else { "" }
+            let bits = ty[1..]
+            let num = i.num ?? 0
+            let fn_mid = op[1..4]
+            let site = arg_num(a[2])?
+            return Ok(f"{{ {u}int{bits}_t t; if (__builtin_{fn_mid}_overflow(({u}int{bits}_t)({self.val(a[0], ty)?}), ({u}int{bits}_t)({self.val(a[1], ty)?}), &t)) trap({site}); v{num} = ({ctype(ty)?})t; }}")
+        }
+        let source = if !i.suf.is_empty() { i.suf[0] } else {
+            match op {
+                "sext" | "zext" => "i32",
+                "trunc" => "i64",
+                "fext" => "f32",
+                "fcut" => "f64",
+                _ => ty,
+            }
+        }
+        let fname = if !i.suf.is_empty() { f"{op}_{ty}_{i.suf[0]}" } else { f"{op}_{ty}" }
+        mut vstrs = List<String>()
+        for v in a { vstrs.push(self.val(v, source)?) }
+        Ok(f"{r}{fname}({vstrs.join(", ")});")
+    }
+
+    fn emit_access(self, i: Ins) -> String ! Error {
+        let f = i.suf[0]
+        let a = i.args
+        mut off_idx = 0
+        mut value_arg = Arg.NoneArg
+        if i.op == "store" {
+            value_arg = a[0]
+            off_idx = 1
+        }
+        let base = a[off_idx]
+        let index = a[off_idx + 1]
+        let scale = arg_num(a[off_idx + 2])?
+        let off = arg_num(a[off_idx + 3])?
+        let idx_part = if arg_is_some_val(index) {
+            f" + (uint64_t)({self.val(index, "i64")?}) * {scale}u"
+        } else { "" }
+        let p = f"((uint64_t)({self.val(base, "i64")?}){idx_part} + {self.fmt_const(off, "i64")})"
+        if i.op == "load" {
+            let num = i.num ?? 0
+            let ty = i.ty ?? "i64"
+            return Ok(f"v{num} = ({ctype(ty)?})load_{f}({p});")
+        }
+        let sty = match f {
+            "f16" | "bf16" | "f32" => "f32",
+            "f64" => "f64",
+            "v" => "v",
+            _ => "i64",
+        }
+        Ok(f"store_{f}({p}, {self.val(value_arg, sty)?});")
+    }
+
+    fn emit_atomic(self, i: Ins) -> String ! Error {
+        let op = i.op
+        let a = i.args
+        let t = i.ty ?? self.type_of(a[1])
+        let p = f"({ctype(t)?}*)({self.val(a[0], "i64")?})"
+        mut x = List<String>()
+        for k in 1..a.len() { x.push(self.val(a[k], t)?) }
+        let num = i.num ?? 0
+        if op == "aload" { return Ok(f"v{num} = __atomic_load_n({p}, __ATOMIC_SEQ_CST);") }
+        if op == "astore" { return Ok(f"__atomic_store_n({p}, {x[0]}, __ATOMIC_SEQ_CST);") }
+        if op == "aswap" { return Ok(f"v{num} = __atomic_exchange_n({p}, {x[0]}, __ATOMIC_SEQ_CST);") }
+        if op == "acas" { return Ok(f"v{num} = {x[0]}; __atomic_compare_exchange_n({p}, &v{num}, {x[1]}, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);") }
+        Ok(f"v{num} = __atomic_fetch_{op[1..]}({p}, {x[0]}, __ATOMIC_SEQ_CST);")
+    }
+
+    fn emit_call(self, i: Ins) -> String ! Error {
+        let last = i.args[i.args.len() - 1]
+        let a = match last { Arg.CallArgs(xs) => xs, _ => return Err("expected call args") }
+        mut call_str = ""
+        if i.op == "callx" {
+            let name = arg_sym(i.args[0])?
+            mut args = List<String>()
+            for v in a { args.push(self.val(v, self.type_of(v))?) }
+            let prefix = if name.starts_with("rt_") { "x_" } else { "" }
+            call_str = f"{prefix}{name}({args.join(", ")})"
+            if let Some(num) = i.num { return Ok(f"v{num} = {call_str};") }
+            return Ok(f"{call_str};")
+        }
+        if i.op == "call" {
+            let cname = arg_sym(i.args[0])?
+            let Some(cf) = self.fun_map.get(cname) else { return Err(f"unknown callee @{cname}") }
+            mut args = List<String>()
+            for k in 0..a.len() {
+                let pt = if k < cf.params.len() { cf.params[k] } else { "i64" }
+                args.push(self.val(a[k], pt)?)
+            }
+            call_str = f"{self.fname(cname)}({args.join(", ")})"
+        } else {
+            mut types = List<String>()
+            mut args = List<String>()
+            for k in 1..a.len() {
+                let t = self.type_of(a[k])
+                types.push(ctype(t)?)
+                args.push(self.val(a[k], t)?)
+            }
+            let tstr = if types.is_empty() { "void" } else { types.join(", ") }
+            let result = if let Some(num) = i.num { self.calls[num] } else { "void" }
+            call_str = f"(({result} (*)({tstr}))({self.val(a[0], "i64")?}))({args.join(", ")})"
+        }
+        if let Some(num) = i.num { return Ok(f"r{num} = {call_str}; v{num} = r{num}.r0;") }
+        Ok(f"{call_str};")
+    }
+
+    fn emit_vector(self, i: Ins) -> String ! Error {
+        let op = i.op
+        let w = lane_bits(i.suf[0])?
+        let a = i.args
+        let s_ty = f"s{w}"
+        let u_ty = f"u{w}"
+        let f_ty = f"f{w}"
+        let res_ty = i.ty ?? "v"
+        let last = a[a.len() - 1]
+        let has_num = match last { Arg.Num(_) => true, _ => false }
+        let num = match last { Arg.Num(n) => n, _ => 0 }
+
+        fn cast_u8(t: str, x: str) -> String { if t == "u8" { return x } f"vreinterpretq_{t}_u8({x})" }
+        fn back_u8(t: str, x: str) -> String { if t == "u8" { return x } f"vreinterpretq_u8_{t}({x})" }
+
+        mut vs = List<String>()
+        for k in 0..a.len() {
+            match a[k] {
+                Arg.Val(n) => vs.push(f"v{n}"),
+                Arg.Num(n) => vs.push(self.fmt_const(n, "v")),
+                Arg.NoneArg => vs.push(""),
+                _ => vs.push(""),
+            }
+        }
+
+        match op {
+            "vadd" | "vsub" | "vmul" | "vsmin" | "vsmax" | "vsqadd" | "vsqsub" => {
+                let nm = match op {
+                    "vsmin" => "vmin", "vsmax" => "vmax", "vsqadd" => "vqadd", "vsqsub" => "vqsub",
+                    _ => op,
+                }
+                return Ok(back_u8(s_ty, f"{nm}q_{s_ty}({cast_u8(s_ty, vs[0])}, {cast_u8(s_ty, vs[1])})"))
+            }
+            "vumin" | "vumax" | "vuqadd" | "vuqsub" | "vzip1" | "vzip2" | "vuzp1" | "vuzp2" | "vaddp" => {
+                let nm = match op {
+                    "vumin" => "vmin", "vumax" => "vmax", "vuqadd" => "vqadd", "vuqsub" => "vqsub", "vaddp" => "vpadd",
+                    _ => op,
+                }
+                return Ok(back_u8(u_ty, f"{nm}q_{u_ty}({cast_u8(u_ty, vs[0])}, {cast_u8(u_ty, vs[1])})"))
+            }
+            "vmla" => return Ok(back_u8(s_ty, f"vmlaq_{s_ty}({cast_u8(s_ty, vs[2])}, {cast_u8(s_ty, vs[0])}, {cast_u8(s_ty, vs[1])})")),
+            "vand" => return Ok(f"vandq_u8({vs[0]}, {vs[1]})"),
+            "vor" => return Ok(f"vorrq_u8({vs[0]}, {vs[1]})"),
+            "vxor" => return Ok(f"veorq_u8({vs[0]}, {vs[1]})"),
+            "vnot" => return Ok(f"vmvnq_u8({vs[0]})"),
+            "vbsl" => return Ok(f"vbslq_u8({vs[0]}, {vs[1]}, {vs[2]})"),
+            "vshl" => return Ok(back_u8(u_ty, f"vshlq_n_{u_ty}({cast_u8(u_ty, vs[0])}, {num})")),
+            "vshr" | "vsar" => {
+                let t = if op == "vshr" { u_ty } else { s_ty }
+                if has_num && num != 0 { return Ok(back_u8(t, f"vshrq_n_{t}({cast_u8(t, vs[0])}, {num})")) }
+                return Ok(vs[0])
+            }
+            "vcmeq" | "vcmgt" | "vcmge" => {
+                let nm = match op { "vcmeq" => "vceq", "vcmgt" => "vcgt", _ => "vcge" }
+                return Ok(back_u8(u_ty, f"{nm}q_{s_ty}({cast_u8(s_ty, vs[0])}, {cast_u8(s_ty, vs[1])})"))
+            }
+            "vcmhi" | "vcmhs" => {
+                let nm = if op == "vcmhi" { "vcgt" } else { "vcge" }
+                return Ok(back_u8(u_ty, f"{nm}q_{u_ty}({cast_u8(u_ty, vs[0])}, {cast_u8(u_ty, vs[1])})"))
+            }
+            "vneg" | "vabs" => return Ok(back_u8(s_ty, f"{op}q_{s_ty}({cast_u8(s_ty, vs[0])})")),
+            "vaddv" | "vuminv" | "vumaxv" | "vsminv" | "vsmaxv" => {
+                let t = if op == "vsminv" || op == "vsmaxv" { s_ty } else { u_ty }
+                let nm = match op { "vaddv" => "vaddv", "vuminv" | "vsminv" => "vminv", _ => "vmaxv" }
+                return Ok(f"({ctype(res_ty)?}){nm}q_{t}({cast_u8(t, vs[0])})")
+            }
+            "vtbl" => return Ok(f"vqtbl1q_u8({vs[0]}, {vs[1]})"),
+            "vrev" => return Ok(back_u8(u_ty, f"vrev{num}q_{u_ty}({cast_u8(u_ty, vs[0])})")),
+            "vcnt" => return Ok(f"vcntq_u8({vs[0]})"),
+            "vextq" => return Ok(f"vextq_u8({vs[0]}, {vs[1]}, {num})"),
+            "vsxtl" | "vuxtl" => {
+                let t = if op == "vsxtl" { s_ty } else { u_ty }
+                let wide = if op == "vsxtl" { f"s{2 * w}" } else { f"u{2 * w}" }
+                if num != 0 { return Ok(back_u8(wide, f"vmovl_high_{t}({cast_u8(t, vs[0])})")) }
+                return Ok(back_u8(wide, f"vmovl_{t}(vget_low_{t}({cast_u8(t, vs[0])}))"))
+            }
+            "vxtn" | "vsqxtn" | "vuqxtn" | "vsqxtun" | "vshrn" => {
+                let source = if op == "vsqxtn" || op == "vsqxtun" { f"s{2 * w}" } else { f"u{2 * w}" }
+                let result = if op == "vsqxtn" { s_ty } else { u_ty }
+                let nm = match op {
+                    "vxtn" => "vmovn", "vsqxtn" | "vuqxtn" => "vqmovn", "vsqxtun" => "vqmovun", _ => "vshrn_n",
+                }
+                let shift_arg = if op == "vshrn" { f", {num}" } else { "" }
+                let h0 = f"{nm}_{source}({cast_u8(source, vs[0])}{shift_arg})"
+                let upper = if op != "vshrn" && arg_is_some_val(a[1]) {
+                    f"{nm}_{source}({cast_u8(source, vs[1])}{shift_arg})"
+                } else {
+                    f"vdup_n_{result}(0)"
+                }
+                return Ok(back_u8(result, f"vcombine_{result}({h0}, {upper})"))
+            }
+            "vsmull" | "vumull" => {
+                let t = if op == "vsmull" { s_ty } else { u_ty }
+                let wide = if op == "vsmull" { f"s{2 * w}" } else { f"u{2 * w}" }
+                if num != 0 {
+                    return Ok(back_u8(wide, f"vmull_high_{t}({cast_u8(t, vs[0])}, {cast_u8(t, vs[1])})"))
+                }
+                return Ok(back_u8(wide, f"vmull_{t}(vget_low_{t}({cast_u8(t, vs[0])}), vget_low_{t}({cast_u8(t, vs[1])}))"))
+            }
+            "vsadalp" | "vuadalp" => {
+                let t = if op == "vsadalp" { s_ty } else { u_ty }
+                let wide = if op == "vsadalp" { f"s{2 * w}" } else { f"u{2 * w}" }
+                return Ok(back_u8(wide, f"vpadalq_{t}({cast_u8(wide, vs[0])}, {cast_u8(t, vs[1])})"))
+            }
+            "vsdot" | "vudot" => {
+                let t = if op == "vsdot" { "s" } else { "u" }
+                return Ok(back_u8(f"{t}32", f"vdotq_{t}32({cast_u8(f"{t}32", vs[2])}, {cast_u8(f"{t}8", vs[0])}, {cast_u8(f"{t}8", vs[1])})"))
+            }
+            "vsplat" => {
+                let t = self.type_of(a[0])
+                let x = self.val(a[0], t)?
+                if t.starts_with("f") { return Ok(back_u8(f_ty, f"vdupq_n_{f_ty}({x})")) }
+                return Ok(back_u8(u_ty, f"vdupq_n_{u_ty}((uint{w}_t)({x}))"))
+            }
+            "vext" => {
+                if res_ty.starts_with("f") { return Ok(f"vgetq_lane_{f_ty}({cast_u8(f_ty, vs[0])}, {num})") }
+                return Ok(f"({ctype(res_ty)?})(uint{w}_t)vgetq_lane_{u_ty}({cast_u8(u_ty, vs[0])}, {num})")
+            }
+            "vins" => {
+                let t = self.type_of(a[1])
+                let x = self.val(a[1], t)?
+                if t.starts_with("f") { return Ok(back_u8(f_ty, f"vsetq_lane_{f_ty}({x}, {cast_u8(f_ty, vs[0])}, {num})")) }
+                return Ok(back_u8(u_ty, f"vsetq_lane_{u_ty}((uint{w}_t)({x}), {cast_u8(u_ty, vs[0])}, {num})"))
+            }
+            "vfadd" | "vfsub" | "vfmul" | "vfdiv" | "vfmin" | "vfmax" => {
+                let nm = match op {
+                    "vfadd" => "vadd", "vfsub" => "vsub", "vfmul" => "vmul", "vfdiv" => "vdiv",
+                    "vfmin" => "vminnm", _ => "vmaxnm",
+                }
+                return Ok(back_u8(f_ty, f"{nm}q_{f_ty}({cast_u8(f_ty, vs[0])}, {cast_u8(f_ty, vs[1])})"))
+            }
+            "vfneg" | "vfabs" | "vfsqrt" | "vffloor" | "vfceil" | "vftrunc" | "vfround" => {
+                let nm = match op {
+                    "vfneg" => "vneg", "vfabs" => "vabs", "vfsqrt" => "vsqrt",
+                    "vffloor" => "vrndm", "vfceil" => "vrndp", "vftrunc" => "vrnd", _ => "vrndn",
+                }
+                return Ok(back_u8(f_ty, f"{nm}q_{f_ty}({cast_u8(f_ty, vs[0])})"))
+            }
+            "vfma" | "vfnma" => {
+                let nm = if op == "vfma" { "vfmaq" } else { "vfmsq" }
+                return Ok(back_u8(f_ty, f"{nm}_{f_ty}({cast_u8(f_ty, vs[2])}, {cast_u8(f_ty, vs[0])}, {cast_u8(f_ty, vs[1])})"))
+            }
+            "vfcmeq" | "vfcmgt" | "vfcmge" => {
+                let nm = match op { "vfcmeq" => "vceq", "vfcmgt" => "vcgt", _ => "vcge" }
+                return Ok(back_u8(u_ty, f"{nm}q_{f_ty}({cast_u8(f_ty, vs[0])}, {cast_u8(f_ty, vs[1])})"))
+            }
+            "vfaddv" => return Ok(f"pairs_{f_ty}({cast_u8(f_ty, vs[0])})"),
+            "vfminv" | "vfmaxv" => {
+                let nm = if op == "vfminv" { "vminnmvq" } else { "vmaxnmvq" }
+                return Ok(f"{nm}_{f_ty}({cast_u8(f_ty, vs[0])})")
+            }
+            "vsitof" | "vuitof" => {
+                let t = if op == "vsitof" { s_ty } else { u_ty }
+                return Ok(back_u8(f_ty, f"vcvtq_{f_ty}_{t}({cast_u8(t, vs[0])})"))
+            }
+            "vftosi" | "vftoui" => {
+                let t = if op == "vftosi" { s_ty } else { u_ty }
+                return Ok(back_u8(t, f"vcvtq_{t}_{f_ty}({cast_u8(f_ty, vs[0])})"))
+            }
+            "vfext" => {
+                if num != 0 { return Ok(back_u8("f64", f"vcvt_high_f64_f32({cast_u8("f32", vs[0])})")) }
+                return Ok(back_u8("f64", f"vcvt_f64_f32(vget_low_f32({cast_u8("f32", vs[0])}))"))
+            }
+            "vfcut" => {
+                let hi = if arg_is_some_val(a[1]) {
+                    f"vcvt_f32_f64({cast_u8("f64", vs[1])}))"
+                } else {
+                    "vdup_n_f32(0))"
+                }
+                return Ok(back_u8("f32", f"vcombine_f32(vcvt_f32_f64({cast_u8("f64", vs[0])}), {hi}"))
+            }
+            _ => Err(f"unknown vector operation {op}"),
+        }
+    }
+}
+
+const PRELUDE = r"""// made by tools/rir2c.rush
+#include <arm_neon.h>
+#include <arm_bf16.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define F static inline __attribute__((unused))
+_Noreturn static void trap(int site) { printf("trap site %d\n", site); fflush(stdout); exit(0); }
+F float f32_of(uint32_t x) { float r; memcpy(&r, &x, 4); return r; }
+F double f64_of(uint64_t x) { double r; memcpy(&r, &x, 8); return r; }
+F uint32_t f32_bits(float x) { uint32_t r; memcpy(&r, &x, 4); return r; }
+F uint64_t f64_bits(double x) { uint64_t r; memcpy(&r, &x, 8); return r; }
+F void show_i32(int32_t x) { printf("= %d\n", x); }
+F void show_i64(int64_t x) { printf("= %lld\n", (long long)x); }
+F void show_f32(float x) { printf("= %08x\n", f32_bits(x)); }
+F void show_f64(double x) { printf("= %016llx\n", (unsigned long long)f64_bits(x)); }
+F void show_v(uint8x16_t x) { uint64x2_t u = vreinterpretq_u64_u8(x); printf("= %016llx%016llx\n", (unsigned long long)u[1], (unsigned long long)u[0]); }
+F void qc_clear(void) { __asm__ volatile("msr fpsr, xzr"); }
+F int qc_read(void) { uint64_t x; __asm__ volatile("mrs %0, fpsr" : "=r"(x)); return (x >> 27) & 1; }
+
+#define INTEGERS(T, S, U, BITS, W, BI) \
+F S add_##T(S a, S b) { return (S)((U)a + (U)b); } \
+F S sub_##T(S a, S b) { return (S)((U)a - (U)b); } \
+F S mul_##T(S a, S b) { return (S)((U)a * (U)b); } \
+F S and_##T(S a, S b) { return a & b; } \
+F S or_##T(S a, S b) { return a | b; } \
+F S xor_##T(S a, S b) { return a ^ b; } \
+F S shl_##T(S a, S b) { return (S)((U)a << ((U)b % BITS)); } \
+F S shr_##T(S a, S b) { return (S)((U)a >> ((U)b % BITS)); } \
+F S sar_##T(S a, S b) { return a >> ((U)b % BITS); } \
+F S ror_##T(S a, S b) { unsigned n = (U)b % BITS; return n ? (S)((U)a >> n | (U)a << (BITS - n)) : a; } \
+F S sdiv_##T(S a, S b) { return b == 0 ? 0 : b == -1 ? (S)(0 - (U)a) : a / b; } \
+F S srem_##T(S a, S b) { return b == 0 ? a : b == -1 ? 0 : a % b; } \
+F S udiv_##T(S a, S b) { return b == 0 ? 0 : (S)((U)a / (U)b); } \
+F S urem_##T(S a, S b) { return b == 0 ? a : (S)((U)a % (U)b); } \
+F S smulh_##T(S a, S b) { return (S)(((W)a * (W)b) >> BITS); } \
+F S umulh_##T(S a, S b) { return (S)(((unsigned W)(U)a * (unsigned W)(U)b) >> BITS); } \
+F S smin_##T(S a, S b) { return a < b ? a : b; } \
+F S smax_##T(S a, S b) { return a > b ? a : b; } \
+F S umin_##T(S a, S b) { return (U)a < (U)b ? a : b; } \
+F S umax_##T(S a, S b) { return (U)a > (U)b ? a : b; } \
+F S neg_##T(S a) { return (S)(0 - (U)a); } \
+F S not_##T(S a) { return ~a; } \
+F S abs_##T(S a) { return a < 0 ? (S)(0 - (U)a) : a; } \
+F S clz_##T(S a) { return a ? __builtin_clz##BI((U)a) : BITS; } \
+F S ctz_##T(S a) { return a ? __builtin_ctz##BI((U)a) : BITS; } \
+F S popcnt_##T(S a) { return __builtin_popcount##BI((U)a); } \
+F S bswap_##T(S a) { return (S)__builtin_bswap##BITS((U)a); } \
+F S rbit_##T(S a) { return (S)__builtin_bitreverse##BITS((U)a); } \
+F S sext8_##T(S a) { return (int8_t)a; } \
+F S sext16_##T(S a) { return (int16_t)a; } \
+F S zext8_##T(S a) { return (uint8_t)a; } \
+F S zext16_##T(S a) { return (uint16_t)a; }
+INTEGERS(i32, int32_t, uint32_t, 32, long long, )
+INTEGERS(i64, int64_t, uint64_t, 64, __int128, ll)
+F int64_t sext_i64(int32_t a) { return a; }
+F int64_t zext_i64(int32_t a) { return (uint32_t)a; }
+F int32_t trunc_i32(int64_t a) { return (int32_t)a; }
+
+#define FLOATS(T, S, X) \
+F S fadd_##T(S a, S b) { return a + b; } \
+F S fsub_##T(S a, S b) { return a - b; } \
+F S fmul_##T(S a, S b) { return a * b; } \
+F S fdiv_##T(S a, S b) { return a / b; } \
+F S fmin_##T(S a, S b) { if (a != a) return b; if (b != b) return a; if (a == b) return signbit(a) ? a : b; return a < b ? a : b; } \
+F S fmax_##T(S a, S b) { if (a != a) return b; if (b != b) return a; if (a == b) return signbit(a) ? b : a; return a > b ? a : b; } \
+F S fneg_##T(S a) { return -a; } \
+F S fabs_##T(S a) { return __builtin_fabs##X(a); } \
+F S fsqrt_##T(S a) { return __builtin_sqrt##X(a); } \
+F S ffloor_##T(S a) { return __builtin_floor##X(a); } \
+F S fceil_##T(S a) { return __builtin_ceil##X(a); } \
+F S ftrunc_##T(S a) { return __builtin_trunc##X(a); } \
+F S fround_##T(S a) { return __builtin_rint##X(a); } \
+F S fma_##T(S a, S b, S c) { return __builtin_fma##X(a, b, c); } \
+F S fms_##T(S a, S b, S c) { return __builtin_fma##X(a, b, -c); } \
+F S fnma_##T(S a, S b, S c) { return __builtin_fma##X(-a, b, c); } \
+F S sitof_##T##_i32(int32_t a) { return (S)a; } \
+F S sitof_##T##_i64(int64_t a) { return (S)a; } \
+F S uitof_##T##_i32(int32_t a) { return (S)(uint32_t)a; } \
+F S uitof_##T##_i64(int64_t a) { return (S)(uint64_t)a; } \
+F int32_t ftosi_i32_##T(S a) { return a != a ? 0 : a >= 2147483648.0 ? INT32_MAX : a <= -2147483648.0 ? INT32_MIN : (int32_t)a; } \
+F int64_t ftosi_i64_##T(S a) { return a != a ? 0 : a >= 9223372036854775808.0 ? INT64_MAX : a <= -9223372036854775808.0 ? INT64_MIN : (int64_t)a; } \
+F int32_t ftoui_i32_##T(S a) { return !(a > 0) ? 0 : a >= 4294967296.0 ? -1 : (int32_t)(uint32_t)a; } \
+F int64_t ftoui_i64_##T(S a) { return !(a > 0) ? 0 : a >= 18446744073709551616.0 ? -1 : (int64_t)(uint64_t)a; }
+FLOATS(f32, float, f)
+FLOATS(f64, double, )
+F double fext_f64(float a) { return a; }
+F float fcut_f32(double a) { return (float)a; }
+F int32_t bits_i32_f32(float a) { return (int32_t)f32_bits(a); }
+F int64_t bits_i64_f64(double a) { return (int64_t)f64_bits(a); }
+F float bits_f32_i32(int32_t a) { return f32_of((uint32_t)a); }
+F double bits_f64_i64(int64_t a) { return f64_of((uint64_t)a); }
+F float pairs_f32(float32x4_t a) { return (a[0] + a[1]) + (a[2] + a[3]); }
+F double pairs_f64(float64x2_t a) { return a[0] + a[1]; }
+
+#define MEMORY(M, C, T) \
+F T load_##M(uint64_t p) { C x; memcpy(&x, (void*)p, sizeof x); return (T)x; } \
+F void store_##M(uint64_t p, T v) { C x = (C)v; memcpy((void*)p, &x, sizeof x); }
+MEMORY(u8, uint8_t, int64_t)
+MEMORY(i8, int8_t, int64_t)
+MEMORY(u16, uint16_t, int64_t)
+MEMORY(i16, int16_t, int64_t)
+MEMORY(u32, uint32_t, int64_t)
+MEMORY(i32, int32_t, int64_t)
+MEMORY(i64, int64_t, int64_t)
+MEMORY(f16, __fp16, float)
+MEMORY(f32, float, float)
+MEMORY(f64, double, double)
+MEMORY(v, uint8x16_t, uint8x16_t)
+F float load_bf16(uint64_t p) { uint16_t x; memcpy(&x, (void*)p, 2); return f32_of((uint32_t)x << 16); }
+F void store_bf16(uint64_t p, float v) { bfloat16_t x = vcvth_bf16_f32(v); memcpy((void*)p, &x, 2); }
+
+F void x_rt_test_print(int64_t x) { printf("%lld\n", (long long)x); }
+F void x_rt_test_print_f64(double x) { printf("%016llx\n", (unsigned long long)f64_bits(x)); }
+F int64_t x_rt_test_alloc(int64_t n) { return (int64_t)(uintptr_t)malloc((size_t)n + 1); }
+F void x_rt_out(int64_t p, int64_t n) { fwrite((void*)p, 1, (size_t)n, stdout); }
+F void x_rt_flush(void) { fflush(stdout); }
+typedef struct Link { struct Link* older; int64_t a, b, c; } Link;
+typedef struct Entry { int64_t value; struct Entry* older; int64_t fn; struct Region* region; } Entry;
+typedef struct Region { int64_t cur, end; Link* chunk; Entry* fins; int64_t total, first; } Region;
+static int64_t region_bytes, region_limit = INT64_MAX;
+F void x_rt_memory_limit(int64_t n) { region_limit = n; }
+F void chunk_free(Link* l) { region_bytes -= l->a; free(l); }
+F int64_t x_rt_region_more(int64_t region, int64_t size, int64_t align) {
+    Region* r = (Region*)region;
+    int64_t n = r->chunk ? r->chunk->a * 2 : 4096;
+    if (n > 1 << 20) n = 1 << 20;
+    if (size <= 1LL << 47 && n < size + align + 32) n = size + align + 32;
+    if (size > 1LL << 47 || region_bytes + n > region_limit) { printf("trap kind 13\n"); fflush(stdout); exit(0); }
+    region_bytes += n;
+    Link* l = malloc((size_t)n);
+    l->older = r->chunk; l->a = n; r->chunk = l; r->total += n;
+    int64_t p = ((int64_t)(l + 1) + align - 1) & -align;
+    r->cur = p + ((size + 15) & -16); r->end = (int64_t)l + n;
+    return p;
+}
+F void entry_link(Entry* e, Region* r) { e->region = r; e->older = r->fins; r->fins = e; }
+F void entry_unlink(Entry* e) { Entry** at = &e->region->fins; while (*at != e) at = &(*at)->older; *at = e->older; }
+F int64_t x_rt_region_close(int64_t region, int64_t fn, int64_t value) {
+    Entry* e = malloc(sizeof *e);
+    e->value = value; e->fn = fn;
+    entry_link(e, (Region*)region);
+    return (int64_t)e;
+}
+F int64_t x_rt_entry_close(int64_t entry) {
+    Entry* e = (Entry*)entry;
+    int64_t fn = e->fn, value = e->value;
+    if (!fn) return 0;
+    e->fn = 0; e->value = -1;
+    return ((int64_t (*)(int64_t))fn)(value);
+}
+F void x_rt_entry_end(int64_t entry) { x_rt_entry_close(entry); entry_unlink((Entry*)entry); free((void*)entry); }
+F void x_rt_entry_move(int64_t entry, int64_t region) { entry_unlink((Entry*)entry); entry_link((Entry*)entry, (Region*)region); }
+F void close_resources(Region* r) { while (r->fins) x_rt_entry_end((int64_t)r->fins); }
+F void x_rt_region_free(int64_t region) {
+    Region* r = (Region*)region;
+    close_resources(r);
+    while (r->chunk) { Link* l = r->chunk; r->chunk = l->older; chunk_free(l); }
+    memset(r, 0, sizeof *r);
+}
+F void x_rt_region_reset(int64_t region) {
+    Region* r = (Region*)region;
+    close_resources(r);
+    if (!r->chunk) { r->cur = r->first; return; }
+    while (r->chunk->older) { Link* l = r->chunk->older; r->chunk->older = l->older; chunk_free(l); }
+    r->cur = (int64_t)(r->chunk + 1); r->total = r->chunk->a + (r->total & 1);
+}
+F void append(Link** to, Link* more) { while (*to) to = &(*to)->older; *to = more; }
+F void x_rt_region_join(int64_t parent, int64_t child) {
+    Region *p = (Region*)parent, *c = (Region*)child;
+    Entry** last = &c->fins;
+    for (; *last; last = &(*last)->older) (*last)->region = p;
+    *last = p->fins; p->fins = c->fins;
+    if (p->chunk) append(&p->chunk, c->chunk); else { p->chunk = c->chunk; p->cur = c->cur; p->end = c->end; }
+    int64_t mark = c->total & 1;
+    p->total += c->total - mark;
+    memset(c, 0, sizeof *c);
+    c->total = mark;
+}
+F void x_rt_region_hand(int64_t to, int64_t from) { x_rt_region_join(to, from); }
+F void x_rt_region_give(int64_t region, int64_t p, int64_t size) {
+    Region* r = (Region*)region;
+    size = (size + 15) & -16;
+    if (p + size == r->cur) r->cur = p; else memset((void*)p, 0xDD, (size_t)size);
+}
+F int64_t x_rt_region_grow(int64_t region, int64_t p, int64_t old, int64_t size) {
+    Region* r = (Region*)region;
+    old = (old + 15) & -16;
+    if (size > 1LL << 47) return x_rt_region_more(region, size, 16);
+    size = (size + 15) & -16;
+    if (old && size <= old) { x_rt_region_give(region, p + size, old - size); return p; }
+    if (old && p + old == r->cur && size <= r->end - p) { r->cur = p + size; return p; }
+    int64_t to = r->cur;
+    if (to && size <= r->end - to) r->cur = to + size; else to = x_rt_region_more(region, size, 16);
+    if (old) { memcpy((void*)to, (void*)p, (size_t)old); x_rt_region_give(region, p, old); }
+    return to;
+}
+"""
+
+pub fn translate(texts: [str]) -> String ! Error {
+    mut bodies = List<String>()
+    mut structs = Map<String, List<String>>()
+    let r_pat = re(r"\bR_(\w+)")
+    for (n, text) in texts.enumerate() {
+        mut reader = Reader.new(text)?
+        let m = reader.parse_module()?
+        mut w = Writer.new(m, f"m{n}_")
+        let body = w.emit_module()?
+        for mch in r_pat.find_all(body) {
+            if let Some(name) = mch.groups[0] {
+                if name == "none" {
+                    structs[name] = []
+                } else {
+                    mut ts = List<String>()
+                    for part in name.split("_") { ts.push(part) }
+                    structs[name] = ts
+                }
+            }
+        }
+        bodies.push(body)
+    }
+    mut out = List<String>()
+    out.push(PRELUDE)
+    mut snames = List<String>()
+    for (name, _) in structs { snames.push(name) }
+    snames.sort()
+    for name in snames {
+        let types = structs[name]
+        mut fields = List<String>()
+        for (i, t) in types.enumerate() {
+            fields.push(f"{ctype(t)?} r{i};")
+        }
+        let fstr = if fields.is_empty() { "char none;" } else { fields.join(" ") }
+        out.push(f"typedef struct {{ {fstr} }} R_{name};")
+    }
+    for b in bodies { out.push(b) }
+    mut runners = List<String>()
+    for n in 0..texts.len() { runners.push(f"m{n}_run") }
+    out.push(f"int main(int argc, char** argv) {{\n  static void (*const run[])(void) = {{{runners.join(", ")}}};\n  int n = argc > 1 ? atoi(argv[1]) : 0;\n  if (n < 0 || n >= (int)(sizeof run / sizeof *run)) return 2;\n  run[n]();\n  return 0;\n}}")
+    Ok(f"{out.join("\n")}\n")
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: rir2c.rush FILE.rir...")
+        exit(2)
+    }
+    mut texts = List<String>()
+    for f in args {
+        texts.push(fs.read_text(f)?)
+    }
+    print(translate(texts)?, end: "")
+}

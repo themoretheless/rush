@@ -1,0 +1,195 @@
+//! check.rush [write]: types of bodies: programs of tests/check/cases with the small library of tests/check/lib.
+//! The first line of a program says what is compared: `//! -t` the annotated tree, `//! -f` the text after safe repairs,
+//! `//!` the messages. `write` writes the expected results anew.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/check/cases")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn build_custom(root: str, out: str, files: [String], nodbg: bool) -> bool ! Error {
+    let rush = path.join(root, "build/rush")
+    mut args: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "custom", out]
+    if nodbg { args.push("--nodbg") }
+    args.push("--")
+    for f in files { args.push(f) }
+    let r = proc.run(rush, args, dir: root, check: false)?
+    if r.status != 0 {
+        eprint(r.stdout + r.stderr, end: "")
+        return Ok(false)
+    }
+    Ok(true)
+}
+
+fn front_files(root: str) -> List<String> ! Error {
+    mut files: List<String> = [
+        "compiler/base.r", "compiler/ast.r", "compiler/types.r", "compiler/prog.r", "compiler/tokens.r",
+        "compiler/decfloat.r", "compiler/lex.r", "compiler/words.r", "compiler/foreign.r",
+        "compiler/foreign_expr.r", "compiler/foreign_text.r", "compiler/foreign_item.r",
+        "compiler/parse.r", "compiler/parse_type.r", "compiler/parse_expr.r", "compiler/parse_stmt.r",
+        "compiler/parse_item.r", "compiler/decl.r", "compiler/decl_sig.r", "compiler/decl_near.r",
+        "compiler/decl_impl.r", "compiler/infer.r", "compiler/decl_need.r", "compiler/decl_item.r",
+        "compiler/scan.r", "compiler/format.r", "compiler/format_expr.r", "compiler/format_type.r",
+        "compiler/format_item.r", "compiler/json.r", "compiler/diag.r",
+    ]
+    mut entries = fs.read_dir(path.join(root, "compiler"))?
+    entries.sort_by(|a, b| a.name < b.name)
+    for e in entries {
+        if !e.is_dir && e.name.starts_with("check") && e.name.ends_with(".r") && e.name != "checktest.r" {
+            files.push(f"compiler/{e.name}")
+        }
+    }
+    Ok(files)
+}
+
+fn find_rush_under(root_dir: str, prefix: str) -> List<String> ! Error {
+    mut out = List<String>()
+    for e in fs.walk(root_dir, skip: [])? {
+        if !e.is_dir && e.name.ends_with(".rush") {
+            let rel = e.path.strip_prefix(prefix) ?? e.path
+            out.push(rel)
+        }
+    }
+    out.sort()
+    Ok(out)
+}
+
+fn show_diff(a: str, b: str, limit: int) {
+    let al = a.split('\n')
+    let bl = b.split('\n')
+    let mx = al.len().max(bl.len())
+    mut shown = 0
+    for i in 0..mx {
+        let av = if i < al.len() { al[i] } else { "" }
+        let bv = if i < bl.len() { bl[i] } else { "" }
+        if av != bv {
+            print(f"  line {i + 1}: - {av}")
+            print(f"  line {i + 1}: + {bv}")
+            shown += 1
+            if shown >= limit { break }
+        }
+    }
+}
+
+fn first_how(text: str) -> List<String> {
+    let line = match text.find('\n') {
+        Some(i) => text[..i]
+        None => text
+    }
+    let out = List<String>()
+    if !line.starts_with("//!") { return out }
+    let rest = line[3..].trim()
+    mut res = List<String>()
+    for w in rest.split_whitespace() {
+        res.push(w)
+    }
+    res
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let args = env.args()
+    let write_mode = !args.is_empty() && args[0] == "write"
+    fs.create_dir(path.join(root, "build"))?
+    let front = front_files(root)?
+    mut ct_files = front
+    ct_files.push("compiler/checktest.r")
+    if !build_custom(root, "build/checktest", ct_files, false)? { exit(1) }
+
+    let lib_dir = path.join(root, "tests/check/lib")
+    let lib_prefix = if lib_dir.ends_with("/") { lib_dir } else { lib_dir + "/" }
+    let lib_files = find_rush_under(path.join(lib_dir, "std"), lib_prefix)?
+    let checktest = path.join(root, "build/checktest")
+    let checktest_dbg = path.join(root, "build/checktest.dbg")
+
+    mut bad = 0
+    mut count = 0
+    mut lib_args: List<str> = ["-l"]
+    for lf in lib_files { lib_args.push(lf) }
+    let lr = proc.run(checktest, lib_args, dir: lib_dir, check: false)?
+    let lout = lr.stdout + lr.stderr
+    if !lout.is_empty() {
+        let lines = lout.split('\n')
+        for i in 0..lines.len().min(5) { print(lines[i]) }
+        bad += 1
+    }
+
+    let cases_dir = path.join(root, "tests/check/cases")
+    mut case_names = List<String>()
+    for e in fs.read_dir(cases_dir)? {
+        if !e.is_dir && e.name.ends_with(".rush") { case_names.push(e.name) }
+    }
+    case_names.sort()
+    for cn in case_names {
+        let t = path.join(cases_dir, cn)
+        let want_p = t[..t.len() - 5] + ".out"
+        let how = first_how(fs.read_text(t)?)
+        mut cargs = List<str>()
+        for h in how { cargs.push(h) }
+        for lf in lib_files { cargs.push(lf) }
+        cargs.push(t)
+        let ra = proc.run(checktest, cargs, dir: lib_dir, check: false)?
+        let rb = proc.run(checktest_dbg, cargs, dir: lib_dir, check: false)?
+        let a = ra.stdout + ra.stderr
+        let b = rb.stdout + rb.stderr
+        if write_mode { fs.write_text(want_p, a)? }
+        count += 1
+        if a != b {
+            print(f"../cases/{cn}: the two builds differ")
+            show_diff(a, b, 5)
+            bad += 1
+        }
+        let want = if fs.exists(want_p) { fs.read_text(want_p)? } else { "" }
+        if a.is_empty() || a != want {
+            print(f"../cases/{cn}: other result")
+            show_diff(a, want, 10)
+            bad += 1
+        }
+    }
+
+    mut bf_files = front
+    bf_files.push("compiler/damage.r")
+    bf_files.push("compiler/bodyfuzz.r")
+    if !build_custom(root, "build/bodyfuzz", bf_files, true)? { exit(1) }
+    let bodyfuzz = path.join(root, "build/bodyfuzz")
+    let re_strip = Regex.new("^[^ ]*cases/")?
+    mut rep_lines = List<String>()
+    for cn in case_names {
+        let t = path.join(cases_dir, cn)
+        mut bargs: List<str> = ["repairs"]
+        for lf in lib_files { bargs.push(lf) }
+        bargs.push(t)
+        let rr = proc.run(bodyfuzz, bargs, dir: lib_dir, check: false)?
+        for l in (rr.stdout + rr.stderr).split('\n') {
+            if l.is_empty() || l.contains("repairs tried") { continue }
+            rep_lines.push(re_strip.replace_all(l, ""))
+        }
+    }
+    let got_rep = if rep_lines.is_empty() { "" } else { rep_lines.join("\n") + "\n" }
+    let want_rep_p = path.join(root, "tests/check/repairs.txt")
+    let want_rep = if fs.exists(want_rep_p) { fs.read_text(want_rep_p)? } else { "" }
+    if got_rep != want_rep {
+        print("repairs: other result")
+        show_diff(got_rep, want_rep, 10)
+        if write_mode { fs.write_text(want_rep_p, got_rep)? }
+        bad += 1
+    }
+    if bad == 0 {
+        print(f"check: {count} programs ok")
+    } else {
+        print(f"check: {bad} failures")
+        exit(1)
+    }
+}

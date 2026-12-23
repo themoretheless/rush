@@ -1,0 +1,196 @@
+//! compiled.rush RUSH [tests|examples] [MODULE...]   the tests inside of the modules and the examples of their documentation as machine code.
+
+const MINE: [str] = ["path", "civil", "time", "fs", "term", "env", "proc", "entropy", "log", "net", "wire", "http", "sql", "door"]
+
+struct ExampleItem {
+    name: String
+    line: int
+    text: String?
+}
+
+fn find_root() -> String {
+    let cwd = env.current_dir()
+    if fs.is_dir(path.join(cwd, "std")) && fs.is_dir(path.join(cwd, "tests/sys")) { return cwd }
+    if fs.is_file(path.join(cwd, "compiled.rush")) { return path.parent(path.parent(cwd)) }
+    cwd
+}
+
+fn rel_of(name: str) -> str {
+    match name {
+        "duration" => "core/duration"
+        "wire" => "http/wire"
+        _ => name
+    }
+}
+
+fn read_examples(file_path: str) -> List<ExampleItem> ! Error {
+    let content = fs.read_text(file_path)?
+    let owner_rx = Regex.new(r"^(?:pub )?(?:struct|enum) (\w+)|^impl(?:<.*?>)? (?:\w+(?:<.*?>)? for )?(\w+)|^(?:pub )?trait (\w+)")?
+    let attr_rx = Regex.new(r"^(?:@\w+(?:\([^)]*\))? )+")?
+    let decl_rx = Regex.new(r"^pub (?:fn|struct|enum) (\w+)")?
+    let trait_fn_rx = Regex.new(r"^fn (\w+).*\{")?
+    mut out: List<ExampleItem> = []
+    mut doc: List<(int, String)> = []
+    mut cur_lines: List<String>? = None
+    mut cur_start = 0
+    mut owner = ""
+    mut is_trait = false
+    for (idx, l) in content.split("\n").enumerate() {
+        let line_no = idx + 1
+        let s = l.trim()
+        if let Some(m) = owner_rx.find(l) {
+            let nm = m.groups[0] ?? m.groups[1] ?? m.groups[2] ?? ""
+            owner = f"{nm}."
+            is_trait = m.groups[2].is_some()
+        }
+        if l.starts_with("}") {
+            owner = ""
+            is_trait = false
+        }
+        if s.starts_with("///") {
+            let after = s[3..]
+            let t = if after.starts_with(" ") { after[1..] } else { after }
+            if t.trim() == "```" {
+                match cur_lines {
+                    None => { cur_lines = Some([]); cur_start = line_no + 1 }
+                    Some(lines) => { doc.push((cur_start, lines.join("\n"))); cur_lines = None }
+                }
+            } else if let Some(lines) = cur_lines {
+                mut next = lines
+                next.push(t)
+                cur_lines = Some(next)
+            }
+            continue
+        }
+        mut l_eff = l
+        mut s_eff = s
+        if let Some(cm) = attr_rx.find(s) {
+            let rest = s[cm.end..]
+            if rest.starts_with("pub ") {
+                if let Some(pos) = l.find(cm.text) {
+                    l_eff = l[0..pos] + l[(pos + cm.end)..]
+                }
+                s_eff = rest
+            }
+        }
+        let gm = if decl_rx.find(s_eff).is_some() { decl_rx.find(s_eff) } else if is_trait { trait_fn_rx.find(s_eff) } else { None }
+        if let Some(m) = gm {
+            let raw_nm = m.groups[0] ?? ""
+            let nm = if s_eff.starts_with("pub struct") || s_eff.starts_with("pub enum") || l_eff.starts_with("pub fn") { raw_nm } else { f"{owner}{raw_nm}" }
+            if !doc.is_empty() {
+                for (a, b) in doc { out.push(ExampleItem(nm, a, Some(b))) }
+            } else if s_eff.contains("fn ") {
+                out.push(ExampleItem(nm, line_no, None))
+            }
+        }
+        if !s_eff.is_empty() && !s_eff.starts_with("@") { doc = [] }
+    }
+    out
+}
+
+fn copy_tree(src: str, dst: str) ! Error {
+    fs.create_dir(dst)?
+    for entry in fs.read_dir(src)? {
+        let target = path.join(dst, entry.name)
+        if entry.is_dir {
+            copy_tree(entry.path, target)?
+        } else {
+            fs.copy(entry.path, target)?
+        }
+    }
+}
+
+fn run_code(rush: str, std_dir: str, text: str, lines_most: int) -> (bool, String) {
+    let base_tmp = env.get("TMPDIR") ?? "/tmp"
+    let d = path.join(base_tmp, f"rush-run-{time.now().unix()}")
+    if fs.create_dir(d).is_err() { return (false, "cannot make temp dir") }
+    let f = path.join(d, "example.rush")
+    if fs.write_text(f, text).is_err() {
+        let _ = fs.remove(d, all: true)
+        return (false, "cannot write example")
+    }
+    let script = "RUSH_MEMORY_MB=1024 nice -n 10 \"$0\" build $RUSH_HOW --std \"$1\" -o program \"$2\" && exec ./program"
+    let res = proc.run("sh", ["-c", script, rush, std_dir, f], dir: d, timeout: Duration.from_secs(60), check: false)
+    let _ = fs.remove(d, all: true)
+    let (ok, said) = match res {
+        Ok(o) => (o.status == 0, o.stdout + o.stderr)
+        Err(e) => (false, f"{e}")
+    }
+    mut kept: List<String> = []
+    for line in said.split("\n") {
+        if !line.trim().is_empty() && !line.starts_with("note[") {
+            kept.push(line)
+            if kept.len() >= lines_most { break }
+        }
+    }
+    (ok, kept.join("\n    "))
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let args = env.args()
+    if args.is_empty() { return Err("usage: compiled.rush RUSH [tests|examples] [MODULE...]") }
+    let rush = path.join(env.current_dir(), args[0])
+    let rush_abs = if path.is_absolute(args[0]) { args[0] } else { rush }
+    let what = if args.len() > 1 { args[1] } else { "tests" }
+    let lines_most = int.parse(env.get("LINES_MOST") ?? "6") ?? 6
+    mut mods: List<String> = []
+    if args.len() > 2 {
+        for i in 2..args.len() { mods.push(args[i]) }
+    } else {
+        for m in MINE { mods.push(m) }
+    }
+    let test_rx = Regex.new(r"^test \x22(.*)\x22 \{")?
+    mut count = 0
+    mut bad = 0
+    for m in mods {
+        if what == "tests" {
+            let base_tmp = env.get("TMPDIR") ?? "/tmp"
+            let top = path.join(base_tmp, f"rush-std-{time.now().unix()}")
+            let std_dir = path.join(top, "std")
+            copy_tree(path.join(root, "std"), std_dir)?
+            let f = path.join(std_dir, f"{rel_of(m)}.rush")
+            let text = fs.read_text(f)?
+            mut names: List<String> = []
+            mut out_lines: List<String> = []
+            mut inside = false
+            for l in text.split("\n") {
+                if let Some(gm) = test_rx.find(l) {
+                    names.push(gm.groups[0] ?? "")
+                    out_lines.push(f"pub fn sys_test_{names.len()}() ! Error {{")
+                    inside = true
+                } else if inside && l == "}" {
+                    out_lines.push("    Ok(())\n}")
+                    inside = false
+                } else {
+                    out_lines.push(l)
+                }
+            }
+            fs.write_text(f, out_lines.join("\n"))?
+            let module = if m == "wire" { "http.wire" } else { m }
+            for (idx, n) in names.enumerate() {
+                let (ok, said) = run_code(rush_abs, std_dir, f"fn main() ! Error {{ {module}.sys_test_{idx + 1}()? }}\n", lines_most)
+                count += 1
+                if !ok {
+                    bad += 1
+                    print(f"{m}: {n}\n    {said}")
+                }
+            }
+            let _ = fs.remove(top, all: true)
+        } else {
+            let std_dir = path.join(root, "std")
+            for item in read_examples(path.join(std_dir, f"{rel_of(m)}.rush"))? {
+                if let Some(t) = item.text {
+                    let (ok, said) = run_code(rush_abs, std_dir, t + "\n", lines_most)
+                    count += 1
+                    if !ok {
+                        bad += 1
+                        print(f"{m}: {item.name}\n    {said}")
+                    }
+                }
+            }
+        }
+    }
+    print(f"{what} as machine code: {count} ran, {bad} failed")
+    if bad > 0 { return Err(f"{bad} failed") }
+}

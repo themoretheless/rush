@@ -1,0 +1,292 @@
+//! consts_random.rush SEED N: a program with N random expressions, each computed as a constant
+//! and by the running program from arguments. It prints the number of every expression whose
+//! two values differ, then -1.
+
+struct RandGen {
+    state: u64,
+    args: List<(String, String)>,
+}
+
+impl RandGen {
+    fn new(seed: int) -> RandGen {
+        mut s = u64.wrapping(seed) +% 0x9e3779b97f4a7c15
+        s = (s ^ (s >> 30)) *% 0xbf58476d1ce4e5b9
+        s = (s ^ (s >> 27)) *% 0x94d049bb133111eb
+        RandGen(state: s ^ (s >> 31), args: List<(String, String)>())
+    }
+
+    fn next_u64(mut self) -> u64 {
+        self.state = self.state +% 0x9e3779b97f4a7c15
+        mut z = self.state
+        z = (z ^ (z >> 30)) *% 0xbf58476d1ce4e5b9
+        z = (z ^ (z >> 27)) *% 0x94d049bb133111eb
+        z ^ (z >> 31)
+    }
+
+    fn randrange(mut self, n: int) -> int {
+        if n <= 1 { return 0 }
+        int(self.next_u64() % u64(n))
+    }
+
+    fn randint(mut self, lo: int, hi: int) -> int {
+        lo + self.randrange(hi - lo + 1)
+    }
+
+    fn rand_unit(mut self) -> f64 {
+        f64(self.next_u64() >> 11) / 9007199254740992.0
+    }
+
+    fn pick(mut self, xs: [str]) -> String {
+        xs[self.randrange(xs.len())].to_string()
+    }
+
+    fn number(mut self, t: str) -> String {
+        let choices: List<String> = match t {
+            "u8" => ["0", "1", "2", "3", "7", "0", "255", "254", f"{self.randrange(256)}", f"{self.randrange(101)}"]
+            "i16" => ["0", "1", "2", "3", "7", "-32767", "32767", "32766", f"{self.randint(-32767, 32767)}", f"{self.randint(-100, 100)}"]
+            "i32" => ["0", "1", "2", "3", "7", "-2147483647", "2147483647", "2147483646", f"{self.randint(-2147483647, 2147483647)}", f"{self.randint(-100, 100)}"]
+            "u32" => ["0", "1", "2", "3", "7", "0", "4294967295", "4294967294", f"{self.next_u64() & 0xffff_ffff}", f"{self.randrange(101)}"]
+            "u64" => ["0", "1", "2", "3", "7", "0", "18446744073709551615", "18446744073709551614", f"{self.next_u64()}", f"{self.randrange(101)}"]
+            _ => ["0", "1", "2", "3", "7", "-9223372036854775807", "9223372036854775807", "9223372036854775806", f"{int.from_bits(self.next_u64())}", f"{self.randint(-100, 100)}"]
+        }
+        mut v = choices[self.randrange(choices.len())]
+        if t == "int" && v == "-9223372036854775808" { v = "-9223372036854775807" }
+        if t != "int" { f"{t}({v})" } else if v.starts_with("-") { f"({v})" } else { v }
+    }
+
+    fn value(mut self, t: str) -> String {
+        if t == "int" || t == "u8" || t == "i16" || t == "i32" || t == "u32" || t == "u64" {
+            return self.number(t)
+        }
+        if t == "bool" { return self.pick(["true", "false"]) }
+        if t == "f64" {
+            let fs = ["0.0", "1.5", "-2.25", "1e300", "0.1", f"{f64(self.randint(-1000, 1000)) / 8.0}"]
+            let s = fs[self.randrange(fs.len())]
+            return "(" + s.replace("-", "0.0 - ") + ")"
+        }
+        if t == "str" {
+            let chars = ["a", "b", "c", "x", "y", "z", " ", "0", "9", "é"]
+            let ln = self.randrange(10)
+            mut out = "\""
+            for _ in 0..ln { out += chars[self.randrange(chars.len())] }
+            return out + "\""
+        }
+        if t == "[int]" {
+            return f"list3({self.number("int")}, {self.number("int")}, {self.number("int")})"
+        }
+        if t == "P" {
+            return f"P(a: {self.number("int")}, b: {self.number("u8")}, c: {self.value("str")})"
+        }
+        if t == "E" {
+            let k = self.randrange(4)
+            if k == 0 { return "E.A" }
+            if k == 1 { return f"E.B({self.number("i32")})" }
+            if k == 2 { return f"E.C({self.value("str")}, {self.value("f64")})" }
+            return f"E.D({self.value("P")})"
+        }
+        if self.randrange(2) == 0 { "none()" } else { f"some({self.number("int")})" }
+    }
+
+    fn leaf(mut self, t: str) -> String {
+        let v = self.value(t)
+        let idx = self.args.len()
+        self.args.push((t.to_string(), v))
+        f"x{idx}"
+    }
+
+    fn expr(mut self, t: str, d: int) -> String {
+        if d == 0 || self.rand_unit() < 0.15 { return self.leaf(t) }
+        let is_int_ty = t == "int" || t == "u8" || t == "i16" || t == "i32" || t == "u32" || t == "u64"
+        let n_forms = if is_int_ty {
+            if t == "int" { 12 } else { 5 }
+        } else if t == "bool" {
+            6
+        } else if t == "f64" {
+            4
+        } else if t == "str" {
+            4
+        } else if t == "[int]" {
+            3
+        } else if t == "P" {
+            2
+        } else if t == "E" {
+            4
+        } else {
+            2
+        }
+        let k = self.randrange(n_forms)
+        if k == 0 {
+            let c = self.expr("bool", d - 1)
+            let a = self.expr(t, d - 1)
+            let b = self.expr(t, d - 1)
+            return f"(if {c} {{ {a} }} else {{ {b} }})"
+        }
+        if is_int_ty {
+            if k == 1 {
+                let op = self.pick(["+%", "-%", "*%"])
+                let a = self.expr(t, d - 1)
+                let b = self.expr(t, d - 1)
+                return f"({a} {op} {b})"
+            }
+            if k == 2 {
+                let op = self.pick(["&", "|", "^"])
+                let a = self.expr(t, d - 1)
+                let b = self.expr(t, d - 1)
+                return f"({a} {op} {b})"
+            }
+            if k == 3 {
+                let a = self.expr(t, d - 1)
+                let sh = self.randrange(8)
+                return f"({a} >> {sh})"
+            }
+            if k == 4 {
+                let a = self.expr(t, d - 1)
+                let b = self.expr(t, d - 1)
+                return f"over_{t}({a}, {b})"
+            }
+            if k == 5 { return f"{self.expr("str", d - 1)}.len()" }
+            if k == 6 {
+                let xs = self.expr("[int]", d - 1)
+                let idx = self.expr("int", d - 1)
+                return f"at({xs}, {idx})"
+            }
+            if k == 7 { return f"{self.expr("P", d - 1)}.a" }
+            if k == 8 { return f"int({self.expr("P", d - 1)}.b)" }
+            if k == 9 { return f"weigh({self.expr("E", d - 1)})" }
+            if k == 10 {
+                let a = self.expr("int?", d - 1)
+                let b = self.expr("int", d - 1)
+                return f"({a} ?? {b})"
+            }
+            let src_t = self.pick(["u8", "i16", "i32", "u32"])
+            return f"int({self.expr(src_t, d - 1)})"
+        }
+        if t == "bool" {
+            if k == 1 {
+                let u = self.pick(["int", "u8", "i16", "i32", "u32", "u64", "f64", "str", "bool", "[int]"])
+                let a = self.expr(u, d - 1)
+                let b = self.expr(u, d - 1)
+                return f"({a} == {b})"
+            }
+            if k == 2 {
+                let a = self.expr("int", d - 1)
+                let b = self.expr("int", d - 1)
+                return f"({a} < {b})"
+            }
+            if k == 3 {
+                let a = self.expr("bool", d - 1)
+                let b = self.expr("bool", d - 1)
+                return f"({a} && {b})"
+            }
+            if k == 4 { return f"!{self.expr("bool", d - 1)}" }
+            return f"({self.expr("E", d - 1)} is B(_))"
+        }
+        if t == "f64" {
+            if k == 1 {
+                let op = self.pick(["+", "-", "*", "/"])
+                let a = self.expr("f64", d - 1)
+                let b = self.expr("f64", d - 1)
+                return f"({a} {op} {b})"
+            }
+            if k == 2 { return f"f64({self.expr("i32", d - 1)})" }
+            return f"{self.expr("f64", d - 1)}.abs()"
+        }
+        if t == "str" {
+            if k == 1 {
+                let a = self.expr("str", d - 1)
+                let b = self.expr("str", d - 1)
+                return f"({a} + {b})"
+            }
+            if k == 2 { return f"{self.expr("P", d - 1)}.c" }
+            return f"f\"{{{self.expr("int", d - 1)}}}\""
+        }
+        if t == "[int]" {
+            if k == 1 {
+                let a = self.expr("int", d - 1)
+                let b = self.expr("int", d - 1)
+                let c = self.expr("int", d - 1)
+                return f"list3({a}, {b}, {c})"
+            }
+            let xs = self.expr("[int]", d - 1)
+            let x = self.expr("int", d - 1)
+            return f"grown({xs}, {x})"
+        }
+        if t == "P" {
+            let a = self.expr("int", d - 1)
+            let b = self.expr("u8", d - 1)
+            let c = self.expr("str", d - 1)
+            return f"P(a: {a}, b: {b}, c: {c})"
+        }
+        if t == "E" {
+            if k == 1 { return f"E.B({self.expr("i32", d - 1)})" }
+            if k == 2 {
+                let s = self.expr("str", d - 1)
+                let f = self.expr("f64", d - 1)
+                return f"E.C({s}, {f})"
+            }
+            return f"E.D({self.expr("P", d - 1)})"
+        }
+        f"some({self.expr("int", d - 1)})"
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 {
+        eprint("usage: consts_random.rush SEED N")
+        exit(2)
+    }
+    let seed = int.parse(args[0])?
+    let n = int.parse(args[1])?
+    let types: [str] = ["int", "u8", "i16", "i32", "u32", "u64", "bool", "f64", "str", "[int]", "P", "E", "int?"]
+    let ints: [str] = ["int", "u8", "i16", "i32", "u32", "u64"]
+
+    print("struct P { a: int, b: u8, c: str }")
+    print("enum E { A, B(i32), C(str, f64), D(P) }")
+    print("fn list3(a: int, b: int, c: int) -> [int] { mut l = List<int>(); l.push(a); l.push(b); l.push(c); l }")
+    print("fn grown(xs: [int], x: int) -> [int] { mut l = List<int>(); for y in xs { l.push(y) }; l.push(x); l }")
+    print("fn at(xs: [int], i: int) -> int { xs[(i & 255) % xs.len()] }")
+    print("fn some(x: int) -> int? { Some(x) }")
+    print("fn none() -> int? { None }")
+    print("fn weigh(e: E) -> int { match e { A => 1, B(n) => int(n), C(s, f) => s.len() + if f < 1.0 { 7 } else { 9 }, D(p) => p.a ^ p.c.len() } }")
+    for t in ints {
+        print(f"fn over_{t}(a: {t}, b: {t}) -> {t} {{ if b < 2 {{ a }} else {{ a / b }} }}")
+    }
+    print("fn same_P(a: P, b: P) -> bool { a.a == b.a && a.b == b.b && a.c == b.c }")
+    print("fn bits(x: f64) -> bool { x == x }")
+    print("fn same_f(a: f64, b: f64) -> bool { if bits(a) { a == b } else { !bits(b) } }")
+    print("fn same_E(a: E, b: E) -> bool { match a { A => b is A, B(n) => match b { B(m) => n == m, _ => false }, C(s, f) => match b { C(t, g) => s == t && same_f(f, g), _ => false }, D(p) => match b { D(q) => same_P(p, q), _ => false } } }")
+    print("fn same_runs(a: [int], b: [int]) -> bool { if a.len() != b.len() { return false }; for i in 0..a.len() { if a[i] != b[i] { return false } }; true }")
+
+    mut rng = RandGen.new(seed)
+    for i in 0..n {
+        let t = types[rng.randrange(types.len())]
+        rng.args = List<(String, String)>()
+        let x = rng.expr(t, rng.randint(1, 4))
+        mut pparts = List<String>()
+        mut aparts = List<String>()
+        for k in 0..rng.args.len() {
+            let (u, v) = rng.args[k]
+            pparts.push(f"x{k}: {u}")
+            aparts.push(v)
+        }
+        let params = pparts.join(", ")
+        let call_args = aparts.join(", ")
+        print(f"fn f{i}({params}) -> {t} {{ {x} }}")
+        print(f"const C{i}: {t} = f{i}({call_args})")
+        let same = match t {
+            "P" => f"same_P(C{i}, r)"
+            "E" => f"same_E(C{i}, r)"
+            "f64" => f"same_f(C{i}, r)"
+            "[int]" => f"same_runs(C{i}, r)"
+            "int?" => f"(C{i} ?? 77) == (r ?? 77)"
+            _ => f"C{i} == r"
+        }
+        print(f"fn t{i}() {{ let r = f{i}({call_args}); if !({same}) {{ out({i}) }} }}")
+    }
+    print("fn main() -> int {")
+    for i in 0..n { print(f"    t{i}()") }
+    print("    out(-1)")
+    print("    0")
+    print("}")
+}

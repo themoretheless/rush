@@ -1,0 +1,73 @@
+//! window.rush [show]: the module window: runtime/arm64/window.S with a hidden window and events
+//! made by the test, pictures painted into a texture, and std/window.rush in memory and as an executable.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_file(path.join(d, "tests/window_hidden.rush")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let o_dir = path.join(root, "build/window")
+    let raw_rush = env.get("RUSH") ?? "build/rush"
+    let rush = if path.is_absolute(raw_rush) { raw_rush } else { path.join(root, raw_rush) }
+    let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
+    fs.create_dir(o_dir)?
+
+    let br = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(root, "tests/gpu/build.rush"), o_dir, "window"], dir: root, check: false)?
+    fs.write_text(path.join(o_dir, "build.log"), br.stdout + br.stderr)?
+    if br.status != 0 {
+        print("window: does not build")
+        exit(1)
+    }
+
+    let win_exe = path.join(o_dir, "window")
+    let args = env.args()
+    if !args.is_empty() && args[0] == "show" {
+        let sr = proc.run(win_exe, ["show"], dir: root, check: false)?
+        print(sr.stdout + sr.stderr, end: "")
+        exit(sr.status)
+    }
+
+    mut bad = 0
+    match proc.run(win_exe, [], dir: root, timeout: Duration.from_secs(60), check: false) {
+        Ok(r) => {
+            fs.write_text(path.join(o_dir, "runtime.txt"), r.stdout + r.stderr)?
+            if r.status != 0 { bad += 1; print("FAILED runtime") }
+        }
+        Err(_) => { bad += 1; print("FAILED runtime") }
+    }
+
+    if fs.is_file(rush) {
+        let lib_dir = path.join(o_dir, "lib")
+        _ = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "library-folder", lib_dir], dir: root, check: false)?
+        let hidden_src = path.join(root, "tests/window_hidden.rush")
+        let hidden_exe = path.join(o_dir, "hidden")
+        let r1 = proc.run("env", [f"RUSH_MEMORY_MB={mem}", "RUSH_WINDOW=hidden", rush, "--std", lib_dir, hidden_src], dir: root, timeout: Duration.from_secs(60), check: false)?
+        let r2 = proc.run("env", [f"RUSH_MEMORY_MB={mem}", rush, "build", "--std", lib_dir, hidden_src, "-o", hidden_exe], dir: root, check: false)?
+        let r3 = proc.run("env", [f"RUSH_MEMORY_MB={mem}", "RUSH_WINDOW=hidden", hidden_exe], dir: root, timeout: Duration.from_secs(60), check: false)?
+        let mtxt = r1.stdout + r1.stderr + r2.stdout + r2.stderr + r3.stdout + r3.stderr
+        fs.write_text(path.join(o_dir, "module.txt"), mtxt)?
+        mut wins = 0
+        for l in mtxt.split('\n') {
+            if l == "window" { wins += 1 }
+        }
+        if wins != 2 { bad += 1; print("FAILED module") }
+    } else {
+        print(f"window: no compiler at {raw_rush}, the module is not tested")
+    }
+    print(f"window: {2 - bad} passed, {bad} failed")
+    if bad > 0 { exit(1) }
+}

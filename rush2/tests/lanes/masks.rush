@@ -1,0 +1,199 @@
+//! masks.rush FIRST COUNT: random operations on masks and other lanes that are cut and extended, with and without the optimiser.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "build")) && fs.is_dir(path.join(d, "tests/lanes")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn rand_idx(mut rng: Rng, n: int) -> int {
+    int(rng.u64() % u64(n))
+}
+
+struct Gen {
+    rng: Rng,
+    o: List<String>,
+    live: List<String>,
+    n: int,
+}
+
+impl Gen {
+    fn op(mut self, text: str) -> String {
+        self.n += 1
+        let name = f"%{self.n}"
+        self.o.push(f"  {name} = {text}")
+        name
+    }
+
+    fn shape(k: int) -> str {
+        let shapes: [str] = ["16b", "8h", "4s", "2d"]
+        shapes[k]
+    }
+
+    fn leaf(mut self, k_in: int) -> String {
+        mut k = k_in
+        let x = self.live[rand_idx(mut self.rng, 4)]
+        let y = self.live[rand_idx(mut self.rng, 4)]
+        if self.rng.f64() < 0.2 { return x }
+        if self.rng.f64() < 0.2 { k = rand_idx(mut self.rng, 4) }
+        let int_ops: [str] = ["vcmgt", "vcmhs", "vcmeq", "vcmge", "vcmhi"]
+        let all_ops: [str] = ["vcmgt", "vcmhs", "vcmeq", "vcmge", "vcmhi", "vfcmgt", "vfcmge", "vfcmeq"]
+        let name = if k > 1 {
+            all_ops[rand_idx(mut self.rng, all_ops.len())]
+        } else {
+            int_ops[rand_idx(mut self.rng, int_ops.len())]
+        }
+        self.op(f"{name}.v.{Gen.shape(k)} {x}, {y}")
+    }
+
+    fn lanes(mut self, k: int, depth: int) -> String {
+        let x = self.rng.f64()
+        if depth == 0 || x < 0.15 { return self.leaf(k) }
+        if x < 0.5 {
+            let ops: [str] = ["vand", "vand", "vor", "vxor"]
+            let nm = ops[rand_idx(mut self.rng, ops.len())]
+            let a = self.lanes(k, depth - 1)
+            let b = self.lanes(k, depth - 1)
+            return self.op(f"{nm}.v.16b {a}, {b}")
+        }
+        if x < 0.65 {
+            let a = self.lanes(k, depth - 1)
+            return self.op(f"vnot.v.16b {a}")
+        }
+        if x < 0.85 && k < 3 {
+            let low = self.lanes(k + 1, depth - 1)
+            let tail = if self.rng.f64() < 0.5 {
+                ", none"
+            } else {
+                let hi = self.lanes(k + 1, depth - 1)
+                f", {hi}"
+            }
+            return self.op(f"vxtn.v.{Gen.shape(k)} {low}{tail}")
+        }
+        if k > 0 {
+            let a = self.lanes(k - 1, depth - 1)
+            let parts: [int] = [0, 0, 1]
+            let part = parts[rand_idx(mut self.rng, parts.len())]
+            return self.op(f"vsxtl.v.{Gen.shape(k - 1)} {a}, {part}")
+        }
+        self.leaf(k)
+    }
+}
+
+fn program(seed: int) -> String {
+    mut g = Gen(rng: Rng(seed: seed), o: [], live: [], n: 2)
+    for i in 0..4 {
+        let v = g.op(f"load.v %0[{16 * i}]")
+        g.live.push(v)
+    }
+    let count = 2 + rand_idx(mut g.rng, 4)
+    for i in 0..count {
+        let k = rand_idx(mut g.rng, 4)
+        let depth = 2 + rand_idx(mut g.rng, 5)
+        mut v = g.lanes(k, depth)
+        g.live.push(v)
+        if g.rng.f64() < 0.5 {
+            let a = g.live[0]
+            let b = g.live[1]
+            v = g.op(f"vbsl.v.16b {v}, {a}, {b}")
+        }
+        g.o.push(f"  store.v {v}, %1[{16 * i}]")
+    }
+    mut lines = List<String>()
+    lines.push("func @f(i64, i64) -> () noinline {")
+    lines.push("b0:")
+    lines.push("  %0 = param.i64 0")
+    lines.push("  %1 = param.i64 1")
+    for l in g.o { lines.push(l) }
+    lines.push("  ret")
+    lines.push("}")
+    lines.push("func @main() -> (i64) {")
+    lines.push("b0:")
+    lines.push("  %0 = callx.i64 @rt_test_alloc(64)")
+    lines.push("  %1 = callx.i64 @rt_test_alloc(80)")
+    lines.push("  mfill %1, 0, 80")
+    for i in 0..8 {
+        let pick = rand_idx(mut g.rng, 6)
+        let val = match pick {
+            0 => int.from_bits(g.rng.u64() & 0x7fff_ffff_ffff_ffff) - (1 << 62),
+            1 => -1,
+            2 => 0,
+            3 => 0x3f800000bf800000,
+            4 => 0x00ff00ff80007fff,
+            _ => 0x7fc000003f800000,
+        }
+        lines.push(f"  store.i64 {val}, %0[{8 * i}]")
+    }
+    lines.push("  call @f(%0, %1)")
+    for i in 0..10 {
+        lines.push(f"  %{10 + i} = load.i64 %1[{8 * i}]")
+        lines.push(f"  callx @rt_test_print(%{10 + i})")
+    }
+    lines.push("  ret 0")
+    lines.push("}")
+    mut res = String()
+    for l in lines { res += f"{l}\n" }
+    res
+}
+
+fn count_sub(hay: str, needle: str) -> int {
+    mut n = 0
+    mut i = 0
+    while i + needle.len() <= hay.len() {
+        match hay[i..].find(needle) {
+            Some(pos) => {
+                n += 1
+                i += pos + needle.len()
+            },
+            None => break,
+        }
+    }
+    n
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 {
+        eprint("usage: masks.rush FIRST COUNT")
+        exit(2)
+    }
+    let root = find_root()
+    let first = int.parse(args[0])?
+    let count = int.parse(args[1])?
+    let room = path.join(root, "build/masks")
+    fs.create_dir(room)?
+    let opt = path.join(root, "build/opt")
+    mut wrong = 0
+    mut less = 0
+    for seed in first..(first + count) {
+        let p = path.join(room, f"{seed}.rir")
+        let src = program(seed)
+        fs.write_text(p, src)?
+        let out = proc.run(opt, ["compare", p, "--strict"], timeout: Duration.from_secs(60), check: false)?
+        let printed = proc.run(opt, ["print", p], timeout: Duration.from_secs(60), check: false)?
+        if count_sub(printed.stdout, "vxtn") + count_sub(printed.stdout, "vsxtl") < count_sub(src, "vxtn") + count_sub(src, "vsxtl") {
+            less += 1
+        }
+        if !out.stdout.contains(", 0 wrong") || !out.stdout.contains(" 0 skipped") || !out.stdout.starts_with("1 programs") || printed.stdout.is_empty() {
+            wrong += 1
+            let o = if out.stdout.len() > 200 { out.stdout[..200] } else { out.stdout }
+            let e = if out.stderr.len() > 200 { out.stderr[..200] } else { out.stderr }
+            print(f"{p} {o} {e}")
+        } else {
+            fs.remove(p)?
+        }
+    }
+    print(f"masks: {count} programs, {less} with fewer changes of width, {wrong} wrong")
+    if wrong > 0 { exit(1) }
+}

@@ -1,0 +1,195 @@
+//! native.rush [-v] NAME... — the `test` blocks and the examples of std/NAME.rush as machine code, by build/rush (RUSH = another compiler).
+//!
+//! The compiler does not run the tests of a module of the library, so they become functions of the module in a copy of std/,
+//! and the examples in the comments become functions of a program. One executable for each module; every test is a run of its own,
+//! a trap ends only that one.
+
+fn run_cmd(cmd: str, args: [str], limit: int = 60) -> (int, String) {
+    mut full: List<str> = ["-n", "15", "env", f"RUSH_MEMORY_MB={env.get("RUSH_MEMORY_MB") ?? "1024"}", cmd]
+    full.extend(args)
+    match proc.run("nice", full, timeout: Duration.from_secs(limit), check: false) {
+        Ok(r) => (r.status, f"{r.stdout}{r.stderr}")
+        Err(e) => {
+            if e.kind == Timeout {
+                (124, f"no end after {limit} seconds")
+            } else {
+                (127, e.text)
+            }
+        }
+    }
+}
+
+fn examples_of(file_path: str) -> List<(int, String)> ! Error {
+    let text = fs.read_text(file_path)?
+    let inline_re = re(r"```(.+?)```")
+    mut out: List<(int, String)> = []
+    mut in_block = false
+    mut block = List<String>()
+    mut start = 0
+    for (idx, line) in text.split("\n").enumerate() {
+        let lineno = idx + 1
+        let s = line.trim()
+        if s.starts_with("///") {
+            let t0 = s[3..]
+            let t = t0.strip_prefix(" ") ?? t0
+            if t.trim() == "```" {
+                if !in_block {
+                    in_block = true
+                    block = List<String>()
+                    start = lineno
+                } else {
+                    out.push((start, block.join("\n")))
+                    in_block = false
+                }
+            } else if in_block {
+                block.push(t)
+            } else {
+                for m in inline_re.find_all(t) {
+                    let body = m.groups[0] ?? ""
+                    let parts = body.split("; ").collect()
+                    if !parts.is_empty() {
+                        mut lines = List<String>()
+                        for p in parts[..parts.len() - 1] { lines.push(p) }
+                        lines.push(f"assert {parts[^1]}")
+                        out.push((lineno, lines.join("\n")))
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn split_example(example: str) -> (String, String) {
+    let decl_re = re(r"^(?:@\w+(?:\([^)]*\))? )*(?:pub )?(?:struct|enum|impl|trait|fn|const|use)\b")
+    let strip_re = re("\"(\\\\.|[^\"\\\\])*\"|'(\\\\.|[^'\\\\])'|//.*")
+    mut top = List<String>()
+    mut body = List<String>()
+    mut deep = 0
+    for l in example.split("\n") {
+        if deep > 0 || decl_re.is_match(l) {
+            top.push(l)
+            let s = strip_re.replace_all(l, "")
+            for c in s.bytes() {
+                if c == '{' || c == '(' || c == '[' { deep += 1 }
+                else if c == '}' || c == ')' || c == ']' { deep -= 1 }
+            }
+        } else {
+            body.push(l)
+        }
+    }
+    (top.join("\n"), body.join("\n        "))
+}
+
+fn rel_to(p: str, base: str) -> str {
+    let prefix = if base.ends_with("/") { base } else { f"{base}/" }
+    p.strip_prefix(prefix) ?? p
+}
+
+fn check_module(root: str, rush: str, raw_name: str, verbose: bool) -> int ! Error {
+    let name = raw_name.strip_prefix("std/") ?? raw_name
+    let mod_name = name.strip_suffix(".rush") ?? name
+    let std_root = path.join(root, "std")
+    let direct = path.join(std_root, f"{mod_name}.rush")
+    let mod_path = if fs.exists(direct) { direct } else { path.join(std_root, f"core/{mod_name}.rush") }
+    let src = fs.read_text(mod_path)?
+    let test_re = re("^test \"((?:\\\\.|[^\"\\\\])*)\" \\{")
+    mut names = List<String>()
+    mut out_lines = List<String>()
+    for l in src.split("\n") {
+        if let Some(m) = test_re.find(l) {
+            let tname = m.groups[0] ?? ""
+            let idx = names.len()
+            names.push(f"test \"{tname}\"")
+            let rest = l[m.end..]
+            out_lines.push(f"pub fn test_block_{idx}() -> () ! Error {{{rest}")
+        } else {
+            out_lines.push(l)
+        }
+    }
+    let transformed = out_lines.join("\n")
+    let shown = examples_of(mod_path)?
+    mut bad = 0
+    let d = fs.temp_dir()?
+    let std_copy = path.join(d, "std")
+    let _ = proc.run("cp", ["-R", std_root, std_copy])?
+    let dst_file = path.join(std_copy, rel_to(mod_path, std_root))
+    fs.write_text(dst_file, transformed)?
+
+    let last = match mod_name.rsplit_once("/") {
+        Some((_, tail)) => tail
+        None => mod_name
+    }
+    if !names.is_empty() {
+        mut arms = List<String>()
+        for i in 0..names.len() {
+            arms.push(f"        {i} => {last}.test_block_{i}()?")
+        }
+        let prog = f"fn main() -> () ! Error {{\n    let k = int.parse(env.args()[0])?\n    match k {{\n{arms.join("\n")}\n        _ => {{}}\n    }}\n}}\n"
+        let p = path.join(d, "tests.rush")
+        let exe = path.join(d, "tests")
+        fs.write_text(p, prog)?
+        let (st, out) = run_cmd(rush, ["build", p, "--std", std_copy, "-o", exe])
+        if st != 0 {
+            bad += 1
+            let lines = out.split("\n").collect()
+            let limit = if verbose { 60 } else { 14 }
+            let snippet = lines[..lines.len().min(limit)].join("\n")
+            print(f"{mod_name}: tests do not compile\n{snippet.slice(0, snippet.len().min(4000))}")
+        } else {
+            for (i, t) in names.enumerate() {
+                let (rs, rout) = run_cmd(exe, [f"{i}"])
+                if rs != 0 {
+                    bad += 1
+                    let trim = rout.trim()
+                    let tail_start = (trim.len() - 600).max(0)
+                    print(f"{mod_name}: {t}: status {rs}: {trim.slice(tail_start)}")
+                }
+            }
+        }
+    }
+    for (line, e) in shown {
+        let (top, body) = split_example(e)
+        let prog = f"{top}\nfn main() -> () ! Error {{\n        {body}\n}}\n"
+        let p = path.join(d, "example.rush")
+        let exe = path.join(d, "example")
+        fs.write_text(p, prog)?
+        let (st, out) = run_cmd(rush, ["build", p, "--std", std_copy, "-o", exe])
+        if st != 0 {
+            bad += 1
+            let lines = out.split("\n").collect()
+            let limit = if verbose { 60 } else { 14 }
+            let snippet = lines[..lines.len().min(limit)].join("\n")
+            print(f"{mod_name}: example do not compile\n{snippet.slice(0, snippet.len().min(4000))}")
+        } else {
+            let (rs, rout) = run_cmd(exe, ["0"])
+            if rs != 0 {
+                bad += 1
+                let trim = rout.trim()
+                let tail_start = (trim.len() - 600).max(0)
+                print(f"{mod_name}: example in line {line}: status {rs}: {trim.slice(tail_start)}")
+            }
+        }
+    }
+    let _ = fs.remove(d, all: true)
+    print(f"{mod_name}: {names.len()} tests, {shown.len()} examples, {bad} failed")
+    Ok(bad)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() || args.contains("-h") || args.contains("--help") {
+        eprint("usage: native.rush [-v] NAME...")
+        exit(2)
+    }
+    let cwd = env.current_dir()
+    let root = if fs.is_dir(path.join(cwd, "std")) { cwd } else { path.parent(cwd) }
+    let rush = env.get("RUSH") ?? path.join(root, "build/rush")
+    let verbose = args.contains("-v")
+    mut total_bad = 0
+    for a in args {
+        if a == "-v" { continue }
+        total_bad += check_module(root, rush, a, verbose)?
+    }
+    if total_bad > 0 { exit(1) }
+}

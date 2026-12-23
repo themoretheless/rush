@@ -1,0 +1,109 @@
+//! geo.rush: the modules geom geo sdf bvh stl obj ply: their tests and examples, and the programs
+//! of tests/std/shapes. One line, status 0 or 1.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/std/shapes")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn show_tail(txt: str) {
+    let ls = txt.trim_end().split('\n')
+    for i in (ls.len() - 5).max(0)..ls.len() {
+        let l = ls[i]
+        print(if l.len() > 400 { l[..400] } else { l })
+    }
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let raw_rush = env.get("RUSH") ?? "build/rush"
+    let rush = if path.is_absolute(raw_rush) { raw_rush } else { path.join(root, raw_rush) }
+    let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
+    let tmp = fs.temp_dir()?
+    let std_copy = path.join(tmp, "std")
+    _ = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "library-folder", std_copy], dir: root, check: false)?
+
+    mut passed = 0
+    mut failed = 0
+    for m in ["geom", "geo", "sdf", "bvh", "stl", "obj", "ply"] {
+        let er = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/rush2cpp.rush", "examples", m], dir: root, check: false)?
+        if er.status == 0 { passed += 1 } else { failed += 1; print(f"FAILED examples of {m}"); show_tail(er.stdout + er.stderr) }
+        let mp = path.join(root, f"std/{m}.rush")
+        if fs.is_file(mp) && ("\n" + fs.read_text(mp)?).contains("\ntest \"") {
+            let tr = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/rush2cpp.rush", "test", f"std/{m}.rush"], dir: root, check: false)?
+            if tr.status == 0 { passed += 1 } else { failed += 1; print(f"FAILED tests of {m}"); show_tail(tr.stdout + tr.stderr) }
+        }
+    }
+
+    let shapes_dir = path.join(root, "tests/std/shapes")
+    mut sfiles = List<String>()
+    for e in fs.read_dir(shapes_dir)? {
+        if !e.is_dir && e.name.ends_with(".rush") { sfiles.push(e.name) }
+    }
+    sfiles.sort()
+
+    let files_dir = path.join(tmp, "files")
+    for sn in sfiles {
+        let n = sn[..sn.len() - 5]
+        mut p = path.join(shapes_dir, sn)
+        if n == "files" {
+            fs.create_dir(files_dir)?
+            _ = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/std/shapes/files_io.rush", files_dir, "write"], dir: root, check: false)?
+            let patched = fs.read_text(p)?.replace("FOLDER", files_dir)
+            p = path.join(tmp, "files.rush")
+            fs.write_text(p, patched)?
+        }
+        let inner = n.contains("areas") || n.contains("search")
+        let (ok, out) = if fs.is_file(rush) && !inner {
+            mut rargs: List<str> = [f"RUSH_MEMORY_MB={mem}", rush, "run", "--std", std_copy]
+            if n == "files" {
+                rargs.push("--allow"); rargs.push(f"fs.read:{files_dir}/")
+                rargs.push("--allow"); rargs.push(f"fs.write:{files_dir}/out.stl")
+                rargs.push("--allow"); rargs.push(f"fs.write:{files_dir}/out.obj")
+                rargs.push("--allow"); rargs.push(f"fs.write:{files_dir}/out.ply")
+            }
+            rargs.push(p)
+            match proc.run("env", rargs, dir: root, timeout: Duration.from_secs(100), check: false) {
+                Ok(r) => (r.status == 0, r.stdout + r.stderr)
+                Err(_) => (false, "timeout\n")
+            }
+        } else {
+            let r = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/rush2cpp.rush", "-O2", "run", p], dir: root, check: false)?
+            (r.status == 0, r.stdout + r.stderr)
+        }
+        if ok { passed += 1 } else { failed += 1; print(f"FAILED {n}"); show_tail(out) }
+        if n == "files" {
+            let fr = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/std/shapes/files_io.rush", files_dir, "read"], dir: root, check: false)?
+            if fr.status == 0 { passed += 1 } else { failed += 1; print("FAILED files read by python"); show_tail(fr.stdout + fr.stderr) }
+        }
+    }
+
+    let oa = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/rush2cpp.rush", "run", "tests/std/shapes/order.rush"], dir: root, check: false)?
+    let ob = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/rush2cpp.rush", "--backwards", "run", "tests/std/shapes/order.rush"], dir: root, check: false)?
+    if oa.status == 0 && ob.status == 0 && oa.stdout == ob.stdout {
+        passed += 1
+    } else {
+        failed += 1
+        print("FAILED parallel loops in another order")
+        show_tail(ob.stdout + ob.stderr)
+    }
+
+    let ge = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/std/shapes/geom_exact.rush", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/rush2cpp.rush", "run"], dir: root, check: false)?
+    if ge.status == 0 { passed += 1 } else { failed += 1; print("FAILED geom against exact arithmetic"); show_tail(ge.stdout + ge.stderr) }
+
+    _ = fs.remove(tmp, all: true)
+    print(f"geo: {passed} passed, {failed} failed")
+    if failed > 0 { exit(1) }
+}

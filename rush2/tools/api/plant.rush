@@ -1,0 +1,120 @@
+//! Plants one mistake at a time and looks whether check.rush reports it.
+
+struct Case {
+    file: String
+    from: String
+    to: String
+    what: String
+}
+
+fn find_root() -> String {
+    mut d = env.current_dir()
+    for _ in 0..6 {
+        if fs.is_file(path.join(d, "spec/api/aliases.txt")) { return d }
+        let p = path.parent(d)
+        if p == d { break }
+        d = p
+    }
+    env.current_dir()
+}
+
+fn copy_dir_files(src: str, dst: str) ! Error {
+    fs.create_dir(dst)?
+    for e in fs.read_dir(src)? {
+        let sp = path.join(src, e.name)
+        let dp = path.join(dst, e.name)
+        if e.is_file() {
+            fs.write_text(dp, fs.read_text(sp)?)?
+        }
+    }
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let api_dir = path.join(root, "spec/api")
+    let prog_dir = path.join(root, "tests/programs")
+    let rush_bin = path.join(root, "build/rush")
+    let check_script = path.join(root, "tools/api/check.rush")
+    let verbose = env.args().contains("-v")
+
+    let cases = [
+        Case("1-cad.rush", "round: 1 * MM", "rounding: 1 * MM", "unknown named argument"),
+        Case("1-cad.rush", "part.to_mesh(cell: 0.5 * MM)", "part.to_mesh()", "missing argument"),
+        Case("1-cad.rush", "let part = bracket()?", "let part = bracket()", "result not opened"),
+        Case("1-cad.rush", "glb.encode(s)", "glb.encode(part)", "mesh where a scene is wanted"),
+        Case("1-cad.rush", ".subtract(bore)", ".merge(bore)", "method of another type"),
+        Case("2-game.rush", "update(mut g, input)", "update(g, input)", "mut missing at the call"),
+        Case("2-game.rush", "g.world.bodies[b].at\n", "g.world.bodies[n].at\n", "handle of another pool"),
+        Case("2-game.rush", "mut win = window", "let win = window", "change of a let"),
+        Case("3a-chat.rush", "llm.load(w, plan)", "llm.load(plan)", "argument left out"),
+        Case("3a-chat.rush", "model.tokenizer.encode(\"Once upon a time\")", "\"Once upon a time\"", "text where tokens are wanted"),
+        Case("3b-train.rush", "opt.step(mut net, g)", "opt.step(mut net)", "argument left out"),
+        Case("3b-train.rush", ".randn([n, m], mut rng, scale: 0.02)", ".randn([n, m], rng, scale: 0.02)", "mut missing"),
+        Case("4-images.rush", "sheet.blit(t, c * a.width, y)", "sheet.blit(c * a.width, y, t)", "order of arguments"),
+        Case("4-images.rush", "fill: Color.BLACK.to_srgb8()", "fill: \"black\"", "text as a colour"),
+        Case("5-api.rush", "f\"select id, text, done from notes where id = {id}\"", "id", "text variable where a Template is wanted"),
+        Case("5-api.rush", "http.json(note)", "note", "value where a Response is wanted"),
+        Case("6-search.rush", "term.read_all()?", "term.read_all()", "result not opened"),
+        Case("6-search.rush", "if found > 0 { 0 } else { 1 }", "if found > 0 { 0 } else { \"none\" }", "types of the branches"),
+        Case("7-compiler.rush", "emit(b, vars, mut out)?", "emit(b, mut out, vars)?", "order of arguments"),
+        Case("7-compiler.rush", "fs.read_text(a.file)?", "fs.read_bytes(a.file)?", "bytes where text is wanted"),
+        Case("8-agent.rush", "tool(note)", "note", "function where a Tool is wanted"),
+        Case("8-agent.rush", "Limits(max_rounds: 20)", "Limits(turns: 20)", "unknown part"),
+        Case("8-agent.rush", "chat.ask<Report>(\"Sum it up.\")", "chat.ask<Report>()", "missing argument"),
+        Case("8-agent.rush", "Called(c) =>", "Calling(c) =>", "unknown variant"),
+    ]
+
+    let tmp_base = fs.temp_dir()?
+    let check_bin = path.join(tmp_base, "check_bin")
+    let build_r = proc.run(rush_bin, ["build", "-o", check_bin, check_script], dir: root, check: false)?
+    if build_r.status != 0 {
+        eprint(build_r.stderr, end: "")
+        let _ = fs.remove(tmp_base, all: true)
+        return Err(f"failed to build check.rush: status {build_r.status}")
+    }
+    mut found = 0
+    mut idx = 0
+    for c in cases {
+        idx += 1
+        let tmp = path.join(tmp_base, f"case_{idx}")
+        let tmp_spec = path.join(tmp, "spec")
+        let tmp_api = path.join(tmp_spec, "api")
+        let tmp_tests = path.join(tmp, "tests")
+        let tmp_prog = path.join(tmp_tests, "programs")
+        fs.create_dir(tmp)?
+        fs.create_dir(tmp_spec)?
+        copy_dir_files(api_dir, tmp_api)?
+        fs.create_dir(tmp_tests)?
+        copy_dir_files(prog_dir, tmp_prog)?
+
+        let target = path.join(tmp_prog, c.file)
+        let s = fs.read_text(target)?
+        assert s.contains(c.from), f"pattern not found in {c.file}: {c.from}"
+        let (head, tail) = match s.split_once(c.from) {
+            Some((a, b)) => (a, b)
+            None => return Err(f"missing {c.from}")
+        }
+        fs.write_text(target, head + c.to + tail)?
+
+        let r = proc.run(check_bin, ["--allow", "fs.read", "--allow", "env", "--root", tmp], dir: root, check: false)?
+        mut first_bad = ""
+        mut ok = false
+        for line in r.stdout.split("\n") {
+            if line.starts_with("  ") && line.contains(c.file) {
+                if first_bad.is_empty() { first_bad = line.trim() }
+                ok = true
+                break
+            }
+        }
+        if ok { found += 1 }
+        if !ok || verbose {
+            let tag = if ok { "found   " } else { "MISSED  " }
+            let shown = if first_bad.len() > 110 { first_bad[..110] } else { first_bad }
+            print(f"{tag}{c.file:<18} {c.what:<42} {shown}")
+        }
+        let _ = fs.remove(tmp, all: true)
+    }
+    let _ = fs.remove(tmp_base, all: true)
+    print(f"{found} of {cases.len()} planted mistakes found")
+    if found != cases.len() { exit(1) }
+}

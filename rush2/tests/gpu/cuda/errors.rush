@@ -1,0 +1,191 @@
+//! errors.rush PLAYER LIBRARY [MAX_SHOWN]
+//! Lets each call of the CUDA driver fail in turn and checks whether the launcher reports it cleanly.
+
+fn is_back(name: str) -> bool {
+    match name {
+        "cuMemFree" | "cuMemFreeHost" | "cuModuleUnload" | "cuStreamDestroy" | "cuDevicePrimaryCtxRelease" | "cuMemHostUnregister" => true
+        _ => false
+    }
+}
+
+fn expected_sum(key: str) -> int? {
+    match key {
+        "b 0" => Some(4950)
+        "c 0" => Some(5050)
+        "b 524288" => Some(14950)
+        _ => None
+    }
+}
+
+fn check_lines(lines: [String], name: str, rx_ans: Regex, rx_obj: Regex) -> List<String> {
+    mut bad = List<String>()
+    mut told = false
+    for k in 0..lines.len() {
+        let line = lines[k]
+        let after = if k + 1 < lines.len() { lines[k + 1] } else { "" }
+        if !line.starts_with("> ") { continue }
+        let w = line[2..].split_whitespace().collect()
+        if w.is_empty() { continue }
+        let cmd = w[0]
+        if cmd == "open" || cmd == "kernel" || cmd == "go" || cmd == "wait" {
+            match rx_ans.find(after) {
+                None => bad.push(f"no answer to {line}")
+                Some(m) => {
+                    let st_s = m.groups[1] ?? "0"
+                    let rest = m.groups[2] ?? ""
+                    let status = int.parse(st_s) ?? 0
+                    let wrong = status < 0 || (status == 2 && cmd != "kernel")
+                    if wrong {
+                        told = true
+                        if !rest.contains("CUDA: ") || rest.len() < 30 {
+                            bad.push(f"no message: {after}")
+                        }
+                    }
+                }
+            }
+        } else if cmd == "sum" && !told && w.len() >= 3 {
+            let key = f"{w[1]} {w[2]}"
+            if let Some(want) = expected_sum(key) {
+                if after.trim() != f"{want}" {
+                    bad.push(f"{line}: {after.trim()} instead of {want} and no error reported")
+                }
+            }
+        }
+    }
+    let last = if lines.is_empty() { "" } else { lines[^1] }
+    match rx_obj.find(last) {
+        None => {
+            bad.push(f"it did not come to its end: {last}")
+            return bad
+        }
+        Some(m) => {
+            let tail = m.groups[0] ?? ""
+            mut left = List<int>()
+            for tok in tail.split_whitespace() {
+                if let Ok(v) = int.parse(tok) { left.push(v) }
+            }
+            mut lost = false
+            for l in lines {
+                if l.contains("does not work for this program") {
+                    lost = true
+                    break
+                }
+            }
+            mut any_left = false
+            let lim = left.len().min(5)
+            for i in 0..lim {
+                if left[i] != 0 { any_left = true; break }
+            }
+            if any_left && !is_back(name) && !lost {
+                bad.push(f"left behind: {last.trim()}")
+            }
+        }
+    }
+    bad
+}
+
+struct Job {
+    name: str,
+    n: int,
+    code: int,
+    total: str,
+}
+
+struct JobResult {
+    job: Job,
+    bad: List<String>,
+    has_error: bool,
+}
+
+fn run_batch(jobs: [Job], player: str, library: str, errors_txt: str, kernels_rir: str) -> List<JobResult> ! Error {
+    let rx_ans = Regex.new(r"^  (open|kernel|launch|ended) (-?\d+)(.*)")?
+    let rx_obj = Regex.new(r"objects (.*)")?
+    mut out = List<JobResult>()
+    for job in jobs {
+        let world = if job.total == "0" { "jetson" } else { "linux" }
+        let tot = if job.total != "0" { job.total } else { "8G" }
+        let fc = f"FAKECUDA=world={world} total={tot} fail={job.name}:{job.n}:{job.code}"
+        let r = proc.run("env", [fc, player, library, errors_txt, kernels_rir], timeout: Duration.from_secs(60), check: false)?
+        mut lines = List<String>()
+        let stripped = r.stdout.strip_suffix("\n") ?? r.stdout
+        for l in stripped.split('\n') { lines.push(l) }
+        mut bad = check_lines(lines, job.name, rx_ans, rx_obj)
+        if r.status != 0 || !r.stderr.is_empty() {
+            let err_s = if r.stderr.len() > 200 { r.stderr.slice(0, 200) } else { r.stderr }
+            bad.push(f"exit code {r.status} {err_s}")
+        }
+        mut has_error = false
+        for l in lines {
+            if l.contains("CUDA: cu") { has_error = true; break }
+        }
+        out.push(JobResult(job: job, bad: bad, has_error: has_error))
+    }
+    Ok(out)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 {
+        eprint("usage: errors.rush PLAYER LIBRARY [MAX_SHOWN]")
+        exit(2)
+    }
+    let player = args[0]
+    let library = args[1]
+    let max_shown = if args.len() >= 3 { int.parse(args[2])? } else { 5 }
+
+    let root = env.current_dir()
+    let here = path.join(root, "tests/gpu/cuda")
+    let errors_txt = path.join(here, "errors.txt")
+    let kernels_rir = path.join(here, "kernels.rir")
+
+    let names = [
+        "cuInit", "cuDriverGetVersion", "cuDeviceGetCount", "cuDeviceGet", "cuDeviceGetAttribute",
+        "cuDeviceTotalMem", "cuDevicePrimaryCtxSetFlags", "cuDevicePrimaryCtxRetain", "cuCtxSetCurrent",
+        "cuModuleLoadDataEx", "cuModuleGetFunction", "cuFuncGetAttribute", "cuLaunchKernelEx",
+        "cuStreamCreate", "cuStreamSynchronize", "cuStreamQuery", "cuMemAlloc", "cuMemFree",
+        "cuMemHostAlloc", "cuMemFreeHost", "cuMemHostRegister", "cuMemHostUnregister",
+        "cuMemHostGetDevicePointer", "cuMemcpyHtoDAsync", "cuMemcpyDtoHAsync", "cuModuleUnload",
+        "cuStreamDestroy", "cuDevicePrimaryCtxRelease",
+    ]
+    mut jobs = List<Job>()
+    for name in names {
+        for n in [1, 2, 3, 5, 8] {
+            for code in [1, 2, 719] {
+                for total in ["8G", "5M", "0"] {
+                    jobs.push(Job(name: name, n: n, code: code, total: total))
+                }
+            }
+        }
+    }
+
+    let workers = 4
+    let chunk = (jobs.len() + workers - 1) / workers
+    mut tasks = List<Task<List<JobResult> ! Error>>()
+    for w in 0..workers {
+        let lo = w * chunk
+        let hi = (lo + chunk).min(jobs.len())
+        if lo >= hi { break }
+        mut slice = List<Job>()
+        for i in lo..hi { slice.push(jobs[i]) }
+        tasks.push(spawn run_batch(slice, player, library, errors_txt, kernels_rir))
+    }
+
+    mut wrong = 0
+    mut told = 0
+    for t in tasks {
+        let batch = t.join()?
+        for res in batch {
+            if res.has_error { told += 1 }
+            if !res.bad.is_empty() {
+                wrong += 1
+                if wrong <= max_shown {
+                    let msg = res.bad.join("; ")
+                    let clipped = if msg.len() > 400 { msg.slice(0, 400) } else { msg }
+                    print(f"{res.job.name} {res.job.n} {res.job.code} {res.job.total} | {clipped}")
+                }
+            }
+        }
+    }
+    print(f"errors: {jobs.len()} runs, {told} with a message of the driver, {wrong} wrong")
+    if wrong > 0 { exit(1) }
+}

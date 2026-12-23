@@ -209,10 +209,18 @@ fn B_C_LOAD() -> int { return 101 }        // c_load(p, cap, i)
 fn B_C_STORE() -> int { return 102 }       // c_store(p, cap, i, v)
 fn B_NUMBER() -> int { return 104 }         // number(x): the number of the variant of an enum without parts, as int(x) gives it
 fn B_STORE_FREE() -> int { return 107 }   // p.store_free(i, v): nobody reads place i before it is written again, so the write may come early or in vain
+fn B_V_NIBBLES() -> int { return 108 }    // m.nibbles() -> u64: 4 bits per lane for n <= 16
+fn B_V_COUNT() -> int { return 109 }      // m.count() -> int: number of true lanes
+fn B_V_LOAD2() -> int { return 110 }      // interleaved load of 2, 3, or 4 vectors (ld2..ld4)
+fn B_V_LOAD3() -> int { return 111 }
+fn B_V_LOAD4() -> int { return 112 }
+fn B_V_STORE2() -> int { return 113 }     // interleaved store of 2, 3, or 4 vectors (st2..st4)
+fn B_V_STORE3() -> int { return 114 }
+fn B_V_STORE4() -> int { return 115 }
 fn B_C_SIZE() -> int { return 103 }        // c_size<T>(): the bytes of one element in all columns together
 
 fn builtin_words() -> str {
-    return "load store at add minus ptr_of empty cast alloc give copy move fill region_of owned copy_to give_value run mrun text run_ptr text_ptr size_of align_of len text_len take zero tag popcount clz ctz bswap rotr mulhi wrap sat bits own_eq sqrt floor ceil trunc round fabs fma fmin fmax cmp here type_name stop part mpart text_part touch v_splat v_lane v_with v_sum v_least v_most v_any v_all v_bits v_select v_table v_shuffle v_low v_high v_narrow v_dot4 v_min v_max v_abs v_sqrt v_fma v_round v_cast v_same round_even close embed embed_text record join lock lock_reset lock_peek lock_both a_load a_store a_swap a_add a_sub a_max a_min a_cas a_ptr c_at c_load c_store c_size number computing plain store_free"
+    return "load store at add minus ptr_of empty cast alloc give copy move fill region_of owned copy_to give_value run mrun text run_ptr text_ptr size_of align_of len text_len take zero tag popcount clz ctz bswap rotr mulhi wrap sat bits own_eq sqrt floor ceil trunc round fabs fma fmin fmax cmp here type_name stop part mpart text_part touch v_splat v_lane v_with v_sum v_least v_most v_any v_all v_bits v_select v_table v_shuffle v_low v_high v_narrow v_dot4 v_min v_max v_abs v_sqrt v_fma v_round v_cast v_same round_even close embed embed_text record join lock lock_reset lock_peek lock_both a_load a_store a_swap a_add a_sub a_max a_min a_cas a_ptr c_at c_load c_store c_size number computing plain store_free v_nibbles v_count v_load2 v_load3 v_load4 v_store2 v_store3 v_store4"
 }
 
 // Attributes, bits of I_FLAGS. Bits 16..27 number of the language item, bits 28..39 operation of the compiler

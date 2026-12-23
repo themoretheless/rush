@@ -1,0 +1,82 @@
+//! swaps.rush [RUSH] [run options]: exchanges of elements for every shape and container, in both modes
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_file(path.join(d, "tests/lower/swaps/make.rush")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn filter_noise(text: str) -> String {
+    let pipe = re("^ *\\|")
+    mut out = List<str>()
+    for l in text.lines() {
+        if l.starts_with("note") || pipe.is_match(l) { continue }
+        out.push(l)
+    }
+    mut res = String()
+    for (i, l) in out.enumerate() {
+        if i > 0 { res += "\n" }
+        res += l
+    }
+    res
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let args = env.args()
+    let rush = if args.len() > 0 { args[0] } else { path.join(root, "build/rush") }
+    mut extra = List<str>()
+    for i in 1..args.len() { extra.push(args[i]) }
+    let tmp = fs.temp_dir()?
+    let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
+    let mk = proc.run(rush, ["run", "--allow", "fs.read", "--allow", "fs.write", "--allow", "env", path.join(root, "tests/lower/swaps/make.rush"), tmp], dir: root, check: false)?
+    if mk.status != 0 {
+        eprint(mk.stderr, end: "")
+        exit(2)
+    }
+    mut entries = fs.read_dir(tmp)?
+    mut runs = 0
+    mut bad = 0
+    for e in entries {
+        if !e.name.ends_with(".rush") { continue }
+        let stem = path.stem(e.name)
+        let modes: [str] = ["", "-m"]
+        for m in modes {
+            runs += 1
+            mut cmd = List<str>()
+            cmd.push(f"RUSH_MEMORY_MB={mem}")
+            cmd.push(rush)
+            cmd.push("run")
+            for a in extra { cmd.push(a) }
+            if !m.is_empty() { cmd.push(m) }
+            cmd.push(e.path)
+            let r = proc.run("env", cmd, dir: root, timeout: Duration.from_secs(20), check: false)?
+            let got = filter_noise(f"{r.stdout}{r.stderr}").trim_end()
+            if got != "52" {
+                bad += 1
+                mut lines = List<str>()
+                for l in got.lines() { lines.push(l) }
+                mut head = String()
+                let stop = lines.len().min(3)
+                for k in 0..stop {
+                    if k > 0 { head += "\n" }
+                    head += lines[k]
+                }
+                print(f"BAD {stem} {m}: {head}")
+            }
+        }
+    }
+    print(f"swaps: {runs} programs with 52 comparisons each, {bad} wrong")
+    if runs == 0 || bad != 0 { exit(1) }
+}

@@ -1,0 +1,237 @@
+//! Development aid: random programs of tools/rirgen.rush through several tools, compared with the reference interpreter.
+//!
+//! usage: rirfuzz.rush FIRST COUNT [-j N] [--clang] [--tool 'COMMAND [OPTIONS]']... [options of rirgen.rush]
+//!
+//! The programs FIRST .. FIRST + COUNT - 1 run in `build/interp run FILE --strict`, which must accept them, and in every tool as
+//! "COMMAND run FILE [OPTIONS]"; --clang runs them as C made by tools/rir2c.rush. The number behind "trap site" may differ for a tool, because
+//! checks may be moved and merged, but not for clang. What differs stays in build/fuzz with the output of each side, the rest is deleted;
+//! tools/rirgen.rush with the same number and options makes any of the programs again.
+//! Exit code 1 when anything differs.
+
+const BATCH: int = 20
+
+fn find_root() -> String {
+    let cwd = env.current_dir()
+    if fs.is_file(path.join(cwd, "tools/rirgen.rush")) { return cwd }
+    let parent = path.parent(cwd)
+    if fs.is_file(path.join(parent, "tools/rirgen.rush")) { return parent }
+    cwd
+}
+
+fn run_cmd(program: str, args: [str], seconds: int = 20) -> String {
+    match proc.run(program, args, timeout: Duration.from_secs(seconds), check: false) {
+        Ok(r) => {
+            if r.status != 0 {
+                f"{r.stdout}{r.stderr}exit {r.status}\n"
+            } else {
+                f"{r.stdout}{r.stderr}"
+            }
+        }
+        Err(_) => f"no end after {seconds} seconds\n",
+    }
+}
+
+fn same_output(a: str, b: str) -> bool {
+    let pat = re("trap site .*")
+    pat.replace_all(a, "trap") == pat.replace_all(b, "trap")
+}
+
+fn is_bad_interp(want: str) -> bool {
+    for line in want.lines() {
+        if line.starts_with("exit ") || line.starts_with("no end") { return true }
+    }
+    false
+}
+
+fn split_words(s: str) -> List<String> {
+    mut out = List<String>()
+    for w in s.split_whitespace() { out.push(w) }
+    out
+}
+
+fn is_all_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for c in s.bytes() {
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+struct BatchResult {
+    wrong: List<(int, List<String>)>,
+    traps: int,
+}
+
+fn run_batch(
+    root: str,
+    first_seed: int,
+    count: int,
+    folder: str,
+    options: [String],
+    tools: [String],
+    clang: bool,
+) -> BatchResult ! Error {
+    let rush = path.join(root, "build/rush")
+    let rirgen = path.join(root, "tools/rirgen.rush")
+    let rir2c = path.join(root, "tools/rir2c.rush")
+    let interp = path.join(root, "build/interp")
+
+    mut gen_args = List<str>()
+    gen_args.push("--allow")
+    gen_args.push("fs.read")
+    gen_args.push("--allow")
+    gen_args.push("fs.write")
+    gen_args.push(rirgen)
+    gen_args.push(f"{first_seed}")
+    gen_args.push("--count")
+    gen_args.push(f"{count}")
+    gen_args.push("--dir")
+    gen_args.push(folder)
+    for o in options { gen_args.push(o) }
+    let _ = proc.run(rush, gen_args, check: true)?
+
+    mut files = List<String>()
+    for k in 0..count {
+        files.push(path.join(folder, f"{first_seed + k}.rir"))
+    }
+
+    let base = path.join(folder, f"batch{first_seed}")
+    if clang {
+        mut c_args = List<str>()
+        c_args.push("--allow")
+        c_args.push("fs.read")
+        c_args.push(rir2c)
+        for f in files { c_args.push(f) }
+        let cr = proc.run(rush, c_args, check: true)?
+        fs.write_text(f"{base}.c", cr.stdout)?
+        let _ = proc.run(
+            "clang",
+            ["-std=gnu2x", "-O0", "-ffp-contract=off", "-mcpu=apple-m4", "-Wno-everything", f"{base}.c", "-o", base, "-lm"],
+            check: true,
+        )?
+    }
+
+    mut wrong = List<(int, List<String>)>()
+    mut traps = 0
+    for k in 0..count {
+        let seed = first_seed + k
+        let file = files[k]
+        let want = run_cmd(interp, ["run", file, "--strict"])
+        if want.contains("trap site") { traps += 1 }
+        mut results = List<(String, String)>()
+        results.push(("interp", want))
+        for t in tools {
+            let parts = split_words(t)
+            mut t_args = List<str>()
+            t_args.push("run")
+            t_args.push(file)
+            for idx in 1..parts.len() { t_args.push(parts[idx]) }
+            results.push((t, run_cmd(parts[0], t_args)))
+        }
+        if clang {
+            results.push(("clang", run_cmd(base, [f"{k}"])))
+        }
+        mut bad = List<String>()
+        if is_bad_interp(want) {
+            bad.push("interp")
+        } else {
+            for (t, r) in results {
+                if r != want && (t == "clang" || !same_output(r, want)) {
+                    bad.push(t)
+                }
+            }
+        }
+        if bad.is_empty() {
+            let _ = fs.remove(file)
+            continue
+        }
+        wrong.push((seed, bad))
+        for (t, r) in results {
+            let parts = split_words(t)
+            let bname = path.file_name(parts[0])
+            mut suffix = List<String>()
+            for idx in 1..parts.len() { suffix.push(parts[idx]) }
+            fs.write_text(f"{file}.{bname}{suffix.join("")}", r)?
+        }
+    }
+    if clang {
+        let _ = fs.remove(base)
+        let _ = fs.remove(f"{base}.c")
+    }
+    Ok(BatchResult(wrong: wrong, traps: traps))
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 || !is_all_digits(args[0]) || !is_all_digits(args[1]) {
+        eprint("usage: rirfuzz.rush FIRST COUNT [-j N] [--clang] [--tool 'COMMAND [OPTIONS]']... [options of rirgen.rush]")
+        exit(2)
+    }
+    let first = int.parse(args[0])?
+    let count = int.parse(args[1])?
+    mut jobs = 4
+    mut clang = false
+    mut tools = List<String>()
+    mut options = List<String>()
+    mut i = 2
+    while i < args.len() {
+        let x = args[i]
+        i += 1
+        if x == "-j" && i < args.len() {
+            jobs = int.parse(args[i])?
+            i += 1
+        } else if x == "--clang" {
+            clang = true
+        } else if x == "--tool" && i < args.len() {
+            tools.push(args[i])
+            i += 1
+        } else {
+            options.push(x)
+        }
+    }
+    let root = find_root()
+    mut check_tools = List<String>()
+    check_tools.push(path.join(root, "build/interp"))
+    for t in tools { check_tools.push(t) }
+    for t in check_tools {
+        let bin = split_words(t)[0]
+        if !fs.is_file(bin) {
+            eprint(f"there is no tool {bin}")
+            exit(1)
+        }
+    }
+    let joined = options.join("")
+    mut opt_start = 0
+    let jb = joined.bytes()
+    while opt_start < jb.len() && jb[opt_start] == '-' { opt_start += 1 }
+    let opt_key = str.from_utf8_lossy(jb[opt_start..])
+    let folder = path.join(root, f"build/fuzz/{if opt_key.is_empty() { "plain" } else { opt_key }}")
+    fs.create_dir(folder)?
+
+    mut wrong = List<(int, List<String>)>()
+    mut total_traps = 0
+    mut start = 0
+    while start < count {
+        mut tasks = List<Task<BatchResult ! Error>>()
+        mut spawned = 0
+        while start < count && spawned < jobs {
+            let n = BATCH.min(count - start)
+            let s = first + start
+            tasks.push(spawn run_batch(root, s, n, folder, options, tools, clang))
+            start += n
+            spawned += 1
+        }
+        for t in tasks {
+            let res = t.join()?
+            total_traps += res.traps
+            for w in res.wrong { wrong.push(w) }
+        }
+    }
+    let show = wrong.len().min(40)
+    for k in 0..show {
+        let (n, bad) = wrong[k]
+        print(f"{folder}/{n}.rir: {bad.join(", ")}")
+    }
+    print(f"{count} programs, {total_traps} of them trap, {wrong.len()} differ")
+    exit(if wrong.is_empty() { 0 } else { 1 })
+}

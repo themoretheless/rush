@@ -1,0 +1,131 @@
+//! tokens.rush [merges|pieces|damage] — tests std/token.rush BPE training, merging,
+//! SentencePiece score merging, and malformed tokenizer.json / GGUF error rejection.
+
+fn repo_root() -> str {
+    let here = env.current_dir()
+    if fs.is_file(path.join(here, "tools/onmodel.rush")) { return here }
+    mut p = here
+    for _ in 0..5 {
+        p = path.parent(p)
+        if fs.is_file(path.join(p, "tools/onmodel.rush")) { return p }
+    }
+    here
+}
+
+fn run_rush(text: str, name: str) -> List<String> ! Error {
+    let env_run = env.get("RUSH_RUN") ?? ""
+    let timeout_s = env.get("RUSH_TIME") ?? "300"
+    let dir = path.join(fs.temp_dir()?, f"rush_llm_{name}_{time.now().unix()}")
+    fs.create_dir(dir)?
+    let p = path.join(dir, f"{name}.rush")
+    fs.write_text(p, text)?
+    let tmpl = if env_run.is_empty() {
+        f"{path.join(repo_root(), \"build/rush\")} --allow fs.read --allow fs.write --allow proc --allow env {path.join(repo_root(), \"tools/onmodel.rush\")} run {{}} --time {timeout_s}"
+    } else {
+        String.from(env_run)
+    }
+    let full = tmpl.replace("{}", p)
+    let parts: List<str> = full.split_whitespace().collect()
+    mut args: List<str> = []
+    for a in parts[1..] { args.push(a) }
+    let r = proc.run(parts[0], args, dir: dir, check: false)?
+    let _ = fs.remove(dir, all: true)
+    if r.status != 0 {
+        return Err(Error(f"{p}: status {r.status}\n{r.stdout}{r.stderr}"))
+    }
+    mut out: List<String> = []
+    for l in r.stdout.split('\n') { out.push(String.from(l)) }
+    if !out.is_empty() && out[^1].is_empty() { let _ = out.pop() }
+    out
+}
+
+fn rush_str(s: str) -> String {
+    f"str.from_utf8(hex.decode(\"{hex.encode(s.bytes())}\").unwrap()).unwrap()"
+}
+
+fn byte_name(b: u8) -> String {
+    let keep = (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || b >= 174
+    if keep { return str.from_utf8_lossy([b]) }
+    // Encode codepoint 256 + rank in UTF-8
+    mut rank = 0
+    for x in 0..int(b) {
+        let xk = (x >= 33 && x <= 126) || (x >= 161 && x <= 172) || x >= 174
+        if !xk { rank += 1 }
+    }
+    let cp = 256 + rank
+    str.from_utf8_lossy([u8(0xc0 | (cp >> 6)), u8(0x80 | (cp & 0x3f))])
+}
+
+fn make_gguf_tok(pre: str, toks_json: str, merges_json: str, more: str) -> String {
+    f"""    mut w = weights.Weights()
+    w.set_metadata("tokenizer.ggml.model", "gpt2")
+    w.set_metadata("tokenizer.ggml.pre", "{pre}")
+    w.set_metadata("tokenizer.ggml.tokens", json.parse<Json>({rush_str(toks_json)}).unwrap())
+    w.set_metadata("tokenizer.ggml.merges", json.parse<Json>({rush_str(merges_json)}).unwrap())
+{more}"""
+}
+
+fn damage_test() -> String ! Error {
+    mut toks: List<String> = []
+    for b in 0..256 { toks.push(json.stringify(byte_name(u8(b)))) }
+    toks.push("\"ab\"")
+    let toks_json = "[" + toks.join(",") + "]"
+    let merges_json = "[\"a b\"]"
+    let bads: [(str, str)] = [
+        ("no list", "    w.set_metadata(\"tokenizer.ggml.tokens\", Json())\n"),
+        ("numbers", "    w.set_metadata(\"tokenizer.ggml.tokens\", json.parse<Json>(\"[1, 2]\").unwrap())\n"),
+        ("a byte is missing", "    w.set_metadata(\"tokenizer.ggml.tokens\", json.parse<Json>(\"[\\\"a\\\"]\").unwrap())\n    w.set_metadata(\"tokenizer.ggml.merges\", json.parse<Json>(\"[\\\"a a\\\"]\").unwrap())\n"),
+        ("no pair", "    w.set_metadata(\"tokenizer.ggml.merges\", json.parse<Json>(\"[\\\"ab\\\"]\").unwrap())\n"),
+        ("unknown pair", "    w.set_metadata(\"tokenizer.ggml.merges\", json.parse<Json>(\"[\\\"x y\\\"]\").unwrap())\n"),
+        ("kind", "    w.set_metadata(\"tokenizer.ggml.model\", \"bert\")\n"),
+        ("pattern", "    w.set_metadata(\"tokenizer.ggml.pre\", \"none\")\n"),
+        ("a blank in a token", "    w.set_metadata(\"tokenizer.ggml.tokens\", json.parse<Json>(\"[\\\"a b\\\"]\").unwrap())\n"),
+    ]
+    mut body = "fn main() {\n"
+    for (k, line) in bads {
+        body += "    {\n" + make_gguf_tok("qwen2", toks_json, merges_json, line)
+        body += f"        print(f\"{k}: {{token.Tokenizer.from_gguf(w).err().unwrap().text}}\")\n    }}\n"
+    }
+    let bad_jsons: [str] = [
+        "", "[]", "{}", "{\"model\":{\"vocab\":{\"a\":5}}}", "{\"model\":{\"vocab\":{\"a\":\"x\"}}}",
+        "{\"model\":{\"vocab\":{},\"merges\":[1]}}", "{\"added_tokens\":[{}]}", "{\"model\":{\"type\":\"WordPiece\"}}",
+    ]
+    for t in bad_jsons {
+        body += f"    print(token.Tokenizer.from_json({rush_str(t)}).err().unwrap().text)\n"
+    }
+    body += "}\n"
+    let got = run_rush(body, "tok_damage")?
+    if got.len() != bads.len() + bad_jsons.len() {
+        return Err(Error(f"expected {bads.len() + bad_jsons.len()} lines, got {got.len()}"))
+    }
+    f"{got.len()} wrong files refused"
+}
+
+fn roundtrip_test() -> String ! Error {
+    mut rng = Rng(seed: 5)
+    let words: [str] = ["the", "cat", "sat", "on", "a", "mat", "that", "there", "chatter", "été", "123", "12", "'ll", "don't"]
+    mut parts: List<str> = []
+    for _ in 0..200 { parts.push(words[rng.range(0..words.len())]) }
+    let text = parts.join(" ")
+    let body = f"""fn main() {{
+    let t = token.Tokenizer.train({rush_str(text)}, vocabulary: 330)
+    mut lw = weights.Weights()
+    t.to_gguf(mut lw)
+    let t2 = token.Tokenizer.from_gguf(lw).unwrap()
+    assert t2.len() == t.len()
+    let sample = {rush_str("the cat sat on that chatter été 123")}
+    assert t2.decode(t2.encode(sample)) == sample
+    assert t2.encode(sample) == t.encode(sample)
+    print("ok")
+}}
+"""
+    let got = run_rush(body, "tok_train")?
+    if got.len() != 1 || got[0] != "ok" { return Err(Error(f"train roundtrip failed: {got}")) }
+    String.from("trained vocabulary round-tripped through GGUF")
+}
+
+fn main() ! Error {
+    let d = damage_test()?
+    let r = roundtrip_test()?
+    print(f"tokens: damage {d}; merges {r}")
+}

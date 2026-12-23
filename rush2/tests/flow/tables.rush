@@ -1,0 +1,501 @@
+//! tables.rush [PART/PARTS] > programs.txt ; model table programs.txt
+//! Programs from tables instead of chance.
+
+struct SrcDef {
+    key: str,
+    ty: str,
+    init: str,
+    second: str,
+}
+
+struct ViewDef {
+    name: str,
+    ty: str,
+    expr: str,
+    funcs: str,
+}
+
+struct ChangeDef {
+    name: str,
+    lines: List<str>,
+    funcs: String,
+}
+
+struct AroundDef {
+    name: str,
+    funcs: String,
+    main: List<String>,
+}
+
+fn ind(lines: [str], n: int = 1) -> List<String> {
+    let pad = "    ".repeat(n)
+    mut out = List<String>()
+    for l in lines {
+        out.push(f"{pad}{l}")
+    }
+    out
+}
+
+fn ind_s(lines: [String], n: int = 1) -> List<String> {
+    let pad = "    ".repeat(n)
+    mut out = List<String>()
+    for l in lines {
+        out.push(f"{pad}{l}")
+    }
+    out
+}
+
+fn join_lines(lines: [String]) -> String {
+    mut out = String()
+    for (i, l) in lines.enumerate() {
+        if i > 0 { out += "\n" }
+        out += l
+    }
+    out
+}
+
+fn head_fn(t: str, p: str) -> str {
+    f"fn head(x: {t}) -> str {{\n    return x{p}[..]\n}}\n"
+}
+
+fn same_fn(t: str) -> str {
+    f"fn same(x: {t}) -> {t} {{\n    return x\n}}\n"
+}
+
+fn ch_fn(name: str, t: str, body: [str]) -> String {
+    mut out = String()
+    out += f"fn {name}(mut o: {t}) {{\n"
+    for l in body { out += f"    {l}\n" }
+    out += "}\n"
+    out
+}
+
+fn empty_of(t: str) -> str {
+    match t {
+        "str" | "String" => "\"\"",
+        "[String]" | "[int]" | "List<String>" | "List<int>" | "[P]" | "List<P>" | "List<List<String>>" | "[List<String>]" | "List<str>" => "[]",
+        "P" => "P { a: \"\", b: [] }",
+        "V" => "V { v: \"\", n: 0 }",
+        "R" => "R { v: [], n: 0 }",
+        "O" => "O { t: \"a\", v: \"\" }",
+        _ => "[]",
+    }
+}
+
+fn views_of(key: str) -> List<ViewDef> {
+    mut out = List<ViewDef>()
+    match key {
+        "text" => {
+            out.push(ViewDef(name: "view", ty: "str", expr: "o[..]", funcs: ""))
+            out.push(ViewDef(name: "value", ty: "String", expr: "o", funcs: ""))
+            out.push(ViewDef(name: "held", ty: "V", expr: "V { v: o[..], n: 1 }", funcs: ""))
+            out.push(ViewDef(name: "both", ty: "O", expr: "O { t: o, v: o[..] }", funcs: ""))
+            out.push(ViewDef(name: "list", ty: "List<str>", expr: "[o[..]]", funcs: ""))
+            out.push(ViewDef(name: "called", ty: "str", expr: "head(o)", funcs: head_fn("String", "")))
+            out.push(ViewDef(name: "through", ty: "String", expr: "same(o)", funcs: same_fn("String")))
+            out.push(ViewDef(name: "dyn", ty: "str", expr: "head(o)", funcs: f"closed {head_fn("String", "")}"))
+        },
+        "texts" => {
+            out.push(ViewDef(name: "run", ty: "[String]", expr: "o[..]", funcs: ""))
+            out.push(ViewDef(name: "value", ty: "List<String>", expr: "o", funcs: ""))
+            out.push(ViewDef(name: "element", ty: "String", expr: "o[0]", funcs: ""))
+            out.push(ViewDef(name: "text", ty: "str", expr: "o[0][..]", funcs: ""))
+            out.push(ViewDef(name: "held", ty: "R", expr: "R { v: o[..], n: 1 }", funcs: ""))
+            out.push(ViewDef(name: "list", ty: "List<str>", expr: "[o[0][..], o[?][..]]", funcs: ""))
+            out.push(ViewDef(name: "some", ty: "List<String>", expr: "[o[0], o[0]]", funcs: ""))
+            out.push(ViewDef(name: "called", ty: "str", expr: "head(o)", funcs: head_fn("List<String>", "[0]")))
+            out.push(ViewDef(name: "dyn", ty: "str", expr: "head(o)", funcs: f"closed {head_fn("List<String>", "[0]")}"))
+            out.push(ViewDef(name: "through", ty: "List<String>", expr: "same(o)", funcs: same_fn("List<String>")))
+        },
+        "ints" => {
+            out.push(ViewDef(name: "run", ty: "[int]", expr: "o[..]", funcs: ""))
+            out.push(ViewDef(name: "value", ty: "List<int>", expr: "o", funcs: ""))
+            out.push(ViewDef(name: "through", ty: "List<int>", expr: "same(o)", funcs: same_fn("List<int>")))
+        },
+        "pair" => {
+            out.push(ViewDef(name: "field", ty: "String", expr: "o.a", funcs: ""))
+            out.push(ViewDef(name: "text", ty: "str", expr: "o.a[..]", funcs: ""))
+            out.push(ViewDef(name: "run", ty: "[String]", expr: "o.b[..]", funcs: ""))
+            out.push(ViewDef(name: "value", ty: "P", expr: "o", funcs: ""))
+            out.push(ViewDef(name: "deep", ty: "str", expr: "o.b[0][..]", funcs: ""))
+            out.push(ViewDef(name: "mixed", ty: "P", expr: "P { a: o.b[0], b: o.b }", funcs: ""))
+            out.push(ViewDef(name: "called", ty: "str", expr: "head(o)", funcs: head_fn("P", ".b[0]")))
+            out.push(ViewDef(name: "dyn", ty: "str", expr: "head(o)", funcs: f"closed {head_fn("P", ".a")}"))
+        },
+        "nested" => {
+            out.push(ViewDef(name: "run", ty: "[List<String>]", expr: "o[..]", funcs: ""))
+            out.push(ViewDef(name: "value", ty: "List<List<String>>", expr: "o", funcs: ""))
+            out.push(ViewDef(name: "element", ty: "List<String>", expr: "o[0]", funcs: ""))
+            out.push(ViewDef(name: "inner", ty: "[String]", expr: "o[0][..]", funcs: ""))
+            out.push(ViewDef(name: "text", ty: "str", expr: "o[1][0][..]", funcs: ""))
+            out.push(ViewDef(name: "called", ty: "str", expr: "head(o)", funcs: head_fn("List<List<String>>", "[?][0]")))
+        },
+        "pairs" => {
+            out.push(ViewDef(name: "run", ty: "[P]", expr: "o[..]", funcs: ""))
+            out.push(ViewDef(name: "value", ty: "List<P>", expr: "o", funcs: ""))
+            out.push(ViewDef(name: "element", ty: "P", expr: "o[0]", funcs: ""))
+            out.push(ViewDef(name: "field", ty: "String", expr: "o[0].a", funcs: ""))
+            out.push(ViewDef(name: "text", ty: "str", expr: "o[0].a[..]", funcs: ""))
+            out.push(ViewDef(name: "inner", ty: "[String]", expr: "o[0].b[..]", funcs: ""))
+        },
+        _ => {},
+    }
+    out
+}
+
+fn mk_ch(name: str, lines: [str]) -> ChangeDef {
+    mut ls = List<str>()
+    for l in lines { ls.push(l) }
+    ChangeDef(name: name, lines: ls, funcs: String())
+}
+
+fn changes_of(src: SrcDef) -> List<ChangeDef> {
+    mut out = List<ChangeDef>()
+    match src.key {
+        "text" => {
+            out.push(mk_ch("append", ["o += \"abc\""]))
+            out.push(mk_ch("set", ["o = \"ab\"", "o += \"abcd\""]))
+            out.push(mk_ch("move", ["mut m: String = o", "m += \"abc\"", "print(m)", "o = \"abc\""]))
+            out.push(mk_ch("away", ["mut ms: List<String> = [o]", "ms[0] += \"ab\"", "print(ms)", "ms.clear()", "o = \"a\""]))
+            out.push(mk_ch("alias", ["let p = mut o", "p += \"abc\"", "p = \"ab\"", "p += \"abc\""]))
+        },
+        "texts" => {
+            out.push(mk_ch("append", ["o.push(\"abcd\")", "o.push(\"a\")"]))
+            out.push(mk_ch("element", ["o[0] += \"abc\""]))
+            out.push(mk_ch("put", ["o[0] = \"abcd\"", "o[0] += \"ab\""]))
+            out.push(mk_ch("clear", ["o.clear()", "o.push(\"abcd\")"]))
+            out.push(mk_ch("set", ["o = [\"a\", \"abcd\"]", "o[0] += \"abc\""]))
+            out.push(mk_ch("pop", ["mut m: String = o.pop()", "m += \"abc\"", "print(m)", "o.push(\"abcd\")"]))
+            out.push(mk_ch("move", ["mut m: List<String> = o", "m[0] += \"abc\"", "m.push(\"a\")", "print(m)", "o = [\"ab\", \"ab\"]"]))
+            out.push(mk_ch("each", ["for e in mut o {", "    e += \"abc\"", "}"]))
+            out.push(mk_ch("alias", ["let p = mut o[0]", "p += \"abc\"", "p = \"abcd\""]))
+            out.push(mk_ch("swap", ["mut m: String = o[0]", "o[0] = o[?]", "o[?] = m", "o[0] += \"ab\""]))
+        },
+        "ints" => {
+            out.push(mk_ch("append", ["o.push(7)", "o.push(8)"]))
+            out.push(mk_ch("element", ["o[0] += 1"]))
+            out.push(mk_ch("clear", ["o.clear()", "o.push(9)"]))
+            out.push(mk_ch("set", ["o = [5, 6]", "o[0] += 1"]))
+            out.push(mk_ch("move", ["mut m: List<int> = o", "m[0] += 1", "m.push(3)", "print(m)", "o = [1, 1]"]))
+            out.push(mk_ch("each", ["for e in mut o {", "    e += 1", "}"]))
+        },
+        "pair" => {
+            out.push(mk_ch("append", ["o.a += \"abc\"", "o.b.push(\"ab\")"]))
+            out.push(mk_ch("element", ["o.b[0] += \"abc\""]))
+            out.push(mk_ch("put", ["o.a = \"ab\"", "o.a += \"abc\"", "o.b = [\"abc\"]"]))
+            out.push(mk_ch("set", ["o = P { a: \"ab\", b: [\"abcd\"] }", "o.a += \"abc\""]))
+            out.push(mk_ch("clear", ["o.b.clear()", "o.b.push(\"abcd\")"]))
+            out.push(mk_ch("move", ["mut m: P = o", "m.a += \"abc\"", "m.b.push(\"a\")", "print(m)", "o = P { a: \"a\", b: [\"a\"] }"]))
+            out.push(mk_ch("part", ["mut m: List<String> = o.b", "m[0] += \"abc\"", "print(m)", "o.b = [\"ab\"]"]))
+            out.push(mk_ch("alias", ["let p = mut o.b", "p.push(\"abcd\")", "p[0] += \"ab\""]))
+        },
+        "nested" => {
+            out.push(mk_ch("append", ["o.push([\"abcd\"])"]))
+            out.push(mk_ch("inner", ["o[0].push(\"abcd\")", "o[1][0] += \"ab\""]))
+            out.push(mk_ch("clear", ["o.clear()", "o.push([\"ab\"])", "o.push([\"ab\"])"]))
+            out.push(mk_ch("pop", ["mut m: List<String> = o.pop()", "m.push(\"abc\")", "print(m)", "o.push([\"a\"])"]))
+            out.push(mk_ch("move", ["mut m: List<List<String>> = o", "m[0].push(\"abc\")", "print(m)", "o = [[\"a\"], [\"ab\"]]"]))
+            out.push(mk_ch("each", ["for e in mut o {", "    e.push(\"abc\")", "    e[0] += \"ab\"", "}"]))
+        },
+        "pairs" => {
+            out.push(mk_ch("append", ["o.push(P { a: \"abc\", b: [] })"]))
+            out.push(mk_ch("field", ["o[0].a += \"abc\"", "o[0].b.push(\"ab\")"]))
+            out.push(mk_ch("put", ["o[0] = P { a: \"ab\", b: [] }", "o[0].a += \"abc\""]))
+            out.push(mk_ch("pop", ["mut m: P = o.pop()", "m.a += \"abc\"", "print(m)", "o.push(P { a: \"ab\", b: [\"ab\"] })"]))
+            out.push(mk_ch("each", ["for e in mut o {", "    e.a += \"abc\"", "}"]))
+            out.push(mk_ch("clear", ["o.clear()", "o.push(P { a: \"abcd\", b: [\"a\"] })"]))
+        },
+        _ => {},
+    }
+    let first = out[0].lines
+    let t = src.ty
+    out.push(ChangeDef(name: "call", lines: ["alter(mut o)"], funcs: ch_fn("alter", t, first)))
+    mut dyn_f = String()
+    dyn_f += "closed "
+    dyn_f += ch_fn("alter", t, first)
+    out.push(ChangeDef(name: "dyncall", lines: ["alter(mut o)"], funcs: dyn_f))
+    mut ren_lines = List<str>()
+    let ren_first = f"o = {src.second}"
+    ren_lines.push(ren_first)
+    for l in first { ren_lines.push(l) }
+    out.push(ChangeDef(name: "renew", lines: ["alter(mut o)"], funcs: ch_fn("alter", t, ren_lines)))
+    mut eat_f = String()
+    eat_f += f"fn eat(x: {t}) {{\n    mut o: {t} = x\n"
+    for l in first { eat_f += f"    {l}\n" }
+    eat_f += "    print(o)\n}\n"
+    out.push(ChangeDef(name: "taken", lines: ["eat(o)", f"o = {src.second}"], funcs: eat_f))
+    out
+}
+
+fn push_all(mut dst: List<String>, src: [str]) {
+    for l in src {
+        mut s = String()
+        s += l
+        dst.push(s)
+    }
+}
+
+fn push_all_s(mut dst: List<String>, src: [String]) {
+    for l in src { dst.push(l) }
+}
+
+fn around(t: str, i: str, vt: str, mk: str, ch: [str]) -> List<AroundDef> {
+    let o = f"mut o: {t} = {i}"
+    let e = empty_of(vt)
+    let lv = f"let v: {vt} = {mk}"
+    let mv = f"mut v: {vt} = {e}"
+    let put = f"v = {mk}"
+    let show = "print(v)"
+    let rd = f"fn look(v: {vt}) {{\n    print(v)\n}}\n"
+    let ch1 = ind(ch, 1)
+    let ch2 = ind(ch, 2)
+    let ch_txt = join_lines(ch1)
+    let chf = f"fn work(mut o: {t}) {{\n{ch_txt}\n}}\n"
+    let ws = "mut ws: List<String> = [\"ab\", \"abc\", \"abcd\"]"
+    mut out = List<AroundDef>()
+
+    {
+        mut m = List<String>()
+        m.push(o); m.push(lv); push_all(mut m, ch); m.push(show); m.push("print(o)")
+        out.push(AroundDef(name: "straight", funcs: "", main: m))
+    }
+    {
+        mut m = List<String>()
+        m.push(o); m.push(lv); m.push(show); push_all(mut m, ch); m.push("print(o)")
+        out.push(AroundDef(name: "before", funcs: "", main: m))
+    }
+    {
+        mut m = List<String>()
+        m.push(o); m.push(lv); m.push("if ? {"); push_all_s(mut m, ch1); m.push("}"); m.push(show); m.push("print(o)")
+        out.push(AroundDef(name: "branch", funcs: "", main: m))
+    }
+    {
+        mut m = List<String>()
+        m.push(o); m.push(mv); m.push("if ? {"); m.push(f"    {put}"); m.push("}"); push_all(mut m, ch); m.push(show); m.push("print(o)")
+        out.push(AroundDef(name: "one path", funcs: "", main: m))
+    }
+    {
+        mut m = List<String>()
+        m.push(o); m.push(mv); m.push("while ? {"); m.push(f"    {show}"); m.push(f"    {put}"); push_all_s(mut m, ch1); m.push("}"); m.push(show); m.push("print(o)")
+        out.push(AroundDef(name: "rounds", funcs: "", main: m))
+    }
+    {
+        mut m = List<String>()
+        m.push(o); m.push(lv); m.push("while ? {"); push_all_s(mut m, ch1); m.push(f"    {show}"); m.push("}"); m.push(show); m.push("print(o)")
+        out.push(AroundDef(name: "around", funcs: "", main: m))
+    }
+    {
+        mut m = List<String>()
+        m.push(o); m.push(mv); m.push("while ? {"); m.push(f"    {put}"); m.push("    if ? {"); push_all_s(mut m, ch2); m.push("        break"); m.push("    }"); m.push(f"    {show}"); m.push("    if ? {"); m.push("        continue"); m.push("    }"); push_all_s(mut m, ch1); m.push("}"); m.push(show); m.push("print(o)")
+        out.push(AroundDef(name: "exits", funcs: "", main: m))
+    }
+    {
+        let f = f"fn go(mut o: {t}) -> {vt} {{\n    {lv}\n{ch_txt}\n    if ? {{\n        return v\n    }}\n{ch_txt}\n    return v\n}}\n"
+        mut m = List<String>()
+        m.push(o); m.push(f"let v: {vt} = go(mut o)"); push_all(mut m, ch); m.push(show); m.push("print(o)")
+        out.push(AroundDef(name: "returns", funcs: f, main: m))
+    }
+    {
+        let f = f"fn go() -> {vt} {{\n    {o}\n    {lv}\n{ch_txt}\n    return v\n}}\n"
+        mut m = List<String>()
+        m.push(f"mut l: List<{vt}> = []"); m.push("while ? {"); m.push("    l.push(go())"); m.push("}"); m.push("print(l)")
+        out.push(AroundDef(name: "leaves", funcs: f, main: m))
+    }
+    {
+        let f = f"fn go(mut o: {t}, v: {vt}) {{\n{ch_txt}\n    print(v)\n}}\n"
+        mut m = List<String>()
+        m.push(o); m.push(lv); m.push("go(mut o, v)"); m.push(show); m.push(f"go(mut o, {mk})"); m.push(show); m.push("print(o)")
+        out.push(AroundDef(name: "inside", funcs: f, main: m))
+    }
+    {
+        let f = f"closed fn go(mut o: {t}, v: {vt}) {{\n{ch_txt}\n    print(v)\n}}\n"
+        mut m = List<String>()
+        m.push(o); m.push(lv); m.push("go(mut o, v)"); m.push(show); m.push("print(o)")
+        out.push(AroundDef(name: "dyn", funcs: f, main: m))
+    }
+    {
+        let f = f"struct C {{ v: {vt}, n: int }}\nclosed fn go(c: C) {{\n    print(c.v)\n}}\n"
+        mut m = List<String>()
+        m.push(o); m.push(f"let c: C = C {{ v: {mk}, n: 1 }}"); push_all(mut m, ch); m.push("go(c)"); push_all(mut m, ch); m.push("go(c)"); m.push("print(o)")
+        out.push(AroundDef(name: "closure", funcs: f, main: m))
+    }
+    {
+        mut m = List<String>()
+        m.push(o); m.push(f"mut l: List<{vt}> = []"); m.push("while ? {"); m.push(f"    l.push({mk})"); push_all_s(mut m, ch1); m.push("}"); m.push("print(l)"); m.push("print(o)")
+        out.push(AroundDef(name: "stored", funcs: "", main: m))
+    }
+    {
+        mut m = List<String>()
+        m.push(mv); m.push("while ? {"); m.push(f"    {o}"); m.push(f"    {put}"); push_all_s(mut m, ch1); m.push("}"); m.push(show)
+        out.push(AroundDef(name: "ends", funcs: "", main: m))
+    }
+    {
+        mut m = List<String>()
+        m.push(mv); m.push("region {"); m.push(f"    {o}"); m.push(f"    {put}"); push_all_s(mut m, ch1); m.push("}"); m.push(show)
+        out.push(AroundDef(name: "region", funcs: "", main: m))
+    }
+    {
+        mut m = List<String>()
+        m.push(o); m.push(lv); m.push("task t = look(v)"); push_all(mut m, ch); m.push(show); m.push("join t"); m.push("print(o)")
+        out.push(AroundDef(name: "task reads", funcs: rd, main: m))
+    }
+    {
+        mut m = List<String>()
+        m.push(o); m.push(lv); m.push("task t = work(mut o)"); m.push(show); m.push("join t"); m.push(show); m.push("print(o)")
+        out.push(AroundDef(name: "task changes", funcs: chf, main: m))
+    }
+    {
+        mut m = List<String>()
+        m.push(o); m.push(lv); m.push("task a = look(v)"); m.push("task b = work(mut o)"); m.push("join a"); m.push("join b"); m.push(show); m.push("print(o)")
+        out.push(AroundDef(name: "two tasks", funcs: f"{rd}{chf}", main: m))
+    }
+    {
+        mut m = List<String>()
+        m.push(o); m.push(lv); m.push("scope {"); m.push("    spawn work(mut o)"); m.push("    spawn look(v)"); m.push("}"); m.push(show); m.push("print(o)")
+        out.push(AroundDef(name: "two tasks 2", funcs: f"{rd}{chf}", main: m))
+    }
+    {
+        mut m = List<String>()
+        m.push(o); m.push("scope {"); m.push("    while ? {"); m.push(f"        {lv}"); m.push("        spawn look(v)"); push_all_s(mut m, ch2); m.push("    }"); m.push("}"); m.push("print(o)")
+        out.push(AroundDef(name: "tasks of rounds", funcs: rd, main: m))
+    }
+    {
+        let f = f"fn go(o: {t}) -> {vt} {{\n    return {mk}\n}}\n"
+        mut m = List<String>()
+        m.push(o); m.push(mv); m.push("task t = go(o)"); push_all(mut m, ch); m.push("v = join t"); push_all(mut m, ch); m.push(show); m.push("print(o)")
+        out.push(AroundDef(name: "result of a task", funcs: f, main: m))
+    }
+    {
+        mut m = List<String>()
+        m.push(o); m.push(lv); push_all(mut m, ch); m.push(ws); m.push("par for w in mut ws {"); m.push("    print(v)"); m.push("    w += \"ab\""); m.push("}"); push_all(mut m, ch); m.push(show); m.push("print(ws)")
+        out.push(AroundDef(name: "par reads", funcs: "", main: m))
+    }
+    {
+        mut m = List<String>()
+        m.push(o); m.push(lv); m.push(ws); m.push("par for w in mut ws {"); m.push("    print(v)"); m.push("    w = \"abc\""); m.push("    w += \"ab\""); m.push("}"); push_all(mut m, ch); m.push(show); m.push("print(ws)")
+        out.push(AroundDef(name: "par between", funcs: "", main: m))
+    }
+    {
+        mut m = List<String>()
+        m.push(ws); m.push("par for w in mut ws {"); m.push(f"    {o}"); m.push(f"    {lv}"); push_all_s(mut m, ch1); m.push("    print(v)"); m.push("    print(o)"); m.push("    w += \"ab\""); m.push("}"); m.push("print(ws)")
+        out.push(AroundDef(name: "par inside", funcs: "", main: m))
+    }
+    out
+}
+
+fn format_prog(title: str, funcs: str, main_lines: [String]) -> String {
+    let structs: [(str, str)] = [
+        ("P", "struct P { a: String, b: List<String> }\n"),
+        ("V", "struct V { v: str, n: int }\n"),
+        ("R", "struct R { v: [String], n: int }\n"),
+        ("O", "struct O { t: String, v: str }\n"),
+    ]
+    let text = join_lines(ind_s(main_lines, 1))
+    let combined = f"{text}{funcs}"
+        .replace("[", " ").replace("]", " ").replace("<", " ").replace(">", " ")
+        .replace(",", " ").replace(")", " ").replace("=", " = ")
+    let padded = f"{combined} "
+    mut s = String()
+    for (name, decl) in structs {
+        if padded.contains(f"{name} ") {
+            s += decl
+        }
+    }
+    mut own = String()
+    mut rest = List<String>()
+    for l in funcs.lines() {
+        if l.starts_with("struct ") {
+            own += f"{l}\n"
+        } else {
+            rest.push(l)
+        }
+    }
+    let rf = join_lines(rest)
+    let rf_nl = if rf.is_empty() { "" } else { f"{rf}\n" }
+    f"# {title}\n{s}{own}{rf_nl}fn main() {{\n{text}\n}}\n"
+}
+
+fn main() ! Error {
+    let args = env.args()
+    mut part = 0
+    mut parts = 1
+    if args.len() > 0 {
+        match args[0].split_once("/") {
+            Some((a, b)) => {
+                part = int.parse(a)?
+                parts = int.parse(b)?
+            },
+            None => {},
+        }
+    }
+    let srcs: [SrcDef] = [
+        SrcDef(key: "text", ty: "String", init: "\"abcd\"", second: "\"ab\""),
+        SrcDef(key: "texts", ty: "List<String>", init: "[\"ab\", \"abc\"]", second: "[\"abcd\"]"),
+        SrcDef(key: "ints", ty: "List<int>", init: "[1, 2, 3]", second: "[4]"),
+        SrcDef(key: "pair", ty: "P", init: "P { a: \"abcd\", b: [\"ab\", \"abc\"] }", second: "P { a: \"a\", b: [\"ab\"] }"),
+        SrcDef(key: "nested", ty: "List<List<String>>", init: "[[\"ab\"], [\"abc\", \"abcd\"]]", second: "[[\"a\"]]"),
+        SrcDef(key: "pairs", ty: "List<P>", init: "[P { a: \"ab\", b: [\"abc\"] }, P { a: \"abc\", b: [] }]", second: "[P { a: \"a\", b: [\"a\"] }]"),
+    ]
+    mut idx = 0
+    mut emitted = 0
+    for src in srcs {
+        let views = views_of(src.key)
+        let changes = changes_of(src)
+        for v in views {
+            for ch in changes {
+                let ar = around(src.ty, src.init, v.ty, v.expr, ch.lines)
+                for a in ar {
+                    if idx % parts == part {
+                        if emitted > 0 { print("") }
+                        print(format_prog(f"{src.key}, {v.name}, {ch.name}, {a.name}", f"{v.funcs}{ch.funcs}{a.funcs}", a.main), end: "")
+                        emitted += 1
+                    }
+                    idx += 1
+                }
+            }
+            mut rounds = List<List<str>>()
+            match src.key {
+                "texts" => {
+                    rounds.push(["e += \"abcd\""])
+                    rounds.push(["e = \"abc\"", "e += \"ab\""])
+                },
+                "nested" => {
+                    rounds.push(["e.push(\"ab\")"])
+                    rounds.push(["e[0] += \"abc\""])
+                    rounds.push(["e = [\"a\"]"])
+                },
+                "pairs" => {
+                    rounds.push(["e.a += \"abc\""])
+                    rounds.push(["e.b.push(\"abc\")"])
+                    rounds.push(["e = P { a: \"a\", b: [] }", "e.a += \"ab\""])
+                },
+                "ints" => {
+                    rounds.push(["e += 1"])
+                },
+                _ => {},
+            }
+            let modes: [str] = ["par for", "for"]
+            for (j, r) in rounds.enumerate() {
+                for m in modes {
+                    if idx % parts == part {
+                        mut main_ls = List<String>()
+                        main_ls.push(f"mut o: {src.ty} = {src.init}")
+                        main_ls.push(f"let v: {v.ty} = {v.expr}")
+                        main_ls.push(f"{m} e in mut o {{")
+                        main_ls.push("    print(v)")
+                        push_all_s(mut main_ls, ind(r, 1))
+                        main_ls.push("    print(v)")
+                        main_ls.push("}")
+                        main_ls.push("print(v)")
+                        main_ls.push("print(o)")
+                        if emitted > 0 { print("") }
+                        print(format_prog(f"{src.key}, {v.name}, round {j}, {m}", v.funcs, main_ls), end: "")
+                        emitted += 1
+                    }
+                    idx += 1
+                }
+            }
+        }
+    }
+    print("")
+}

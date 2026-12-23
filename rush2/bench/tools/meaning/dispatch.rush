@@ -1,0 +1,1631 @@
+//! Method, static, free-function, sequence, closure, and reduce dispatch for the Rush 2 meaning interpreter.
+
+impl Vm {
+    pub fn eval_closure_call(mut self, cid: int, args: [Val]) -> Val ! EvalErr {
+        let cb = self.h.closures[cid]
+        if cb.is_user_fn {
+            return self.call_fn_def(cb.fn_id, args)
+        }
+        let sc_idx = cb.fn_id
+        mut sc = self.closure_scopes[sc_idx].snapshot()
+        let eid = cb.env_id
+        mut saved_slots = List<(int, Val)>()
+        for (slot, snap) in cb.captured {
+            saved_slots.push((slot, self.get_slot(eid, slot)))
+            self.set_slot(eid, slot, snap)
+        }
+        let (params, body) = match self.ast().nodes[cb.node_id].data {
+            NodeData.Closure(ps, b) => (ps, b),
+            _ => return Err(mistake("invalid closure")),
+        }
+        if args.len() != params.len() {
+            for (slot, old) in saved_slots { self.set_slot(eid, slot, old) }
+            return Err(mistake(f"a closure with {params.len()} parameters gets {args.len()}"))
+        }
+        sc.push()
+        for i in 0..params.len() {
+            let p = params[i]
+            let v = if p.ty >= 0 {
+                let tid = self.resolve_type(self.cur_ast, p.ty, self.cur_gens, self.cur_owner)
+                self.coerce(args[i], tid)?
+            } else { args[i] }
+            match self.ast().nodes[p.pat].data {
+                NodeData.PBind(nm, sub, _) if sub < 0 => {
+                    let slot = sc.add(nm)
+                    sc.add_run(nm)
+                    self.set_slot(eid, slot, v)
+                }
+                _ => {
+                    self.match_pat(p.pat, v, mut sc, eid)?
+                }
+            }
+        }
+        let res = self.eval_expr(body, mut sc, eid, -1)
+        for (slot, old) in saved_slots { self.set_slot(eid, slot, old) }
+        match res {
+            Ok(v) => Ok(v),
+            Err(EvalErr.Leave(v)) => Ok(v),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn seq_items(mut self, v: Val) -> List<Val> ! EvalErr {
+        match v {
+            Val.Lst(lid) => {
+                let items = self.h.lists[lid].items
+                self.h.share_all(items)
+                Ok(items)
+            }
+            Val.Range(a, b, s) => {
+                mut out = List<Val>()
+                mut cur = a
+                while (s > 0 && cur < b) || (s < 0 && cur > b) {
+                    out.push(Val.Int(cur))
+                    cur += s
+                }
+                Ok(out)
+            }
+            Val.It(iid) => {
+                if self.h.iters[iid].used {
+                    return Err(mistake("a chain that is used twice is not supported here"))
+                }
+                self.h.iters[iid].used = true
+                let has_holes = self.h.iters[iid].holes
+                mut out = List<Val>()
+                for x in self.h.iters[iid].items {
+                    if has_holes {
+                        match x { Val.Hole => continue, _ => {} }
+                    }
+                    out.push(x)
+                }
+                Ok(out)
+            }
+            Val.MapV(mid) => {
+                mut out = List<Val>()
+                for i in 0..self.h.maps[mid].keys.len() {
+                    let k = self.h.maps[mid].keys[i]
+                    let mv = self.h.maps[mid].vals[i]
+                    self.h.share(mv)
+                    out.push(self.h.alloc_tuple(List.from([k, mv])))
+                }
+                Ok(out)
+            }
+            Val.SoaV(sid) => {
+                let s = self.h.soas[sid]
+                if s.cols.is_empty() { return Ok(List<Val>()) }
+                let n = self.h.lists[s.cols[0]].items.len()
+                mut out = List<Val>()
+                for i in 0..n {
+                    mut fs = List<Val>()
+                    for cid in s.cols { fs.push(self.h.lists[cid].items[i]) }
+                    out.push(self.h.alloc_obj(s.struct_id, fs))
+                }
+                Ok(out)
+            }
+            Val.Grid(gid) => {
+                let rs = self.h.grids[gid].ranges
+                mut out = List<Val>()
+                mut cur = List<int>()
+                self.grid_rec(rs, 0, mut cur, mut out)
+                Ok(out)
+            }
+            Val.Chan(cid) => {
+                mut out = List<Val>()
+                while !self.h.chans[cid].q.is_empty() {
+                    let x = self.h.chans[cid].q.remove(0)
+                    out.push(x)
+                }
+                Ok(out)
+            }
+            Val.Obj(oid) => {
+                let sname = self.struct_names[self.h.objs[oid].struct_id]
+                if let Some(at_fns) = self.user_methods.get(String.from(f"{sname}.at")) {
+                    let len_fn = self.user_methods[String.from(f"{sname}.len")][0]
+                    let n = raw_int(self.call_fn_def(len_fn, List.from([self.h.share(v)]))?)
+                    mut out = List<Val>()
+                    for i in 0..n {
+                        out.push(self.call_fn_def(at_fns[0], List.from([self.h.share(v), Val.Int(i)]))?)
+                    }
+                    return Ok(out)
+                }
+                if let Some(nxt_fns) = self.user_methods.get(String.from(f"{sname}.next")) {
+                    let cp = self.h.copy_agg(v)
+                    let rid = self.h.alloc_ref(RefTarget.Temp(cp))
+                    mut out = List<Val>()
+                    loop {
+                        let r = self.call_fn_def(nxt_fns[0], List.from([Val.Ref(rid)]))?
+                        match r {
+                            Val.NoneV => break,
+                            Val.SomeV(cid) => out.push(self.h.cells[cid].val),
+                            _ => break,
+                        }
+                    }
+                    return Ok(out)
+                }
+                Err(mistake(f"{sname} is no sequence"))
+            }
+            _ => Err(mistake(f"{kind_of(v)} is no sequence")),
+        }
+    }
+
+    fn grid_rec(mut self, rs: [(int, int, int)], depth: int, mut cur: List<int>, mut out: List<Val>) {
+        if depth == rs.len() {
+            mut vs = List<Val>()
+            for x in cur { vs.push(Val.Int(x)) }
+            out.push(self.h.alloc_tuple(vs))
+            return
+        }
+        let (a, b, s) = rs[depth]
+        mut v = a
+        while (s > 0 && v < b) || (s < 0 && v > b) {
+            cur.push(v)
+            self.grid_rec(rs, depth + 1, mut cur, mut out)
+            cur.pop()
+            v += s
+        }
+    }
+
+    pub fn rounds_items(mut self, v: Val) -> List<Val> ! EvalErr {
+        match v {
+            Val.It(iid) if self.h.iters[iid].holes => {
+                if self.h.iters[iid].used {
+                    return Err(mistake("a chain that is used twice is not supported here"))
+                }
+                self.h.iters[iid].used = true
+                Ok(self.h.iters[iid].items)
+            }
+            _ => self.seq_items(v),
+        }
+    }
+
+    pub fn eval_call(mut self, id: int, mut sc: Scope, eid: int, want: int, as_place: bool) -> Val ! EvalErr {
+        let _ = as_place
+        let (callee, args) = match self.ast().nodes[id].data {
+            NodeData.Call(c, a) => (c, a),
+            _ => return Err(mistake("expected call")),
+        }
+        let line = self.ast().nodes[id].line
+        match self.ast().nodes[callee].data {
+            NodeData.Index(base, idxs) => {
+                match self.ast().nodes[base].data {
+                    NodeData.Name(nm) if is_reduce_name(nm) && sc.find(nm) is None => {
+                        return self.eval_reduce(nm, idxs, args, mut sc, eid)
+                    }
+                    _ => {}
+                }
+            }
+            NodeData.Inst(inner, targs) => {
+                match self.ast().nodes[inner].data {
+                    NodeData.Field(base, mname) => {
+                        let first_v = match self.ast().nodes[targs[0]].data {
+                            NodeData.IntLit(iv, _) => Val.Int(int.wrapping(iv)),
+                            NodeData.Name(cnm) => self.get_const(cnm)?,
+                            _ => Val.Int(0),
+                        }
+                        return self.eval_method(base, mname, args, List.from([first_v]), mut sc, eid, want)
+                    }
+                    NodeData.Name(nm) => {
+                        return self.eval_make_generic(nm, targs, args, mut sc, eid, line)
+                    }
+                    _ => {}
+                }
+            }
+            NodeData.Name(nm) if sc.find(nm) is None => {
+                if let Some(fid) = self.fn_map.get(nm) {
+                    return self.eval_call_fn(fid, args, false, Val.Unit, mut sc, eid)
+                }
+                if let Some(sid) = self.struct_map.get(nm) {
+                    return self.eval_construct(sid, args, mut sc, eid, line)
+                }
+                return self.eval_free(nm, args, mut sc, eid, line)
+            }
+            NodeData.Field(base, mname) => {
+                let (is_st, mod_nm, mem_nm) = self.static_path(callee, sc)
+                if is_st {
+                    return self.eval_static(mod_nm, mem_nm, callee, args, mut sc, eid, line)
+                }
+                return self.eval_method(base, mname, args, List<Val>(), mut sc, eid, want)
+            }
+            _ => {}
+        }
+        let fv = self.eval_expr(callee, mut sc, eid, -1)?
+        mut avs = List<Val>()
+        for a in args { avs.push(self.eval_expr(a.node, mut sc, eid, -1)?) }
+        match fv {
+            Val.Fun(cid) => self.eval_closure_call(cid, avs),
+            _ => Err(mistake(f"{kind_of(fv)} is not callable", line)),
+        }
+    }
+
+    fn eval_reduce(mut self, op: str, idxs: [int], args: [Arg], mut sc: Scope, eid: int) -> Val ! EvalErr {
+        mut tidxs = List<TLetIdx>()
+        mut names = List<String>()
+        for x in idxs {
+            match self.ast().nodes[x].data {
+                NodeData.Name(nm) => { tidxs.push(TLetIdx(name: nm, range_node: -1)); names.push(nm) }
+                NodeData.Ranged(nm, rn) => { tidxs.push(TLetIdx(name: nm, range_node: rn)); names.push(nm) }
+                _ => {}
+            }
+        }
+        let expr = args[0].node
+        let dims = self.infer_sizes(expr, tidxs, mut sc, eid)?
+        let sc_snap = sc.snapshot()
+        let chain = (op == "sum" || op == "mean") && reduce_in_order(self.ast(), expr, names, |nm| sc_snap.around(nm))
+        let pair = is_product(self.ast(), expr)
+        let (pa, pb) = if pair {
+            match self.ast().nodes[expr].data { NodeData.Binary(_, a, b) => (a, b), _ => (-1, -1) }
+        } else { (expr, -1) }
+        sc.push()
+        mut slots = List<int>()
+        mut ranges = List<List<int>>()
+        for nm in names {
+            let s = sc.add(nm)
+            sc.add_run(nm)
+            slots.push(s)
+            ranges.push(dims[nm])
+        }
+        mut out_a = List<Val>()
+        mut out_b = List<Val>()
+        self.reduce_rec(0, slots, ranges, pair, pa, pb, mut sc, eid, mut out_a, mut out_b)?
+        sc.pop()
+        if out_a.is_empty() {
+            return total_val(mut self.h, out_a, false)
+        }
+        if op != "sum" && op != "mean" {
+            mut combined = List<Val>()
+            for i in 0..out_a.len() {
+                combined.push(if pair { binary_val(mut self.h, "*", out_a[i], out_b[i])? } else { out_a[i] })
+            }
+            let want = if op == "max" { 1 } else { -1 }
+            mut best = combined[0]
+            for i in 1..combined.len() {
+                if wins_val(mut self.h, combined[i], best, want)? { best = combined[i] }
+            }
+            return Ok(best)
+        }
+        let k = if pair { common_exact(kind_of(out_a[0]), kind_of(out_b[0]))? } else { kind_of(out_a[0]) }
+        mut s = Val.Unit
+        if is_float_kind(k) {
+            mut items = List<ProdItem>()
+            for i in 0..out_a.len() {
+                if pair {
+                    items.push(ProdItem(is_none: false, is_pair: true, a: raw_f64(out_a[i]), b: raw_f64(out_b[i])))
+                } else {
+                    items.push(ProdItem(is_none: false, is_pair: false, a: raw_f64(out_a[i]), b: 0.0))
+                }
+            }
+            s = real_val(k, add_up_items(0.0, items, k, chain, "+"))
+        } else {
+            mut combined = List<Val>()
+            for i in 0..out_a.len() {
+                combined.push(if pair { binary_val(mut self.h, "*", out_a[i], out_b[i])? } else { out_a[i] })
+            }
+            s = total_val(mut self.h, combined, false)?
+        }
+        if op == "sum" { Ok(s) } else { binary_val(mut self.h, "/", s, Val.F64(f64(out_a.len()))) }
+    }
+
+    fn reduce_rec(mut self, depth: int, slots: [int], ranges: [List<int>], pair: bool, pa: int, pb: int, mut sc: Scope, eid: int, mut oa: List<Val>, mut ob: List<Val>) ! EvalErr {
+        if depth == slots.len() {
+            oa.push(self.eval_expr(pa, mut sc, eid, -1)?)
+            if pair { ob.push(self.eval_expr(pb, mut sc, eid, -1)?) }
+            return Ok(())
+        }
+        for v in ranges[depth] {
+            self.set_slot(eid, slots[depth], Val.Int(v))
+            self.reduce_rec(depth + 1, slots, ranges, pair, pa, pb, mut sc, eid, mut oa, mut ob)?
+        }
+    }
+
+    fn eval_call_fn(mut self, fid: int, args: [Arg], has_recv: bool, recv: Val, mut sc: Scope, eid: int) -> Val ! EvalErr {
+        self.ensure_fn_ready(fid)
+        let pnames = self.fns[fid].param_names
+        let shift = if has_recv { 1 } else { 0 }
+        mut slots = List<Val>()
+        mut filled = List<bool>()
+        for _ in 0..pnames.len() {
+            slots.push(Val.Unit)
+            filled.push(false)
+        }
+        if has_recv {
+            slots[0] = recv
+            filled[0] = true
+        }
+        for i in 0..args.len() {
+            let a = args[i]
+            let at = if a.has_name {
+                match pnames.position(|x| x == a.name) {
+                    Some(idx) => idx,
+                    None => return Err(mistake(f"{self.fns[fid].name}: unknown parameter {a.name}")),
+                }
+            } else { i + shift }
+            let ty_id = self.fns[fid].param_tys[at]
+            slots[at] = self.eval_expr(a.node, mut sc, eid, ty_id)?
+            filled[at] = true
+        }
+        for i in shift..pnames.len() {
+            if !filled[i] && self.fns[fid].param_def_nodes[i] < 0 {
+                return Err(mistake(f"{self.fns[fid].name}: missing {pnames[i]}"))
+            }
+        }
+        self.call_fn_def(fid, slots)
+    }
+
+    fn eval_construct(mut self, sid: int, args: [Arg], mut sc: Scope, eid: int, line: int) -> Val ! EvalErr {
+        self.ensure_struct_ready(sid)
+        let s = self.structs[sid]
+        mut vals = List<Val>()
+        mut filled = List<bool>()
+        for _ in 0..s.field_names.len() {
+            vals.push(Val.Unit)
+            filled.push(false)
+        }
+        for i in 0..args.len() {
+            let a = args[i]
+            let at = if a.has_name {
+                match s.field_names.position(|x| x == a.name) {
+                    Some(idx) => idx,
+                    None => return Err(mistake(f"{s.name}: unknown field {a.name}", line)),
+                }
+            } else { i }
+            let ty_id = s.field_tys[at]
+            vals[at] = self.eval_expr(a.node, mut sc, eid, ty_id)?
+            filled[at] = true
+        }
+        for i in 0..s.field_names.len() {
+            if !filled[i] {
+                let dnode = s.field_def_nodes[i]
+                if dnode < 0 { return Err(mistake(f"{s.name}: missing {s.field_names[i]}", line)) }
+                mut dsc = Scope.new()
+                let deid = self.h.alloc_env(4)
+                vals[i] = self.eval_expr(dnode, mut dsc, deid, s.field_tys[i])?
+            }
+            vals[i] = self.coerce(vals[i], s.field_tys[i])?
+        }
+        let obj = self.h.alloc_obj(sid, vals)
+        match obj {
+            Val.Obj(oid) => self.hold_invariants(oid)?,
+            _ => {}
+        }
+        Ok(obj)
+    }
+
+    fn eval_make_generic(mut self, name: str, targs: [int], args: [Arg], mut sc: Scope, eid: int, line: int) -> Val ! EvalErr {
+        mut tys = List<int>()
+        for ta in targs { tys.push(self.resolve_type(self.cur_ast, ta, self.cur_gens, self.cur_owner)) }
+        match name {
+            "List" => {
+                let et = tys[0]
+                Ok(self.h.alloc_list(List<Val>(), true, self.ty_short_name(et), et))
+            }
+            "Map" => Ok(self.h.alloc_map(tys[0], tys[1])),
+            "Channel" => {
+                let cap = raw_int(self.eval_expr(args[0].node, mut sc, eid, -1)?)
+                let cid = self.h.chans.len()
+                self.h.chans.push(ChanState(q: List<Val>(), cap: cap, closed: false))
+                Ok(Val.Chan(cid))
+            }
+            "Atomic" => {
+                let v = self.coerce(self.eval_expr(args[0].node, mut sc, eid, tys[0])?, tys[0])?
+                let aid = self.h.atomics.len()
+                self.h.atomics.push(AtomicBuf(val: v))
+                Ok(Val.Atomic(aid))
+            }
+            "Soa" => {
+                let sname = self.ty_short_name(tys[0])
+                let sid = self.struct_map[sname]
+                self.ensure_struct_ready(sid)
+                mut cols = List<int>()
+                for ft in self.structs[sid].field_tys {
+                    let lv = self.h.alloc_list(List<Val>(), true, self.ty_short_name(ft), ft)
+                    match lv { Val.Lst(lid) => cols.push(lid), _ => {} }
+                }
+                Ok(self.h.alloc_soa(sid, cols))
+            }
+            _ => Err(mistake(f"{name}<...>()", line)),
+        }
+    }
+
+    fn eval_free(mut self, name: str, args: [Arg], mut sc: Scope, eid: int, line: int) -> Val ! EvalErr {
+        mut avs = List<Val>()
+        for a in args { avs.push(self.eval_expr(a.node, mut sc, eid, -1)?) }
+        match name {
+            "print" => {
+                self.h.out.push(show_val(self.h, self.struct_names, self.struct_fields, avs[0], false)?)
+                Ok(Val.Unit)
+            }
+            "swap" => {
+                match (avs[0], avs[1]) {
+                    (Val.Ref(ra), Val.Ref(rb)) => {
+                        let va = self.h.ref_get(ra)
+                        let vb = self.h.ref_get(rb)
+                        self.h.ref_set(ra, vb)
+                        self.h.ref_set(rb, va)
+                        Ok(Val.Unit)
+                    }
+                    _ => Err(mistake("swap needs mut references", line)),
+                }
+            }
+            "fma" => fma_val(mut self.h, avs[0], avs[1], avs[2]),
+            "min" => smaller_val(avs[0], avs[1], -1),
+            "max" => smaller_val(avs[0], avs[1], 1),
+            "Some" => Ok(self.h.alloc_some(part_val(avs[0]))),
+            "Ok" => Ok(self.h.alloc_ok(avs[0])),
+            "Err" => Ok(self.h.alloc_err(avs[0])),
+            "Atomic" => {
+                let aid = self.h.atomics.len()
+                self.h.atomics.push(AtomicBuf(val: avs[0]))
+                Ok(Val.Atomic(aid))
+            }
+            "panic" => Err(trap(show_val(self.h, self.struct_names, self.struct_fields, avs[0], false)?, line)),
+            "size_of" => Err(trap("size_of", line)),
+            _ if is_number_type(name) => number_cast(name, avs[0]),
+            _ => Err(mistake(f"unknown function {name}", line)),
+        }
+    }
+
+    fn eval_static(mut self, mod_nm: str, member: str, callee_field: int, args: [Arg], mut sc: Scope, eid: int, line: int) -> Val ! EvalErr {
+        let key = String.from(f"{mod_nm}.{member}")
+        if let Some(fids) = self.user_methods.get(key) {
+            return self.eval_call_fn(fids[0], args, false, Val.Unit, mut sc, eid)
+        }
+        mut avs = List<Val>()
+        for a in args { avs.push(self.eval_expr(a.node, mut sc, eid, -1)?) }
+        if mod_nm == "env" && member == "args" {
+            mut xs = List<Val>()
+            for a in self.args { xs.push(self.h.alloc_str(a)) }
+            return Ok(self.h.alloc_list(xs, true, "str", -1))
+        }
+        if member == "with_capacity" {
+            if mod_nm == "String" { return Ok(self.h.alloc_text(List<u8>())) }
+            match self.ast().nodes[callee_field].data {
+                NodeData.Field(base, _) => {
+                    match self.ast().nodes[base].data {
+                        NodeData.Inst(_, targs) => {
+                            return self.eval_make_generic(mod_nm, targs, List<Arg>(), mut sc, eid, line)
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        if mod_nm == "Tensor" && member == "zeros" {
+            match self.ast().nodes[callee_field].data {
+                NodeData.Field(base, _) => {
+                    match self.ast().nodes[base].data {
+                        NodeData.Inst(_, targs) => {
+                            let et = self.resolve_type(self.cur_ast, targs[0], self.cur_gens, self.cur_owner)
+                            let k = self.ty_short_name(et)
+                            let z = convert(k, Val.Lit(0, false))?
+                            mut dims = List<int>()
+                            mut total = 1
+                            match avs[0] {
+                                Val.Lst(lid) => {
+                                    for x in self.h.lists[lid].items {
+                                        let d = raw_int(x)
+                                        dims.push(d)
+                                        total *= d
+                                    }
+                                }
+                                _ => {}
+                            }
+                            mut data = List<Val>()
+                            for _ in 0..total { data.push(z) }
+                            return Ok(self.h.alloc_ten(dims, data, et))
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        if mod_nm == "Tensor" && member == "from" {
+            match avs[0] {
+                Val.Lst(lid) => {
+                    let items = self.h.lists[lid].items
+                    mut dims = List<int>()
+                    if avs.len() > 1 {
+                        match avs[1] {
+                            Val.Lst(dlid) => {
+                                mut prod = 1
+                                for d in self.h.lists[dlid].items {
+                                    let dv = raw_int(d)
+                                    dims.push(dv)
+                                    prod *= dv
+                                }
+                                if prod != items.len() { return Err(trap(f"Tensor.from: {items.len()} elements")) }
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        dims.push(items.len())
+                    }
+                    return Ok(self.h.alloc_ten(dims, items, self.h.lists[lid].elem_ty_id))
+                }
+                _ => return Err(mistake("Tensor.from expects a run", line)),
+            }
+        }
+        if mod_nm == "str" && member == "from_utf8" {
+            match avs[0] {
+                Val.Lst(lid) => return Ok(from_utf8_val(mut self.h, lid)),
+                _ => return Err(mistake("str.from_utf8 expects bytes")),
+            }
+        }
+        if mod_nm == "crypto" && member == "sha256" {
+            match avs[0] {
+                Val.Lst(lid) => {
+                    mut bs = List<u8>()
+                    for x in self.h.lists[lid].items { bs.push(u8.wrapping(raw_u64(x))) }
+                    let digest = crypto.sha256(bs)
+                    mut out = List<Val>()
+                    for b in digest { out.push(Val.W(0, u64(b))) }
+                    return Ok(self.h.alloc_list(out, true, "u8", -1))
+                }
+                _ => return Err(mistake("crypto.sha256 expects bytes")),
+            }
+        }
+        if mod_nm == "sync" && member == "spin_loop" { return Ok(Val.Unit) }
+        if mod_nm == "task" && member == "yield_now" { return Ok(Val.Unit) }
+        if mod_nm == "u64" && member == "widening_mul" {
+            let p = I128.mul_u64(raw_u64(avs[0]), raw_u64(avs[1]))
+            return Ok(self.h.alloc_tuple(List.from([Val.W(3, p.lo), Val.W(3, u64.wrapping(p.hi))])))
+        }
+        if is_number_type(mod_nm) && mod_nm != "char" {
+            if member == "parse" {
+                match avs[0] {
+                    Val.Text(tid) => return parse_number_val(mut self.h, mod_nm, tid),
+                    _ => return Err(mistake("parse expects text")),
+                }
+            }
+            if member == "from_bits" { return bits_of_scalar(mod_nm, avs[0]) }
+            if !is_float_kind(mod_nm) {
+                if member == "wrapping" { return Ok(wrap_u64(mod_nm, raw_u64(avs[0]))) }
+                if member == "from_le_bytes" {
+                    match avs[0] { Val.Lst(lid) => return from_bytes_val(self.h, mod_nm, lid, true), _ => {} }
+                }
+                if member == "from_be_bytes" {
+                    match avs[0] { Val.Lst(lid) => return from_bytes_val(self.h, mod_nm, lid, false), _ => {} }
+                }
+            }
+        }
+        let (is_s, sk, sz) = is_simd_name(mod_nm)
+        if is_s {
+            if member == "splat" {
+                let cv = convert(sk, avs[0])?
+                let ls = lanes_of(mut self.h, cv, sk, sz)?
+                return Ok(self.h.alloc_simd(sk, ls))
+            }
+            if member == "from" {
+                match avs[0] {
+                    Val.Lst(lid) => {
+                        let items = self.h.lists[lid].items
+                        if items.len() != sz { return Err(mistake(f"{sk}x{sz} from {items.len()} elements")) }
+                        mut out = List<u64>()
+                        for x in items {
+                            let cv = convert(sk, x)?
+                            out.push(if is_float_kind(sk) { f64_to_lane_bits(sk, raw_f64(cv)) } else { raw_u64(cv) })
+                        }
+                        return Ok(self.h.alloc_simd(sk, out))
+                    }
+                    _ => return Err(mistake("simd.from expects a run")),
+                }
+            }
+            if member == "load" {
+                match avs[0] {
+                    Val.Lst(lid) => {
+                        let lv = self.h.alloc_load(LoadBuf(run_id: lid, at: raw_int(avs[1]), is_select: false, mask_bits: List<bool>(), a_id: -1, b_id: -1))
+                        return load_simd(mut self.h, lv, sk, sz)
+                    }
+                    _ => return Err(mistake("simd.load expects a run")),
+                }
+            }
+        }
+        Err(mistake(f"unknown function {mod_nm}.{member}", line))
+    }
+
+    fn eval_method(mut self, base: int, mname: str, args: [Arg], first: [Val], mut sc: Scope, eid: int, want: int) -> Val ! EvalErr {
+        let pv = self.eval_place(base, mut sc, eid)?
+        let v = match pv {
+            PlaceVal.Slice(lid, a, b) => {
+                mut sub = List<Val>()
+                for i in a..b { sub.push(self.h.lists[lid].items[i]) }
+                let lbuf = self.h.lists[lid]
+                self.h.alloc_list(sub, lbuf.has_ty, lbuf.elem_ty, lbuf.elem_ty_id)
+            }
+            _ => self.place_peek(pv),
+        }
+        // User-defined method on struct
+        match v {
+            Val.Obj(oid) => {
+                let sname = self.struct_names[self.h.objs[oid].struct_id]
+                let key = String.from(f"{sname}.{mname}")
+                if let Some(fids) = self.user_methods.get(key) {
+                    let fid = fids[0]
+                    if !self.fns[fid].self_mut {
+                        return self.eval_call_fn(fid, args, true, self.h.share(v), mut sc, eid)
+                    }
+                    match pv {
+                        PlaceVal.Ref(rid) => {
+                            let out = self.eval_call_fn(fid, args, true, Val.Ref(rid), mut sc, eid)?
+                            match self.h.ref_get(rid) {
+                                Val.Obj(noid) => self.hold_invariants(noid)?,
+                                _ => {}
+                            }
+                            return Ok(out)
+                        }
+                        _ => return Err(mistake(f"{key} needs mut receiver")),
+                    }
+                }
+                // Field holding a closure
+                let sid = self.h.objs[oid].struct_id
+                if let Some(fidx) = self.struct_fields[sid].position(|x| x == mname) {
+                    let fv = self.h.objs[oid].fields[fidx]
+                    match fv {
+                        Val.Fun(cid) => {
+                            mut avs = List.from(first)
+                            for a in args { avs.push(self.eval_expr(a.node, mut sc, eid, -1)?) }
+                            return self.eval_closure_call(cid, avs)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        mut avs = List.from(first)
+        for i in 0..args.len() {
+            let w = if mname == "fold" && i == 0 && want >= 0 {
+                match self.types[want] { TyKind.Num(_) => want, _ => -1 }
+            } else { -1 }
+            avs.push(self.eval_expr(args[i].node, mut sc, eid, w)?)
+        }
+        // Mutating methods
+        if is_change_method(mname) {
+            match v {
+                Val.Lst(_) => {
+                    match pv {
+                        PlaceVal.Slice(lid, a, b) => {
+                            mut part = List<Val>()
+                            for i in a..b { part.push(self.h.lists[lid].items[i]) }
+                            let lbuf = self.h.lists[lid]
+                            let tmp_v = self.h.alloc_list(part, lbuf.has_ty, lbuf.elem_ty, lbuf.elem_ty_id)
+                            let tmp_id = match tmp_v { Val.Lst(x) => x, _ => 0 }
+                            let out = self.list_mutate(tmp_id, mname, avs)?
+                            let nitems = self.h.lists[tmp_id].items
+                            if nitems.len() != b - a { return Err(mistake(f"{mname} changes the length of a part")) }
+                            for i in 0..(b - a) { self.h.lists[lid].items[a + i] = nitems[i] }
+                            return Ok(out)
+                        }
+                        PlaceVal.Ref(rid) => {
+                            let owned = self.h.ref_own(rid)
+                            match owned {
+                                Val.Lst(lid) => return self.list_mutate(lid, mname, avs),
+                                _ => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Val.Text(_) => {
+                    match pv {
+                        PlaceVal.Ref(rid) => {
+                            let owned = self.h.ref_own(rid)
+                            match owned {
+                                Val.Text(tid) => return self.text_mutate(tid, mname, avs),
+                                _ => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Val.MapV(_) => {
+                    match pv {
+                        PlaceVal.Ref(rid) => {
+                            let owned = self.h.ref_own(rid)
+                            match owned {
+                                Val.MapV(mid) => return self.map_mutate(mid, mname, avs),
+                                _ => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Val.SoaV(_) => {
+                    match pv {
+                        PlaceVal.Ref(rid) => {
+                            let owned = self.h.ref_own(rid)
+                            match owned {
+                                Val.SoaV(sid) => {
+                                    if mname == "push" {
+                                        match avs[0] {
+                                            Val.Obj(oid) => {
+                                                let cols = self.h.soas[sid].cols
+                                                for i in 0..cols.len() {
+                                                    self.h.lists[cols[i]].items.push(self.h.objs[oid].fields[i])
+                                                }
+                                                return Ok(Val.Unit)
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Read methods
+        match v {
+            Val.Lst(lid) => self.list_read(lid, mname, avs),
+            Val.It(_) | Val.Range(_, _, _) => self.seq_read(v, mname, avs),
+            Val.MapV(mid) => self.map_read(mid, mname, avs),
+            Val.SoaV(_) if mname == "len" => Ok(Val.Int(length_of(self.h, v)?)),
+            Val.SoaV(_) => self.seq_read(v, mname, avs),
+            Val.Text(tid) => self.text_read(tid, mname, avs),
+            Val.Simd(sid) => {
+                let sk = self.h.simds[sid].kind
+                let ds = self.h.simds[sid].lanes
+                self.simd_read(sk, ds, mname, avs)
+            }
+            Val.Mask(mid) => {
+                let ms = self.h.masks[mid]
+                self.mask_read(ms, mname, avs)
+            }
+            Val.SomeV(_) | Val.NoneV | Val.ResOk(_) | Val.ResErr(_) => self.choice_read(v, mname, avs),
+            Val.Chan(cid) => {
+                match mname {
+                    "send" => {
+                        if self.h.chans[cid].closed { return Err(trap("send into a closed channel")) }
+                        self.h.chans[cid].q.push(avs[0])
+                        Ok(Val.Unit)
+                    }
+                    "recv" => {
+                        if !self.h.chans[cid].q.is_empty() {
+                            let x = self.h.chans[cid].q.remove(0)
+                            Ok(self.h.alloc_some(x))
+                        } else {
+                            Ok(Val.NoneV)
+                        }
+                    }
+                    "close" => { self.h.chans[cid].closed = true; Ok(Val.Unit) }
+                    _ => Err(mistake(f"Channel has no {mname}")),
+                }
+            }
+            Val.Atomic(aid) => {
+                match mname {
+                    "load" => Ok(self.h.atomics[aid].val),
+                    "store" => {
+                        let old = self.h.atomics[aid].val
+                        self.h.atomics[aid].val = like_val(mut self.h, old, avs[0])?
+                        Ok(Val.Unit)
+                    }
+                    _ => Err(mistake(f"Atomic has no {mname}")),
+                }
+            }
+            Val.Ten(tid) => {
+                match mname {
+                    "flatten" => Ok(self.h.alloc_list(self.h.tens[tid].data, self.h.tens[tid].elem_ty >= 0, self.ty_short_name(self.h.tens[tid].elem_ty), self.h.tens[tid].elem_ty)),
+                    "reshape" => match avs[0] {
+                        Val.Lst(dlid) => {
+                            mut dims = List<int>()
+                            mut prod = 1
+                            for x in self.h.lists[dlid].items { let d = raw_int(x); dims.push(d); prod *= d }
+                            if prod != self.h.tens[tid].data.len() { return Err(trap("reshape")) }
+                            Ok(self.h.alloc_ten(dims, self.h.tens[tid].data, self.h.tens[tid].elem_ty))
+                        }
+                        _ => Err(mistake("reshape expects dims")),
+                    },
+                    "matmul" => match avs[0] {
+                        Val.Ten(bid) => matmul_val(mut self.h, tid, bid),
+                        _ => Err(mistake("matmul expects tensor")),
+                    },
+                    _ => Err(mistake(f"Tensor has no {mname}")),
+                }
+            }
+            _ => self.number_read(v, mname, avs),
+        }
+    }
+
+    fn list_mutate(mut self, lid: int, mname: str, avs: [Val]) -> Val ! EvalErr {
+        match mname {
+            "push" => {
+                let l = self.h.lists[lid]
+                let x = if l.elem_ty_id >= 0 {
+                    self.coerce(avs[0], l.elem_ty_id)?
+                } else if !l.items.is_empty() {
+                    like_val(mut self.h, l.items[l.items.len() - 1], avs[0])?
+                } else { avs[0] }
+                self.h.lists[lid].items.push(x)
+                Ok(Val.Unit)
+            }
+            "extend" => {
+                let xs = self.seq_items(avs[0])?
+                let et = self.h.lists[lid].elem_ty_id
+                for x in xs {
+                    let v = if et >= 0 { self.coerce(x, et)? } else { x }
+                    self.h.lists[lid].items.push(v)
+                }
+                Ok(Val.Unit)
+            }
+            "resize" => {
+                let n = raw_int(avs[0])
+                let et = self.h.lists[lid].elem_ty_id
+                let x = if et >= 0 { self.coerce(avs[1], et)? } else { avs[1] }
+                while self.h.lists[lid].items.len() > n { self.h.lists[lid].items.pop() }
+                while self.h.lists[lid].items.len() < n { self.h.lists[lid].items.push(x) }
+                Ok(Val.Unit)
+            }
+            "copy_from" => match avs[0] {
+                Val.Lst(oid) => {
+                    let n = self.h.lists[lid].items.len()
+                    if self.h.lists[oid].items.len() != n {
+                        return Err(trap(f"copy_from: {self.h.lists[oid].items.len()} elements into {n}"))
+                    }
+                    for i in 0..n {
+                        let old = self.h.lists[lid].items[i]
+                        self.h.lists[lid].items[i] = like_val(mut self.h, old, self.h.lists[oid].items[i])?
+                    }
+                    Ok(Val.Unit)
+                }
+                _ => Err(mistake("copy_from expects run")),
+            },
+            "sort" => { sort_list_default(mut self.h, lid)?; Ok(Val.Unit) }
+            "clear" => { self.h.lists[lid].items.clear(); Ok(Val.Unit) }
+            "reserve" => Ok(Val.Unit),
+            "pop" => match self.h.lists[lid].items.pop() { Some(x) => Ok(self.h.alloc_some(x)), None => Ok(Val.NoneV) },
+            "reverse" => { self.h.lists[lid].items.reverse(); Ok(Val.Unit) }
+            "swap" => {
+                let i = raw_int(avs[0])
+                let j = raw_int(avs[1])
+                let tmp = self.h.lists[lid].items[i]
+                self.h.lists[lid].items[i] = self.h.lists[lid].items[j]
+                self.h.lists[lid].items[j] = tmp
+                Ok(Val.Unit)
+            }
+            _ => Err(mistake(f"List has no {mname}")),
+        }
+    }
+
+    fn text_mutate(mut self, tid: int, mname: str, avs: [Val]) -> Val ! EvalErr {
+        match mname {
+            "clear" => { self.h.texts[tid].bytes.clear(); Ok(Val.Unit) }
+            "line" => {
+                let s = show_val(self.h, self.struct_names, self.struct_fields, avs[0], false)?
+                self.h.texts[tid].bytes.extend(s.bytes())
+                self.h.texts[tid].bytes.push('\n')
+                Ok(Val.Unit)
+            }
+            "write" => {
+                let s = show_val(self.h, self.struct_names, self.struct_fields, avs[0], false)?
+                self.h.texts[tid].bytes.extend(s.bytes())
+                Ok(Val.Unit)
+            }
+            _ => Err(mistake(f"String has no {mname}")),
+        }
+    }
+
+    fn map_mutate(mut self, mid: int, mname: str, avs: [Val]) -> Val ! EvalErr {
+        match mname {
+            "clear" => {
+                self.h.maps[mid].keys.clear()
+                self.h.maps[mid].vals.clear()
+                Ok(Val.Unit)
+            }
+            "entry" => {
+                let kt = self.h.maps[mid].k_ty
+                let vt = self.h.maps[mid].v_ty
+                let k = if kt >= 0 { self.coerce(avs[0], kt)? } else { avs[0] }
+                mut found = false
+                for i in 0..self.h.maps[mid].keys.len() {
+                    if self.h.keys_eq(self.h.maps[mid].keys[i], k) { found = true; break }
+                }
+                if !found {
+                    let dv = if vt >= 0 { self.coerce(avs[1], vt)? } else { avs[1] }
+                    self.h.maps[mid].keys.push(k)
+                    self.h.maps[mid].vals.push(dv)
+                }
+                Ok(Val.Ref(self.h.alloc_ref(RefTarget.MapEntry(mid, k))))
+            }
+            _ => Err(mistake(f"Map has no {mname}")),
+        }
+    }
+
+    fn list_read(mut self, lid: int, mname: str, avs: [Val]) -> Val ! EvalErr {
+        let items = self.h.lists[lid].items
+        let lbuf = self.h.lists[lid]
+        match mname {
+            "get" => {
+                let i = raw_int(avs[0])
+                if i >= 0 && i < items.len() { Ok(self.h.alloc_some(self.h.share(items[i]))) } else { Ok(Val.NoneV) }
+            }
+            "first" => if !items.is_empty() { Ok(self.h.alloc_some(self.h.share(items[0]))) } else { Ok(Val.NoneV) },
+            "last" => if !items.is_empty() { Ok(self.h.alloc_some(self.h.share(items[items.len() - 1]))) } else { Ok(Val.NoneV) },
+            "is_empty" => Ok(Val.Bool(items.is_empty())),
+            "contains" => {
+                for x in items { if order_val(mut self.h, x, avs[0])? == 0 { return Ok(Val.Bool(true)) } }
+                Ok(Val.Bool(false))
+            }
+            "starts_with" => match avs[0] {
+                Val.Lst(oid) => {
+                    let o = self.h.lists[oid].items
+                    if o.len() > items.len() { return Ok(Val.Bool(false)) }
+                    mut sub = List<Val>()
+                    for i in 0..o.len() { sub.push(items[i]) }
+                    Ok(Val.Bool(order_runs(mut self.h, sub, o)? == 0))
+                }
+                _ => Err(mistake("starts_with expects run")),
+            },
+            "is_sorted" => {
+                for i in 1..items.len() {
+                    if order_val(mut self.h, items[i - 1], items[i])? == 1 { return Ok(Val.Bool(false)) }
+                }
+                Ok(Val.Bool(true))
+            }
+            "lower_bound" => {
+                mut lo = 0
+                mut hi = items.len()
+                while lo < hi {
+                    let mid = (lo + hi) / 2
+                    if order_val(mut self.h, items[mid], avs[0])? == -1 { lo = mid + 1 } else { hi = mid }
+                }
+                Ok(Val.Int(lo))
+            }
+            "upper_bound" => {
+                mut lo = 0
+                mut hi = items.len()
+                while lo < hi {
+                    let mid = (lo + hi) / 2
+                    if order_val(mut self.h, items[mid], avs[0])? != 1 { lo = mid + 1 } else { hi = mid }
+                }
+                Ok(Val.Int(lo))
+            }
+            "partition_point" => match avs[0] {
+                Val.Fun(cid) => {
+                    mut lo = 0
+                    mut hi = items.len()
+                    while lo < hi {
+                        let mid = (lo + hi) / 2
+                        match self.eval_closure_call(cid, List.from([items[mid]]))? {
+                            Val.Bool(true) => lo = mid + 1,
+                            _ => hi = mid,
+                        }
+                    }
+                    Ok(Val.Int(lo))
+                }
+                _ => Err(mistake("partition_point expects closure")),
+            },
+            "windows" => {
+                let n = raw_int(avs[0])
+                mut out = List<Val>()
+                if n <= items.len() {
+                    for i in 0..(items.len() - n + 1) {
+                        mut w = List<Val>()
+                        for j in 0..n { w.push(items[i + j]) }
+                        out.push(self.h.alloc_list(w, lbuf.has_ty, lbuf.elem_ty, lbuf.elem_ty_id))
+                    }
+                }
+                Ok(self.h.alloc_iter(out, true, false))
+            }
+            "chunks" => {
+                let n = raw_int(avs[0])
+                mut out = List<Val>()
+                mut i = 0
+                while i < items.len() {
+                    mut c = List<Val>()
+                    for j in i..items.len().min(i + n) { c.push(items[j]) }
+                    out.push(self.h.alloc_list(c, lbuf.has_ty, lbuf.elem_ty, lbuf.elem_ty_id))
+                    i += n
+                }
+                Ok(self.h.alloc_iter(out, true, false))
+            }
+            "array_chunks" => {
+                let n = raw_int(avs[0])
+                mut out = List<Val>()
+                mut i = 0
+                while i + n <= items.len() {
+                    mut c = List<Val>()
+                    for j in i..(i + n) { c.push(items[j]) }
+                    out.push(self.h.alloc_list(c, lbuf.has_ty, lbuf.elem_ty, lbuf.elem_ty_id))
+                    i += n
+                }
+                Ok(self.h.alloc_iter(out, true, false))
+            }
+            "simd_chunks" => {
+                let n = raw_int(avs[0])
+                let k = if !lbuf.elem_ty.is_empty() { lbuf.elem_ty }
+                    else if !items.is_empty() { kind_of(items[0]) }
+                    else { String.from("int") }
+                let rk = if k == "lit" { String.from("int") } else { k }
+                mut out = List<Val>()
+                mut i = 0
+                while i + n <= items.len() {
+                    mut ls = List<u64>()
+                    for j in i..(i + n) {
+                        ls.push(if is_float_kind(rk) { f64_to_lane_bits(rk, raw_f64(items[j])) } else { raw_u64(items[j]) })
+                    }
+                    out.push(self.h.alloc_simd(rk, ls))
+                    i += n
+                }
+                Ok(self.h.alloc_iter(out, true, false))
+            }
+            "remainder" => {
+                let n = raw_int(avs[0])
+                let start = items.len() - (items.len() % n)
+                mut out = List<Val>()
+                for i in start..items.len() { out.push(items[i]) }
+                Ok(self.h.alloc_list(out, lbuf.has_ty, lbuf.elem_ty, lbuf.elem_ty_id))
+            }
+            "dot" => match avs[0] {
+                Val.Lst(oid) => dot_val(mut self.h, lid, oid),
+                _ => Err(mistake("dot expects run")),
+            },
+            "norm" => {
+                let d = dot_val(mut self.h, lid, lid)?
+                Ok(real_val(kind_of(d), raw_f64(d).sqrt()))
+            }
+            _ => self.seq_read(Val.Lst(lid), mname, avs),
+        }
+    }
+
+    fn map_read(mut self, mid: int, mname: str, avs: [Val]) -> Val ! EvalErr {
+        let m = self.h.maps[mid]
+        match mname {
+            "get" => {
+                let k = if m.k_ty >= 0 { self.coerce(avs[0], m.k_ty)? } else { avs[0] }
+                for i in 0..m.keys.len() {
+                    if self.h.keys_eq(m.keys[i], k) {
+                        return Ok(self.h.alloc_some(self.h.share(m.vals[i])))
+                    }
+                }
+                Ok(Val.NoneV)
+            }
+            "contains" => {
+                for k in m.keys { if self.h.keys_eq(k, avs[0]) { return Ok(Val.Bool(true)) } }
+                Ok(Val.Bool(false))
+            }
+            "keys" => Ok(self.h.alloc_iter(m.keys, false, false)),
+            "values" => Ok(self.h.alloc_iter(m.vals, false, false)),
+            _ => self.seq_read(Val.MapV(mid), mname, avs),
+        }
+    }
+
+    fn seq_read(mut self, v: Val, mname: str, avs: [Val]) -> Val ! EvalErr {
+        match mname {
+            "len" => Ok(Val.Int(length_of(self.h, v)?)),
+            "map" => match avs[0] {
+                Val.Fun(cid) => {
+                    let is_h = match v { Val.It(iid) => self.h.iters[iid].holes, _ => false }
+                    let is_s = is_seq_val(self.h, v)
+                    let xs = if is_h { self.rounds_items(v)? } else { self.seq_items(v)? }
+                    mut out = List<Val>()
+                    for x in xs {
+                        if is_h {
+                            match x { Val.Hole => { out.push(Val.Hole); continue }, _ => {} }
+                        }
+                        out.push(self.eval_closure_call(cid, List.from([x]))?)
+                    }
+                    Ok(self.h.alloc_iter(out, !is_h && is_s, is_h))
+                }
+                _ => Err(mistake("map expects closure")),
+            },
+            "filter" => match avs[0] {
+                Val.Fun(cid) => {
+                    let keep_pos = has_positions(self.h, v)
+                    let xs = if keep_pos { self.rounds_items(v)? } else { self.seq_items(v)? }
+                    mut out = List<Val>()
+                    for x in xs {
+                        if keep_pos {
+                            match x { Val.Hole => { out.push(Val.Hole); continue }, _ => {} }
+                        }
+                        let ok = match self.eval_closure_call(cid, List.from([x]))? { Val.Bool(b) => b, _ => false }
+                        if ok { out.push(x) } else if keep_pos { out.push(Val.Hole) }
+                    }
+                    Ok(self.h.alloc_iter(out, false, keep_pos))
+                }
+                _ => Err(mistake("filter expects closure")),
+            },
+            "filter_map" => match avs[0] {
+                Val.Fun(cid) => {
+                    let keep_pos = has_positions(self.h, v)
+                    let xs = if keep_pos { self.rounds_items(v)? } else { self.seq_items(v)? }
+                    mut out = List<Val>()
+                    for x in xs {
+                        if keep_pos {
+                            match x { Val.Hole => { out.push(Val.Hole); continue }, _ => {} }
+                        }
+                        let r = self.eval_closure_call(cid, List.from([x]))?
+                        match r {
+                            Val.SomeV(cid2) => out.push(self.h.cells[cid2].val),
+                            _ => if keep_pos { out.push(Val.Hole) },
+                        }
+                    }
+                    Ok(self.h.alloc_iter(out, false, keep_pos))
+                }
+                _ => Err(mistake("filter_map expects closure")),
+            },
+            "enumerate" => {
+                let is_s = is_seq_val(self.h, v)
+                let xs = self.seq_items(v)?
+                mut out = List<Val>()
+                for i in 0..xs.len() {
+                    out.push(self.h.alloc_tuple(List.from([Val.Int(i), xs[i]])))
+                }
+                Ok(self.h.alloc_iter(out, is_s, false))
+            }
+            "zip" => {
+                let is_s = is_seq_val(self.h, v) && is_seq_val(self.h, avs[0])
+                let xs = self.seq_items(v)?
+                let ys = self.seq_items(avs[0])?
+                let m = xs.len().min(ys.len())
+                mut out = List<Val>()
+                for i in 0..m { out.push(self.h.alloc_tuple(List.from([xs[i], ys[i]]))) }
+                Ok(self.h.alloc_iter(out, is_s, false))
+            }
+            "rev" => {
+                let is_s = is_seq_val(self.h, v)
+                mut xs = self.seq_items(v)?
+                xs.reverse()
+                Ok(self.h.alloc_iter(xs, is_s, false))
+            }
+            "take" => {
+                let is_s = is_seq_val(self.h, v)
+                let n = raw_int(avs[0])
+                let xs = self.seq_items(v)?
+                mut out = List<Val>()
+                for i in 0..xs.len().min(n) { out.push(xs[i]) }
+                Ok(self.h.alloc_iter(out, is_s, false))
+            }
+            "skip" => {
+                let is_s = is_seq_val(self.h, v)
+                let n = raw_int(avs[0])
+                let xs = self.seq_items(v)?
+                mut out = List<Val>()
+                for i in n..xs.len() { out.push(xs[i]) }
+                Ok(self.h.alloc_iter(out, is_s, false))
+            }
+            "step_by" => {
+                let n = raw_int(avs[0])
+                match v {
+                    Val.Range(a, b, s) => return Ok(Val.Range(a, b, s * n)),
+                    _ => {}
+                }
+                let is_s = is_seq_val(self.h, v)
+                let xs = self.seq_items(v)?
+                mut out = List<Val>()
+                mut i = 0
+                while i < xs.len() { out.push(xs[i]); i += n }
+                Ok(self.h.alloc_iter(out, is_s, false))
+            }
+            "fold" => match avs[1] {
+                Val.Fun(cid) => {
+                    let xs = self.seq_items(v)?
+                    mut acc = match avs[0] { Val.Lit(b, neg) => Val.Open(b, neg), _ => avs[0] }
+                    for x in xs {
+                        let nxt = self.eval_closure_call(cid, List.from([acc, x]))?
+                        acc = like_val(mut self.h, acc, nxt)?
+                    }
+                    Ok(acc)
+                }
+                _ => Err(mistake("fold expects closure")),
+            },
+            "sum" => {
+                match v {
+                    Val.Lst(lid) if self.h.lists[lid].items.is_empty() && is_float_kind(self.h.lists[lid].elem_ty) => {
+                        return Ok(real_val(self.h.lists[lid].elem_ty, 0.0))
+                    }
+                    _ => {}
+                }
+                let ord = !has_positions(self.h, v)
+                let xs = self.rounds_items(v)?
+                total_val(mut self.h, xs, ord)
+            }
+            "sum_strict" => {
+                let xs = self.seq_items(v)?
+                total_val(mut self.h, xs, true)
+            }
+            "sum_exact" => {
+                let xs = self.seq_items(v)?
+                if xs.is_empty() { return Ok(Val.F64(0.0)) }
+                let k = kind_of(xs[0])
+                mut fs = List<f64>()
+                for x in xs { fs.push(raw_f64(x)) }
+                Ok(real_val(k, exact_sum_f64(fs)))
+            }
+            "mean" => {
+                let ord = !has_positions(self.h, v)
+                let xs = self.rounds_items(v)?
+                let s = total_val(mut self.h, xs, ord)?
+                mut cnt = 0
+                for x in xs { match x { Val.Hole => {}, _ => cnt += 1 } }
+                binary_val(mut self.h, "/", s, Val.F64(f64(cnt)))
+            }
+            "count" => {
+                let xs = self.seq_items(v)?
+                if avs.is_empty() { return Ok(Val.Int(xs.len())) }
+                match avs[0] {
+                    Val.Fun(cid) => {
+                        mut n = 0
+                        for x in xs {
+                            match self.eval_closure_call(cid, List.from([x]))? { Val.Bool(true) => n += 1, _ => {} }
+                        }
+                        Ok(Val.Int(n))
+                    }
+                    _ => Err(mistake("count expects closure")),
+                }
+            }
+            "any" => match avs[0] {
+                Val.Fun(cid) => {
+                    for x in self.seq_items(v)? {
+                        match self.eval_closure_call(cid, List.from([x]))? { Val.Bool(true) => return Ok(Val.Bool(true)), _ => {} }
+                    }
+                    Ok(Val.Bool(false))
+                }
+                _ => Err(mistake("any expects closure")),
+            },
+            "all" => match avs[0] {
+                Val.Fun(cid) => {
+                    for x in self.seq_items(v)? {
+                        match self.eval_closure_call(cid, List.from([x]))? { Val.Bool(true) => {}, _ => return Ok(Val.Bool(false)) }
+                    }
+                    Ok(Val.Bool(true))
+                }
+                _ => Err(mistake("all expects closure")),
+            },
+            "min" | "max" => {
+                let want = if mname == "min" { -1 } else { 1 }
+                let xs = self.seq_items(v)?
+                if xs.is_empty() { return Ok(Val.NoneV) }
+                mut best = xs[0]
+                for i in 1..xs.len() {
+                    if wins_val(mut self.h, xs[i], best, want)? { best = xs[i] }
+                }
+                Ok(self.h.alloc_some(best))
+            }
+            "find" => match avs[0] {
+                Val.Fun(cid) => {
+                    for x in self.seq_items(v)? {
+                        match self.eval_closure_call(cid, List.from([x]))? { Val.Bool(true) => return Ok(self.h.alloc_some(x)), _ => {} }
+                    }
+                    Ok(Val.NoneV)
+                }
+                _ => Err(mistake("find expects closure")),
+            },
+            "position" => match avs[0] {
+                Val.Fun(cid) => {
+                    let xs = self.seq_items(v)?
+                    for i in 0..xs.len() {
+                        match self.eval_closure_call(cid, List.from([xs[i]]))? { Val.Bool(true) => return Ok(self.h.alloc_some(Val.Int(i))), _ => {} }
+                    }
+                    Ok(Val.NoneV)
+                }
+                _ => Err(mistake("position expects closure")),
+            },
+            "collect" => {
+                let xs = self.seq_items(v)?
+                match v {
+                    Val.Lst(lid) => {
+                        let lb = self.h.lists[lid]
+                        Ok(self.h.alloc_list(xs, lb.has_ty, lb.elem_ty, lb.elem_ty_id))
+                    }
+                    _ => Ok(self.h.alloc_list(xs)),
+                }
+            }
+            "join" => {
+                let sep = match avs[0] { Val.Text(tid) => self.h.text_str(tid), _ => show_val(self.h, self.struct_names, self.struct_fields, avs[0], false)? }
+                let xs = self.seq_items(v)?
+                mut parts = List<String>()
+                for x in xs {
+                    parts.push(show_val(self.h, self.struct_names, self.struct_fields, x, false)?)
+                }
+                Ok(self.h.alloc_str(parts.join(sep)))
+            }
+            _ => Err(mistake(f"{kind_of(v)} has no {mname}")),
+        }
+    }
+
+    fn text_read(mut self, tid: int, mname: str, avs: [Val]) -> Val ! EvalErr {
+        let s = self.h.text_str(tid)
+        match mname {
+            "len" => Ok(Val.Int(self.h.texts[tid].bytes.len())),
+            "is_empty" => Ok(Val.Bool(self.h.texts[tid].bytes.is_empty())),
+            "bytes" => {
+                mut out = List<Val>()
+                for b in self.h.texts[tid].bytes { out.push(Val.W(0, u64(b))) }
+                Ok(self.h.alloc_list(out, true, "u8", -1))
+            }
+            "byte_at" => {
+                let i = raw_int(avs[0])
+                let n = self.h.texts[tid].bytes.len()
+                if i < 0 || i >= n { return Err(trap(f"byte {i} of a text of {n}")) }
+                Ok(Val.W(0, u64(self.h.texts[tid].bytes[i])))
+            }
+            "to_string" => Ok(self.h.alloc_text(self.h.texts[tid].bytes)),
+            "trim" => Ok(self.h.alloc_str(s.trim())),
+            "repeat" => Ok(self.h.alloc_str(s.repeat(raw_int(avs[0])))),
+            "split_whitespace" => {
+                mut out = List<Val>()
+                for w in s.split_whitespace() { out.push(self.h.alloc_str(w)) }
+                Ok(self.h.alloc_iter(out, false, false))
+            }
+            "split" => {
+                let sep = show_val(self.h, self.struct_names, self.struct_fields, avs[0], false)?
+                mut out = List<Val>()
+                for w in s.split(sep) { out.push(self.h.alloc_str(w)) }
+                Ok(self.h.alloc_iter(out, false, false))
+            }
+            "lines" => {
+                mut out = List<Val>()
+                for w in s.lines() { out.push(self.h.alloc_str(w)) }
+                Ok(self.h.alloc_iter(out, false, false))
+            }
+            _ => Err(mistake(f"Text has no {mname}")),
+        }
+    }
+
+    fn simd_read(mut self, sk: str, ds: [u64], mname: str, avs: [Val]) -> Val ! EvalErr {
+        let n = ds.len()
+        match mname {
+            "sum" => {
+                if !is_float_kind(sk) {
+                    mut acc = I128.zero()
+                    for x in ds {
+                        acc = acc.add(if is_unsigned_kind(sk) { I128.from_unsigned(x) } else { I128.from_signed(int.wrapping(x)) })
+                    }
+                    return fit_i128(sk, acc)
+                }
+                mut fs = List<f64>()
+                for x in ds { fs.push(lane_bits_to_f64(sk, x)) }
+                Ok(real_val(sk, lane_tree_f64(mut fs, sk, "+")))
+            }
+            "reduce_min" | "reduce_max" => {
+                let want_min = mname == "reduce_min"
+                if is_float_kind(sk) {
+                    mut best = lane_bits_to_f64(sk, ds[0])
+                    for i in 1..n {
+                        let x = lane_bits_to_f64(sk, ds[i])
+                        if (want_min && x < best) || (!want_min && x > best) { best = x }
+                    }
+                    return Ok(real_val(sk, best))
+                }
+                mut best = ds[0]
+                for i in 1..n {
+                    let lt = if is_unsigned_kind(sk) { ds[i] < best } else { int.wrapping(ds[i]) < int.wrapping(best) }
+                    if (want_min && lt) || (!want_min && !lt) { best = ds[i] }
+                }
+                Ok(wrap_u64(sk, best))
+            }
+            "min" | "max" => {
+                let want = if mname == "min" { -1 } else { 1 }
+                let ys = lanes_of(mut self.h, avs[0], sk, n)?
+                mut out = List<u64>()
+                for i in 0..n {
+                    let a = if is_float_kind(sk) { real_val(sk, lane_bits_to_f64(sk, ds[i])) } else { wrap_u64(sk, ds[i]) }
+                    let b = if is_float_kind(sk) { real_val(sk, lane_bits_to_f64(sk, ys[i])) } else { wrap_u64(sk, ys[i]) }
+                    let r = smaller_val(a, b, want)?
+                    out.push(if is_float_kind(sk) { f64_to_lane_bits(sk, raw_f64(r)) } else { raw_u64(r) })
+                }
+                Ok(self.h.alloc_simd(sk, out))
+            }
+            "sqrt" => {
+                mut out = List<u64>()
+                for x in ds {
+                    let fx = lane_bits_to_f64(sk, x)
+                    out.push(f64_to_lane_bits(sk, fx.sqrt()))
+                }
+                Ok(self.h.alloc_simd(sk, out))
+            }
+            "table_lookup" => match avs[0] {
+                Val.Simd(isid) if sk == "u8" && self.h.simds[isid].kind == "u8" => {
+                    let idxs = self.h.simds[isid].lanes
+                    mut out = List<u64>()
+                    for idx in idxs {
+                        let ii = int(idx)
+                        out.push(if ii < n { ds[ii] } else { 0 })
+                    }
+                    Ok(self.h.alloc_simd("u8", out))
+                }
+                _ => Err(mistake("table of something else than bytes")),
+            },
+            "shuffle" => match (avs[0], avs[1]) {
+                (Val.Simd(bsid), Val.Simd(isid)) => {
+                    let bs = self.h.simds[bsid].lanes
+                    let idxs = self.h.simds[isid].lanes
+                    mut both = List.from(ds)
+                    both.extend(bs)
+                    mut out = List<u64>()
+                    for idx in idxs { out.push(both[int(idx)]) }
+                    Ok(self.h.alloc_simd(sk, out))
+                }
+                _ => Err(mistake("shuffle expects vectors")),
+            },
+            "store" => {
+                let rid = match avs[0] { Val.Ref(r) => r, _ => -1 }
+                if rid < 0 { return Err(mistake("store expects mut run")) }
+                let at = raw_int(avs[1])
+                let err = simd_store_h(mut self.h, String.from(sk), List.from(ds), rid, at)
+                if !err.is_empty() { return Err(trap(err)) }
+                Ok(Val.Unit)
+            },
+            _ => Err(mistake(f"simd has no {mname}")),
+        }
+    }
+}
+
+fn simd_store_h(mut h: Heap, sk: String, ds: List<u64>, rid: int, at: int) -> String {
+    let lid = h.ref_own_lst(rid)
+    if lid < 0 { return String.from("store expects run") }
+    let n = ds.len()
+    let len = h.lists[lid].items.len()
+    if at < 0 || at > len - n { return String.from(f"store of {n} at {at} of {len}") }
+    let is_f = is_float_kind(sk)
+    for i in 0..n {
+        let bits = ds[i]
+        let v = if is_f { real_val(sk, lane_bits_to_f64(sk, bits)) } else { wrap_u64(sk, bits) }
+        h.list_set(lid, at + i, v)
+    }
+    String.new()
+}
+
+impl Vm {
+    fn mask_read(mut self, ms: [bool], mname: str, avs: [Val]) -> Val ! EvalErr {
+        match mname {
+            "any" => Ok(Val.Bool(ms.any(|b| b))),
+            "all" => Ok(Val.Bool(ms.all(|b| b))),
+            "count" => Ok(Val.Int(ms.filter(|b| b).count())),
+            "first_true" => {
+                for i in 0..ms.len() { if ms[i] { return Ok(self.h.alloc_some(Val.Int(i))) } }
+                Ok(Val.NoneV)
+            }
+            "select" => {
+                let a = avs[0]
+                let b = avs[1]
+                mut k = String.new()
+                mut n = 0
+                match a { Val.Simd(sid) => { k = self.h.simds[sid].kind; n = self.h.simds[sid].lanes.len() }, _ => {} }
+                if k.is_empty() { match b { Val.Simd(sid) => { k = self.h.simds[sid].kind; n = self.h.simds[sid].lanes.len() }, _ => {} } }
+                if !k.is_empty() {
+                    let xs = lanes_of(mut self.h, a, k, n)?
+                    let ys = lanes_of(mut self.h, b, k, n)?
+                    mut out = List<u64>()
+                    for i in 0..n { out.push(if ms[i] { xs[i] } else { ys[i] }) }
+                    return Ok(self.h.alloc_simd(k, out))
+                }
+                let aid = self.h.alloc_cell(a)
+                let bid = self.h.alloc_cell(b)
+                Ok(self.h.alloc_load(LoadBuf(run_id: -1, at: 0, is_select: true, mask_bits: List.from(ms), a_id: aid, b_id: bid)))
+            }
+            _ => Err(mistake(f"Mask has no {mname}")),
+        }
+    }
+
+    fn choice_read(mut self, v: Val, mname: str, avs: [Val]) -> Val ! EvalErr {
+        match mname {
+            "unwrap" | "expect" => match v {
+                Val.SomeV(cid) => Ok(self.h.cells[cid].val),
+                Val.ResOk(cid) => Ok(self.h.cells[cid].val),
+                _ => Err(trap(f"unwrap of {kind_of(v)}")),
+            },
+            "is_some" => Ok(Val.Bool(match v { Val.NoneV => false, _ => true })),
+            "is_none" => Ok(Val.Bool(match v { Val.NoneV => true, _ => false })),
+            "is_ok" => Ok(Val.Bool(match v { Val.ResOk(_) => true, _ => false })),
+            "is_err" => Ok(Val.Bool(match v { Val.ResErr(_) => true, _ => false })),
+            "map" => match (v, avs[0]) {
+                (Val.NoneV, _) => Ok(Val.NoneV),
+                (Val.SomeV(cid), Val.Fun(fid)) => {
+                    let r = self.eval_closure_call(fid, List.from([self.h.cells[cid].val]))?
+                    Ok(self.h.alloc_some(r))
+                }
+                _ => Err(mistake("map expects closure")),
+            },
+            _ => Err(mistake(f"{kind_of(v)} has no {mname}")),
+        }
+    }
+
+    fn number_read(mut self, v: Val, mname: str, avs: [Val]) -> Val ! EvalErr {
+        let k = kind_of(v)
+        match mname {
+            "abs" => {
+                if is_int_kind(k) {
+                    let iv = raw_i128(v)
+                    let a = iv.abs_u128()
+                    return fit_i128(if k == "lit" { "lit" } else { "int" }, a, "abs")
+                }
+                Ok(real_val(k, raw_f64(v).abs()))
+            }
+            "min" => smaller_val(v, avs[0], -1),
+            "max" => smaller_val(v, avs[0], 1),
+            "to_string" => Ok(self.h.alloc_str(show_val(self.h, self.struct_names, self.struct_fields, v, false)?)),
+            "is_finite" => Ok(Val.Bool(raw_f64(v).is_finite())),
+            "is_nan" => Ok(Val.Bool(raw_f64(v).is_nan())),
+            "gcd" => Ok(Val.Int(gcd_int(raw_int(v), raw_int(avs[0])))),
+            "count_ones" => Ok(Val.Int(raw_u64(v).count_ones())),
+            "trailing_zeros" => Ok(zeros_count(v, true)),
+            "leading_zeros" => Ok(zeros_count(v, false)),
+            "rotate_right" => rotate_val(v, avs[0], true),
+            "rotate_left" => rotate_val(v, avs[0], false),
+            "next_power_of_two" => Ok(next_pow2_val(v)),
+            "sqrt" => {
+                let rk = if k == "int" || k == "lit" { "f64" } else { k }
+                let x = raw_f64(v)
+                let r = if x >= 0.0 { x.sqrt() } else { f64.NAN }
+                Ok(real_val(rk, r))
+            }
+            "sin" => {
+                let rk = if k == "int" || k == "lit" { "f64" } else { k }
+                Ok(real_val(rk, raw_f64(v).sin()))
+            }
+            "cos" => {
+                let rk = if k == "int" || k == "lit" { "f64" } else { k }
+                Ok(real_val(rk, raw_f64(v).cos()))
+            }
+            "exp" => {
+                let rk = if k == "int" || k == "lit" { "f64" } else { k }
+                Ok(real_val(rk, raw_f64(v).exp()))
+            }
+            "to_be_bytes" => Ok(to_bytes_val(mut self.h, v, false)),
+            "to_le_bytes" => Ok(to_bytes_val(mut self.h, v, true)),
+            _ => Err(mistake(f"{k} has no {mname}")),
+        }
+    }
+}
+
+pub fn run_program(file_path: str, args: [str], prelude_path: str = "") -> (bool, String, Map<String, int>) {
+    let source = match fs.read_text(file_path) {
+        Ok(s) => s,
+        Err(e) => return (false, f"{path.file_name(file_path)}:0: read error: {e.text}", Map<String, int>()),
+    }
+    run_source(source, path.file_name(file_path), args, prelude_path)
+}
+
+pub fn run_source(source: str, file_name: str, args: [str], prelude_path: str = "") -> (bool, String, Map<String, int>) {
+    mut vm = Vm.new()
+    vm.args = List.from(args.map(|a| String.from(a)).collect())
+    if source.contains("Vec3") && !prelude_path.is_empty() && fs.is_file(prelude_path) {
+        match fs.read_text(prelude_path) {
+            Ok(ps) => {
+                match parse(ps, "prelude") {
+                    Ok(past) => match vm.add_ast(past) {
+                        Ok(_) => {}
+                        Err(e) => return (false, explain_err(file_name, e), vm.h.notes),
+                    },
+                    Err(e) => return (false, e.text, vm.h.notes),
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    let ast = match parse(source, file_name) {
+        Ok(a) => a,
+        Err(e) => return (false, e.text, vm.h.notes),
+    }
+    match vm.add_ast(ast) {
+        Ok(_) => {}
+        Err(e) => return (false, explain_err(file_name, e), vm.h.notes),
+    }
+    let main_id = match vm.fn_map.get(String.from("main")) {
+        Some(id) => id,
+        None => return (false, f"{file_name}:0: mistake: no main function", vm.h.notes),
+    }
+    let res = vm.call_fn_def(main_id, List<Val>())
+    match res {
+        Ok(Val.ResErr(_)) => return (false, f"{file_name}:0: trap: main gives an error", vm.h.notes),
+        Ok(_) => (true, vm.h.out.join("\n"), vm.h.notes),
+        Err(e) => (false, explain_err(file_name, e), vm.h.notes),
+    }
+}
+
+pub fn explain_err(file_path: str, e: EvalErr) -> String {
+    let nm = path.file_name(file_path)
+    match e {
+        EvalErr.Trap(msg, ln) => f"{nm}:{ln}: trap: {msg}",
+        EvalErr.Mistake(msg, ln) => f"{nm}:{ln}: mistake: {msg}",
+        EvalErr.Syntax(msg) => msg,
+        EvalErr.Leave(_) => f"{nm}:0: mistake: unexpected return",
+        EvalErr.Jump(_, _, _) => f"{nm}:0: mistake: unexpected break/continue",
+    }
+}

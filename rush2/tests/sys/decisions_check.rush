@@ -1,0 +1,145 @@
+//! decisions_check.rush SERVER LIBRARY [N]   puts the same questions about rights to the program of the server (tests/mcp/rightstest.r)
+//! and to the translation in the library (tests/sys/decisions.rush): the table of tests/mcp/rights_check.rush and N damaged rights.
+//! Note: tests/sys/decisions.rush already exists as the library-side oracle invoked by this driver.
+
+const PIECES: [str] = [
+    "fs.read:", "fs.write:", "net:", "listen:", "proc:", "env:", "mcp:", "edit", "deps",
+    "/", "~", "~/", "..", ".", "//", "a", "Library", "library", ".git", ".GIT", "hooks",
+    "rush.toml", "rush.lock", "x.rush", ".rush", "dev", "/dev/", "Users", "ann", "shop",
+    "/Users/ann/shop/", "/Users/ann/", ".config", "rush", "*", "*.", "example.com", "EXAMPLE.com",
+    "localhost", "127.0.0.1", "[::1]", "::ffff:10.0.0.1", ":", ":80", ":443", ":0", ":70000",
+    "0x7f", "1", "255", "-", "_", " ", "\u{00fc}", "ru\u{017f}h.toml", "\u{202e}", "\u{200b}",
+    ".env", ".github/", "github.list_issues", "\x01",
+]
+
+fn find_root() -> String {
+    let cwd = env.current_dir()
+    if fs.is_dir(path.join(cwd, "tests/mcp")) { return cwd }
+    if fs.is_file(path.join(cwd, "decisions_check.rush")) { return path.parent(path.parent(cwd)) }
+    cwd
+}
+
+fn rand_right(mut r: Rng) -> String {
+    mut s = PIECES[r.range(0..7)]
+    let k = r.range(0..6)
+    for _ in 0..k {
+        s += PIECES[r.range(0..PIECES.len())]
+    }
+    s
+}
+
+fn questions(root: str, n: int) -> (String, List<String>) ! Error {
+    let base_tmp = env.get("TMPDIR") ?? "/tmp"
+    let d = path.join(base_tmp, f"rush-decisions-{time.now().unix()}")
+    fs.create_dir(d)?
+    let keep = path.join(d, "keep")
+    let out_file = path.join(d, "lines")
+    fs.write_bytes(keep, f"#!/bin/sh\ncp \"$1\" \"{out_file}\"\n".bytes(), executable: true)?
+    let rc_rush = path.join(root, "tests/mcp/rights_check.rush")
+    let _ = proc.run(path.join(root, "build/rush"), ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", rc_rush, keep], check: false)
+    let raw = if fs.is_file(out_file) { fs.read_text(out_file)? } else { "" }
+    mut fixed: List<String> = []
+    mut ips: List<String> = []
+    for line in raw.split("\n") {
+        if line.is_empty() { continue }
+        if line.starts_with("i\t") { ips.push(line) } else { fixed.push(line) }
+    }
+    mut lines: List<String> = []
+    for x in fixed { lines.push(x) }
+    let head_n = ips.len().min(60)
+    for i in 0..head_n { lines.push(ips[i]) }
+    let tail_start = (ips.len() - 20).max(0)
+    for i in tail_start..ips.len() { lines.push(ips[i]) }
+    mut r = Rng(seed: 11)
+    let sample_n = ips.len().min(300)
+    for x in r.sample(ips, sample_n) { lines.push(x) }
+    let suffixes: [str] = ["", "/", "a", "/.x", ":443"]
+    for i in 0..n {
+        let a = rand_right(mut r)
+        if i % 3 == 2 {
+            let b = if r.f64() < 0.7 {
+                a + suffixes[r.range(0..suffixes.len())]
+            } else {
+                rand_right(mut r)
+            }
+            lines.push(f"c\t{a}\t{b}")
+        } else {
+            let k = if i % 2 == 0 { "n" } else { "N" }
+            lines.push(f"{k}\t{a}\t")
+        }
+    }
+    (d, lines)
+}
+
+fn run_part(server: str, library: str, part: [String], file_path: str) -> (int, List<String>) {
+    if fs.write_text(file_path, part.join("\n") + "\n").is_err() {
+        return (1, [f"decisions: cannot write {file_path}"])
+    }
+    let ts = spawn proc.run(server, [file_path], check: false)
+    let tl = spawn proc.run(library, [file_path], check: false)
+    let rs = ts.join()
+    let rl = tl.join()
+    let (xs_raw, err_s): (str, str) = match rs {
+        Ok(o) => (o.stdout, o.stderr)
+        Err(e) => ("", f"{e}")
+    }
+    let (ys_raw, err_l): (str, str) = match rl {
+        Ok(o) => (o.stdout, o.stderr)
+        Err(e) => ("", f"{e}")
+    }
+    mut xs: List<str> = xs_raw.split("\n").collect()
+    if !xs.is_empty() && xs[^1].is_empty() { let _ = xs.pop() }
+    mut ys: List<str> = ys_raw.split("\n").collect()
+    if !ys.is_empty() && ys[^1].is_empty() { let _ = ys.pop() }
+    mut bad = 0
+    mut msgs: List<String> = []
+    if xs.len() != part.len() || ys.len() != part.len() {
+        bad += 1
+        let tail_e = if err_l.len() > 300 { err_l.slice(err_l.len() - 300) } else { err_l }
+        msgs.push(f"decisions: {part.len()} questions, {xs.len()} answers of the server, {ys.len()} of the library {tail_e} {err_s}")
+    }
+    let n = part.len().min(xs.len()).min(ys.len())
+    for i in 0..n {
+        if xs[i] != ys[i] {
+            bad += 1
+            if bad < 12 {
+                msgs.push(f"DIFFERENT {part[i]}\n   server  {xs[i]}\n   library {ys[i]}")
+            }
+        }
+    }
+    (bad, msgs)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 { return Err("usage: decisions_check.rush SERVER LIBRARY [N]") }
+    let server = args[0]
+    let library = args[1]
+    let n = if args.len() > 2 { int.parse(args[2]) ?? 600 } else { 600 }
+    let root = find_root()
+    let (d, lines) = questions(root, n)?
+    let size = (lines.len() + 3) / 4
+    mut tasks: List<Task<(int, List<String>)>> = []
+    mut part_idx = 0
+    mut at = 0
+    while at < lines.len() {
+        let hi = (at + size).min(lines.len())
+        mut part: List<String> = []
+        for i in at..hi { part.push(lines[i]) }
+        let fp = path.join(d, f"part{part_idx}")
+        let sv = server
+        let lb = library
+        tasks.push(spawn run_part(sv, lb, part, fp))
+        part_idx += 1
+        at = hi
+    }
+    mut bad = 0
+    for tk in tasks {
+        let (b, msgs) = tk.join()
+        bad += b
+        for m in msgs { print(m) }
+    }
+    let _ = fs.remove(d, all: true)
+    print(f"decisions: {lines.len()} questions to server and library, {bad} differences")
+    if bad > 0 { return Err(f"{bad} differences") }
+}

@@ -1,0 +1,121 @@
+//! grad.rush — checks nn.value_and_grad of L(x) = sum(w * f(x)) for every kernel and operator
+//! against central finite differences in f64 (step 1e-6).
+
+fn repo_root() -> str {
+    let here = env.current_dir()
+    if fs.is_file(path.join(here, "tools/onmodel.rush")) { return here }
+    mut p = here
+    for _ in 0..5 {
+        p = path.parent(p)
+        if fs.is_file(path.join(p, "tools/onmodel.rush")) { return p }
+    }
+    here
+}
+
+fn run_rush(text: str, name: str) -> List<String> ! Error {
+    let env_run = env.get("RUSH_RUN") ?? ""
+    let timeout_s = env.get("RUSH_TIME") ?? "300"
+    let dir = path.join(fs.temp_dir()?, f"rush_llm_{name}_{time.now().unix()}")
+    fs.create_dir(dir)?
+    let p = path.join(dir, f"{name}.rush")
+    fs.write_text(p, text)?
+    let tmpl = if env_run.is_empty() {
+        f"{path.join(repo_root(), \"build/rush\")} --allow fs.read --allow fs.write --allow proc --allow env {path.join(repo_root(), \"tools/onmodel.rush\")} run {{}} --time {timeout_s}"
+    } else {
+        String.from(env_run)
+    }
+    let full = tmpl.replace("{}", p)
+    let parts: List<str> = full.split_whitespace().collect()
+    mut args: List<str> = []
+    for a in parts[1..] { args.push(a) }
+    let r = proc.run(parts[0], args, dir: dir, check: false)?
+    let _ = fs.remove(dir, all: true)
+    if r.status != 0 {
+        return Err(Error(f"{p}: status {r.status}\n{r.stdout}{r.stderr}"))
+    }
+    mut out: List<String> = []
+    for l in r.stdout.split('\n') { out.push(String.from(l)) }
+    if !out.is_empty() && out[^1].is_empty() { let _ = out.pop() }
+    out
+}
+
+fn rand_f32s(mut rng: Rng, n: int, lo: f64, hi: f64) -> List<f64> {
+    mut out: List<f64> = []
+    for _ in 0..n { out.push(f64(f32(lo + rng.f64() * (hi - lo)))) }
+    out
+}
+
+fn lit_f64(xs: [f64]) -> String {
+    "[" + xs.map(|x| f"{x}").join(", ") + "]"
+}
+
+fn apply_unary(name: str, x: f64) -> f64 {
+    match name {
+        "exp" => x.exp()
+        "ln" => x.ln()
+        "sqrt" => x.sqrt()
+        "rsqrt" => 1.0 / x.sqrt()
+        "tanh" => x.tanh()
+        "sigmoid" => 1.0 / (1.0 + (-x).exp())
+        "silu" => x / (1.0 + (-x).exp())
+        "relu" => x.max(0.0)
+        "softplus" => (1.0 + x.exp()).ln()
+        "sin" => x.sin()
+        "cos" => x.cos()
+        _ => x.abs()
+    }
+}
+
+fn weighted_sum(ys: [f64], ws: [f64]) -> f64 {
+    mut s = 0.0
+    for i in 0..ys.len() { s += ys[i] * ws[i] }
+    s
+}
+
+fn main() ! Error {
+    let unary: [str] = ["exp", "ln", "sqrt", "rsqrt", "tanh", "sigmoid", "silu", "relu", "softplus", "sin", "cos", "abs"]
+    mut rng = Rng(seed: 7)
+    mut prog = "fn main() {\n"
+    mut xs_all: List<List<f64>> = []
+    mut ws_all: List<List<f64>> = []
+    for name in unary {
+        let pos = name == "ln" || name == "sqrt" || name == "rsqrt"
+        let xs = rand_f32s(mut rng, 6, if pos { 0.2 } else { -1.5 }, if pos { 2.0 } else { 1.5 })
+        let ws = rand_f32s(mut rng, 6, -1.5, 1.5)
+        xs_all.push(xs)
+        ws_all.push(ws)
+        let tx = f"Tensor<f32, [_, _]>.from({lit_f64(xs)}, [2, 3])"
+        let tw = f"Tensor<f32, [_]>.from({lit_f64(ws)}, [6])"
+        prog += f"    let (v_{name}, g_{name}) = nn.value_and_grad(|p| (p[0].{name}().reshape([6]) * {tw}).sum(), List<Tensor<f32, [_, _]>>.from([{tx}]))\n"
+        prog += f"    print(f\"{name} {{v_{name}}}\")\n    print(g_{name}[0].flatten())\n"
+    }
+    prog += "}\n"
+    let lines = run_rush(prog, "grad")?
+    mut worst = 0.0
+    let step = 1.0e-6
+    for i in 0..unary.len() {
+        let name = unary[i]
+        let head: List<str> = lines[2 * i].split(' ').collect()
+        if head[0] != name { return Err(Error(f"{name}: got {lines[2 * i]}")) }
+        let v = f64.parse(head[1])?
+        let xs = xs_all[i]
+        let ws = ws_all[i]
+        let ys = xs.map(|x| apply_unary(name, x)).collect()
+        let want_v = weighted_sum(ys, ws)
+        if (v - want_v).abs() > 2.0e-5 * want_v.abs().max(1.0) {
+            return Err(Error(f"{name}: value {v}, want {want_v}"))
+        }
+        let gtxt = lines[2 * i + 1].replace("[", "").replace("]", "")
+        let gparts: List<str> = gtxt.split(',').collect()
+        for j in 0..6 {
+            let got_g = f64.parse(gparts[j].trim())?
+            let up = (apply_unary(name, xs[j] + step) - apply_unary(name, xs[j] - step)) / (2.0 * step) * ws[j]
+            let e = (got_g - up).abs() / up.abs().max(1.0)
+            worst = worst.max(e)
+            if e > 1.0e-4 {
+                return Err(Error(f"{name}[{j}]: grad {got_g}, diff {up}"))
+            }
+        }
+    }
+    print(f"grad: grad of {unary.len()} functions within {worst:.1e} of differences in f64")
+}

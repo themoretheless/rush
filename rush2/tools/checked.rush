@@ -1,0 +1,225 @@
+//! checked.rush RUSH.dbg [-j N] [--part K/N] [--lang COUNT] [FILE.rush...] — programs through the checked build of the compiler.
+//!
+//! Every program goes through build/rush and through the build with bounds checks and sanitizers, with and without -m, and runs.
+//! Told are: a report of a sanitizer, an index out of range, a status or an output that differs between the builds, and one that
+//! differs between the modes. Without files: tests/core, tests/lower/run, tests/consts and COUNT of tests/lang (300), spread evenly.
+
+struct RunOut { status: int, timeout: bool, stdout: String, stderr: String }
+
+fn walk_rush(dir: str) -> List<String> ! Error {
+    mut out = List<String>()
+    if !fs.is_dir(dir) { return Ok(out) }
+    for e in fs.walk(dir)? {
+        if e.name.ends_with(".rush") { out.push(e.path) }
+    }
+    out.sort()
+    Ok(out)
+}
+
+fn first_line(path: str) -> String {
+    match fs.read_text(path) {
+        Ok(t) => t.split("\n").next() ?? ""
+        Err(_) => ""
+    }
+}
+
+fn run_one(prog: str, std_dir: str, mode: [str], f: str, limit: int, here: str) -> RunOut {
+    mut args: List<str> = [
+        "RUSH_MEMORY_MB=1024",
+        "ASAN_OPTIONS=detect_leaks=0:abort_on_error=0:halt_on_error=1:handle_segv=1",
+        "UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1",
+        prog,
+        "run",
+    ]
+    args.extend(mode)
+    args.push("--std")
+    args.push(std_dir)
+    args.push(f)
+    match proc.run("env", args, dir: here, timeout: Duration.from_secs(limit), check: false) {
+        Ok(r) => RunOut(r.status, false, r.stdout, r.stderr)
+        Err(e) => {
+            if e.kind == Timeout {
+                RunOut(-1, true, "", "")
+            } else {
+                RunOut(127, false, "", e.text)
+            }
+        }
+    }
+}
+
+fn first_bad(err: str) -> String {
+    let bad_re = re(r"AddressSanitizer|runtime error:|index out of range \(|UndefinedBehavior")
+    let frame_re = re(r"#\d+ .* in f_")
+    let clean_re = re(r".* in (f_\S+) (?:.*/)?")
+    let lines = err.split("\n").collect()
+    mut k = 0
+    for (i, line) in lines.enumerate() {
+        if bad_re.is_match(line) {
+            k = i
+            break
+        }
+    }
+    let head_raw = lines[k].trim()
+    let head = head_raw.slice(0, head_raw.len().min(170))
+    mut frames = List<String>()
+    let end = (k + 14).min(lines.len())
+    for i in k..end {
+        let l = lines[i].trim()
+        if frame_re.is_match(l) {
+            frames.push(clean_re.replace_all(l, "$1 "))
+            if frames.len() >= 3 { break }
+        }
+    }
+    f"{head} {frames.join(" < ")}".trim()
+}
+
+fn check_file(f: str, dbg: str, std_dir: str, here: str) -> List<String> {
+    let bad_re = re(r"AddressSanitizer|runtime error:|index out of range \(|UndefinedBehavior")
+    mut said = List<String>()
+    mut outs: List<(str, RunOut)> = []
+    for is_m in [false, true] {
+        let mode: List<str> = if is_m { ["-m"] } else { [] }
+        let m = if is_m { "with -m" } else { "without" }
+        let a = run_one("build/rush", std_dir, mode, f, 60, here)
+        let b = run_one(dbg, std_dir, mode, f, 200, here)
+        if bad_re.is_match(b.stderr) {
+            said.push(f"{f} {m}: {first_bad(b.stderr)}")
+            continue
+        }
+        if b.timeout {
+            said.push(f"{f} {m}: the checked build takes more than 200 seconds")
+            continue
+        }
+        if a.timeout {
+            said.push(f"{f} {m}: the program takes more than 60 seconds")
+            continue
+        }
+        if a.status != b.status {
+            let msg = (if !b.stderr.is_empty() { b.stderr } else { a.stderr }).trim()
+            let clip = msg.slice(0, msg.len().min(160))
+            said.push(f"{f} {m}: status {a.status}, checked {b.status}: {clip}")
+            continue
+        }
+        if a.stdout != b.stdout {
+            said.push(f"{f} {m}: the builds print different things")
+        }
+        outs.push((m, a))
+    }
+    if outs.len() == 2 {
+        let x = outs[0].1
+        let y = outs[1].1
+        if x.status != y.status {
+            let msg = (if y.status != 0 { y.stderr } else { x.stderr }).trim()
+            let clip = msg.slice(0, msg.len().min(200))
+            said.push(f"{f}: status {x.status} without -m, {y.status} with it: {clip}")
+        } else if x.stdout != y.stdout {
+            said.push(f"{f}: -m prints something else")
+        }
+    }
+    said
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: checked.rush RUSH.dbg [-j N] [--part K/N] [--lang COUNT] [FILE.rush...]")
+        exit(2)
+    }
+    let cwd = env.current_dir()
+    let here = if fs.is_dir(path.join(cwd, "std")) { cwd } else { path.parent(cwd) }
+    let dbg = args[0]
+    mut jobs = 2
+    mut count = 300
+    mut part_k = 1
+    mut part_n = 1
+    mut files = List<String>()
+    mut i = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "-j" && i + 1 < args.len() {
+            jobs = int.parse(args[i + 1])?
+            i += 2
+        } else if a == "--lang" && i + 1 < args.len() {
+            count = int.parse(args[i + 1])?
+            i += 2
+        } else if a == "--part" && i + 1 < args.len() {
+            match args[i + 1].split_once("/") {
+                Some((k, n)) => {
+                    part_k = int.parse(k)?
+                    part_n = int.parse(n)?
+                }
+                None => return Err(f"checked: bad --part value {args[i + 1]}")
+            }
+            i += 2
+        } else {
+            files.push(a)
+            i += 1
+        }
+    }
+    if files.is_empty() {
+        mut lang = List<String>()
+        for f in walk_rush(path.join(here, "tests/lang"))? {
+            let txt = fs.read_text(f) ?? ""
+            if !txt.contains("//! mode") { lang.push(f) }
+        }
+        for sub in ["tests/core", "tests/lower/run"] {
+            for f in walk_rush(path.join(here, sub))? {
+                if !first_line(f).contains("// waits:") { files.push(f) }
+            }
+        }
+        for f in walk_rush(path.join(here, "tests/consts"))? {
+            if !f.contains("/data/") && !first_line(f).contains("// waits:") { files.push(f) }
+        }
+        let take = count.min(lang.len())
+        for idx in 0..take {
+            files.push(lang[idx * lang.len() / count])
+        }
+    }
+    mut sliced = List<String>()
+    mut pos = part_k - 1
+    while pos < files.len() {
+        sliced.push(files[pos])
+        pos += part_n
+    }
+    let tmp = fs.temp_dir()?
+    let std_dir = path.join(tmp, "std")
+    let _ = proc.run("cp", ["-R", path.join(here, "std"), std_dir])?
+    let lab_dir = path.join(std_dir, "lab")
+    fs.create_dir(lab_dir)?
+    fs.write_text(path.join(lab_dir, "out.rush"), "@prelude pub fn out<T: Show>(x: T) { print(x) }\n@prelude pub fn outf(x: f64) { print(x) }\n")?
+
+    let began = time.now()
+    let total = sliced.len()
+    let next_idx = Mutex(0)
+    let results = Mutex(List<List<String>>())
+    let workers = jobs.max(1).min(total.max(1))
+    mut tasks = List<Task<()>>()
+    for _ in 0..workers {
+        let t = spawn {
+            loop {
+                let idx = next_idx.lock(|mut n| {
+                    let cur = n
+                    n += 1
+                    cur
+                })
+                if idx >= total { break }
+                let said = check_file(sliced[idx], dbg, std_dir, here)
+                results.lock(|mut r| r.push(said))
+            }
+        }
+        tasks.push(t)
+    }
+    while let Some(t) = tasks.pop() { t.join() }
+
+    mut bad = 0
+    results.lock(|rs| {
+        for said in rs {
+            for line in said { print(line) }
+            if !said.is_empty() { bad += 1 }
+        }
+    })
+    let _ = fs.remove(tmp, all: true)
+    let secs = (time.now() - began).as_secs()
+    print(f"checked: {total - bad} passed, {bad} failed, {int(secs)} s")
+    if bad > 0 { exit(1) }
+}

@@ -1,0 +1,661 @@
+//! Tokens of Rush 2, from spec/01-syntax.md section 1.1.
+//! Part of the reference model package (port of lexer.py).
+
+const MODEL_KEYWORDS = [
+    "fn", "let", "mut", "const", "static", "struct", "enum", "trait", "impl",
+    "if", "else", "match", "for", "in", "while", "loop", "break", "continue",
+    "return", "true", "false", "self", "Self", "pub", "as", "is",
+]
+
+const MODEL_OPS = [
+    "+%=", "-%=", "*%=", "+|=", "-|=", "*|=", "<<=", ">>=", "..=",
+    "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "<<", ">>",
+    "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "+%", "-%", "*%",
+    "+|", "-|", "*|", "..",
+    "(", ")", "[", "]", "{", "}", ",", ";", ":", ".", "?", "@", "=", "!",
+    "<", ">", "&", "|", "^", "~", "+", "-", "*", "/", "%",
+]
+
+enum ModelErr {
+    Reject(code: String, line: int, col: int, msg: String),
+    Ask(line: int, msg: String),
+    Trap(kind: int, line: int, msg: String),
+    Exit(status: int),
+    Stop,
+}
+
+fn fmt_model_err(e: ModelErr) -> String {
+    match e {
+        Reject(code, line, col, msg) => f"{line}:{col}: {code}: {msg}"
+        Ask(line, msg) => f"line {line}: the specification does not decide: {msg}"
+        Trap(kind, line, msg) => f"error: {msg} (kind {kind}, line {line})"
+        Exit(status) => f"exit {status}"
+        Stop => "stopped"
+    }
+}
+
+fn lex_is_direction(o: int) -> bool {
+    (o >= 0x202A && o < 0x202F) || (o >= 0x2066 && o < 0x206A) || o == 0x200E || o == 0x200F || o == 0x061C
+}
+
+fn lex_clean(text: str) ! ModelErr {
+    let cs = text.chars().collect()
+    mut line = 1
+    mut bol = 0
+    for i in 0..cs.len() {
+        let c = cs[i]
+        let o = int(c)
+        if c == '\n' {
+            line += 1
+            bol = i + 1
+        } else {
+            let is_crlf = c == '\r' && i + 1 < cs.len() && cs[i + 1] == '\n'
+            if (o < 32 && c != '\t' && !is_crlf) || (o >= 127 && o < 160) || lex_is_direction(o) {
+                return Err(Reject("E01", line, i - bol + 1, f"the character \\u{{{o:X}}} is written as an escape"))
+            }
+        }
+    }
+}
+
+struct FPart {
+    is_expr: bool,
+    text: String,
+    line: int,
+    col: int,
+    echo: bool,
+    fmt: String?,
+}
+
+struct Tok {
+    k: String,
+    v: String,
+    int_v: int = 0,
+    flt_v: f64 = 0.0,
+    char_v: int = 0,
+    bytes_v: List<u8> = [],
+    fparts: List<FPart> = [],
+    line: int = 1,
+    col: int = 1,
+    nl: bool = false,
+    nla: bool = false,
+    sp: bool = false,
+    end_pos: int = 0,
+    doc: String? = None,
+}
+
+fn lex_is_keyword(w: str) -> bool {
+    for kw in MODEL_KEYWORDS {
+        if kw == w { return true }
+    }
+    false
+}
+
+fn lex_is_name_start(c: char) -> bool {
+    let o = int(c)
+    o < 128 && (c.is_alphabetic() || c == '_')
+}
+
+fn lex_is_name_char(c: char) -> bool {
+    let o = int(c)
+    o < 128 && (c.is_alphanumeric() || c == '_')
+}
+
+fn lex_is_hex(c: char) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+fn lex_hex_val(c: char) -> int {
+    if c >= '0' && c <= '9' { int(c) - int('0') }
+    else if c >= 'a' && c <= 'f' { int(c) - int('a') + 10 }
+    else { int(c) - int('A') + 10 }
+}
+
+fn lex_chars_eq(cs: [char], p: int, s: str) -> bool {
+    let sc = s.chars().collect()
+    if p + sc.len() > cs.len() { return false }
+    for i in 0..sc.len() {
+        if cs[p + i] != sc[i] { return false }
+    }
+    true
+}
+
+fn lex_chars_slice(cs: [char], a: int, b: int) -> String {
+    mut out = ""
+    let lo = a.max(0)
+    let hi = b.min(cs.len())
+    for i in lo..hi { out.push(cs[i]) }
+    out
+}
+
+fn lex_chars_find(cs: [char], target: str, start: int) -> int {
+    let tc = target.chars().collect()
+    if tc.is_empty() { return start }
+    mut i = start
+    while i + tc.len() <= cs.len() {
+        mut ok = true
+        for k in 0..tc.len() {
+            if cs[i + k] != tc[k] { ok = false; break }
+        }
+        if ok { return i }
+        i += 1
+    }
+    -1
+}
+
+struct Lexer {
+    cs: List<char>,
+    p: int = 0,
+    line: int = 1,
+    bol: int = 0,
+    col0: int = 1,
+    toks: List<Tok> = [],
+    stack: List<char> = [],
+    docs: List<String> = [],
+}
+
+impl Lexer {
+    fn new(text: str, line: int = 1, col: int = 1) -> Lexer {
+        Lexer(cs: text.chars().collect(), p: 0, line: line, bol: 0, col0: col, toks: [], stack: [], docs: [])
+    }
+
+    fn cur_col(self, pos: int = -1) -> int {
+        let p = if pos < 0 { self.p } else { pos }
+        p - self.bol + (if self.bol == 0 { self.col0 } else { 1 })
+    }
+
+    fn fail(self, msg: str, pos: int = -1) -> ModelErr {
+        Reject("E01", self.line, self.cur_col(pos), msg)
+    }
+
+    fn blank(mut self) -> (bool, bool) ! ModelErr {
+        mut nl = false
+        let start = self.p
+        while self.p < self.cs.len() {
+            let c = self.cs[self.p]
+            if c == '\n' {
+                nl = true
+                self.p += 1
+                self.line += 1
+                self.bol = self.p
+            } else if c == ' ' || c == '\t' || c == '\r' {
+                self.p += 1
+            } else if lex_chars_eq(self.cs, self.p, "//") {
+                let q = self.p
+                while self.p < self.cs.len() && self.cs[self.p] != '\n' {
+                    self.p += 1
+                }
+                if lex_chars_eq(self.cs, q, "///") && !lex_chars_eq(self.cs, q, "////") {
+                    self.docs.push(lex_chars_slice(self.cs, q + 3, self.p).trim())
+                }
+            } else if lex_chars_eq(self.cs, self.p, "/*") {
+                let line = self.line
+                let col = self.cur_col()
+                mut depth = 1
+                self.p += 2
+                while depth > 0 {
+                    if self.p >= self.cs.len() {
+                        return Err(Reject("E01", line, col, "comment without an end"))
+                    }
+                    if lex_chars_eq(self.cs, self.p, "/*") {
+                        depth += 1
+                        self.p += 2
+                    } else if lex_chars_eq(self.cs, self.p, "*/") {
+                        depth -= 1
+                        self.p += 2
+                    } else {
+                        if self.cs[self.p] == '\n' {
+                            nl = true
+                            self.line += 1
+                            self.bol = self.p + 1
+                        }
+                        self.p += 1
+                    }
+                }
+            } else {
+                break
+            }
+        }
+        Ok((nl, self.p > start))
+    }
+
+    fn run(mut self) -> List<Tok> ! ModelErr {
+        loop {
+            let (nla, sp) = self.blank()?
+            let in_paren = !self.stack.is_empty() && (self.stack[^1] == '(' || self.stack[^1] == '[')
+            let nl = nla && !in_paren
+            if self.p >= self.cs.len() {
+                self.toks.push(Tok(k: "end", v: "", line: self.line, col: self.cur_col(), nl: true, nla: true, sp: true))
+                return Ok(self.toks)
+            }
+            let line = self.line
+            let col = self.cur_col()
+            mut tk = self.one()?
+            tk.line = line
+            tk.col = col
+            tk.nl = nl
+            tk.nla = nla
+            tk.sp = sp
+            if !self.docs.is_empty() {
+                tk.doc = Some(self.docs.join("\n"))
+                self.docs.clear()
+            }
+            tk.end_pos = self.p
+            self.toks.push(tk)
+        }
+    }
+
+    fn escape_char(mut self) -> char ! ModelErr {
+        let p = self.p
+        if p + 1 >= self.cs.len() { return Err(self.fail("this escape does not exist", p)) }
+        let c = self.cs[p + 1]
+        if c == 'n' { self.p = p + 2; return Ok('\n') }
+        if c == 't' { self.p = p + 2; return Ok('\t') }
+        if c == 'r' { self.p = p + 2; return Ok('\r') }
+        if c == '0' { self.p = p + 2; return Ok('\0') }
+        if c == '\\' { self.p = p + 2; return Ok('\\') }
+        if c == '"' { self.p = p + 2; return Ok('"') }
+        if c == '\'' { self.p = p + 2; return Ok('\'') }
+        if c == 'x' {
+            if p + 3 < self.cs.len() && lex_is_hex(self.cs[p + 2]) && lex_is_hex(self.cs[p + 3]) {
+                let v = lex_hex_val(self.cs[p + 2]) * 16 + lex_hex_val(self.cs[p + 3])
+                self.p = p + 4
+                if v > 127 {
+                    return Err(self.fail("\\xHH goes up to \\x7f in a text; write \\u{…} or b\"…\"", p))
+                }
+                return Ok(char(v))
+            }
+        }
+        if c == 'u' && p + 2 < self.cs.len() && self.cs[p + 2] == '{' {
+            let q = lex_chars_find(self.cs, "}", p)
+            if q > p + 3 {
+                mut v = 0
+                mut ok = true
+                for i in (p + 3)..q {
+                    if !lex_is_hex(self.cs[i]) { ok = false; break }
+                    v = v * 16 + lex_hex_val(self.cs[i])
+                    if v >= 0x110000 { ok = false; break }
+                }
+                if ok && !(v >= 0xD800 && v < 0xE000) {
+                    self.p = q + 1
+                    return Ok(char(v))
+                }
+            }
+        }
+        Err(self.fail("this escape does not exist", p))
+    }
+
+    fn escape_bytes(mut self) -> List<u8> ! ModelErr {
+        let p = self.p
+        if p + 1 >= self.cs.len() { return Err(self.fail("this escape does not exist", p)) }
+        let c = self.cs[p + 1]
+        if c == 'n' { self.p = p + 2; return Ok([u8(10)]) }
+        if c == 't' { self.p = p + 2; return Ok([u8(9)]) }
+        if c == 'r' { self.p = p + 2; return Ok([u8(13)]) }
+        if c == '0' { self.p = p + 2; return Ok([u8(0)]) }
+        if c == '\\' { self.p = p + 2; return Ok([u8(92)]) }
+        if c == '"' { self.p = p + 2; return Ok([u8(34)]) }
+        if c == '\'' { self.p = p + 2; return Ok([u8(39)]) }
+        if c == 'x' {
+            if p + 3 < self.cs.len() && lex_is_hex(self.cs[p + 2]) && lex_is_hex(self.cs[p + 3]) {
+                let v = lex_hex_val(self.cs[p + 2]) * 16 + lex_hex_val(self.cs[p + 3])
+                self.p = p + 4
+                return Ok([u8(v)])
+            }
+        }
+        Err(self.fail("this escape does not exist", p))
+    }
+
+    fn read_string(mut self) -> String ! ModelErr {
+        let p = self.p
+        if lex_chars_eq(self.cs, p, "\"\"\"") {
+            return self.read_long_string()
+        }
+        self.p = p + 1
+        mut out = ""
+        loop {
+            if self.p >= self.cs.len() || self.cs[self.p] == '\n' {
+                return Err(self.fail("text without an end", p))
+            }
+            if self.cs[self.p] == '"' {
+                self.p += 1
+                return Ok(out)
+            }
+            if self.cs[self.p] == '\\' {
+                out.push(self.escape_char()?)
+            } else {
+                out.push(self.cs[self.p])
+                self.p += 1
+            }
+        }
+    }
+
+    fn read_long_string(mut self) -> String ! ModelErr {
+        let p = self.p
+        let line = self.line
+        let col = self.cur_col()
+        let q = lex_chars_find(self.cs, "\"\"\"", p + 3)
+        if q < 0 {
+            return Err(Reject("E01", line, col, "text without an end"))
+        }
+        let body = lex_chars_slice(self.cs, p + 3, q)
+        let lines = body.split("\n").map(|s| String.from(s)).collect()
+        let has_nl = lines.len() > 1
+        let indent = if has_nl && lines[^1].trim().is_empty() { lines[^1] } else { String.from("") }
+        mut out_lines = List<String>()
+        out_lines.push(lines[0])
+        for i in 1..lines.len() {
+            let x = lines[i]
+            if !indent.is_empty() && x.starts_with(indent) {
+                out_lines.push(x.slice(indent.len()))
+            } else if indent.is_empty() {
+                out_lines.push(x)
+            } else {
+                out_lines.push(x.trim_start())
+            }
+        }
+        if out_lines.len() > 1 && out_lines[0].trim().is_empty() {
+            out_lines.remove(0)
+        }
+        mut last_nl = -1
+        for i in (p + 3)..q {
+            if self.cs[i] == '\n' {
+                self.line += 1
+                last_nl = i
+            }
+        }
+        if last_nl >= 0 { self.bol = last_nl + 1 }
+        self.p = q + 3
+        let text = out_lines.join("\n")
+        mut sub = Lexer.new(text, self.line, 1)
+        mut res = ""
+        while sub.p < sub.cs.len() {
+            if sub.cs[sub.p] == '\\' {
+                res.push(sub.escape_char()?)
+            } else {
+                res.push(sub.cs[sub.p])
+                sub.p += 1
+            }
+        }
+        Ok(res)
+    }
+
+    fn read_char(mut self) -> int ! ModelErr {
+        let p = self.p
+        self.p = p + 1
+        if self.p >= self.cs.len() || self.cs[self.p] == '\n' || self.cs[self.p] == '\'' {
+            return Err(self.fail("empty character", p))
+        }
+        let c = if self.cs[self.p] == '\\' {
+            self.escape_char()?
+        } else {
+            let ch = self.cs[self.p]
+            self.p += 1
+            ch
+        }
+        if self.p >= self.cs.len() || self.cs[self.p] != '\'' {
+            let q = lex_chars_find(self.cs, "'", self.p)
+            if q >= 0 && !lex_chars_slice(self.cs, p, q).contains("\n") {
+                let inner = lex_chars_slice(self.cs, p + 1, q)
+                return Err(Reject("E0fix", self.line, self.cur_col(p), f"write \"{inner}\""))
+            }
+            return Err(self.fail("a character constant holds one character", p))
+        }
+        self.p += 1
+        Ok(int(c))
+    }
+
+    fn read_fexpr(mut self) -> FPart ! ModelErr {
+        let open_at = self.p
+        self.p += 1
+        mut depth = 0
+        mut src = ""
+        let line = self.line
+        let col = self.cur_col()
+        loop {
+            if self.p >= self.cs.len() || self.cs[self.p] == '\n' {
+                return Err(self.fail("{ without }", open_at))
+            }
+            let at = self.p
+            let c = self.cs[at]
+            if lex_chars_eq(self.cs, at, "\\\"") {
+                let q = lex_chars_find(self.cs, "\\\"", at + 2)
+                if q < 0 { return Err(self.fail("text without an end", at)) }
+                src += "\"" + lex_chars_slice(self.cs, at + 2, q) + "\""
+                self.p = q + 2
+                continue
+            }
+            if c == '"' {
+                let _ = self.read_string()?
+                src += lex_chars_slice(self.cs, at, self.p)
+                continue
+            }
+            if c == '\'' {
+                let _ = self.read_char()?
+                src += lex_chars_slice(self.cs, at, self.p)
+                continue
+            }
+            if c == '(' || c == '[' || c == '{' {
+                depth += 1
+            } else if c == ')' || c == ']' || c == '}' {
+                if c == '}' && depth == 0 { break }
+                depth -= 1
+            } else if c == ':' && depth == 0 {
+                break
+            }
+            src.push(c)
+            self.p += 1
+        }
+        mut echo = false
+        let r = src.trim_end()
+        if r.ends_with("=") && !r.ends_with("==") && !r.ends_with("!=") && !r.ends_with("<=") && !r.ends_with(">=") {
+            src = r.slice(0, r.len() - 1)
+            echo = true
+        }
+        if src.trim().is_empty() {
+            return Err(self.fail("{} without an expression", open_at))
+        }
+        mut fmt: String? = None
+        if self.cs[self.p] == ':' {
+            mut q = self.p + 1
+            mut d = 0
+            while q < self.cs.len() && self.cs[q] != '\n' && !(self.cs[q] == '}' && d == 0) {
+                if self.cs[q] == '{' { d += 1 }
+                else if self.cs[q] == '}' { d -= 1 }
+                q += 1
+            }
+            if q >= self.cs.len() || self.cs[q] == '\n' {
+                return Err(self.fail("{ without }", open_at))
+            }
+            fmt = Some(lex_chars_slice(self.cs, self.p + 1, q))
+            self.p = q
+        }
+        self.p += 1
+        Ok(FPart(is_expr: true, text: src, line: line, col: col, echo: echo, fmt: fmt))
+    }
+
+    fn read_fstring(mut self) -> Tok ! ModelErr {
+        let p = self.p
+        self.p = p + 2
+        mut parts = List<FPart>()
+        mut buf = ""
+        loop {
+            if self.p >= self.cs.len() || self.cs[self.p] == '\n' {
+                return Err(self.fail("text without an end", p))
+            }
+            let c = self.cs[self.p]
+            if c == '"' {
+                self.p += 1
+                if !buf.is_empty() {
+                    parts.push(FPart(is_expr: false, text: buf, line: self.line, col: self.cur_col(), echo: false, fmt: None))
+                }
+                return Ok(Tok(k: "fstr", v: "", fparts: parts))
+            }
+            if c == '\\' {
+                buf.push(self.escape_char()?)
+            } else if lex_chars_eq(self.cs, self.p, "{{") || lex_chars_eq(self.cs, self.p, "}}") {
+                buf.push(c)
+                self.p += 2
+            } else if c == '}' {
+                return Err(self.fail("a single } in a text; write }}"))
+            } else if c == '{' {
+                if !buf.is_empty() {
+                    parts.push(FPart(is_expr: false, text: buf, line: self.line, col: self.cur_col(), echo: false, fmt: None))
+                    buf = ""
+                }
+                parts.push(self.read_fexpr()?)
+            } else {
+                buf.push(c)
+                self.p += 1
+            }
+        }
+    }
+
+    fn read_number(mut self) -> Tok ! ModelErr {
+        let p = self.p
+        let bases: [(str, int, str)] = [
+            ("0x", 16, "0123456789abcdefABCDEF"),
+            ("0b", 2, "01"),
+            ("0o", 8, "01234567"),
+        ]
+        for (pre, base, digs) in bases {
+            if lex_chars_eq(self.cs, p, pre) {
+                mut q = p + 2
+                mut d = ""
+                while q < self.cs.len() && (digs.contains(f"{self.cs[q]}") || self.cs[q] == '_') {
+                    if self.cs[q] != '_' { d.push(self.cs[q]) }
+                    q += 1
+                }
+                if d.is_empty() || (q < self.cs.len() && lex_is_name_char(self.cs[q])) {
+                    return Err(self.fail("number without digits, or with a wrong digit"))
+                }
+                if d.len() > 1000 {
+                    return Err(self.fail("a number has at most 1,000 digits", p))
+                }
+                mut val: u64 = 0
+                for ch in d.chars() { val = val *% u64(base) +% u64(lex_hex_val(ch)) }
+                self.p = q
+                return Ok(Tok(k: "int", v: d, int_v: int.wrapping(val)))
+            }
+        }
+        mut q = p
+        while q < self.cs.len() && (self.cs[q].is_digit() || self.cs[q] == '_') { q += 1 }
+        let after_dot = !self.toks.is_empty() && self.toks[^1].k == "op" && self.toks[^1].v == "."
+        mut isf = false
+        if !after_dot {
+            if q + 1 < self.cs.len() && self.cs[q] == '.' && self.cs[q + 1].is_digit() {
+                isf = true
+                q += 1
+                while q < self.cs.len() && (self.cs[q].is_digit() || self.cs[q] == '_') { q += 1 }
+            }
+            if q < self.cs.len() && (self.cs[q] == 'e' || self.cs[q] == 'E') {
+                mut r = q + 1
+                if r < self.cs.len() && (self.cs[r] == '+' || self.cs[r] == '-') { r += 1 }
+                if r < self.cs.len() && self.cs[r].is_digit() {
+                    isf = true
+                    q = r
+                    while q < self.cs.len() && (self.cs[q].is_digit() || self.cs[q] == '_') { q += 1 }
+                }
+            }
+        }
+        if q < self.cs.len() && lex_is_name_char(self.cs[q]) {
+            return Err(self.fail("letters behind a number"))
+        }
+        let d = lex_chars_slice(self.cs, p, q).replace("_", "")
+        mut ndig = 0
+        for ch in d.chars() { if ch.is_digit() { ndig += 1 } }
+        if ndig > 1000 {
+            return Err(self.fail("a number has at most 1,000 digits", p))
+        }
+        self.p = q
+        if isf {
+            let fv = match f64.parse(d) {
+                Ok(x) => x,
+                Err(_) => return Err(self.fail("bad float number", p)),
+            }
+            Ok(Tok(k: "float", v: d, flt_v: fv))
+        } else {
+            let iv = match int.parse(d) {
+                Ok(x) => x,
+                Err(_) => return Err(self.fail("integer literal does not fit in 64 bits", p)),
+            }
+            Ok(Tok(k: "int", v: d, int_v: iv))
+        }
+    }
+
+    fn one(mut self) -> Tok ! ModelErr {
+        let p = self.p
+        let c = self.cs[p]
+        if c == 'r' && lex_chars_eq(self.cs, p, "r\"") {
+            let q = lex_chars_find(self.cs, "\"", p + 2)
+            if q < 0 || lex_chars_slice(self.cs, p + 2, q).contains("\n") {
+                return Err(self.fail("text without an end"))
+            }
+            self.p = q + 1
+            return Ok(Tok(k: "str", v: lex_chars_slice(self.cs, p + 2, q)))
+        }
+        if c == 'b' && lex_chars_eq(self.cs, p, "b\"") {
+            self.p = p + 2
+            mut out = List<u8>()
+            loop {
+                if self.p >= self.cs.len() || self.cs[self.p] == '\n' {
+                    return Err(self.fail("text without an end", p))
+                }
+                if self.cs[self.p] == '"' {
+                    self.p += 1
+                    return Ok(Tok(k: "bytes", v: "", bytes_v: out))
+                }
+                if self.cs[self.p] == '\\' {
+                    for b in self.escape_bytes()? { out.push(b) }
+                } else {
+                    mut tmp = ""
+                    tmp.push(self.cs[self.p])
+                    for b in tmp.bytes() { out.push(b) }
+                    self.p += 1
+                }
+            }
+        }
+        if c == 'f' && lex_chars_eq(self.cs, p, "f\"") {
+            return self.read_fstring()
+        }
+        if lex_is_name_start(c) {
+            mut q = p
+            while q < self.cs.len() && lex_is_name_char(self.cs[q]) { q += 1 }
+            if q < self.cs.len() && int(self.cs[q]) >= 128 && self.cs[q].is_alphabetic() {
+                return Err(self.fail("letter outside of ASCII in a name", q))
+            }
+            self.p = q
+            let w = lex_chars_slice(self.cs, p, q)
+            if w.len() > 255 {
+                return Err(self.fail("a name has at most 255 bytes", p))
+            }
+            let k = if lex_is_keyword(w) { "kw" } else { "name" }
+            return Ok(Tok(k: k, v: w))
+        }
+        if c.is_digit() {
+            return self.read_number()
+        }
+        if c == '"' {
+            return Ok(Tok(k: "str", v: self.read_string()?))
+        }
+        if c == '\'' {
+            return Ok(Tok(k: "char", v: "", char_v: self.read_char()?))
+        }
+        for op in MODEL_OPS {
+            if lex_chars_eq(self.cs, p, op) {
+                self.p += op.chars().count()
+                if op == "(" || op == "[" || op == "{" {
+                    self.stack.push(op.chars().nth(0) ?? '(')
+                } else if op == ")" || op == "]" || op == "}" {
+                    if !self.stack.is_empty() { let _ = self.stack.pop() }
+                }
+                return Ok(Tok(k: "op", v: op))
+            }
+        }
+        Err(self.fail("character that does not belong here"))
+    }
+}
+
+fn model_lex(text: str, line: int = 1, col: int = 1) -> List<Tok> ! ModelErr {
+    mut l = Lexer.new(text, line, col)
+    l.run()
+}

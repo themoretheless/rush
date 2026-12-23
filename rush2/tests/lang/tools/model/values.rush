@@ -1,0 +1,1079 @@
+//! Values and types of the reference model: numbers (spec 2.1), text (2.2), structures (2.3), copying (3.1).
+//! Part of the reference model package (port of values.py).
+//! MVal is pointer-free (scalars + int arena IDs into MHeap).
+
+const VAL_INTS = ["i8", "i16", "i32", "int", "u8", "u16", "u32", "u64"]
+const VAL_FLOATS = ["f16", "bf16", "f32", "f64"]
+
+const TID_LIT: int = 0
+const TID_I8: int = 1
+const TID_I16: int = 2
+const TID_I32: int = 3
+const TID_INT: int = 4
+const TID_U8: int = 5
+const TID_U16: int = 6
+const TID_U32: int = 7
+const TID_U64: int = 8
+
+const FTID_LIT: int = 0
+const FTID_F16: int = 1
+const FTID_BF16: int = 2
+const FTID_F32: int = 3
+const FTID_F64: int = 4
+
+fn val_int_tid(t: str) -> int {
+    match t {
+        "lit" => TID_LIT
+        "i8" => TID_I8
+        "i16" => TID_I16
+        "i32" => TID_I32
+        "int" => TID_INT
+        "u8" => TID_U8
+        "u16" => TID_U16
+        "u32" => TID_U32
+        "u64" => TID_U64
+        _ => TID_INT
+    }
+}
+
+fn val_int_tname(id: int) -> String {
+    String.from(match id {
+        0 => "lit"
+        1 => "i8"
+        2 => "i16"
+        3 => "i32"
+        4 => "int"
+        5 => "u8"
+        6 => "u16"
+        7 => "u32"
+        8 => "u64"
+        _ => "int"
+    })
+}
+
+fn val_flt_tid(t: str) -> int {
+    match t {
+        "flit" => FTID_LIT
+        "f16" => FTID_F16
+        "bf16" => FTID_BF16
+        "f32" => FTID_F32
+        "f64" => FTID_F64
+        _ => FTID_F64
+    }
+}
+
+fn val_flt_tname(id: int) -> String {
+    String.from(match id {
+        0 => "flit"
+        1 => "f16"
+        2 => "bf16"
+        3 => "f32"
+        4 => "f64"
+        _ => "f64"
+    })
+}
+
+fn val_kind_name(kind: int) -> String {
+    match kind {
+        1 => "index"
+        2 => "addition"
+        3 => "subtraction"
+        4 => "multiplication"
+        5 => "division"
+        6 => "conversion"
+        7 => "assertion"
+        8 => "contract"
+        9 => "unreachable"
+        10 => "slice"
+        11 => "negation"
+        12 => "shift"
+        13 => "memory"
+        14 => "stack"
+        15 => "missing"
+        _ => "other"
+    }
+}
+
+fn val_is_int_type(t: str) -> bool {
+    for x in VAL_INTS { if x == t { return true } }
+    false
+}
+
+fn val_is_float_type(t: str) -> bool {
+    for x in VAL_FLOATS { if x == t { return true } }
+    false
+}
+
+fn val_int_bits(t: str) -> int {
+    match t {
+        "i8" | "u8" => 8
+        "i16" | "u16" => 16
+        "i32" | "u32" => 32
+        _ => 64
+    }
+}
+
+fn val_signed(t: str) -> bool {
+    t.starts_with("i")
+}
+
+fn val_lo(t: str) -> int {
+    if !val_signed(t) { return 0 }
+    match t {
+        "i8" => -128
+        "i16" => -32768
+        "i32" => -2147483648
+        _ => int.MIN
+    }
+}
+
+fn val_hi(t: str) -> int {
+    match t {
+        "i8" => 127
+        "i16" => 32767
+        "i32" => 2147483647
+        "u8" => 255
+        "u16" => 65535
+        "u32" => 4294967295
+        _ => int.MAX
+    }
+}
+
+fn val_fits(v: int, t: str) -> bool {
+    if t == "u64" { return v >= 0 }
+    v >= val_lo(t) && v <= val_hi(t)
+}
+
+fn val_wrap(v: int, t: str) -> int {
+    let b = val_int_bits(t)
+    if b >= 64 { return v }
+    let mask = (1 << b) - 1
+    let r = v & mask
+    if val_signed(t) && ((r >> (b - 1)) != 0) { r - (1 << b) } else { r }
+}
+
+fn val_sat(v: int, t: str) -> int {
+    v.max(val_lo(t)).min(val_hi(t))
+}
+
+fn val_to_f32(x: f64) -> f64 {
+    if x.is_nan() || x.is_infinite() { return x }
+    f64(f32(x))
+}
+
+fn val_to_f16(x: f64) -> f64 {
+    if x.is_nan() || x.is_infinite() || x == 0.0 { return x }
+    let ax = x.abs()
+    let sign = if x < 0.0 { -1.0 } else { 1.0 }
+    if ax >= 65520.0 { return sign * f64.INFINITY }
+    if ax < 0.0000000298023223876953125 { return sign * 0.0 }
+    let bits = u64.from_bits(ax)
+    let exp = int((bits >> 52) & 0x7FF) - 1023
+    let mant = bits & ((u64(1) << 52) - u64(1))
+    let f16_exp = exp + 15
+    if f16_exp >= 31 { return sign * f64.INFINITY }
+    let full = (u64(1) << 52) | mant
+    if f16_exp <= 0 {
+        let shift = 42 + (1 - f16_exp)
+        if shift >= 64 { return sign * 0.0 }
+        let half = u64(1) << (shift - 1)
+        let rem = full & ((u64(1) << shift) - u64(1))
+        mut m = full >> shift
+        if rem > half || (rem == half && (m & u64(1)) != u64(0)) { m += u64(1) }
+        return sign * f64(m) * (2.0).pow(-24.0)
+    }
+    let shift = 42
+    let half = u64(1) << (shift - 1)
+    let rem = mant & ((u64(1) << shift) - u64(1))
+    mut m = mant >> shift
+    mut e = f16_exp
+    if rem > half || (rem == half && (m & u64(1)) != u64(0)) {
+        m += u64(1)
+        if m >= u64(1024) {
+            m = u64(0)
+            e += 1
+            if e >= 31 { return sign * f64.INFINITY }
+        }
+    }
+    sign * (1.0 + f64(m) / 1024.0) * (2.0).pow(f64(e - 15))
+}
+
+fn val_to_bf16(x: f64) -> f64 {
+    if x.is_nan() || x.is_infinite() || x == 0.0 { return x }
+    let bits = u32.from_bits(f32(x))
+    let round_bit = u32(0x8000)
+    let lsb = (bits >> 16) & u32(1)
+    let rounded = bits +% (u32(0x7FFF) +% lsb)
+    let top = rounded & u32(0xFFFF0000)
+    let _ = round_bit
+    f64(f32.from_bits(top))
+}
+
+fn val_fround(x: f64, t: str) -> f64 {
+    match t {
+        "f32" => val_to_f32(x)
+        "f16" => val_to_f16(x)
+        "bf16" => val_to_bf16(x)
+        _ => x
+    }
+}
+
+fn val_fdiv(a: f64, b: f64) -> f64 {
+    if b == 0.0 {
+        if a == 0.0 || a.is_nan() { return f64.NAN }
+        let sa = if a.copysign(1.0) < 0.0 { -1.0 } else { 1.0 }
+        let sb = if b.copysign(1.0) < 0.0 { -1.0 } else { 1.0 }
+        return (f64.INFINITY).copysign(sa * sb)
+    }
+    if a.is_infinite() && b.is_infinite() { return f64.NAN }
+    a / b
+}
+
+fn val_int_to_float(i: int, t: str) -> f64 {
+    if t == "f32" { return f64(f32(i)) }
+    val_fround(f64(i), t)
+}
+
+fn val_norm_exp(s: str) -> String {
+    if let Some((m, e)) = s.split_once("e") {
+        let sign = if e.starts_with("-") { "-" } else { "" }
+        mut digs = if e.starts_with("-") || e.starts_with("+") { e.slice(1) } else { e }
+        while digs.len() > 1 && digs.starts_with("0") { digs = digs.slice(1) }
+        return f"{m}e{sign}{digs}"
+    }
+    s
+}
+
+fn val_float_text(x: f64, t: str) -> String {
+    if x.is_nan() { return "NaN" }
+    if x.is_infinite() { return if x > 0.0 { "inf" } else { "-inf" } }
+    let s = if t == "f32" {
+        let fx = f32(x)
+        val_norm_exp(f"{fx}")
+    } else {
+        val_norm_exp(f"{x}")
+    }
+    if !s.contains(".") && !s.contains("e") { s + ".0" } else { s }
+}
+
+enum JVal {
+    JNull,
+    JBool(v: bool),
+    JNum(raw: String),
+    JStr(v: String),
+    JArr(items: List<JVal>),
+    JObj(pairs: List<(String, JVal)>),
+}
+
+enum MVal {
+    VUnit,
+    VBool(v: bool),
+    VInt(v: int, tid: int),
+    VFlt(v: f64, tid: int),
+    VChar(c: int),
+    VStr(id: int, is_owned: bool),
+    VBytes(id: int),
+    VList(id: int),
+    VTup(id: int),
+    VOpt(some: bool, id: int),
+    VRes(ok: bool, id: int),
+    VStruct(id: int),
+    VEnum(id: int),
+    VMap(id: int),
+    VSet(id: int),
+    VDeque(id: int),
+    VHeap(id: int),
+    VPool(id: int),
+    VHandle(idx: int, gen: int),
+    VRange(id: int),
+    VTensor(id: int),
+    VSimd(id: int),
+    VOrd(v: int),
+    VRev(id: int),
+    VError(id: int),
+    VDur(ns: int),
+    VJson(id: int),
+    VMod(id: int),
+    VType(id: int),
+    VClos(id: int),
+    VFnRef(id: int),
+    VRegex(id: int),
+    VRng(seed: int),
+    VIter(id: int),
+}
+
+struct MListObj { items: List<MVal>, elem_t: String, kind: String }
+struct MStructObj { name: String, fields: List<(String, MVal)> }
+struct MEnumObj { type_name: String, variant: String, vidx: int, payload: List<MVal> }
+struct MMapObj { pairs: List<(MVal, MVal)>, sorted: bool }
+struct MSetObj { items: List<MVal>, sorted: bool }
+struct MHeapObj { items: List<MVal>, is_max: bool }
+struct MPoolObj { slots: List<(int, List<MVal>)>, free: List<int> }
+struct MRangeObj { a: int?, b: int?, incl: bool }
+struct MTensorObj { shape: List<int>, items: List<MVal>, elem_t: String }
+struct MSimdObj { items: List<MVal>, elem_t: String }
+struct MErrorObj { text: String, kind: String }
+struct MFnRefObj { name: String, mod_name: String, slf: List<MVal> }
+struct MRegexObj { pat: String, ignore_case: bool }
+
+struct MHeap {
+    strs: List<String>,
+    bytes: List<List<u8>>,
+    lists: List<MListObj>,
+    tups: List<List<MVal>>,
+    vals: List<MVal>,
+    structs: List<MStructObj>,
+    enums: List<MEnumObj>,
+    maps: List<MMapObj>,
+    sets: List<MSetObj>,
+    deques: List<List<MVal>>,
+    heaps: List<MHeapObj>,
+    pools: List<MPoolObj>,
+    ranges: List<MRangeObj>,
+    tensors: List<MTensorObj>,
+    simds: List<MSimdObj>,
+    errors: List<MErrorObj>,
+    jsons: List<JVal>,
+    fnrefs: List<MFnRefObj>,
+    regexes: List<MRegexObj>,
+    iters: List<List<MVal>>,
+}
+
+impl MHeap {
+    fn new() -> MHeap {
+        MHeap(
+            strs: [], bytes: [], lists: [], tups: [], vals: [],
+            structs: [], enums: [], maps: [], sets: [], deques: [],
+            heaps: [], pools: [], ranges: [], tensors: [], simds: [],
+            errors: [], jsons: [], fnrefs: [], regexes: [], iters: [],
+        )
+    }
+
+    fn mk_str_id(mut self, s: str) -> int {
+        let id = self.strs.len()
+        self.strs.push(String.from(s))
+        id
+    }
+
+    fn mk_str(mut self, s: str, is_owned: bool) -> MVal {
+        VStr(self.mk_str_id(s), is_owned)
+    }
+
+    fn mk_bytes(mut self, bs: [u8]) -> MVal {
+        let id = self.bytes.len()
+        mut copy = List<u8>()
+        for b in bs { copy.push(b) }
+        self.bytes.push(copy)
+        VBytes(id)
+    }
+
+    fn mk_list(mut self, items: [MVal], elem_t: str, kind: str) -> MVal {
+        let id = self.lists.len()
+        mut copy = List<MVal>()
+        for x in items { copy.push(x) }
+        self.lists.push(MListObj(items: copy, elem_t: String.from(elem_t), kind: String.from(kind)))
+        VList(id)
+    }
+
+    fn mk_tup(mut self, items: [MVal]) -> MVal {
+        let id = self.tups.len()
+        mut copy = List<MVal>()
+        for x in items { copy.push(x) }
+        self.tups.push(copy)
+        VTup(id)
+    }
+
+    fn mk_some(mut self, v: MVal) -> MVal {
+        let id = self.vals.len()
+        self.vals.push(v)
+        VOpt(true, id)
+    }
+
+    fn mk_none(self) -> MVal { VOpt(false, -1) }
+
+    fn mk_ok(mut self, v: MVal) -> MVal {
+        let id = self.vals.len()
+        self.vals.push(v)
+        VRes(true, id)
+    }
+
+    fn mk_err(mut self, v: MVal) -> MVal {
+        let id = self.vals.len()
+        self.vals.push(v)
+        VRes(false, id)
+    }
+
+    fn mk_rev(mut self, v: MVal) -> MVal {
+        let id = self.vals.len()
+        self.vals.push(v)
+        VRev(id)
+    }
+
+    fn mk_struct(mut self, name: str, fields: List<(String, MVal)>) -> MVal {
+        let id = self.structs.len()
+        self.structs.push(MStructObj(name: String.from(name), fields: fields))
+        VStruct(id)
+    }
+
+    fn mk_enum(mut self, type_name: str, variant: str, vidx: int, payload: [MVal]) -> MVal {
+        let id = self.enums.len()
+        mut copy = List<MVal>()
+        for x in payload { copy.push(x) }
+        self.enums.push(MEnumObj(type_name: String.from(type_name), variant: String.from(variant), vidx: vidx, payload: copy))
+        VEnum(id)
+    }
+
+    fn mk_map(mut self, pairs: [(MVal, MVal)], sorted: bool) -> MVal {
+        let id = self.maps.len()
+        mut copy = List<(MVal, MVal)>()
+        for p in pairs { copy.push(p) }
+        self.maps.push(MMapObj(pairs: copy, sorted: sorted))
+        VMap(id)
+    }
+
+    fn mk_set(mut self, items: [MVal], sorted: bool) -> MVal {
+        let id = self.sets.len()
+        mut copy = List<MVal>()
+        for x in items { copy.push(x) }
+        self.sets.push(MSetObj(items: copy, sorted: sorted))
+        VSet(id)
+    }
+
+    fn mk_deque(mut self, items: [MVal]) -> MVal {
+        let id = self.deques.len()
+        mut copy = List<MVal>()
+        for x in items { copy.push(x) }
+        self.deques.push(copy)
+        VDeque(id)
+    }
+
+    fn mk_heap(mut self, items: [MVal], is_max: bool) -> MVal {
+        let id = self.heaps.len()
+        mut copy = List<MVal>()
+        for x in items { copy.push(x) }
+        self.heaps.push(MHeapObj(items: copy, is_max: is_max))
+        VHeap(id)
+    }
+
+    fn mk_pool(mut self) -> MVal {
+        let id = self.pools.len()
+        self.pools.push(MPoolObj(slots: [], free: []))
+        VPool(id)
+    }
+
+    fn mk_range(mut self, a: int?, b: int?, incl: bool) -> MVal {
+        let id = self.ranges.len()
+        self.ranges.push(MRangeObj(a: a, b: b, incl: incl))
+        VRange(id)
+    }
+
+    fn mk_tensor(mut self, shape: [int], items: [MVal], elem_t: str) -> MVal {
+        let id = self.tensors.len()
+        mut sh = List<int>()
+        for d in shape { sh.push(d) }
+        mut it = List<MVal>()
+        for x in items { it.push(x) }
+        self.tensors.push(MTensorObj(shape: sh, items: it, elem_t: String.from(elem_t)))
+        VTensor(id)
+    }
+
+    fn mk_error(mut self, text: str, kind: str) -> MVal {
+        let id = self.errors.len()
+        self.errors.push(MErrorObj(text: String.from(text), kind: String.from(kind)))
+        VError(id)
+    }
+
+    fn mk_json(mut self, j: JVal) -> MVal {
+        let id = self.jsons.len()
+        self.jsons.push(j)
+        VJson(id)
+    }
+
+    fn mk_mod(mut self, name: str) -> MVal { VMod(self.mk_str_id(name)) }
+    fn mk_type(mut self, name: str) -> MVal { VType(self.mk_str_id(name)) }
+
+    fn mk_fnref(mut self, name: str, mod_name: str, slf: [MVal]) -> MVal {
+        let id = self.fnrefs.len()
+        mut copy = List<MVal>()
+        for x in slf { copy.push(x) }
+        self.fnrefs.push(MFnRefObj(name: String.from(name), mod_name: String.from(mod_name), slf: copy))
+        VFnRef(id)
+    }
+
+    fn mk_regex(mut self, pat: str, ignore_case: bool) -> MVal {
+        let id = self.regexes.len()
+        self.regexes.push(MRegexObj(pat: String.from(pat), ignore_case: ignore_case))
+        VRegex(id)
+    }
+
+    fn mk_iter(mut self, items: [MVal]) -> MVal {
+        let id = self.iters.len()
+        mut copy = List<MVal>()
+        for x in items { copy.push(x) }
+        self.iters.push(copy)
+        VIter(id)
+    }
+}
+
+fn val_unwrap(h: MHeap, id: int) -> MVal {
+    if id < 0 || id >= h.vals.len() { VUnit } else { h.vals[id] }
+}
+
+fn val_make_struct(mut h: MHeap, name: String, fnames: [String], vals: [MVal]) -> MVal {
+    mut fs = List<(String, MVal)>()
+    for i in 0..fnames.len() {
+        fs.push((fnames[i], vals[i]))
+    }
+    h.mk_struct(name, fs)
+}
+
+fn val_sort_vals(h: MHeap, xs: [MVal]) -> List<MVal> {
+    mut out = List<MVal>()
+    for x in xs { out.push(x) }
+    for i in 1..out.len() {
+        let key = out[i]
+        mut j = i - 1
+        while j >= 0 && (val_compare(h, key, out[j], true) ?? 0) < 0 {
+            out[j + 1] = out[j]
+            j -= 1
+        }
+        out[j + 1] = key
+    }
+    out
+}
+
+fn val_sort_keyed(h: MHeap, xs: [(MVal, MVal)]) -> List<MVal> {
+    mut keyed = List<(MVal, MVal)>()
+    for p in xs { keyed.push(p) }
+    for i in 1..keyed.len() {
+        let key = keyed[i]
+        mut j = i - 1
+        while j >= 0 && (val_compare(h, key.0, keyed[j].0, true) ?? 0) < 0 {
+            keyed[j + 1] = keyed[j]
+            j -= 1
+        }
+        keyed[j + 1] = key
+    }
+    mut out = List<MVal>()
+    for (_, x) in keyed { out.push(x) }
+    out
+}
+
+fn val_typeof(h: MHeap, v: MVal) -> String {
+    match v {
+        VUnit => "()"
+        VBool(_) => "bool"
+        VInt(_, tid) => if tid == TID_LIT { "int" } else { val_int_tname(tid) }
+        VFlt(_, tid) => if tid == FTID_LIT { "f64" } else { val_flt_tname(tid) }
+        VChar(_) => "char"
+        VStr(_, is_owned) => if is_owned { "String" } else { "str" }
+        VBytes(_) => "[u8]"
+        VList(id) => {
+            let o = h.lists[id]
+            if o.kind == "List" { f"List<{o.elem_t}>" } else { f"[{o.elem_t}]" }
+        }
+        VTup(id) => {
+            mut ps = List<String>()
+            for x in h.tups[id] { ps.push(val_typeof(h, x)) }
+            "(" + ps.join(", ") + ")"
+        }
+        VOpt(s, id) => {
+            if s && id >= 0 && id < h.vals.len() { val_typeof(h, h.vals[id]) + "?" } else { "_?" }
+        }
+        VRes(_, _) => "Result"
+        VStruct(id) => h.structs[id].name
+        VEnum(id) => h.enums[id].type_name
+        VMap(id) => if h.maps[id].sorted { "SortedMap" } else { "Map" }
+        VSet(id) => if h.sets[id].sorted { "SortedSet" } else { "Set" }
+        VDeque(_) => "Deque"
+        VHeap(id) => if h.heaps[id].is_max { "MaxHeap" } else { "MinHeap" }
+        VPool(_) => "Pool"
+        VHandle(_, _) => "Handle"
+        VRange(_) => "Range"
+        VTensor(id) => f"Tensor<{h.tensors[id].elem_t}>"
+        VSimd(id) => {
+            let o = h.simds[id]
+            f"Simd<{o.elem_t}, {o.items.len()}>"
+        }
+        VOrd(_) => "Ordering"
+        VRev(_) => "Reverse"
+        VError(_) => "Error"
+        VDur(_) => "Duration"
+        VJson(_) => "Json"
+        VMod(id) => f"module {h.strs[id]}"
+        VType(id) => h.strs[id]
+        VClos(_) => "fn"
+        VFnRef(_) => "fn"
+        VRegex(_) => "Regex"
+        VRng(_) => "Rng"
+        VIter(_) => "Iter"
+    }
+}
+
+fn val_is_num(v: MVal) -> bool {
+    match v {
+        VInt(_, _) | VFlt(_, _) | VChar(_) => true
+        _ => false
+    }
+}
+
+fn val_as_f64(v: MVal) -> f64 {
+    match v {
+        VInt(x, _) => f64(x)
+        VFlt(x, _) => x
+        VChar(c) => f64(c)
+        _ => 0.0
+    }
+}
+
+fn val_equal(h: MHeap, a: MVal, b: MVal) -> bool {
+    match (a, b) {
+        (VUnit, VUnit) => true
+        (VBool(x), VBool(y)) => x == y
+        (VInt(x, _), VInt(y, _)) => x == y
+        (VFlt(x, _), VFlt(y, _)) => x == y
+        (VInt(x, _), VFlt(y, _)) => f64(x) == y
+        (VFlt(x, _), VInt(y, _)) => x == f64(y)
+        (VChar(x), VChar(y)) => x == y
+        (VChar(x), VInt(y, _)) => x == y
+        (VInt(x, _), VChar(y)) => x == y
+        (VStr(x, _), VStr(y, _)) => h.strs[x] == h.strs[y]
+        (VBytes(x), VBytes(y)) => h.bytes[x] == h.bytes[y]
+        (VList(ix), VList(iy)) => {
+            let xs = h.lists[ix].items
+            let ys = h.lists[iy].items
+            if xs.len() != ys.len() { return false }
+            for i in 0..xs.len() { if !val_equal(h, xs[i], ys[i]) { return false } }
+            true
+        }
+        (VDeque(ix), VDeque(iy)) => {
+            let xs = h.deques[ix]
+            let ys = h.deques[iy]
+            if xs.len() != ys.len() { return false }
+            for i in 0..xs.len() { if !val_equal(h, xs[i], ys[i]) { return false } }
+            true
+        }
+        (VTup(ix), VTup(iy)) => {
+            let xs = h.tups[ix]
+            let ys = h.tups[iy]
+            if xs.len() != ys.len() { return false }
+            for i in 0..xs.len() { if !val_equal(h, xs[i], ys[i]) { return false } }
+            true
+        }
+        (VOpt(sa, xa), VOpt(sb, xb)) => {
+            if sa != sb { return false }
+            if !sa { return true }
+            val_equal(h, val_unwrap(h, xa), val_unwrap(h, xb))
+        }
+        (VOpt(sa, xa), other) => sa && val_equal(h, val_unwrap(h, xa), other)
+        (other, VOpt(sb, xb)) => sb && val_equal(h, other, val_unwrap(h, xb))
+        (VRes(oa, xa), VRes(ob, xb)) => oa == ob && val_equal(h, val_unwrap(h, xa), val_unwrap(h, xb))
+        (VStruct(ia), VStruct(ib)) => {
+            let sa = h.structs[ia]
+            let sb = h.structs[ib]
+            if sa.name != sb.name || sa.fields.len() != sb.fields.len() { return false }
+            for i in 0..sa.fields.len() {
+                if sa.fields[i].0 != sb.fields[i].0 || !val_equal(h, sa.fields[i].1, sb.fields[i].1) { return false }
+            }
+            true
+        }
+        (VEnum(ia), VEnum(ib)) => {
+            let ea = h.enums[ia]
+            let eb = h.enums[ib]
+            if ea.type_name != eb.type_name || ea.variant != eb.variant || ea.payload.len() != eb.payload.len() { return false }
+            for i in 0..ea.payload.len() { if !val_equal(h, ea.payload[i], eb.payload[i]) { return false } }
+            true
+        }
+        (VMap(ia), VMap(ib)) => {
+            let pa = h.maps[ia].pairs
+            let pb = h.maps[ib].pairs
+            if pa.len() != pb.len() { return false }
+            for (ka, va) in pa {
+                mut found = false
+                for (kb, vb) in pb {
+                    if val_equal(h, ka, kb) {
+                        if !val_equal(h, va, vb) { return false }
+                        found = true
+                        break
+                    }
+                }
+                if !found { return false }
+            }
+            true
+        }
+        (VSet(ia), VSet(ib)) => {
+            let xa = h.sets[ia].items
+            let xb = h.sets[ib].items
+            if xa.len() != xb.len() { return false }
+            for x in xa {
+                mut found = false
+                for y in xb { if val_equal(h, x, y) { found = true; break } }
+                if !found { return false }
+            }
+            true
+        }
+        (VRange(ia), VRange(ib)) => {
+            let ra = h.ranges[ia]
+            let rb = h.ranges[ib]
+            ra.a == rb.a && ra.b == rb.b && ra.incl == rb.incl
+        }
+        (VHandle(i1, g1), VHandle(i2, g2)) => i1 == i2 && g1 == g2
+        (VDur(a), VDur(b)) => a == b
+        (VOrd(a), VOrd(b)) => a == b
+        (VRev(a), VRev(b)) => val_equal(h, val_unwrap(h, a), val_unwrap(h, b))
+        (VError(a), VError(b)) => h.errors[a].text == h.errors[b].text
+        (VJson(a), VJson(b)) => js_same(h.jsons[a], h.jsons[b])
+        (VTensor(ia), VTensor(ib)) => {
+            let ta = h.tensors[ia]
+            let tb = h.tensors[ib]
+            if ta.shape != tb.shape || ta.items.len() != tb.items.len() { return false }
+            for i in 0..ta.items.len() { if !val_equal(h, ta.items[i], tb.items[i]) { return false } }
+            true
+        }
+        _ => false
+    }
+}
+
+fn val_cmp_i(a: int, b: int) -> int {
+    if a < b { -1 } else if a > b { 1 } else { 0 }
+}
+
+fn val_cmp_f(a: f64, b: f64, total: bool) -> int? {
+    if a.is_nan() || b.is_nan() {
+        if !total { return None }
+        let na = if a.is_nan() { 1 } else { 0 }
+        let nb = if b.is_nan() { 1 } else { 0 }
+        return Some(na - nb)
+    }
+    if total && a == 0.0 && b == 0.0 {
+        let sa = if a.copysign(1.0) < 0.0 { -1 } else { 1 }
+        let sb = if b.copysign(1.0) < 0.0 { -1 } else { 1 }
+        return Some(val_cmp_i(sa, sb))
+    }
+    if a < b { Some(-1) } else if a > b { Some(1) } else { Some(0) }
+}
+
+fn val_compare(h: MHeap, a: MVal, b: MVal, total: bool = false) -> int? {
+    match (a, b) {
+        (VInt(x, _), VInt(y, _)) => Some(val_cmp_i(x, y))
+        (VChar(x), VChar(y)) => Some(val_cmp_i(x, y))
+        (VFlt(x, _), VFlt(y, _)) => val_cmp_f(x, y, total)
+        (VInt(x, _), VFlt(y, _)) => val_cmp_f(f64(x), y, total)
+        (VFlt(x, _), VInt(y, _)) => val_cmp_f(x, f64(y), total)
+        (VBool(x), VBool(y)) => {
+            let ix = if x { 1 } else { 0 }
+            let iy = if y { 1 } else { 0 }
+            Some(ix - iy)
+        }
+        (VDur(x), VDur(y)) => Some(val_cmp_i(x, y))
+        (VStr(ix, _), VStr(iy, _)) => {
+            let x = h.strs[ix]
+            let y = h.strs[iy]
+            if x < y { Some(-1) } else if x > y { Some(1) } else { Some(0) }
+        }
+        (VOrd(x), VOrd(y)) => Some(val_cmp_i(x, y))
+        (VRev(ix), VRev(iy)) => {
+            match val_compare(h, val_unwrap(h, ix), val_unwrap(h, iy), total) {
+                Some(c) => Some(-c)
+                None => None
+            }
+        }
+        (VOpt(sa, xa), VOpt(sb, xb)) => {
+            if sa && sb { val_compare(h, val_unwrap(h, xa), val_unwrap(h, xb), total) }
+            else {
+                let ia = if sa { 1 } else { 0 }
+                let ib = if sb { 1 } else { 0 }
+                Some(ia - ib)
+            }
+        }
+        (VList(ix), VList(iy)) => val_compare_seq(h, h.lists[ix].items, h.lists[iy].items, total)
+        (VTup(ix), VTup(iy)) => val_compare_seq(h, h.tups[ix], h.tups[iy], total)
+        (VEnum(ia), VEnum(ib)) => {
+            let ea = h.enums[ia]
+            let eb = h.enums[ib]
+            if ea.type_name != eb.type_name { return None }
+            if ea.vidx != eb.vidx { return Some(val_cmp_i(ea.vidx, eb.vidx)) }
+            val_compare_seq(h, ea.payload, eb.payload, total)
+        }
+        (VStruct(ia), VStruct(ib)) => {
+            let sa = h.structs[ia]
+            let sb = h.structs[ib]
+            if sa.name != sb.name || sa.fields.len() != sb.fields.len() { return None }
+            for i in 0..sa.fields.len() {
+                match val_compare(h, sa.fields[i].1, sb.fields[i].1, total) {
+                    Some(0) => {}
+                    other => return other
+                }
+            }
+            Some(0)
+        }
+        _ => None
+    }
+}
+
+fn val_compare_seq(h: MHeap, xs: [MVal], ys: [MVal], total: bool) -> int? {
+    let n = xs.len().min(ys.len())
+    for i in 0..n {
+        match val_compare(h, xs[i], ys[i], total) {
+            Some(0) => {}
+            other => return other
+        }
+    }
+    Some(val_cmp_i(xs.len(), ys.len()))
+}
+
+fn val_escape_str(s: str) -> String {
+    mut out = "\""
+    for c in s.chars() {
+        if c == '\\' { out += "\\\\" }
+        else if c == '"' { out += "\\\"" }
+        else if c == '\n' { out += "\\n" }
+        else if c == '\r' { out += "\\r" }
+        else if c == '\t' { out += "\\t" }
+        else if c == '\0' { out += "\\0" }
+        else { out.push(c) }
+    }
+    out + "\""
+}
+
+fn val_text(h: MHeap, v: MVal, debug: bool = false) -> String {
+    match v {
+        VUnit => "()"
+        VBool(b) => if b { "true" } else { "false" }
+        VInt(x, _) => f"{x}"
+        VFlt(x, tid) => val_float_text(x, val_flt_tname(tid))
+        VChar(c) => {
+            mut s = ""
+            s.push(char(c))
+            if debug { "'" + s + "'" } else { s }
+        }
+        VStr(id, _) => {
+            let s = h.strs[id]
+            if debug { val_escape_str(s) } else { s }
+        }
+        VBytes(id) => {
+            mut ps = List<String>()
+            for b in h.bytes[id] { ps.push(f"{int(b)}") }
+            "[" + ps.join(", ") + "]"
+        }
+        VList(id) => {
+            mut ps = List<String>()
+            for x in h.lists[id].items { ps.push(val_text(h, x, true)) }
+            "[" + ps.join(", ") + "]"
+        }
+        VTup(id) => {
+            let xs = h.tups[id]
+            mut ps = List<String>()
+            for x in xs { ps.push(val_text(h, x, true)) }
+            if xs.len() == 1 { "(" + ps[0] + ",)" } else { "(" + ps.join(", ") + ")" }
+        }
+        VOpt(s, id) => {
+            if s { "Some(" + val_text(h, val_unwrap(h, id), true) + ")" } else { "None" }
+        }
+        VRes(ok, id) => {
+            if ok { "Ok(" + val_text(h, val_unwrap(h, id), true) + ")" }
+            else { "Err(" + val_text(h, val_unwrap(h, id), true) + ")" }
+        }
+        VStruct(id) => {
+            let so = h.structs[id]
+            mut ps = List<String>()
+            for (k, fv) in so.fields { ps.push(f"{k}: {val_text(h, fv, true)}") }
+            f"{so.name}({ps.join(", ")})"
+        }
+        VEnum(id) => {
+            let eo = h.enums[id]
+            if eo.payload.is_empty() { eo.variant }
+            else {
+                mut xs = List<String>()
+                for p in eo.payload { xs.push(val_text(h, p, true)) }
+                f"{eo.variant}({xs.join(", ")})"
+            }
+        }
+        VMap(id) => {
+            mut xs = List<String>()
+            for (k, fv) in h.maps[id].pairs { xs.push(f"{val_text(h, k, true)}: {val_text(h, fv, true)}") }
+            "{" + xs.join(", ") + "}"
+        }
+        VSet(id) => {
+            mut ps = List<String>()
+            for x in h.sets[id].items { ps.push(val_text(h, x, true)) }
+            "{" + ps.join(", ") + "}"
+        }
+        VDeque(id) => {
+            mut ps = List<String>()
+            for x in h.deques[id] { ps.push(val_text(h, x, true)) }
+            "[" + ps.join(", ") + "]"
+        }
+        VHeap(id) => {
+            mut ps = List<String>()
+            for x in h.heaps[id].items { ps.push(val_text(h, x, true)) }
+            "Heap(" + ps.join(", ") + ")"
+        }
+        VPool(_) => "Pool"
+        VHandle(i, g) => f"Handle({i}, {g})"
+        VRange(id) => {
+            let r = h.ranges[id]
+            let sa = match r.a { Some(x) => f"{x}", None => "" }
+            let sb = match r.b { Some(x) => f"{x}", None => "" }
+            let op = if r.incl { "..=" } else { ".." }
+            f"{sa}{op}{sb}"
+        }
+        VTensor(id) => {
+            let t = h.tensors[id]
+            ten_format_tensor(h, t.shape, t.items)
+        }
+        VSimd(id) => {
+            mut ps = List<String>()
+            for x in h.simds[id].items { ps.push(val_text(h, x, true)) }
+            "simd(" + ps.join(", ") + ")"
+        }
+        VOrd(o) => if o < 0 { "Less" } else if o > 0 { "Greater" } else { "Equal" }
+        VRev(id) => "Reverse(" + val_text(h, val_unwrap(h, id), true) + ")"
+        VError(id) => h.errors[id].text
+        VDur(ns) => val_fmt_duration(ns)
+        VJson(id) => js_dump(h.jsons[id])
+        VMod(id) => f"module {h.strs[id]}"
+        VType(id) => h.strs[id]
+        VClos(_) => "<fn>"
+        VFnRef(id) => f"<fn {h.fnrefs[id].name}>"
+        VRegex(id) => f"Regex({h.regexes[id].pat})"
+        VRng(seed) => f"Rng({seed})"
+        VIter(_) => "<iter>"
+    }
+}
+
+fn val_fmt_duration(ns: int) -> String {
+    if ns == 0 { return "0ns" }
+    let neg = ns < 0
+    let a = if neg { -ns } else { ns }
+    let p = if neg { "-" } else { "" }
+    if a % 1000000000 == 0 { f"{p}{a / 1000000000}s" }
+    else if a % 1000000 == 0 { f"{p}{a / 1000000}ms" }
+    else if a % 1000 == 0 { f"{p}{a / 1000}us" }
+    else { f"{p}{a}ns" }
+}
+
+fn val_format_with(h: MHeap, v: MVal, fmt: str) -> String {
+    if fmt.is_empty() { return val_text(h, v, false) }
+    if fmt == "?" { return val_text(h, v, true) }
+    let cs = fmt.chars().collect()
+    mut pos = 0
+    mut fill = ' '
+    mut align = '\0'
+    if cs.len() >= 2 && (cs[1] == '<' || cs[1] == '>' || cs[1] == '^') {
+        fill = cs[0]
+        align = cs[1]
+        pos = 2
+    } else if cs.len() >= 1 && (cs[0] == '<' || cs[0] == '>' || cs[0] == '^') {
+        align = cs[0]
+        pos = 1
+    }
+    mut zero_pad = false
+    if pos < cs.len() && cs[pos] == '0' {
+        zero_pad = true
+        pos += 1
+    }
+    mut width = 0
+    while pos < cs.len() && cs[pos].is_digit() {
+        width = width * 10 + (int(cs[pos]) - int('0'))
+        pos += 1
+    }
+    mut prec = -1
+    if pos < cs.len() && cs[pos] == '.' {
+        pos += 1
+        prec = 0
+        while pos < cs.len() && cs[pos].is_digit() {
+            prec = prec * 10 + (int(cs[pos]) - int('0'))
+            pos += 1
+        }
+    }
+    let kind = if pos < cs.len() { cs[pos] } else { '\0' }
+    mut raw = match v {
+        VInt(n, _) => {
+            if kind == 'x' { f"{n:x}" }
+            else if kind == 'X' { f"{n:X}" }
+            else if kind == 'b' { f"{n:b}" }
+            else if kind == 'o' { f"{n:o}" }
+            else { f"{n}" }
+        }
+        VFlt(x, tid) => {
+            if prec >= 0 {
+                if kind == 'e' { val_fmt_fixed(x, prec, true) }
+                else { val_fmt_fixed(x, prec, false) }
+            } else {
+                val_float_text(x, val_flt_tname(tid))
+            }
+        }
+        _ => val_text(h, v, kind == '?')
+    }
+    let cur_len = raw.chars().count()
+    if width <= cur_len { return raw }
+    let pad_n = width - cur_len
+    let pad_ch = if zero_pad && align == '\0' { '0' } else { fill }
+    mut pad_s = ""
+    pad_s.push(pad_ch)
+    let is_num = val_is_num(v)
+    let eff_align = if align != '\0' { align } else if is_num { '>' } else { '<' }
+    if eff_align == '<' {
+        raw + pad_s.repeat(pad_n)
+    } else if eff_align == '^' {
+        let left = pad_n / 2
+        pad_s.repeat(left) + raw + pad_s.repeat(pad_n - left)
+    } else {
+        if zero_pad && raw.starts_with("-") {
+            "-" + pad_s.repeat(pad_n) + raw.slice(1)
+        } else {
+            pad_s.repeat(pad_n) + raw
+        }
+    }
+}
+
+fn val_fmt_fixed(x: f64, prec: int, sci: bool) -> String {
+    if x.is_nan() { return "NaN" }
+    if x.is_infinite() { return if x > 0.0 { "inf" } else { "-inf" } }
+    if sci {
+        if x == 0.0 {
+            if prec == 0 { return "0e+00" }
+            return "0." + "0".repeat(prec) + "e+00"
+        }
+        let neg = x < 0.0
+        mut a = x.abs()
+        mut exp = 0
+        while a >= 10.0 { a /= 10.0; exp += 1 }
+        while a < 1.0 { a *= 10.0; exp -= 1 }
+        let sgn = if neg { "-" } else { "" }
+        let esgn = if exp < 0 { "-" } else { "+" }
+        let ea = if exp < 0 { -exp } else { exp }
+        return f"{sgn}{val_fmt_fixed(a, prec, false)}e{esgn}{ea:02}"
+    }
+    let scale = (10.0).pow(f64(prec))
+    let r = (x * scale).round_ties_even()
+    let neg = r < 0.0 || (r == 0.0 && x.copysign(1.0) < 0.0)
+    let a = r.abs()
+    let ip = int((a / scale).floor())
+    let fp = int((a - f64(ip) * scale).round())
+    let sgn = if neg { "-" } else { "" }
+    if prec <= 0 { return f"{sgn}{ip}" }
+    mut fs = f"{fp}"
+    while fs.len() < prec { fs = "0" + fs }
+    f"{sgn}{ip}.{fs}"
+}
+
+struct ModelOut {
+    buf: String = "",
+    to_stdout: bool = false,
+}
+
+impl ModelOut {
+    fn write_raw(mut self, s: str) {
+        if self.to_stdout {
+            print(s, end: "")
+        } else {
+            self.buf += s
+        }
+    }
+
+    fn writeln(mut self, s: str) {
+        self.write_raw(s + "\n")
+    }
+}

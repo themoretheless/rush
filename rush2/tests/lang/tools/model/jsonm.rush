@@ -1,0 +1,310 @@
+//! JSON for the model: the table of 9.3. Numbers keep their digits, names keep their order.
+//! Part of the reference model package (port of jsonm.py).
+
+fn js_same(a: JVal, b: JVal) -> bool {
+    match (a, b) {
+        (JNull, JNull) => true
+        (JBool(x), JBool(y)) => x == y
+        (JStr(x), JStr(y)) => x == y
+        (JNum(x), JNum(y)) => {
+            if x == y { return true }
+            match (f64.parse(x), f64.parse(y)) {
+                (Ok(fx), Ok(fy)) => fx == fy
+                _ => false
+            }
+        }
+        (JArr(xs), JArr(ys)) => {
+            if xs.len() != ys.len() { return false }
+            for i in 0..xs.len() { if !js_same(xs[i], ys[i]) { return false } }
+            true
+        }
+        (JObj(pa), JObj(pb)) => {
+            if pa.len() != pb.len() { return false }
+            for (ka, va) in pa {
+                mut found = false
+                for (kb, vb) in pb {
+                    if ka == kb {
+                        if !js_same(va, vb) { return false }
+                        found = true
+                        break
+                    }
+                }
+                if !found { return false }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+fn js_dump(v: JVal) -> String {
+    match v {
+        JNull => "null"
+        JBool(b) => if b { "true" } else { "false" }
+        JNum(s) => s
+        JStr(s) => val_escape_str(s)
+        JArr(xs) => {
+            mut ps = List<String>()
+            for x in xs { ps.push(js_dump(x)) }
+            "[" + ps.join(",") + "]"
+        }
+        JObj(ps) => {
+            mut out = List<String>()
+            for (k, x) in ps { out.push(val_escape_str(k) + ":" + js_dump(x)) }
+            "{" + out.join(",") + "}"
+        }
+    }
+}
+
+fn js_layout(v: JVal, indent: int, at: int = 0) -> String {
+    let gap = "\n" + " ".repeat(at + indent)
+    let end = "\n" + " ".repeat(at)
+    match v {
+        JArr(xs) => {
+            if xs.is_empty() { return "[]" }
+            mut ps = List<String>()
+            for x in xs { ps.push(gap + js_layout(x, indent, at + indent)) }
+            "[" + ps.join(",") + end + "]"
+        }
+        JObj(ps) => {
+            if ps.is_empty() { return "{}" }
+            mut out = List<String>()
+            for (k, x) in ps { out.push(gap + val_escape_str(k) + ": " + js_layout(x, indent, at + indent)) }
+            "{" + out.join(",") + end + "}"
+        }
+        _ => js_dump(v)
+    }
+}
+
+fn js_from_std(j: Json) -> JVal {
+    if j.is_null() { return JNull }
+    if let Some(b) = j.as_bool() { return JBool(b) }
+    if let Some(s) = j.as_str() { return JStr(s) }
+    if let Some(i) = j.as_int() { return JNum(f"{i}") }
+    if let Some(f) = j.as_f64() { return JNum(val_float_text(f, "f64")) }
+    if let Some(arr) = j.as_array() {
+        mut out = List<JVal>()
+        for x in arr { out.push(js_from_std(x)) }
+        return JArr(out)
+    }
+    mut ps = List<(String, JVal)>()
+    for (k, v) in j.items() { ps.push((k, js_from_std(v))) }
+    JObj(ps)
+}
+
+fn js_parse(s: str, max_depth: int = 128) -> JVal ! Error {
+    mut lev = 0
+    mut top = 0
+    mut in_str = false
+    mut esc = false
+    for c in s.chars() {
+        if in_str {
+            if esc { esc = false }
+            else if c == '\\' { esc = true }
+            else if c == '"' { in_str = false }
+        } else if c == '"' {
+            in_str = true
+        } else if c == '[' || c == '{' {
+            lev += 1
+            if lev > top { top = lev }
+        } else if c == ']' || c == '}' {
+            lev -= 1
+        }
+    }
+    if top > max_depth {
+        return Err(f"deeper than {max_depth}")
+    }
+    let j = json.parse<Json>(s)?
+    Ok(js_from_std(j))
+}
+
+fn js_of_val(h: MHeap, v: MVal) -> JVal ! ModelErr {
+    match v {
+        VJson(id) => Ok(h.jsons[id])
+        VBool(b) => Ok(JBool(b))
+        VInt(n, _) => Ok(JNum(f"{n}"))
+        VFlt(x, tid) => {
+            if x.is_nan() || x.is_infinite() { Ok(JNull) }
+            else { Ok(JNum(val_float_text(x, val_flt_tname(tid)))) }
+        }
+        VStr(id, _) => Ok(JStr(h.strs[id]))
+        VChar(c) => {
+            mut s = ""
+            s.push(char(c))
+            Ok(JStr(s))
+        }
+        VOpt(some, id) => {
+            if some { js_of_val(h, val_unwrap(h, id)) } else { Ok(JNull) }
+        }
+        VBytes(id) => Ok(JStr(base64.encode(h.bytes[id])))
+        VList(id) => {
+            let lo = h.lists[id]
+            if lo.elem_t == "u8" {
+                mut bs = List<u8>()
+                for x in lo.items {
+                    match x { VInt(n, _) => bs.push(u8(n)), _ => {} }
+                }
+                return Ok(JStr(base64.encode(bs)))
+            }
+            mut out = List<JVal>()
+            for x in lo.items { out.push(js_of_val(h, x)?) }
+            Ok(JArr(out))
+        }
+        VDeque(id) => {
+            mut out = List<JVal>()
+            for x in h.deques[id] { out.push(js_of_val(h, x)?) }
+            Ok(JArr(out))
+        }
+        VSet(id) => {
+            mut out = List<JVal>()
+            for x in h.sets[id].items { out.push(js_of_val(h, x)?) }
+            Ok(JArr(out))
+        }
+        VTup(id) => {
+            mut out = List<JVal>()
+            for x in h.tups[id] { out.push(js_of_val(h, x)?) }
+            Ok(JArr(out))
+        }
+        VMap(id) => {
+            let ps = h.maps[id].pairs
+            mut all_str = true
+            for (k, _) in ps {
+                match k { VStr(_, _) => {}, _ => { all_str = false; break } }
+            }
+            if all_str {
+                mut out = List<(String, JVal)>()
+                for (k, val) in ps {
+                    match k { VStr(kid, _) => out.push((h.strs[kid], js_of_val(h, val)?)), _ => {} }
+                }
+                Ok(JObj(out))
+            } else {
+                mut out = List<JVal>()
+                for (k, val) in ps {
+                    out.push(JArr([js_of_val(h, k)?, js_of_val(h, val)?]))
+                }
+                Ok(JArr(out))
+            }
+        }
+        VStruct(id) => {
+            mut out = List<(String, JVal)>()
+            for (k, fv) in h.structs[id].fields {
+                match fv {
+                    VOpt(false, _) => {}
+                    _ => out.push((k, js_of_val(h, fv)?))
+                }
+            }
+            Ok(JObj(out))
+        }
+        VEnum(id) => {
+            let eo = h.enums[id]
+            if eo.payload.is_empty() { Ok(JStr(eo.variant)) }
+            else {
+                mut arr = List<JVal>()
+                for p in eo.payload { arr.push(js_of_val(h, p)?) }
+                Ok(JObj([(eo.variant, JArr(arr))]))
+            }
+        }
+        _ => Err(Reject("E03", 0, 0, f"{val_typeof(h, v)} cannot become a Json"))
+    }
+}
+
+fn js_get(j: JVal, k: str) -> JVal? {
+    match j {
+        JObj(ps) => {
+            for (key, val) in ps {
+                if key == k { return Some(val) }
+            }
+            None
+        }
+        _ => None
+    }
+}
+
+fn js_method(mut h: MHeap, jid: int, name: str, args: [MVal], line: int) -> MVal ! ModelErr {
+    let j = h.jsons[jid]
+    match name {
+        "get" => {
+            let k = if args.is_empty() { String.from("") } else { val_text(h, args[0], false) }
+            match js_get(j, k) {
+                Some(v) => {
+                    let jv = h.mk_json(v)
+                    Ok(h.mk_some(jv))
+                }
+                None => Ok(h.mk_none())
+            }
+        }
+        "is_null" => {
+            match j { JNull => Ok(VBool(true)), _ => Ok(VBool(false)) }
+        }
+        "len" => {
+            match j {
+                JArr(xs) => Ok(VInt(xs.len(), TID_INT))
+                JObj(ps) => Ok(VInt(ps.len(), TID_INT))
+                _ => Ok(VInt(0, TID_INT))
+            }
+        }
+        "items" => {
+            mut out = List<MVal>()
+            match j {
+                JObj(ps) => {
+                    for (k, v) in ps {
+                        let kv = h.mk_str(k, false)
+                        let jv = h.mk_json(v)
+                        out.push(h.mk_tup([kv, jv]))
+                    }
+                }
+                _ => {}
+            }
+            Ok(h.mk_iter(out))
+        }
+        "as_int" => {
+            match j {
+                JNum(s) => {
+                    match int.parse(s) {
+                        Ok(n) => Ok(h.mk_some(VInt(n, TID_INT)))
+                        Err(_) => Ok(h.mk_none())
+                    }
+                }
+                _ => Ok(h.mk_none())
+            }
+        }
+        "as_f64" => {
+            match j {
+                JNum(s) => {
+                    match f64.parse(s) {
+                        Ok(f) => Ok(h.mk_some(VFlt(f, FTID_F64)))
+                        Err(_) => Ok(h.mk_none())
+                    }
+                }
+                _ => Ok(h.mk_none())
+            }
+        }
+        "as_str" => {
+            match j {
+                JStr(s) => {
+                    let sv = h.mk_str(s, false)
+                    Ok(h.mk_some(sv))
+                }
+                _ => Ok(h.mk_none())
+            }
+        }
+        "as_bool" => {
+            match j {
+                JBool(b) => Ok(h.mk_some(VBool(b)))
+                _ => Ok(h.mk_none())
+            }
+        }
+        "as_array" => {
+            match j {
+                JArr(xs) => {
+                    mut out = List<MVal>()
+                    for x in xs { out.push(h.mk_json(x)) }
+                    let lv = h.mk_list(out, "Json", "List")
+                    Ok(h.mk_some(lv))
+                }
+                _ => Ok(h.mk_none())
+            }
+        }
+        _ => Err(Reject("E02", line, 0, f"Json has no function {name}"))
+    }
+}

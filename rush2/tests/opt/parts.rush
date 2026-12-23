@@ -1,0 +1,250 @@
+//! Writes tests/rir/parts_index*.rir and parts_table*.rir: index k * i + e for i below n / d,
+//! against a length of (n + more) / d2 * k2.
+
+struct Shape { k: int, e: int, d: int, more: int, d2: int, k2: int }
+struct Table { m: int, e: int, k2: int, r: int, low: int }
+
+fn signed64(v: int) -> int { v }
+
+fn shapes() -> List<Shape> {
+    mut out: List<Shape> = []
+    for d in [3, 4] {
+        for k in [3, 4] {
+            for e in [0, k - 1, k] {
+                let rest: [(int, int, int)] = [(2, d, 4), (0, d, 4), (0, d, 3), (-1, d, 4), (0, d + 1, 4), (0, 1, 1)]
+                for (more, d2, k2) in rest {
+                    out.push(Shape(k, e, d, more, d2, k2))
+                }
+            }
+        }
+    }
+    out
+}
+
+fn tables() -> List<Table> {
+    mut out: List<Table> = []
+    for low in [1, 0] {
+        for m in [-1, 0, -2] {
+            for e in [0, 1, 2] {
+                let rest: [(int, int)] = [(2, 0), (3, 0), (1, 0), (2, -1), (4, 0)]
+                for (k2, r) in rest {
+                    out.push(Table(m, e, k2, r, low))
+                }
+            }
+        }
+    }
+    out
+}
+
+fn run_shape(s: Shape, n: int) -> int? {
+    let size = ((n + s.more) / s.d2) * s.k2
+    mut acc = 0
+    for i in 0..(n / s.d) {
+        let idx = s.k * i + s.e
+        if idx < 0 || idx >= size { return None }
+        acc = (acc *% 31) +% idx
+    }
+    Some(acc)
+}
+
+fn fn_shape(name: str, s: Shape) -> String {
+    f"""func @{name}(i64) -> (i64) noinline {{
+b0:
+  %1 = param.i64 0
+  %30 = icmp.ugt.i64 %1, 1000
+  br %30, b5, b1
+b1:
+  %2 = sdiv.i64 %1, {s.d}
+  %20 = add.i64 %1, {s.more}
+  %21 = sdiv.i64 %20, {s.d2}
+  %22 = mul.i64 %21, {s.k2}
+  jmp b2
+b2:
+  %4 = phi.i64 [b1 0] [b3 %5]
+  %6 = phi.i64 [b1 0] [b3 %7]
+  %13 = icmp.lt.i64 %4, %2
+  br %13, b3, b4
+b3:
+  %8 = mul.i64 %4, {s.k}
+  %9 = add.i64 %8, {s.e}
+  chkidx %9, %22, site 3
+  %12 = mul.i64 %6, 31
+  %7 = add.i64 %12, %9
+  %5 = add.i64 %4, 1
+  jmp b2
+b4:
+  ret %6
+b5:
+  ret -1
+}}
+"""
+}
+
+fn run_table(t: Table, cap: int) -> int? {
+    if cap < t.low { return Some(-1) }
+    let size = cap * t.k2 + t.r
+    mut at = 0
+    mut acc = 0
+    for i in 0..20 {
+        at = (at +% i *% 5 +% 1) & (cap +% t.m)
+        let idx = at +% at +% t.e
+        if idx < 0 || idx >= size { return None }
+        acc = (acc *% 31) +% idx
+    }
+    Some(acc)
+}
+
+fn fn_table(name: str, t: Table) -> String {
+    let size = if t.k2 == 2 {
+        "  %20 = saddt.i64 %1, %1, site 1"
+    } else {
+        f"  %20 = smult.i64 %1, {t.k2}, site 1"
+    }
+    f"""func @{name}(i64) -> (i64) noinline {{
+b0:
+  %1 = param.i64 0
+  %30 = icmp.lt.i64 %1, {t.low}
+  br %30, b5, b1
+b1:
+{size}
+  %22 = add.i64 %20, {t.r}
+  %21 = add.i64 %1, {t.m}
+  jmp b2
+b2:
+  %3 = phi.i64 [b1 0] [b2 %10]
+  %4 = phi.i64 [b1 0] [b2 %5]
+  %6 = phi.i64 [b1 0] [b2 %7]
+  %14 = mul.i64 %4, 5
+  %15 = add.i64 %3, %14
+  %16 = add.i64 %15, 1
+  %10 = and.i64 %16, %21
+  %8 = saddt.i64 %10, %10, site 2
+  %9 = add.i64 %8, {t.e}
+  chkidx %9, %22, site 3
+  %12 = mul.i64 %6, 31
+  %7 = add.i64 %12, %9
+  %5 = add.i64 %4, 1
+  %13 = icmp.lt.i64 %5, 20
+  br %13, b2, b4
+b4:
+  ret %7
+b5:
+  ret -1
+}}
+"""
+}
+
+fn make_main(calls: [(String, int)]) -> String {
+    mut t = "func @main() -> (i64) {\nb0:\n"
+    for (j, (f, n)) in calls.enumerate() {
+        t += f"  %{j + 1} = call.i64 @{f}({n})\n  callx @rt_test_print(%{j + 1})\n"
+    }
+    t + "  ret 0\n}\n"
+}
+
+fn out_dir() -> String {
+    let cwd = env.current_dir()
+    let base = if fs.is_file(path.join(cwd, "parts.rush")) {
+        path.parent(cwd)
+    } else if fs.is_file(path.join(cwd, "tests/opt/parts.rush")) {
+        path.join(cwd, "tests")
+    } else {
+        cwd
+    }
+    path.join(base, "rir")
+}
+
+fn main() ! Error {
+    let dir = out_dir()
+    let ns = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 24]
+    let all_shapes = shapes()
+    mut good: List<(int, int, int)> = []
+    mut first_bad_key: List<int> = []
+    mut first_bad_val = Map<int, int>()
+    for (j, s) in all_shapes.enumerate() {
+        for n in ns {
+            match run_shape(s, n) {
+                Some(v) => good.push((j, n, v))
+                None => if !first_bad_val.contains(j) {
+                    first_bad_key.push(j)
+                    first_bad_val[j] = n
+                }
+            }
+        }
+    }
+    mut idx_head = "; made by tests/opt/parts.rush: all of these stay inside\n"
+    for (_, _, v) in good { idx_head += f"; out: {signed64(v)}\n" }
+    idx_head += "; expect: 0\n"
+    mut idx_body = ""
+    for (j, s) in all_shapes.enumerate() { idx_body += fn_shape(f"f{j}", s) }
+    mut idx_calls: List<(String, int)> = []
+    for (j, n, _) in good { idx_calls.push((f"f{j}", n)) }
+    fs.write_text(path.join(dir, "parts_index.rir"), idx_head + idx_body + make_main(idx_calls))?
+    mut fi = 0
+    for j in first_bad_key {
+        if fi % 4 == 0 {
+            let n = first_bad_val[j]
+            let s = all_shapes[j]
+            let content = f"; made by tests/opt/parts.rush: ({s.k}, {s.e}, {s.d}, {s.more}, {s.d2}, {s.k2}) is too short for n = {n}\n; out: 0\n; trap: 3\n"
+                + fn_shape("f", s) + make_main([("f", 0), ("f", n)])
+            fs.write_text(path.join(dir, f"parts_index_{j}.rir"), content)?
+        }
+        fi += 1
+    }
+    mut fit: List<String> = []
+    for (j, s) in all_shapes.enumerate() {
+        mut ok = true
+        for n in 0..200 {
+            if run_shape(s, n).is_none() { ok = false; break }
+        }
+        if ok { fit.push(f"{j}") }
+    }
+    let fit_str = if fit.is_empty() { "" } else { " " + fit.join(" ") }
+    print(f"{good.len()} calls, {first_bad_key.len()} shapes that fail, {fit.len()} that always fit:{fit_str}")
+
+    let all_tables = tables()
+    let caps = [0, 1, 2, 3, 4, 8, 13, 16]
+    mut tgood: List<(int, int, int)> = []
+    mut tbad_key: List<int> = []
+    mut tbad_val = Map<int, int>()
+    for (j, t) in all_tables.enumerate() {
+        for n in caps {
+            match run_table(t, n) {
+                Some(v) => tgood.push((j, n, v))
+                None => if n != 0 && n * t.k2 + t.r >= 0 && !tbad_val.contains(j) {
+                    tbad_key.push(j)
+                    tbad_val[j] = n
+                }
+            }
+        }
+    }
+    mut tbl_head = "; made by tests/opt/parts.rush: places in tables, all inside\n"
+    for (_, _, v) in tgood { tbl_head += f"; out: {signed64(v)}\n" }
+    tbl_head += "; expect: 0\n"
+    mut tbl_body = ""
+    for (j, t) in all_tables.enumerate() { tbl_body += fn_table(f"f{j}", t) }
+    mut tbl_calls: List<(String, int)> = []
+    for (j, n, _) in tgood { tbl_calls.push((f"f{j}", n)) }
+    fs.write_text(path.join(dir, "parts_table.rir"), tbl_head + tbl_body + make_main(tbl_calls))?
+    mut ti = 0
+    for j in tbad_key {
+        if ti % 7 == 0 {
+            let n = tbad_val[j]
+            let t = all_tables[j]
+            let content = f"; made by tests/opt/parts.rush: ({t.m}, {t.e}, {t.k2}, {t.r}, {t.low}) leaves the table for cap = {n}\n; trap: 3\n"
+                + fn_table("f", t) + make_main([("f", n)])
+            fs.write_text(path.join(dir, f"parts_table_{j}.rir"), content)?
+        }
+        ti += 1
+    }
+    mut tfit: List<String> = []
+    for (j, t) in all_tables.enumerate() {
+        mut ok = true
+        for n in 0..70 {
+            if run_table(t, n).is_none() { ok = false; break }
+        }
+        if ok { tfit.push(f"{j}") }
+    }
+    let tfit_str = if tfit.is_empty() { "" } else { " " + tfit.join(" ") }
+    print(f"{tgood.len()} calls, {tbad_key.len()} tables that fail, always inside:{tfit_str}")
+}

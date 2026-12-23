@@ -1,0 +1,335 @@
+//! lower.rush [write]: lowering: unit tests of its machinery, and the programs of tests/lower/run,
+//! lowered by both builds of rushc and run in build/interp with --strict.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/lower/run")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn c_glob(root: str, prefix: str, suffix: str = ".r", exclude: [str] = []) -> List<String> ! Error {
+    mut entries = fs.read_dir(path.join(root, "compiler"))?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut out = List<String>()
+    for e in entries {
+        if e.is_dir { continue }
+        if !e.name.starts_with(prefix) || !e.name.ends_with(suffix) { continue }
+        mut skip = false
+        for ex in exclude {
+            if e.name.contains(ex) { skip = true; break }
+        }
+        if !skip { out.push(f"compiler/{e.name}") }
+    }
+    Ok(out)
+}
+
+fn push_all(mut dst: List<String>, src: [String]) { for x in src { dst.push(x) } }
+
+fn build_custom(root: str, out: str, files: [String], log_p: str) -> bool ! Error {
+    let rush = path.join(root, "build/rush")
+    mut margs: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "custom", out, "--"]
+    for f in files { margs.push(f) }
+    let mr = proc.run(rush, margs, dir: root, check: false)?
+    fs.write_text(log_p, mr.stdout + mr.stderr)?
+    Ok(mr.status == 0)
+}
+
+fn run_unit(root: str, name: str, files: [String]) -> bool ! Error {
+    if !build_custom(root, f"build/{name}", files, path.join(root, f"build/{name}.log"))? {
+        print(f"FAILED to build {name}")
+        return Ok(false)
+    }
+    let want = fs.read_text(path.join(root, f"tests/lower/unit/{name}.txt"))?
+    for b in [name, f"{name}.dbg"] {
+        let r = proc.run(path.join(root, f"build/{b}"), [], dir: root, check: false)?
+        let got = r.stdout + r.stderr
+        fs.write_text(path.join(root, f"build/{b}.out"), got)?
+        if got.is_empty() || got != want {
+            print(f"FAILED {name}: build/{b}.out")
+            return Ok(false)
+        }
+    }
+    Ok(true)
+}
+
+fn copy_tree(src: str, dst: str) ! Error {
+    fs.create_dir(dst)?
+    for e in fs.read_dir(src)? {
+        let d = path.join(dst, e.name)
+        if e.is_dir { copy_tree(e.path, d)? } else { fs.copy(e.path, d)? }
+    }
+}
+
+fn collect_rush(dir: str, prefix: str) -> List<String> ! Error {
+    mut out = List<String>()
+    for e in fs.walk(dir, skip: [])? {
+        if !e.is_dir && e.name.ends_with(".rush") {
+            out.push(e.path.strip_prefix(prefix) ?? e.path)
+        }
+    }
+    out.sort()
+    Ok(out)
+}
+
+fn run_interp(interp: str, rir_path: str, tmp: str) -> String ! Error {
+    let r = proc.run(interp, ["run", rir_path, "--strict"], dir: tmp, check: false)?
+    if r.status == 2 { Ok(r.stderr) } else { Ok(r.stdout) }
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let args = env.args()
+    let write_mode = !args.is_empty() && args[0] == "write"
+    let rush = path.join(root, "build/rush")
+    fs.create_dir(path.join(root, "build"))?
+
+    let lay_files: List<String> = [
+        "compiler/base.r", "compiler/rir.r", "compiler/rirtext.r", "compiler/cfg.r",
+        "compiler/ast.r", "compiler/types.r", "compiler/prog.r", "tests/lower/unit/stubs.r",
+        "compiler/lay.r", "tests/lower/unit/laytest.r",
+    ]
+    let low_files: List<String> = [
+        "compiler/base.r", "compiler/rir.r", "compiler/rirtext.r", "compiler/cfg.r",
+        "compiler/ast.r", "compiler/types.r", "compiler/prog.r", "compiler/mt.r",
+        "tests/lower/unit/stubs.r", "compiler/lay.r", "compiler/low.r", "tests/lower/unit/lowtest.r",
+    ]
+    mut rushc_fs: List<String> = [
+        "compiler/base.r", "compiler/ast.r", "compiler/types.r", "compiler/prog.r", "compiler/tokens.r",
+        "compiler/decfloat.r", "compiler/json.r", "compiler/diag.r", "compiler/format.r",
+        "compiler/format_expr.r", "compiler/format_type.r", "compiler/format_item.r",
+        "compiler/lex.r", "compiler/words.r", "compiler/foreign.r", "compiler/foreign_expr.r",
+        "compiler/foreign_text.r", "compiler/foreign_item.r", "compiler/scan.r",
+        "compiler/parse.r", "compiler/parse_type.r", "compiler/parse_expr.r",
+        "compiler/parse_stmt.r", "compiler/parse_item.r",
+    ]
+    mut dci = List<String>()
+    dci.push("compiler/decl.r")
+    push_all(mut dci, c_glob(root, "decl_", ".r", ["decltest", "declfuzz"])?)
+    dci.push("compiler/infer.r")
+    push_all(mut dci, c_glob(root, "check", ".r", ["checktest", "decltest", "declfuzz"])?)
+    dci.sort()
+    push_all(mut rushc_fs, dci)
+    for x in [
+        "compiler/accum.r", "compiler/rir.r", "compiler/rirtext.r", "compiler/cfg.r",
+        "compiler/opt_fold.r", "compiler/mt.r", "compiler/mtrir.r", "compiler/flowset.r",
+        "compiler/flowrule.r", "compiler/flowhome.r", "compiler/flowexcl.r", "compiler/flow.r",
+        "compiler/flowsay.r", "compiler/mttext.r", "compiler/flowshow.r", "compiler/host1.r",
+        "compiler/interp.r", "compiler/low.r", "compiler/lay.r",
+    ] { rushc_fs.push(x) }
+    push_all(mut rushc_fs, c_glob(root, "low_")?)
+    push_all(mut rushc_fs, c_glob(root, "consts")?)
+    rushc_fs.push("compiler/lower.r")
+    mut pv = List<String>()
+    push_all(mut pv, c_glob(root, "prove", ".r", ["provetest"])?)
+    push_all(mut pv, c_glob(root, "oblig", ".r", ["provetest"])?)
+    pv.sort()
+    push_all(mut rushc_fs, pv)
+    rushc_fs.push("compiler/cert.r")
+    rushc_fs.push("compiler/rushc.r")
+
+    mut ok = 0
+    mut bad = 0
+    if run_unit(root, "laytest", lay_files)? { ok += 1 } else { bad += 1 }
+    if run_unit(root, "lowtest", low_files)? { ok += 1 } else { bad += 1 }
+    if !build_custom(root, "build/rushc", rushc_fs, path.join(root, "build/rushc.log"))? {
+        print("FAILED to build rushc")
+        print(f"lower: {ok} passed, {bad + 1} failed")
+        exit(1)
+    }
+
+    mut interp = env.get("INTERP") ?? ""
+    if interp.is_empty() {
+        let ib = path.join(root, "build/interp")
+        let need = !fs.is_file(ib) || fs.metadata(path.join(root, "compiler/interp.r"))?.modified > fs.metadata(ib)?.modified
+        if need {
+            _ = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "interp"], dir: root, check: false)?
+        }
+        interp = ib
+    }
+    if !fs.is_file(interp) {
+        print(f"lower: no interpreter, only the units: {ok} passed, {bad} failed")
+        exit(1)
+    }
+
+    let tmp = fs.temp_dir()?
+    let std_dir = path.join(tmp, "std")
+    fs.create_dir(std_dir)?
+    copy_tree(path.join(root, "std/core"), path.join(std_dir, "core"))?
+    copy_tree(path.join(root, "tests/lower/lib/std/lab"), path.join(std_dir, "lab"))?
+    let t_prefix = if tmp.ends_with("/") { tmp } else { tmp + "/" }
+    let lib = collect_rush(std_dir, t_prefix)?
+    let rushc = path.join(root, "build/rushc")
+    let rushc_dbg = path.join(root, "build/rushc.dbg")
+
+    mut runs = List<String>()
+    for e in fs.read_dir(path.join(root, "tests/lower/run"))? {
+        if !e.is_dir && e.name.ends_with(".rush") { runs.push(e.name) }
+    }
+    runs.sort()
+
+    mut waits = 0
+    for cn in runs {
+        let name = cn[..cn.len() - 5]
+        let p = path.join(root, f"tests/lower/run/{cn}")
+        if fs.read_text(p)?.starts_with("// waits:") { waits += 1; continue }
+        mut good = true
+        mut cargs = List<str>()
+        for l in lib { cargs.push(l) }
+        cargs.push(p)
+        let ra = proc.run(rushc, cargs, dir: tmp, check: false)?
+        let rb = proc.run(rushc_dbg, cargs, dir: tmp, check: false)?
+        if ra.status != 0 { print(f"FAILED {name}: rushc ends with {ra.status}"); good = false }
+        if good && rb.status != 0 { print(f"FAILED {name}: rushc.dbg ends with {rb.status}"); good = false }
+        if good && ra.stdout != rb.stdout { print(f"FAILED {name}: the builds write different RIR"); good = false }
+        if good {
+            let rp = path.join(tmp, "rushc.rir")
+            fs.write_text(rp, ra.stdout)?
+            let out = run_interp(interp, rp, tmp)?
+            let want_p = path.join(root, f"tests/lower/run/{name}.out")
+            if write_mode { fs.write_text(want_p, out)? }
+            mut bargs: List<str> = ["-b"]
+            for l in lib { bargs.push(l) }
+            bargs.push(p)
+            let br = proc.run(rushc, bargs, dir: tmp, check: false)?
+            let ap = path.join(tmp, "apart.rir")
+            fs.write_text(ap, br.stdout)?
+            let out2 = run_interp(interp, ap, tmp)?
+            if out != out2 { print(f"FAILED {name}: other result with -b"); good = false }
+            let want = if fs.exists(want_p) { fs.read_text(want_p)? } else { "" }
+            if out.is_empty() || out != want { print(f"FAILED {name}: other result"); good = false }
+            for way in ["-k", "-c", "-p"] {
+                mut wargs: List<str> = [way]
+                for l in lib { wargs.push(l) }
+                wargs.push(p)
+                let wr = proc.run(rushc, wargs, dir: tmp, check: false)?
+                if wr.status == 0 {
+                    let fp = path.join(tmp, "flow.rir")
+                    fs.write_text(fp, wr.stdout)?
+                    let fout = run_interp(interp, fp, tmp)?
+                    if fout != out { print(f"FAILED {name}: other result with {way}"); good = false }
+                } else {
+                    print(f"FAILED {name}: with {way}")
+                    good = false
+                }
+            }
+        }
+        if good { ok += 1 } else { bad += 1 }
+    }
+
+    mut refused = List<String>()
+    for e in fs.read_dir(path.join(root, "tests/lower/refused"))? {
+        if !e.is_dir && e.name.ends_with(".rush") { refused.push(e.name) }
+    }
+    refused.sort()
+    for cn in refused {
+        let name = cn[..cn.len() - 5]
+        let p = path.join(root, f"tests/lower/refused/{cn}")
+        let src = fs.read_text(p)?
+        let fl = match src.find('\n') { Some(i) => src[..i], None => src }
+        let expect_msg = fl.strip_prefix("// refused: ") ?? ""
+        mut good = true
+        for mode in ["", "-m"] {
+            for b in ["rushc", "rushc.dbg"] {
+                mut rargs = List<str>()
+                if !mode.is_empty() { rargs.push(mode) }
+                for l in lib { rargs.push(l) }
+                rargs.push(p)
+                let r = proc.run(path.join(root, f"build/{b}"), rargs, dir: tmp, check: false)?
+                if r.status == 0 || !r.stderr.contains(expect_msg) {
+                    print(f"FAILED refused/{name}: {b} {mode} ends with {r.status}")
+                    good = false
+                }
+            }
+        }
+        if good { ok += 1 } else { bad += 1 }
+    }
+
+    for mode in ["", "-m"] {
+        mut n_rir = ""
+        mut h_rir = ""
+        for pn in ["names", "here"] {
+            mut pargs = List<str>()
+            if !mode.is_empty() { pargs.push(mode) }
+            for l in lib { pargs.push(l) }
+            pargs.push(path.join(root, f"tests/lower/run/par_{pn}.rush"))
+            let r = proc.run(rushc, pargs, dir: tmp, check: false)?
+            if pn == "names" { n_rir = r.stdout } else { h_rir = r.stdout }
+        }
+        if !n_rir.contains("rt_par_regions") || h_rir.is_empty() || h_rir.contains("rt_par") || h_rir.contains("rt_spawn") {
+            print(f"FAILED par_names or par_here {mode}: threads where none may be, or none")
+            bad += 1
+        } else {
+            ok += 1
+        }
+    }
+    _ = fs.remove(tmp, all: true)
+
+    if fs.is_file(rush) {
+        mut par_files = List<String>()
+        for cn in runs {
+            if cn.starts_with("par_") { par_files.push(path.join(root, f"tests/lower/run/{cn}")) }
+        }
+        for e in fs.read_dir(path.join(root, "tests/lower/threads"))? {
+            if !e.is_dir && e.name.ends_with(".rush") { par_files.push(e.path) }
+        }
+        par_files.sort()
+        for p in par_files {
+            let want_raw = fs.read_text(p[..p.len() - 5] + ".out")?
+            mut wlines = List<String>()
+            for l in want_raw.split('\n') {
+                if l != "= 0" { wlines.push(l) }
+            }
+            let want = wlines.join("\n")
+            mut good = true
+            for turn in 1..6 {
+                for m in ["", "-m"] {
+                    mut cmd: List<str> = ["RUSH_MEMORY_MB=1024", rush, "run"]
+                    if !m.is_empty() { cmd.push(m) }
+                    cmd.push(p)
+                    match proc.run("env", cmd, dir: root, timeout: Duration.from_secs(60), check: false) {
+                        Ok(r) if (r.stdout + r.stderr) == want => {}
+                        _ => { print(f"FAILED {p} {m} as machine code, turn {turn}"); good = false }
+                    }
+                }
+            }
+            if good { ok += 1 } else { bad += 1 }
+        }
+
+        mut mem_files = List<String>()
+        for e in fs.read_dir(path.join(root, "tests/lower/memory"))? {
+            if !e.is_dir && e.name.ends_with(".rush") { mem_files.push(e.path) }
+        }
+        mem_files.sort()
+        let mem_bin = path.join(root, "build/memory_test")
+        for p in mem_files {
+            let src = fs.read_text(p)?
+            let want = fs.read_text(p[..p.len() - 5] + ".out")?
+            for m in ["", "-m"] {
+                if m.is_empty() && src.contains("// modes: -m") { continue }
+                mut bargs: List<str> = ["build"]
+                if !m.is_empty() { bargs.push(m) }
+                bargs.push("-o")
+                bargs.push(mem_bin)
+                bargs.push(p)
+                _ = proc.run(rush, bargs, dir: root, check: false)?
+                match proc.run("env", ["RUSH_MEMORY_MB=64", mem_bin], dir: root, timeout: Duration.from_secs(60), check: false) {
+                    Ok(r) if (r.stdout + r.stderr) == want => { ok += 1 }
+                    _ => { print(f"FAILED {p} {m}: more than 64 MB, or another result"); bad += 1 }
+                }
+            }
+        }
+    }
+    print(f"lower: {ok} passed, {bad} failed, {waits} wait")
+    if bad > 0 { exit(1) }
+}

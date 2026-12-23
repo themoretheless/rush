@@ -1,0 +1,50 @@
+//! api.rush: the declarations of the library (spec/api) agree with themselves, with the layers of 9.2
+//! and with the programs in tests/programs.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tools/api")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn run_one(root: str, name: str) -> (String, bool, String) ! Error {
+    let rush = path.join(root, "build/rush")
+    let r = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", f"tools/api/{name}.rush"], dir: root, check: false)?
+    let body = r.stdout + r.stderr
+    fs.write_text(path.join(root, f"build/api-{name}.log"), body)?
+    Ok((name, r.status == 0, body))
+}
+
+fn main() ! Error {
+    let root = find_root()
+    fs.create_dir(path.join(root, "build"))?
+    let tools = ["check", "layers", "aliases", "plant"]
+    mut tasks = List<Task<(String, bool, String) ! Error>>()
+    for t in tools {
+        let r = root
+        let nm = t
+        tasks.push(spawn run_one(r, nm))
+    }
+    mut bad = false
+    for tk in tasks {
+        let (name, ok, body) = tk.join()?
+        if !ok {
+            bad = true
+            print(f"api: {name}")
+            print(body, end: "")
+        }
+    }
+    if !bad { print("declarations of the library: ok") }
+    if bad { exit(1) }
+}

@@ -1,0 +1,210 @@
+//! libtest.rush [OPTIONS...] NAME... — the `test` blocks and the examples of std/NAME.rush, compiled and run by build/rush
+//! (RUSH = another compiler). The compiler collects only the tests of a program, so a copy of the library is made in which
+//! every test is a public function; the program calls them, and the examples are functions of the program. When the program
+//! of all examples is refused, each one is tried alone, to name the bad ones. Options go to the compiler.
+
+fn run_once(rush: str, text: str, std_dir: str, p: str, options: [str], seconds: int) -> (int, String) ! Error {
+    fs.write_text(p, text)?
+    mut args: List<str> = [f"RUSH_MEMORY_MB={env.get("RUSH_MEMORY_MB") ?? "1024"}", rush, "run"]
+    args.extend(options)
+    args.push("--std")
+    args.push(std_dir)
+    args.push(p)
+    match proc.run("env", args, timeout: Duration.from_secs(seconds), check: false) {
+        Ok(r) => Ok((r.status, f"{r.stdout}{r.stderr}".trim()))
+        Err(e) => {
+            if e.kind == Timeout {
+                Ok((124, f"no end after {seconds} seconds"))
+            } else {
+                Ok((127, e.text))
+            }
+        }
+    }
+}
+
+fn run_with_fallback(rush: str, text: str, std_dir: str, p: str, options: [str], seconds: int = 60) -> (int, String) ! Error {
+    mut m_opts: List<str> = ["-m"]
+    m_opts.extend(options)
+    let (st, out) = run_once(rush, text, std_dir, p, m_opts, seconds)?
+    if st == 70 && out.contains("without -m") {
+        run_once(rush, text, std_dir, p, options, seconds)
+    } else {
+        Ok((st, out))
+    }
+}
+
+fn tests_of(text: str) -> (String, List<String>) {
+    let test_re = re("^test \"((?:[^\"\\\\]|\\\\.)*)\" \\{")
+    mut names = List<String>()
+    mut out = List<String>()
+    mut inside = false
+    for l in text.split("\n") {
+        if let Some(m) = test_re.find(l) {
+            let tname = m.groups[0] ?? ""
+            names.push(tname)
+            let rest = l[m.end..]
+            let new_line = f"pub fn libtest_{names.len()}() -> () ! Error {{{rest}"
+            inside = !new_line.ends_with("}")
+            out.push(if inside { new_line } else { f"{new_line[..new_line.len() - 1]}\n    Ok(())\n}}" })
+        } else if inside && l == "}" {
+            out.push("    Ok(())\n}")
+            inside = false
+        } else {
+            out.push(l)
+        }
+    }
+    (out.join("\n"), names)
+}
+
+fn examples_of(file_path: str) -> List<(int, String)> ! Error {
+    let text = fs.read_text(file_path)?
+    let inline_re = re(r"```(.+?)```")
+    mut out: List<(int, String)> = []
+    mut in_block = false
+    mut block = List<String>()
+    mut start = 0
+    for (idx, line) in text.split("\n").enumerate() {
+        let lineno = idx + 1
+        let s = line.trim()
+        if s.starts_with("///") {
+            let t0 = s[3..]
+            let t = t0.strip_prefix(" ") ?? t0
+            if t.trim() == "```" {
+                if !in_block {
+                    in_block = true
+                    block = List<String>()
+                    start = lineno
+                } else {
+                    out.push((start, block.join("\n")))
+                    in_block = false
+                }
+            } else if in_block {
+                block.push(t)
+            } else {
+                for m in inline_re.find_all(t) {
+                    let body = m.groups[0] ?? ""
+                    let parts = body.split("; ").collect()
+                    if !parts.is_empty() {
+                        mut lines = List<String>()
+                        for p in parts[..parts.len() - 1] { lines.push(p) }
+                        lines.push(f"assert {parts[^1]}")
+                        out.push((lineno, lines.join("\n")))
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn caller(calls: [(String, String)]) -> String {
+    let clean_re = re("[\\\\\"{}]")
+    mut out = ""
+    for (i, (_, body)) in calls.enumerate() {
+        out += f"fn part_{i}() -> () ! Error {{\n{body}\n    Ok(())\n}}\n"
+    }
+    out += "fn main() {\n    mut bad = 0\n"
+    for (i, (title, _)) in calls.enumerate() {
+        let safe = clean_re.replace_all(title, "'")
+        out += f"    let r{i} = attempt {{ part_{i}()? }}\n    if let Err(e) = r{i} {{ print(f\"FAILED {safe}: {{e}}\"); bad += 1 }}\n"
+    }
+    out += "    if bad > 0 { exit(1) }\n}\n"
+    out
+}
+
+fn rel_to(p: str, base: str) -> str {
+    let prefix = if base.ends_with("/") { base } else { f"{base}/" }
+    p.strip_prefix(prefix) ?? p
+}
+
+fn build_std_map(std_root: str) -> Map<String, String> ! Error {
+    mut m = Map<String, String>()
+    for e in fs.walk(std_root)? {
+        if !e.name.ends_with(".rush") { continue }
+        let dir = path.parent(e.path)
+        let is_core = dir.ends_with("/core") || dir == "core"
+        if is_core && e.name != "decimal.rush" { continue }
+        let rel = rel_to(e.path, std_root)
+        let no_ext = rel.strip_suffix(".rush") ?? rel
+        let dotted = no_ext.replace("/", ".")
+        let key = dotted.strip_prefix("core.") ?? dotted
+        m[key] = e.path
+    }
+    Ok(m)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    mut options = List<str>()
+    mut names = List<str>()
+    for a in args {
+        if a.starts_with("-") { options.push(a) } else { names.push(a) }
+    }
+    if names.is_empty() {
+        eprint("usage: libtest.rush [OPTIONS...] NAME...")
+        exit(2)
+    }
+    let cwd = env.current_dir()
+    let root = if fs.is_dir(path.join(cwd, "std")) { cwd } else { path.parent(cwd) }
+    let std_root = path.join(root, "std")
+    let rush = env.get("RUSH") ?? path.join(root, "build/rush")
+    let std_map = build_std_map(std_root)?
+
+    let d = fs.temp_dir()?
+    let std_copy = path.join(d, "std")
+    let prog_path = path.join(d, "program.rush")
+    let _ = proc.run("cp", ["-R", std_root, std_copy])?
+
+    mut failed = 0
+    for n in names {
+        let Some(src_path) = std_map.get(n) else {
+            eprint(f"libtest: unknown std module {n}")
+            failed += 1
+            continue
+        }
+        let dst_path = path.join(std_copy, rel_to(src_path, std_root))
+        let (text, tests) = tests_of(fs.read_text(src_path)?)
+        fs.write_text(dst_path, text)?
+        let exs = examples_of(src_path)?
+
+        mut test_calls: List<(String, String)> = []
+        for (i, t) in tests.enumerate() {
+            test_calls.push((t, f"    {n}.libtest_{i + 1}()?"))
+        }
+        mut ex_calls: List<(String, String)> = []
+        for (line, body) in exs {
+            ex_calls.push((f"line {line}", f"    {body.replace("\n", "\n    ")}"))
+        }
+
+        mut said = List<String>()
+        let groups: List<(str, List<(String, String)>)> = [("tests", test_calls), ("examples", ex_calls)]
+        for (what, calls) in groups {
+            if calls.is_empty() { continue }
+            let (st, out) = run_with_fallback(rush, caller(calls), std_copy, prog_path, options)?
+            mut bad = 0
+            if st != 0 {
+                if st == 1 && out.contains("FAILED") && !out.contains("error[") {
+                    print(out)
+                    for l in out.split("\n") {
+                        if l.contains("FAILED") { bad += 1 }
+                    }
+                } else {
+                    for c in calls {
+                        let (cs, cout) = run_with_fallback(rush, caller([c]), std_copy, prog_path, options)?
+                        if cs != 0 {
+                            bad += 1
+                            let lines = cout.split("\n").collect()
+                            let snippet = lines[..lines.len().min(8)].join("\n")
+                            print(f"{n}, {c.0}: status {cs}\n{snippet}")
+                        }
+                    }
+                }
+            }
+            failed += bad
+            said.push(f"{calls.len()} {what}, {bad} failed")
+        }
+        print(f"{n}: {said.join("; ")}")
+    }
+    let _ = fs.remove(d, all: true)
+    if failed > 0 { exit(1) }
+}

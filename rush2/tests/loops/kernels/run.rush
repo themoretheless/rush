@@ -1,0 +1,68 @@
+//! run.rush [NAME-PART] [ELEMENTS]: measures the kernels against clang -O3
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_file(path.join(d, "tests/loops/kernels/kernels.rush")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn run_checked(prog: str, args: [str], dir: str) ! Error {
+    let r = proc.run(prog, args, dir: dir, check: false)?
+    if r.status != 0 {
+        print(r.stdout, end: "")
+        eprint(r.stderr, end: "")
+        exit(r.status)
+    }
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let b = path.join(root, "build")
+    fs.create_dir(b)?
+    let a64 = env.get("A64") ?? path.join(b, "a64src/build/tool_a64")
+    let rush = path.join(b, "rush")
+    let kgen = proc.run(rush, ["run", "--allow", "fs.read", "--allow", "env", path.join(root, "tests/loops/kernels/kernels.rush")], dir: root, check: false)?
+    if kgen.status != 0 {
+        eprint(kgen.stderr, end: "")
+        exit(kgen.status)
+    }
+    let krir = path.join(b, "kernels.rir")
+    fs.write_text(krir, kgen.stdout)?
+    let kopt = proc.run(path.join(b, "opt"), ["print", krir], dir: root, check: false)?
+    if kopt.status != 0 {
+        eprint(kopt.stderr, end: "")
+        exit(kopt.status)
+    }
+    let kopt_path = path.join(b, "kernels.opt.rir")
+    fs.write_text(kopt_path, kopt.stdout)?
+    let kasm = proc.run(a64, ["asm", kopt_path], dir: root, check: false)?
+    if kasm.status != 0 {
+        eprint(kasm.stderr, end: "")
+        exit(kasm.status)
+    }
+    let ks_path = path.join(b, "kernels.s")
+    fs.write_text(ks_path, kasm.stdout)?
+    run_checked("clang", ["-c", "-o", path.join(b, "kernels_r.o"), ks_path], root)?
+    run_checked("clang", ["-O2", "-c", "-o", path.join(b, "bench.o"), path.join(root, "tests/loops/kernels/bench.c")], root)?
+    run_checked("clang", ["-O3", "-ffp-contract=off", "-mcpu=apple-m4", "-c", "-o", path.join(b, "kernels_c.o"), path.join(root, "tests/loops/kernels/kernels.c")], root)?
+    let bench_bin = path.join(b, "bench")
+    run_checked("clang", ["-o", bench_bin, path.join(b, "bench.o"), path.join(b, "kernels_c.o"), path.join(b, "kernels_r.o")], root)?
+    let args = env.args()
+    mut bargs = List<str>()
+    for a in args { bargs.push(a) }
+    let r = proc.run(bench_bin, bargs, dir: root, check: false)?
+    print(r.stdout, end: "")
+    eprint(r.stderr, end: "")
+    if r.status != 0 { exit(r.status) }
+}

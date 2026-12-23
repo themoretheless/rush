@@ -1,0 +1,184 @@
+//! gpu.rush: tests of the Metal back end and its launcher: shared kernels, random ones and damaged ones,
+//! all with the interpreter of RIR as the judge, then the launcher alone with several threads.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/gpu")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn list_ext(dir: str, ext: str) -> List<String> ! Error {
+    mut out = List<String>()
+    if !fs.is_dir(dir) { return Ok(out) }
+    for e in fs.read_dir(dir)? {
+        if !e.is_dir && e.name.ends_with(ext) { out.push(e.path) }
+    }
+    out.sort()
+    Ok(out)
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
+    let o_dir = path.join(root, "build/gpu")
+    let rand_dir = path.join(o_dir, "rand")
+    let dam_dir = path.join(o_dir, "damaged")
+    if fs.exists(rand_dir) { fs.remove(rand_dir, all: true)? }
+    if fs.exists(dam_dir) { fs.remove(dam_dir, all: true)? }
+    fs.create_dir(rand_dir)?
+
+    let build_log = path.join(o_dir, "build.log")
+    let br = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(root, "tests/gpu/build.rush"), o_dir, "launch"], dir: root, check: false)?
+    fs.write_text(build_log, br.stdout + br.stderr)?
+    if br.status != 0 { print("gpu: the launcher does not build"); exit(1) }
+
+    let parts = [
+        "macos", "macos_sys", "linux", "linux_sys", "memory", "thread", "region", "entry",
+        "pieces", "lock", "task", "scope", "image", "trap", "text", "signal", "pool",
+        "ring", "par", "stall", "output", "start", "stress", "sys", "sysnet", "sysproc", "door", "gpu",
+    ]
+    mut objs = List<String>()
+    for p in parts { objs.push(path.join(o_dir, f"{p}.o")) }
+    let c = "compiler"
+    let tool_p = path.join(o_dir, "tool_gputest")
+    let tool_dbg = path.join(o_dir, "tool_gputest.dbg")
+    let margs: List<str> = [
+        f"RUSH_MEMORY_MB={mem}", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env",
+        "tools/make.rush", "custom", tool_p, "--extra", objs.join(" "), "--",
+        f"{c}/base.r", f"{c}/rir.r", f"{c}/rirtext.r", f"{c}/cfg.r", f"{c}/decfloat.r",
+        f"{c}/host1.r", f"{c}/interp.r", f"{c}/gpu_case.r", f"{c}/gpu_ref.r",
+        f"{c}/gpu_common.r", f"{c}/gpu_range.r", f"{c}/gpu_narrow.r", f"{c}/gpu_bound.r",
+        f"{c}/gpu_shape.r", f"{c}/gpu_blob.r", f"{c}/msl_expr.r", f"{c}/msl.r", f"{c}/msl_unit.r",
+        f"{c}/ptx.r", f"{c}/ptx_ops.r", f"{c}/ptx_flow.r", f"{c}/ptx_unit.r", f"{c}/tool_gputest.r",
+    ]
+    let mr = proc.run("env", margs, dir: root, check: false)?
+    fs.write_text(build_log, mr.stdout + mr.stderr)?
+    if mr.status != 0 || !fs.is_file(tool_p) || !fs.is_file(tool_dbg) {
+        print("gpu: does not build")
+        exit(1)
+    }
+
+    let g_dir = path.join(root, "tests/gpu")
+    let case_rirs = list_ext(g_dir, ".rir")?
+    _ = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", path.join(g_dir, "random_kernels.rush"), rand_dir, "1", "60", "any"], dir: root, check: false)?
+    _ = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", path.join(g_dir, "random_kernels.rush"), rand_dir, "501", "60", "floats"], dir: root, check: false)?
+    mut dam_args: List<str> = ["--allow", "fs.read", "--allow", "fs.write", path.join(g_dir, "damage.rush"), dam_dir, "3000", "1"]
+    for p in case_rirs { dam_args.push(p) }
+    _ = proc.run(rush, dam_args, dir: root, check: false)?
+
+    mut bad = 0
+    mut dam_lines = List<String>()
+    mut has_rt_err = false
+    mut refusals = 0
+    for g in 0..12 {
+        mut dargs: List<str> = ["p"]
+        for i in (g * 250)..((g + 1) * 250) {
+            dargs.push(path.join(dam_dir, f"d{i}.rir"))
+        }
+        let dr = proc.run(tool_dbg, dargs, dir: root, check: false)?
+        if dr.status > 1 { dam_lines.push(f"runtime error in group {g}"); has_rt_err = true }
+        for l in (dr.stdout + dr.stderr).split('\n') {
+            if l.contains("rir: ") { refusals += 1; dam_lines.push(l) }
+            else if l.contains("out of range") || l.contains("Sanitizer") || l.contains("runtime error") || l.contains("E0999") {
+                has_rt_err = true
+                dam_lines.push(l)
+            }
+        }
+    }
+    fs.write_text(path.join(o_dir, "damaged.txt"), dam_lines.join("\n") + "\n")?
+    if has_rt_err { bad += 1; print("FAILED damaged") }
+    if refusals <= 500 { bad += 1; print(f"FAILED damaged: only {refusals} refusals") }
+
+    let lr = proc.run(path.join(o_dir, "launch"), ["1"], dir: root, check: false)?
+    let ltxt = lr.stdout + lr.stderr
+    fs.write_text(path.join(o_dir, "launch.txt"), ltxt)?
+    if lr.status != 0 {
+        if ltxt.starts_with("no GPU") {
+            let fl = match ltxt.find('\n') { Some(i) => ltxt[..i], None => ltxt }
+            print(f"gpu: {fl}; {refusals} damaged kernels refused, {bad} parts failed")
+            if bad > 0 { exit(1) }
+            return
+        }
+        bad += 1
+        print("FAILED launch")
+    }
+
+    let rand_rirs = list_ext(rand_dir, ".rir")?
+    mut args_c: List<str> = ["ab30"]
+    for p in case_rirs { args_c.push(p) }
+    mut args_o: List<str> = ["f"]
+    for p in case_rirs { args_o.push(p) }
+    mut args_r: List<str> = ["b30"]
+    for p in rand_rirs { args_r.push(p) }
+    for (nm, bin, rargs) in [("cases", tool_p, args_c), ("outside", tool_dbg, args_o), ("rand", tool_p, args_r)] {
+        let rr = proc.run(bin, rargs, dir: root, check: false)?
+        fs.write_text(path.join(o_dir, f"{nm}.txt"), rr.stdout + rr.stderr)?
+        if rr.status != 0 { bad += 1; print(f"FAILED {nm}") }
+    }
+
+    let raw_rush = env.get("RUSH") ?? "build/rush"
+    let rbin = if path.is_absolute(raw_rush) { raw_rush } else { path.join(root, raw_rush) }
+    if fs.is_file(rbin) {
+        let lib_dir = path.join(o_dir, "lib")
+        _ = proc.run(rbin, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "library-folder", lib_dir], dir: root, check: false)?
+        let info_p = path.join(root, "tests/gpu_info.rush")
+        let mod_exe = path.join(o_dir, "module")
+        let m1 = proc.run(rbin, ["--std", lib_dir, info_p], dir: root, check: false)?
+        let m2 = proc.run(rbin, ["build", "--std", lib_dir, info_p, "-o", mod_exe], dir: root, check: false)?
+        let m3 = proc.run(mod_exe, [], dir: root, check: false)?
+        let mtxt = m1.stdout + m1.stderr + m2.stdout + m2.stderr + m3.stdout + m3.stderr
+        fs.write_text(path.join(o_dir, "module.txt"), mtxt)?
+        mut gpu_lines = 0
+        for l in mtxt.split('\n') {
+            if l == "0 GPU" || l == "1 GPU" { gpu_lines += 1 }
+        }
+        if m1.status != 0 || m2.status != 0 || m3.status != 0 || gpu_lines != 2 { bad += 1; print("FAILED module") }
+
+        let re_ok = Regex.new(": 0 wrong, [1-9][0-9]* launches$")?
+        mut prog_ok = 0
+        for f in ["picture", "matmul", "spheres", "functions", "stencil", "own", "tree", "totals", "loss", "order"] {
+            let pr = proc.run(rbin, ["--std", lib_dir, path.join(g_dir, f"rush/{f}.rush")], dir: root, check: false)?
+            let ls = pr.stdout.trim_end().split('\n')
+            let last = if ls.is_empty() { "" } else { ls[^1] }
+            if re_ok.find(f"{f}: {last}") is Some(_) { prog_ok += 1 }
+        }
+        if prog_ok != 10 { bad += 1; print("FAILED programs") }
+
+        let idx_r = proc.run(rbin, ["--std", lib_dir, path.join(g_dir, "rush/index.rush")], dir: root, check: false)?
+        if idx_r.status != 101 || !(idx_r.stdout + idx_r.stderr).contains("index 700 is outside 0..8") || !(idx_r.stdout + idx_r.stderr).contains("index.rush:5:") {
+            bad += 1; print("FAILED index")
+        }
+        let txt_r = proc.run(rbin, ["--std", lib_dir, path.join(g_dir, "rush/text.rush")], dir: root, check: false)?
+        let t_all = txt_r.stdout + txt_r.stderr
+        if txt_r.status != 101 || !t_all.contains("text.rush:1:") || t_all.contains("note:") {
+            bad += 1; print("FAILED text")
+        }
+        for flag in ["", "--no-gpu"] {
+            mut sargs = List<str>()
+            if !flag.is_empty() { sargs.push(flag) }
+            sargs.push("--std"); sargs.push(lib_dir); sargs.push(path.join(g_dir, "rush/small.rush"))
+            let sr = proc.run(rbin, sargs, dir: root, check: false)?
+            if !(sr.stdout + sr.stderr).contains("0.0 0.0") { bad += 1; print("FAILED small") }
+        }
+        let or_r = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(g_dir, "random_order.rush"), path.join(o_dir, "order"), "1", "6", rbin], dir: root, check: false)?
+        if or_r.status != 0 { bad += 1; print("FAILED order") }
+        for (nm, msg) in [("total_fails", "index 140002"), ("total_overflow", "addition overflows"), ("first_fails", "index 5000")] {
+            let fr = proc.run(rbin, ["--std", lib_dir, path.join(g_dir, f"rush/{nm}.rush")], dir: root, check: false)?
+            if fr.status != 101 || !(fr.stdout + fr.stderr).contains(msg) { bad += 1; print(f"FAILED {nm}") }
+        }
+    }
+    print(f"gpu: {bad} failed")
+    if bad > 0 { exit(1) }
+}

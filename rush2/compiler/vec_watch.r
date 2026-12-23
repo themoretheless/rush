@@ -17,11 +17,14 @@ fn ws_far(m: Ir, mut g: Cfg, v: int, k: int, deep: int) -> int {
     let op = m.ins.op[v]
     if deep > 8 { return 0 - 1 }
     if op == O_LOAD() {
-        if lp_mem_fmt(m, v) == M_I64() { return 1 << k }
-        if lp_mem_fmt(m, v) > M_I64() { return 0 - 1 }
+        let fmt = lp_mem_fmt(m, v)
+        if fmt == M_I64() { return 1 << k }
+        if fmt > M_I64() { return 0 - 1 }
+        if fmt == M_U8() || fmt == M_I8() { return 1 << 8 }
+        if fmt == M_U16() || fmt == M_I16() { return 1 << 16 }
         return 1 << 32
     }
-    if op == O_SEXT() || op == O_ZEXT() { return if m.ins.op[m.ins.a[v]] == O_LOAD() { ws_far(m, g, m.ins.a[v], k, deep + 1) } else { 0 - 1 } }
+    if op >= O_SEXT8() && op <= O_ZEXT() { return if m.ins.op[m.ins.a[v]] == O_LOAD() { ws_far(m, g, m.ins.a[v], k, deep + 1) } else { 0 - 1 } }
     let sum = op == O_ADD() || op == O_SUB() || op == O_SADDT() || op == O_SSUBT()
     if m.ins.ty[v] != T_I64() || (!sum && op != O_MUL() && op != O_SMULT()) { return 0 - 1 }
     let a = ws_far(m, g, m.ins.a[v], k, deep + 1)
@@ -34,7 +37,7 @@ fn ws_far(m: Ir, mut g: Cfg, v: int, k: int, deep: int) -> int {
 
 fn ws_products(m: Ir, g: Cfg, v: int) -> int {
     if !ve_inside(g, v) || n_uses(m, v) != 2 || m.ins.op[v] == O_LOAD() { return 0 }
-    return b2i(m.ins.op[v] == O_SMULT()) + ws_products(m, g, m.ins.a[v]) + ws_products(m, g, m.ins.b[v])
+    return b2i(m.ins.op[v] == O_SMULT() || m.ins.op[v] == O_MUL()) + ws_products(m, g, m.ins.a[v]) + ws_products(m, g, m.ins.b[v])
 }
 
 // The parts of a sum, each with a register of its own
@@ -143,10 +146,9 @@ fn ws_plan(mut m: Ir, mut g: Cfg, r: int) -> bool {
     return true
 }
 
-// Products get four registers, they take three cycles; everything else two
+// Up to four independent accumulators per term to avoid serial dependency chains
 fn ws_sets(m: Ir, g: Cfg, i: int) -> int {
-    let op = m.ins.op[g.w.x.alt.d[i]]
-    return min2(g.w.x.now.copies, if op == O_MUL() || op == O_SMULT() { 4 } else { 2 })
+    return min2(g.w.x.now.copies, 4)
 }
 
 fn ws_register(mut m: Ir, mut g: Cfg, first: int) {
@@ -200,7 +202,7 @@ fn ws_make(mut m: Ir, mut g: Cfg, v: int) -> int {
         let p = vc_pointer(m, g, g.w.x.mem.d[row + MM_GROUP()])
         x = lp_put(m, g, ins_free(m, O_LOAD(), m.ins.ty[v], p, 0 - 1, 0 - 1, vc_place(g, row, 0), m.ins.k[v] & (0 - 241)))
         if lp_mem_fmt(m, v) == M_I64() { ints_push(g.w.z, x) }
-    } else if op == O_SEXT() || op == O_ZEXT() {
+    } else if op >= O_SEXT8() && op <= O_ZEXT() {
         x = lp_un(m, g, op, T_I64(), ws_make(m, g, m.ins.a[v]))
     } else {
         let a = ws_make(m, g, m.ins.a[v])

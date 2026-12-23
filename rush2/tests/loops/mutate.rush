@@ -1,0 +1,397 @@
+//! mutate.rush variants FIRST COUNT | mistakes FIRST COUNT [NUMBER...]
+//! Builds the loop passes with changed lines and runs random programs through them.
+
+struct Edit {
+    file: str,
+    old: str,
+    by: str,
+}
+
+struct MutResult {
+    idx: int,
+    text: String,
+    n: int,
+}
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "compiler")) && fs.is_file(path.join(d, "tools/loopgen.rush")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn replace_first(text: str, old: str, by: str) -> String? {
+    match text.find(old) {
+        Some(idx) => {
+            mut out = String()
+            out += text[..idx]
+            out += by
+            out += text[(idx + old.len())..]
+            Some(out)
+        },
+        None => None,
+    }
+}
+
+fn e_all() -> List<Edit> {
+    [Edit(file: "opt_vec", old: "if ops == 0 || time * 10 > vec_scalar_time(m, g, r) * g.w.x.now.rounds * 9 { return 0 }", by: "if ops == 0 { return 0 }")]
+}
+
+fn e_short() -> List<Edit> {
+    [
+        Edit(file: "opt_vec", old: "g.w.x.now.limit = min2(g.w.x.now.limit, (1 << 31) / most)", by: "g.w.x.now.limit = min2(g.w.x.now.limit, 48)"),
+        Edit(file: "opt_vec", old: "g.w.x.now.limit = min2(g.w.x.now.limit, (1 << 61) / most)", by: "g.w.x.now.limit = min2(g.w.x.now.limit, 32)"),
+        Edit(file: "opt_vec", old: "g.w.x.now.limit = min2(g.w.x.now.limit, 4096)", by: "g.w.x.now.limit = min2(g.w.x.now.limit, 32)"),
+    ]
+}
+
+fn e_far() -> List<Edit> {
+    [
+        Edit(file: "vec_loop", old: "fn VC_WATCH() -> int { return 1 << 55 }", by: "fn VC_WATCH() -> int { return 1 << 9 }"),
+        Edit(file: "vec_loop", old: "seen, lp_int(m, g, T_I64(), 56)", by: "seen, lp_int(m, g, T_I64(), 10)"),
+    ]
+}
+
+fn e_copies(n: int) -> List<Edit> {
+    [Edit(file: "opt_vec", old: "    mut copies = 1\n    while copies < 8 {", by: f"    mut copies = {n}\n    while g.w.v.most < copies * g.w.x.now.rounds || copies * g.w.x.now.rounds > min2(g.w.x.now.apart, g.w.x.now.limit) {{ copies = copies / 2 }}\n    while copies < 1 {{")]
+}
+
+fn e_scalar() -> List<Edit> {
+    [
+        Edit(file: "opt_vec", old: "done = vec_loop(m, g, r)", by: "done = false"),
+        Edit(file: "opt_unroll", old: "if !un_measure(m, g, r) { return false }", by: "if !un_measure(m, g, r) && lp_calls_read(m, g, r) { return false }"),
+    ]
+}
+
+fn e_near() -> List<Edit> {
+    [Edit(file: "opt_unroll", old: "fn UN_SMALL() -> int { return 1 << 55 }", by: "fn UN_SMALL() -> int { return 1 << 9 }")]
+}
+
+fn e_turns(n: int) -> List<Edit> {
+    mut out = e_scalar()
+    out.push(Edit(file: "opt_unroll", old: "if least * 12 > now * 11 { return 0 }\n    return best", by: f"return {n}"))
+    out
+}
+
+fn e_plain() -> List<Edit> {
+    let sc = e_scalar()
+    [sc[0], Edit(file: "opt_vec", old: "done = un_loop(m, g, r)", by: "done = false")]
+}
+
+fn e_forms() -> List<Edit> {
+    [
+        Edit(file: "opt_forms", old: "if new < old || end >= 0 { return end }", by: "if g.w.x.grp.n > 0 { return end }"),
+        Edit(file: "opt_forms", old: "if fm_extra(m, v) != 0 { return false }", by: "if at >= 0 { return false }"),
+    ]
+}
+
+fn concat_edits(parts: [List<Edit>]) -> List<Edit> {
+    mut out = List<Edit>()
+    for p in parts {
+        for e in p { out.push(e) }
+    }
+    out
+}
+
+fn all_variants() -> List<List<Edit>> {
+    [
+        e_all(),
+        concat_edits([e_all(), e_short()]),
+        concat_edits([e_all(), e_short(), e_far()]),
+        concat_edits([e_all(), e_copies(1)]),
+        concat_edits([e_all(), e_short(), e_copies(2)]),
+        concat_edits([e_all(), e_far(), e_copies(4)]),
+        concat_edits([e_all(), e_short(), e_copies(8)]),
+        e_turns(1),
+        concat_edits([e_turns(2), e_forms()]),
+        concat_edits([e_turns(4), e_near()]),
+        concat_edits([e_turns(8), e_near(), e_forms()]),
+        concat_edits([e_all(), e_short(), e_copies(2), e_forms()]),
+    ]
+}
+
+fn all_mutations() -> List<Edit> {
+    [
+        Edit(file: "vec_code", old: "let op = if signed { O_VSXTL() } else { O_VUXTL() }", by: "let op = O_VUXTL()"),
+        Edit(file: "vec_code", old: "let op = if signed { O_VSXTL() } else { O_VUXTL() }", by: "let op = O_VSXTL()"),
+        Edit(file: "vec_code", old: "if step < 0 { return first - 16 * (j + 1) + size }", by: "if step < 0 { return first - 16 * j }"),
+        Edit(file: "vec_code", old: "if by_sign { y = vc_op(m, g, O_VSAR(),", by: "if count > 0 { y = vc_op(m, g, O_VSAR(),"),
+        Edit(file: "vec_code", old: "to = vc_halve(m, g, to, lane, O_VUZP2())", by: "to = vc_halve(m, g, to, lane, O_VUZP1())"),
+        Edit(file: "vec_code", old: "x = if g.w.x.gd.d[e + 3] == 1 {", by: "x = if g.w.x.gd.d[e + 3] == 0 {"),
+        Edit(file: "vec_code", old: "if g.w.x.gd.d[e + 3] == 0 { x = vc_op1(m, g, O_VNOT(), VC_16B(), x) }", by: ""),
+        Edit(file: "vec_code", old: "if step < 0 { mask = vc_turned(m, g, mask, w) }", by: ""),
+        Edit(file: "vec_code", old: "if e >= 0 { b = vc_op2(m, g, O_VAND(), VC_16B(), b, vc_guard(m, g, e, w, j)) }", by: ""),
+        Edit(file: "vec_code", old: "if ve_half(g, i) == 0 { O_VUZP1() } else { O_VUZP2() }", by: "O_VUZP1()"),
+        Edit(file: "vec_code", old: "let by_sign = op <= O_SMAX() && signed", by: "let by_sign = op <= O_SMAX()"),
+        Edit(file: "vec_loop", old: "if op == O_UMAX() || !signed { return vc_same(m, g, 0, w) }", by: "if op == O_UMAX() { return vc_same(m, g, 0, w) }"),
+        Edit(file: "vec_loop", old: "    vc_unless(m, g, bad)\n", by: ""),
+        Edit(file: "vec_loop", old: "if check >= 0 && g.w.x.red.d[at + RD_MODE()] == RM_LIMIT()", by: "if check < 0 && g.w.x.red.d[at + RD_MODE()] == RM_LIMIT()"),
+        Edit(file: "vec_loop", old: "    vc_calm(m, g)\n", by: ""),
+        Edit(file: "vec_loop", old: "g.w.x.now.place = lp_addi(m, g, total, 0 - g.w.x.now.rounds)", by: "g.w.x.now.place = lp_addi(m, g, total, 1 - g.w.x.now.rounds)"),
+        Edit(file: "vec_loop", old: "if g.w.x.now.round >= 0 { g.w.x.now.done = g.w.x.now.round }", by: ""),
+        Edit(file: "vec_loop", old: "vc_sums(m, g, copies, 1)", by: "vc_sums(m, g, copies, 0)"),
+        Edit(file: "vec_loop", old: "if kind == BK_TRUE() { ok = vc_op1(m, g, O_VNOT(), VC_16B(), ok) }", by: "if kind == BK_FALSE() { ok = vc_op1(m, g, O_VNOT(), VC_16B(), ok) }"),
+        Edit(file: "vec_loop", old: "if g.w.x.now.ok >= 0 { vc_judge(m, g, copies) }", by: ""),
+        Edit(file: "opt_vec", old: "if d < g.w.x.mem.d[i + MM_SIZE()] && 0 - d < g.w.x.mem.d[j + MM_SIZE()] { g.w.x.now.apart = t }", by: ""),
+        Edit(file: "opt_vec", old: "let ahead = m.ins.op[v] == O_LOAD() && g.w.x.bad.n > 0", by: "let ahead = false"),
+        Edit(file: "opt_vec", old: "if g.w.x.now.sticky && ve_leaves(g) { return ve_no(g, NO_EXITS()) }", by: ""),
+        Edit(file: "vec_loop", old: "let signed = if product { ve_signed(m, g, a, 8) && ve_signed(m, g, b, 8) } else { ve_signed(m, g, a, 8) }", by: "let signed = true"),
+        Edit(file: "vec_loop", old: "let one = if back { 1 } else if w == 8 { 0 - 1 } else { 255 }", by: "let one = if back { 1 } else { 0 - 1 }"),
+        Edit(file: "vec_loop", old: "else { y = vc_op(m, g, O_VBSL(), VC_16B(), mask, y, old, 0) }", by: ""),
+        Edit(file: "opt_vec", old: "if step * t > low && step * t < high { g.w.x.now.most = t }", by: "if step * t > low && step * t < high { g.w.x.now.most = t + 1 }"),
+        Edit(file: "opt_vec", old: "g.w.x.near.d[k] == a && g.w.x.near.d[k + 1] == b) { k += 2 }", by: "g.w.x.near.d[k] == a) { k += 2 }"),
+        Edit(file: "opt_vec", old: "if other < 0 { g.w.x.now.keep = true }", by: ""),
+        Edit(file: "opt_vec", old: "if op == O_ADD() || op == O_XOR() { return false }", by: "if op == O_ADD() { return false }"),
+        Edit(file: "opt_vec", old: "if !fine { g.w.x.now.keep = true }", by: ""),
+        Edit(file: "opt_vec", old: "if !g.w.v.exact { g.w.x.now.keep = true }", by: ""),
+        Edit(file: "opt_vec", old: "if step == 0 || (step > 0) != end { return lp_addi(m, g, base, edge) }", by: "if step == 0 || !end { return lp_addi(m, g, base, edge) }"),
+        Edit(file: "opt_vec", old: "g.w.x.now.total = lp_bin(m, g, O_UMIN(), T_I64(), g.w.x.now.total, most)", by: ""),
+        Edit(file: "opt_vec", old: "if masked && op >= O_SMIN() {", by: "if false {"),
+        Edit(file: "opt_vec", old: "mut plain = !(masked && op == O_AND())", by: "mut plain = true"),
+        Edit(file: "opt_vec", old: "let by_bits = if count + keep > bits { bits } else { ve_lane(count + keep) }", by: "let by_bits = ve_lane(max2(count, keep))"),
+        Edit(file: "opt_vec", old: "while !ve_signed(m, g, a, w) { w = w * 2 }", by: ""),
+        Edit(file: "opt_vec", old: "if ve_kind(g, x) == VK_RED() { fine =", by: "if ve_kind(g, x) == VK_RED() { fine = true || "),
+        Edit(file: "opt_vec", old: "if (op == O_SUB() || op == O_SSUBT()) && !ve_member(g, m.ins.a[v], at) { return false }", by: ""),
+        Edit(file: "loop_facts", old: "let extra = if closed { size } else { size - 1 }", by: "let extra = size"),
+        Edit(file: "opt_loop", old: "if lp_row_varies(m, g, r, lp_address(m, g, s)) { if lp_may_meet(m, g, s, v) { return false } }", by: "if lp_row_varies(m, g, r, lp_address(m, g, s)) { }"),
+        Edit(file: "opt_loop", old: "else if lp_cells_meet(m, g, s, v) { return false }", by: ""),
+        Edit(file: "opt_loop", old: "moves = sure && clean\n", by: "moves = clean\n"),
+        Edit(file: "opt_loop", old: "if first != last { lp_front_index(m, g, r, last, n, site) }", by: ""),
+        Edit(file: "opt_loop", old: "if up >= 1 { return 1 }\n        if down >= 0 { return 0 }", by: "if up >= 0 { return 1 }\n        if down >= 0 { return 0 }"),
+        Edit(file: "opt_loop", old: "if cc <= C_NE() && d != 0 { return 0 - 1 }", by: ""),
+        Edit(file: "opt_loop", old: "(op == O_MUL() || op == O_SMULT() || op == O_SHL()) && x + y > 3", by: "op == O_SHL() && x + y > 3"),
+        Edit(file: "opt_unroll", old: "let rounds = if copies == 1 { g.w.x.now.total } else { lp_bin(m, g, O_AND(), T_I64(), g.w.x.now.total,", by: "let rounds = if copies == 1 { g.w.x.now.trip } else { lp_bin(m, g, O_AND(), T_I64(), g.w.x.now.trip,"),
+        Edit(file: "opt_unroll", old: "if copies > 1 { ok = lp_both(m, g, ok, un_calm(m, g, g.w.s)) }", by: ""),
+        Edit(file: "opt_unroll", old: "        calm = un_calm(m, g, g.w.s)\n", by: ""),
+        Edit(file: "opt_unroll", old: "if seen >= 0 { end = un_unless(m, g, end, rest, seen) }", by: ""),
+        Edit(file: "opt_unroll", old: "un_rest(m, g, back, rest, g.w.b)", by: "un_rest(m, g, back, rest, g.w.s)"),
+        Edit(file: "opt_unroll", old: "let left = ir_cmp(m, C_NE(), T_I64(), x, all)", by: "let left = ir_cmp(m, C_EQ(), T_I64(), x, all)"),
+        Edit(file: "opt_unroll", old: "if a == b || g.w.x.uses.d[p] != 1 { break }", by: ""),
+        Edit(file: "opt_unroll", old: "if !lp_within(g, x, 0 - UN_SMALL(), UN_SMALL()) { return US_WATCH() }", by: ""),
+        Edit(file: "opt_unroll", old: "if g.w.x.red.d[row + UR_MODE()] == US_WATCH() && !alone { break }", by: ""),
+        Edit(file: "opt_unroll", old: "(n == 0 && g.w.x.uses.d[v] != 1 + un_far_uses(m, g, r, v))", by: "(n == 0 && g.w.x.uses.d[v] < 1)"),
+        Edit(file: "opt_unroll", old: "seen = if seen < 0 { sum } else { lp_bin(m, g, O_OR(), T_I64(), seen, sum) }", by: "seen = sum"),
+        Edit(file: "opt_unroll", old: "if (m.ins.k[v] & MF_NT()) == 0 && !lp_valid(m, g, r, v) && !ve_checked(m, g, v) { return false }", by: ""),
+        Edit(file: "opt_unroll", old: "if m.ins.op[s] == O_STORE() { if lp_may_meet(m, g, s, v) { return false } }", by: ""),
+        Edit(file: "opt_unroll", old: "lp_cmp(m, g, C_ULT(), x, g.w.x.near.d[i + 2])", by: "lp_cmp(m, g, C_ULE(), x, g.w.x.near.d[i + 2])"),
+        Edit(file: "opt_unroll", old: "lp_cmp(m, g, C_NE(), x, lp_int(m, g, T_I32(), 0))", by: "lp_int(m, g, T_I32(), 1)"),
+        Edit(file: "loops", old: "if (m.ins.k[v] & MF_NT()) != 0 && (lp_comes_early(", by: "if false && (lp_comes_early("),
+        Edit(file: "opt_forms", old: "m.ins.x[v] = g.w.x.mem.d[i + 2] - low", by: "m.ins.x[v] = g.w.x.mem.d[i + 2]"),
+        Edit(file: "opt_forms", old: "if !g.w.v.exact || m.ins.op[g.w.v.trip] == O_SELECT() || !fm_goes_on(m, g, r, end) { return 0 - 1 }", by: ""),
+        Edit(file: "opt_forms", old: "    if size > (1 << 20) { return false }\n", by: "    if size > 0 { return true }\n"),
+        Edit(file: "opt_forms", old: "if k == 1 || k == g.w.x.grp.d[at + FM_SIZE()] { return FW_INDEX() }", by: "if k >= 1 { return FW_INDEX() }"),
+        Edit(file: "opt_forms", old: "base = lp_row_mix(g, base, 1, start, 0 - by / step)", by: "base = lp_row_mix(g, base, 1, start, 0)"),
+        Edit(file: "opt_forms", old: "if same { same = lp_row_apart(", by: "if same { lp_row_apart("),
+        Edit(file: "loops", old: "lp_wrap(ty, m.ins.x[b] + m.ins.x[m.ins.b[a]])", by: "lp_wrap(ty, m.ins.x[b])"),
+        Edit(file: "loop_facts", old: "if lp_least(m, g, pre, low) < 0 || lp_least(m, g, pre, high) < 0 { return false }", by: ""),
+        Edit(file: "loop_facts", old: "let edge = size - b2i(cc == C_LT() || cc == C_GT())", by: "let edge = 0 - 1"),
+        Edit(file: "loop_facts", old: "    return lp_least(m, g, pre, last) >= 0\n", by: "    return true\n"),
+        Edit(file: "loop_facts", old: "best = max2(best, 1 + g.w.v.far)", by: "best = max2(best, 2 + g.w.v.far)"),
+        Edit(file: "loop_facts", old: " || (at == b && b == g.w.v.skip)", by: ""),
+        Edit(file: "loop_facts", old: "if least == LP_MIN() || lp_mul_wraps(least, d) { return LP_MIN() }", by: "if least == LP_MIN() || lp_mul_wraps(least, d) { return 0 }"),
+        Edit(file: "opt_loop", old: "if lp_is_guard(m, v) { guarded = true }", by: ""),
+        Edit(file: "opt_loop", old: "return written && (valid || lp_cell_first(m, g, r))", by: "return written"),
+        Edit(file: "opt_vec", old: "if g.w.v.far >= 0 && g.w.v.far + size <= wide {", by: "if size <= wide {"),
+        Edit(file: "opt_vec", old: "if m.ins.b[c] == m.ins.b[e] || lp_order(m, g, pre, m.ins.b[c], m.ins.b[e]) >= 0 { return true }", by: "return true"),
+    ]
+}
+
+fn build_one(root: str, where: str, edits: [Edit]) -> String ! Error {
+    fs.create_dir(where)?
+    let file_names: [str] = ["base", "rir", "rirtext", "cfg", "loops", "loop_facts", "opt_loop", "opt_vec", "vec_code", "vec_loop", "opt_unroll", "opt_forms", "tool_loops"]
+    mut texts = Map<str, String>()
+    for f in file_names {
+        texts[f] = fs.read_text(path.join(root, f"compiler/{f}.r"))?
+    }
+    for e in edits {
+        let cur = texts[e.file]
+        match replace_first(cur, e.old, e.by) {
+            Some(next) => { texts[e.file] = next },
+            None => return Ok(f"STALE {e.file}: {e.old.trim()}"),
+        }
+    }
+    mut cmd = List<str>()
+    let rush1 = env.get("RUSH1") ?? path.join(path.parent(path.parent(root)), "seed")
+    cmd.push(f"RUSH1={rush1}")
+    cmd.push(path.join(root, "build/rush"))
+    cmd.push("--allow"); cmd.push("fs.read")
+    cmd.push("--allow"); cmd.push("fs.write")
+    cmd.push("--allow"); cmd.push("proc")
+    cmd.push("--allow"); cmd.push("env")
+    cmd.push(path.join(root, "tools/make.rush"))
+    cmd.push("custom")
+    cmd.push(path.join(where, "tool"))
+    cmd.push("--nodbg")
+    cmd.push("--")
+    for f in file_names {
+        let dst = path.join(where, f"{f}.r")
+        fs.write_text(dst, texts[f])?
+        cmd.push(dst)
+    }
+    let r = proc.run("env", cmd, dir: root, check: false)?
+    if r.status != 0 {
+        let all = f"{r.stdout}{r.stderr}"
+        let tail = if all.len() > 200 { all[(all.len() - 200)..] } else { all }
+        return Ok(f"BROKEN {tail}")
+    }
+    Ok("")
+}
+
+fn run_one(root: str, idx: int, where: str, edits: [Edit], first: int, count: int) -> MutResult ! Error {
+    let bad = build_one(root, where, edits)?
+    if !bad.is_empty() {
+        return MutResult(idx: idx, text: bad, n: -1)
+    }
+    mut pairs = List<str>()
+    for k in first..(first + count) {
+        pairs.push(path.join(root, f"build/fuzz/mut/{k}.rir"))
+        pairs.push(path.join(where, f"{k}.opt"))
+    }
+    mut targs = List<str>()
+    targs.push("lv")
+    for p in pairs { targs.push(p) }
+    let t = proc.run(path.join(where, "tool"), targs, dir: root, check: false)?
+    mut eargs = List<str>()
+    eargs.push("-l3000000")
+    eargs.push("-d")
+    eargs.push("-q")
+    for p in pairs { eargs.push(p) }
+    let e = proc.run(path.join(root, "build/eval"), eargs, dir: root, check: false)?
+    mut last = ""
+    for l in e.stdout.trim().lines() { last = l }
+    let diff_re = re("(\\d+) differ")
+    mut n = -1
+    if let Some(m) = diff_re.find(last) {
+        if let Some(g) = m.groups[0] {
+            n = int.parse(g) ?? -1
+        }
+    }
+    if n < 0 {
+        let ts = t.stderr.trim()
+        let es = e.stderr.trim()
+        let ttail = if ts.len() > 90 { ts[(ts.len() - 90)..] } else { ts }
+        let etail = if es.len() > 90 { es[(es.len() - 90)..] } else { es }
+        last = f"tool {t.status} {ttail} evaluator {e.status} {etail}".replace("\n", " ")
+    }
+    if n <= 0 {
+        for k in first..(first + count) {
+            let optp = path.join(where, f"{k}.opt")
+            if fs.exists(optp) { fs.remove(optp)? }
+        }
+    }
+    mut first_bad = ""
+    for l in e.stdout.lines() {
+        if !l.contains("tasks,") && !l.is_empty() {
+            first_bad = l
+            break
+        }
+    }
+    let text = if n > 0 {
+        let fb = if first_bad.len() > 200 { first_bad[..200] } else { first_bad }
+        f"{last}   {fb}"
+    } else {
+        last.to_string()
+    }
+    MutResult(idx: idx, text: text, n: n)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 3 {
+        eprint("usage: mutate.rush variants FIRST COUNT | mistakes FIRST COUNT [NUMBER...]")
+        exit(2)
+    }
+    let root = find_root()
+    let what = args[0]
+    let first_in = int.parse(args[1])?
+    let count_in = int.parse(args[2])?
+    let mut_dir = path.join(root, "build/fuzz/mut")
+    fs.create_dir(mut_dir)?
+    let gen = proc.run(path.join(root, "build/rush"), ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(root, "tools/loopgen.rush"), mut_dir, f"{first_in}", f"{count_in}"], dir: root, check: false)?
+    if gen.status != 0 {
+        eprint(gen.stderr, end: "")
+        exit(gen.status)
+    }
+    mut entries = fs.read_dir(path.join(root, "tests/loops/rir"))?
+    mut rirs = List<str>()
+    for e in entries {
+        if e.name.ends_with(".rir") { rirs.push(e.path) }
+    }
+    rirs.sort()
+    mut copied = 0
+    for (i, f) in rirs.enumerate() {
+        fs.copy(f, path.join(mut_dir, f"{first_in - 1 - i}.rir"))?
+        copied += 1
+    }
+    let first = first_in - copied
+    let count = count_in + copied
+    mut chosen = List<int>()
+    for k in 3..args.len() { chosen.push(int.parse(args[k])?) }
+    let variants = all_variants()
+    let mutations = all_mutations()
+    if chosen.is_empty() {
+        let total = if what == "variants" { variants.len() } else { mutations.len() }
+        for i in 0..total { chosen.push(i) }
+    }
+    mut pos = 0
+    while pos < chosen.len() {
+        let end = (pos + 4).min(chosen.len())
+        mut tasks = List<Task<MutResult ! Error>>()
+        for k in pos..end {
+            let idx = chosen[k]
+            let r = root
+            let is_var = what == "variants"
+            let where = path.join(r, if is_var { f"build/var.{idx}" } else { f"build/mut.{idx}" })
+            let edits = if is_var {
+                variants[idx]
+            } else {
+                let m = mutations[idx]
+                let base = if m.file == "opt_unroll" {
+                    e_turns(4)
+                } else if m.file == "opt_forms" {
+                    e_plain()
+                } else {
+                    concat_edits([e_all(), e_short()])
+                }
+                mut full = List<Edit>()
+                for e in base { full.push(e) }
+                full.push(m)
+                full
+            }
+            tasks.push(spawn run_one(r, idx, where, edits, first, count))
+        }
+        mut results = List<MutResult>()
+        while let Some(t) = tasks.pop() {
+            results.push(t.join()?)
+        }
+        results.sort_by_key(|res| res.idx)
+        for res in results {
+            if what == "variants" {
+                print(f"{res.idx:>3} {res.text}")
+            } else {
+                let m = mutations[res.idx]
+                let status = if res.n > 0 {
+                    "found "
+                } else if res.n == 0 {
+                    "MISSED"
+                } else {
+                    res.text
+                }
+                let old_t = m.old.trim()
+                let cut = if old_t.len() > 90 { old_t[..90] } else { old_t }
+                print(f"{res.idx:>3} {status} {res.n:>5}   {m.file}: {cut}")
+            }
+        }
+        pos = end
+    }
+}

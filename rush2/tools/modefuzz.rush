@@ -1,0 +1,348 @@
+//! modefuzz.rush COUNT [SEED [RUSHC [INTERP]]] — random programs about tasks and parallel loops.
+//! Each is one of tests/lower/run with numbers changed, lines removed, doubled or exchanged, `par` added or removed;
+//! some have damaged tokens instead, and every second one is made of parallel loops with random indices. rushc may refuse
+//! a program, but not crash or hang, and what it accepts does the same in all modes (plain, -b, -c, -m, with proofs)
+//! and without `par` in the strict interpreter. What is wrong is kept in build/modefuzz. Run it in the root of the repository.
+
+fn pick(mut rng: Rng, xs: [str]) -> str { xs[rng.range(0..xs.len())] }
+
+fn damage(mut rng: Rng, s: str, srcs: [String]) -> String {
+    let tok_re = re("\\s+|f?\"(?:[^\"\\\\]|\\\\.)*\"|\\w+|[^\\w\\s]")
+    mut t = tok_re.find_all(s).map(|m| m.text).collect()
+    mut idx = List<int>()
+    for (i, x) in t.enumerate() {
+        if !x.trim().is_empty() { idx.push(i) }
+    }
+    if idx.is_empty() { return s }
+    let rounds = int.parse(pick(mut rng, ["1", "1", "1", "2", "3"])) ?? 1
+    let bag = [
+        "par", "spawn", "attempt", "scope", "mut", "0", "1", "-1", "n", "i", "x",
+        "(", ")", "[]", "None", "lock", "join", "{", "}", "..", "..=", "?", "return",
+        "break", "9223372036854775807",
+    ]
+    for _ in 0..rounds {
+        let i = idx[rng.range(0..idx.len())]
+        let k = rng.range(0..6)
+        if k == 0 {
+            t[i] = ""
+        } else if k == 1 {
+            t[i] = f"{t[i]} {t[i]}"
+        } else if k == 2 {
+            let j = idx[rng.range(0..idx.len())]
+            let tmp = t[i]
+            t[i] = t[j]
+            t[j] = tmp
+        } else if k == 3 {
+            t[i] = t[idx[rng.range(0..idx.len())]]
+        } else if k == 4 {
+            t[i] = pick(mut rng, bag)
+        } else {
+            let other = srcs[rng.range(0..srcs.len())]
+            let o = tok_re.find_all(other).map(|m| m.text).collect()
+            if !o.is_empty() {
+                let a = rng.range(0..o.len())
+                let take = rng.range(1..12)
+                let b = (a + take).min(o.len())
+                t[i] = f"{t[i]}{o[a..b].join("")}"
+            }
+        }
+    }
+    t.join("")
+}
+
+fn char_count(s: str, ch: u8) -> int {
+    mut n = 0
+    for c in s.bytes() {
+        if c == ch { n += 1 }
+    }
+    n
+}
+
+fn change(mut rng: Rng, src: str) -> String {
+    mut s: String = src
+    let rounds = int.parse(pick(mut rng, ["1", "1", "2", "3"])) ?? 1
+    let decl_re = re(r"^\s*(let|mut|static)\b")
+    let num_re = re(r"\b\d+\b")
+    let par_re = re(r"\bpar for\b")
+    let for_re = re(r"\bfor \w+ in ")
+    let idx_re = re(r"\[(i|x|k|y)\]")
+    let nums = ["0", "1", "2", "3", "7", "16", "17", "33", "100"]
+    let pats = [
+        "$v / 2", "2 * $v", "$v + 1", "n - 1 - $v", "$v % 3",
+        "($v * 7) % n", "0", "$v * 2 + 1", "n - $v", "9 - $v",
+    ]
+    for _ in 0..rounds {
+        mut lines = s.split("\n").collect()
+        mut body = List<int>()
+        for (i, line) in lines.enumerate() {
+            if line.starts_with("    ") { body.push(i) }
+        }
+        if body.is_empty() { return s }
+        let i = body[rng.range(0..body.len())]
+        let k = rng.range(0..8)
+        let one = char_count(lines[i], '{') == char_count(lines[i], '}')
+        if k == 0 && one {
+            lines.remove(i)
+        } else if k == 1 && one && !decl_re.is_match(lines[i]) {
+            lines.insert(i, lines[i])
+        } else if k == 2 && i + 1 < lines.len() && one && char_count(lines[i + 1], '{') == char_count(lines[i + 1], '}') {
+            lines.swap(i, i + 1)
+        }
+        s = lines.join("\n")
+        if k == 3 {
+            let ms = num_re.find_all(s)
+            if !ms.is_empty() {
+                let q = ms[rng.range(0..ms.len())]
+                let prev = if q.start > 0 { s.byte_at(q.start - 1) } else { 0 }
+                let next = if q.end < s.len() { s.byte_at(q.end) } else { 0 }
+                if prev != '.' && next != '.' {
+                    let rep = pick(mut rng, nums)
+                    s = f"{s[..q.start]}{rep}{s[q.end..]}"
+                }
+            }
+        } else if k == 4 {
+            let ms = par_re.find_all(s)
+            if !ms.is_empty() {
+                let q = ms[rng.range(0..ms.len())]
+                s = f"{s[..q.start]}for{s[q.end..]}"
+            }
+        } else if k == 5 {
+            let ms = for_re.find_all(s)
+            if !ms.is_empty() {
+                let q = ms[rng.range(0..ms.len())]
+                let before = s[..q.start]
+                if !before.ends_with("par ") && !before.ends_with(") ") {
+                    s = f"{before}par {s[q.start..]}"
+                }
+            }
+        } else if k >= 6 {
+            let ms = idx_re.find_all(s)
+            if !ms.is_empty() {
+                let q = ms[rng.range(0..ms.len())]
+                let v = q.groups[0] ?? "i"
+                let expr = pick(mut rng, pats).replace("$v", v)
+                s = f"{s[..q.start]}[{expr}]{s[q.end..]}"
+            }
+        }
+    }
+    s
+}
+
+fn rand_expr(mut rng: Rng) -> String {
+    let base = pick(mut rng, [
+        "i", "i", "n - 1 - i", "2 * i", "2 * i + 1", "i + 1", "i / 2",
+        "i % 3", "i + n", "3 * i + 1", "i * w + 1", "(i * 7) % n",
+        "n - i", "0", "i ^ 1", "i & 6",
+    ])
+    let repl = pick(mut rng, ["i", "i", "i", "(i + 1)"])
+    if let Some((a, b)) = base.split_once("i") {
+        f"{a}{repl}{b}"
+    } else {
+        base
+    }
+}
+
+fn rand_val(mut rng: Rng) -> String {
+    match rng.range(0..6) {
+        0 => "i"
+        1 => "i * i + 1"
+        2 => f"xs[{rand_expr(mut rng)}] + i"
+        3 => f"xs[{rand_expr(mut rng)}] * 2 + xs[{rand_expr(mut rng)}]"
+        4 => f"ys[{rand_expr(mut rng)}] - i"
+        _ => "k + i"
+    }
+}
+
+fn rand_stmt(mut rng: Rng) -> String {
+    let t = pick(mut rng, ["xs", "xs", "ys"])
+    match rng.range(0..8) {
+        0 => f"for j in 0..w {{ {t}[i * w + j] = {rand_val(mut rng)} + j }}"
+        1 => {
+            let cond = pick(mut rng, ["i == 3", "i % 2 == 0", "i > 4", "xs[i] > 2"])
+            f"if {cond} {{ {t}[{rand_expr(mut rng)}] = {rand_val(mut rng)} }}"
+        }
+        2 => f"{t}[{rand_expr(mut rng)}] += {rand_val(mut rng)}"
+        3 => f"{t}[i * w..(i + 1) * w].fill({rand_val(mut rng)})"
+        4 => f"let k = {rand_val(mut rng).replace("k", "i")}; {t}[{rand_expr(mut rng)}] = k"
+        5 => f"zs[{rand_expr(mut rng)}].push({rand_val(mut rng)})"
+        _ => f"{t}[{rand_expr(mut rng)}] = {rand_val(mut rng)}"
+    }
+}
+
+fn gen_loops(mut rng: Rng) -> String {
+    mut s = "fn go(n: int, w: int, k: int) {\n    mut xs = [0; 300]\n    mut ys = [1; 300]\n    mut zs = [List<int>(); 300]\n    for i in 0..300 { xs[i] = i * 3 % 7; ys[i] = i }\n"
+    let nloops = rng.range(1..4)
+    for _ in 0..nloops {
+        let start = pick(mut rng, ["0", "0", "1"])
+        let nstmts = int.parse(pick(mut rng, ["1", "1", "2"])) ?? 1
+        mut stmts = List<String>()
+        for _ in 0..nstmts { stmts.push(rand_stmt(mut rng)) }
+        s += f"    par for i in {start}..n {{ {stmts.join("; ")} }}\n"
+    }
+    let a = rng.range(2..40)
+    let b = rng.range(1..5)
+    let c = rng.range(1..60)
+    s += f"    print(f\"{{xs[..120]}} {{ys[..120]}}\"); print(f\"{{zs[..50]}}\")\n}}\nfn main() {{ go({a}, {b}, 5); go({c}, 1, 2) }}\n"
+    s
+}
+
+struct RunRes { status: int, timeout: bool, stdout: String, stderr: String }
+
+fn run_cmd(cmd: [str], sec: int) -> RunRes {
+    mut args: List<str> = ["-n", "15", "env", "RUSH_MEMORY_MB=700"]
+    args.extend(cmd)
+    match proc.run("nice", args, timeout: Duration.from_secs(sec), check: false) {
+        Ok(r) => RunRes(r.status, false, r.stdout, r.stderr)
+        Err(e) => {
+            if e.kind == Timeout {
+                RunRes(-1, true, "", "")
+            } else {
+                RunRes(127, false, "", e.text)
+            }
+        }
+    }
+}
+
+fn pad3(n: int) -> String {
+    if n < 10 { f"00{n}" } else if n < 100 { f"0{n}" } else { f"{n}" }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: modefuzz.rush COUNT [SEED [RUSHC [INTERP]]]")
+        exit(2)
+    }
+    let count = int.parse(args[0])?
+    let seed = if args.len() > 1 { int.parse(args[1])? } else { 1 }
+    let rushc = if args.len() > 2 { args[2] } else { "build/rushc" }
+    let interp = if args.len() > 3 { args[3] } else { "build/interp" }
+    mut rng = Rng(seed: seed)
+
+    mut lib = List<str>()
+    for e in fs.walk("std")? {
+        if e.name.ends_with(".rush") { lib.push(e.path) }
+    }
+    lib.sort()
+
+    let pick_re = re(r"par_|task|attempt|shared|channel|lent|ends|once|statics|dyn_")
+    mut srcs = List<String>()
+    for e in fs.read_dir("tests/lower/run")? {
+        if e.name.ends_with(".rush") && pick_re.is_match(e.path) && !e.path.contains("par_names") && !e.path.contains("par_fails") {
+            srcs.push(fs.read_text(e.path)?)
+        }
+    }
+    if srcs.is_empty() {
+        return Err("modefuzz: no source files found in tests/lower/run")
+    }
+
+    let keep = "build/modefuzz"
+    fs.create_dir(keep)?
+    let tmp_rush = "build/modefuzz.rush"
+    let tmp_rir = "build/modefuzz.rir"
+    let par_for_re = re(r"\bpar(\([^()]*\))? for\b")
+    let digits_re = re(r"\d+")
+    let trap_re = re(r"trap site \d+")
+    let long_re = re(r"runs too long|waits for|simulated memory is full")
+
+    let modes: List<str> = ["plain", "-b", "-c", "-m", "-p", "-p -m", "without par"]
+    mut seen = Map<String, int>()
+    mut bad = 0
+    for n in 0..count {
+        let s = if n % 2 == 1 {
+            gen_loops(mut rng)
+        } else {
+            let base = srcs[rng.range(0..srcs.len())]
+            if n % 10 == 8 { damage(mut rng, base, srcs) } else { change(mut rng, base) }
+        }
+        fs.write_text(tmp_rush, s)?
+        mut outs = List<String>()
+        mut what = ""
+        for mode in modes {
+            mut flags = List<str>()
+            if mode == "without par" {
+                let t = par_for_re.replace_all(s, "for")
+                if t == s { break }
+                fs.write_text(tmp_rush, t)?
+                if outs.contains("refused") { break }
+            } else if mode != "plain" {
+                for fl in mode.split_whitespace() { flags.push(fl) }
+            }
+            mut cmd: List<str> = [rushc]
+            cmd.extend(flags)
+            cmd.extend(lib)
+            cmd.push(tmp_rush)
+            let cr = run_cmd(cmd, 40)
+            if cr.timeout || cr.status >= 128 {
+                let desc = if cr.timeout { "timeout" } else { f"{cr.status}" }
+                what = f"rushc {mode} ends with {desc}"
+                break
+            }
+            if cr.status == 70 || cr.stderr.contains("mistake in the compiler") {
+                let first_line = cr.stderr.trim().split("\n").next() ?? ""
+                let end = first_line.len().min(110)
+                what = f"E0900: {first_line.slice(0, end)}"
+                break
+            }
+            if cr.status != 0 {
+                if !mode.contains("-p") { outs.push("refused") }
+                if mode == "plain" { break }
+                continue
+            }
+            fs.write_text(tmp_rir, cr.stdout)?
+            let ir = run_cmd([interp, "run", tmp_rir, "--strict", "--steps", "60000000"], 60)
+            let combined = f"{ir.stderr}{ir.stdout}"
+            if ir.timeout || long_re.is_match(combined) {
+                outs.push("long")
+                continue
+            }
+            if ir.status >= 128 {
+                what = f"interp ends with {ir.status}"
+                break
+            }
+            if ir.status == 2 {
+                let first_line = combined.split("\n").next() ?? ""
+                let norm = digits_re.replace_all(first_line, "N")
+                let end = norm.len().min(110)
+                what = f"interp {mode}: {norm.slice(0, end)}"
+                break
+            }
+            outs.push(f"{ir.status}:{trap_re.replace_all(ir.stdout, "trap")}")
+        }
+        mut real = List<String>()
+        for x in outs {
+            if x != "long" { real.push(x) }
+        }
+        if what.is_empty() && real.len() > 1 {
+            mut diff = false
+            for x in real[1..] {
+                if x != real[0] { diff = true; break }
+            }
+            if diff {
+                what = if real.contains("refused") { "modes differ (refused in some)" } else { "modes differ" }
+            }
+        }
+        if !what.is_empty() {
+            bad += 1
+            let key = digits_re.replace_all(what, "N")
+            let prev = seen.get(key) ?? 0
+            if prev < 20 {
+                fs.write_text(f"{keep}/{pad3(n)}.rush", f"// {what}\n{s}")?
+                print(f"{n} {what}")
+            }
+            seen.entry(key, 0) += 1
+        } else if !outs.is_empty() && outs[0] == "refused" {
+            seen.entry("refused", 0) += 1
+        } else if outs.contains("long") {
+            seen.entry("too long in at least one mode", 0) += 1
+        } else {
+            seen.entry("the same everywhere", 0) += 1
+        }
+    }
+    mut summary: List<(String, int)> = []
+    for (k, v) in seen { summary.push((k, v)) }
+    summary.sort_by(|a, b| a.1 > b.1)
+    for (k, v) in summary { print(f"{v} {k}") }
+    print(f"modefuzz: {count} programs, {bad} findings")
+    if bad > 0 { exit(1) }
+}

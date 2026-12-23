@@ -1,0 +1,125 @@
+//! Development aid: damages test cases for GPU kernels.
+//! usage: damage.rush DIRECTORY NUMBER SEED FILE...
+//! Lines are left out, doubled and exchanged, numbers, types and operations are replaced by others of the same file.
+
+fn pick_str(mut rng: Rng, xs: [str]) -> str {
+    xs[rng.range(0..xs.len())]
+}
+
+fn find_all_text(rx: Regex, s: str) -> List<str> {
+    mut out = List<str>()
+    for m in rx.find_all(s) {
+        out.push(m.text)
+    }
+    out
+}
+
+fn find_all_matches(rx: Regex, s: str) -> List<Match> {
+    rx.find_all(s)
+}
+
+fn is_int_boundary(s: str, start: int) -> bool {
+    if start == 0 { return true }
+    let prev = s.byte_at(start - 1)
+    if prev == '%' || prev == '_' { return false }
+    if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') { return false }
+    true
+}
+
+fn is_op_boundary(s: str, end: int) -> bool {
+    if end >= s.len() { return false }
+    let nxt = s.byte_at(end)
+    nxt == '.' || nxt == ' '
+}
+
+fn find_filtered_matches(s: str, kind: int, rx_reg: Regex, rx_num: Regex, rx_op: Regex) -> List<Match> {
+    if kind == 0 {
+        return find_all_matches(rx_reg, s)
+    }
+    mut out = List<Match>()
+    if kind == 1 {
+        for m in find_all_matches(rx_num, s) {
+            if is_int_boundary(s, m.start) { out.push(m) }
+        }
+    } else {
+        for m in find_all_matches(rx_op, s) {
+            if is_op_boundary(s, m.end) { out.push(m) }
+        }
+    }
+    out
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 4 {
+        eprint("usage: damage.rush DIRECTORY NUMBER SEED FILE...")
+        exit(2)
+    }
+    let out = args[0]
+    let number = int.parse(args[1])?
+    let seed = int.parse(args[2])?
+    mut rng = Rng(seed: seed)
+
+    mut texts = List<String>()
+    for i in 3..args.len() {
+        let f = args[i]
+        if fs.is_file(f) && fs.size(f)? < 9000 {
+            texts.push(fs.read_text(f)?)
+        }
+    }
+    if texts.is_empty() {
+        return Err(Error("damage.rush: no input files smaller than 9000 bytes", NotFound))
+    }
+
+    let rx_reg = Regex.new(r"%\d+|\bb\d+")?
+    let rx_num = Regex.new(r"-?\d+")?
+    let rx_op = Regex.new(r"[a-z0-9]+")?
+    let rounds_choices = [1, 1, 2, 5]
+    let fb_reg = ["%0", "b0", "%9999", "b77"]
+    let fb_num = ["0", "-1", "2147483648", "9223372036854775807"]
+    let fb_op = ["i32", "f64", "v", "ptr"]
+
+    fs.create_dir(out)?
+    for n in 0..number {
+        let src = texts[rng.range(0..texts.len())]
+        mut lines = List<String>()
+        for l in src.split('\n') { lines.push(l) }
+        let times = rounds_choices[rng.range(0..rounds_choices.len())]
+        for _ in 0..times {
+            if lines.is_empty() { break }
+            let i = rng.range(0..lines.len())
+            let j = rng.range(0..lines.len())
+            let how = rng.range(0..6)
+            if how == 0 {
+                let _ = lines.remove(i)
+            } else if how == 1 {
+                let copy = lines[j]
+                lines.insert(i, copy)
+            } else if how == 2 {
+                let tmp = lines[i]
+                lines[i] = lines[j]
+                lines[j] = tmp
+            } else {
+                let kind = how - 3
+                let a = find_filtered_matches(lines[i], kind, rx_reg, rx_num, rx_op)
+                if !a.is_empty() {
+                    let b = find_filtered_matches(lines[j], kind, rx_reg, rx_num, rx_op)
+                    let m = a[rng.range(0..a.len())]
+                    let new_s = if !b.is_empty() && rng.f64() < 0.6 {
+                        b[rng.range(0..b.len())].text
+                    } else if kind == 0 {
+                        pick_str(mut rng, fb_reg)
+                    } else if kind == 1 {
+                        pick_str(mut rng, fb_num)
+                    } else {
+                        pick_str(mut rng, fb_op)
+                    }
+                    let line = lines[i]
+                    lines[i] = line[..m.start] + new_s + line[m.end..]
+                }
+            }
+            if lines.is_empty() { break }
+        }
+        fs.write_text(path.join(out, f"d{n}.rir"), lines.join("\n"))?
+    }
+}

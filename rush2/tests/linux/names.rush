@@ -1,0 +1,144 @@
+//! names.rush FOLDER
+//! The names that the objects of the runtime for Linux need and nobody of them defines: all have to be names of glibc,
+//! which has no underscore in front as macOS does. Code that runs on into the next section would be lost by the linker,
+//! so every section of code has to end with an instruction behind which nothing goes on.
+
+fn read_u16(b: [u8], off: int) -> int {
+    int(b[off]) | (int(b[off + 1]) << 8)
+}
+
+fn read_u32(b: [u8], off: int) -> int {
+    int(b[off]) | (int(b[off + 1]) << 8) | (int(b[off + 2]) << 16) | (int(b[off + 3]) << 24)
+}
+
+fn read_u64(b: [u8], off: int) -> u64 {
+    mut v: u64 = 0
+    for i in 0..8 {
+        v = v | (u64(b[off + i]) << (i * 8))
+    }
+    v
+}
+
+fn c_str(b: [u8], off: int) -> String {
+    mut out = List<u8>()
+    mut i = off
+    while i < b.len() && b[i] != 0 {
+        out.push(b[i])
+        i += 1
+    }
+    str.from_utf8_lossy(out)
+}
+
+fn ends_block(w: u64) -> bool {
+    w == 0xD65F03C0
+        || (w >> 26) == 5
+        || (w & 0xFFFFFC1F) == 0xD61F0000
+        || (w >> 21) == 0x6A1
+        || (w >> 16) == 0
+        || w == 0xD4000001
+}
+
+struct ElfSec {
+    sh_name: int,
+    sh_type: int,
+    sh_offset: int,
+    sh_size: int,
+    sh_link: int,
+    sh_info: int,
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: tests/linux/names.rush FOLDER")
+        exit(2)
+    }
+    let dir = args[0]
+    mut entries = fs.read_dir(dir)?
+    entries.sort_by(|a, b| a.name < b.name)
+
+    mut defs = Set<String>()
+    mut need = Map<String, Set<String>>()
+    mut bad = 0
+    mut sections = 0
+
+    for e in entries {
+        if e.is_dir || !e.name.ends_with(".o") { continue }
+        let p = path.join(dir, e.name)
+        let b = fs.read_bytes(p)?
+        let so = int(read_u64(b, 0x28))
+        let n = read_u16(b, 0x3c)
+        let at = read_u16(b, 0x3e)
+
+        mut secs = List<ElfSec>()
+        for i in 0..n {
+            let base = so + 64 * i
+            secs.push(ElfSec(
+                sh_name: read_u32(b, base),
+                sh_type: read_u32(b, base + 4),
+                sh_offset: int(read_u64(b, base + 24)),
+                sh_size: int(read_u64(b, base + 32)),
+                sh_link: read_u32(b, base + 40),
+                sh_info: read_u32(b, base + 44),
+            ))
+        }
+
+        mut calls = Set<(int, int)>()
+        for s in secs {
+            if s.sh_type == 4 {
+                for k in 0..(s.sh_size / 24) {
+                    let off = int(read_u64(b, s.sh_offset + 24 * k))
+                    let info = read_u64(b, s.sh_offset + 24 * k + 8)
+                    if (info & 0xffffffff) == 283 {
+                        calls.insert((s.sh_info, off))
+                    }
+                }
+            }
+            if s.sh_type != 2 { continue }
+            let str_off = secs[s.sh_link].sh_offset
+            for k in 0..(s.sh_size / 24) {
+                let sym = s.sh_offset + 24 * k
+                let name_off = read_u32(b, sym)
+                let info = int(b[sym + 4])
+                let sh = read_u16(b, sym + 6)
+                if (info >> 4) == 0 { continue }
+                let x = c_str(b, str_off + name_off)
+                if sh == 0 {
+                    need.entry(x, Set<String>()).insert(e.name)
+                } else {
+                    defs.insert(x)
+                }
+            }
+        }
+
+        let shstr_off = secs[at].sh_offset
+        for (i, s) in secs.enumerate() {
+            if c_str(b, shstr_off + s.sh_name) != "rt_code" || s.sh_size == 0 { continue }
+            sections += 1
+            let w = u64(read_u32(b, s.sh_offset + s.sh_size - 4))
+            if !ends_block(w) && !calls.contains((i, s.sh_size - 4)) {
+                bad += 1
+                print(f"FAILED {e.name}: section {i} of code runs on behind its end, last word {w:08x}")
+            }
+        }
+    }
+
+    let prefixes = ["_rt", "_rk", "_os", "_pthread", "_mach", "_dispatch"]
+    for x in need.keys().sorted() {
+        if defs.contains(x) { continue }
+        mut is_macos = false
+        for pfx in prefixes {
+            if x.starts_with(pfx) { is_macos = true; break }
+        }
+        if is_macos {
+            bad += 1
+            let files = need[x].collect().sorted().join(", ")
+            print(f"FAILED name of macOS: {x} [{files}]")
+        }
+    }
+    if sections == 0 {
+        print("FAILED no code")
+        bad += 1
+    }
+    if bad > 0 { exit(1) }
+}

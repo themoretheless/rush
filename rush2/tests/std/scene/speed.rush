@@ -1,0 +1,63 @@
+//! speed.rush STAGE... — processor time and instructions of one round from runs with 1 and 6 rounds.
+
+fn parse_metric(text: str, word: str) -> f64 ! Error {
+    let r = Regex.new(f"([\\d.]+)\\s+{word}")?
+    let m = r.find(text) ?? return Err(Error(f"missing {word}"))
+    let s = m.groups[0] ?? "0"
+    f64.parse(s)
+}
+
+fn main() ! Error {
+    let stages: [(str, str, bool)] = [
+        ("ids", "render.object_ids(s, 1920, 1080, camera).len()", true),
+        ("raster1", "render.raster(s, 1920, 1080, camera, samples: 1).len()", true),
+        ("raster4", "render.raster(s, 1920, 1080, camera).len()", true),
+        ("depthsmall", "render.depth(s, 64, 36, camera).len()", true),
+        ("bounds", "int(many.bounds().size().x * 1000)", false),
+    ]
+    let wanted = env.args()
+    fs.create_dir("build/speed")?
+    let lib = env.get("LIB") ?? "std"
+    for (st, expr, mesh) in stages {
+        if !wanted.is_empty() && !wanted.contains(st) { continue }
+        let make = if mesh {
+            """    let s = Scene.from_mesh(geo.sphere(1, segments: 1000))
+    let camera = Camera(Vec3(0, 0.5, 3.2))"""
+        } else {
+            """    mut many = Scene()
+    let first = many.add("0", geo.cube(0.01))
+    mut parent = first
+    for i in 1..100_000 { parent = many.instance(first, "n", at: Vec3(0.001, 0, 0), parent: if i % 10 == 0 { first } else { parent }) }"""
+        }
+        mut stats: List<(f64, f64, f64, f64, String)> = []
+        for n in [1, 6] {
+            let f = f"build/speed/{st}{n}"
+            let src = f"fn main() {{\n{make}\n    mut t = 0\n    for _ in 0..{n} {{ t += {expr} }}\n    print(t)\n}}\n"
+            fs.write_text(f"{f}.rush", src)?
+            if fs.exists(f) { fs.remove(f)? }
+            let br = proc.run("nice", ["-n", "15", "build/rush", "build", "-m", "--std", lib, "-o", f, f"{f}.rush"], timeout: Duration.from_secs(170), check: false)?
+            if !fs.exists(f) { return Err(Error(br.stdout + br.stderr)) }
+            mut best_t = 1.0e30
+            mut best_i = 1.0e30
+            mut best_c = 1.0e30
+            mut best_m = 1.0e30
+            mut printed = ""
+            for _ in 0..3 {
+                let r = proc.run("/usr/bin/time", ["-l", f], timeout: Duration.from_secs(120), check: false)?
+                let t = parse_metric(r.stderr, "user")? + parse_metric(r.stderr, "sys")?
+                let ins = parse_metric(r.stderr, "instructions")?
+                let cyc = parse_metric(r.stderr, "cycles")?
+                let mem = parse_metric(r.stderr, "maximum")?
+                best_t = best_t.min(t)
+                best_i = best_i.min(ins)
+                best_c = best_c.min(cyc)
+                best_m = best_m.min(mem)
+                if printed.is_empty() { printed = String.from(r.stdout.trim()) }
+            }
+            stats.push((best_t, best_i, best_c, best_m, printed))
+        }
+        let a = stats[0]
+        let b = stats[1]
+        print(f"{st}: {(b.0 - a.0) * 200.0:.0} ms, {(b.2 - a.2) / 5.0e6:.0} M cycles, {(b.1 - a.1) / 5.0e6:.0} M instructions, {b.3 / 1.0e6:.0} MB, printed {a.4}")
+    }
+}

@@ -1,0 +1,91 @@
+//! kernels.rush [NAME...]: the kernels of the runtime against plain C: tests/kernels/test_*.c,
+//! each one a program of its own.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/kernels")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    let out_dir = path.join(root, "build/kernels")
+    fs.create_dir(out_dir)?
+    let mr = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "runtime"], dir: root, check: false)?
+    if mr.status != 0 { eprint(mr.stdout + mr.stderr, end: ""); exit(1) }
+
+    mut rt_objs = List<String>()
+    for e in fs.read_dir(path.join(root, "build/runtime"))? {
+        if !e.is_dir && e.name.ends_with(".o") { rt_objs.push(e.path) }
+    }
+    rt_objs.sort()
+
+    mut filter = Set<String>()
+    for a in env.args() { filter.insert(a) }
+
+    mut tests = List<String>()
+    for e in fs.read_dir(path.join(root, "tests/kernels"))? {
+        if !e.is_dir && e.name.starts_with("test_") && e.name.ends_with(".c") { tests.push(e.name) }
+    }
+    tests.sort()
+
+    mut good = 0
+    mut bad = 0
+    for fn_name in tests {
+        let nm = fn_name[5..fn_name.len() - 2]
+        if !filter.is_empty() && !filter.contains(nm) { continue }
+        let src = path.join(root, f"tests/kernels/{fn_name}")
+        let exe = path.join(out_dir, nm)
+        mut cargs: List<str> = ["-O2", "-march=native", "-w", src, path.join(root, "tests/kernels/harness_arm64.S")]
+        for o in rt_objs { cargs.push(o) }
+        cargs.push("-o")
+        cargs.push(exe)
+        let cr = proc.run("clang", cargs, dir: root, check: false)?
+        fs.write_text(path.join(out_dir, f"{nm}.log"), cr.stderr)?
+        if cr.status != 0 {
+            bad += 1
+            mut first_e = ""
+            for l in cr.stderr.split('\n') {
+                if l.contains("error") || l.contains("Undefined") || l.contains("duplicate") {
+                    first_e = l
+                    break
+                }
+            }
+            print(f"FAILED to build {nm}: {first_e}")
+            continue
+        }
+        match proc.run(exe, [], dir: root, timeout: Duration.from_secs(60), check: false) {
+            Ok(r) => {
+                let txt = r.stdout + r.stderr
+                fs.write_text(path.join(out_dir, f"{nm}.out"), txt)?
+                if r.status == 0 {
+                    good += 1
+                } else {
+                    bad += 1
+                    let ls = txt.trim_end().split('\n')
+                    let tail = if ls.len() > 2 { f"{ls[ls.len() - 2]} {ls[ls.len() - 1]}" } else { ls.join(" ") }
+                    let cut = if tail.len() > 160 { tail[..160] } else { tail }
+                    print(f"FAILED {nm}, status {r.status}: {cut}")
+                }
+            }
+            Err(_) => {
+                bad += 1
+                print(f"FAILED {nm}, timeout")
+            }
+        }
+    }
+    print(f"kernels: {good} passed, {bad} failed")
+    if bad > 0 { exit(1) }
+}

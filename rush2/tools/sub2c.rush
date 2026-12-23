@@ -1,0 +1,685 @@
+//! Development aid: translates the compiler subset of Rush to C with bounds checks and source lines.
+//! Rush 1 answers a read outside a buffer with 0, which hides mistakes of a compiler written in it.
+//! The same sources built through this file stop at the first such access and say where.
+//! usage: sub2c.rush OUT.c FILE.r...
+
+struct Tok { k: str, v: str, f: str, l: int, nl: bool }
+
+fn is_alpha(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+fn is_hex(c: u8) -> bool { is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+fn is_alnum(c: u8) -> bool { is_alpha(c) || is_digit(c) }
+
+fn basic_type(n: str) -> str? {
+    match n {
+        "int" => Some("int64_t")
+        "bool" => Some("int64_t")
+        "float" => Some("double")
+        "str" => Some("const RStr*")
+        "i64_buf" => Some("RI64*")
+        "u8_buf" => Some("RU8*")
+        "f64_buf" => Some("RF64*")
+        _ => None
+    }
+}
+
+fn prec_of(v: str) -> int {
+    match v {
+        "||" => 1
+        "&&" => 2
+        "^" => 3
+        "&" => 4
+        "==" | "!=" => 5
+        "<" | "<=" | ">" | ">=" => 6
+        "<<" | ">>" => 8
+        "+" | "-" => 9
+        "*" | "/" | "%" => 10
+        _ => 0
+    }
+}
+
+fn is_assign_op(v: str) -> bool {
+    match v {
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "^=" | "<<=" | ">>=" => true
+        _ => false
+    }
+}
+
+fn lex_files(files: [String]) -> List<Tok> ! Error {
+    mut out = List<Tok>()
+    mut last_file = ""
+    mut last_line = 1
+    for f in files {
+        let text = fs.read_text(f)?
+        let b = text.bytes()
+        mut p = 0
+        mut line = 1
+        mut nl = true
+        while p < b.len() {
+            let c = b[p]
+            if c == ' ' || c == '\t' || c == '\r' {
+                p += 1
+            } else if c == '\n' {
+                line += 1
+                nl = true
+                p += 1
+            } else if c == '/' && p + 1 < b.len() && b[p + 1] == '/' {
+                while p < b.len() && b[p] != '\n' { p += 1 }
+            } else if c == '0' && p + 1 < b.len() && (b[p + 1] == 'x' || b[p + 1] == 'X') {
+                let s = p
+                p += 2
+                while p < b.len() && is_hex(b[p]) { p += 1 }
+                out.push(Tok("num", str.from_utf8_lossy(b[s..p]), f, line, nl))
+                nl = false
+            } else if is_digit(c) {
+                let s = p
+                while p < b.len() && is_digit(b[p]) { p += 1 }
+                if p + 1 < b.len() && b[p] == '.' && is_digit(b[p + 1]) {
+                    p += 1
+                    while p < b.len() && is_digit(b[p]) { p += 1 }
+                    if p < b.len() && (b[p] == 'e' || b[p] == 'E') {
+                        p += 1
+                        if p < b.len() && (b[p] == '+' || b[p] == '-') { p += 1 }
+                        while p < b.len() && is_digit(b[p]) { p += 1 }
+                    }
+                }
+                out.push(Tok("num", str.from_utf8_lossy(b[s..p]), f, line, nl))
+                nl = false
+            } else if is_alpha(c) {
+                let s = p
+                p += 1
+                while p < b.len() && is_alnum(b[p]) { p += 1 }
+                out.push(Tok("id", str.from_utf8_lossy(b[s..p]), f, line, nl))
+                nl = false
+            } else if c == '"' {
+                let s = p
+                p += 1
+                while p < b.len() && b[p] != '"' {
+                    if b[p] == '\\' && p + 1 < b.len() { p += 2 } else { p += 1 }
+                }
+                if p >= b.len() { return Err(f"{f}:{line}: unterminated string") }
+                p += 1
+                out.push(Tok("str", str.from_utf8_lossy(b[s..p]), f, line, nl))
+                nl = false
+            } else {
+                let s = p
+                let c2 = if p + 1 < b.len() { b[p + 1] } else { 0 }
+                let c3 = if p + 2 < b.len() { b[p + 2] } else { 0 }
+                if (c == '.' && c2 == '.' && c3 == '=') || (c == '<' && c2 == '<' && c3 == '=') || (c == '>' && c2 == '>' && c3 == '=') {
+                    p += 3
+                } else if (c == '.' && c2 == '.') || (c == '-' && c2 == '>') || (c == '=' && c2 == '>')
+                    || (c == '=' && c2 == '=') || (c == '!' && c2 == '=') || (c == '<' && c2 == '=')
+                    || (c == '>' && c2 == '=') || (c == '&' && c2 == '&') || (c == '|' && c2 == '|')
+                    || (c == '<' && c2 == '<') || (c == '>' && c2 == '>')
+                    || ((c == '-' || c == '+' || c == '*' || c == '/' || c == '%' || c == '&' || c == '^') && c2 == '=') {
+                    p += 2
+                } else if ".-+*/%&^~!<>=(){}[],.:;".bytes().contains(c) {
+                    p += 1
+                } else {
+                    return Err(f"{f}:{line}: unexpected character '{str.from_utf8_lossy(b[p..p + 1])}'")
+                }
+                out.push(Tok("op", str.from_utf8_lossy(b[s..p]), f, line, nl))
+                nl = false
+            }
+        }
+        last_file = f
+        last_line = line
+    }
+    out.push(Tok("eof", "", last_file, last_line, true))
+    Ok(out)
+}
+
+fn octal3(v: u8) -> String {
+    let x = int(v)
+    let d0 = (x / 64) % 8
+    let d1 = (x / 8) % 8
+    let d2 = x % 8
+    f"\\{d0}{d1}{d2}"
+}
+
+fn encode_c_str(raw: str) -> String {
+    let inner = raw[1..raw.len() - 1].replace("\\\"", "\"")
+    let b = inner.bytes()
+    mut out = String.with_capacity(b.len() * 4)
+    for x in b { out += octal3(x) }
+    f"R_STR(\"{out}\", {b.len()})"
+}
+
+fn decode_rstr_octal(arg0: str) -> String {
+    let Some(rest) = arg0.strip_prefix("R_STR(\"") else { return "" }
+    let Some((oct, _)) = rest.split_once("\", ") else { return "" }
+    let b = oct.bytes()
+    mut bytes = List<u8>()
+    mut i = 0
+    while i + 3 < b.len() {
+        if b[i] == '\\' {
+            let v = (int(b[i + 1]) - 48) * 64 + (int(b[i + 2]) - 48) * 8 + (int(b[i + 3]) - 48)
+            bytes.push(u8.wrapping(v))
+            i += 4
+        } else {
+            i += 1
+        }
+    }
+    str.from_utf8_lossy(bytes)
+}
+
+fn extract_ext_id(w: str) -> String {
+    let b = w.bytes()
+    mut i = 0
+    while i + 6 < b.len() {
+        if b[i] == '0' && b[i + 1] == 'x' && b[i + 2] == '0' {
+            mut k = i + 3
+            if k < b.len() && (b[k] == 'b' || b[k] == 'B') {
+                k += 1
+            } else {
+                i += 1
+                continue
+            }
+            if k + 5 < b.len() && (b[k] == 'a' || b[k] == 'A') && (b[k + 1] == 'd' || b[k + 1] == 'D') {
+                let id = str.from_utf8_lossy(b[k + 2..k + 6])
+                if id.bytes().all(is_hex) { return id.to_lowercase() }
+            }
+        } else if b[i] == '0' && b[i + 1] == 'x' && i + 8 < b.len()
+            && (b[i + 2] == 'b' || b[i + 2] == 'B')
+            && (b[i + 3] == 'a' || b[i + 3] == 'A')
+            && (b[i + 4] == 'd' || b[i + 4] == 'D') {
+            let id = str.from_utf8_lossy(b[i + 5..i + 9])
+            if id.bytes().all(is_hex) { return id.to_lowercase() }
+        }
+        i += 1
+    }
+    ""
+}
+
+fn has_f_call(v: str) -> bool {
+    let b = v.bytes()
+    mut i = 0
+    while i + 2 < b.len() {
+        let prev_ok = i == 0 || !is_alnum(b[i - 1])
+        if prev_ok && b[i] == 'f' && b[i + 1] == '_' {
+            mut k = i + 2
+            while k < b.len() && is_alnum(b[k]) { k += 1 }
+            if k > i + 2 && k < b.len() && b[k] == '(' { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+fn split_at(e: str) -> (str, str)? {
+    if !e.starts_with("R_AT(") || !e.ends_with(")") { return None }
+    let b = e.bytes()
+    mut depth = 0
+    mut comma = 0
+    mut quote = false
+    for k in 0..b.len() {
+        let c = b[k]
+        if c == '"' { quote = !quote }
+        if quote { continue }
+        if c == '(' || c == '[' { depth += 1 }
+        else if c == ')' || c == ']' { depth -= 1 }
+        else if c == ',' && depth == 1 { comma = k }
+        if depth == 0 && k > 4 && k < b.len() - 1 { return None }
+    }
+    if comma == 0 { return None }
+    Some((e[5..comma], e[comma + 1..e.len() - 1]))
+}
+
+fn is_builtin_fn(n: str) -> bool {
+    match n {
+        "len" | "i64_buf" | "u8_buf" | "f64_buf" | "buf_copy" | "int" | "float" | "assert" => true
+        _ => n.starts_with("io_")
+    }
+}
+
+struct Parser {
+    t: List<Tok>,
+    i: int,
+    names: Set<String>,
+    structs: List<(String, List<String>)>,
+    protos: List<String>,
+    bodies: List<String>,
+    main_stmts: List<String>,
+}
+
+impl Parser {
+    fn cur(self) -> Tok { self.t[self.i] }
+    fn at(self, v: str) -> bool { let c = self.cur(); c.v == v && c.k != "str" }
+    fn fail(self, m: str) -> Error { let c = self.cur(); Error(f"{c.f}:{c.l}: {m}, found '{c.v}'", Format) }
+    fn eat(mut self, v: str) ! Error {
+        if !self.at(v) { return Err(self.fail(f"expected '{v}'")) }
+        self.i += 1
+
+    }
+    fn opt(mut self, v: str) -> bool {
+        if self.at(v) { self.i += 1; true } else { false }
+    }
+    fn ident(mut self) -> String ! Error {
+        let c = self.cur()
+        if c.k != "id" { return Err(self.fail("expected a name")) }
+        self.i += 1
+        Ok(c.v)
+    }
+    fn ty(mut self) -> String ! Error {
+        let n = self.ident()?
+        Ok(basic_type(n) ?? f"s_{n}*")
+    }
+    fn line_dir(self) -> String {
+        let c = self.cur()
+        f"\n#line {c.l} \"{c.f}\"\n"
+    }
+    fn program(mut self) ! Error {
+        for j in 0..self.t.len() {
+            if self.t[j].v == "struct" && self.t[j].nl && j + 1 < self.t.len() {
+                self.names.insert(self.t[j + 1].v)
+            }
+        }
+        while self.cur().k != "eof" {
+            if self.opt("struct") { self.parse_struct()? }
+            else if self.opt("fn") { self.parse_fn()? }
+            else if self.opt(";") {}
+            else {
+                let ln = self.line_dir()
+                let e = self.expr(0)?
+                self.main_stmts.push(f"{ln}(void)({e});")
+            }
+        }
+
+    }
+    fn parse_struct(mut self) ! Error {
+        let n = self.ident()?
+        self.eat("{")?
+        mut fs = List<String>()
+        while !self.opt("}") {
+            let f = self.ident()?
+            self.eat(":")?
+            let ft = self.ty()?
+            fs.push(f"{ft} {f}_;")
+            self.opt(",")
+        }
+        self.structs.push((n, fs))
+
+    }
+    fn parse_fn(mut self) ! Error {
+        let ln = self.line_dir()
+        let n = self.ident()?
+        self.eat("(")?
+        mut ps = List<String>()
+        while !self.opt(")") {
+            self.opt("mut")
+            let p = self.ident()?
+            self.eat(":")?
+            let pt = self.ty()?
+            ps.push(f"{pt} {p}_")
+            self.opt(",")
+        }
+        let r = if self.opt("->") { self.ty()? } else { "int64_t" }
+        let params = if ps.is_empty() { "void" } else { ps.join(", ") }
+        let sig = f"static {r} f_{n}({params})"
+        self.protos.push(f"{sig};")
+        let tail = if r == "int64_t" || r == "double" { "return 0;" } else { "return (void*)0;" }
+        let body = self.block(tail)?
+        self.bodies.push(f"{ln}{sig}{body}")
+
+    }
+    fn block(mut self, tail: str = "") -> String ! Error {
+        self.eat("{")?
+        mut o = List<String>()
+        o.push("{")
+        while !self.opt("}") {
+            o.push(self.stmt()?)
+        }
+        Ok(f"{o.join(" ")} {tail}}}")
+    }
+    fn stmt(mut self) -> String ! Error {
+        if self.opt(";") { return Ok("") }
+        let ln = self.line_dir()
+        if self.at("let") || self.at("mut") {
+            self.i += 1
+            let n = self.ident()?
+            let ty_s = if self.opt(":") { self.ty()? } else { "__auto_type" }
+            self.eat("=")?
+            let v = self.expr(0)?
+            return Ok(f"{ln}{ty_s} {n}_ = {v}; (void){n}_;")
+        }
+        if self.opt("if") {
+            let cond = self.expr(0)?
+            mut o = f"{ln}if ({cond}) {self.block()?}"
+            while self.opt("else") {
+                if self.opt("if") {
+                    let c2 = self.expr(0)?
+                    o += f" else if ({c2}) {self.block()?}"
+                } else {
+                    o += f" else {self.block()?}"
+                    break
+                }
+            }
+            return Ok(o)
+        }
+        if self.opt("while") {
+            let cond = self.expr(0)?
+            return Ok(f"{ln}while ({cond}) {self.block()?}")
+        }
+        if self.opt("for") {
+            let n = self.ident()?
+            self.eat("in")?
+            mut a = ""
+            mut b = ""
+            if self.at("irange") {
+                self.i += 1
+                self.eat("(")?
+                a = self.expr(0)?
+                self.eat(",")?
+                b = self.expr(0)?
+                self.eat(")")?
+            } else {
+                a = self.expr(9)?
+                self.eat("..")?
+                b = self.expr(9)?
+            }
+            return Ok(f"{ln}for (int64_t {n}_ = {a}, {n}_end = {b}; {n}_ < {n}_end; {n}_++) {self.block()?}")
+        }
+        if self.opt("return") {
+            let c = self.cur()
+            if c.nl || c.v == "}" || c.v == ";" { return Ok(f"{ln}return 0;") }
+            return Ok(f"{ln}return {self.expr(0)?};")
+        }
+        if self.opt("break") { return Ok(f"{ln}break;") }
+        if self.opt("continue") { return Ok(f"{ln}continue;") }
+        let e = self.expr(0)?
+        if self.cur().k == "op" && is_assign_op(self.cur().v) {
+            let op = self.cur().v
+            self.i += 1
+            let v = self.expr(0)?
+            if has_f_call(v) {
+                if let Some((buf, idx)) = split_at(e) {
+                    return Ok(f"{ln}{{ __auto_type r_b = {buf}; int64_t r_i = {idx}; __auto_type r_v = {v}; if (r_b != {buf}) r_stop(__FILE__, __LINE__, \"the right side has replaced the buffer\", 0, 0); R_AT(r_b, r_i) {op} r_v; }}")
+                }
+            }
+            return Ok(f"{ln}{e} {op} {v};")
+        }
+        Ok(f"{ln}(void)({e});")
+    }
+    fn expr(mut self, lim: int) -> String ! Error {
+        mut a = self.unary()?
+        loop {
+            let c = self.cur()
+            let p = if c.k == "op" { prec_of(c.v) } else { 0 }
+            if p == 0 || p <= lim || (c.nl && (c.v == "-" || c.v == "&" || c.v == "*" || c.v == "<")) {
+                return Ok(a)
+            }
+            self.i += 1
+            let b = self.expr(p)?
+            a = match c.v {
+                "<<" => f"R_SHL({a}, {b})"
+                ">>" => f"R_SHR({a}, {b})"
+                "+" => f"R_ADD({a}, {b})"
+                "-" => f"R_SUB({a}, {b})"
+                "*" => f"R_MUL({a}, {b})"
+                "/" => f"R_DIV({a}, {b})"
+                "%" => f"R_REM({a}, {b})"
+                _ => f"({a} {c.v} {b})"
+            }
+        }
+    }
+    fn unary(mut self) -> String ! Error {
+        if self.opt("-") { return Ok(f"R_SUB(0, {self.unary()?})") }
+        if self.opt("!") { return Ok(f"(!{self.unary()?})") }
+        if self.opt("~") { return Ok(f"(~{self.unary()?})") }
+        let p = self.prim()?
+        self.post(p)
+    }
+    fn args(mut self) -> List<String> ! Error {
+        self.eat("(")?
+        mut a = List<String>()
+        while !self.opt(")") {
+            a.push(self.expr(0)?)
+            self.opt(",")
+        }
+        Ok(a)
+    }
+    fn prim(mut self) -> String ! Error {
+        let c = self.cur()
+        self.i += 1
+        if c.k == "num" {
+            return Ok(if c.v.contains(".") { c.v } else { f"{c.v}LL" })
+        }
+        if c.k == "str" {
+            return Ok(encode_c_str(c.v))
+        }
+        if c.v == "(" {
+            let e = self.expr(0)?
+            self.eat(")")?
+            return Ok(f"({e})")
+        }
+        if c.v == "if" {
+            let q = self.expr(0)?
+            self.eat("{")?
+            let a = self.expr(0)?
+            self.eat("}")?
+            self.eat("else")?
+            if self.at("if") {
+                return Ok(f"({q} ? {a} : {self.prim()?})")
+            }
+            self.eat("{")?
+            let b = self.expr(0)?
+            self.eat("}")?
+            return Ok(f"({q} ? {a} : {b})")
+        }
+        if c.v == "true" { return Ok("1LL") }
+        if c.v == "false" { return Ok("0LL") }
+        if c.k != "id" {
+            self.i -= 1
+            return Err(self.fail("expected an expression"))
+        }
+        if self.at("{") && self.names.contains(c.v) {
+            self.i += 1
+            mut o = List<String>()
+            while !self.opt("}") {
+                let f = self.ident()?
+                self.eat(":")?
+                o.push(f"p->{f}_ = {self.expr(0)?};")
+                self.opt(",")
+            }
+            return Ok(f"({{ s_{c.v}* p = r_new(sizeof(s_{c.v})); {o.join(" ")} p; }})")
+        }
+        if self.at("(") {
+            let a = self.args()?
+            if c.v == "asm" {
+                let w = decode_rstr_octal(a[0])
+                let id = extract_ext_id(w)
+                if id.is_empty() { return Err(Error(f"bad asm stub: {w}", Format)) }
+                mut casted = List<String>()
+                for k in 1..a.len() { casted.push(f"(int64_t)({a[k]})") }
+                return Ok(f"rt_ext_{id}({casted.join(", ")})")
+            }
+            if is_builtin_fn(c.v) {
+                return Ok(f"b_{c.v}({a.join(", ")})")
+            }
+            return Ok(f"f_{c.v}({a.join(", ")})")
+        }
+        Ok(f"{c.v}_")
+    }
+    fn post(mut self, start_e: str) -> String ! Error {
+        mut e: String = start_e
+        loop {
+            if self.opt(".") {
+                e = f"{e}->{self.ident()?}_"
+            } else if self.at("[") && !self.cur().nl {
+                self.i += 1
+                let idx = self.expr(0)?
+                self.eat("]")?
+                e = f"R_AT({e}, {idx})"
+            } else {
+                return Ok(e)
+            }
+        }
+    }
+}
+
+fn collect_ext_ids(bodies: [String]) -> List<String> {
+    mut used = Set<String>()
+    for body in bodies {
+        let b = body.bytes()
+        mut i = 0
+        while i + 12 < b.len() {
+            if b[i] == 'r' && b[i + 1] == 't' && b[i + 2] == '_' && b[i + 3] == 'e'
+                && b[i + 4] == 'x' && b[i + 5] == 't' && b[i + 6] == '_' && b[i + 11] == '(' {
+                let id = str.from_utf8_lossy(b[i + 7..i + 11])
+                if id.bytes().all(is_hex) { used.insert(id) }
+            }
+            i += 1
+        }
+    }
+    mut out = List<String>()
+    for x in used { out.push(x) }
+    out.sort()
+    out
+}
+
+fn preamble() -> String {
+    let part1 = """// made by tools/sub2c.rush
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+typedef struct { int64_t* d; int64_t n, es; } RI64;
+typedef struct { uint8_t* d; int64_t n, es; } RU8;
+typedef struct { double* d; int64_t n, es; } RF64;
+typedef struct { int64_t n; const uint8_t* d; } RStr;
+static int r_argc; static char** r_argv;
+static __attribute__((noreturn, noinline)) void r_stop(const char* f, int l, const char* m, int64_t a, int64_t b) {
+    fflush(stdout); fprintf(stderr, "%s:%d: %s (%lld, %lld)\\n", f, l, m, (long long)a, (long long)b); abort(); }
+static void* r_new(size_t n) { void* p = calloc(1, n); if (!p) abort(); return p; }
+#define R_STR(s, l) ({ static const RStr s_ = { l, (const uint8_t*)(s) }; &s_; })
+static inline int64_t* r_ai(RI64* b, int64_t i, const char* f, int l) { if (!b) r_stop(f, l, "null buffer", 0, 0); if ((uint64_t)i >= (uint64_t)b->n) r_stop(f, l, "index out of range", i, b->n); return &b->d[i]; }
+static inline uint8_t* r_au(RU8* b, int64_t i, const char* f, int l) { if (!b) r_stop(f, l, "null buffer", 0, 0); if ((uint64_t)i >= (uint64_t)b->n) r_stop(f, l, "index out of range", i, b->n); return &b->d[i]; }
+static inline double* r_af(RF64* b, int64_t i, const char* f, int l) { if ((uint64_t)i >= (uint64_t)b->n) r_stop(f, l, "index out of range", i, b->n); return &b->d[i]; }
+static inline const uint8_t* r_as(const RStr* b, int64_t i, const char* f, int l) { if ((uint64_t)i >= (uint64_t)b->n) r_stop(f, l, "index out of range of a string", i, b->n); return &b->d[i]; }
+#define R_AT(b, i) (*_Generic((b), RI64*: r_ai, RU8*: r_au, RF64*: r_af, const RStr*: r_as)(b, i, __FILE__, __LINE__))
+#define R_WRAP(op, a, b) _Generic((a) op (b), double: (a) op (b), default: (int64_t)((uint64_t)(a) op (uint64_t)(b)))
+#ifdef R_TELL
+static void r_tell(const char* what, const char* f, int l) { static struct { const char* f; int l; } seen[4096]; static int n;
+  for (int i = 0; i < n; i++) if (seen[i].l == l && seen[i].f == f) return;
+  if (n < 4096) { seen[n].f = f; seen[n++].l = l; } fprintf(stderr, "WRAPS %s:%d %s\\n", f, l, what); }
+static inline int64_t r_see_add(int64_t a, int64_t b, const char* f, int l) { int64_t r; if (__builtin_add_overflow(a, b, &r)) r_tell("add", f, l); return r; }
+static inline int64_t r_see_sub(int64_t a, int64_t b, const char* f, int l) { int64_t r; if (__builtin_sub_overflow(a, b, &r)) r_tell("sub", f, l); return r; }
+static inline int64_t r_see_mul(int64_t a, int64_t b, const char* f, int l) { int64_t r; if (__builtin_mul_overflow(a, b, &r)) r_tell("mul", f, l); return r; }
+static inline int64_t r_wide(int64_t n, const char* f, int l) { if (n & ~63LL) r_tell("shift", f, l); return n & 63; }
+#define R_SEE(op, w, a, b) _Generic((a) op (b), double: (a) op (b), default: r_see_##w((int64_t)(a), (int64_t)(b), __FILE__, __LINE__))
+#define R_ADD(a, b) R_SEE(+, add, a, b)
+#define R_SUB(a, b) R_SEE(-, sub, a, b)
+#define R_MUL(a, b) R_SEE(*, mul, a, b)
+#define R_WIDE(b) r_wide(b, __FILE__, __LINE__)
+#define R_SHL(a, b) ((int64_t)((uint64_t)(int64_t)(a) << R_WIDE(b)))
+#define R_SHR(a, b) ((int64_t)(a) >> R_WIDE(b))
+#else
+#define R_ADD(a, b) R_WRAP(+, a, b)
+#define R_SUB(a, b) R_WRAP(-, a, b)
+#define R_MUL(a, b) R_WRAP(*, a, b)
+#define R_SHL(a, b) ((int64_t)((uint64_t)(int64_t)(a) << ((b) & 63)))
+#define R_SHR(a, b) ((int64_t)(a) >> ((b) & 63))
+#endif
+static inline int64_t r_div(int64_t a, int64_t b, const char* f, int l) { if (!b) r_stop(f, l, "division by zero", a, b); return b == -1 ? (int64_t)(0 - (uint64_t)a) : a / b; }
+static inline int64_t r_rem(int64_t a, int64_t b, const char* f, int l) { if (!b) r_stop(f, l, "division by zero", a, b); return b == -1 ? 0 : a % b; }
+#define R_DIV(a, b) r_div(a, b, __FILE__, __LINE__)
+#define R_REM(a, b) r_rem(a, b, __FILE__, __LINE__)
+static RI64* b_i64_buf(int64_t n) { RI64* b = r_new(sizeof *b); b->d = calloc(n > 0 ? n : 1, 8); b->n = n; b->es = 8; return b; }
+static RU8* b_u8_buf(int64_t n) { RU8* b = r_new(sizeof *b); b->d = calloc(n > 0 ? n : 1, 1); b->n = n; b->es = 1; return b; }
+static RF64* b_f64_buf(int64_t n) { RF64* b = r_new(sizeof *b); b->d = calloc(n > 0 ? n : 1, 8); b->n = n; b->es = 8; return b; }
+#define b_len(X_) ((X_)->n)
+#define b_int(x) ((int64_t)(x))
+#define b_float(x) ((double)(x))
+#define b_assert(c, m) do_assert(!!(c), m, __FILE__, __LINE__)
+static int64_t do_assert(int c, const RStr* m, const char* f, int l) { if (!c) { fflush(stdout); fprintf(stderr, "%s:%d: assertion failed: %.*s\\n", f, l, (int)m->n, m->d); exit(1); } return 0; }
+#define b_buf_copy(D_, I_, S_, J_, N_) r_copy((D_)->d, (D_)->n, I_, (S_)->d, (S_)->n, J_, N_, sizeof *(D_)->d, __FILE__, __LINE__)
+static int64_t r_copy(void* d, int64_t dn, int64_t di, void* s, int64_t sn, int64_t si, int64_t n, int64_t es, const char* f, int l) {
+    if (di < 0 || si < 0 || n < 0 || di + n > dn || si + n > sn) r_stop(f, l, "copy out of range", di + n, dn);
+    memmove((char*)d + di * es, (char*)s + si * es, n * es); return n; }
+static int64_t b_io_argc(void) { return r_argc - 1; }
+static const RStr* b_io_arg(int64_t i) { RStr* s = r_new(sizeof *s); const char* a = i + 1 < r_argc ? r_argv[i + 1] : ""; s->n = strlen(a); s->d = (const uint8_t*)a; return s; }
+static char* r_c(const RStr* s) { char* p = r_new(s->n + 1); memcpy(p, s->d, s->n); return p; }
+static int64_t b_io_open(const RStr* p, int64_t mode) { return open(r_c(p), mode == 0 ? O_RDONLY : O_RDWR | O_CREAT, 0644); }
+static int64_t b_io_close(int64_t fd) { return close((int)fd); }
+static int64_t b_io_truncate(int64_t fd, int64_t n) { return ftruncate((int)fd, n); }
+static int64_t b_io_read(int64_t fd, RU8* b, int64_t at, int64_t n) { if (at + n > b->n) n = b->n - at; return read((int)fd, b->d + at, n); }
+static int64_t b_io_write(int64_t fd, RU8* b, int64_t at, int64_t n) { if (at + n > b->n) n = b->n - at; return write((int)fd, b->d + at, n); }
+extern int64_t rt_ext_0001(int64_t);
+"""
+    part1
+}
+
+fn unstatic(t: str) -> String {
+    if let Some(rest) = t.strip_prefix("static ") { return rest }
+    if let Some((a, b)) = t.split_once("\nstatic ") { return f"{a}\n{b}" }
+    t
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 {
+        eprint("usage: sub2c.rush OUT.c FILE.r...")
+        exit(2)
+    }
+    let out_path = args[0]
+    mut files = List<String>()
+    for k in 1..args.len() { files.push(args[k]) }
+    let parts = int.parse(env.get("PARTS") ?? "1") ?? 1
+    let toks = lex_files(files)?
+    mut names = Set<String>()
+    for n in ["int", "bool", "float", "str", "i64_buf", "u8_buf", "f64_buf"] { names.insert(n) }
+    mut p = Parser(toks, 0, names, List<(String, List<String>)>(), List<String>(), List<String>(), List<String>())
+    p.program()?
+
+    let ids = collect_ext_ids(p.bodies)
+    mut ext_decls = ""
+    for id in ids { ext_decls += f"extern int64_t rt_ext_{id}(int64_t, int64_t);\n" }
+    let pre = preamble().replace("extern int64_t rt_ext_0001(int64_t);\n", ext_decls)
+
+    mut head = ""
+    for (sn, _) in p.structs { head += f"typedef struct s_{sn} s_{sn};\n" }
+    for (sn, fs) in p.structs { head += f"struct s_{sn} {{ {fs.join(" ")} }};\n" }
+
+    mut mstmts = List<String>()
+    for s in p.main_stmts {
+        mstmts.push(s.replace("(void)(f_main())", "int64_t rc = f_main(); fflush(stdout); return (int)rc"))
+    }
+    let main_fn = f"\nint main(int c, char** v) {{ r_argc = c; r_argv = v; setvbuf(stdout, 0, _IOFBF, 1 << 16);{mstmts.join("")}\nreturn 0; }}\n"
+
+    mut total_len = 0
+    for b in p.bodies { total_len += b.len() }
+    let chunk_size = total_len / parts + 1
+    mut groups = List<List<String>>()
+    for _ in 0..parts { groups.push(List<String>()) }
+    mut acc = 0
+    for b in p.bodies {
+        let g = (acc / chunk_size).min(parts - 1)
+        groups[g].push(b)
+        acc += b.len()
+    }
+    mut protos_out = List<String>()
+    for pr in p.protos {
+        protos_out.push(if parts > 1 { unstatic(pr) } else { pr })
+    }
+    let protos_s = protos_out.join("\n")
+
+    for k in 0..parts {
+        let here = if parts == 1 {
+            pre
+        } else if k == 0 {
+            pre.replace("static int r_argc; static char** r_argv;", "int r_argc; char** r_argv;")
+        } else {
+            pre.replace("static int r_argc; static char** r_argv;", "extern int r_argc; extern char** r_argv;")
+        }
+        mut g_out = List<String>()
+        for b in groups[k] {
+            g_out.push(if parts > 1 { unstatic(b) } else { b })
+        }
+        let target = if parts == 1 { out_path } else { f"{out_path}.{k}.c" }
+        let body = f"{here}{head}{protos_s}\n{g_out.join("\n")}{if k == 0 { main_fn } else { "" }}"
+        fs.write_text(target, body)?
+    }
+
+}

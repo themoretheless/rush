@@ -1,0 +1,131 @@
+//! std.rush [lower | std/MODULE...]: the checker reads every signature and every body of the library.
+//! With -p the prover looks at what functions of the library promise. Compares counts with tests/std.txt.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_file(path.join(d, "tests/std.txt")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let raw_rush = env.get("RUSH") ?? "build/rush"
+    let rush = if path.is_absolute(raw_rush) { raw_rush } else { path.join(root, raw_rush) }
+    if !fs.is_file(rush) {
+        print("std: no compiler at build/rush, tools/make.rush rush makes it")
+        exit(1)
+    }
+    let tmp = fs.temp_dir()?
+    let std_copy = path.join(tmp, "std")
+    let mr = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "library-folder", std_copy], dir: root, check: false)?
+    if mr.status != 0 {
+        eprint(mr.stdout + mr.stderr, end: "")
+        _ = fs.remove(tmp, all: true)
+        exit(1)
+    }
+    let r = proc.run(rush, ["check", "--library", "--all", "-p", "--std", std_copy], dir: root, check: false)?
+    let out = r.stdout
+    let err = r.stderr
+    if r.status > 1 || !err.is_empty() || (r.status == 1 && out.is_empty()) {
+        print(f"FAILED the compiler ends with {r.status}")
+        let el = err.split('\n')
+        for i in 0..el.len().min(5) { print(el[i]) }
+        print("std: 0 passed, 1 failed")
+        _ = fs.remove(tmp, all: true)
+        exit(1)
+    }
+    let args = env.args()
+    if !args.is_empty() && args[0].starts_with("std/") {
+        for m in args {
+            let prefix = f"{m}:"
+            for l in out.split('\n') {
+                if l.starts_with(prefix) { print(l) }
+            }
+        }
+        _ = fs.remove(tmp, all: true)
+        return
+    }
+    mut out_lines = List<String>()
+    if !out.is_empty() {
+        for l in out.trim_end().split('\n') { out_lines.push(l) }
+    }
+    if out_lines.len() >= 1000 {
+        print("the checker keeps 1000 messages: there may be more")
+    }
+
+    let std_dir = path.join(root, "std")
+    let root_prefix = if root.ends_with("/") { root } else { root + "/" }
+    mut files = List<String>()
+    for e in fs.walk(std_dir, skip: [])? {
+        if !e.is_dir && e.name.ends_with(".rush") {
+            files.push(e.path.strip_prefix(root_prefix) ?? e.path)
+        }
+    }
+    files.sort()
+
+    mut most = Map<String, int>()
+    mut owner = Map<String, String>()
+    mut header = String()
+    let txt_path = path.join(root, "tests/std.txt")
+    for l in fs.read_text(txt_path)?.split('\n') {
+        if l.starts_with("#") {
+            header += l + "\n"
+        } else {
+            mut ws = List<String>()
+            for w in l.split_whitespace() { ws.push(w) }
+            if ws.len() >= 3 {
+                most[ws[0]] = int.parse(ws[1]) ?? 0
+                owner[ws[0]] = ws[2]
+            }
+        }
+    }
+
+    mut count = Map<String, int>()
+    mut first = Map<String, String>()
+    for l in out_lines {
+        if l.is_empty() { continue }
+        match l.find(':') {
+            Some(i) => {
+                let f = l[..i]
+                if !first.contains(f) { first[f] = l[i + 1..] }
+                count[f] = (count.get(f) ?? 0) + 1
+            }
+            None => {}
+        }
+    }
+
+    mut table = header
+    mut bad = 0
+    mut total = 0
+    for f in files {
+        let c = count.get(f) ?? 0
+        let m = most.get(f) ?? 0
+        let o = owner.get(f) ?? "nobody"
+        total += c
+        let word = if c > m { bad += 1; "FAILED" } else { "open  " }
+        if c > 0 {
+            let msg = first.get(f) ?? ""
+            let cut = if msg.len() > 150 { msg[..150] } else { msg }
+            print(f"{word} {f:<24} {c:>4} of {m:>4}  {o:<6} {cut}")
+        }
+        let keep = if c < m { c } else { m }
+        table += f"{f} {keep} {o}\n"
+    }
+    print(f"std: {files.len() - bad} passed, {bad} failed, {total} mistakes in all")
+    if !args.is_empty() && args[0] == "lower" {
+        fs.write_text(txt_path, table)?
+    }
+    _ = fs.remove(tmp, all: true)
+    if bad > 0 { exit(1) }
+}

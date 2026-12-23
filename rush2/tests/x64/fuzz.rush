@@ -1,0 +1,143 @@
+//! Random programs of tools/rirgen.rush as x86-64 code against the interpreter.
+//! usage: tests/x64/fuzz.rush FIRST COUNT [--dbg] [--levels raw,0,1] [options of rirgen.rush]    what differs stays in build/x64fuzz
+
+const SIZE = 60
+
+fn shell_quote(s: str) -> String {
+    "'" + s.replace("'", "'\\''") + "'"
+}
+
+fn pack_files(root: str, tool: str, files: [String], level: str) -> Map<String, String> ! Error {
+    let ppath = path.join(root, f"build/x64_{level}_{(time.now() - Instant.from_unix(0.0)).as_nanos()}.pack")
+    mut cmd = f"{shell_quote(tool)} pack {shell_quote(level)}"
+    for f in files { cmd += " " + shell_quote(f) }
+    cmd += f" > {shell_quote(ppath)}"
+    let pr = proc.run("sh", ["-c", cmd], timeout: Duration.from_secs(100), check: false)?
+    if pr.status != 0 {
+        if fs.exists(ppath) { _ = fs.remove(ppath) }
+        if files.len() == 1 {
+            mut m = Map<String, String>()
+            m[files[0]] = f"compiler: {pr.status} {pr.stderr}"
+            return Ok(m)
+        }
+        let k = files.len() / 2
+        mut left = List<String>()
+        mut right = List<String>()
+        for i in 0..k { left.push(files[i]) }
+        for i in k..files.len() { right.push(files[i]) }
+        mut res = pack_files(root, tool, left, level)?
+        for (key, val) in pack_files(root, tool, right, level)? { res[key] = val }
+        return Ok(res)
+    }
+    let loader = path.join(root, "build/x64_loader")
+    let lr = proc.run("arch", ["-x86_64", loader, ppath], timeout: Duration.from_secs(100), check: false)?
+    if fs.exists(ppath) { _ = fs.remove(ppath) }
+    mut res = Map<String, String>()
+    mut cur_name = ""
+    mut cur_lines = List<String>()
+    mut have = false
+    for l in lr.stdout.split('\n') {
+        if l.starts_with("== ") {
+            if have {
+                while !cur_lines.is_empty() && cur_lines[^1].is_empty() { _ = cur_lines.pop() }
+                res[cur_name] = cur_lines.join("\n")
+            }
+            cur_name = l[3..]
+            cur_lines = List<String>()
+            have = true
+        } else if have {
+            cur_lines.push(l)
+        }
+    }
+    if have {
+        while !cur_lines.is_empty() && cur_lines[^1].is_empty() { _ = cur_lines.pop() }
+        res[cur_name] = cur_lines.join("\n")
+    }
+    Ok(res)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 {
+        eprint("usage: tests/x64/fuzz.rush FIRST COUNT [--dbg] [--levels raw,0,1] [options of rirgen.rush]")
+        exit(2)
+    }
+    let root = env.current_dir()
+    let first = int.parse(args[0])?
+    let count = int.parse(args[1])?
+    mut tool = path.join(root, "build/tool_x64")
+    mut levels: List<str> = ["raw", "0", "1"]
+    mut extra = List<str>()
+    mut i = 2
+    while i < args.len() {
+        if args[i] == "--dbg" {
+            tool += ".dbg"
+            i += 1
+        } else if args[i] == "--levels" && i + 1 < args.len() {
+            levels = args[i + 1].split(',').collect()
+            i += 2
+        } else {
+            extra.push(args[i])
+            i += 1
+        }
+    }
+    let folder = path.join(root, "build/x64fuzz")
+    fs.create_dir(folder)?
+    let re_trap = Regex.new("trap site .*")?
+    let interp = path.join(root, "build/interp")
+    let rirgen = path.join(root, "tools/rirgen.rush")
+
+    mut wrong = 0
+    mut traps = 0
+    mut lines_total = 0
+    mut at = first
+    while at < first + count {
+        let n = SIZE.min(first + count - at)
+        mut gargs: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", rirgen, f"{at}", "--count", f"{n}", "--dir", folder]
+        for o in extra { gargs.push(o) }
+        let gr = proc.run(path.join(root, "build/rush"), gargs, check: false)?
+        if gr.status != 0 { return Err(Error(f"rirgen failed: {gr.stderr}", Status(gr.status))) }
+        mut files = List<String>()
+        for k in at..(at + n) { files.push(path.join(folder, f"{k}.rir")) }
+
+        mut want = Map<String, String>()
+        for f in files {
+            let r = proc.run(interp, ["run", f, "--strict"], timeout: Duration.from_secs(100), check: false)?
+            let norm = re_trap.replace_all(r.stdout + r.stderr + f"exit {r.status}", "trap")
+            want[f] = norm
+            if norm.contains("trap\n") { traps += 1 }
+            for ch in norm.bytes() {
+                if ch == '\n' { lines_total += 1 }
+            }
+        }
+        mut bad = Set<String>()
+        for level in levels {
+            let got = pack_files(root, tool, files, level)?
+            for (f, raw_t) in got {
+                let t = re_trap.replace_all(raw_t, "trap")
+                let w = want.get(f) ?? ""
+                if t == w { continue }
+                bad.insert(f)
+                wrong += 1
+                if wrong <= 12 {
+                    let a = t.split('\n').collect()
+                    let b = w.split('\n').collect()
+                    let mn = a.len().min(b.len())
+                    mut k = mn
+                    for j in 0..mn {
+                        if a[j] != b[j] { k = j; break }
+                    }
+                    let gs = if k + 2 <= a.len() { f"[{a[k]}, {a[k + 1]}]" } else if k < a.len() { f"[{a[k]}]" } else { "[]" }
+                    let ws = if k + 2 <= b.len() { f"[{b[k]}, {b[k + 1]}]" } else if k < b.len() { f"[{b[k]}]" } else { "[]" }
+                    print(f"DIFFERS {level} {path.file_name(f)} line {k + 1}: got {gs}, want {ws}")
+                }
+            }
+        }
+        for f in files {
+            if !bad.contains(f) && fs.exists(f) { _ = fs.remove(f) }
+        }
+        at += SIZE
+    }
+    print(f"x64 random programs from {first}: {count * levels.len() - wrong} passed, {wrong} failed; {traps} trap, {lines_total} lines of output")
+    if wrong != 0 { exit(1) }
+}

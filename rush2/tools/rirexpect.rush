@@ -1,0 +1,126 @@
+//! Development aid: writes the expected outcome into RIR tests, once the interpreter and clang agree about it.
+//! usage: rirexpect.rush FILE.rir...
+//!
+//! The program runs in build/interp, there also in the strict mode, and as C made by tools/rir2c.rush. When all three print the
+//! same, the lines "; out:", "; expect:" and "; trap:" are put behind the first comments of the file, in the place of old ones
+//! ("; trap: any" stays).
+//! Comments between the lines "; out:" are lost. A program that needs `stack` cannot run as C.
+
+fn find_root() -> String {
+    let cwd = env.current_dir()
+    if fs.is_file(path.join(cwd, "build/interp")) { return cwd }
+    let parent = path.parent(cwd)
+    if fs.is_file(path.join(parent, "build/interp")) { return parent }
+    cwd
+}
+
+fn run_cmd(program: str, args: [str]) -> String ! Error {
+    let r = proc.run(program, args, timeout: Duration.from_secs(30), check: false)?
+    Ok(f"{r.stdout}{r.stderr}exit {r.status}\n")
+}
+
+fn through_clang(root: str, text: str) -> String ! Error {
+    let d = fs.temp_dir()?
+    let rir_path = path.join(d, "a.rir")
+    let c_path = path.join(d, "a.c")
+    let bin_path = path.join(d, "a")
+    fs.write_text(rir_path, text)?
+    let rush = path.join(root, "build/rush")
+    let rir2c = path.join(root, "tools/rir2c.rush")
+    let cr = proc.run(rush, ["--allow", "fs.read", rir2c, rir_path], timeout: Duration.from_secs(30), check: true)?
+    fs.write_text(c_path, cr.stdout)?
+    let _ = proc.run(
+        "clang",
+        ["-std=gnu2x", "-O0", "-ffp-contract=off", "-mcpu=apple-m4", "-Wno-everything", c_path, "-o", bin_path, "-lm"],
+        timeout: Duration.from_secs(30),
+        check: true,
+    )?
+    run_cmd(bin_path, [])
+}
+
+fn needs_stack(text: str) -> bool {
+    for line in text.lines() {
+        if line.starts_with("; needs:") && line.contains("stack") { return true }
+    }
+    false
+}
+
+fn outcome(root: str, file_path: str, text: str) -> List<String>? ! Error {
+    let interp = path.join(root, "build/interp")
+    mut results = List<String>()
+    results.push(run_cmd(interp, ["run", file_path])?)
+    results.push(run_cmd(interp, ["run", file_path, "--strict"])?)
+    if !needs_stack(text) {
+        results.push(through_clang(root, text)?)
+    }
+    let first = results[0]
+    if first.ends_with("exit 0\n") && results.all(|r| r == first) {
+        mut out = List<String>()
+        for l in first.lines() { out.push(l) }
+        if !out.is_empty() { let _ = out.pop() }
+        return Ok(Some(out))
+    }
+    print(f"{file_path}: no agreement")
+    let names = ["interpreter", "strict", "clang"]
+    for i in 0..results.len() {
+        let r = results[i]
+        let preview = if r.len() > 500 {
+            let b = r.bytes()
+            mut end = 500
+            while end > 0 && (b[end] & 0xc0) == 0x80 { end -= 1 }
+            str.from_utf8_lossy(b[..end])
+        } else {
+            r
+        }
+        print(f"-- {names[i]}\n{preview}")
+    }
+    Ok(None)
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let args = env.args()
+    mut bad = 0
+    for file_path in args {
+        let raw = fs.read_text(file_path)?
+        let old_lines = raw.split("\n")
+        mut old_any = false
+        mut lines = List<String>()
+        for l in old_lines {
+            if l == "; trap: any" { old_any = true }
+            if !(l.starts_with("; out:") || l.starts_with("; expect:") || l.starts_with("; trap:")) {
+                lines.push(l)
+            }
+        }
+        let text = lines.join("\n")
+        let Some(got) = outcome(root, file_path, text)? else {
+            bad = 1
+            continue
+        }
+        if got.is_empty() {
+            bad = 1
+            continue
+        }
+        mut head = 0
+        for (i, l) in lines.enumerate() {
+            if !l.starts_with(";") { head = i; break }
+        }
+        let last = got[got.len() - 1]
+        let end = if last.starts_with("= ") {
+            f"; expect: {last[2..]}"
+        } else if last.starts_with("trap") && old_any {
+            "; trap: any"
+        } else {
+            let rest = if last.len() >= 5 { last[5..] } else { "" }
+            let clean = rest.strip_prefix("site ") ?? rest
+            f"; trap: {clean}"
+        }
+        mut out_lines = List<String>()
+        for i in 0..head { out_lines.push(lines[i]) }
+        for i in 0..got.len() - 1 { out_lines.push(f"; out: {got[i]}") }
+        out_lines.push(end)
+        for i in head..lines.len() { out_lines.push(lines[i]) }
+        fs.write_text(file_path, out_lines.join("\n"))?
+    }
+    exit(bad)
+}

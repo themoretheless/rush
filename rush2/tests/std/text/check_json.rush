@@ -1,0 +1,331 @@
+//! check_json.rush [COUNT] [SEED] — std/json.rush against an independent RFC 8259 parser/validator
+//! plus strict/typed struct decoding and error location (path, line, column) checks.
+
+fn parse_hex4(bs: [u8]) -> u32 ! Error {
+    mut v: u32 = 0
+    for b in bs {
+        let d: u32 = if b >= '0' && b <= '9' { u32(b - '0') } else if b >= 'a' && b <= 'f' { u32(b - 'a' + 10) } else if b >= 'A' && b <= 'F' { u32(b - 'A' + 10) } else { return Err(Error("bad hex")) }
+        v = (v << 4) | d
+    }
+    v
+}
+
+fn push_utf8_cp(mut out: List<u8>, cp: u32) ! Error {
+    if cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) { return Err(Error("bad cp")) }
+    if cp < 0x80 {
+        out.push(u8(cp))
+    } else if cp < 0x800 {
+        out.push(u8(0xc0 | (cp >> 6)))
+        out.push(u8(0x80 | (cp & 0x3f)))
+    } else if cp < 0x10000 {
+        out.push(u8(0xe0 | (cp >> 12)))
+        out.push(u8(0x80 | ((cp >> 6) & 0x3f)))
+        out.push(u8(0x80 | (cp & 0x3f)))
+    } else {
+        out.push(u8(0xf0 | (cp >> 18)))
+        out.push(u8(0x80 | ((cp >> 12) & 0x3f)))
+        out.push(u8(0x80 | ((cp >> 6) & 0x3f)))
+        out.push(u8(0x80 | (cp & 0x3f)))
+    }
+}
+
+struct JParser { bs: [u8], at: int = 0 }
+
+impl JParser {
+    fn skip_ws(mut self) {
+        while self.at < self.bs.len() {
+            let b = self.bs[self.at]
+            if b == ' ' || b == '\t' || b == '\n' || b == '\r' { self.at += 1 } else { break }
+        }
+    }
+    fn parse_str_raw(mut self) -> String ! Error {
+        if self.at >= self.bs.len() || self.bs[self.at] != '"' { return Err(Error("expected quote")) }
+        self.at += 1
+        mut out: List<u8> = []
+        while self.at < self.bs.len() {
+            let b = self.bs[self.at]
+            if b == '"' { self.at += 1; return Ok(str.from_utf8(out)?) }
+            if b < 0x20 { return Err(Error("control char")) }
+            if b == '\\' {
+                self.at += 1
+                if self.at >= self.bs.len() { return Err(Error("eof esc")) }
+                let e = self.bs[self.at]; self.at += 1
+                match e {
+                    '"' | '\\' | '/' => out.push(e)
+                    'b' => out.push(0x08)
+                    'f' => out.push(0x0c)
+                    'n' => out.push('\n')
+                    'r' => out.push('\r')
+                    't' => out.push('\t')
+                    'u' => {
+                        if self.at + 4 > self.bs.len() { return Err(Error("short u")) }
+                        let cp = parse_hex4(self.bs[self.at..self.at + 4])?
+                        self.at += 4
+                        let ch = if cp >= 0xd800 && cp <= 0xdbff {
+                            if self.at + 6 > self.bs.len() || self.bs[self.at] != '\\' || self.bs[self.at + 1] != 'u' { return Err(Error("lone surrogate")) }
+                            let lo = parse_hex4(self.bs[self.at + 2..self.at + 6])?
+                            if lo < 0xdc00 || lo > 0xdfff { return Err(Error("bad surrogate")) }
+                            self.at += 6
+                            0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00)
+                        } else if cp >= 0xdc00 && cp <= 0xdfff {
+                            return Err(Error("lone low surrogate"))
+                        } else {
+                            cp
+                        }
+                        push_utf8_cp(mut out, ch)?
+                    }
+                    _ => return Err(Error("bad escape"))
+                }
+            } else {
+                out.push(b)
+                self.at += 1
+            }
+        }
+        Err(Error("unclosed string"))
+    }
+    fn parse_num_raw(mut self) -> String ! Error {
+        let start = self.at
+        if self.at < self.bs.len() && self.bs[self.at] == '-' { self.at += 1 }
+        if self.at >= self.bs.len() { return Err(Error("empty num")) }
+        if self.bs[self.at] == '0' {
+            self.at += 1
+        } else if self.bs[self.at] >= '1' && self.bs[self.at] <= '9' {
+            while self.at < self.bs.len() && self.bs[self.at] >= '0' && self.bs[self.at] <= '9' { self.at += 1 }
+        } else {
+            return Err(Error("bad num"))
+        }
+        if self.at < self.bs.len() && self.bs[self.at] == '.' {
+            self.at += 1
+            if self.at >= self.bs.len() || self.bs[self.at] < '0' || self.bs[self.at] > '9' { return Err(Error("bad frac")) }
+            while self.at < self.bs.len() && self.bs[self.at] >= '0' && self.bs[self.at] <= '9' { self.at += 1 }
+        }
+        if self.at < self.bs.len() && (self.bs[self.at] == 'e' || self.bs[self.at] == 'E') {
+            self.at += 1
+            if self.at < self.bs.len() && (self.bs[self.at] == '+' || self.bs[self.at] == '-') { self.at += 1 }
+            if self.at >= self.bs.len() || self.bs[self.at] < '0' || self.bs[self.at] > '9' { return Err(Error("bad exp")) }
+            while self.at < self.bs.len() && self.bs[self.at] >= '0' && self.bs[self.at] <= '9' { self.at += 1 }
+        }
+        Ok(String.from(str.from_utf8(self.bs[start..self.at])?))
+    }
+    fn parse_val(mut self, depth: int) -> bool ! Error {
+        if depth >= 128 { return Err(Error("too deep")) }
+        self.skip_ws()
+        if self.at >= self.bs.len() { return Err(Error("eof")) }
+        let b = self.bs[self.at]
+        if b == '"' { let _ = self.parse_str_raw()?; return Ok(true) }
+        if b == '-' || (b >= '0' && b <= '9') { let _ = self.parse_num_raw()?; return Ok(true) }
+        if b == 't' {
+            if self.at + 4 <= self.bs.len() && self.bs[self.at..self.at + 4] == "true".bytes() { self.at += 4; return Ok(true) }
+            return Err(Error("bad true"))
+        }
+        if b == 'f' {
+            if self.at + 5 <= self.bs.len() && self.bs[self.at..self.at + 5] == "false".bytes() { self.at += 5; return Ok(true) }
+            return Err(Error("bad false"))
+        }
+        if b == 'n' {
+            if self.at + 4 <= self.bs.len() && self.bs[self.at..self.at + 4] == "null".bytes() { self.at += 4; return Ok(true) }
+            return Err(Error("bad null"))
+        }
+        if b == '[' {
+            self.at += 1
+            self.skip_ws()
+            if self.at < self.bs.len() && self.bs[self.at] == ']' { self.at += 1; return Ok(true) }
+            loop {
+                let _ = self.parse_val(depth + 1)?
+                self.skip_ws()
+                if self.at >= self.bs.len() { return Err(Error("unclosed arr")) }
+                if self.bs[self.at] == ']' { self.at += 1; return Ok(true) }
+                if self.bs[self.at] != ',' { return Err(Error("expected comma")) }
+                self.at += 1
+            }
+        }
+        if b == '{' {
+            self.at += 1
+            self.skip_ws()
+            if self.at < self.bs.len() && self.bs[self.at] == '}' { self.at += 1; return Ok(true) }
+            mut seen = Set<String>()
+            loop {
+                self.skip_ws()
+                let k = self.parse_str_raw()?
+                if seen.contains(k) { return Err(Error("dup key")) }
+                seen.insert(k)
+                self.skip_ws()
+                if self.at >= self.bs.len() || self.bs[self.at] != ':' { return Err(Error("expected colon")) }
+                self.at += 1
+                let _ = self.parse_val(depth + 1)?
+                self.skip_ws()
+                if self.at >= self.bs.len() { return Err(Error("unclosed obj")) }
+                if self.bs[self.at] == '}' { self.at += 1; return Ok(true) }
+                if self.bs[self.at] != ',' { return Err(Error("expected comma")) }
+                self.at += 1
+            }
+        }
+        Err(Error("unexpected"))
+    }
+}
+
+fn rfc_valid(s: str) -> bool {
+    mut p = JParser(bs: s.bytes())
+    match p.parse_val(0) {
+        Ok(_) => { p.skip_ws(); p.at == p.bs.len() }
+        Err(_) => false
+    }
+}
+
+fn quote(s: str) -> String {
+    mut out = "\""
+    for c in s.chars() {
+        if c == '"' || c == '\\' { out += "\\"; out.push(c) } else if c >= ' ' && c <= '~' { out.push(c) } else { out += f"\\u{{{u32(c):x}}}" }
+    }
+    out += "\""
+    out
+}
+
+fn rand_jstr(mut rng: Rng) -> String {
+    let words: [str] = ["a", "name", "é", "", "a b", "x\"y", "\\", "tab\t", "line\n", "long text", "\x01", "$ref"]
+    let w = words[rng.range(0..words.len())]
+    quote(w)
+}
+
+fn rand_jnum(mut rng: Rng) -> String {
+    let opts: [str] = ["0", "-0", "1", "-42", "1e5", "2.50E-07", "0.0", "123456789012345678", "9223372036854775807", "1E+400"]
+    String.from(opts[rng.range(0..opts.len())])
+}
+
+fn rand_jval(mut rng: Rng, d: int) -> String {
+    let k = rng.range(0..(if d < 4 { 8 } else { 5 }))
+    if k < 2 { return rand_jstr(mut rng) }
+    if k < 4 { return rand_jnum(mut rng) }
+    if k == 4 { return String.from(["true", "false", "null"][rng.range(0..3)]) }
+    if k < 6 {
+        let n = [0, 1, 2, 5][rng.range(0..4)]
+        mut xs: List<String> = []
+        for _ in 0..n { xs.push(rand_jval(mut rng, d + 1)) }
+        return "[" + xs.join(",") + "]"
+    }
+    let n = [0, 1, 2, 3][rng.range(0..4)]
+    mut ps: List<String> = []
+    for _ in 0..n { ps.push(rand_jstr(mut rng) + ":" + rand_jval(mut rng, d + 1)) }
+    "{" + ps.join(",") + "}"
+}
+
+fn damaged(b: [u8], mut rng: Rng) -> List<u8> {
+    mut out = List.from(b)
+    let i = rng.range(0..out.len() + 1)
+    let k = rng.range(0..4)
+    if k == 0 {
+        out = List.from(out[0..i])
+    } else if k == 1 {
+        mut next = List.from(out[0..i]); next.push(u8(rng.range(0..128))); next.extend(out[i..]); out = next
+    } else if k == 2 && i < out.len() {
+        out[i] = u8(rng.range(0..128))
+    } else {
+        let de = (i + rng.range(1..4)).min(out.len())
+        mut next = List.from(out[0..i]); next.extend(out[de..]); out = next
+    }
+    out
+}
+
+fn repo_root() -> str {
+    let here = env.current_dir()
+    if fs.is_file(path.join(here, "tools/onmodel.rush")) { return here }
+    mut p = here
+    for _ in 0..5 {
+        p = path.parent(p)
+        if fs.is_file(path.join(p, "tools/onmodel.rush")) { return p }
+    }
+    here
+}
+
+fn run_prog(program: str) -> (List<String>, String) ! Error {
+    let tmp = path.join(fs.temp_dir()?, f"rush_json_{time.now().unix()}.rush")
+    fs.write_text(tmp, program)?
+    let env_cmd = env.get("RUSH") ?? ""
+    mut cmd = path.join(repo_root(), "build/rush")
+    mut args: List<str> = []
+    if env_cmd.is_empty() {
+        args = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(repo_root(), "tools/onmodel.rush"), "run", tmp, "--time", "300"]
+    } else {
+        let parts: List<str> = env_cmd.split_whitespace().collect()
+        cmd = parts[0]
+        for p in parts[1..] { args.push(p) }
+        args.push(tmp)
+    }
+    let r = proc.run(cmd, args, check: false)?
+    let _ = fs.remove(tmp)
+    mut lines: List<String> = []
+    for l in r.stdout.split('\n') {
+        if !l.is_empty() && !l.starts_with("= ") { lines.push(String.from(l)) }
+    }
+    (lines, r.stderr)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let n = if args.len() > 0 { int.parse(args[0]) ?? 150 } else { 150 }
+    let seed = if args.len() > 1 { int.parse(args[1]) ?? 1 } else { 1 }
+    mut rng = Rng(seed: seed)
+    mut texts: List<String> = []
+    mut calls: List<String> = []
+    for i in 0..2 * n {
+        let t0 = rand_jval(mut rng, 0)
+        let t = if i % 2 == 1 { str.from_utf8_lossy(damaged(t0.bytes(), mut rng)) } else { t0 }
+        texts.push(t)
+        calls.push(f"any({quote(t)})")
+    }
+    let head = """
+struct Part { name: str, size: int, ratio: f64?, tags: List<str> = [], at: (u8, i32) = (0, 0), extra: Map<str, bool> = {} }
+fn any(t: str) { print(match json.parse(t) { Ok(j) => json.stringify(j), Err(_) => "Err" }) }
+fn wrong(t: str) { match json.parse<List<Map<str, Part>>>(t) { Ok(_) => print("read"), Err(e) => print(e.text) } }"""
+
+    mut loc_wants: List<String> = []
+    for _ in 0..n / 2 {
+        mut t = "["
+        let good = "{\"name\": \"a\\\"}{][,:\", \"size\": 1}"
+        let k = rng.range(0..4)
+        for _ in 0..k {
+            let pfx: [str] = ["{},", f"{{\"p\": {good}}}, ", "{ },\n", f"{{\"é\": {good},\n \"q\": {good}}},"]
+            t += pfx[rng.range(0..4)]
+        }
+        let keys: [str] = ["p", "é-1", "a b", "x"]
+        let key = keys[rng.range(0..4)]
+        t += "{" + (if rng.bool() { "" } else { f"\"o\":{good},\r\n" }) + quote(key) + ": "
+        let subs: [(str, str, str, str)] = [
+            ("a text", "12", "name", "{\"name\": "),
+            ("a number", "\"x y\"", "size", "{\"name\": \"a\", \"size\": "),
+            ("true or false", "null", "extra.k", "{\"size\": 1,\n\n\"extra\": {\"k\": "),
+            ("a text", "[1, 2]", "tags[1]", "{\"name\": \"\", \"tags\": [\"é\","),
+            ("a number", "{}", "ratio", "{\"name\": \"a\", \"size\":2, \"ratio\":"),
+        ]
+        let (what, bad, sub, prefix) = subs[rng.range(0..subs.len())]
+        t += prefix
+        let line = t.split('\n').count()
+        let last_line = t.split('\n').last() ?? t
+        let col = last_line.chars().count() + 1
+        let simple_key = key == "p" || key == "x"
+        let path_s = f"[{k}]" + (if simple_key { f".{key}" } else { f"[\"{key}\"]" }) + f".{sub}"
+        let tail = ["", "}", " x"][rng.range(0..3)]
+        calls.push(f"wrong({quote(t + bad + tail)})")
+        loc_wants.push(f"{path_s}: expected {what}, got {bad} (line {line}, column {col})")
+    }
+    let (got, err) = run_prog(f"{head}\nfn main() {{\n    {calls.join(\"\\n    \")}\n}}\n")?
+    mut wrong = (got.len() - calls.len()).abs()
+    if wrong > 0 { print(f"json: {got.len()} of {calls.len()} {err}") }
+    for i in 0..texts.len().min(got.len()) {
+        let want_ok = rfc_valid(texts[i])
+        let got_ok = got[i] != "Err"
+        if want_ok != got_ok {
+            if wrong < 12 { print(f"{calls[i]}: got {got[i]}, rfc_valid={want_ok}") }
+            wrong += 1
+        }
+    }
+    let base = texts.len()
+    for i in 0..loc_wants.len() {
+        if base + i < got.len() && got[base + i] != loc_wants[i] {
+            if wrong < 12 { print(f"loc {i}:\n   gave {got[base + i]}\n   not  {loc_wants[i]}") }
+            wrong += 1
+        }
+    }
+    print(f"json: {calls.len()} cases, {wrong} wrong")
+    if wrong > 0 { exit(1) }
+}

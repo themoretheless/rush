@@ -1,0 +1,95 @@
+//! native.rush [RUSH]: programs with files, tasks and connections: machine code only, in both modes. FILE and NEW stand for files of the test.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/lower/native")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn filter_noise(text: str) -> String {
+    mut out = List<str>()
+    let sp = re("^  [0-9]")
+    for l in text.lines() {
+        if l.starts_with("note") || l.starts_with("repaired") || sp.is_match(l) {
+            continue
+        }
+        out.push(l)
+    }
+    mut res = String()
+    for (i, l) in out.enumerate() {
+        if i > 0 { res += "\n" }
+        res += l
+    }
+    res
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let args = env.args()
+    let rush = if args.len() > 0 { args[0] } else { path.join(root, "build/rush") }
+    let tmp = fs.temp_dir()?
+    let file_txt = path.join(tmp, "file.txt")
+    let new_txt = path.join(tmp, "new.txt")
+    let p_rush = path.join(tmp, "p.rush")
+    fs.write_text(file_txt, "abc")?
+    let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
+    let native_dir = path.join(root, "tests/lower/native")
+    mut entries = fs.read_dir(native_dir)?
+    mut runs = 0
+    mut bad = 0
+    for e in entries {
+        if !e.name.ends_with(".rush") { continue }
+        let stem = path.stem(e.name)
+        let want_path = path.join(native_dir, f"{stem}.out")
+        let want = fs.read_text(want_path)?.trim_end()
+        let src = fs.read_text(e.path)?.replace("FILE", file_txt).replace("NEW", new_txt)
+        fs.write_text(p_rush, src)?
+        let modes: [str] = ["", "-m"]
+        for m in modes {
+            runs += 1
+            mut cmd = List<str>()
+            cmd.push(f"RUSH_MEMORY_MB={mem}")
+            cmd.push(rush)
+            cmd.push("run")
+            if !m.is_empty() { cmd.push(m) }
+            cmd.push("--allow")
+            cmd.push(f"fs.read:{file_txt}")
+            cmd.push("--allow")
+            cmd.push(f"fs.read:{new_txt}")
+            cmd.push("--allow")
+            cmd.push(f"fs.write:{new_txt}")
+            cmd.push("--allow")
+            cmd.push("net:127.0.0.1")
+            cmd.push("--allow")
+            cmd.push("listen:0")
+            cmd.push(p_rush)
+            let r = proc.run("env", cmd, dir: root, timeout: Duration.from_secs(20), check: false)?
+            let got = filter_noise(f"{r.stdout}{r.stderr}").trim_end()
+            if got != want {
+                bad += 1
+                mut lines = List<str>()
+                for l in got.lines() { lines.push(l) }
+                let start = if lines.len() > 3 { lines.len() - 3 } else { 0 }
+                mut tail = String()
+                for k in start..lines.len() {
+                    if k > start { tail += "\n" }
+                    tail += lines[k]
+                }
+                print(f"BAD {stem} {m}: {tail}")
+            }
+        }
+    }
+    print(f"native: {runs} runs, {bad} wrong")
+    if runs == 0 || bad != 0 { exit(1) }
+}

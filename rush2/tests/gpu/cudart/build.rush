@@ -1,0 +1,193 @@
+//! build.rush FOLDER [rush]
+//! Builds the runtime with `cuda.S` in place of `gpu.S` (`-DRT_CUDA`), as objects in `FOLDER/rt` and as `FOLDER/runtime.a`.
+//! With `rush`: also builds a compiler using it via `tools/make.rush custom`.
+
+fn run_checked(prog: str, args: [str], dir: str = ".") ! Error {
+    let r = proc.run(prog, args, dir: dir, check: false)?
+    if !r.stdout.is_empty() { print(r.stdout, end: "") }
+    if r.status != 0 {
+        if !r.stderr.is_empty() { eprint(r.stderr, end: "") }
+        return Err(Error(f"{prog} exited with {r.status}", Status(r.status)))
+    }
+}
+
+fn c_glob(root: str, prefix: str, suffix: str = ".r", exclude: [str] = []) -> List<String> ! Error {
+    mut entries = fs.read_dir(path.join(root, "compiler"))?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut out = List<String>()
+    for e in entries {
+        if e.is_dir { continue }
+        if !e.name.starts_with(prefix) || !e.name.ends_with(suffix) { continue }
+        mut skip = false
+        for ex in exclude {
+            if e.name.contains(ex) { skip = true; break }
+        }
+        if !skip { out.push(f"compiler/{e.name}") }
+    }
+    Ok(out)
+}
+
+fn push_all(mut dst: List<String>, src: [String]) {
+    for x in src { dst.push(x) }
+}
+
+fn push_strs(mut dst: List<String>, src: [str]) {
+    for x in src { dst.push(x) }
+}
+
+fn rush_files(root: str) -> List<String> ! Error {
+    mut front: List<String> = [
+        "compiler/ast.r", "compiler/types.r", "compiler/prog.r", "compiler/tokens.r",
+        "compiler/decfloat.r", "compiler/json.r", "compiler/diag.r", "compiler/format.r",
+        "compiler/format_expr.r", "compiler/format_type.r", "compiler/format_item.r",
+        "compiler/lex.r", "compiler/words.r", "compiler/foreign.r", "compiler/foreign_expr.r",
+        "compiler/foreign_text.r", "compiler/foreign_item.r", "compiler/scan.r",
+        "compiler/parse.r", "compiler/parse_type.r", "compiler/parse_expr.r",
+        "compiler/parse_stmt.r", "compiler/parse_item.r",
+    ]
+    mut dci = List<String>()
+    dci.push("compiler/decl.r")
+    push_all(mut dci, c_glob(root, "decl_", ".r", ["decltest", "declfuzz"])?)
+    dci.push("compiler/infer.r")
+    push_all(mut dci, c_glob(root, "check", ".r", ["checktest", "decltest", "declfuzz"])?)
+    dci.sort()
+    push_all(mut front, dci)
+    push_strs(mut front, ["compiler/accum.r", "compiler/secret.r", "compiler/record.r"])
+
+    let ir: List<String> = ["compiler/rir.r", "compiler/rirtext.r", "compiler/cfg.r"]
+    let memory: List<String> = [
+        "compiler/mt.r", "compiler/mtrir.r", "compiler/flowset.r", "compiler/flowrule.r",
+        "compiler/flowhome.r", "compiler/flowexcl.r", "compiler/flow.r", "compiler/flowsay.r",
+        "compiler/mttext.r", "compiler/flowshow.r",
+    ]
+    mut lower: List<String> = ["compiler/low.r", "compiler/lay.r"]
+    push_all(mut lower, c_glob(root, "low_")?)
+    push_all(mut lower, c_glob(root, "consts")?)
+    lower.push("compiler/lower.r")
+
+    mut opt = c_glob(root, "opt")?
+    push_strs(mut opt, [
+        "compiler/loops.r", "compiler/loop_facts.r", "compiler/vec_code.r",
+        "compiler/vec_loop.r", "compiler/vec_lanes.r", "compiler/vec_watch.r",
+    ])
+    mut a64: List<String> = ["compiler/obj.r"]
+    push_all(mut a64, c_glob(root, "a64", ".r", ["a64load"])?)
+    let image: List<String> = ["compiler/image.r", "compiler/macho.r", "compiler/elf.r", "compiler/elf_names.r"]
+    mut back = List<String>()
+    push_all(mut back, opt)
+    push_all(mut back, a64)
+    push_all(mut back, image)
+    push_strs(mut back, ["compiler/interp.r", "compiler/back.r"])
+
+    let gpu: List<String> = [
+        "compiler/gpu_common.r", "compiler/gpu_range.r", "compiler/gpu_narrow.r",
+        "compiler/gpu_bound.r", "compiler/gpu_shape.r", "compiler/gpu_blob.r",
+        "compiler/gpu_out.r", "compiler/gpu_start.r", "compiler/gpu_wait.r",
+        "compiler/msl.r", "compiler/msl_expr.r", "compiler/msl_unit.r",
+        "compiler/ptx.r", "compiler/ptx_ops.r", "compiler/ptx_flow.r", "compiler/ptx_unit.r",
+    ]
+    mut prove = List<String>()
+    push_all(mut prove, c_glob(root, "oblig", ".r", ["provetest"])?)
+    push_all(mut prove, c_glob(root, "prove", ".r", ["provetest"])?)
+    prove.sort()
+    prove.push("compiler/cert.r")
+
+    let server: List<String> = [
+        "compiler/proc.r", "compiler/store.r", "compiler/schema.r", "compiler/rights.r",
+        "compiler/toml.r", "compiler/gen.r", "compiler/rpc.r", "compiler/pool.r",
+        "compiler/files.r", "compiler/runs.r", "compiler/answer.r", "compiler/door.r",
+        "compiler/help.r", "compiler/import.r", "compiler/edit.r", "compiler/dev.r",
+        "compiler/config.r", "compiler/home.r", "compiler/mcp.r", "compiler/serve.r",
+        "compiler/known.r", "compiler/service.r", "compiler/whole.r", "compiler/vars.r",
+        "build/front_copy.r", "compiler/warm.r", "compiler/proofs.r", "compiler/measure.r",
+        "compiler/change.r", "compiler/play.r", "compiler/playrun.r", "compiler/worker.r",
+        "compiler/mcpmain.r",
+    ]
+
+    mut files: List<String> = ["compiler/base.r", "compiler/host1.r"]
+    push_all(mut files, front)
+    push_all(mut files, ir)
+    push_all(mut files, memory)
+    push_all(mut files, prove)
+    push_all(mut files, lower)
+    push_all(mut files, back)
+    push_strs(mut files, ["compiler/snap.r", "build/snap_tables.r", "compiler/job.r"])
+    push_all(mut files, server)
+    files.push("compiler/probe0.r")
+    push_all(mut files, gpu)
+    push_strs(mut files, ["compiler/rush_kernel.r", "compiler/rush.r"])
+    Ok(files)
+}
+
+fn any_newer(srcs: [String], dst: str) -> bool ! Error {
+    if !fs.exists(dst) { return true }
+    let dm = fs.metadata(dst)?.modified
+    for s in srcs {
+        if fs.exists(s) && fs.metadata(s)?.modified > dm { return true }
+    }
+    Ok(false)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: build.rush FOLDER [rush]")
+        exit(2)
+    }
+    let root = env.current_dir()
+    let out = if args[0].starts_with("/") { args[0] } else { path.join(root, args[0]) }
+    let rt_out = path.join(out, "rt")
+    fs.create_dir(rt_out)?
+
+    let rt_dir = path.join(root, "runtime/arm64")
+    mut entries = fs.read_dir(rt_dir)?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut incs = List<String>()
+    mut srcs = List<String>()
+    for e in entries {
+        if e.is_dir { continue }
+        if e.name.ends_with(".inc") { incs.push(path.join(rt_dir, e.name)) }
+        if e.name.ends_with(".S") { srcs.push(e.name) }
+    }
+
+    mut objs = List<String>()
+    for name in srcs {
+        let stem = name[..name.len() - 2]
+        let src = path.join(rt_dir, name)
+        let obj = path.join(rt_out, f"{stem}.o")
+        objs.push(obj)
+        mut deps = List<String>()
+        deps.push(src)
+        for inc in incs { deps.push(inc) }
+        if any_newer(deps, obj)? {
+            run_checked("clang", ["-arch", "arm64", "-DRT_CUDA", "-c", src, "-o", obj])?
+        }
+    }
+
+    let archive = path.join(out, "runtime.a")
+    if fs.exists(archive) { fs.remove(archive)? }
+    mut ar_args: List<str> = ["rc", archive]
+    for o in objs { ar_args.push(o) }
+    run_checked("ar", ar_args)?
+
+    if args.len() < 2 || args[1] != "rush" { return }
+
+    let inside_o = path.join(out, "inside.o")
+    run_checked("clang", ["-arch", "arm64", f"-DRUNTIME={archive}", "-c", path.join(root, "tools/inside.S"), "-o", inside_o])?
+
+    let rush_bin = match env.get("RUSH_BIN") {
+        Some(p) if !p.is_empty() => p
+        _ => if fs.is_file(path.join(root, "build/rush")) { path.join(root, "build/rush") } else { path.join(root, "build/rush0") }
+    }
+    mut extra = List<String>()
+    for o in objs { extra.push(o) }
+    push_strs(mut extra, [inside_o, "build/library.o", "build/home.o", "build/cell.o"])
+
+    mut make_args: List<str> = [
+        "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env",
+        "tools/make.rush", "custom", path.join(out, "rush"),
+        "--nodbg", "--values", "--extra", extra.join(" "), "--",
+    ]
+    for f in rush_files(root)? { make_args.push(f) }
+    run_checked(rush_bin, make_args, dir: root)?
+}

@@ -1,0 +1,1129 @@
+//! Standalone MCP test harness (inlined client + world helpers).
+
+const NEW = "2026-07-28"
+const OLD = "2025-11-25"
+const P = "io.modelcontextprotocol/"
+const SECRET = "the-secret-of-the-user"
+
+static NEXT_PIDFILE = Atomic(0)
+
+fn is_obj(v: Json) -> bool {
+    json.stringify(v).starts_with("{")
+}
+
+fn jstr(s: str) -> String { json.stringify(s) }
+
+fn jstr_of(j: Json, k: str, fallback: str = "") -> str {
+    match j.get(k) {
+        Some(v) => v.as_str() ?? fallback
+        None => fallback
+    }
+}
+
+fn jbool_of(j: Json, k: str, fallback: bool = false) -> bool {
+    match j.get(k) {
+        Some(v) => v.as_bool() ?? fallback
+        None => fallback
+    }
+}
+
+fn jint_of(j: Json, k: str, fallback: int = 0) -> int {
+    match j.get(k) {
+        Some(v) => v.as_int() ?? fallback
+        None => fallback
+    }
+}
+
+fn jarr_of(j: Json, k: str) -> List<Json> {
+    match j.get(k) {
+        Some(v) => v.as_array() ?? []
+        None => []
+    }
+}
+
+fn has_key(j: Json, k: str) -> bool { j.get(k).is_some() }
+
+fn sh_quote(s: str) -> String { "'" + s.replace("'", "'\\''") + "'" }
+
+fn utf8_prefix(s: str, n: int) -> str {
+    if s.len() <= n { return s }
+    mut end = n
+    let b = s.bytes()
+    while end > 0 && (b[end] & 0xc0) == 0x80 { end -= 1 }
+    s[..end]
+}
+
+fn utf8_suffix(s: str, n: int) -> str {
+    if s.len() <= n { return s }
+    mut start = (s.len() - n).max(0)
+    let b = s.bytes()
+    while start < b.len() && (b[start] & 0xc0) == 0x80 { start += 1 }
+    s[start..]
+}
+
+fn check_schema(s: Json, v: Json, p: str = "$") -> String? {
+    if let Some(en) = s.get("enum") {
+        if let Some(arr) = en.as_array() {
+            if !arr.any(|x| x == v) { return Some(f"{p}: {v} is not in {en}") }
+        }
+    }
+    if let Some(t_j) = s.get("type") {
+        if let Some(t) = t_j.as_str() {
+            if t == "object" {
+                if !is_obj(v) { return Some(f"{p}: object expected, {v} found") }
+                if let Some(req) = s.get("required") {
+                    if let Some(arr) = req.as_array() {
+                        for k_j in arr {
+                            if let Some(k) = k_j.as_str() {
+                                if v.get(k).is_none() { return Some(f"{p}: {k} is missing in {utf8_prefix(json.stringify(v), 300)}") }
+                            }
+                        }
+                    }
+                }
+                let props = s.get("properties")
+                let disallow_extra = match s.get("additionalProperties") {
+                    Some(ap) => ap.as_bool() == Some(false)
+                    None => false
+                }
+                for (k, x) in v.items() {
+                    let sub = match props {
+                        Some(pr) => pr.get(k)
+                        None => None
+                    }
+                    match sub {
+                        Some(ps) => {
+                            if let Some(err) = check_schema(ps, x, f"{p}.{k}") { return Some(err) }
+                        }
+                        None => {
+                            if disallow_extra { return Some(f"{p}: unknown field {k}") }
+                        }
+                    }
+                }
+            } else if t == "array" {
+                let Some(arr) = v.as_array() else { return Some(f"{p}: array expected, {v} found") }
+                let item_s = match s.get("items") {
+                    Some(it) => it
+                    None => Json.from(Map<str, int>())
+                }
+                for (i, x) in arr.enumerate() {
+                    if let Some(err) = check_schema(item_s, x, f"{p}[{i}]") { return Some(err) }
+                }
+            } else if t == "string" {
+                if v.as_str().is_none() { return Some(f"{p}: string expected, {v} found") }
+            } else if t == "boolean" {
+                if v.as_bool().is_none() { return Some(f"{p}: boolean expected, {v} found") }
+            } else if t == "integer" {
+                let raw = json.stringify(v)
+                if v.as_bool().is_some() || v.as_int().is_none() || raw.contains(".") || raw.contains("e") || raw.contains("E") {
+                    return Some(f"{p}: integer expected, {v} found")
+                }
+            } else if t == "number" {
+                if v.as_bool().is_some() || v.as_f64().is_none() {
+                    return Some(f"{p}: number expected, {v} found")
+                }
+            }
+        }
+    }
+    None
+}
+
+fn pipe_reader(sock: net.Socket, tag: int, ch: Channel<(int, List<u8>)>) {
+    mut buf = [u8(0); 65536]
+    loop {
+        match sock.read(mut buf) {
+            Ok(n) => {
+                if n == 0 {
+                    ch.send((-tag, []))
+                    return
+                }
+                ch.send((tag, List.from(buf[..n])))
+            }
+            Err(e) => {
+                if e.kind == Timeout { continue }
+                ch.send((-tag, []))
+                return
+            }
+        }
+    }
+}
+
+fn pipe_writer(sock: net.Socket, in_ch: Channel<List<u8>>) {
+    loop {
+        match in_ch.recv() {
+            Some(data) => {
+                if data.is_empty() {
+                    sock.close()
+                    return
+                }
+                if sock.write(data).is_err() {
+                    sock.close()
+                    return
+                }
+            }
+            None => {
+                sock.close()
+                return
+            }
+        }
+    }
+}
+
+fn run_child(sh_cmd: str, cwd: str, ctrl: Channel<int>, done: Channel<int>) {
+    let Ok(c) = proc.spawn("/bin/bash", ["-c", sh_cmd], dir: cwd) else {
+        done.send(-1)
+        return
+    }
+    match ctrl.recv() {
+        Some(1) => {
+            let st = c.wait() ?? -1
+            done.send(st)
+        }
+        _ => {
+            c.kill()
+            let st = c.wait() ?? -1
+            done.send(st)
+        }
+    }
+}
+
+struct Server {
+    t_child: Task<()>,
+    t_in: Task<()>,
+    t_out: Task<()>,
+    t_err: Task<()>,
+    ctrl: Channel<int>,
+    done: Channel<int>,
+    in_ch: Channel<List<u8>>,
+    ch: Channel<(int, List<u8>)>,
+    pidfile: String,
+    pid: int = 0,
+    exited: bool = false,
+    exit_code: int = 0,
+    out_eof: bool = false,
+    err_eof: bool = false,
+    sin_closed: bool = false,
+    buf: List<u8> = [],
+    err: List<u8> = [],
+    era: String = NEW,
+    ask: bool = true,
+    grant: String = "no",
+    limit_ms: int = 20000,
+    t0: Instant,
+    first_ms: f64 = -1.0,
+    ids: int = 0,
+    answers: Map<str, Json> = Map<str, Json>(),
+    notes: List<Json> = [],
+    asked: List<Json> = [],
+    tools: Map<str, Json> = Map<str, Json>(),
+    text: String = "",
+    content: List<Json> = [],
+    loose: bool = false,
+    hello: Json = Json.from(Map<str, int>()),
+}
+
+fn start_server(
+    prog: str,
+    cwd: str,
+    home: str,
+    conf: str,
+    args: [str] = [],
+    extra_env: Map<str, str> = Map<str, str>(),
+    era: str = NEW,
+    ask: bool = true,
+    grant: str = "no",
+    limit_ms: int = 20000,
+    wrap: [str] = [],
+    real: bool = false,
+) -> Server ! Error {
+    let t0 = time.now()
+    let tmpd = fs.temp_dir()?
+    let seq = NEXT_PIDFILE.fetch_add(1)
+    let pidfile = path.join(tmpd, f"pid-{t0.unix()}-{seq}")
+    let lin = net.listen("127.0.0.1:0")?
+    let lout = net.listen("127.0.0.1:0")?
+    let lerr = net.listen("127.0.0.1:0")?
+
+    mut env_map = Map<str, str>()
+    env_map["PATH"] = "/usr/bin:/bin:/usr/sbin"
+    env_map["HOME"] = env.get("HOME") ?? home
+    env_map["TMPDIR"] = env.get("TMPDIR") ?? "/private/tmp"
+    env_map["RUSH_CONFIG"] = conf
+    if env.get("RUSH_TEST_INSIDE").is_none() {
+        env_map["RUSH_HOME"] = home
+    }
+    for (k, v) in extra_env { env_map[k] = v }
+
+    mut cmd_parts = List<String>()
+    cmd_parts.push("/usr/bin/env")
+    cmd_parts.push("-i")
+    for (k, v) in env_map {
+        cmd_parts.push(sh_quote(f"{k}={v}"))
+    }
+    for w in wrap { cmd_parts.push(sh_quote(w)) }
+    cmd_parts.push(sh_quote(prog))
+    cmd_parts.push("mcp")
+    if !real { cmd_parts.push("--play") }
+    for a in args { cmd_parts.push(sh_quote(a)) }
+
+    let inner = f"echo $$ > {sh_quote(pidfile)}; exec {cmd_parts.join(" ")}"
+    let sh_cmd = f"exec < /dev/tcp/127.0.0.1/{lin.port()} > /dev/tcp/127.0.0.1/{lout.port()} 2> /dev/tcp/127.0.0.1/{lerr.port()}; {inner}"
+
+    let ctrl = Channel<int>(4)
+    let done = Channel<int>(4)
+    let t_child = spawn run_child(sh_cmd, cwd, ctrl, done)
+
+    let sin = lin.accept()?
+    let sout = lout.accept()?
+    let serr = lerr.accept()?
+    lin.close()
+    lout.close()
+    lerr.close()
+
+    let in_ch = Channel<List<u8>>(256)
+    let ch = Channel<(int, List<u8>)>(512)
+    let t_in = spawn pipe_writer(sin, in_ch)
+    let t_out = spawn pipe_reader(sout, 1, ch)
+    let t_err = spawn pipe_reader(serr, 2, ch)
+
+    mut srv = Server(
+        t_child: t_child,
+        t_in: t_in,
+        t_out: t_out,
+        t_err: t_err,
+        ctrl: ctrl,
+        done: done,
+        in_ch: in_ch,
+        ch: ch,
+        pidfile: pidfile,
+        era: era,
+        ask: ask,
+        grant: grant,
+        limit_ms: limit_ms,
+        t0: t0,
+    )
+    if era == OLD {
+        let caps = if ask { "{\"elicitation\":{\"form\":{}}}" } else { "{}" }
+        let params = f"{{\"protocolVersion\":{jstr(OLD)},\"capabilities\":{caps},\"clientInfo\":{{\"name\":\"test\",\"version\":\"1\"}}}}"
+        srv.hello = srv.request_json("initialize", params)?
+        srv.note_json("notifications/initialized", "")?
+    }
+    Ok(srv)
+}
+
+impl Server {
+    fn child_pid(mut self) -> int {
+        if self.pid > 0 { return self.pid }
+        let start = time.now()
+        while start.elapsed().as_millis() < 2000.0 {
+            if fs.exists(self.pidfile) {
+                if let Ok(t) = fs.read_text(self.pidfile) {
+                    if let Ok(n) = int.parse(t.trim()) {
+                        self.pid = n
+                        return n
+                    }
+                }
+            }
+            time.sleep(Duration.from_millis(5))
+        }
+        self.pid
+    }
+
+    fn err_text(self) -> String { str.from_utf8_lossy(self.err) }
+    fn tail_err(self, n: int = 3000) -> str { utf8_suffix(self.err_text(), n) }
+
+    fn raw(mut self, data: [u8]) ! Error {
+        if data.is_empty() || self.sin_closed { return }
+        self.in_ch.send(List.from(data))
+    }
+
+    fn send_raw_json(mut self, payload: str) ! Error {
+        self.raw((payload + "\n").bytes())?
+    }
+
+    fn meta_json(self, extra_json: str = "") -> String {
+        let caps = if self.ask { "{\"elicitation\":{\"form\":{}}}" } else { "{}" }
+        mut inner = f"{jstr(P + "protocolVersion")}:{jstr(NEW)},{jstr(P + "clientInfo")}:{{\"name\":\"test\",\"version\":\"1\"}},{jstr(P + "clientCapabilities")}:{caps}"
+        if !extra_json.is_empty() && extra_json != "{}" {
+            let trimmed = extra_json.trim()
+            if trimmed.starts_with("{") && trimmed.ends_with("}") && trimmed.len() > 2 {
+                inner += "," + trimmed[1..trimmed.len() - 1]
+            }
+        }
+        "{" + inner + "}"
+    }
+
+    fn note_json(mut self, method: str, params_json: str = "") ! Error {
+        if params_json.is_empty() {
+            self.send_raw_json(f"{{\"jsonrpc\":\"2.0\",\"method\":{jstr(method)}}}")?
+        } else {
+            self.send_raw_json(f"{{\"jsonrpc\":\"2.0\",\"method\":{jstr(method)},\"params\":{params_json}}}")?
+        }
+    }
+
+    fn begin_json(mut self, method: str, params_json: str = "{}", meta_extra: str = "", rid_json: str = "") -> String ! Error {
+        self.ids += 1
+        let rid = if rid_json.is_empty() { f"{self.ids}" } else { rid_json }
+        let p_trim = if params_json.is_empty() { "{}" } else { params_json.trim() }
+        mut p_fields = if p_trim.starts_with("{") && p_trim.ends_with("}") && p_trim.len() > 2 {
+            p_trim[1..p_trim.len() - 1]
+        } else {
+            ""
+        }
+        if self.era == NEW {
+            let m = self.meta_json(meta_extra)
+            p_fields = if p_fields.is_empty() { f"\"_meta\":{m}" } else { f"{p_fields},\"_meta\":{m}" }
+        } else if !meta_extra.is_empty() {
+            p_fields = if p_fields.is_empty() { f"\"_meta\":{meta_extra}" } else { f"{p_fields},\"_meta\":{meta_extra}" }
+        }
+        self.send_raw_json(f"{{\"jsonrpc\":\"2.0\",\"id\":{rid},\"method\":{jstr(method)},\"params\":{{{p_fields}}}}}")?
+        rid
+    }
+
+    fn handle_chunk(mut self, tag: int, chunk: [u8]) ! Error {
+        if tag == -1 { self.out_eof = true; return }
+        if tag == -2 { self.err_eof = true; return }
+        if tag == 2 { self.err.extend(chunk); return }
+        if self.first_ms < 0.0 { self.first_ms = self.t0.elapsed().as_millis() }
+        self.buf.extend(chunk)
+        mut start = 0
+        for i in 0..self.buf.len() {
+            if self.buf[i] == '\n' {
+                let line_bytes = self.buf[start..i]
+                start = i + 1
+                let line = str.from_utf8_lossy(line_bytes)
+                let m = json.parse<Json>(line)?
+                if jstr_of(m, "jsonrpc") != "2.0" {
+                    return Err(f"no jsonrpc: {utf8_prefix(line, 200)}")
+                }
+                if has_key(m, "method") && has_key(m, "id") {
+                    self.asked.push(m)
+                    let mid = json.stringify(m.get("id").unwrap())
+                    if self.grant != "none" {
+                        let res = if self.grant == "once" || self.grant == "for this session" {
+                            f"{{\"action\":\"accept\",\"content\":{{\"grant\":{jstr(self.grant)}}}}}"
+                        } else {
+                            "{\"action\":\"decline\"}"
+                        }
+                        self.send_raw_json(f"{{\"jsonrpc\":\"2.0\",\"id\":{mid},\"result\":{res}}}")?
+                    }
+                } else if has_key(m, "method") {
+                    self.notes.push(m)
+                } else {
+                    let mid = match m.get("id") {
+                        Some(v) => json.stringify(v)
+                        None => "null"
+                    }
+                    if self.answers.contains(mid) && !self.loose {
+                        return Err(f"two answers for {mid}")
+                    }
+                    self.answers[mid] = m
+                }
+            }
+        }
+        if start > 0 { self.buf = List.from(self.buf[start..]) }
+    }
+
+    fn pump(mut self, wait_ms: int) -> bool ! Error {
+        let start = time.now()
+        mut got = false
+        loop {
+            match self.ch.try_recv() {
+                Some((tag, chunk)) => {
+                    self.handle_chunk(tag, chunk)?
+                    got = true
+                }
+                None => {
+                    if got { return true }
+                    if self.out_eof { return Err("the server has ended: " + self.tail_err()) }
+                    if start.elapsed().as_millis() >= f64(wait_ms) { return false }
+                    time.sleep(Duration.from_millis(2))
+                }
+            }
+        }
+    }
+
+    fn heard(mut self, text: str, limit_ms: int = 5000) -> bool ! Error {
+        let start = time.now()
+        while !self.err_text().contains(text) {
+            if start.elapsed().as_millis() >= f64(limit_ms) { return false }
+            let left = (f64(limit_ms) - start.elapsed().as_millis()).max(1.0)
+            match self.pump(int(left.min(50.0))) {
+                Ok(_) => {}
+                Err(_) => return self.err_text().contains(text)
+            }
+        }
+        true
+    }
+
+    fn end_req(mut self, rid: str, limit_ms: int = 0) -> Json ! Error {
+        let lim = if limit_ms > 0 { limit_ms } else { self.limit_ms }
+        let start = time.now()
+        while !self.answers.contains(rid) {
+            if start.elapsed().as_millis() >= f64(lim) {
+                return Err(f"no answer to {rid}: {self.tail_err(2000)}")
+            }
+            self.pump(200)?
+        }
+        self.answers.remove(rid).unwrap()
+    }
+
+    fn request_json(mut self, method: str, params_json: str = "{}", meta_extra: str = "", limit_ms: int = 0) -> Json ! Error {
+        let rid = self.begin_json(method, params_json, meta_extra)?
+        let m = self.end_req(rid, limit_ms)?
+        if let Some(err) = m.get("error") { return Err(f"{method}: {err}") }
+        let r = m.get("result").unwrap()
+        if self.era == NEW {
+            let rt = jstr_of(r, "resultType")
+            if rt != "complete" && rt != "input_required" {
+                return Err(f"{method}: resultType {rt}")
+            }
+        }
+        Ok(r)
+    }
+
+    fn error_json(mut self, method: str, params_json: str = "{}", meta_extra: str = "") -> Json ! Error {
+        let rid = self.begin_json(method, params_json, meta_extra)?
+        let m = self.end_req(rid)?
+        match m.get("error") {
+            Some(e) => Ok(e)
+            None => Err(f"{method}: an error was expected, got {m}")
+        }
+    }
+
+    fn schemas(mut self) -> Map<str, Json> ! Error {
+        if self.tools.is_empty() {
+            let r = self.request_json("tools/list")?
+            for t in jarr_of(r, "tools") {
+                self.tools[jstr_of(t, "name")] = t
+            }
+        }
+        self.tools
+    }
+
+    fn result_json(mut self, name: str, r: Json) -> Json ! Error {
+        if jbool_of(r, "isError") {
+            if has_key(r, "structuredContent") { return Err("an error with structured content") }
+            let arr = jarr_of(r, "content")
+            let msg = if !arr.is_empty() { jstr_of(arr[0], "text") } else { "" }
+            return json.parse<Json>(f"{{\"error\":{jstr(msg)}}}")
+        }
+        let s = r.get("structuredContent").unwrap()
+        if let Some(t) = self.tools.get(name) {
+            if let Some(os) = t.get("outputSchema") {
+                if let Some(err) = check_schema(os, s) { return Err(err) }
+            }
+        }
+        let content = jarr_of(r, "content")
+        if content.is_empty() || jstr_of(content[0], "type") != "text" || jstr_of(content[0], "text").is_empty() {
+            return Err("no text beside the structured result")
+        }
+        self.text = jstr_of(content[0], "text")
+        self.content = content
+        Ok(s)
+    }
+
+    fn tool_json(mut self, name: str, args_json: str, meta_extra: str = "", limit_ms: int = 0) -> Json ! Error {
+        self.schemas()?
+        let p = f"{{\"name\":{jstr(name)},\"arguments\":{args_json}}}"
+        mut r = self.request_json("tools/call", p, meta_extra, limit_ms)?
+        mut n = 0
+        while jstr_of(r, "resultType") == "input_required" {
+            n += 1
+            if n > 6 { return Err("questions without end") }
+            let q = r.get("inputRequests").unwrap().get("grant").unwrap()
+            self.asked.push(q)
+            let state = jstr_of(r, "requestState")
+            if self.grant == "none" {
+                let msg = match q.get("params") {
+                    Some(pr) => jstr_of(pr, "message")
+                    None => ""
+                }
+                return json.parse<Json>(f"{{\"question\":{jstr(msg)},\"state\":{jstr(state)},\"raw\":{json.stringify(r)}}}")
+            }
+            let a = if self.grant == "once" || self.grant == "for this session" {
+                f"{{\"action\":\"accept\",\"content\":{{\"grant\":{jstr(self.grant)}}}}}"
+            } else {
+                "{\"action\":\"decline\"}"
+            }
+            let p2 = f"{{\"name\":{jstr(name)},\"arguments\":{args_json},\"inputResponses\":{{\"grant\":{a}}},\"requestState\":{jstr(state)}}}"
+            r = self.request_json("tools/call", p2, meta_extra, limit_ms)?
+        }
+        self.result_json(name, r)
+    }
+
+    fn run_code(mut self, code: str, extra_args_fields: str = "", limit_ms: int = 0) -> Json ! Error {
+        let args = if extra_args_fields.is_empty() {
+            f"{{\"code\":{jstr(code)}}}"
+        } else {
+            f"{{\"code\":{jstr(code)},{extra_args_fields}}}"
+        }
+        self.tool_json("run", args, "", limit_ms)
+    }
+
+    fn close(mut self, wait_ms: int = 5000) -> (int, f64) ! Error {
+        let t0 = time.now()
+        if !self.sin_closed {
+            self.in_ch.send([])
+            self.sin_closed = true
+        }
+        while !self.out_eof || !self.err_eof {
+            if t0.elapsed().as_millis() >= f64(wait_ms) {
+                self.ctrl.send(2)
+                self.exit_code = self.done.recv() ?? -1
+                self.exited = true
+                return Err("the server does not end")
+            }
+            match self.pump(50) {
+                Ok(_) => {}
+                Err(_) => break
+            }
+        }
+        if !self.exited {
+            self.ctrl.send(1)
+            self.exit_code = self.done.recv() ?? -1
+            self.exited = true
+        }
+        if fs.exists(self.pidfile) { fs.remove(self.pidfile).ignore() }
+        (self.exit_code, t0.elapsed().as_millis() / 1000.0)
+    }
+
+    fn kill_server(mut self) {
+        let p = self.child_pid()
+        if p > 0 { proc.run("kill", ["-9", f"{p}"], check: false).ignore() }
+        if !self.sin_closed {
+            self.in_ch.send([])
+            self.sin_closed = true
+        }
+        if !self.exited {
+            self.ctrl.send(2)
+            self.exit_code = self.done.recv() ?? -1
+            self.exited = true
+        }
+        if fs.exists(self.pidfile) { fs.remove(self.pidfile).ignore() }
+    }
+}
+
+fn world_write(p: str, text: str, mode: str = "") -> String ! Error {
+    let parent = path.parent(p)
+    if !parent.is_empty() && !fs.exists(parent) { fs.create_dir(parent)? }
+    fs.write_text(p, text)?
+    if !mode.is_empty() { proc.run("chmod", [mode, p])? }
+    p
+}
+
+struct Listener {
+    port: int,
+    came: Mutex<int>,
+    stop: Mutex<bool>,
+    task: Task<()>,
+}
+
+fn accept_loop(sock: net.Listener, came: Mutex<int>, stop: Mutex<bool>, ans: List<u8>) {
+    loop {
+        if stop.lock(|s| s) { break }
+        match sock.accept() {
+            Ok(c) => {
+                if stop.lock(|s| s) { c.close(); break }
+                came.lock(|mut n| n += 1)
+                let a = List.from(ans)
+                spawn {
+                    mut buf = [u8(0); 4096]
+                    loop {
+                        match c.read(mut buf) {
+                            Ok(n) => {
+                                if n == 0 { break }
+                                if c.write(a).is_err() { break }
+                            }
+                            Err(e) => {
+                                if e.kind == Timeout { continue }
+                                break
+                            }
+                        }
+                    }
+                    c.close()
+                }
+            }
+            Err(_) => break
+        }
+    }
+    sock.close()
+}
+
+fn start_listener(answer: str = "pong\n") -> Listener ! Error {
+    let sock = net.listen("127.0.0.1:0")?
+    let port = sock.port()
+    let came = Mutex(0)
+    let stop = Mutex(false)
+    let ans = List.from(answer.bytes())
+    let task = spawn accept_loop(sock, came, stop, ans)
+    Listener(port: port, came: came, stop: stop, task: task)
+}
+
+impl Listener {
+    fn count(self) -> int { self.came.lock(|n| n) }
+    fn close(self) {
+        self.stop.lock(|mut s| s = true)
+        proc.run("/bin/bash", ["-c", f": >/dev/tcp/127.0.0.1/{self.port}"], check: false).ignore()
+        self.task.join()
+    }
+}
+
+fn pid_gone(pid: int, limit_ms: int = 5000) -> bool {
+    if pid <= 0 { return true }
+    let start = time.now()
+    while start.elapsed().as_millis() < f64(limit_ms) {
+        match proc.run("ps", ["-o", "stat=", "-p", f"{pid}"], check: false) {
+            Ok(out) => {
+                let st = out.stdout.trim()
+                if out.status != 0 || st.is_empty() || st.starts_with("Z") { return true }
+            }
+            Err(_) => return true
+        }
+        time.sleep(Duration.from_millis(20))
+    }
+    false
+}
+
+fn server_strangers(server_pid: int) -> List<int> {
+    let Ok(out) = proc.run("ps", ["-Ao", "pid=,ppid=,pgid=,nice="], check: false) else { return [] }
+    mut rows = List<(int, int, int, int)>()
+    mut first = Set<int>()
+    for line in out.stdout.lines() {
+        let parts = line.split_whitespace().collect()
+        if parts.len() < 4 { continue }
+        let Ok(p) = int.parse(parts[0]) else { continue }
+        let Ok(pp) = int.parse(parts[1]) else { continue }
+        let Ok(pg) = int.parse(parts[2]) else { continue }
+        let Ok(ni) = int.parse(parts[3]) else { continue }
+        rows.push((p, pp, pg, ni))
+        if pp == server_pid { first.insert(p) }
+    }
+    mut res = List<int>()
+    for (p, _, pg, ni) in rows {
+        if first.contains(pg) && ni == 7 { res.push(p) }
+    }
+    res
+}
+
+struct World {
+    prog: String,
+    root: String,
+    top: String,
+    home: String,
+    conf: String,
+    proj: String,
+    out: String,
+    tmp: String,
+    name: String,
+    bad: List<String> = [],
+    count: int = 0,
+}
+
+fn make_world(prog: str, name: str = "test") -> World ! Error {
+    let root = env.current_dir()
+    let abs_prog = if path.is_absolute(prog) { prog } else { path.join(root, prog) }
+    let base = fs.temp_dir()?
+    let top = path.join(base, f"rush-{name}")
+    let home = path.join(top, "home")
+    let conf = path.join(top, "conf")
+    let proj = path.join(top, "proj")
+    let out = path.join(top, "outside")
+    let tmp = path.join(top, "tmp")
+    for d in [home, conf, proj, out, tmp] { fs.create_dir(d)? }
+    proc.run("chmod", ["700", conf])?
+    world_write(path.join(proj, "rush.toml"), "[package]\nname = \"shop\"\n")?
+    world_write(path.join(proj, "geo.rush"), "/// The area of a square.\npub fn area(s: int) -> int { s * s }\n\ntest \"area\" { assert area(3) == 9 }\n")?
+    world_write(path.join(proj, "data.txt"), "hello\n")?
+    world_write(path.join(out, "secret.txt"), SECRET)?
+    World(prog: abs_prog, root: root, top: top, home: home, conf: conf, proj: proj, out: out, tmp: tmp, name: name)
+}
+
+impl World {
+    fn start(
+        self,
+        args: [str] = [],
+        cwd: str = "",
+        prog: str = "",
+        extra_env: Map<str, str> = Map<str, str>(),
+        era: str = NEW,
+        ask: bool = true,
+        grant: str = "no",
+        limit_ms: int = 20000,
+        wrap: [str] = [],
+        real: bool = false,
+    ) -> Server ! Error {
+        mut e = Map<str, str>()
+        for (k, v) in extra_env { e[k] = v }
+        e["HOME"] = self.home
+        e["TMPDIR"] = self.tmp
+        start_server(
+            if prog.is_empty() { self.prog } else { prog },
+            if cwd.is_empty() { self.proj } else { cwd },
+            self.root,
+            self.conf,
+            args,
+            e,
+            era,
+            ask,
+            grant,
+            limit_ms,
+            wrap,
+            real,
+        )
+    }
+
+    fn rights(self, text: str) ! Error {
+        world_write(path.join(self.conf, "rights.toml"), text, "600")?
+    }
+
+    fn ok(mut self, what: str, good: bool, detail: str = "") -> bool {
+        self.count += 1
+        if !good {
+            self.bad.push(what)
+            print(f"  BAD {what}: {utf8_prefix(detail, 700)}")
+        }
+        good
+    }
+
+    fn finish(self) -> int {
+        if fs.exists(self.top) { fs.remove(self.top, all: true).ignore() }
+        let tail = if self.bad.is_empty() { "" } else { ": " + self.bad.take(12).join(", ") }
+        print(f"{self.name}: {self.count} checks, {self.bad.len()} failed{tail}")
+        if self.bad.is_empty() { 0 } else { 1 }
+    }
+}
+
+fn info_json() -> String {
+    f"{{\"{P}serverInfo\":{{\"name\":\"rush\",\"title\":\"Rush toolchain\",\"version\":\"2.0.0\"}}}}"
+}
+
+fn raw_line(mut s: Server, text: [u8]) -> Json ! Error {
+    s.answers.clear()
+    mut buf = List.from(text)
+    if buf.is_empty() || buf[buf.len() - 1] != '\n' { buf.push('\n') }
+    s.raw(buf)?
+    while s.answers.is_empty() { s.pump(5000)? }
+    let first_k = s.answers.keys().first().unwrap()
+    s.answers.remove(first_k).unwrap()
+}
+
+fn count_substr(hay: str, needle: str) -> int {
+    if needle.is_empty() { return 0 }
+    mut count = 0
+    mut rest = hay
+    loop {
+        match rest.split_once(needle) {
+            Some((_, after)) => { count += 1; rest = after }
+            None => return count
+        }
+    }
+}
+
+fn check_facts(mut w: World, mut s: Server) -> List<Json> ! Error {
+    let tools_res = s.request_json("tools/list")?
+    let tools = jarr_of(tools_res, "tools")
+    let names = tools.map(|t| jstr_of(t, "name")).collect()
+    let same = s.request_json("tools/list")? == tools_res
+    w.ok("10 the tools, in a fixed order", names == ["search", "run", "check", "edit", "test", "prove"] && same, json.stringify(names))
+    let name_re = Regex.new("^[A-Za-z0-9_.-]{1,128}$")?
+    for t in tools {
+        let n = jstr_of(t, "name")
+        let desc = jstr_of(t, "description")
+        w.ok(f"13 {n}: name, title and description", name_re.is_match(n) && !jstr_of(t, "title").is_empty() && desc.chars().count() > 100 && desc.chars().count() <= 4096, f"{desc.chars().count()}")
+        let ins = t.get("inputSchema") ?? Json()
+        let outs = t.get("outputSchema") ?? Json()
+        w.ok(f"13 {n}: schemas", jstr_of(ins, "type") == "object" && ins.get("additionalProperties").and_then(|x| x.as_bool()) == Some(false) && jstr_of(outs, "type") == "object" && !json.stringify(t).contains("$ref"))
+        let ann = t.get("annotations") ?? Json()
+        let ro_want = n == "search" || n == "check" || n == "test" || n == "prove"
+        w.ok(f"{n}: what it does", ann.len() == 4 && jbool_of(ann, "readOnlyHint") == ro_want, json.stringify(ann))
+    }
+    tools
+}
+
+fn check_card(mut w: World, text: str, tools: [Json]) ! Error {
+    mut parts = List<String>()
+    parts.push(text)
+    for t in tools { parts.push(jstr_of(t, "description")) }
+    let everything = parts.join("\n") + "\n"
+    w.ok("the instructions fit", text.len() > 1000 && text.len() <= 4096, f"{text.len()}")
+    let card_text = fs.read_text(path.join(w.root, "spec/card.md"))?
+    mut lines = List<String>()
+    for x in card_text.lines() {
+        if x.len() > 6 && !x.starts_with("# ") && !x.starts_with("| ---") && !x.contains("| write |") && !x.contains("is not sure") {
+            lines.push(x)
+        }
+    }
+    mut lost = List<String>()
+    let limit = (lines.len() - 1).max(0)
+    for i in 0..limit {
+        if count_substr(everything, lines[i] + "\n") != 1 {
+            lost.push(utf8_prefix(lines[i], 60))
+        }
+    }
+    w.ok("every part of the card once", lost.is_empty(), json.stringify(lost))
+}
+
+fn talk_newer(mut w: World) ! Error {
+    let info = json.parse<Json>(info_json())?
+    mut s = w.start()?
+    let d = s.request_json("server/discover")?
+    let caps_want = json.parse<Json>("{\"tools\":{},\"resources\":{\"subscribe\":true},\"prompts\":{},\"completions\":{}}")?
+    w.ok("6 discover", jarr_of(d, "supportedVersions").map(|x| x.as_str() ?? "").collect() == [NEW, OLD] && (d.get("capabilities") ?? Json()) == caps_want && (d.get("_meta") ?? Json()) == info, json.stringify(d))
+    w.ok("7 12 every result", jstr_of(d, "resultType") == "complete" && jint_of(d, "ttlMs") > 0 && jstr_of(d, "cacheScope") == "public")
+    let tools = check_facts(mut w, mut s)?
+    check_card(mut w, jstr_of(d, "instructions"), tools)?
+
+    for m in ["tools/list", "resources/list", "resources/templates/list", "prompts/list"] {
+        let r = s.request_json(m)?
+        w.ok(f"12 {m}", jstr_of(r, "resultType") == "complete" && jint_of(r, "ttlMs", -1) >= 0 && (jstr_of(r, "cacheScope") == "public" || jstr_of(r, "cacheScope") == "private") && (r.get("_meta") ?? Json()) == info, json.stringify(r))
+        let key = if m.ends_with("templates/list") { "resourceTemplates" } else { m.split("/").first() ?? "" }
+        mut seen = List<Json>()
+        mut cursor = ""
+        mut has_cur = false
+        for _ in 0..100 {
+            let page = if has_cur { s.request_json(m, f"{{\"cursor\":{jstr(cursor)}}}")? } else { s.request_json(m)? }
+            seen.extend(jarr_of(page, key))
+            match page.get("nextCursor") {
+                Some(nc) => { cursor = nc.as_str() ?? ""; has_cur = true }
+                None => { has_cur = false; break }
+            }
+        }
+        let first_len = jarr_of(r, key).len()
+        let ok_pages = if !has_key(r, "nextCursor") { !has_cur && seen.len() == first_len } else { seen.len() > first_len }
+        w.ok(f"11 {m}: pages", ok_pages)
+        let e1 = s.error_json(m, "{\"cursor\":\"no-such-place\"}")?
+        let e2 = s.error_json(m, "{\"cursor\":7}")?
+        w.ok(f"11 {m}: a cursor that is none", jint_of(e1, "code") == -32602 && jint_of(e2, "code") == -32602)
+    }
+
+    let e900 = raw_line(mut s, b"{\"jsonrpc\": \"2.0\", \"id\": 900, \"method\": \"tools/list\", \"params\": {}}")?
+    let c900 = jint_of(e900.get("error") ?? Json(), "code")
+    w.ok("4 without the facts of a request", (c900 == -32602 || c900 == -32600) && jint_of(e900, "id") == 900, json.stringify(e900))
+    let e901 = raw_line(mut s, f"{{\"jsonrpc\":\"2.0\",\"id\":901,\"method\":\"tools/list\",\"params\":{{\"_meta\":{{\"{P}protocolVersion\":\"{NEW}\"}}}}}}".bytes())?
+    w.ok("4 without the abilities", jint_of(e901.get("error") ?? Json(), "code") == -32602, json.stringify(e901))
+    let e902 = raw_line(mut s, f"{{\"jsonrpc\":\"2.0\",\"id\":902,\"method\":\"server/discover\",\"params\":{{\"_meta\":{{\"{P}protocolVersion\":\"2027-03-30\",\"{P}clientCapabilities\":{{}}}}}}}}".bytes())?
+    let er902 = e902.get("error") ?? Json()
+    let data902 = er902.get("data") ?? Json()
+    w.ok("5 a version we do not speak", jint_of(er902, "code") == -32022 && jstr_of(data902, "requested") == "2027-03-30", json.stringify(e902))
+
+    let bad_lines: [([u8], int, str)] = [
+        (b"{\"jsonrpc\": \"2.0\", \"id\": 1", -32700, "null"),
+        (b"[]", -32600, "null"),
+        (b"[{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"ping\"}]", -32600, "null"),
+        (b"17", -32600, "null"),
+        (b"{\"id\": 903, \"method\": \"ping\"}", -32600, "903"),
+        (b"{\"jsonrpc\": \"2.0\", \"id\": 904}", -32600, "904"),
+        (b"{\"jsonrpc\": \"2.0\", \"id\": 905, \"method\": 5}", -32600, "905"),
+        (b"{\"jsonrpc\": \"2.0\", \"id\": 906, \"method\": \"\xff\"}\n", -32700, "null"),
+        (b"{\"jsonrpc\": \"1.0\", \"id\": 907, \"method\": \"ping\"}", -32600, "907"),
+        (b"{\"jsonrpc\": \"2.0\", \"id\": {\"a\": 1}, \"method\": \"ping\"}", -32600, "null")
+    ]
+    for (bytes, code, rid) in bad_lines {
+        let e = raw_line(mut s, bytes)?
+        let got_id = json.stringify(e.get("id") ?? Json())
+        w.ok(f"1 bad {code} {rid}", jint_of(e.get("error") ?? Json(), "code") == code && got_id == rid, json.stringify(e))
+    }
+    w.ok("unknown method", jint_of(s.error_json("nothing/here")?, "code") == -32601)
+    let eu = s.error_json("tools/call", "{\"name\":\"compile\",\"arguments\":{}}")?
+    w.ok("14 unknown tool", jint_of(eu, "code") == -32602 && jstr_of(eu, "message") == "Unknown tool: compile", json.stringify(eu))
+    for (aj, word) in [
+        ("{}", "code"), ("{\"code\":5}", "text"), ("{\"code\":\"1\",\"sesion\":\"x\"}", "session"),
+        ("{\"code\":\"1\",\"session\":\"s_0000000000\"}", "s_0000000000"),
+        ("{\"code\":\"1\",\"wait_ms\":\"soon\"}", "wait_ms"), ("{\"code\":\"1\",\"allow\":\"x\"}", "allow")
+    ] {
+        let r = s.tool_json("run", aj)?
+        w.ok(f"14 bad arguments {aj}", jstr_of(r, "error").contains(word), json.stringify(r))
+    }
+    let pid = s.begin_json("prompts/list", "{}", "", "\"p-1\"")?
+    w.ok("ids may be texts", jstr_of(s.end_req(pid)?, "id") == "p-1")
+
+    s.notes.clear()
+    let r1 = s.run_code("let xs = [1, 2, 3]\nxs.len() * 2")?
+    let sid = jstr_of(r1, "session")
+    let sid_re = Regex.new("^s_[a-z0-9]{10}$")?
+    w.ok("a result", jstr_of(r1, "status") == "ok" && jint_of(r1, "value") == 6 && jstr_of(r1, "type") == "int" && sid_re.is_match(sid) && jint_of(r1.get("cost") ?? Json(), "compile_us", -1) >= 0, json.stringify(r1))
+    w.ok("its text says the same", s.text.starts_with("ok 6 : int\n") && s.text.contains(f"session {sid}"), s.text)
+    w.ok("16 no progress", s.notes.is_empty(), json.stringify(s.notes))
+    let prid = s.begin_json("tools/call", "{\"name\":\"run\",\"arguments\":{\"code\":\"1\"}}", "{\"progressToken\":\"p2\"}")?
+    let pm = s.end_req(prid)?
+    let steps = s.notes.filter(|n| jstr_of(n, "method") == "notifications/progress" && jstr_of(n.get("params") ?? Json(), "progressToken") == "p2").map(|n| jint_of(n.get("params") ?? Json(), "progress")).collect()
+    mut s_steps = List.from(steps)
+    s_steps.sort()
+    w.ok("16 progress grows", !steps.is_empty() && steps == s_steps && has_key(pm, "result"), json.stringify(s.notes))
+    w.ok("15 a mistake is a result", jstr_of(s.run_code("1 +")?, "status") == "rejected" && jstr_of(s.run_code("let zs = [1]\nzs[5]")?, "status") == "trap")
+    let big_v = json.stringify(s.run_code("9007199254740993")?.get("value") ?? Json())
+    w.ok("24 long numbers are texts", big_v.contains("9007199254740993"), big_v)
+    s.note_json("notifications/cancelled", "{\"requestId\":12345,\"reason\":\"too late\"}")?
+    s.note_json("notifications/cancelled", "{}")?
+    s.note_json("notifications/nothing", "{\"x\":1}")?
+    w.ok("17 late and strange notifications are passed over", jint_of(s.run_code("2")?, "value") == 2)
+
+    // Resources
+    let listed = jarr_of(s.request_json("resources/list")?, "resources")
+    for x in listed {
+        let uri = jstr_of(x, "uri")
+        let rr = s.end_req(s.begin_json("resources/read", f"{{\"uri\":{jstr(uri)}}}")?)?
+        let c0 = jarr_of(rr.get("result") ?? Json(), "contents").first() ?? Json()
+        w.ok(f"resource {uri}", jstr_of(c0, "uri") == uri && !jstr_of(c0, "mimeType").is_empty() && jstr_of(c0, "text").len() > 40 && !jstr_of(x, "title").is_empty() && !jstr_of(x, "name").is_empty())
+    }
+    let e_res = s.error_json("resources/read", "{\"uri\":\"rush://diag/E9999\"}")?
+    w.ok("no such resource", jint_of(e_res, "code") == -32602 && jstr_of(e_res, "message") == "Resource not found" && jstr_of(e_res.get("data") ?? Json(), "uri") == "rush://diag/E9999", json.stringify(e_res))
+    for uri in ["\"\"", "\"rush://\"", "\"rush://std/../../rush.toml\"", "\"file:///etc/hosts\"", "\"rush://def/\"", jstr("rush://std/" + "a".repeat(5000)), "\"rush://session/x\"", "\"rush://run/x/out\"", "\"rush://run//\"", "5", "null"] {
+        w.ok(f"no resource {utf8_prefix(uri, 40)}", jint_of(s.error_json("resources/read", f"{{\"uri\":{uri}}}")?, "code") == -32602)
+    }
+    let sc_txt = jstr_of(jarr_of(s.request_json("resources/read", f"{{\"uri\":{jstr(f"rush://session/{sid}")}}}")?, "contents").first() ?? Json(), "text")
+    w.ok("the cells of a session", sc_txt.contains("let xs = [1, 2, 3]"), sc_txt)
+    let fs_txt = jstr_of(jarr_of(s.request_json("resources/read", "{\"uri\":\"rush://std/fs\"}")?, "contents").first() ?? Json(), "text")
+    w.ok("a module of the library", fs_txt.contains("fn read_text"))
+    let sg = s.tool_json("search", "{\"query\":\"geo.area\",\"detail\":\"body\"}")?
+    let res_items = s.content.filter(|c| jstr_of(c, "type") == "resource").map(|c| c.get("resource") ?? Json()).collect()
+    let h0 = jarr_of(sg, "hits").first() ?? Json()
+    let hre = Regex.new("^[0-9a-f]{12}$")?
+    w.ok("source comes as a resource", jstr_of(h0, "src") == "rush://def/geo.area" && !res_items.is_empty() && jstr_of(res_items[0], "uri") == "rush://def/geo.area" && jstr_of(res_items[0], "text").contains("pub fn area") && hre.is_match(jstr_of(h0, "hash")))
+    let def_txt = jstr_of(jarr_of(s.request_json("resources/read", "{\"uri\":\"rush://def/geo.area\"}")?, "contents").first() ?? Json(), "text")
+    w.ok("and can be read again", def_txt == jstr_of(res_items[0], "text"))
+
+    // Prompts and completion
+    for p in jarr_of(s.request_json("prompts/list")?, "prompts") {
+        let pname = jstr_of(p, "name")
+        mut need_parts = List<String>()
+        for a in jarr_of(p, "arguments") {
+            if jbool_of(a, "required") { need_parts.push(f"{jstr(jstr_of(a, "name"))}:\"geo.area\"") }
+        }
+        let pr = s.request_json("prompts/get", f"{{\"name\":{jstr(pname)},\"arguments\":{{{need_parts.join(",")}}}}}")?
+        let m0 = jarr_of(pr, "messages").first() ?? Json()
+        let mc = m0.get("content") ?? Json()
+        w.ok(f"prompt {pname}", jstr_of(m0, "role") == "user" && jstr_of(mc, "type") == "text" && (need_parts.is_empty() || jstr_of(mc, "text").contains("geo.area")), json.stringify(pr))
+        if !need_parts.is_empty() {
+            w.ok(f"prompt {pname} without arguments", jint_of(s.error_json("prompts/get", f"{{\"name\":{jstr(pname)}}}")?, "code") == -32602)
+        }
+    }
+    w.ok("no such prompt", jint_of(s.error_json("prompts/get", "{\"name\":\"x\"}")?, "code") == -32602)
+    let cmp1 = s.request_json("completion/complete", "{\"ref\":{\"type\":\"ref/resource\",\"uri\":\"rush://std/{module}\"},\"argument\":{\"name\":\"module\",\"value\":\"te\"},\"context\":{\"arguments\":{}}}")?
+    let c1 = cmp1.get("completion") ?? Json()
+    w.ok("23 completion", jarr_of(c1, "values").map(|x| x.as_str() ?? "").collect() == ["tensor", "term"] && jint_of(c1, "total") == 2 && !jbool_of(c1, "hasMore", true), json.stringify(cmp1))
+    for (q, some) in [
+        ("{\"ref\":{\"type\":\"ref/resource\",\"uri\":\"rush://def/{name}\"},\"argument\":{\"name\":\"name\",\"value\":\"geo.\"}}", "geo.area"),
+        ("{\"ref\":{\"type\":\"ref/prompt\",\"name\":\"port\"},\"argument\":{\"name\":\"from\",\"value\":\"c\"}}", "cuda"),
+        (f"{{\"ref\":{{\"type\":\"ref/resource\",\"uri\":\"rush://session/{{id}}\"}},\"argument\":{{\"name\":\"id\",\"value\":\"s_\"}}}}", sid)
+    ] {
+        let cr = s.request_json("completion/complete", q)?.get("completion") ?? Json()
+        let vals = jarr_of(cr, "values").map(|x| x.as_str() ?? "").collect()
+        w.ok(f"23 completion {some}", vals.contains(some) && vals.len() <= 100 && jint_of(cr, "total") >= vals.len(), json.stringify(cr))
+    }
+    for q in ["{}", "{\"ref\":{\"type\":\"x\"},\"argument\":{\"name\":\"a\",\"value\":\"\"}}", "{\"ref\":{\"type\":\"ref/resource\",\"uri\":\"rush://std/{module}\"}}", "{\"ref\":{\"type\":\"ref/resource\",\"uri\":\"rush://std/{module}\"},\"argument\":{\"name\":\"module\"}}", "{\"ref\":{\"type\":\"ref/resource\",\"uri\":\"rush://std/{module}\"},\"argument\":{\"name\":\"module\",\"value\":5}}"] {
+        let m = s.end_req(s.begin_json("completion/complete", q)?)?
+        let ok_c = jint_of(m.get("error") ?? Json(), "code") == -32602 || jarr_of((m.get("result") ?? Json()).get("completion") ?? Json(), "values").is_empty()
+        w.ok(f"no completion {q}", ok_c, json.stringify(m))
+    }
+
+    // Subscriptions
+    s.notes.clear()
+    let lid = s.begin_json("subscriptions/listen", "{\"notifications\":{\"toolsListChanged\":true,\"resourcesListChanged\":true,\"promptsListChanged\":false,\"resourceSubscriptions\":[\"rush://project\",\"rush://nothing/at/all\"]}}", "", "\"listen-1\"")?
+    s.run_code("1")?
+    let first_n = s.notes.first() ?? Json()
+    let fn_p = first_n.get("params") ?? Json()
+    w.ok("18 the first message agrees", jstr_of(first_n, "method") == "notifications/subscriptions/acknowledged" && jstr_of(fn_p.get("_meta") ?? Json(), P + "subscriptionId") == "listen-1" && json.stringify(fn_p).contains("rush://project"), json.stringify(s.notes))
+    s.grant = "once"
+    let er = s.tool_json("edit", "{\"edits\":[{\"op\":\"insert\",\"target\":\"geo.rush\",\"text\":\"fn twice(n: int) -> int { n * 2 }\"}]}")?
+    w.ok("an edit", jstr_of(er, "status") == "applied", json.stringify(er))
+    s.grant = "no"
+    s.run_code("1")?
+    let told = s.notes[1..].filter(|n| jstr_of(n, "method") == "notifications/resources/updated").collect()
+    let only_ok = s.notes[1..].all(|n| jstr_of(n, "method") == "notifications/resources/updated" || jstr_of(n, "method") == "notifications/resources/list_changed")
+    w.ok("18 the project has changed", !told.is_empty() && jstr_of(told[0].get("params") ?? Json(), "uri") == "rush://project" && only_ok, json.stringify(s.notes))
+    s.note_json("notifications/cancelled", f"{{\"requestId\":{lid}}}")?
+    s.run_code("1")?
+    w.ok("17 18 nothing for a subscription that was ended", !s.answers.contains(lid))
+    let nn = s.notes.len()
+    world_write(path.join(w.proj, "geo.rush"), "/// The area of a square.\npub fn area(s: int) -> int { s * s }\n\ntest \"area\" { assert area(3) == 9 }\n")?
+    s.run_code("1")?
+    w.ok("18 nothing more after it", s.notes.len() == nn)
+
+    // 19: input_required elicitation
+    let q_req = s.request_json("tools/call", "{\"name\":\"run\",\"arguments\":{\"code\":\"fs.write_text(\\\"note.txt\\\", \\\"x\\\")\"}}")?
+    let ask_g = (q_req.get("inputRequests") ?? Json()).get("grant") ?? Json()
+    let ask_p = ask_g.get("params") ?? Json()
+    w.ok("19 a question", jstr_of(q_req, "resultType") == "input_required" && !has_key(q_req, "ttlMs") && jstr_of(ask_g, "method") == "elicitation/create" && jstr_of(ask_p, "mode") == "form" && jstr_of(ask_p, "message").contains("note.txt"), json.stringify(q_req))
+    let rs_schema = ask_p.get("requestedSchema") ?? Json()
+    let g_prop = (rs_schema.get("properties") ?? Json()).get("grant") ?? Json()
+    w.ok("20 it asks for a choice, never for a secret", jarr_of(rs_schema, "required").map(|x| x.as_str() ?? "").collect() == ["grant"] && jarr_of(g_prop, "enum").first().and_then(|x| x.as_str()) == Some("no") && jstr_of(g_prop, "default") == "no", json.stringify(g_prop))
+    let q_ans = s.request_json("tools/call", f"{{\"name\":\"run\",\"arguments\":{{\"code\":\"fs.write_text(\\\"note.txt\\\", \\\"x\\\")\"}},\"inputResponses\":{{\"grant\":{{\"action\":\"accept\",\"content\":{{\"grant\":\"once\"}}}}}},\"requestState\":{jstr(jstr_of(q_req, "requestState"))}}}")?
+    let q_sc = q_ans.get("structuredContent") ?? Json()
+    w.ok("19 the answer", jstr_of(q_sc, "status") == "ok" && jarr_of(q_sc, "did").map(|x| x.as_str() ?? "").collect() == ["wrote note.txt (1 bytes)"] && fs.exists(path.join(w.proj, "note.txt")), json.stringify(q_ans))
+    s.ask = false
+    let q_no = s.request_json("tools/call", "{\"name\":\"run\",\"arguments\":{\"code\":\"fs.write_text(\\\"note.txt\\\", \\\"x\\\")\"}}")?
+    let q_nsc = q_no.get("structuredContent") ?? Json()
+    let q_ntxt = jstr_of(jarr_of(q_no, "content").first() ?? Json(), "text")
+    w.ok("9 a client that cannot ask", jstr_of(q_nsc, "status") == "denied" && jarr_of(q_nsc, "needs").map(|x| x.as_str() ?? "").collect() == ["fs.write:note.txt"] && q_ntxt.contains("rush allow fs.write:note.txt"), json.stringify(q_no))
+    s.ask = true
+    w.ok("3 no request to the host", s.notes.all(|n| !has_key(n, "id")))
+    let (cst, _) = s.close()?
+    w.ok("2 the end", cst == 0)
+    s.kill_server()
+}
+
+fn talk_older(mut w: World) ! Error {
+    mut s = w.start(era: OLD)?
+    let h = s.hello
+    let caps_want = json.parse<Json>("{\"tools\":{},\"resources\":{\"subscribe\":true},\"prompts\":{},\"completions\":{},\"logging\":{}}")?
+    w.ok("25 the handshake", jstr_of(h, "protocolVersion") == OLD && (h.get("capabilities") ?? Json()) == caps_want, json.stringify(h))
+    let tools = check_facts(mut w, mut s)?
+    check_card(mut w, jstr_of(h, "instructions"), tools)?
+    w.ok("ping", s.request_json("ping")?.len() == 0)
+    w.ok("the kind of log", s.request_json("logging/setLevel", "{\"level\":\"warning\"}")?.len() == 0 && jint_of(s.error_json("logging/setLevel", "{\"level\":\"loud\"}")?, "code") == -32602)
+    for m in ["tools/list", "resources/list", "resources/templates/list", "prompts/list"] {
+        let r = s.request_json(m)?
+        w.ok(f"no fields of the newer revision in {m}", !has_key(r, "resultType") && !has_key(r, "ttlMs") && !has_key(r, "cacheScope"), json.stringify(r))
+    }
+    let cr = s.request_json("tools/call", "{\"name\":\"run\",\"arguments\":{\"code\":\"1 + 1\"}}")?
+    w.ok("a call", jint_of(cr.get("structuredContent") ?? Json(), "value") == 2 && !jbool_of(cr, "isError", true) && !has_key(cr, "resultType"), json.stringify(cr))
+    let cmp = s.request_json("completion/complete", "{\"ref\":{\"type\":\"ref/resource\",\"uri\":\"rush://std/{module}\"},\"argument\":{\"name\":\"module\",\"value\":\"te\"}}")?
+    w.ok("resources, prompts, completion", jint_of(cmp.get("completion") ?? Json(), "total") == 2)
+    s.grant = "once"
+    let r_old = s.run_code("fs.write_text(\"old.txt\", \"x\")")?
+    let q_old = s.asked.last() ?? Json()
+    w.ok("a question", jstr_of(r_old, "status") == "ok" && jstr_of(q_old, "method") == "elicitation/create" && jstr_of(q_old.get("params") ?? Json(), "message").contains("old.txt"), json.stringify(r_old))
+    s.grant = "no"
+    let r_no = s.run_code("fs.write_text(\"old2.txt\", \"x\")")?
+    w.ok("no", jstr_of(r_no, "status") == "denied" && !fs.exists(path.join(w.proj, "old2.txt")), json.stringify(r_no))
+    w.ok("watch", s.request_json("resources/subscribe", "{\"uri\":\"rush://project\"}")?.len() == 0)
+    s.notes.clear()
+    s.grant = "once"
+    s.tool_json("edit", "{\"edits\":[{\"op\":\"insert\",\"target\":\"geo.rush\",\"text\":\"fn thrice(n: int) -> int { n * 3 }\"}]}")?
+    s.grant = "no"
+    s.request_json("ping")?
+    let upd = s.notes.filter(|n| jstr_of(n, "method") == "notifications/resources/updated").collect()
+    w.ok("the project has changed", upd.len() == 1 && jstr_of(upd[0].get("params") ?? Json(), "uri") == "rush://project", json.stringify(s.notes))
+    w.ok("not any more", s.request_json("resources/unsubscribe", "{\"uri\":\"rush://project\"}")?.len() == 0)
+    let prid = s.begin_json("tools/call", "{\"name\":\"run\",\"arguments\":{\"code\":\"1\"}}", "{\"progressToken\":7}")?
+    s.end_req(prid)?
+    let steps = s.notes.filter(|n| jstr_of(n, "method") == "notifications/progress").map(|n| jint_of(n.get("params") ?? Json(), "progress")).collect()
+    mut s_steps = List.from(steps)
+    s_steps.sort()
+    w.ok("progress", steps == s_steps && !steps.is_empty(), json.stringify(s.notes))
+    let (cst, _) = s.close()?
+    w.ok("the end", cst == 0)
+    s.kill_server()
+
+    for (v, caps) in [("1999-01-01", "{}"), ("2025-06-18", "{\"elicitation\":{}}")] {
+        mut sx = w.start()?
+        let ir = sx.end_req(sx.begin_json("initialize", f"{{\"protocolVersion\":{jstr(v)},\"capabilities\":{caps},\"clientInfo\":{{\"name\":\"x\",\"version\":\"0\"}}}}")?)?.get("result") ?? Json()
+        w.ok(f"25 {v}", jstr_of(ir, "protocolVersion") == (if v == "2025-06-18" { v } else { OLD }), json.stringify(ir))
+        sx.era = OLD
+        sx.note_json("notifications/initialized", "")?
+        let rx = sx.run_code("fs.write_text(\"old3.txt\", \"x\")")?
+        w.ok(f"questions for {caps}", jstr_of(rx, "status") == "denied" && (!sx.asked.is_empty() == (caps != "{}")), json.stringify(rx))
+        sx.close()?
+        sx.kill_server()
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() { return Err("usage: talk.rush PROGRAM") }
+    mut w = make_world(args[0], "talk")?
+    talk_newer(mut w)?
+    talk_older(mut w)?
+    if w.finish() != 0 { return Err("talk failed") }
+}

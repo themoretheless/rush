@@ -1,0 +1,262 @@
+//! Writes tests/rir/bits_*.rir: chains of operations on bits in loops, where many bits never reach anybody (opt_bits.r).
+//! The expected numbers come from the same chains computed here.
+
+const M64: u64 = 0xffff_ffff_ffff_ffff
+const M32: u64 = 0xffff_ffff
+
+struct Step {
+    name: String
+    w: int
+    op: str
+    a: String
+    b: String
+    c: String
+    b_is_num: bool
+}
+
+fn signed_bits(x: u64, w: int) -> int {
+    let m = if w == 64 { M64 } else { M32 }
+    let v = x & m
+    if w == 64 {
+        int.from_bits(v)
+    } else {
+        let low = u32.wrapping(v)
+        int(i32.from_bits(low))
+    }
+}
+
+fn mask_of(w: int) -> u64 {
+    if w == 64 { M64 } else { M32 }
+}
+
+fn bswap_u(a: u64, w: int) -> u64 {
+    let n = w / 8
+    mut out: u64 = 0
+    for i in 0..n {
+        let byte = (a >> (8 * i)) & 0xff
+        out = out | (byte << (8 * (n - 1 - i)))
+    }
+    out
+}
+
+fn sar_u(a: u64, sh: int, w: int) -> u64 {
+    let m = mask_of(w)
+    let sv = signed_bits(a, w)
+    let shifted = if w == 64 {
+        sv >> (sh & 63)
+    } else {
+        int(i32.wrapping(sv) >> (sh & 31))
+    }
+    u64.from_bits(shifted) & m
+}
+
+fn chain(mut r: Rng, n: int) -> (List<Step>, List<(String, int)>) {
+    let kinds = ["and", "and", "and", "or", "or", "xor", "add", "sub", "mul", "shl", "shr", "sar", "trunc", "sext", "zext", "zext8", "zext16", "bswap", "select"]
+    mut vals: List<(String, int)> = [("%1", 64), ("%2", 64)]
+    mut steps: List<Step> = []
+    for i in 0..n {
+        let name = f"%{10 + i}"
+        let kind = kinds[r.range(0..kinds.len())]
+        let lo = (vals.len() - 4).max(0)
+        let (a_name, wa) = vals[r.range(lo..vals.len())]
+        if kind == "sext" || kind == "zext" {
+            mut small: List<(String, int)> = []
+            for v in vals {
+                if v.1 == 32 { small.push(v) }
+            }
+            if small.is_empty() { continue }
+            let slo = (small.len() - 3).max(0)
+            let (sa, _) = small[r.range(slo..small.len())]
+            steps.push(Step(name, 64, kind, sa, "", "", false))
+            vals.push((name, 64))
+            continue
+        }
+        if kind == "trunc" {
+            mut wide: List<(String, int)> = []
+            for v in vals {
+                if v.1 == 64 { wide.push(v) }
+            }
+            let wlo = (wide.len() - 3).max(0)
+            let (wa_name, _) = wide[r.range(wlo..wide.len())]
+            steps.push(Step(name, 32, kind, wa_name, "", "", false))
+            vals.push((name, 32))
+            continue
+        }
+        if kind == "zext8" || kind == "zext16" || kind == "bswap" {
+            steps.push(Step(name, wa, kind, a_name, "", "", false))
+        } else if kind == "shl" || kind == "shr" || kind == "sar" {
+            let sh = r.range(0..wa)
+            steps.push(Step(name, wa, kind, a_name, f"{sh}", "", true))
+        } else {
+            mut same: List<String> = []
+            for v in vals {
+                if v.1 == wa { same.push(v.0) }
+            }
+            let k = r.f64()
+            let byte_pos = r.range(0..(wa / 8))
+            let byte_mask: u64 = u64(255) << (8 * byte_pos)
+            if kind == "select" {
+                let b_name = same[r.range(0..same.len())]
+                let c_name = same[r.range(0..same.len())]
+                steps.push(Step(name, wa, kind, a_name, b_name, c_name, false))
+            } else if k < 0.35 {
+                let num = signed_bits(~byte_mask, wa)
+                steps.push(Step(name, wa, kind, a_name, f"{num}", "", true))
+            } else if k < 0.6 {
+                let num = signed_bits(byte_mask, wa)
+                steps.push(Step(name, wa, kind, a_name, f"{num}", "", true))
+            } else {
+                let b_name = same[r.range(0..same.len())]
+                steps.push(Step(name, wa, kind, a_name, b_name, "", false))
+            }
+        }
+        vals.push((name, wa))
+    }
+    (steps, vals)
+}
+
+fn eval_arg(s: str, is_num: bool, w: int, env_map: Map<str, u64>) -> u64 {
+    if !is_num { return env_map[s] }
+    let v = int.parse(s) ?? 0
+    u64.from_bits(v) & mask_of(w)
+}
+
+fn run_steps(steps: [Step], mut env_map: Map<str, u64>) {
+    for st in steps {
+        let m = mask_of(st.w)
+        let a = eval_arg(st.a, false, st.w, env_map)
+        let b = if st.b.is_empty() { u64(0) } else { eval_arg(st.b, st.b_is_num, st.w, env_map) }
+        let res = match st.op {
+            "and" => a & b
+            "or" => a | b
+            "xor" => a ^ b
+            "add" => (a +% b) & m
+            "sub" => (a -% b) & m
+            "mul" => (a *% b) & m
+            "shl" => (a << int(b & u64(st.w - 1))) & m
+            "shr" => (a & m) >> int(b & u64(st.w - 1))
+            "sar" => sar_u(a, int(b & u64(st.w - 1)), st.w)
+            "trunc" => a & M32
+            "sext" => u64.from_bits(signed_bits(a, 32)) & M64
+            "zext" => a & M32
+            "zext8" => a & 255
+            "zext16" => a & 65535
+            "bswap" => bswap_u(a, st.w)
+            "select" => {
+                let c = eval_arg(st.c, false, st.w, env_map)
+                if (a & 1) != 0 { b } else { c }
+            }
+            _ => u64(0)
+        }
+        env_map[st.name] = res & m
+    }
+}
+
+fn program(mut r: Rng, functions: int) -> String {
+    let how_opts: [u64] = [255, 65535, M32, 0xFF00FF, M64]
+    mut text: List<String> = []
+    mut main_lines: List<String> = ["func @main() -> (i64) {", "b0:"]
+    mut out: List<int> = []
+    mut n = 1
+    for f in 0..functions {
+        let (steps, vals) = chain(mut r, r.range(6..22))
+        mut wide: List<(String, int)> = []
+        for v in vals {
+            if v.1 == 64 { wide.push(v) }
+        }
+        let wlo = (wide.len() - 3).max(0)
+        let carried = wide[r.range(wlo..wide.len())].0
+        let shown = wide[r.range(wlo..wide.len())].0
+        let how = how_opts[r.range(0..how_opts.len())]
+        mut body: List<String> = []
+        for st in steps {
+            if st.op == "select" {
+                body.push(f"  {st.name}0 = and.i{st.w} {st.a}, 1")
+                body.push(f"  {st.name}1 = icmp.ne.i{st.w} {st.name}0, 0")
+                body.push(f"  {st.name} = select.i{st.w} {st.name}1, {st.b}, {st.c}")
+            } else if st.b.is_empty() {
+                body.push(f"  {st.name} = {st.op}.i{st.w} {st.a}")
+            } else {
+                body.push(f"  {st.name} = {st.op}.i{st.w} {st.a}, {st.b}")
+            }
+        }
+        mut fn_lines: List<String> = [
+            f"func @f{f}(i64, i64) -> (i64) noinline {{",
+            "b0:",
+            "  %3 = param.i64 0",
+            "  %4 = param.i64 1",
+            "  jmp b1",
+            "b1:",
+            f"  %1 = phi.i64 [b0 %3] [b1 {carried}]",
+            "  %2 = phi.i64 [b0 0] [b1 %6]",
+            "  %5 = phi.i64 [b0 0] [b1 %8]",
+        ]
+        for b in body { fn_lines.push(b) }
+        fn_lines.push(f"  %7 = and.i64 {shown}, {signed_bits(how, 64)}")
+        fn_lines.push("  %9 = mul.i64 %5, 31")
+        fn_lines.push("  %8 = add.i64 %9, %7")
+        fn_lines.push("  %6 = add.i64 %2, 1")
+        fn_lines.push("  %90 = icmp.lt.i64 %6, %4")
+        fn_lines.push("  br %90, b1, b2")
+        fn_lines.push("b2:")
+        fn_lines.push("  ret %8")
+        fn_lines.push("}")
+        text.push(fn_lines.join("\n"))
+        let starts: [(u64, int)] = [(r.u64(), 1), (r.u64(), 5), (u64(0), 3)]
+        for (start, rounds) in starts {
+            mut env_map = Map<str, u64>()
+            env_map["%1"] = start
+            mut total: u64 = 0
+            for i in 0..rounds {
+                env_map["%2"] = u64(i)
+                run_steps(steps, mut env_map)
+                total = (total *% u64(31)) +% (env_map[shown] & how)
+                env_map["%1"] = env_map[carried]
+            }
+            main_lines.push(f"  %{n} = call.i64 @f{f}({signed_bits(start, 64)}, {rounds})")
+            main_lines.push(f"  callx @rt_test_print(%{n})")
+            out.push(signed_bits(total, 64))
+            n += 1
+        }
+    }
+    mut head = "; bits that never reach anybody (tests/opt/bits.rush)\n"
+    for x in out { head += f"; out: {x}\n" }
+    head += "; expect: 0\n"
+    main_lines.push("  ret 0")
+    main_lines.push("}")
+    head + text.join("\n") + "\n" + main_lines.join("\n") + "\n"
+}
+
+fn out_dir() -> String {
+    let cwd = env.current_dir()
+    let base = if fs.is_file(path.join(cwd, "parts.rush")) {
+        path.parent(cwd)
+    } else if fs.is_file(path.join(cwd, "tests/opt/bits.rush")) {
+        path.join(cwd, "tests")
+    } else {
+        cwd
+    }
+    path.join(base, "rir")
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() >= 3 {
+        let dir = args[0]
+        let first = int.parse(args[1]) ?? return Err("bad first seed")
+        let count = int.parse(args[2]) ?? return Err("bad count")
+        fs.create_dir(dir)?
+        for seed in first..(first + count) {
+            mut r = Rng(seed: seed)
+            let content = program(mut r, 20)
+            fs.write_text(path.join(dir, f"bits_{seed}.rir"), content)?
+        }
+    } else {
+        let dir = out_dir()
+        for seed in [118, 123, 144] {
+            mut r = Rng(seed: seed)
+            let content = program(mut r, 20)
+            fs.write_text(path.join(dir, f"bits_{seed}.rir"), content)?
+        }
+    }
+}

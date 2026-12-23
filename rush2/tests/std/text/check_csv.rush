@@ -1,0 +1,178 @@
+//! check_csv.rush [COUNT] [SEED] — std/csv.rush against an independent RFC 4180 state machine and writer.
+
+fn quote(s: str) -> String {
+    mut out = "\""
+    for c in s.chars() {
+        if c == '"' || c == '\\' { out += "\\"; out.push(c) } else if c >= ' ' && c <= '~' { out.push(c) } else { out += f"\\u{{{u32(c):x}}}" }
+    }
+    out += "\""
+    out
+}
+
+fn csv_escape_cell(cell: str, sep: char) -> String {
+    mut need = false
+    for c in cell.chars() {
+        if c == sep || c == '"' || c == '\n' || c == '\r' { need = true; break }
+    }
+    if !need { return String.from(cell) }
+    "\"" + cell.replace("\"", "\"\"") + "\""
+}
+
+fn csv_strict(t: str, sep: char) -> List<List<String>>? {
+    let cs: List<char> = t.chars().collect()
+    mut rows: List<List<String>> = []
+    mut row: List<String> = []
+    mut cell = ""
+    mut state = 0 // 0=start, 1=plain, 2=quoted, 3=closed
+    mut i = 0
+    while i <= cs.len() {
+        let eof = i == cs.len()
+        let c = if eof { '\0' } else { cs[i] }
+        let is_crlf = !eof && c == '\r' && i + 1 < cs.len() && cs[i + 1] == '\n'
+        let is_end = eof || c == '\n' || is_crlf
+        if state == 2 {
+            if eof { return None }
+            if c == '"' && i + 1 < cs.len() && cs[i + 1] == '"' {
+                cell += "\""
+                i += 2
+                continue
+            }
+            if c == '"' {
+                state = 3
+            } else {
+                cell.push(c)
+            }
+        } else if is_end || (!eof && c == sep) {
+            if eof && state == 0 && row.is_empty() { break }
+            row.push(cell)
+            let was = state
+            cell = ""
+            state = 0
+            if is_end {
+                let skip = row.len() == 1 && row[0].is_empty() && was == 0 && (rows.is_empty() || rows[0].len() != 1)
+                if !skip { rows.push(row) }
+                row = []
+                if is_crlf { i += 1 }
+            }
+            if eof { break }
+        } else if state == 3 || (!eof && c == '"' && state == 1) {
+            return None
+        } else if !eof && c == '"' {
+            state = 2
+        } else {
+            cell.push(c)
+            state = 1
+        }
+        i += 1
+    }
+    if !rows.is_empty() {
+        let w = rows[0].len()
+        for r in rows { if r.len() != w { return None } }
+    }
+    Some(rows)
+}
+
+fn repo_root() -> str {
+    let here = env.current_dir()
+    if fs.is_file(path.join(here, "tools/onmodel.rush")) { return here }
+    mut p = here
+    for _ in 0..5 {
+        p = path.parent(p)
+        if fs.is_file(path.join(p, "tools/onmodel.rush")) { return p }
+    }
+    here
+}
+
+fn run_prog(program: str) -> (List<String>, String) ! Error {
+    let tmp = path.join(fs.temp_dir()?, f"rush_csv_{time.now().unix()}.rush")
+    fs.write_text(tmp, program)?
+    let env_cmd = env.get("RUSH") ?? ""
+    mut cmd = path.join(repo_root(), "build/rush")
+    mut args: List<str> = []
+    if env_cmd.is_empty() {
+        args = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(repo_root(), "tools/onmodel.rush"), "run", tmp, "--time", "300"]
+    } else {
+        let parts: List<str> = env_cmd.split_whitespace().collect()
+        cmd = parts[0]
+        for p in parts[1..] { args.push(p) }
+        args.push(tmp)
+    }
+    let r = proc.run(cmd, args, check: false)?
+    let _ = fs.remove(tmp)
+    mut lines: List<String> = []
+    for l in r.stdout.split('\n') {
+        if !l.is_empty() && !l.starts_with("= ") { lines.push(String.from(l)) }
+    }
+    (lines, r.stderr)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let n = if args.len() > 0 { int.parse(args[0]) ?? 150 } else { 150 }
+    let seed = if args.len() > 1 { int.parse(args[1]) ?? 1 } else { 1 }
+    mut rng = Rng(seed: seed)
+    let cells: [str] = ["", "a", "12", "a b", "x,y", "x;y", "say \"hi\"", "\"", "two\nlines", "cr\r\nlf", "é", " blank ", "a\rb"]
+    let seps: [char] = [',', ';', '\t']
+    let head = """
+struct Line { id: int, word: str, ratio: f64?, on: bool = true }
+fn read(t: str, sep: char) { print(match csv.rows(t, sep) { Ok(r) => json.stringify(r), Err(_) => "Err" }) }
+fn write(xs: [Line], sep: char) { print(json.stringify(csv.stringify(xs, sep))) }"""
+    mut cases: List<(String, String)> = []
+    for i in 0..3 * n {
+        let sep = seps[rng.range(0..seps.len())]
+        let k = [1, 2, 2, 3, 5][rng.range(0..5)]
+        let nl = if rng.bool() { "\n" } else { "\r\n" }
+        mut t = ""
+        if i % 3 == 1 {
+            let syms: [str] = [f"{sep}", f"{sep}", "\"", "\"", "\n", "a", "b", "\r\n"]
+            for _ in 0..rng.range(0..12) { t += syms[rng.range(0..syms.len())] }
+        } else {
+            for _ in 0..rng.range(0..5) {
+                mut row: List<String> = []
+                for _ in 0..k { row.push(csv_escape_cell(cells[rng.range(0..cells.len())], sep)) }
+                t += row.join(f"{sep}") + nl
+            }
+        }
+        let want = match csv_strict(t, sep) {
+            Some(rs) => {
+                mut rstrs: List<String> = []
+                for r in rs { rstrs.push("[" + r.map(|s| quote(s)).join(",") + "]") }
+                "[" + rstrs.join(",") + "]"
+            }
+            None => String.from("Err")
+        }
+        let sep_lit = if sep == '\t' { "'\\t'" } else { f"'{sep}'" }
+        cases.push((f"read({quote(t)}, {sep_lit})", want))
+    }
+    for _ in 0..n {
+        let sep = seps[rng.range(0..2)]
+        let nrows = rng.range(0..4)
+        mut lits: List<String> = []
+        mut out = f"id{sep}word{sep}ratio{sep}on\n"
+        for _ in 0..nrows {
+            let id = rng.range(-9..99)
+            let word = cells[rng.range(0..cells.len())]
+            let rpick = rng.range(0..3)
+            let ratio_expr = match rpick { 0 => "None", 1 => "Some(0.5)", _ => "Some(3.0)" }
+            let ratio_txt = match rpick { 0 => "", 1 => "0.5", _ => "3.0" }
+            let on = rng.bool()
+            lits.push(f"Line({id}, {quote(word)}, {ratio_expr}, {on})")
+            out += f"{id}{sep}{csv_escape_cell(word, sep)}{sep}{ratio_txt}{sep}{on}\n"
+        }
+        cases.push((f"write([{lits.join(\", \")}], '{sep}')", quote(out)))
+    }
+    mut body = ""
+    for (stmt, _) in cases { body += f"    {stmt}\n" }
+    let (got, err) = run_prog(f"{head}\nfn main() {{\n{body}}}\n")?
+    mut wrong = 0
+    for i in 0..got.len().min(cases.len()) {
+        if got[i] != cases[i].1 {
+            if wrong < 12 { print(f"{cases[i].0}\n   gave {got[i]}\n   not  {cases[i].1}") }
+            wrong += 1
+        }
+    }
+    if got.len() != cases.len() { print(f"csv: {got.len()} answers of {cases.len()}; {err}") }
+    let total = wrong + (cases.len() - got.len()).abs()
+    print(f"csv: {cases.len()} cases, {total} wrong")
+    if total > 0 { exit(1) }
+}

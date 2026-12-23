@@ -1,0 +1,350 @@
+//! Tokens of Rush 2, for checking the grammar.
+//!
+//! A token: kind, text, nl (a line end stands before it), sp (white space stands before it), pos.
+//! Kinds: NAME INT FLOAT CHAR STRING BYTES FSTRING LIFE P (punctuation and keywords: text is the kind) END
+//! FSTRING carries parts: list of text or hole tokens.
+
+struct FPart {
+    is_hole: bool,
+    text: String,
+    toks: List<Tok>,
+    echo: bool,
+    spec: str,
+}
+
+struct Tok {
+    k: str,
+    t: String,
+    nl: bool,
+    sp: bool,
+    pos: int,
+    parts: List<FPart>,
+}
+
+fn default_hard() -> Set<str> {
+    mut s = Set<str>()
+    let words: [str] = [
+        "fn", "let", "mut", "const", "static", "struct", "enum", "trait", "impl",
+        "if", "else", "match", "for", "in", "while", "loop", "break", "continue",
+        "return", "true", "false", "None", "self", "Self", "pub", "as", "is", "defer",
+    ]
+    for w in words { s.insert(w) }
+    s
+}
+
+fn default_punct() -> List<str> {
+    mut ps: List<str> = [
+        "(", ")", "[", "]", "{", "}", ",", ";", ":", ".", "..", "..=", "->", "=>",
+        "?", "??", "@", "=", "==", "!=", "!", "<", "<=", ">", ">=", "<<", ">>",
+        "&&", "||", "&", "|", "^", "~", "+", "-", "*", "/", "%", "+%", "-%", "*%",
+        "+|", "-|", "*|", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
+        "#", "$", "::",
+    ]
+    ps.sort_by(|a, b| a.len() > b.len())
+    ps
+}
+
+fn is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+fn is_ascii_alpha(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+fn is_ascii_alnum(b: u8) -> bool { is_ascii_alpha(b) || is_ascii_digit(b) }
+
+fn starts_at(s: str, i: int, pat: str) -> bool {
+    if i + pat.len() > s.len() { return false }
+    mut j = 0
+    while j < pat.len() {
+        if s.byte_at(i + j) != pat.byte_at(j) { return false }
+        j += 1
+    }
+    true
+}
+
+fn find_byte(s: str, from: int, target: u8) -> int? {
+    mut i = from
+    while i < s.len() {
+        if s.byte_at(i) == target { return Some(i) }
+        i += 1
+    }
+    None
+}
+
+fn find_sub(s: str, from: int, pat: str) -> int? {
+    mut i = from
+    while i + pat.len() <= s.len() {
+        if starts_at(s, i, pat) { return Some(i) }
+        i += 1
+    }
+    None
+}
+
+struct LexOut {
+    toks: List<Tok>,
+    end_pos: int,
+    echo: bool,
+    spec: String,
+}
+
+fn lex_inner(s: str, hard: Set<str>, punct: [str], start: int, hole: bool, int_after_dot: bool) -> LexOut ! Error {
+    mut out = List<Tok>()
+    mut i = start
+    mut nl = !hole
+    mut sp = true
+    mut depth = 0
+    let n = s.len()
+    loop {
+        if i >= n {
+            if hole { return Err(Error("f-string not closed")) }
+            break
+        }
+        let c = s.byte_at(i)
+        if c == '\n' {
+            nl = true
+            sp = true
+            i += 1
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\r' {
+            sp = true
+            i += 1
+            continue
+        }
+        if starts_at(s, i, "//") {
+            while i < n && s.byte_at(i) != '\n' { i += 1 }
+            sp = true
+            continue
+        }
+        if starts_at(s, i, "/*") {
+            mut d = 1
+            i += 2
+            while i < n && d > 0 {
+                if starts_at(s, i, "/*") { d += 1; i += 2 }
+                else if starts_at(s, i, "*/") { d -= 1; i += 2 }
+                else { i += 1 }
+            }
+            sp = true
+            continue
+        }
+        if hole && depth == 0 {
+            if c == '}' {
+                return Ok(LexOut(toks: out, end_pos: i, echo: false, spec: String()))
+            }
+            if c == ':' && !starts_at(s, i, "::") {
+                mut j = i + 1
+                mut d = 0
+                while j < n && !(s.byte_at(j) == '}' && d == 0) {
+                    if s.byte_at(j) == '{' { d += 1 }
+                    if s.byte_at(j) == '}' { d -= 1 }
+                    j += 1
+                }
+                if j >= n { return Err(Error("f-string spec not closed")) }
+                return Ok(LexOut(toks: out, end_pos: j, echo: false, spec: s[(i + 1)..j].to_string()))
+            }
+            if c == '=' && i + 1 < n && s.byte_at(i + 1) != '=' {
+                mut k = i + 1
+                while k < n && (s.byte_at(k) == ' ' || s.byte_at(k) == '\t') { k += 1 }
+                if k < n && (s.byte_at(k) == '}' || s.byte_at(k) == ':') {
+                    if s.byte_at(k) == '}' {
+                        return Ok(LexOut(toks: out, end_pos: k, echo: true, spec: String()))
+                    }
+                    let Some(e) = find_byte(s, k, '}') else { return Err(Error("f-string echo spec not closed")) }
+                    return Ok(LexOut(toks: out, end_pos: e, echo: true, spec: s[(k + 1)..e].to_string()))
+                }
+            }
+        }
+        // texts; 1.1: a \" inside a placeholder is read as "
+        if hole && starts_at(s, i, "\\\"") {
+            mut j = i + 2
+            while j < n && !starts_at(s, j, "\\\"") { j += 1 }
+            if j >= n { return Err(Error("placeholder string not closed")) }
+            let part = FPart(is_hole: false, text: s[(i + 2)..j].to_string(), toks: [], echo: false, spec: "")
+            out.push(Tok(k: "STRING", t: s[i..(j + 2)].to_string(), nl: nl && !hole, sp: sp, pos: i, parts: [part]))
+            nl = false
+            sp = false
+            i = j + 2
+            continue
+        }
+        mut mode = -1 // 0=f, 1=b, 2=r, 3=plain
+        if starts_at(s, i, "f\"") { mode = 0 }
+        else if starts_at(s, i, "b\"") { mode = 1 }
+        else if starts_at(s, i, "r\"") { mode = 2 }
+        else if c == '"' { mode = 3 }
+        if mode >= 0 {
+            let plen = if mode == 3 { 0 } else { 1 }
+            mut j = i + plen
+            let triple = starts_at(s, j, "\"\"\"")
+            let q = if triple { "\"\"\"" } else { "\"" }
+            j += q.len()
+            mut parts = List<FPart>()
+            mut buf = List<u8>()
+            while j < n && !starts_at(s, j, q) {
+                if s.byte_at(j) == '\n' && !triple {
+                    mut end = if i + 30 < n { i + 30 } else { n }
+                    while end > i + 1 && end < n && (s.byte_at(end) & 0xc0) == 0x80 { end -= 1 }
+                    return Err(Error(f"text not closed at {i}: {s[i..end]}"))
+                }
+                if s.byte_at(j) == '\\' && mode != 2 {
+                    buf.push(s.byte_at(j))
+                    if j + 1 < n { buf.push(s.byte_at(j + 1)); j += 2 } else { j += 1 }
+                    continue
+                }
+                if mode == 0 && starts_at(s, j, "{{") { buf.push('{'); j += 2; continue }
+                if mode == 0 && starts_at(s, j, "}}") { buf.push('}'); j += 2; continue }
+                if mode == 0 && s.byte_at(j) == '{' {
+                    if !buf.is_empty() {
+                        parts.push(FPart(is_hole: false, text: str.from_utf8_lossy(buf).to_string(), toks: [], echo: false, spec: ""))
+                        buf = List<u8>()
+                    }
+                    let sub = lex_inner(s, hard, punct, j + 1, true, int_after_dot)?
+                    if sub.end_pos >= n || s.byte_at(sub.end_pos) != '}' {
+                        return Err(Error("hole not closed"))
+                    }
+                    parts.push(FPart(is_hole: true, text: String(), toks: sub.toks, echo: sub.echo, spec: sub.spec))
+                    j = sub.end_pos + 1
+                    continue
+                }
+                buf.push(s.byte_at(j))
+                j += 1
+            }
+            if j >= n || !starts_at(s, j, q) {
+                mut end = if i + 30 < n { i + 30 } else { n }
+                while end > i + 1 && end < n && (s.byte_at(end) & 0xc0) == 0x80 { end -= 1 }
+                return Err(Error(f"text not closed at {i}: {s[i..end]}"))
+            }
+            if !buf.is_empty() {
+                parts.push(FPart(is_hole: false, text: str.from_utf8_lossy(buf).to_string(), toks: [], echo: false, spec: ""))
+            }
+            j += q.len()
+            let kind = match mode {
+                0 => "FSTRING"
+                1 => "BYTES"
+                _ => "STRING"
+            }
+            out.push(Tok(k: kind, t: s[i..j].to_string(), nl: nl && !hole, sp: sp, pos: i, parts: parts))
+            nl = false
+            sp = false
+            i = j
+            continue
+        }
+        if c == '\'' {
+            mut j = i + 1
+            if j >= n { return Err(Error("char not closed")) }
+            if s.byte_at(j) == '\\' {
+                j += 2
+                if j - 1 < n && s.byte_at(j - 1) == 'u' {
+                    let Some(e) = find_byte(s, j, '}') else { return Err(Error("unicode escape not closed")) }
+                    j = e + 1
+                } else if j - 1 < n && s.byte_at(j - 1) == 'x' {
+                    j += 2
+                }
+            } else {
+                j += 1
+            }
+            if j < n && s.byte_at(j) == '\'' {
+                out.push(Tok(k: "CHAR", t: s[i..(j + 1)].to_string(), nl: nl && !hole, sp: sp, pos: i, parts: []))
+                nl = false
+                sp = false
+                i = j + 1
+                continue
+            }
+            mut e = i + 1
+            while e < n && (is_ascii_alnum(s.byte_at(e)) || s.byte_at(e) == '_') { e += 1 }
+            if e < n && s.byte_at(e) == '\'' {
+                out.push(Tok(k: "STRING", t: s[i..(e + 1)].to_string(), nl: nl && !hole, sp: sp, pos: i, parts: []))
+                nl = false
+                sp = false
+                i = e + 1
+                continue
+            }
+            out.push(Tok(k: "LIFE", t: s[i..e].to_string(), nl: nl && !hole, sp: sp, pos: i, parts: []))
+            nl = false
+            sp = false
+            i = e
+            continue
+        }
+        if is_ascii_digit(c) {
+            mut j = i
+            if c == '0' && i + 1 < n && (s.byte_at(i + 1) == 'x' || s.byte_at(i + 1) == 'b' || s.byte_at(i + 1) == 'o') {
+                j = i + 2
+                while j < n && (is_ascii_alnum(s.byte_at(j)) || s.byte_at(j) == '_') { j += 1 }
+                out.push(Tok(k: "INT", t: s[i..j].to_string(), nl: nl && !hole, sp: sp, pos: i, parts: []))
+                nl = false
+                sp = false
+                i = j
+                continue
+            }
+            while j < n && (is_ascii_digit(s.byte_at(j)) || s.byte_at(j) == '_') { j += 1 }
+            mut k = "INT"
+            let after_dot = int_after_dot && !out.is_empty() && out[^1].t == "." && !sp
+            if !after_dot {
+                if j + 1 < n && s.byte_at(j) == '.' && is_ascii_digit(s.byte_at(j + 1)) {
+                    k = "FLOAT"
+                    j += 1
+                    while j < n && (is_ascii_digit(s.byte_at(j)) || s.byte_at(j) == '_') { j += 1 }
+                }
+                if j < n && (s.byte_at(j) == 'e' || s.byte_at(j) == 'E') {
+                    mut e = j + 1
+                    if e < n && (s.byte_at(e) == '+' || s.byte_at(e) == '-') { e += 1 }
+                    if e < n && is_ascii_digit(s.byte_at(e)) {
+                        k = "FLOAT"
+                        while e < n && is_ascii_digit(s.byte_at(e)) { e += 1 }
+                        j = e
+                    }
+                }
+            }
+            out.push(Tok(k: k, t: s[i..j].to_string(), nl: nl && !hole, sp: sp, pos: i, parts: []))
+            nl = false
+            sp = false
+            i = j
+            continue
+        }
+        if is_ascii_alpha(c) || c == '_' {
+            mut j = i
+            while j < n && (is_ascii_alnum(s.byte_at(j)) || s.byte_at(j) == '_') { j += 1 }
+            let w = s[i..j]
+            let kind = if hard.contains(w) || w == "_" { "P" } else { "NAME" }
+            out.push(Tok(k: kind, t: w.to_string(), nl: nl && !hole, sp: sp, pos: i, parts: []))
+            nl = false
+            sp = false
+            i = j
+            continue
+        }
+        // UTF-8 ellipsis '…' (E2 80 A6) -> '?'
+        if c == 0xe2 && i + 2 < n && s.byte_at(i + 1) == 0x80 && s.byte_at(i + 2) == 0xa6 {
+            out.push(Tok(k: "P", t: "?".to_string(), nl: nl && !hole, sp: sp, pos: i, parts: []))
+            nl = false
+            sp = false
+            i += 3
+            continue
+        }
+        mut matched = false
+        for p in punct {
+            if starts_at(s, i, p) {
+                if p == "(" || p == "[" || p == "{" { depth += 1 }
+                if p == ")" || p == "]" || p == "}" { depth -= 1 }
+                out.push(Tok(k: "P", t: p.to_string(), nl: nl && !hole, sp: sp, pos: i, parts: []))
+                nl = false
+                sp = false
+                i += p.len()
+                matched = true
+                break
+            }
+        }
+        if !matched {
+            mut end = i + 10
+            if end > n { end = n }
+            while end > i + 1 && (s.byte_at(end) & 0xc0) == 0x80 { end -= 1 }
+            return Err(Error(f"no token at {s[i..end]}"))
+        }
+    }
+    out.push(Tok(k: "END", t: "<end>".to_string(), nl: true, sp: true, pos: n, parts: []))
+    Ok(LexOut(toks: out, end_pos: n, echo: false, spec: String()))
+}
+
+fn lex(s: str, hard: Set<str> = default_hard(), punct: [str] = default_punct()) -> List<Tok> ! Error {
+    Ok(lex_inner(s, hard, punct, 0, false, true)?.toks)
+}
+
+fn main() ! Error {
+    let sample = "fn main() { print(f\"x={1 + 2}\") }"
+    let toks = lex(sample)?
+    print(f"lexer: {toks.len()} tokens")
+}

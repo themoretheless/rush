@@ -1,0 +1,579 @@
+//! Development aid: every scalar operation, alone and in pairs, over the numbers at the edges.
+//! usage: foldgen.rush DIR [PART PARTS]
+
+const MIN: int = int.MIN
+const MAX: int = int.MAX
+const VALUES: [int] = [
+    0, 1, -1, 2, -2, 3, 5, 7, 8, 10, 31, 32, 33, 63, 64, 100, 127, 128, 255, 256, 1000,
+    -32768, 32767, 65535, 65536, 2147483647, -2147483648,
+    4294967295, 4294967296, MAX, MIN, MIN + 1, MAX - 1,
+    0x0123456789ABCDEF, -0x0123456789ABCDEF, 0x5555555555555555,
+]
+const CONSTANTS: [str] = ["0", "1", "-1", "2", "3", "8", "10", "31", "255", "65280", "min", "max"]
+const BINARY: [str] = ["add", "sub", "mul", "and", "or", "xor", "shl", "shr", "sar", "ror", "sdiv", "udiv", "srem", "urem", "smulh", "umulh", "smin", "smax", "umin", "umax"]
+const SIDED: [str] = ["sub", "shl", "shr", "sar", "ror", "sdiv", "udiv", "srem", "urem"]
+const UNARY: [str] = ["neg", "not", "clz", "ctz", "popcnt", "bswap", "rbit", "abs", "sext8", "sext16", "zext8", "zext16"]
+const COMPARE: [str] = ["eq", "ne", "lt", "le", "gt", "ge", "ult", "ule", "ugt", "uge"]
+const FBINARY: [str] = ["fadd", "fsub", "fmul", "fdiv", "fmin", "fmax"]
+const FUNARY: [str] = ["fneg", "fabs", "fsqrt", "ffloor", "fceil", "ftrunc", "fround"]
+const FCOMPARE: [str] = ["eq", "ne", "lt", "le", "gt", "ge"]
+const FVAL_TAGS: [str] = [
+    "0.0", "-0.0", "1.0", "-1.0", "2.0", "0.5", "-0.5", "1.5", "2.5", "3.0", "1e10", "-7.25", "1e-3",
+    "inf", "-inf", "nan", "tiny", "huge", "4294967296.0", "2147483648.0", "9.3e18", "0.1", "1.9e19", "-2.5",
+]
+const FCONST_TAGS: [str] = ["0.0", "-0.0", "1.0", "-1.0", "2.0", "0.5", "3.0", "inf", "nan", "tiny"]
+
+fn number(ty: str, c: str) -> String {
+    if c == "min" { return f"{if ty == "i64" { MIN } else { -2147483648 }}" }
+    if c == "max" { return f"{if ty == "i64" { MAX } else { 2147483647 }}" }
+    f"{c}"
+}
+
+fn fbits(ty: str, tag: str) -> int {
+    if tag == "tiny" { return 1 }
+    if tag == "huge" { return if ty == "f64" { 0x7FEFFFFFFFFFFFFF } else { 0x7F7FFFFF } }
+    let x: f64 = match tag {
+        "inf" => f64.INFINITY
+        "-inf" => -f64.INFINITY
+        "nan" => f64.NAN
+        _ => f64.parse(tag) ?? 0.0
+    }
+    if ty == "f64" {
+        int.from_bits(x)
+    } else {
+        let y = f32(x)
+        int(i32.from_bits(y))
+    }
+}
+
+fn hex_u64_le(v: int) -> String {
+    let u = u64.from_bits(v)
+    let digits = "0123456789abcdef"
+    mut out = ""
+    for i in 0..8 {
+        let b = int((u >> (8 * i)) & 0xff)
+        out += digits[(b >> 4)..((b >> 4) + 1)]
+        out += digits[(b & 15)..((b & 15) + 1)]
+    }
+    out
+}
+
+fn wrap32(x: int) -> int {
+    int(i32.wrapping(x))
+}
+
+fn replace_x(tmpl: str, x: str) -> String {
+    tmpl.replace("X", x)
+}
+
+struct Program {
+    name: String
+    text: List<String>
+    lines: List<String>
+    n: int
+    count: int
+    funcs: int
+}
+
+impl Program {
+    fn create(name: str) -> Program {
+        Program(name, [], [], 0, 0, 0)
+    }
+
+    fn data(mut self, name: str, bits: [int]) {
+        mut hex = ""
+        for b in bits { hex += hex_u64_le(b) }
+        self.text.push(f"data @{name} align 8 rw x\"{hex}\"")
+    }
+
+    fn fresh(mut self) -> String {
+        let s = f"%{self.n}"
+        self.n += 1
+        s
+    }
+
+    fn op(mut self, text: str) -> String {
+        let v = self.fresh()
+        self.lines.push(f"  {v} = {text}")
+        v
+    }
+
+    fn start_fn(mut self, second: bool) -> (String, String, String, String, String, String, String) {
+        self.n = 0
+        self.lines = []
+        let a = self.op("param.i64 0")
+        let b = self.op("param.i64 1")
+        self.lines.push("  jmp b1")
+        self.lines.push("b1:")
+        let i = self.fresh()
+        let h = self.fresh()
+        let i2 = self.fresh()
+        if second {
+            let j = self.fresh()
+            let g = self.fresh()
+            let j2 = self.fresh()
+            let outer = self.op(f"phi.i64 [b0 0] [b3 {i2}]")
+            let before = self.op(f"phi.i64 [b0 0] [b3 {i}]")
+            self.lines.push(f"  {h} = load.i64 {a}[{outer}*8]")
+            self.lines.push("  jmp b2")
+            self.lines.push("b2:")
+            self.lines.push(f"  {j} = phi.i64 [b1 0] [b2 {j2}]")
+            self.lines.push(f"  {g} = phi.i64 [b1 {before}] [b2 {i}]")
+            let y = self.op(f"load.i64 {b}[{j}*8]")
+            return (i, h, i2, j, j2, g, y)
+        }
+        self.lines.push(f"  {i} = phi.i64 [b0 0] [b1 {i2}]")
+        self.lines.push(f"  {h} = phi.i64 [b0 0] [b1 %99999]")
+        let x = self.op(f"load.i64 {a}[{i}*8]")
+        (i, h, i2, "", "", "", x)
+    }
+
+    fn finish_fn(mut self, about: str, count: int, second: int, i: str, h: str, i2: str, j: str, j2: str, outs: [(str, String)], two: bool) {
+        mut now = h
+        for (ty, v_in) in outs {
+            mut v = v_in
+            if ty == "i32" {
+                v = self.op(f"zext.i64 {v}")
+            } else if ty == "f32" || ty == "f64" {
+                let same = self.op(f"fcmp.eq.{ty} {v}, {v}")
+                let iw = if ty == "f64" { "i64" } else { "i32" }
+                mut raw = self.op(f"bits.{iw}.{ty} {v}")
+                if ty == "f32" { raw = self.op(f"zext.i64 {raw}") }
+                v = self.op(f"select.i64 {same}, {raw}, 77")
+            }
+            let mul_v = self.op(f"mul.i64 {now}, 31")
+            now = self.op(f"add.i64 {mul_v}, {v}")
+        }
+        if two {
+            self.lines.push(f"  {i} = add.i64 {now}, 0")
+            self.lines.push(f"  {j2} = add.i64 {j}, 1")
+            let jc = self.op(f"icmp.lt.i64 {j2}, {second}")
+            self.lines.push(f"  br {jc}, b2, b3")
+            self.lines.push("b3:")
+            // outer is %3 in two-loop layout
+            self.lines.push(f"  {i2} = add.i64 %3, 1")
+            let ic = self.op(f"icmp.lt.i64 {i2}, {count}")
+            self.lines.push(f"  br {ic}, b1, b4")
+            self.lines.push("b4:")
+            self.lines.push(f"  ret {i}")
+        } else {
+            self.lines.push(f"  {i2} = add.i64 {i}, 1")
+            let ic = self.op(f"icmp.lt.i64 {i2}, {count}")
+            self.lines.push(f"  br {ic}, b1, b2")
+            self.lines.push("b2:")
+            self.lines.push(f"  ret {now}")
+        }
+        let body = self.lines.join("\n").replace("%99999", now)
+        self.text.push(f"; {self.funcs}: {about}\nfunc @t{self.funcs}(i64, i64) -> (i64) noinline {{\nb0:\n{body}\n}}")
+        self.funcs += 1
+        self.count += self.lines.len()
+    }
+
+    fn write(mut self, dir: str, t0: str = "ints", t1: str = "ints") ! Error {
+        self.data("ints", VALUES)
+        mut dbls: List<int> = []
+        mut flts: List<int> = []
+        for tag in FVAL_TAGS {
+            dbls.push(fbits("f64", tag))
+            flts.push(fbits("f32", tag))
+        }
+        self.data("doubles", dbls)
+        self.data("floats", flts)
+        mut out: List<String> = ["func @main() -> () {", "b0:"]
+        out.push(f"  %0 = addr.i64 @{t0}")
+        out.push(f"  %1 = addr.i64 @{t1}")
+        for f in 0..self.funcs {
+            out.push(f"  %{f + 2} = call.i64 @t{f}(%0, %1)")
+            out.push(f"  callx @rt_test_print(%{f + 2})")
+        }
+        out.push("  ret")
+        out.push("}")
+        mut all_lines: List<String> = []
+        for t in self.text { all_lines.push(t) }
+        for o in out { all_lines.push(o) }
+        fs.write_text(path.join(dir, f"{self.name}.rir"), all_lines.join("\n") + "\n")?
+    }
+}
+
+fn int_forms(ty: str) -> List<String> {
+    mut l: List<String> = []
+    for u in UNARY { l.push(f"{u}.{ty} X") }
+    for b in BINARY {
+        for c in CONSTANTS {
+            let nc = number(ty, c)
+            l.push(f"{b}.{ty} X, {nc}")
+            if SIDED.contains(b) { l.push(f"{b}.{ty} {nc}, X") }
+        }
+    }
+    l
+}
+
+fn float_forms(ty: str) -> List<String> {
+    mut l: List<String> = []
+    for u in FUNARY { l.push(f"{u}.{ty} X") }
+    for b in FBINARY {
+        for c in FCONST_TAGS {
+            let fc = fbits(ty, c)
+            l.push(f"{b}.{ty} X, {fc}")
+            l.push(f"{b}.{ty} {fc}, X")
+        }
+    }
+    l
+}
+
+fn compares(ty: str) -> List<String> {
+    mut l: List<String> = []
+    if ty.starts_with("i") {
+        for c in COMPARE {
+            for k in CONSTANTS { l.push(f"icmp.{c}.{ty} X, {number(ty, k)}") }
+        }
+    } else {
+        for c in FCOMPARE {
+            for k in FCONST_TAGS { l.push(f"fcmp.{c}.{ty} X, {fbits(ty, k)}") }
+        }
+    }
+    l
+}
+
+fn constants(dir: str) ! Error {
+    for ty in ["i32", "i64"] {
+        mut p = Program.create(f"const_{ty}")
+        mut ops: List<String> = []
+        for b in BINARY { ops.push(b) }
+        for u in UNARY { ops.push(u) }
+        for c in COMPARE { ops.push(f"icmp.{c}") }
+        ops.push("fold")
+        mut low: List<int> = []
+        for x in VALUES { low.push(if ty == "i64" { x } else { wrap32(x) }) }
+        for op in ops {
+            p.n = 0
+            p.lines = []
+            mut now: String = "0"
+            let is_un = UNARY.contains(op)
+            for x in low {
+                let ys: [int] = if is_un || op == "fold" { [0] } else { low }
+                for y in ys {
+                    if op == "fold" {
+                        let texts: [String] = if ty == "i32" { [f"sext.i64 {x}", f"zext.i64 {x}"] } else { [f"trunc.i32 {x}"] }
+                        for text in texts {
+                            mut v = p.op(text)
+                            if ty == "i64" { v = p.op(f"sext.i64 {v}") }
+                            let m = p.op(f"mul.i64 {now}, 31")
+                            now = p.op(f"add.i64 {m}, {v}")
+                        }
+                        continue
+                    }
+                    let op_txt = if is_un { f"{op}.{ty} {x}" } else { f"{op}.{ty} {x}, {y}" }
+                    mut v = p.op(op_txt)
+                    if ty == "i32" || op.starts_with("icmp") { v = p.op(f"zext.i64 {v}") }
+                    let m = p.op(f"mul.i64 {now}, 31")
+                    now = p.op(f"add.i64 {m}, {v}")
+                }
+            }
+            p.text.push(f"; {p.funcs}: {op}.{ty} of two constants\nfunc @t{p.funcs}(i64, i64) -> (i64) noinline {{\nb0:\n" + p.lines.join("\n") + f"\n  ret {now}\n}}")
+            p.funcs += 1
+        }
+        p.write(dir)?
+    }
+    mut p = Program.create("const_float")
+    for ty in ["f32", "f64"] {
+        let (wide, other) = if ty == "f64" { ("i64", "f32") } else { ("i32", "f64") }
+        mut kinds: List<(String, int)> = []
+        for op in FBINARY { kinds.push((op, 2)) }
+        for c in FCOMPARE { kinds.push((f"fcmp.{c}", 2)) }
+        for op in FUNARY { kinds.push((op, 1)) }
+        kinds.push(("convert", 1))
+        for op in ["fma", "fms", "fnma"] { kinds.push((op, 3)) }
+        for (op, n) in kinds {
+            p.n = 0
+            p.lines = []
+            mut now: String = "0"
+            let few: [str] = if n < 3 {
+                FVAL_TAGS
+            } else {
+                [
+                    FVAL_TAGS[0], FVAL_TAGS[1], FVAL_TAGS[2],
+                    FVAL_TAGS[13], FVAL_TAGS[14], FVAL_TAGS[15], FVAL_TAGS[16], FVAL_TAGS[17], FVAL_TAGS[21],
+                ]
+            }
+            for x in few {
+                let ys: [str] = if n > 1 { few } else { ["0.0"] }
+                for y in ys {
+                    let zs: [str] = if n > 2 { few } else { ["0.0"] }
+                    for z in zs {
+                        let args = match n {
+                            1 => f"{fbits(ty, x)}"
+                            2 => f"{fbits(ty, x)}, {fbits(ty, y)}"
+                            _ => f"{fbits(ty, x)}, {fbits(ty, y)}, {fbits(ty, z)}"
+                        }
+                        mut made: List<(str, String)> = []
+                        if op == "convert" {
+                            let cvt = if ty == "f64" { "fcut" } else { "fext" }
+                            made.push(("i64", f"ftosi.i64.{ty} {args}"))
+                            made.push(("i64", f"ftoui.i64.{ty} {args}"))
+                            made.push(("i32", f"ftosi.i32.{ty} {args}"))
+                            made.push(("i32", f"ftoui.i32.{ty} {args}"))
+                            made.push((other, f"{cvt}.{other} {args}"))
+                        } else {
+                            let rt = if op.starts_with("fcmp") { "i32" } else { ty }
+                            made.push((rt, f"{op}.{ty} {args}"))
+                        }
+                        for (t, text) in made {
+                            mut v = p.op(text)
+                            if t == "i32" {
+                                v = p.op(f"zext.i64 {v}")
+                            } else if t.starts_with("f") {
+                                let same = p.op(f"fcmp.eq.{t} {v}, {v}")
+                                let iw = if t == "f64" { "i64" } else { "i32" }
+                                mut raw = p.op(f"bits.{iw}.{t} {v}")
+                                if t == "f32" { raw = p.op(f"zext.i64 {raw}") }
+                                v = p.op(f"select.i64 {same}, {raw}, 77")
+                            }
+                            let m = p.op(f"mul.i64 {now}, 31")
+                            now = p.op(f"add.i64 {m}, {v}")
+                        }
+                    }
+                }
+            }
+            p.text.push(f"; {p.funcs}: {op}.{ty} of constants\nfunc @t{p.funcs}(i64, i64) -> (i64) noinline {{\nb0:\n" + p.lines.join("\n") + f"\n  ret {now}\n}}")
+            p.funcs += 1
+        }
+        for op in ["sitof", "uitof"] {
+            for src in ["i32", "i64"] {
+                p.n = 0
+                p.lines = []
+                mut now: String = "0"
+                for x in VALUES {
+                    let xv = if src == "i64" { x } else { wrap32(x) }
+                    let v = p.op(f"{op}.{ty}.{src} {xv}")
+                    mut raw = p.op(f"bits.{wide}.{ty} {v}")
+                    if ty == "f32" { raw = p.op(f"zext.i64 {raw}") }
+                    let m = p.op(f"mul.i64 {now}, 31")
+                    now = p.op(f"add.i64 {m}, {raw}")
+                }
+                p.text.push(f"; {p.funcs}: {op}.{ty}.{src} of constants\nfunc @t{p.funcs}(i64, i64) -> (i64) noinline {{\nb0:\n" + p.lines.join("\n") + f"\n  ret {now}\n}}")
+                p.funcs += 1
+            }
+        }
+    }
+    p.write(dir)?
+}
+
+fn pairs(dir: str, ty: str, inner: [String], outer: [String], table: str, part: int, parts: int) ! Error {
+    mut k = 0
+    mut p = Program.create(f"pair_{ty}_{part}")
+    let count = if table == "ints" { VALUES.len() } else { FVAL_TAGS.len() }
+    for (idx, o) in outer.enumerate() {
+        if idx % parts != part { continue }
+        let kind = if o.contains("cmp") { "i32" } else { ty }
+        let (i, h, i2, j, j2, _, x0) = p.start_fn(false)
+        mut x = x0
+        if ty == "i32" {
+            x = p.op(f"trunc.i32 {x}")
+        } else if ty == "f64" {
+            x = p.op(f"bits.f64.i64 {x}")
+        } else if ty == "f32" {
+            let t = p.op(f"trunc.i32 {x}")
+            x = p.op(f"bits.f32.i32 {t}")
+        }
+        mut outs: List<(str, String)> = [(kind, p.op(replace_x(o, x)))]
+        for f in inner {
+            let iv = p.op(replace_x(f, x))
+            outs.push((kind, p.op(replace_x(o, iv))))
+        }
+        p.finish_fn(f"{o} of one operation", count, 0, i, h, i2, j, j2, outs, false)
+        if p.count > 60000 {
+            p.write(dir, table, table)?
+            k += 1
+            p = Program.create(f"pair_{ty}_{part}_{k}")
+        }
+    }
+    if p.funcs > 0 { p.write(dir, table, table)? }
+}
+
+fn twice_bring(mut p: Program, ty: str, x: str) -> String {
+    if ty == "i32" { return p.op(f"trunc.i32 {x}") }
+    if ty == "f64" { return p.op(f"bits.f64.i64 {x}") }
+    if ty == "f32" {
+        let t = p.op(f"trunc.i32 {x}")
+        return p.op(f"bits.f32.i32 {t}")
+    }
+    f"{x}"
+}
+
+fn twice_apply(mut p: Program, ty: str, op: str, a: str, b: str) -> String {
+    if op.ends_with("_") {
+        let bare = op[..(op.len() - 1)]
+        p.op(f"{bare}.{ty} {a}")
+    } else {
+        p.op(f"{op}.{ty} {a}, {b}")
+    }
+}
+
+fn twice(dir: str, ty: str, part: int, parts: int) ! Error {
+    mut p = Program.create(f"two_{ty}_{part}")
+    let is_int = ty.starts_with("i")
+    mut ops: List<String> = []
+    if is_int {
+        for b in BINARY { ops.push(b) }
+        ops.push("neg_")
+        ops.push("not_")
+    } else {
+        for b in FBINARY { ops.push(b) }
+    }
+    let table = if is_int { "ints" } else if ty == "f64" { "doubles" } else { "floats" }
+    let full_n = if is_int { VALUES.len() } else { FVAL_TAGS.len() }
+    let n = if is_int && parts > 1 { 24 } else { full_n }
+    for (idx, op2) in ops.enumerate() {
+        if idx % parts != part { continue }
+        let (ii, hh, ii2, jj, jj2, gg, yy0) = p.start_fn(true)
+        let xx = twice_bring(mut p, ty, hh)
+        let yy = twice_bring(mut p, ty, yy0)
+        mut outs: List<(str, String)> = []
+        for op1 in ops {
+            let v1 = twice_apply(mut p, ty, op1, xx, yy)
+            outs.push((ty, twice_apply(mut p, ty, op2, v1, xx)))
+            let v2 = twice_apply(mut p, ty, op1, xx, yy)
+            outs.push((ty, twice_apply(mut p, ty, op2, v2, yy)))
+            let v3 = twice_apply(mut p, ty, op1, xx, yy)
+            outs.push((ty, twice_apply(mut p, ty, op2, xx, v3)))
+            let v4 = twice_apply(mut p, ty, op1, xx, yy)
+            outs.push((ty, twice_apply(mut p, ty, op2, yy, v4)))
+            if op1 == "and" || op1 == "or" || op1 == "xor" || op1 == "add" || op1 == "sub" || op1 == "smin" || op1 == "umax" {
+                for op3 in ["and", "or", "xor", "add", "sub"] {
+                    let va = twice_apply(mut p, ty, op1, xx, yy)
+                    let vb = twice_apply(mut p, ty, op3, xx, yy)
+                    outs.push((ty, twice_apply(mut p, ty, op2, va, vb)))
+                }
+            }
+        }
+        p.finish_fn(f"{op2}.{ty} of an operation on two numbers and one of them", n, n, ii, gg, ii2, jj, jj2, outs, true)
+    }
+    let cmp_list = if is_int { COMPARE } else { FCOMPARE }
+    let cmp_kind = if is_int { "icmp" } else { "fcmp" }
+    let neg_op = if is_int { "neg" } else { "fneg" }
+    let sub_op = if is_int { "sub" } else { "fsub" }
+    let zero = if is_int { "0" } else { f"{fbits(ty, "0.0")}" }
+    let one = if is_int { "1" } else { f"{fbits(ty, "1.0")}" }
+    for (idx, c) in cmp_list.enumerate() {
+        if idx % parts != part { continue }
+        let (ii, hh, ii2, jj, jj2, gg, yy0) = p.start_fn(true)
+        let xx = twice_bring(mut p, ty, hh)
+        let yy = twice_bring(mut p, ty, yy0)
+        mut outs: List<(str, String)> = []
+        for right in [yy, zero, one] {
+            for a in 0..6 {
+                for b in 0..6 {
+                    let nx = p.op(f"{neg_op}.{ty} {xx}")
+                    let sx = p.op(f"{sub_op}.{ty} {xx}, {yy}")
+                    let arms: [str] = [xx, yy, zero, one, nx, sx]
+                    let cond = p.op(f"{cmp_kind}.{c}.{ty} {xx}, {right}")
+                    outs.push((ty, p.op(f"select.{ty} {cond}, {arms[a]}, {arms[b]}")))
+                }
+            }
+        }
+        for c2 in cmp_list {
+            for both in ["and", "or", "xor"] {
+                let pairs_lr: [(str, str)] = [(xx, yy), (yy, xx), (xx, one)]
+                for (left, right) in pairs_lr {
+                    let c1 = p.op(f"{cmp_kind}.{c}.{ty} {xx}, {yy}")
+                    let cv2 = p.op(f"{cmp_kind}.{c2}.{ty} {left}, {right}")
+                    outs.push(("i32", p.op(f"{both}.i32 {c1}, {cv2}")))
+                }
+            }
+        }
+        p.finish_fn(f"selections and pairs of tests with {c}.{ty}", n, n, ii, gg, ii2, jj, jj2, outs, true)
+    }
+    if p.funcs > 0 { p.write(dir, table, table)? }
+}
+
+fn convert(dir: str) ! Error {
+    mut p = Program.create("convert")
+    mut first: List<(str, String)> = []
+    for t in ["i32", "i64"] {
+        for u in ["sext8", "sext16", "zext8", "zext16", "neg", "not"] {
+            first.push((t, f"{u}.{t} X"))
+        }
+    }
+    for t in ["i32", "i64"] {
+        for b in ["and", "shl", "shr", "sar", "add", "or"] {
+            for c in [1, 8, 16, 24, 31, 255, 65535] {
+                first.push((t, f"{b}.{t} X, {c}"))
+            }
+        }
+    }
+    for (t1, f) in first {
+        let (i, h, i2, j, j2, _, x0) = p.start_fn(false)
+        let y = if t1 == "i64" { x0 } else { p.op(f"trunc.i32 {x0}") }
+        mut outs: List<(str, String)> = []
+        for (t2, g) in first {
+            mut v = p.op(replace_x(f, y))
+            if t1 != t2 {
+                if t2 == "i32" {
+                    v = p.op(f"trunc.i32 {v}")
+                } else {
+                    let ext = if outs.len() % 2 == 1 { "sext" } else { "zext" }
+                    v = p.op(f"{ext}.i64 {v}")
+                }
+            }
+            outs.push((t2, p.op(replace_x(g, v))))
+        }
+        p.finish_fn(f"{f}, converted, then another one", VALUES.len(), 0, i, h, i2, j, j2, outs, false)
+    }
+    for t in ["f32", "f64"] {
+        for op in FUNARY {
+            let (i, h, i2, j, j2, _, x0) = p.start_fn(false)
+            let v = if t == "f64" {
+                p.op(f"bits.f64.i64 {x0}")
+            } else {
+                let tr = p.op(f"trunc.i32 {x0}")
+                p.op(f"bits.f32.i32 {tr}")
+            }
+            let w = p.op(f"{op}.{t} {v}")
+            mut outs: List<(str, String)> = []
+            for cv in ["ftosi", "ftoui"] {
+                for k in ["i32", "i64"] {
+                    outs.push((k, p.op(f"{cv}.{k}.{t} {w}")))
+                }
+            }
+            for b in FBINARY {
+                for s in ["sitof", "uitof"] {
+                    let iv = p.op(f"{s}.{t}.i64 {x0}")
+                    outs.push((t, p.op(f"{b}.{t} {iv}, {w}")))
+                    let tr = p.op(f"trunc.i32 {x0}")
+                    let iv2 = p.op(f"{s}.{t}.i32 {tr}")
+                    outs.push((t, p.op(f"{b}.{t} {iv2}, {w}")))
+                }
+            }
+            p.finish_fn(f"{op}.{t} with conversions", VALUES.len(), 0, i, h, i2, j, j2, outs, false)
+        }
+    }
+    p.write(dir)?
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() { return Err("usage: foldgen.rush DIR [PART PARTS]") }
+    let dir = args[0]
+    let part = if args.len() > 2 { int.parse(args[1]) ?? 0 } else { 0 }
+    let parts = if args.len() > 2 { int.parse(args[2]) ?? 1 } else { 1 }
+    fs.create_dir(dir)?
+    if part == 0 {
+        constants(dir)?
+        convert(dir)?
+    }
+    for ty in ["i32", "i64"] {
+        let f = int_forms(ty)
+        mut outer = compares(ty)
+        for x in f { outer.push(x) }
+        pairs(dir, ty, f, outer, "ints", part, parts)?
+        twice(dir, ty, part, parts)?
+    }
+    for (ty, table) in [("f32", "floats"), ("f64", "doubles")] {
+        let f = float_forms(ty)
+        mut outer = compares(ty)
+        for x in f { outer.push(x) }
+        pairs(dir, ty, f, outer, table, part, parts)?
+        twice(dir, ty, part, parts)?
+    }
+}

@@ -1,0 +1,1070 @@
+//! Development aid: writes tests/loops/rir, small programs with loops at the edges of what the passes may do.
+//!
+//! usage: loopcases.rush DIR
+//!
+//! Every case is the body of @k and the calls that try it. A call gives numbers of rounds and the data; the
+//! functions of tools/loopgen.rush fill the memory and make one number of it afterwards.
+
+const MAX: int = 9223372036854775807
+
+fn fmt_size(fmt: str) -> int {
+    match fmt {
+        "u8" | "i8" => 1,
+        "u16" | "i16" => 2,
+        "u32" | "i32" | "f32" => 4,
+        _ => 8,
+    }
+}
+
+fn loop_helpers() -> List<String> {
+    [
+        """func @fill_int(i64, i64, i64, i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  %3 = param.i64 3
+  %4 = param.i64 4
+  %5 = param.i64 5
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b7 %20]
+  %7 = phi.i64 [b0 %2] [b7 %10]
+  %8 = icmp.lt.i64 %6, %1
+  br %8, b2, b8
+b2:
+  %9 = mul.i64 %7, 6364136223846793005
+  %10 = add.i64 %9, 1442695040888963407
+  %11 = sar.i64 %10, 29
+  %12 = xor.i64 %11, %10
+  %13 = and.i64 %12, %3
+  %14 = add.i64 %13, %4
+  %15 = mul.i64 %6, %5
+  %16 = add.i64 %0, %15
+  switch %5, b6 [1 b3] [2 b4] [4 b5]
+b3:
+  store.u8 %14, %16[0]
+  jmp b7
+b4:
+  store.u16 %14, %16[0]
+  jmp b7
+b5:
+  store.i32 %14, %16[0]
+  jmp b7
+b6:
+  store.i64 %14, %16[0]
+  jmp b7
+b7:
+  %20 = add.i64 %6, 1
+  jmp b1
+b8:
+  ret
+}
+""",
+        """func @fill_f32(i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b2 %20]
+  %7 = phi.i64 [b0 %2] [b2 %10]
+  %8 = icmp.lt.i64 %6, %1
+  br %8, b2, b3
+b2:
+  %9 = mul.i64 %7, 6364136223846793005
+  %10 = add.i64 %9, 1442695040888963407
+  %11 = sar.i64 %10, 53
+  %12 = sitof.f32.i64 %11
+  %13 = const.f32 1040187392
+  %14 = fmul.f32 %12, %13
+  store.f32 %14, %0[%6*4]
+  %20 = add.i64 %6, 1
+  jmp b1
+b3:
+  ret
+}
+""",
+        """func @fill_f64(i64, i64, i64) -> () {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  %2 = param.i64 2
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b2 %20]
+  %7 = phi.i64 [b0 %2] [b2 %10]
+  %8 = icmp.lt.i64 %6, %1
+  br %8, b2, b3
+b2:
+  %9 = mul.i64 %7, 6364136223846793005
+  %10 = add.i64 %9, 1442695040888963407
+  %11 = sar.i64 %10, 53
+  %12 = sitof.f64.i64 %11
+  %13 = const.f64 4593671619917905920
+  %14 = fmul.f64 %12, %13
+  store.f64 %14, %0[%6*8]
+  %20 = add.i64 %6, 1
+  jmp b1
+b3:
+  ret
+}
+""",
+        """func @hash_bytes(i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b2 %20]
+  %7 = phi.i64 [b0 7] [b2 %10]
+  %8 = icmp.lt.i64 %6, %1
+  br %8, b2, b3
+b2:
+  %9 = load.u8 %0[%6]
+  %11 = mul.i64 %7, 1000003
+  %10 = add.i64 %11, %9
+  %20 = add.i64 %6, 1
+  jmp b1
+b3:
+  ret %7
+}
+""",
+        """func @hash_f32(i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b2 %20]
+  %7 = phi.i64 [b0 7] [b2 %10]
+  %8 = icmp.lt.i64 %6, %1
+  br %8, b2, b3
+b2:
+  %9 = load.f32 %0[%6*4]
+  %15 = fcmp.eq.f32 %9, %9
+  %16 = const.f32 0
+  %13 = select.f32 %15, %9, %16
+  %14 = bits.i32.f32 %13
+  %12 = sext.i64 %14
+  %11 = mul.i64 %7, 1000003
+  %10 = add.i64 %11, %12
+  %20 = add.i64 %6, 1
+  jmp b1
+b3:
+  ret %7
+}
+""",
+        """func @hash_f64(i64, i64) -> (i64) {
+b0:
+  %0 = param.i64 0
+  %1 = param.i64 1
+  jmp b1
+b1:
+  %6 = phi.i64 [b0 0] [b2 %20]
+  %7 = phi.i64 [b0 7] [b2 %10]
+  %8 = icmp.lt.i64 %6, %1
+  br %8, b2, b3
+b2:
+  %9 = load.f64 %0[%6*8]
+  %15 = fcmp.eq.f64 %9, %9
+  %16 = const.f64 0
+  %13 = select.f64 %15, %9, %16
+  %12 = bits.i64.f64 %13
+  %11 = mul.i64 %7, 1000003
+  %10 = add.i64 %11, %12
+  %20 = add.i64 %6, 1
+  jmp b1
+b3:
+  ret %7
+}
+""",
+    ]
+}
+
+struct CallSpec {
+    n: int,
+    c: int,
+    rooms: List<int>,
+    pokes: List<(int, int, int)>,
+}
+
+struct CaseSpec {
+    name: String,
+    about: String,
+    arrays: List<String>,
+    body: String,
+    calls: List<CallSpec>,
+}
+
+fn cspec(n: int, c: int, rooms: [int], pokes: [(int, int, int)]) -> CallSpec {
+    mut rs = List<int>()
+    for r in rooms { rs.push(r) }
+    mut ps = List<(int, int, int)>()
+    for p in pokes { ps.push(p) }
+    CallSpec(n: n, c: c, rooms: rs, pokes: ps)
+}
+
+fn add_case(mut cases: List<CaseSpec>, name: str, about: str, arrays: [str], body: str, calls: [CallSpec]) {
+    mut ars = List<String>()
+    for a in arrays { ars.push(a) }
+    mut cs = List<CallSpec>()
+    for c in calls { cs.push(c) }
+    cases.push(CaseSpec(name: name, about: about, arrays: ars, body: body, calls: cs))
+}
+
+fn mk_loop(body: str, phis: str = "", start: str = "0", bound: str = "%n", cc: str = "lt", step: int = 1, op: str = "add", tail: str = "") -> String {
+    let site = if op == "saddt" { ", site 90" } else { "" }
+    f"  jmp b1\nb1:\n  %i = phi.i64 [b0 {start}] [b9 %in]\n{phis}  %go = icmp.{cc}.i64 %i, {bound}\n  br %go, b2, b3\nb2:\n{body}  jmp b9\nb9:\n  %in = {op}.i64 %i, {step}{site}\n  jmp b1\nb3:\n{tail}"
+}
+
+fn zeros_at(n: int, p: int) -> List<(int, int, int)> {
+    mut out = List<(int, int, int)>()
+    for k in 0..n { out.push((0, k, k % 200 + 1)) }
+    out.push((0, p, 0))
+    out
+}
+
+fn until_zero(bound: str = "%n", front: str = "", place: str = "%i", base: str = "%a0") -> String {
+    f"{front}{mk_loop(f"  %j = add.i64 {place}, 0\n  %x = load.u8 {base}[%j]\n  %q = icmp.eq.i64 %x, 0\n  br %q, b4, b9b\nb4:\n  ret %i\nb9b:\n", bound: bound, tail: "  ret -1\n")}"
+}
+
+fn valid_extents(name: str) -> List<(int, str)> {
+    match name {
+        "find" => [(0, "n")],
+        "sum_until" => [(0, "n")],
+        "copy_until" => [(0, "n"), (1, "n")],
+        "sums_until" => [(0, "n"), (1, "n")],
+        "store_after_check" => [(0, "n"), (1, "n")],
+        "later_load" => [(0, "n")],
+        "read_back" => [(0, "n")],
+        "turned_check_store" => [(1, "c")],
+        "under_check" => [(0, "n"), (1, "c")],
+        "table_map" => [(0, "n")],
+        "table_put" => [(0, "n")],
+        _ => [],
+    }
+}
+
+fn is_word_char(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+fn numbered(text: str) -> String {
+    mut parts = List<String>()
+    mut cur = List<String>()
+    for line in text.split("\n") {
+        if line.starts_with("func ") && !cur.is_empty() {
+            parts.push(cur.join("\n"))
+            cur = []
+        }
+        cur.push(line)
+    }
+    if !cur.is_empty() { parts.push(cur.join("\n")) }
+
+    mut out = List<String>()
+    for part in parts {
+        mut names = Map<String, int>()
+        mut blocks = Map<String, int>()
+        mut lines = List<String>()
+        for l in part.split("\n") {
+            if l.starts_with(";") || l.starts_with("func") {
+                lines.push(l)
+                continue
+            }
+            let b = l.bytes()
+            mut buf = List<u8>()
+            mut i = 0
+            while i < b.len() {
+                if b[i] == '%' && i + 1 < b.len() && is_word_char(b[i + 1]) {
+                    let s = i
+                    i += 1
+                    while i < b.len() && is_word_char(b[i]) { i += 1 }
+                    let key = str.from_utf8_lossy(b[s..i])
+                    let id = if let Some(ex) = names.get(key) {
+                        ex
+                    } else {
+                        let nid = names.len()
+                        names[key] = nid
+                        nid
+                    }
+                    for ch in f"%{id}".bytes() { buf.push(ch) }
+                    continue
+                }
+                let prev_ok = i == 0 || !is_word_char(b[i - 1])
+                if prev_ok && b[i] == 'b' && i + 1 < b.len() && is_digit(b[i + 1]) {
+                    let s = i
+                    i += 1
+                    while i < b.len() && is_digit(b[i]) { i += 1 }
+                    if i < b.len() && b[i] == 'b' { i += 1 }
+                    let next_ok = i == b.len() || !is_word_char(b[i])
+                    if next_ok {
+                        let key = str.from_utf8_lossy(b[s..i])
+                        let id = if let Some(ex) = blocks.get(key) {
+                            ex
+                        } else {
+                            let nid = blocks.len()
+                            blocks[key] = nid
+                            nid
+                        }
+                        for ch in f"b{id}".bytes() { buf.push(ch) }
+                        continue
+                    } else {
+                        for k in s..i { buf.push(b[k]) }
+                        continue
+                    }
+                }
+                buf.push(b[i])
+                i += 1
+            }
+            lines.push(str.from_utf8_lossy(buf))
+        }
+        out.push(lines.join("\n"))
+    }
+    out.join("\n")
+}
+
+fn program_text(cs: CaseSpec) -> String {
+    mut body = String.new()
+    for (k, vn) in valid_extents(cs.name) {
+        body += f"  extent %a{k}, %{vn}, {fmt_size(cs.arrays[k])}\n"
+    }
+    body += cs.body
+    let k = cs.arrays.len()
+    mut head = String.new()
+    for i in 0..k { head += f"  %a{i} = param.i64 {i}\n" }
+    head += f"  %n = param.i64 {k}\n  %c = param.i64 {k + 1}\n"
+    mut ps = List<str>()
+    for _ in 0..k + 2 { ps.push("i64") }
+    mut out = List<String>()
+    out.push(f"; {cs.about}")
+    out.push(f"func @k({ps.join(", ")}) -> (i64) {{")
+    out.push("b0:")
+    out.push(f"{head}{body}}}")
+    out.push("")
+    for h in loop_helpers() { out.push(h) }
+    for (j, call) in cs.calls.enumerate() {
+        out.push(f"func @main_{j}() -> (i64) {{")
+        out.push("b0:")
+        for i in 0..k {
+            let fmt = cs.arrays[i]
+            let room = call.rooms[i]
+            let sz = fmt_size(fmt)
+            let smin = if fmt.starts_with("i") { -500 } else { 0 }
+            let mask = if sz > 1 { 1023 } else { 255 }
+            out.push(f"  %p{i} = slot.i64 {room.max(1) * sz} align {sz}")
+            out.push(f"  call @fill_int(%p{i}, {room}, {j * 7 + i + 1}, {mask}, {smin}, {sz})")
+            for (a, p, x) in call.pokes {
+                if a == i { out.push(f"  store.{fmt} {x}, %p{i}[{p * sz}]") }
+            }
+        }
+        mut kargs = List<String>()
+        for i in 0..k { kargs.push(f"%p{i}") }
+        kargs.push(f"{call.n}")
+        kargs.push(f"{call.c}")
+        out.push(f"  %r = call.i64 @k({kargs.join(", ")})")
+        for i in 0..k {
+            let sz = fmt_size(cs.arrays[i])
+            out.push(f"  %h{i} = call.i64 @hash_bytes(%p{i}, {call.rooms[i] * sz})")
+            out.push(f"  callx @rt_test_print(%h{i})")
+        }
+        out.push("  ret %r")
+        out.push("}")
+        out.push("")
+    }
+    numbered(out.join("\n"))
+}
+
+fn sorted_uniq(xs: [int]) -> List<int> {
+    mut out = List<int>()
+    for x in xs {
+        if !out.contains(x) { out.push(x) }
+    }
+    out.sort()
+    out
+}
+
+fn build_cases() -> List<CaseSpec> {
+    let rounds = [0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 33, 64, 100]
+    let far: [int] = [
+        4611686018427387903, 4611686018427387904, MAX, int.MIN, -4611686018427387904,
+        36028797018963968, -36028797018963969,
+    ]
+    mut cases = List<CaseSpec>()
+
+    // 1. masked_least
+    mut c1 = List<CallSpec>()
+    for n in rounds {
+        for c in [1099511627776, -5, 300, 20] { c1.push(cspec(n, c, [n], [])) }
+    }
+    add_case(mut cases, "masked_least", "A minimum that few rounds take part in, with a first value that fits no lane of the bytes",
+        ["u8"], mk_loop("  %x = load.u8 %a0[%i]\n  %q = icmp.ult.i64 %x, 40\n  br %q, b4, b9b\nb4:\n  %m1 = smin.i64 %m, %x\n  jmp b9b\nb9b:\n  %m2 = phi.i64 [b2 %m] [b4 %m1]\n", phis: "  %m = phi.i64 [b0 %c] [b9 %m2]\n", tail: "  ret %m\n"), c1)
+
+    // 2. masked_and
+    mut c2 = List<CallSpec>()
+    for n in rounds {
+        for c in [-1, 0x7f00ff, 1125899906842624] { c2.push(cspec(n, c, [n], [])) }
+    }
+    mut p2 = List<(int, int, int)>()
+    for k in 0..32 { p2.push((0, k, 200)) }
+    for c in [-1, 1125899906842624, 0x12345] { c2.push(cspec(32, c, [32], p2)) }
+    add_case(mut cases, "masked_and", "Bits that stay when few rounds take part",
+        ["u8"], mk_loop("  %x = load.u8 %a0[%i]\n  %q = icmp.ult.i64 %x, 40\n  br %q, b4, b9b\nb4:\n  %m1 = and.i64 %m, %x\n  jmp b9b\nb9b:\n  %m2 = phi.i64 [b2 %m] [b4 %m1]\n", phis: "  %m = phi.i64 [b0 %c] [b9 %m2]\n", tail: "  ret %m\n"), c2)
+
+    // 3. sum_before
+    mut c3 = List<CallSpec>()
+    for n in rounds {
+        for c in [0, 7] { c3.push(cspec(n, c, [n.max(1)], [])) }
+    }
+    add_case(mut cases, "sum_before", "The sum without the last element is asked for as well",
+        ["i32"], "  jmp b2\nb2:\n  %i = phi.i64 [b0 0] [b2 %in]\n  %s = phi.i64 [b0 %c] [b2 %s1]\n  %x = load.i32 %a0[%i*4]\n  %s1 = saddt.i64 %s, %x, site 1\n  %in = add.i64 %i, 1\n  %go = icmp.lt.i64 %in, %n\n  br %go, b2, b3\nb3:\n  %r = mul.i64 %s, 31\n  %r2 = add.i64 %r, %s1\n  ret %r2\n", c3)
+
+    // 4. swinging
+    mut c4 = List<CallSpec>()
+    for n in rounds { c4.push(cspec(n, 3, [n], [])) }
+    add_case(mut cases, "swinging", "s = x - s changes its sign every round and is no sum",
+        ["i16"], mk_loop("  %x = load.i16 %a0[%i*2]\n  %s1 = sub.i64 %x, %s\n", phis: "  %s = phi.i64 [b0 %c] [b9 %s1]\n", tail: "  ret %s\n"), c4)
+
+    // 5. ends_at_the_top
+    mut c5 = List<CallSpec>()
+    for n in rounds { c5.push(cspec(0, MAX - n, [1], [])) }
+    c5.push(cspec(0, MAX - 40, [1], []))
+    add_case(mut cases, "ends_at_the_top", "The last value of the counter is the last number there is",
+        ["u8"], mk_loop("  %s1 = xor.i64 %s, %i\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", start: "%c", bound: f"{MAX}", tail: "  ret %s\n"), c5)
+
+    // 6. over_the_top
+    mut c6 = List<CallSpec>()
+    for n in rounds { c6.push(cspec(0, MAX - n, [1], [])) }
+    for n in [40, 41, 42] { c6.push(cspec(0, MAX - n, [1], [])) }
+    add_case(mut cases, "over_the_top", "The checked step of the counter fails in the last round",
+        ["u8"], mk_loop("  %s1 = add.i64 %s, %i\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", start: "%c", bound: f"{MAX}", step: 3, op: "saddt", tail: "  ret %s\n"), c6)
+
+    // 7. steps_of_three
+    mut c7 = List<CallSpec>()
+    for n in rounds { c7.push(cspec(n, 0, [n], [])) }
+    c7.push(cspec(100, 0, [100], [(0, 99, MAX)]))
+    c7.push(cspec(100, 0, [100], [(0, 98, MAX), (0, 99, 5)]))
+    add_case(mut cases, "steps_of_three", "Bounds that the counter jumps over",
+        ["i64"], mk_loop("  %x = load.i64 %a0[%i*8]\n  %s1 = saddt.i64 %s, %x, site 1\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", step: 3, tail: "  ret %s\n"), c7)
+
+    // 8. sum_traps
+    mut c8 = List<CallSpec>()
+    for p in [0, 49, 98, 99] { c8.push(cspec(100, 1099511627776, [100], [(0, p, MAX)])) }
+    c8.push(cspec(100, -1, [100], [(0, 0, MAX), (0, 1, -MAX)]))
+    c8.push(cspec(100, 5, [100], [(0, 98, MAX), (0, 99, -100)]))
+    c8.push(cspec(100, 0, [100], [(0, 99, MAX - 2199023255552)]))
+    add_case(mut cases, "sum_traps", "A sum of i64 leaves its type in the first, a middle and the last round",
+        ["i64"], mk_loop("  %x = load.i64 %a0[%i*8]\n  %s1 = saddt.i64 %s, %x, site 1\n", phis: "  %s = phi.i64 [b0 %c] [b9 %s1]\n", tail: "  ret %s\n"), c8)
+
+    // 9. narrow_sum_traps
+    mut c9 = List<CallSpec>()
+    for n in rounds {
+        for c in [MAX - 5, MAX - 8589934592, MAX - 1099511627776, -MAX] { c9.push(cspec(n, c, [n], [])) }
+    }
+    add_case(mut cases, "narrow_sum_traps", "A sum of u32 above a start near the end of i64",
+        ["u32"], mk_loop("  %x = load.u32 %a0[%i*4]\n  %s1 = saddt.i64 %s, %x, site 1\n", phis: "  %s = phi.i64 [b0 %c] [b9 %s1]\n", tail: "  ret %s\n"), c9)
+
+    // 10. store_after_check
+    mut c10 = List<CallSpec>()
+    for n in rounds {
+        mut pk = List<(int, int, int)>()
+        for k in 0..n { pk.push((0, k, 200)) }
+        c10.push(cspec(n, 0, [n, n], pk))
+    }
+    for p in [0, 1, 15, 16, 31, 39] {
+        mut pk = List<(int, int, int)>()
+        for k in 0..40 { pk.push((0, k, 3)) }
+        pk.push((0, p, 256))
+        c10.push(cspec(40, 0, [40, 40], pk))
+    }
+    add_case(mut cases, "store_after_check", "Nothing behind the failing check is stored for good, everything in front of it may be",
+        ["i64", "u8"], mk_loop("  %x = load.i64 %a0[%i*8] tag 1\n  chkidx %x, 256, site 1\n  store.u8 %x, %a1[%i] tag 2\n", tail: "  ret 0\n"), c10)
+
+    // 11. checked_map
+    mut c11 = List<CallSpec>()
+    for n in [16, 33] {
+        for p in [0, 7, 15] {
+            for v in [4611686018427387904, 999, -5, 1000] {
+                mut pk = List<(int, int, int)>()
+                for k in 0..n { pk.push((0, k, 3 * k)) }
+                pk.push((0, p, v))
+                c11.push(cspec(n, MAX - 2000, [n, n], pk))
+            }
+        }
+    }
+    add_case(mut cases, "checked_map", "Sums of i64 under a condition: what does not count must not trap",
+        ["i64", "i64"], mk_loop("  %x = load.i64 %a0[%i*8] tag 1\n  %q = icmp.lt.i64 %x, 1000\n  br %q, b4, b9b\nb4:\n  %y = saddt.i64 %x, %c, site 1\n  jmp b9b\nb9b:\n  %z = phi.i64 [b2 %x] [b4 %y]\n  store.i64 %z, %a1[%i*8] tag 2\n", tail: "  ret 0\n"), c11)
+
+    // 12. turned_store
+    mut c12 = List<CallSpec>()
+    for n in rounds { c12.push(cspec(n, 0, [n, n], [])) }
+    add_case(mut cases, "turned_store", "Every second element from the end, only where the condition holds",
+        ["i16", "i16"], mk_loop("  %x = load.i16 %a0[%i*2] tag 1\n  %last = add.i64 %n, -1\n  %j = sub.i64 %last, %i\n  %old = load.i16 %a1[%j*2] tag 2\n  %q = icmp.gt.i64 %x, %old\n  br %q, b4, b9b\nb4:\n  store.i16 %x, %a1[%j*2] tag 2\n  jmp b9b\nb9b:\n", tail: "  ret 0\n"), c12)
+
+    // 13. turned_check_store
+    mut c13 = List<CallSpec>()
+    for n in rounds {
+        for c in sorted_uniq([n, (n - 1).max(0), n / 2]) {
+            c13.push(cspec(n, c, [n, n.max(c)], []))
+        }
+    }
+    add_case(mut cases, "turned_check_store", "The place of a store under a condition is checked there",
+        ["u8", "u8"], mk_loop("  %x = load.u8 %a0[%i] tag 1\n  %last = add.i64 %n, -1\n  %j = sub.i64 %last, %i\n  %q = icmp.gt.i64 %x, 100\n  br %q, b4, b9b\nb4:\n  chkidx %j, %c, site 1\n  store.u8 %x, %a1[%j] tag 2\n  jmp b9b\nb9b:\n", tail: "  ret 0\n"), c13)
+
+    // 14. find
+    mut c14 = List<CallSpec>()
+    for n in [0, 1, 16, 17, 100, 130] {
+        for p in [0, 1, 15, 16, 63, 64, 99, 129, 500] {
+            mut pk = List<(int, int, int)>()
+            for k in 0..n { pk.push((0, k, 9)) }
+            if p < n { pk.push((0, p, 7)) }
+            c14.push(cspec(n, 7, [n], pk))
+        }
+    }
+    add_case(mut cases, "find", "The place of the first element that is equal",
+        ["u8"], mk_loop("  %x = load.u8 %a0[%i]\n  %q = icmp.eq.i64 %x, %c\n  br %q, b4, b9b\nb4:\n  ret %i\nb9b:\n", tail: "  ret -1\n"), c14)
+
+    // 15. sum_until
+    mut c15 = List<CallSpec>()
+    for n in [0, 1, 8, 33, 100] {
+        for p in [0, 3, 8, 16, 32, 99, 500] {
+            mut pk = List<(int, int, int)>()
+            for k in 0..n { pk.push((0, k, 5 * k + 1)) }
+            if p < n { pk.push((0, p, 0)) }
+            c15.push(cspec(n, 0, [n], pk))
+        }
+    }
+    add_case(mut cases, "sum_until", "A sum of what stands in front of the first zero, and how many there are",
+        ["i32"], mk_loop("  %x = load.i32 %a0[%i*4]\n  %q = icmp.eq.i64 %x, 0\n  br %q, b3, b9b\nb9b:\n  %s1 = add.i64 %s, %x\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", tail: "  %r = phi.i64 [b1 %s] [b2 %s]\n  %k = phi.i64 [b1 %i] [b2 %i]\n  %t = mul.i64 %r, 1000\n  %u = add.i64 %t, %k\n  ret %u\n"), c15)
+
+    // 16. copy_until
+    mut c16 = List<CallSpec>()
+    for n in [0, 1, 16, 50, 130] {
+        for p in [0, 15, 16, 47, 49, 129, 500] {
+            mut pk = List<(int, int, int)>()
+            for k in 0..n { pk.push((0, k, k % 200 + 1)) }
+            if p < n { pk.push((0, p, 0)) }
+            c16.push(cspec(n, 0, [n, n], pk))
+        }
+    }
+    add_case(mut cases, "copy_until", "Copies up to a zero; nothing behind it may change",
+        ["u8", "u8"], mk_loop("  %x = load.u8 %a0[%i] tag 1\n  %q = icmp.eq.i64 %x, 0\n  br %q, b4, b9b\nb4:\n  ret %i\nb9b:\n  store.u8 %x, %a1[%i] tag 2\n", tail: "  ret %n\n"), c16)
+
+    // 17. halves
+    mut c17 = List<CallSpec>()
+    for n in rounds { c17.push(cspec(n, 0, [(2 * n - 1).max(0)], [])) }
+    add_case(mut cases, "halves", "Only the first of every two elements; the last one stands at the end of the object",
+        ["i16"], mk_loop("  %j = mul.i64 %i, 2\n  %x = load.i16 %a0[%j*2]\n  %s1 = add.i64 %s, %x\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", tail: "  ret %s\n"), c17)
+
+    // 18. neighbours
+    mut c18 = List<CallSpec>()
+    for n in rounds { c18.push(cspec(n, 0, [n + 2], [])) }
+    add_case(mut cases, "neighbours", "Every element gets a value made from the one two places in front of it",
+        ["i32"], mk_loop("  %x = load.i32 %a0[%i*4]\n  %y = add.i64 %x, 3\n  %j = add.i64 %i, 2\n  store.i32 %y, %a0[%j*4]\n", tail: "  ret 0\n"), c18)
+
+    // 19. shift_away
+    mut c19 = List<CallSpec>()
+    for n in rounds { c19.push(cspec(n, 0, [n, n, n], [])) }
+    add_case(mut cases, "shift_away", "Bytes shifted by 8 or more, bits that come from the next byte",
+        ["u16", "u8", "u8"], mk_loop("  %x = load.u16 %a0[%i*2] tag 1\n  %h = shr.i64 %x, 8\n  store.u8 %h, %a1[%i] tag 2\n  %y = load.u8 %a1[%i] tag 2\n  %g = shr.i64 %y, 8\n  %w = shr.i64 %x, 5\n  %v = add.i64 %w, %g\n  store.u8 %v, %a2[%i] tag 3\n", tail: "  ret 0\n"), c19)
+
+    // 20. count_halves
+    mut c20 = List<CallSpec>()
+    for n in rounds {
+        let pk: List<(int, int, int)> = if n != 0 { [(1, 0, 1)] } else { [] }
+        c20.push(cspec(n, 0, [n, n], pk))
+    }
+    add_case(mut cases, "count_halves", "Counting in u16 lanes, up and down",
+        ["u16", "u16"], mk_loop("  %x = load.u16 %a0[%i*2]\n  %y = load.u16 %a1[%i*2]\n  %q = icmp.lt.i64 %x, %y\n  %z = zext.i64 %q\n  %s1 = add.i64 %s, %z\n  %e = icmp.eq.i64 %x, %y\n  %w = zext.i64 %e\n  %t1 = sub.i64 %t, %w\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n  %t = phi.i64 [b0 0] [b9 %t1]\n", tail: "  %r = mul.i64 %s, 1000\n  %r2 = add.i64 %r, %t\n  ret %r2\n"), c20)
+
+    // 21. find_at_the_end
+    mut c21 = List<CallSpec>()
+    for p in [0, 1, 15, 16, 40, 63, 64, 100] {
+        mut pk = List<(int, int, int)>()
+        for k in 0..p { pk.push((0, k, 9)) }
+        pk.push((0, p, 7))
+        c21.push(cspec(1000, 0, [p + 1], pk))
+    }
+    add_case(mut cases, "find_at_the_end", "The object ends with the element that is found: nothing behind it may be read",
+        ["u8"], mk_loop("  %x = load.u8 %a0[%i]\n  %q = icmp.eq.i64 %x, 7\n  br %q, b4, b9b\nb4:\n  ret %i\nb9b:\n", tail: "  ret -1\n"), c21)
+
+    // 22. sums_until
+    mut c22 = List<CallSpec>()
+    for n in [16, 33, 64] {
+        for p in [0, 1, 7, 8, 14] {
+            mut pk = List<(int, int, int)>()
+            for k in 0..n { pk.push((0, k, 1 + k % 90)) }
+            pk.push((0, p, 0))
+            pk.push((0, p + 1, MAX))
+            pk.push((0, n - 1, MAX))
+            c22.push(cspec(n, MAX - 100, [n, n], pk))
+        }
+    }
+    add_case(mut cases, "sums_until", "Sums behind the exit leave their type, which must not trap",
+        ["i64", "i64"], mk_loop("  %x = load.i64 %a0[%i*8] tag 1\n  %q = icmp.eq.i64 %x, 0\n  br %q, b4, b9b\nb4:\n  ret %i\nb9b:\n  %y = saddt.i64 %x, %c, site 1\n  store.i64 %y, %a1[%i*8] tag 2\n", tail: "  ret -1\n"), c22)
+
+    // 23. distance
+    mut c23 = List<CallSpec>()
+    for n in rounds { c23.push(cspec(n, 0, [n, n], [])) }
+    add_case(mut cases, "distance", "The distance of two bytes needs one more bit on the way",
+        ["u8", "u8"], mk_loop("  %x = load.u8 %a0[%i] tag 1\n  %y = load.u8 %a1[%i] tag 2\n  %d = sub.i64 %x, %y\n  %e = abs.i64 %d\n  store.u8 %e, %a1[%i] tag 2\n", tail: "  ret 0\n"), c23)
+
+    // 24. fixed_cell
+    mut c24 = List<CallSpec>()
+    for n in rounds {
+        for c in [0, 5, 40] { c24.push(cspec(n, c, [n.max(c + 1)], [])) }
+    }
+    add_case(mut cases, "fixed_cell", "One of the stores hits the element that every round reads",
+        ["i32"], mk_loop("  %x = load.i32 %a0[%c*4]\n  %y = add.i64 %x, %i\n  store.i32 %y, %a0[%i*4]\n", tail: "  ret 0\n"), c24)
+
+    // 25. second_round
+    mut c25 = List<CallSpec>()
+    for n in rounds { c25.push(cspec(n, 0, [n], [])) }
+    add_case(mut cases, "second_round", "The second round and the last one are special",
+        ["i32"], mk_loop("  %x = load.i32 %a0[%i*4]\n  %q = icmp.eq.i64 %i, 1\n  br %q, b4, b9b\nb4:\n  jmp b9b\nb9b:\n  %y = phi.i64 [b2 %x] [b4 1000]\n  %s1 = add.i64 %s, %y\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", tail: "  ret %s\n"), c25)
+
+    // 26. hill
+    mut c26 = List<CallSpec>()
+    for n in [0, 1, 2, 10, 17] {
+        for c in [1, 24, 25, 26, 72, 73] { c26.push(cspec(n, c, [1], [])) }
+    }
+    add_case(mut cases, "hill", "An index that is largest in the middle",
+        ["u8"], mk_loop("  %l = sub.i64 %n, %i\n  %j = mul.i64 %i, %l\n  chkidx %j, %c, site 1\n  %s1 = add.i64 %s, %j\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", tail: "  ret %s\n"), c26)
+
+    // 27. hill_of_ten
+    mut c27 = List<CallSpec>()
+    for c in [1, 24, 25, 26] { c27.push(cspec(10, c, [1], [])) }
+    add_case(mut cases, "hill_of_ten", "The same with numbers that are known to fit",
+        ["u8"], mk_loop("  %l = sub.i64 10, %i\n  %j = mul.i64 %i, %l\n  chkidx %j, %c, site 1\n  %s1 = add.i64 %s, %j\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", bound: "10", tail: "  ret %s\n"), c27)
+
+    // 28. crossing
+    mut c28 = List<CallSpec>()
+    for n in [0, 1, 2, 3, 10] {
+        for c in [1, 0, -1, 5] { c28.push(cspec(n, c, [1], [])) }
+    }
+    add_case(mut cases, "crossing", "Two counters that move towards each other: the check fails in the middle only for some lengths",
+        ["u8"], mk_loop("  %j = sub.i64 %n, %i\n  %k = add.i64 %i, %c\n  %q = icmp.lt.i64 %i, %k\n  chk %q, site 1\n  %p = icmp.ge.i64 %j, %i\n  chk %p, site 2\n  %s1 = add.i64 %s, %j\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", tail: "  ret %s\n"), c28)
+
+    // 29. later_load
+    mut c29 = List<CallSpec>()
+    for n in rounds {
+        for c in [1073741824, 500] { c29.push(cspec(n, c, [n + 9], [])) }
+    }
+    add_case(mut cases, "later_load", "With a check in the loop a store waits; the next rounds read what it stores",
+        ["i32"], mk_loop("  %x = load.i32 %a0[%i*4]\n  %q = icmp.lt.i64 %x, %c\n  chk %q, site 1\n  %y = add.i64 %x, 3\n  %j = add.i64 %i, 9\n  store.i32 %y, %a0[%j*4]\n", tail: "  ret 0\n"), c29)
+
+    // 30. read_back
+    mut c30 = List<CallSpec>()
+    for n in rounds {
+        for c in [1073741824, 500] { c30.push(cspec(n, c, [n], [])) }
+    }
+    add_case(mut cases, "read_back", "With a check in the loop a store waits; the same round reads what it stores",
+        ["i32"], mk_loop("  %x = load.i32 %a0[%i*4]\n  %q = icmp.lt.i64 %x, %c\n  chk %q, site 1\n  store.i32 %i, %a0[%i*4]\n  %z = load.i32 %a0[%i*4]\n  %s1 = add.i64 %s, %z\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", tail: "  ret %s\n"), c30)
+
+    // 31. field_sum
+    mut c31 = List<CallSpec>()
+    for n in [0, 1, 2, 7, 8, 9, 33] {
+        for k in sorted_uniq([0, n / 2, (n - 1).max(0)]) {
+            let cx: [(int, int)] = [(0, far[0]), (far[0], far[1]), (5, far[2]), (-5, far[3]), (far[5], far[6])]
+            for (c, x) in cx {
+                let pk: List<(int, int, int)> = if n != 0 { [(0, 3 * k + 1, x)] } else { [] }
+                c31.push(cspec(n, c, [3 * n], pk))
+            }
+        }
+    }
+    add_case(mut cases, "field_sum", "The checked sum of a field: one large number at the start, in the middle or at the end",
+        ["i64"], mk_loop("  %o = mul.i64 %i, 24\n  %p = add.i64 %a0, %o\n  %x = load.i64 %p[+8] ro\n  %s1 = saddt.i64 %s, %x, site 1\n", phis: "  %s = phi.i64 [b0 %c] [b9 %s1]\n", tail: "  ret %s\n"), c31)
+
+    // 32. there_and_back
+    mut c32 = List<CallSpec>()
+    for n in [2, 8, 9, 24] {
+        for k in sorted_uniq([0, 3, n - 2]) {
+            if k + 1 < n {
+                let cx: [(int, int)] = [(4611686018427387904, -4611686018427387904), (4611686018427387304, -4611686018427387904), (-4611686018427387904, 4611686018427387904)]
+                for (c, x) in cx {
+                    c32.push(cspec(n, c, [3 * n], [(0, 3 * k + 1, 4611686018427387904), (0, 3 * k + 4, x)]))
+                }
+            }
+        }
+    }
+    add_case(mut cases, "there_and_back", "A sum that leaves its type and comes back in the same turn",
+        ["i64"], mk_loop("  %o = mul.i64 %i, 24\n  %p = add.i64 %a0, %o\n  %x = load.i64 %p[+8] ro\n  %s1 = saddt.i64 %s, %x, site 1\n", phis: "  %s = phi.i64 [b0 %c] [b9 %s1]\n", tail: "  ret %s\n"), c32)
+
+    // 33. small_field_sum
+    mut c33 = List<CallSpec>()
+    for n in [0, 1, 7, 8, 9, 40] {
+        mut pk = List<(int, int, int)>()
+        for k in 0..n { pk.push((0, 3 * k + 1, 1000 * k)) }
+        for c in [0, 4611686018427387903, 4611686018427357904, MAX - 29999, -4611686018427387905, int.MIN] {
+            c33.push(cspec(n, c, [3 * n], pk))
+        }
+    }
+    add_case(mut cases, "small_field_sum", "The checked sum of a narrow field from a start near the end of the type",
+        ["i32"], mk_loop("  %o = mul.i64 %i, 12\n  %p = add.i64 %a0, %o\n  %x = load.i32 %p[+4] ro\n  %s1 = saddt.i64 %s, %x, site 1\n", phis: "  %s = phi.i64 [b0 %c] [b9 %s1]\n", tail: "  ret %s\n"), c33)
+
+    // 34. small_field_store
+    mut c34 = List<CallSpec>()
+    for n in [0, 1, 7, 8, 9, 40] {
+        mut pk = List<(int, int, int)>()
+        for k in 0..n { pk.push((0, 3 * k + 1, 1000 * k)) }
+        for c in [0, 4611686018427387903, 4611686018427357904, MAX - 29999] {
+            c34.push(cspec(n, c, [3 * n], pk))
+        }
+    }
+    add_case(mut cases, "small_field_store", "The same with a store in every round, so that no turn may be done twice",
+        ["i32"], mk_loop("  %o = mul.i64 %i, 12\n  %p = add.i64 %a0, %o\n  %x = load.i32 %p[+4]\n  %y = add.i64 %x, 1\n  store.i32 %y, %p[+4]\n  %s1 = saddt.i64 %s, %x, site 1\n", phis: "  %s = phi.i64 [b0 %c] [b9 %s1]\n", tail: "  ret %s\n"), c34)
+
+    // 35. seen_sum
+    mut c35 = List<CallSpec>()
+    for n in rounds {
+        mut pk = List<(int, int, int)>()
+        for k in 0..n { pk.push((0, k, 1000 * k)) }
+        for c in [0, MAX - 29999] { c35.push(cspec(n, c, [n, n], pk)) }
+    }
+    add_case(mut cases, "seen_sum", "Every round stores the sum so far: its order matters",
+        ["i32", "i64"], mk_loop("  %x = load.i32 %a0[%i*4] tag 1\n  %s1 = saddt.i64 %s, %x, site 1\n  store.i64 %s, %a1[%i*8] tag 2\n", phis: "  %s = phi.i64 [b0 %c] [b9 %s1]\n", tail: "  ret %s\n"), c35)
+
+    // 36. seen_after
+    mut c36 = List<CallSpec>()
+    for n in rounds {
+        mut pk = List<(int, int, int)>()
+        for k in 0..n { pk.push((0, k, 1000 * k)) }
+        for c in [0, MAX - 29999] { c36.push(cspec(n, c, [n, n], pk)) }
+    }
+    add_case(mut cases, "seen_after", "Every round stores the sum with its own number",
+        ["i32", "i64"], mk_loop("  %x = load.i32 %a0[%i*4] tag 1\n  %s1 = saddt.i64 %s, %x, site 1\n  store.i64 %s1, %a1[%i*8] tag 2\n", phis: "  %s = phi.i64 [b0 %c] [b9 %s1]\n", tail: "  ret %s\n"), c36)
+
+    // 37. slow_climb
+    mut c37 = List<CallSpec>()
+    for n in [900, 2300, 5000] {
+        for c in [4611686018427387903, 0] { c37.push(cspec(n, c, [3 * n], [])) }
+    }
+    add_case(mut cases, "slow_climb", "Numbers that are small in every turn carry the sum over the end of its type after hundreds of turns",
+        ["u16"], mk_loop("  %o = mul.i64 %i, 6\n  %p = add.i64 %a0, %o\n  %x = load.u16 %p[+2] ro\n  %y = shl.i64 %x, 42\n  %s1 = saddt.i64 %s, %y, site 1\n", phis: "  %s = phi.i64 [b0 %c] [b9 %s1]\n", tail: "  ret %s\n"), c37)
+
+    // 38. over_and_back
+    mut c38 = List<CallSpec>()
+    for n in [8, 9, 24] {
+        for k in [0, 1, 4] {
+            let cxy: [(int, int, int)] = [
+                (4611686018427387304, 4611686018427387904, 700),
+                (4611686018427387304, 4611686018427387904, 500),
+                (-4611686018427387904, -4611686018427387904, -1),
+            ]
+            for (c, x, y) in cxy {
+                mut pk = List<(int, int, int)>()
+                for j in 0..n { pk.push((0, 3 * j + 1, 0)) }
+                pk.push((0, 3 * k + 1, x))
+                pk.push((0, 3 * k + 4, y))
+                pk.push((0, 3 * k + 7, -x))
+                c38.push(cspec(n, c, [3 * n], pk))
+            }
+        }
+    }
+    add_case(mut cases, "over_and_back", "Within one turn a sum passes the end of its type and comes back",
+        ["i64"], mk_loop("  %o = mul.i64 %i, 24\n  %p = add.i64 %a0, %o\n  %x = load.i64 %p[+8] ro\n  %s1 = saddt.i64 %s, %x, site 1\n", phis: "  %s = phi.i64 [b0 %c] [b9 %s1]\n", tail: "  ret %s\n"), c38)
+
+    // 39. wraps_on
+    mut c39 = List<CallSpec>()
+    for e in [0, 1] {
+        for d in [0, 1, 2, 3, 4, 7, 8, 9, 40] { c39.push(cspec(MAX - e, MAX - d, [8], [])) }
+    }
+    add_case(mut cases, "wraps_on", "The test of a counter that wraps never fails; the loop ends for another reason",
+        ["i32"], mk_loop("  %k1 = add.i64 %k, 1\n  %q = icmp.gt.i64 %k1, 20\n  br %q, b3, b9b\nb9b:\n  %h = and.i64 %i, 7\n  %x = load.i32 %a0[%h*4] ro\n  %s1 = xor.i64 %s, %x\n  %s2 = add.i64 %s1, %k\n", phis: "  %s = phi.i64 [b0 0] [b9 %s2]\n  %k = phi.i64 [b0 0] [b9 %k1]\n", start: "%c", bound: "%n", cc: "le", tail: "  %r = phi.i64 [b1 %s] [b2 %s]\n  ret %r\n"), c39)
+
+    // 40. place_of_sum & 41. place_of_new_sum
+    mut c40 = List<CallSpec>()
+    for n in [1, 7, 8, 9, 20] {
+        for p in sorted_uniq([0, 1, n / 2, n - 1]) {
+            if p < n {
+                mut pk = List<(int, int, int)>()
+                for k in 0..n { pk.push((0, k, 1)) }
+                if p != 0 { pk.push((0, p, MAX)) }
+                c40.push(cspec(n, 0, [n, n + 1], pk))
+            }
+        }
+    }
+    add_case(mut cases, "place_of_sum", "The sum so far is an index: behind an overflow there is no such place",
+        ["i64", "u8"], mk_loop("  %x = load.i64 %a0[%i*8] ro\n  %y = load.u8 %a1[%s] ro\n  %s1 = saddt.i64 %s, %x, site 1\n  %t1 = xor.i64 %t, %y\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n  %t = phi.i64 [b0 0] [b9 %t1]\n", tail: "  ret %t\n"), c40)
+    add_case(mut cases, "place_of_new_sum", "The new sum is an index at once",
+        ["i64", "u8"], mk_loop("  %x = load.i64 %a0[%i*8] ro\n  %s1 = saddt.i64 %s, %x, site 1\n  %y = load.u8 %a1[%s1] ro\n  %t1 = xor.i64 %t, %y\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n  %t = phi.i64 [b0 0] [b9 %t1]\n", tail: "  ret %t\n"), c40)
+
+    // 42. wide_field_store
+    mut c42 = List<CallSpec>()
+    for n in [0, 1, 7, 8, 9, 33] {
+        for k in sorted_uniq([0, n / 2, (n - 1).max(0)]) {
+            let cx: [(int, int)] = [(0, far[0]), (5, far[1]), (far[0], far[1])]
+            for (c, x) in cx {
+                let pk: List<(int, int, int)> = if n != 0 { [(0, 3 * k + 1, x)] } else { [] }
+                c42.push(cspec(n, c, [3 * n], pk))
+            }
+        }
+    }
+    add_case(mut cases, "wide_field_store", "A store in every round and a sum with one large number: no turn may be done twice",
+        ["i64"], mk_loop("  %o = mul.i64 %i, 24\n  %p = add.i64 %a0, %o\n  %x = load.i64 %p[+8]\n  %y = add.i64 %x, 1\n  store.i64 %y, %p[+8]\n  %s1 = saddt.i64 %s, %x, site 1\n", phis: "  %s = phi.i64 [b0 %c] [b9 %s1]\n", tail: "  ret %s\n"), c42)
+
+    // 43. table_map & 44. table_put
+    mut c43 = List<CallSpec>()
+    mut c44 = List<CallSpec>()
+    for n in rounds {
+        for p in [0, 1, n / 2, n - 1, 900] {
+            if p >= 0 {
+                mut pk = List<(int, int, int)>()
+                for k in 0..n { pk.push((0, k, k * 7 % 200)) }
+                if p < n { pk.push((0, p, 250)) }
+                for c in [256, 251, 250] { c43.push(cspec(n, c, [n, 256], pk)) }
+                for c in [256, 250] { c44.push(cspec(n, c, [n, 256], pk)) }
+            }
+        }
+    }
+    add_case(mut cases, "table_map", "Bytes through a table: the check of one byte fails",
+        ["u8", "u8"], mk_loop("  %x = load.u8 %a0[%i] tag 1\n  chkidx %x, %c, site 1\n  %y = load.u8 %a1[%x] tag 2\n  %s1 = xor.i64 %s, %y\n  %t1 = add.i64 %t, %s1\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n  %t = phi.i64 [b0 0] [b9 %t1]\n", tail: "  %r = add.i64 %s, %t\n  ret %r\n"), c43)
+    add_case(mut cases, "table_put", "The same with a store of the result: what was stored in front of the failing check stays",
+        ["u8", "u8"], mk_loop("  %x = load.u8 %a0[%i]\n  chkidx %x, %c, site 1\n  %y = load.u8 %a1[%x]\n  store.u8 %y, %a0[%i]\n", tail: "  ret 0\n"), c44)
+
+    // 45. exit_or_limit
+    mut c45 = List<CallSpec>()
+    for n in rounds {
+        for p in [0, 5, n - 1, 900] {
+            if p >= 0 {
+                mut pk = List<(int, int, int)>()
+                for k in 0..n { pk.push((0, k, 64 * k)) }
+                if p < n { pk.push((0, p, 63)) }
+                for c in sorted_uniq([n + 2, n + 1, n / 2, 3]) { c45.push(cspec(n, c, [n, c.max(n + 2)], pk)) }
+            }
+        }
+    }
+    add_case(mut cases, "exit_or_limit", "The index leaves its bounds or the loop ends before it does",
+        ["i32", "i32"], mk_loop("  %x = load.i32 %a0[%i*4]\n  %y = and.i64 %x, 63\n  %q = icmp.eq.i64 %y, 63\n  br %q, b3, b9b\nb9b:\n  %j = add.i64 %i, 2\n  chkidx %j, %c, site 1\n  store.i32 %s, %a1[%j*4]\n  %s1 = xor.i64 %s, %x\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", tail: "  %r = phi.i64 [b1 %s] [b2 %s]\n  ret %r\n"), c45)
+
+    // 46. in_step
+    mut c46 = List<CallSpec>()
+    for n in rounds { c46.push(cspec(n, 0, [n + 2, 16], [])) }
+    add_case(mut cases, "in_step", "Two counters that take the same steps, one of them two places ahead",
+        ["i16", "i32"], mk_loop("  %x = load.i16 %a0[%k*2] ro\n  %y = mul.i64 %x, %x\n  %j = and.i64 %y, 15\n  %z = load.i32 %a1[%j*4] ro\n  %s1 = add.i64 %s, %z\n  %t1 = xor.i64 %t, %k\n  %k1 = add.i64 %k, 1\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n  %t = phi.i64 [b0 0] [b9 %t1]\n  %k = phi.i64 [b0 2] [b9 %k1]\n", tail: "  %r = mul.i64 %s, 1000003\n  %u = xor.i64 %r, %t\n  %v = add.i64 %u, %k\n  ret %v\n"), c46)
+
+    // 47. comes_round
+    mut c47 = List<CallSpec>()
+    mut pk47 = List<(int, int, int)>()
+    for k in 0..80 { pk47.push((0, k, 3 * k * k)) }
+    pk47.push((0, 70, 1))
+    pk47.push((0, 71, 1))
+    for n in [1152921504606846981, 1152921504606846984, 1152921504606847010, 2305843009213693968, 35, 36, 30] {
+        c47.push(cspec(n, 0, [80], pk47))
+    }
+    add_case(mut cases, "comes_round", "With these numbers of rounds a pointer comes back to its first places long before the end",
+        ["i64"], mk_loop("  %o = shl.i64 %i, 4\n  %p = add.i64 %a0, %o\n  %x = load.i64 %p[+0]\n  %y = load.i64 %p[+8]\n  %q = icmp.eq.i64 %x, %y\n  br %q, b3, b9b\nb9b:\n  %z = sub.i64 %x, %y\n  %s1 = xor.i64 %s, %z\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", tail: "  %r = phi.i64 [b1 %s] [b2 %s]\n  ret %r\n"), c47)
+
+    // 48. downwards
+    mut c48 = List<CallSpec>()
+    for n in rounds { c48.push(cspec(n, 0, [3 * n, 32], [])) }
+    add_case(mut cases, "downwards", "A counter that falls, with a field and a table",
+        ["i32", "u8"], mk_loop("  %j = sub.i64 %n, %i\n  %k = mul.i64 %j, 12\n  %p = add.i64 %a0, %k\n  %x = load.i32 %p[-8] ro\n  %h = and.i64 %x, 31\n  %y = load.u8 %a1[%h] ro\n  %s1 = mul.i64 %s, 31\n  %s2 = add.i64 %s1, %y\n", phis: "  %s = phi.i64 [b0 0] [b9 %s2]\n", tail: "  ret %s\n"), c48)
+
+    // 49. last_but_one
+    mut c49 = List<CallSpec>()
+    for e in [0, 1, 2] {
+        for d in [0, 1, 2, 7, 8, 9, 40] { c49.push(cspec(MAX - e, MAX - d, [8], [])) }
+    }
+    add_case(mut cases, "last_but_one", "The checked step of a counter fails in the last round, behind a loop that stays scalar",
+        ["i32"], mk_loop("  %k = and.i64 %i, 7\n  %x = load.i32 %a0[%k*4] ro\n  %h = and.i64 %x, 7\n  %y = load.i32 %a0[%h*4] ro\n  %s1 = xor.i64 %s, %y\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", start: "%c", bound: "%n", cc: "le", op: "saddt", tail: "  ret %s\n"), c49)
+
+    // 50. lookup_store
+    mut c50 = List<CallSpec>()
+    for n in rounds {
+        for p in [0, 1, n / 2, n - 1, 900] {
+            if p >= 0 {
+                mut pk = List<(int, int, int)>()
+                for k in 0..n { pk.push((0, k, k * 7 % 200)) }
+                if p < n { pk.push((0, p, 250)) }
+                for c in [256, 250] { c50.push(cspec(n, c, [n, 256, n], pk)) }
+            }
+        }
+    }
+    add_case(mut cases, "lookup_store", "Results of lookups are stored: those of the rounds in front of a failing check stay",
+        ["u8", "i32", "i32"], f"  extent %a0, %n, 1\n{mk_loop("  %x = load.u8 %a0[%i] tag 1\n  chkidx %x, %c, site 1\n  %y = load.i32 %a1[%x*4] tag 2\n  %z = add.i64 %y, %i\n  store.i32 %z, %a2[%i*4] tag 3\n", tail: "  ret 0\n")}", c50)
+
+    // 51. lookup_moves
+    mut c51 = List<CallSpec>()
+    for n in rounds {
+        mut pk = List<(int, int, int)>()
+        for k in 0..256 { pk.push((1, k, (k * 5 + 1) % 256)) }
+        for k in 0..(n + 3) { pk.push((0, k, k)) }
+        for c in [256, 200, 60] { c51.push(cspec(n, c, [n + 3, 256], pk)) }
+    }
+    add_case(mut cases, "lookup_moves", "A round changes the index that a later round of the same turn reads",
+        ["u8", "u8"], f"  %m = add.i64 %n, 3\n  extent %a0, %m, 1\n{mk_loop("  %x = load.u8 %a0[%i]\n  chkidx %x, %c, site 1\n  %y = load.u8 %a1[%x]\n  %j = add.i64 %i, 3\n  store.u8 %y, %a0[%j]\n", tail: "  ret 0\n")}", c51)
+
+    // 52. lookup_until
+    mut c52 = List<CallSpec>()
+    for c in [1, 2, 7, 8, 9, 40] {
+        for n in [c, 1000] {
+            for p in [0, 3, 6, 900] {
+                mut pk = List<(int, int, int)>()
+                for k in 0..c { pk.push((0, k, 1 + k % 99)) }
+                pk.push((0, c - 1, 0))
+                if p < c - 1 { pk.push((0, p, 120)) }
+                c52.push(cspec(n, c, [c, 300], pk))
+            }
+        }
+    }
+    add_case(mut cases, "lookup_until", "The indices end where a zero stands, and a round reads two of them; behind the zero nothing may be read",
+        ["u8", "i32"], f"  extent %a0, %c, 1\n{mk_loop("  %x = load.u8 %a0[%i] ro\n  %q = icmp.eq.i64 %x, 0\n  br %q, b3, b9b\nb9b:\n  %y = mul.i64 %x, 3\n  chkidx %y, 300, site 1\n  %z = load.i32 %a1[%y*4] ro\n  %s1 = add.i64 %z, %i\n  %s2 = xor.i64 %s, %s1\n", phis: "  %s = phi.i64 [b0 0] [b9 %s2]\n", tail: "  %r = phi.i64 [b1 %s] [b2 %s]\n  ret %r\n")}", c52)
+
+    // 53. lookup_in_table
+    mut c53 = List<CallSpec>()
+    for n in rounds {
+        for p in [0, 1, n / 2, n - 1, 900] {
+            if p >= 0 {
+                mut pk = List<(int, int, int)>()
+                for k in 0..n { pk.push((0, k, 9)) }
+                if p < n { pk.push((0, p, 7)) }
+                c53.push(cspec(n, 7, [n, 16], pk))
+            }
+        }
+    }
+    add_case(mut cases, "lookup_in_table", "Data have to pass a test in every round, for all rounds of a turn at once",
+        ["i32", "i32"], f"  extent %a0, %n, 4\n{mk_loop("  %x = load.i32 %a0[%i*4] ro\n  %q = icmp.ne.i64 %x, %c\n  chk %q, site 1\n  %h = and.i64 %x, 15\n  %y = load.i32 %a1[%h*4] ro\n  %s1 = mul.i64 %y, %i\n  %s2 = xor.i64 %s, %s1\n", phis: "  %s = phi.i64 [b0 1] [b9 %s2]\n", tail: "  ret %s\n")}", c53)
+
+    // 54. find_in_less
+    mut c54 = List<CallSpec>()
+    for c in [1, 15, 16, 17, 40, 100] {
+        for n in [c, c + 1, c + 64, 1000] { c54.push(cspec(n, c, [c], zeros_at(c, c - 1))) }
+    }
+    add_case(mut cases, "find_in_less", "The array is shorter than the loop is long, its last element ends the loop",
+        ["u8"], until_zero(front: "  extent %a0, %c, 1\n"), c54)
+
+    // 55. find_one_less
+    mut c55 = List<CallSpec>()
+    for n in [2, 16, 17, 18, 64, 65, 100, 130] { c55.push(cspec(n, 0, [n - 1], zeros_at(n - 1, n - 2))) }
+    let uz55 = until_zero().replace("[b0 ", "[b21 ")
+    add_case(mut cases, "find_one_less", "One element is missing at the end; that there is a first one is known",
+        ["u8"], f"  %m = add.i64 %n, -1\n  extent %a0, %m, 1\n  %two = icmp.lt.i64 %n, 2\n  br %two, b20, b21\nb20:\n  ret -2\nb21:\n{uz55}", c55)
+
+    // 56. find_backwards
+    mut c56 = List<CallSpec>()
+    for n in [1, 15, 16, 17, 33, 64, 100] { c56.push(cspec(n, 0, [n], zeros_at(n, 0))) }
+    let uz56 = until_zero(bound: "%m", front: "  %m = add.i64 %n, 1\n  %b = add.i64 %a0, -1\n  extent %a0, %n, 1\n", place: "%back", base: "%b").replace("  %j = add", "  %back = sub.i64 %n, %i\n  %j = add")
+    add_case(mut cases, "find_backwards", "From the end to the start; the place in front of the first element is not there",
+        ["u8"], uz56, c56)
+
+    // 57. first_is_not_there
+    mut c57 = List<CallSpec>()
+    for n in [1, 16, 33, 64] {
+        mut pk = List<(int, int, int)>()
+        for k in 0..n { pk.push((1, k, k * 7 % 3)) }
+        c57.push(cspec(n, 0, [n, n], pk))
+    }
+    add_case(mut cases, "first_is_not_there", "The element of the first round is not there and not read, because its condition is false",
+        ["u8", "u8"], f"  %b = add.i64 %a0, -1\n  extent %a0, %n, 1\n  extent %a1, %n, 1\n{mk_loop("  %w = load.u8 %a1[%i] tag 2\n  %q = icmp.ne.i64 %w, 0\n  br %q, b4, b9b\nb4:\n  %x = load.u8 %b[%i] tag 1\n  %s2 = xor.i64 %s, %x\n  jmp b9b\nb9b:\n  %s1 = phi.i64 [b2 %s] [b4 %s2]\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", tail: "  ret %s\n")}", c57)
+
+    // 58. check_in_front
+    mut c58 = List<CallSpec>()
+    for n in [1, 2, 15, 16, 31, 33, 47] {
+        for c in [n, n + 1, n + 2] { c58.push(cspec(n, c, [n + 1], [(0, n, 5)])) }
+    }
+    add_case(mut cases, "check_in_front", "A check in front of the loop shows one element less than the last round needs, which not every round looks at",
+        ["u8"], f"  %m = add.i64 %n, -1\n  chkidx %m, %c, site 5\n  %l = add.i64 %n, 1\n{mk_loop("  %x = load.u8 %a0[%i]\n  %q = icmp.ult.i64 %x, 100\n  br %q, b4, b9b\nb4:\n  chkidx %i, %c, site 1\n  %s2 = add.i64 %s, %i\n  jmp b9b\nb9b:\n  %s1 = phi.i64 [b2 %s] [b4 %s2]\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", bound: "%l", tail: "  ret %s\n")}", c58)
+
+    // 59. checked_run
+    mut c59 = List<CallSpec>()
+    let triples59: [(int, int, int)] = [(16, 0, 15), (17, 0, 16), (17, 1, 16), (40, 24, 39), (40, 23, 39), (40, 23, 30), (40, 25, 39)]
+    for (n, c, z) in triples59 {
+        mut pk = List<(int, int, int)>()
+        for k in 0..n { pk.push((0, k, 9)) }
+        pk.push((0, z, 0))
+        c59.push(cspec(n, c, [n], pk))
+    }
+    let uz59 = until_zero(bound: "16", place: "%k").replace("  %j = add.i64 %k, 0", "  %k = add.i64 %i, %c\n  %j = add.i64 %k, 1")
+    add_case(mut cases, "checked_run", "Checks in front show sixteen elements, one less than the rounds of the loop could read",
+        ["u8"], f"  chkidx %c, %n, site 5\n  %e = saddt.i64 %c, 15, site 7\n  chkidx %e, %n, site 6\n  extent %a0, %n, 1\n{uz59}", c59)
+
+    // 60. load_behind_check
+    mut c60 = List<CallSpec>()
+    for n in [0, 1, 16, 40] {
+        for c in [0, 1099511627776, -5000] {
+            c60.push(cspec(n, c, [n.max(1)], [(0, 0, if c != 0 { 250 } else { 5 })]))
+        }
+    }
+    add_case(mut cases, "load_behind_check", "A place that is only there when the first element passes its check",
+        ["u8"], mk_loop("  %x = load.u8 %a0[%i] ro\n  chkidx %x, 200, site 1\n  %y = load.u8 %a0[%c] ro\n  %z = add.i64 %x, %y\n  %s1 = add.i64 %s, %z\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", tail: "  ret %s\n"), c60)
+
+    // 61. known_when_counted
+    mut c61 = List<CallSpec>()
+    for n in [0, 1, 2, 17, 40] {
+        for c in [0, 37, 1099511627776] {
+            mut pk = List<(int, int, int)>()
+            for k in 0..n { pk.push((0, k, if c > 100 { 5 } else { k * 9 % 250 })) }
+            c61.push(cspec(n, c, [n, 40], pk))
+        }
+    }
+    let b61 = mk_loop("  %x = load.u8 %a0[%i] ro tag 1\n  %q = icmp.ugt.i64 %x, 100\n  br %q, b4, b9b\nb4:\n  jmp b5\nb5:\n  %k = phi.i64 [b4 0] [b6 %k1]\n  %t = phi.i64 [b4 %s] [b6 %t1]\n  %more = icmp.lt.i64 %k, 2\n  br %more, b6, b7\nb6:\n  %y = load.u8 %b[%k] ro nt tag 2\n  %t1 = add.i64 %t, %y\n  %k1 = add.i64 %k, 1\n  jmp b5\nb7:\n  jmp b9b\nb9b:\n  %s1 = phi.i64 [b2 %s] [b7 %t]\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", tail: "  ret %s\n").replace("  jmp b1\nb1:", "  %b = add.i64 %a1, %c\n  jmp b1\nb1:")
+    add_case(mut cases, "known_when_counted", "The places are there as soon as the counter of the inner loop is, which only runs behind a condition",
+        ["u8", "u8"], b61, c61)
+
+    // 62. cell_behind_check
+    mut c62 = List<CallSpec>()
+    for n in [1, 16, 40] {
+        for c in [(n + 8) & -8, 1099511627776, -5000] {
+            mut pk = List<(int, int, int)>()
+            pk.push((0, 0, if c > 0 && c < 4096 { 5 } else { 250 }))
+            for k in 1..n { pk.push((0, k, k % 100)) }
+            c62.push(cspec(n, c, [n + 24], pk))
+        }
+    }
+    let b62 = mk_loop("  %x = load.u8 %a0[%i] ro tag 1\n  chkidx %x, 200, site 1\n  %y = load.i64 %b[+0] tag 2\n  %z = add.i64 %y, %x\n  store.i64 %z, %b[+0] tag 2\n", tail: "  ret 0\n").replace("  jmp b1\nb1:", "  %b = add.i64 %a0, %c\n  jmp b1\nb1:")
+    add_case(mut cases, "cell_behind_check", "The same for a cell that every round adds to",
+        ["u8"], b62, c62)
+
+    // 63. next_of_checked
+    mut c63 = List<CallSpec>()
+    for n in [1, 4, 16, 17, 64] { c63.push(cspec(n, n, [n, n], [(0, n - 1, 0)])) }
+    add_case(mut cases, "next_of_checked", "The index is checked, but the place read is the one behind it",
+        ["u8", "i32"], f"  extent %a0, %n, 1\n  extent %a1, %c, 4\n{mk_loop("  %x = load.u8 %a0[%i] ro\n  %q = icmp.ne.i64 %x, 0\n  br %q, b4, b9b\nb4:\n  chkidx %i, %c, site 1\n  %o = shl.i64 %i, 2\n  %p = add.i64 %a1, %o\n  %y = load.i32 %p[+4] ro\n  %s2 = add.i64 %s, %y\n  jmp b9b\nb9b:\n  %s1 = phi.i64 [b2 %s] [b4 %s2]\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", tail: "  ret %s\n")}", c63)
+
+    // 64. checked_by_another
+    mut c64 = List<CallSpec>()
+    for n in [16, 17, 64, 100] {
+        for c in [1, n / 2, n - 1] { c64.push(cspec(n, c, [n, c], [])) }
+    }
+    add_case(mut cases, "checked_by_another", "The index is checked against another length than that of the array",
+        ["u8", "u8"], f"  %m = add.i64 %n, 9\n  extent %a0, %n, 1\n  extent %a1, %c, 1\n{mk_loop("  %x = load.u8 %a0[%i] ro\n  %q = icmp.ult.i64 %i, %c\n  br %q, b4, b9b\nb4:\n  chkidx %i, %m, site 1\n  %y = load.u8 %a1[%i] ro\n  %z = xor.i64 %x, %y\n  %s2 = add.i64 %s, %z\n  jmp b9b\nb9b:\n  %s1 = phi.i64 [b2 %s] [b4 %s2]\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", tail: "  ret %s\n")}", c64)
+
+    // 65. two_tags
+    mut c65 = List<CallSpec>()
+    for n in rounds {
+        mut pk = List<(int, int, int)>()
+        for k in 0..n { pk.push((0, k, if k % 2 != 0 { 150 + k % 100 } else { k % 100 })) }
+        for c in [0, 2, 8, 20] { c65.push(cspec(n, c, [n, n + c], pk)) }
+    }
+    add_case(mut cases, "two_tags", "Two stores into one array, each under its own condition: one writes the even places, the other the odd ones",
+        ["u8", "u8"], f"  extent %a0, %n, 1\n  %b = add.i64 %a1, %c\n  extent %a1, %n, 1\n  extent %b, %n, 1\n{mk_loop("  %x = load.u8 %a0[%i] ro tag 1\n  %q = icmp.ult.i64 %x, 100\n  br %q, b4, b5\nb4:\n  store.u8 %x, %a1[%i] tag 2\n  jmp b9b\nb5:\n  %y = xor.i64 %x, 255\n  store.u8 %y, %b[%i] tag 3\n  jmp b9b\nb9b:\n", tail: "  ret 0\n")}", c65)
+
+    // 66. under_check
+    mut c66 = List<CallSpec>()
+    for n in rounds {
+        for c in sorted_uniq([n, (n - 1).max(0), n / 2, n + 3]) {
+            c66.push(cspec(n, c, [n, c], []))
+        }
+    }
+    add_case(mut cases, "under_check", "An element is read only where the condition holds, and its index is checked there",
+        ["u8", "i32"], mk_loop("  %x = load.u8 %a0[%i] tag 1\n  %q = icmp.gt.i64 %x, 100\n  br %q, b4, b9b\nb4:\n  chkidx %i, %c, site 1\n  %y = load.i32 %a1[%i*4] tag 2\n  %s2 = add.i64 %s, %y\n  jmp b9b\nb9b:\n  %s1 = phi.i64 [b2 %s] [b4 %s2]\n", phis: "  %s = phi.i64 [b0 0] [b9 %s1]\n", tail: "  ret %s\n"), c66)
+
+    cases
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: loopcases.rush DIR")
+        exit(2)
+    }
+    let dir = args[0]
+    fs.create_dir(dir)?
+    for cs in build_cases() {
+        fs.write_text(path.join(dir, f"{cs.name}.rir"), program_text(cs))?
+    }
+}

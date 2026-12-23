@@ -1,0 +1,52 @@
+//! In the container: the kernels against plain C.
+
+fn list_files(dir: str, suffix: str) -> List<String> ! Error {
+    mut entries = fs.read_dir(dir)?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut out = List<String>()
+    for e in entries {
+        if !e.is_dir && e.name.ends_with(suffix) { out.push(path.join(dir, e.name)) }
+    }
+    Ok(out)
+}
+
+fn main() ! Error {
+    let here = env.current_dir()
+    let rt_objs = list_files(path.join(here, "build/runtime_linux"), ".o")?
+    let tests = list_files(path.join(here, "tests/kernels"), ".c")?
+    mut ok = 0
+    mut n = 0
+    for f in tests {
+        let base = path.file_name(f)
+        if !base.starts_with("test_") { continue }
+        let b = path.stem(f)
+        n += 1
+        mut cargs: List<str> = [
+            "-O2", "-march=native", "-D_GNU_SOURCE", "-w",
+            "-o", b, f, "build/linux/objects/test_kernels.o",
+        ]
+        for o in rt_objs { cargs.push(o) }
+        for lib in ["-ldl", "-lm", "-lutil", "-lpthread"] { cargs.push(lib) }
+        let br = proc.run("gcc", cargs, check: false)?
+        if br.status != 0 {
+            mut first_err = ""
+            for l in (br.stdout + br.stderr).split('\n') {
+                if l.contains("error") { first_err = l; break }
+            }
+            print(f"FAILED to build {b}: {first_err}")
+            continue
+        }
+        let rr = proc.run(f"./{b}", [], check: false)?
+        if rr.status == 0 {
+            ok += 1
+        } else {
+            let lines = (rr.stdout + rr.stderr).trim().split('\n')
+            let tail_start = (lines.len() - 2).max(0)
+            mut tail = List<str>()
+            for i in tail_start..lines.len() { tail.push(lines[i]) }
+            print(f"FAILED {b}, status {rr.status}: {tail.join(" ")}")
+        }
+    }
+    print(f"passed: {ok}")
+    if ok != n { exit(1) }
+}

@@ -1,0 +1,506 @@
+//! fuzz.rush COUNT [SEED] [--keep DIR] | --show SEED
+//! Random loops that add something up: the compiler with the interpreter of RIR against the reference model.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/lanes")) && fs.is_dir(path.join(d, "tests/lang/tools/model")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn ri(mut rng: Rng, lo: int, hi: int) -> int {
+    lo + int(rng.u64() % u64(hi - lo))
+}
+
+fn is_par_safe(x: str) -> bool {
+    if x.contains(" ") || x.starts_with("-") { return false }
+    if x.ends_with("]") { return true }
+    for c in x.chars() {
+        if !c.is_alphabetic() && !c.is_digit() && c != '_' && c != '.' {
+            return false
+        }
+    }
+    true
+}
+
+fn par(x: str) -> String {
+    if is_par_safe(x) {
+        x.to_string()
+    } else {
+        f"({x})"
+    }
+}
+
+struct Gen {
+    rng: Rng,
+    big: bool,
+    odd: bool,
+    long: bool,
+    n: int,
+    k: int,
+    acc: List<(str, str)>,
+    prod: Set<str>,
+    leave: str,
+}
+
+impl Gen {
+    fn chance(mut self, p: f64) -> bool {
+        self.rng.f64() < p
+    }
+
+    fn pick(mut self, xs: [str]) -> str {
+        xs[ri(mut self.rng, 0, xs.len())]
+    }
+
+    fn flt(mut self, t: str) -> String {
+        if self.odd && self.chance(0.06) {
+            let small = if t == "f32" { "1e-45" } else { "5e-324" }
+            let huge = if t == "f32" { "3e38" } else { "1.5e308" }
+            let opts: [str] = [f"{t}.INFINITY", f"-{t}.INFINITY", f"{t}.NAN", "-0.0", "0.0", small, huge]
+            return opts[ri(mut self.rng, 0, opts.len())].to_string()
+        }
+        let sgn = if ri(mut self.rng, 0, 2) == 0 { 1.0 } else { -1.0 }
+        let exp = ri(mut self.rng, -6, 10)
+        let x = sgn * self.rng.f64() * 10.0.pow(f64(exp))
+        if x.abs() > 1e-3 {
+            f"{x:.9}"
+        } else {
+            f"{x:.12}"
+        }
+    }
+
+    fn num(mut self, t: str) -> String {
+        let lim = match t {
+            "int" => (int.MIN, int.MAX),
+            "u64" => (0, int.MAX),
+            "i32" => (-2147483648, 2147483647),
+            "u32" => (0, 4294967295),
+            "i16" => (-32768, 32767),
+            "u8" => (0, 255),
+            "i8" => (-128, 127),
+            "u16" => (0, 65535),
+            _ => (0, 100),
+        }
+        let lo = if (t == "int" || t == "u64") && !self.big { lim.0.max(-1000000000000) } else { lim.0 }
+        let hi = if (t == "int" || t == "u64") && !self.big { lim.1.min(1000000000000) } else { lim.1 }
+        let k = if !self.big || (t != "int" && t != "u64") {
+            ri(mut self.rng, 0, 6)
+        } else {
+            let ks: [int] = [0, 0, 0, 0, 1, 1, 1, 3, 5]
+            ks[ri(mut self.rng, 0, ks.len())]
+        }
+        mut x = if k < 2 {
+            ri(mut self.rng, lo.max(-9), hi.min(9) + 1)
+        } else if k < 5 {
+            if lo < -1000000000 && hi > 1000000000 {
+                int.from_bits(self.rng.u64())
+            } else {
+                lo + int(self.rng.u64() % u64(hi - lo + 1))
+            }
+        } else {
+            if ri(mut self.rng, 0, 2) == 0 { lo } else { hi }
+        }
+        if x == int.MIN { x += 1 }
+        f"{x}"
+    }
+
+    fn data(mut self) -> List<String> {
+        let counts: [int] = [0, 1, 2, 3, 5, 8, 14, 15, 16, 17, 18, 31, 32, 33, 40, 63, 64, 65, 100]
+        self.n = if self.chance(0.8) { counts[ri(mut self.rng, 0, counts.len())] } else { ri(mut self.rng, 0, 131) }
+        let specs: [(str, str)] = [
+            ("xs", "f64"), ("ys", "f64"), ("us", "f32"), ("vs", "f32"),
+            ("ns", "int"), ("ms", "int"), ("bs", "u8"), ("ws", "i32"), ("hs", "i16"), ("qs", "u64"),
+        ]
+        mut out = List<String>()
+        for (name, t) in specs {
+            let is_f = t.starts_with("f")
+            mut items = List<String>()
+            for _ in 0..131 {
+                items.push(if is_f { self.flt(t) } else { self.num(t) })
+            }
+            out.push(f"    let {name}_: [{t}] = [{items.join(", ")}]")
+            out.push(f"    let {name} = {name}_[..{self.n}]")
+        }
+        out
+    }
+
+    fn cond(mut self, idx: [str]) -> String {
+        if idx.is_empty() { return "n > 20".to_string() }
+        let i = self.pick(idx)
+        let opts: [str] = [
+            f"xs[{i}] > 0.0", f"us[{i}] < 1.0", f"ns[{i}] % 3 == 0", f"{i} % 4 == 1",
+            f"bs[{i}] > 100", f"{i} > 7", f"{i} < 20", f"ws[{i}] % 2 == 0",
+        ]
+        self.pick(opts).to_string()
+    }
+
+    fn fexp(mut self, t: str, idx: [str], deep: int = 0) -> String {
+        let hi = if deep < 2 { 12 } else { 5 }
+        let k = ri(mut self.rng, 0, hi)
+        let runs: [str] = if t == "f64" { ["xs", "ys"] } else { ["us", "vs"] }
+        if k <= 4 {
+            if !idx.is_empty() && self.chance(0.85) {
+                return f"{self.pick(runs)}[{self.pick(idx)}]"
+            }
+            if self.chance(0.7) || idx.is_empty() {
+                return self.pick(["0.5", "1.0", "-2.0", "3.25", "0.1"]).to_string()
+            }
+            return f"{t}({self.pick(idx)})"
+        }
+        let a = self.fexp(t, idx, deep + 1)
+        let b = self.fexp(t, idx, deep + 1)
+        if k <= 7 { return f"{par(a)} * {par(b)}" }
+        if k == 8 { return f"({a} {self.pick(["+", "-"])} {b})" }
+        if k == 9 {
+            let c = self.fexp(t, idx, deep + 1)
+            return f"{par(a)} * {par(b)} {self.pick(["+", "-"])} {par(c)}"
+        }
+        if k == 10 { return f"-{par(a)}" }
+        f"(if {self.cond(idx)} {{ {a} }} else {{ {b} }})"
+    }
+
+    fn iexp(mut self, t: str, idx: [str], deep: int = 0) -> String {
+        let hi = if deep < 2 { 8 } else { 4 }
+        let k = ri(mut self.rng, 0, hi)
+        if t == "u64" {
+            if k < 5 && !idx.is_empty() {
+                let i = self.pick(idx)
+                return self.pick([f"qs[{i}]", f"u64(bs[{i}])", "3"]).to_string()
+            }
+            return self.pick(["1", "7", "250"]).to_string()
+        }
+        if t == "i32" || t == "u8" || t == "i16" {
+            let run = if t == "i32" { "ws" } else if t == "u8" { "bs" } else { "hs" }
+            if !idx.is_empty() && self.chance(0.6) {
+                let i = self.pick(idx)
+                if t == "u8" { return f"{run}[{i}]" }
+                if t == "i32" { return f"{run}[{i}] % 1000" }
+                return f"{run}[{i}] % 100"
+            }
+            return self.pick(["1", "2", "3"]).to_string()
+        }
+        if k <= 3 {
+            if !idx.is_empty() && self.chance(0.8) {
+                let i = self.pick(idx)
+                if self.big {
+                    return self.pick([f"ns[{i}]", f"ms[{i}]", f"ns[{i}]", i, f"int(ws[{i}])", f"int(bs[{i}])"]).to_string()
+                }
+                return self.pick([
+                    f"ns[{i}]", f"ms[{i}]", i, f"int(ws[{i}])", f"int(bs[{i}])",
+                    f"int(hs[{i}])", f"int(bs[{i}]) * int(bs[{i}])", f"int(ws[{i}]) * int(hs[{i}])",
+                ]).to_string()
+            }
+            return self.pick(["1", "2", "100", "-3", "4096"]).to_string()
+        }
+        if self.big {
+            return if !idx.is_empty() { f"(ns[{self.pick(idx)}] & 255)" } else { "5".to_string() }
+        }
+        let a = self.iexp(t, idx, deep + 1)
+        let b = self.iexp(t, idx, deep + 1)
+        if k == 4 { return f"({par(a)} % 1000) * ({par(b)} % 1000)" }
+        if k == 5 { return f"({par(a)} - {par(b)})" }
+        if k == 6 { return f"({par(a)} & 1023)" }
+        f"(if {self.cond(idx)} {{ {a} }} else {{ {b} }})"
+    }
+
+    fn change(mut self, idx: [str], ind: str) -> List<String> {
+        let (name, t) = self.acc[ri(mut self.rng, 0, self.acc.len())]
+        if t.starts_with("f") {
+            let mut_op = if self.prod.contains(name) { "*=" } else { self.pick(["+=", "+=", "+=", "-="]) }
+            mut e = self.fexp(t, idx)
+            if mut_op == "*=" {
+                e = if self.chance(0.6) || idx.is_empty() {
+                    self.pick(["1.0000001", "0.999999", "-1.0", "1.5", "0.75"]).to_string()
+                } else {
+                    f"(1.0 + {t}({self.pick(idx)}) * 0.001)"
+                }
+            }
+            return [f"{ind}{name} {mut_op} {e}"]
+        }
+        let op = if t != "u64" && t != "u8" { self.pick(["+=", "+=", "+=", "-="]) } else { "+=" }
+        [f"{ind}{name} {op} {self.iexp(t, idx)}"]
+    }
+
+    fn body(mut self, idx: [str], ind: str, deep: int, budget: int, labels: [str], left: bool) -> List<String> {
+        mut out = List<String>()
+        let reps = ri(mut self.rng, 1, 4)
+        for _ in 0..reps {
+            let k = ri(mut self.rng, 0, 20)
+            if k < 10 || budget <= 0 {
+                for l in self.change(idx, ind) { out.push(l) }
+            } else if k < 13 {
+                out.push(f"{ind}if {self.cond(idx)} {{")
+                for l in self.body(idx, f"{ind}    ", deep, budget - 1, labels, left) { out.push(l) }
+                if self.chance(0.5) {
+                    out.push(f"{ind}}} else {{")
+                    for l in self.body(idx, f"{ind}    ", deep, budget - 1, labels, left) { out.push(l) }
+                }
+                out.push(f"{ind}}}")
+            } else if k < 16 && deep < 3 {
+                for l in self.loop_gen(idx, ind, deep + 1, budget - 1, labels, left) { out.push(l) }
+            } else if k == 16 && !labels.is_empty() {
+                out.push(f"{ind}if {self.cond(idx)} {{ continue }}")
+            } else if k == 17 && !labels.is_empty() && left {
+                mut has_empty = false
+                for lb in labels { if lb.is_empty() { has_empty = true } }
+                if !labels[labels.len() - 1].is_empty() && !has_empty {
+                    out.push(f"{ind}if {self.cond(idx)} {{ {self.pick(["break", "continue"])} {self.pick(labels)} }}")
+                } else {
+                    out.push(f"{ind}if {self.cond(idx)} {{ break }}")
+                }
+            } else if k == 18 && left && deep > 0 {
+                out.push(f"{ind}if {self.cond(idx)} && {self.cond(idx)} {{ {self.leave} }}")
+            } else if k == 19 && self.chance(0.2) {
+                let (name, t) = self.acc[ri(mut self.rng, 0, self.acc.len())]
+                let lim = if t.starts_with("f") { "10.0" } else { "10" }
+                out.push(f"{ind}if {name} > {lim} {{ seen += 1 }}")
+            } else {
+                for l in self.change(idx, ind) { out.push(l) }
+            }
+        }
+        out
+    }
+
+    fn loop_gen(mut self, idx: [str], ind: str, deep: int, budget_in: int, labels: [str], left: bool) -> List<String> {
+        mut budget = budget_in
+        self.k += 1
+        let i = f"i{self.k}"
+        let small = deep > 1
+        let k = ri(mut self.rng, 0, 14)
+        let name = f"l{self.k}"
+        let head = if left && self.chance(0.5) { f"{name}: " } else { "" }
+        mut labs = List<str>()
+        for lb in labels { labs.push(lb) }
+        labs.push(if !head.is_empty() { name } else { "" })
+        mut inner = List<str>()
+        for x in idx { inner.push(x) }
+        inner.push(i)
+        mut out = List<String>()
+        if k <= 3 {
+            let hi = if !small { "n".to_string() } else {
+                let cs: [int] = [0, 1, 2, 3, 5, 16, 20]
+                f"{self.n.min(cs[ri(mut self.rng, 0, cs.len())])}"
+            }
+            out.push(f"{ind}{head}for {i} in 0..{hi} {{")
+        } else if k == 4 {
+            if !small {
+                out.push(f"{ind}{head}for ({i}, e{self.k}) in xs.enumerate() {{")
+            } else {
+                out.push(f"{ind}{head}for {i} in 0..{self.n.min(4)} {{")
+            }
+        } else if k == 5 {
+            if !small {
+                out.push(f"{ind}{head}for {i}_ in ns {{")
+                out.push(f"{ind}    let {i} = if n > 0 {{ ({i}_ & 1023) % n }} else {{ 0 }}")
+            } else {
+                out.push(f"{ind}{head}for {i} in 0..{self.n.min(2)} {{")
+            }
+        } else if k == 6 {
+            let hi = if !small { "n".to_string() } else { f"{self.n.min(18)}" }
+            out.push(f"{ind}{head}strict for {i} in 0..{hi} {{")
+        } else if k == 7 {
+            let hi = if !small { "n".to_string() } else { f"{self.n.min(18)}" }
+            out.push(f"{ind}{head}for {i} in 0..{hi} {{")
+        } else if k == 8 {
+            let j = f"j{self.k}"
+            out.push(f"{ind}{head}for ({i}, {j}) in (0..{self.n.min(5)}, 0..{self.n.min(7)}) {{")
+            inner.push(j)
+        } else if k == 9 {
+            let hi = if !small { "n".to_string() } else { f"{self.n.min(9)}" }
+            out.push(f"{ind}mut {i} = 0")
+            out.push(f"{ind}{head}while {i} < {hi} {{")
+            for l in self.body(inner, f"{ind}    ", deep, budget, [], false) { out.push(l) }
+            out.push(f"{ind}    {i} += 1")
+            out.push(f"{ind}}}")
+            return out
+        } else if k == 10 {
+            let hi = if !small { "n".to_string() } else { f"{self.n.min(9)}" }
+            out.push(f"{ind}mut {i} = 0")
+            out.push(f"{ind}{head}loop {{")
+            out.push(f"{ind}    if {i} >= {hi} {{ break }}")
+            for l in self.body(inner, f"{ind}    ", deep, budget, [], false) { out.push(l) }
+            out.push(f"{ind}    {i} += 1")
+            out.push(f"{ind}}}")
+            return out
+        } else if k == 11 && self.long && !small {
+            let cs: [int] = [16383, 16384, 16385, 16400, 16415, 32769]
+            out.push(f"{ind}{head}for {i}_ in 0..{cs[ri(mut self.rng, 0, cs.len())]} {{")
+            out.push(f"{ind}    let {i} = if n > 0 {{ {i}_ % n }} else {{ 0 }}")
+            budget = 0
+            if self.n == 0 {
+                inner = List<str>()
+                for x in idx { inner.push(x) }
+            }
+        } else {
+            let hi = if !small { "n".to_string() } else {
+                let cs: [int] = [4, 17]
+                f"{self.n.min(cs[ri(mut self.rng, 0, cs.len())])}"
+            }
+            out.push(f"{ind}{head}for {i} in 0..{hi} {{")
+        }
+        for l in self.body(inner, f"{ind}    ", deep, budget, labs, left) { out.push(l) }
+        out.push(f"{ind}}}")
+        out
+    }
+
+    fn function(mut self, no: int) -> List<String> {
+        self.k = 0
+        let all_names: [(str, str)] = [
+            ("a", "f64"), ("b", "f64"), ("c", "f32"), ("p", "f64"),
+            ("k", "int"), ("m", "int"), ("w", "i32"), ("z", "u64"),
+            ("t.x", "f64"), ("t.i", "int"), ("t.y", "f32"), ("h", "u8"),
+        ]
+        mut pool = List<(str, str)>()
+        for it in all_names { pool.push(it) }
+        self.rng.shuffle(mut pool)
+        let take = ri(mut self.rng, 1, 5)
+        self.acc = List<(str, str)>()
+        for idx in 0..take {
+            if self.n > 0 && pool[idx].0 == "h" { continue }
+            self.acc.push(pool[idx])
+        }
+        if self.acc.is_empty() { self.acc.push(("a", "f64")) }
+        self.prod = Set<str>()
+        self.prod.insert("p")
+        self.leave = "return 1"
+        mut out = List<String>()
+        out.push(f"fn f{no}(xs: [f64], ys: [f64], us: [f32], vs: [f32], ns: [int], ms: [int], bs: [u8], ws: [i32], hs: [i16], qs: [u64]) -> int {{")
+        out.push("    let n = xs.len()")
+        out.push(f"    mut a = {self.flt("f64")}")
+        out.push(f"    mut b = {self.pick(["0.0", "-0.0", "1.0"])}")
+        out.push(f"    mut c: f32 = {self.flt("f32")}")
+        out.push("    mut p = 1.0")
+        let kv = if self.chance(0.3) { self.num("int") } else { "0".to_string() }
+        out.push(f"    mut k = {kv}")
+        out.push("    mut m = 0")
+        out.push(f"    mut w: i32 = {self.pick(["0", "1000", "-5"])}")
+        out.push("    mut z: u64 = 0")
+        out.push("    mut h: u8 = 0")
+        out.push("    mut seen = 0")
+        out.push(f"    mut t = Rec(x: {self.pick(["0.0", "1e16"])}, i: {self.pick(["0", "77"])}, y: 0.0)")
+        let nloops = ri(mut self.rng, 1, 3)
+        for _ in 0..nloops {
+            let left = self.chance(0.3)
+            for l in self.loop_gen([], "    ", 1, 3, [], left) { out.push(l) }
+        }
+        out.push("    print(f\"{bits(a)} {bits(b)} {bits32(c)} {bits(p)} {k} {m} {w} {z} {h} {bits(t.x)} {t.i} {bits32(t.y)} {seen}\")")
+        out.push("    0")
+        out.push("}")
+        out
+    }
+
+    fn program(mut self) -> String {
+        let data = self.data()
+        mut out = List<String>()
+        out.push("struct Rec { x: f64, i: int, y: f32 }")
+        out.push("fn bits(x: f64) -> u64 { if x != x { 1 } else { u64.from_bits(x) } }")
+        out.push("fn bits32(x: f32) -> u32 { if x != x { 1 } else { u32.from_bits(x) } }")
+        mut calls = List<String>()
+        let nfn = if self.big { 2 } else { 12 }
+        for no in 0..nfn {
+            for l in self.function(no) { out.push(l) }
+            calls.push(f"    print(f{no}(xs, ys, us, vs, ns, ms, bs, ws, hs, qs))")
+        }
+        out.push("fn main() {")
+        for l in data { out.push(l) }
+        for l in calls { out.push(l) }
+        out.push("}")
+        mut txt = String()
+        for l in out { txt += f"{l}\n" }
+        txt
+    }
+}
+
+fn gen_program(seed: int) -> String {
+    mut g = Gen(rng: Rng(seed: seed), big: seed % 7 == 3, odd: seed % 5 == 2, long: seed % 41 == 5, n: 0, k: 0, acc: [], prod: Set<str>(), leave: "return 1")
+    g.program()
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let raw = env.args()
+    if raw.len() >= 1 && raw[0] == "--show" {
+        print(gen_program(int.parse(raw[1])?))
+        return Ok(())
+    }
+    mut keep = path.join(root, "build/lanes")
+    mut pos = List<str>()
+    mut i = 0
+    while i < raw.len() {
+        if raw[i] == "--keep" && i + 1 < raw.len() {
+            keep = raw[i + 1]
+            i += 2
+        } else {
+            pos.push(raw[i])
+            i += 1
+        }
+    }
+    if pos.len() < 1 {
+        eprint("usage: fuzz.rush COUNT [SEED] [--keep DIR] | --show SEED")
+        exit(2)
+    }
+    let count = int.parse(pos[0])?
+    let seed = if pos.len() > 1 { int.parse(pos[1])? } else { 1 }
+    fs.create_dir(keep)?
+    let rush_bin = path.join(root, "build/rush")
+    let rushi_env = env.get("RUSHI")
+    let model_path = path.join(root, "tests/lang/tools/model")
+    mut good = 0
+    mut traps = 0
+    mut skipped = 0
+    for s in seed..(seed + count) {
+        let p = path.join(keep, f"fuzz{s}.rush")
+        fs.write_text(p, gen_program(s))?
+        let a = proc.run(rush_bin, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", model_path, p], check: false)?
+        if a.status != 0 && a.status != 101 {
+            skipped += 1
+            mut last_err = ""
+            for l in a.stderr.trim().lines() { last_err = l }
+            print(f"seed {s}: the model says {a.status}: {last_err}")
+            continue
+        }
+        let b = match rushi_env {
+            Some(cmd) => proc.run(cmd, [p], check: false)?,
+            None => proc.run(rush_bin, ["run", "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(root, "tests/lanes/rushi.rush"), p], dir: root, check: false)?,
+        }
+        let same = a.status == b.status && a.stdout == b.stdout
+        if a.status == 101 { traps += 1 }
+        if !same {
+            print(f"seed {s}: DIFFERENT, status {b.status} for {a.status}: {p}")
+            mut al = List<str>()
+            mut bl = List<str>()
+            for l in a.stdout.lines() { al.push(l) }
+            al.push("(end)")
+            for l in b.stdout.lines() { bl.push(l) }
+            bl.push("(end)")
+            let lim = al.len().min(bl.len())
+            for k in 0..lim {
+                if al[k] != bl[k] {
+                    print(f"  line {k + 1}\n  model    {al[k]}\n  compiler {bl[k]}")
+                    break
+                }
+            }
+            mut shown = 0
+            for l in b.stderr.trim().lines() {
+                if shown >= 6 { break }
+                print(f"  {l}")
+                shown += 1
+            }
+            exit(1)
+        }
+        good += 1
+        fs.remove(p)?
+    }
+    print(f"fuzz: {good} programs alike ({traps} end with a trap), {skipped} skipped")
+    if good == 0 { exit(1) }
+}

@@ -1,0 +1,30 @@
+//! In the container: the tests of tests/sys/harness.c.
+
+fn main() ! Error {
+    let here = env.current_dir()
+    let rt_dir = path.join(here, "build/runtime_linux")
+    mut entries = fs.read_dir(rt_dir)?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut cargs: List<str> = [
+        "-O1", "-g", "-D_GNU_SOURCE", "-w", "-Iruntime/arm64",
+        "-o", "h", "tests/sys/harness.c", "build/linux/objects/test_call.o",
+    ]
+    for e in entries {
+        if !e.is_dir && e.name.ends_with(".o") { cargs.push(path.join(rt_dir, e.name)) }
+    }
+    for lib in ["-ldl", "-lm", "-lutil", "-lpthread"] { cargs.push(lib) }
+    let br = proc.run("gcc", cargs, check: false)?
+    if br.status != 0 {
+        if !br.stderr.is_empty() { eprint(br.stderr.trim_end()) }
+        print("FAILED to build")
+        exit(1)
+    }
+    let rr = proc.run("sh", ["-c", "PATH=/usr/bin:/bin ./h </dev/null"], check: false)?
+    if !rr.stdout.is_empty() { print(rr.stdout.trim_end()) }
+    if !rr.stderr.is_empty() { eprint(rr.stderr.trim_end()) }
+    if rr.status == 0 {
+        print("passed: 1")
+    } else {
+        exit(rr.status)
+    }
+}

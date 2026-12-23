@@ -1,0 +1,125 @@
+//! cases.rush — IPC batch caller for tests/std/pack/driver.rush.
+//! Collects calls, writes them in the binary protocol to a temp file, runs the driver once, and reads back results.
+
+pub struct Call {
+    pub name: String,
+    pub op: u8,
+    pub parts: List<List<u8>>,
+    pub ok: bool = false,
+    pub trapped: bool = false,
+    pub data: List<u8> = [],
+    pub text: String = "",
+}
+
+pub fn op_of(name: str) -> u8 {
+    match name {
+        "crc32" => 1
+        "crc32c" => 2
+        "adler32" => 3
+        "xxh3" => 4
+        "sha256" => 10
+        "sha512" => 11
+        "hmac_sha256" => 12
+        "hkdf_sha256" => 13
+        "constant_time_eq" => 14
+        "sha_in_pieces" => 15
+        "inflate" => 20
+        "zlib.decompress" => 21
+        "gzip.decompress" => 22
+        "zlib.compress" => 23
+        "gzip.compress" => 24
+        "png.decode" => 30
+        "png.encode" => 31
+        "qoi.decode" => 32
+        "qoi.encode" => 33
+        "jpeg.decode" => 34
+        "zstd.decompress" => 40
+        "zstd.compress" => 41
+        "blake3" => 50
+        "argon2id" => 51
+        "aes_gcm_encrypt" => 52
+        "aes_gcm_decrypt" => 53
+        "chacha20_poly1305_encrypt" => 54
+        "chacha20_poly1305_decrypt" => 55
+        "x25519" => 56
+        "x25519_public" => 57
+        "ed25519_public" => 58
+        "ed25519_sign" => 59
+        "ed25519_verify" => 60
+        _ => panic(f"unknown op: {name}")
+    }
+}
+
+pub fn num_bytes(n: int) -> List<u8> {
+    mut b: List<u8> = []
+    b.push_le(n)
+    b
+}
+
+pub fn u64_bytes(n: u64) -> List<u8> {
+    mut b: List<u8> = []
+    b.push_le(n)
+    b
+}
+
+pub struct Runner {
+    pub program: String,
+    pub calls: List<Call> = [],
+    pub trapped: List<Call> = [],
+}
+
+impl Runner {
+    pub fn new(program: str) -> Runner { Runner(program: String.from(program)) }
+    pub fn add(mut self, name: str, parts: [[u8]]) -> int {
+        let idx = self.calls.len()
+        mut ps: List<List<u8>> = []
+        for p in parts { ps.push(List.from(p)) }
+        self.calls.push(Call(name: String.from(name), op: op_of(name), parts: ps))
+        idx
+    }
+    pub fn go(mut self, secs: int = 60) ! Error {
+        let dir = fs.temp_dir()?
+        let a = path.join(dir, f"rush_pack_in_{time.now().unix()}.bin")
+        let b = path.join(dir, f"rush_pack_out_{time.now().unix()}.bin")
+        mut req: List<u8> = []
+        for c in self.calls {
+            req.push(c.op)
+            req.push(u8(c.parts.len()))
+            for p in c.parts {
+                req.push_le(u32(p.len()))
+                req.extend(p)
+            }
+        }
+        fs.write_bytes(a, req)?
+        let r = proc.run(self.program, [a, b], timeout: Duration.from_secs(secs), check: false)?
+        let _ = fs.remove(a)
+        if r.status != 0 {
+            let _ = fs.remove(b)
+            return Err(Error(f"the driver ends with {r.status}: {r.stderr}"))
+        }
+        let out = fs.read_bytes(b)?
+        let _ = fs.remove(b)
+        mut at = 0
+        for c in mut self.calls {
+            let state = out[at]
+            mut rd = bytes.Reader(out[at + 1..at + 5])
+            let n = int(rd.read_le<u32>()?)
+            let body = List.from(out[at + 5..at + 5 + n])
+            c.ok = state == 0
+            c.trapped = state == 2
+            c.data = body
+            c.text = if state == 0 { String.from("") } else { str.from_utf8_lossy(body) }
+            at += 5 + n
+            if state == 2 {
+                self.trapped.push(c)
+            }
+        }
+        assert at == out.len(), f"trailing bytes: {at} vs {out.len()}"
+    }
+}
+
+fn main() {
+    assert op_of("crc32") == 1
+    assert op_of("ed25519_verify") == 60
+    print("cases ok")
+}

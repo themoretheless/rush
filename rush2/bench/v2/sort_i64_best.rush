@@ -20,15 +20,16 @@ const SIGN = u64(1) << 63
 fn digit(x: int, pass: int) -> int { int.wrapping((u64.wrapping(x) ^ SIGN) >> BITS * pass) & (BUCKETS - 1) }
 
 fn radix_sort(mut a: List<int>, mut spare: List<int>) {
+    assert a.len() < (1 << 31)
     spare.resize(a.len(), 0)
-    mut counts: [[int; BUCKETS]; PASSES] = [[0; BUCKETS]; PASSES]
+    mut counts: [[u32; BUCKETS]; PASSES] = [[0; BUCKETS]; PASSES]
     for x in a {
         for pass in 0..PASSES { counts[pass][digit(x, pass)] += 1 }
     }
     for pass in 0..PASSES {
         let places = mut counts[pass]
-        if places.contains(a.len()) { continue }
-        mut at = 0
+        if places.contains(u32(a.len())) { continue }
+        mut at: u32 = 0
         for p in mut places {
             let size = p
             p = at
@@ -36,8 +37,9 @@ fn radix_sort(mut a: List<int>, mut spare: List<int>) {
         }
         for x in a {
             let d = digit(x, pass)
-            spare[places[d]] = x
-            places[d] += 1
+            let p = int(places[d])
+            spare[p] = x
+            places[d] = u32(p + 1)
         }
         swap(mut a, mut spare)
     }

@@ -1,0 +1,111 @@
+//! damage.rush COUNT [SEED] [RUSH]
+//! Damaged programs about sums and tensors: the compiler may refuse them or run them, but must not end with a mistake of its own, crash or hang.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/lanes/run")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn rand_idx(mut rng: Rng, n: int) -> int {
+    int(rng.u64() % u64(n))
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 1 {
+        eprint("usage: damage.rush COUNT [SEED] [RUSH]")
+        exit(2)
+    }
+    let root = find_root()
+    let count = int.parse(args[0])?
+    let seed = if args.len() > 1 { int.parse(args[1])? } else { 1 }
+    let rush = if args.len() > 2 { args[2] } else { path.join(root, "build/rush") }
+    let run_dir = path.join(root, "tests/lanes/run")
+    mut entries = fs.read_dir(run_dir)?
+    mut texts = List<String>()
+    for e in entries {
+        if e.name.ends_with(".rush") && e.size < 4000 {
+            texts.push(fs.read_text(e.path)?)
+        }
+    }
+    let out_path = path.join(root, "build/damage.rush")
+    let tok_re = re("\\w+|[^\\w\\s]|\\s+")
+    let err_re = re("E0900\\]: ([^\\n]*)|(a mistake of the compiler)[^\\n]*?(: [^:]*)$|memory fault")
+    let norm_re = re("%\\d+|\\$\\d+")
+    let repls: [str] = ["0", "-1", "9223372036854775807", "softmax", "logsumexp", "argmax", "f32", "u8", "[", "]", "mut", "..", "1.5", "true"]
+    let counts: [int] = [1, 1, 2, 3]
+    mut seen = Set<str>()
+    mut bad = 0
+    for s in seed..(seed + count) {
+        mut rng = Rng(seed: s)
+        let t = texts[rand_idx(mut rng, texts.len())]
+        mut w = List<str>()
+        for m in tok_re.find_all(t) { w.push(m.text) }
+        if w.is_empty() { continue }
+        let reps = counts[rand_idx(mut rng, counts.len())]
+        for _ in 0..reps {
+            let i = rand_idx(mut rng, w.len())
+            let k = rand_idx(mut rng, 5)
+            if k == 0 {
+                if w.len() > 1 { let _ = w.remove(i) }
+            } else if k == 1 {
+                let pick = w[rand_idx(mut rng, w.len())]
+                w.insert(i, pick)
+            } else if k == 2 {
+                w[i] = w[rand_idx(mut rng, w.len())]
+            } else if k == 3 {
+                let j = rand_idx(mut rng, w.len())
+                w.swap(i, j)
+            } else {
+                w[i] = repls[rand_idx(mut rng, repls.len())]
+            }
+        }
+        let mutated = w.join("")
+        fs.write_text(out_path, mutated)?
+        mut st = 0
+        mut hung = false
+        mut err = String()
+        match proc.run("env", ["RUSH_MEMORY_MB=256", rush, out_path], timeout: Duration.from_secs(20), check: false) {
+            Ok(r) => {
+                st = r.status
+                err = r.stderr
+            },
+            Err(e) => {
+                if e.text.contains("did not end within") {
+                    hung = true
+                } else {
+                    return Err(e)
+                }
+            },
+        }
+        let found = err_re.find(err)
+        if hung || found.is_some() || st < 0 || st == 70 {
+            let raw_what = match found {
+                Some(m) => m.text,
+                None => if hung { "status hangs" } else { f"status {st}" },
+            }
+            let what = norm_re.replace_all(raw_what, "%")
+            bad += 1
+            if !seen.contains(what) {
+                seen.insert(what)
+                fs.write_text(path.join(root, f"build/damage{s}.rush"), mutated)?
+                let cut = if what.len() > 150 { what[..150] } else { what }
+                print(f"{s}: {cut}")
+            }
+        }
+    }
+    print(f"damage: {count} programs, {bad} with a mistake of the compiler, {seen.len()} kinds")
+    if bad > 0 { exit(1) }
+}

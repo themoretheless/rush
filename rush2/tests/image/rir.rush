@@ -1,0 +1,352 @@
+//! Programs of tests/image/rir through the back end, the image writer and the runtime: what they
+//! print and their status must be the same in memory, in a file, and as written in FILE.out.
+//!
+//! usage: tests/image/rir.rush [WORD...]      needs build/tool_rir and build/tool_rir.dbg (tests/image/rir_run.rush makes them)
+
+fn need(ok: bool, what: str) ! Error {
+    if !ok { return Err(Error(what, Format)) }
+}
+
+fn m_u16(b: [u8], off: int) -> int { int(b[off]) | (int(b[off + 1]) << 8) }
+fn m_u32(b: [u8], off: int) -> u64 {
+    u64(b[off]) | (u64(b[off + 1]) << 8) | (u64(b[off + 2]) << 16) | (u64(b[off + 3]) << 24)
+}
+fn m_u64(b: [u8], off: int) -> u64 {
+    mut v: u64 = 0
+    for i in 0..8 { v = v | (u64(b[off + i]) << (i * 8)) }
+    v
+}
+fn m_fixed(b: [u8], off: int, len: int) -> String {
+    mut end = off + len
+    while end > off && b[end - 1] == 0 { end -= 1 }
+    str.from_utf8_lossy(b[off..end])
+}
+fn m_cstr(b: [u8], off: int) -> String {
+    mut i = off
+    while i < b.len() && b[i] != 0 { i += 1 }
+    str.from_utf8_lossy(b[off..i])
+}
+
+struct MSeg { name: String, vm: u64, vmsize: u64, off: u64, fsize: u64 }
+struct MSec { name: String, seg: String, addr: u64, size: u64, off: u64, align: int, kind: int, code: bool }
+struct MSym { name: String, ty: int, sect: int, desc: int, value: u64 }
+
+fn check_macho(fpath: str) -> List<MSym> ! Error {
+    let b = fs.read_bytes(fpath)?
+    need(m_u32(b, 0) == 0xfeedfacf && m_u32(b, 4) == 0x0100000c, "header")?
+    let ncmds = int(m_u32(b, 16))
+    let size = int(m_u32(b, 20))
+    mut segs = List<MSeg>()
+    mut secs = List<MSec>()
+    mut cmds = Map<int, int>()
+    mut libs = List<String>()
+    mut at = 32
+    for _ in 0..ncmds {
+        let cmd = m_u32(b, at)
+        let n = int(m_u32(b, at + 4))
+        need(n % 8 == 0 && at + n <= 32 + size, "load command")?
+        if cmd == 0x19 {
+            segs.push(MSeg(name: m_fixed(b, at + 8, 16), vm: m_u64(b, at + 24), vmsize: m_u64(b, at + 32), off: m_u64(b, at + 40), fsize: m_u64(b, at + 48)))
+            let nsects = int(m_u32(b, at + 64))
+            for i in 0..nsects {
+                let s = at + 72 + 80 * i
+                let sf = m_u32(b, s + 64)
+                secs.push(MSec(name: m_fixed(b, s, 16), seg: m_fixed(b, s + 16, 16), addr: m_u64(b, s + 32), size: m_u64(b, s + 40), off: m_u32(b, s + 48), align: int(m_u32(b, s + 52)), kind: int(sf & 255), code: (sf & 0x80000400) != 0))
+            }
+        } else if cmd == 0xc {
+            libs.push(m_cstr(b, at + int(m_u32(b, at + 8))))
+        } else {
+            cmds[int(cmd & 0x7fffffff)] = at
+        }
+        at += n
+    }
+    need(at == 32 + size, "size of the load commands")?
+    mut first = u64.MAX
+    for s in secs { if s.off != 0 && s.off < first { first = s.off } }
+    need(first >= u64(at), "the first section lies in the header")?
+    mut base: u64 = 0
+    for g in segs { if g.name == "__TEXT" { base = g.vm; break } }
+    mut vm = segs[0].vm
+    mut off: u64 = 0
+    for g in segs {
+        need(g.vm == vm && g.vm % 16384 == 0 && g.vmsize % 16384 == 0, f"{g.name}: place")?
+        vm = g.vm + g.vmsize
+        if g.name == "__PAGEZERO" { continue }
+        need(g.off == off && g.fsize <= g.vmsize, f"{g.name}: file")?
+        off = g.off + g.fsize
+    }
+    need(off == u64(b.len()), "length of the file")?
+    mut last = Map<String, u64>()
+    for s in secs {
+        mut sg = segs[0]
+        for g in segs { if g.name == s.seg { sg = g; break } }
+        let prev = last.get(s.seg) ?? 0
+        let lo = if prev > sg.vm { prev } else { sg.vm }
+        need(s.addr >= lo && s.addr + s.size <= sg.vm + sg.vmsize, f"{s.name}: outside")?
+        need(s.addr % (u64(1) << s.align) == 0, f"{s.name}: alignment")?
+        if s.kind == 1 || s.kind == 18 { need(s.off == 0, f"{s.name}: has contents")? }
+        else { need(s.off - sg.off == s.addr - sg.vm && s.off + s.size <= sg.off + sg.fsize, f"{s.name}: offset")? }
+        last[s.seg] = s.addr + s.size
+    }
+    let sym_at = cmds[2]
+    let so = int(m_u32(b, sym_at + 8))
+    let ns = int(m_u32(b, sym_at + 12))
+    let st = int(m_u32(b, sym_at + 16))
+    let sts = m_u32(b, sym_at + 20)
+    mut syms = List<MSym>()
+    for i in 0..ns {
+        let p = so + 16 * i
+        syms.push(MSym(name: m_cstr(b, st + int(m_u32(b, p))), ty: int(b[p + 4]), sect: int(b[p + 5]), desc: m_u16(b, p + 6), value: m_u64(b, p + 8)))
+    }
+    let dy_at = cmds[11]
+    mut dysym = List<u64>()
+    for i in 0..18 { dysym.push(m_u32(b, dy_at + 8 + 4 * i)) }
+    mut parts = List<(u64, u64)>()
+    for c in [0x34, 0x33, 0x26, 0x1d] {
+        let ca = cmds[c]
+        parts.push((m_u32(b, ca + 8), m_u32(b, ca + 12)))
+    }
+    parts.push((u64(so), u64(16 * ns)))
+    parts.push((u64(st), sts))
+    if dysym[13] != 0 { parts.push((dysym[12], 4 * dysym[13])) }
+    parts.sort_by(|a, b| if a.0 != b.0 { a.0 < b.0 } else { a.1 < b.1 })
+    mut cur = segs[^1].off
+    for (a, n) in parts {
+        need(a >= cur && a + n <= u64(b.len()), "tables of __LINKEDIT overlap")?
+        cur = a + n
+    }
+    need(cur == u64(b.len()), "the signature is not the end")?
+    let il = dysym[0]; let nl = dysym[1]; let ie = dysym[2]; let ne = dysym[3]; let iu = dysym[4]; let nu = dysym[5]
+    need(il == 0 && ie == nl && iu == nl + ne && iu + nu == u64(ns), "order of symbols")?
+    for (i, sym) in syms.enumerate() {
+        let ui = u64(i)
+        let want = if ui < nl { 0x0e } else if ui < nl + ne { 0x0f } else { 1 }
+        need(sym.ty == want, f"{sym.name}: type of symbol")?
+        if sym.ty != 1 {
+            let s = secs[sym.sect - 1]
+            need(s.addr <= sym.value && sym.value <= s.addr + s.size, f"{sym.name}: not in its section")?
+        } else {
+            let li = sym.desc >> 8
+            need(li >= 1 && li <= libs.len(), f"{sym.name}: library")?
+        }
+    }
+    let fa_at = cmds[0x26]
+    let fo = int(m_u32(b, fa_at + 8))
+    let fsz = int(m_u32(b, fa_at + 12))
+    mut v: u64 = 0; mut shift = 0; mut place = base
+    for i in fo..(fo + fsz) {
+        let c = u64(b[i])
+        v = v | ((c & 127) << shift)
+        shift += 7
+        if c < 128 {
+            if v == 0 { break }
+            place += v
+            mut ok = false
+            for s in secs { if s.code && s.addr <= place && place < s.addr + s.size { ok = true; break } }
+            need(ok, "starts of functions")?
+            v = 0; shift = 0
+        }
+    }
+    Ok(syms)
+}
+
+struct Ctx {
+    here: String,
+    work: String,
+    tool0: String,
+    tool1: String,
+    runtime: String,
+    re_callers: Regex,
+}
+
+fn run_cmd(ctx: Ctx, prog: str, args: [str]) -> (int, String) ! Error {
+    let r = proc.run(prog, args, dir: ctx.work, timeout: Duration.from_secs(55), check: false)?
+    let out = ctx.re_callers.replace_all(r.stdout + r.stderr, "N more callers")
+    Ok((r.status, out))
+}
+
+fn must_cmd(ctx: Ctx, prog: str, args: [str]) -> String ! Error {
+    let (st, out) = run_cmd(ctx, prog, args)?
+    need(st == 0, f"{prog} {args.join(" ")}\n   status {st}\n   {out}")?
+    Ok(out)
+}
+
+fn clean_file(ctx: Ctx, p: str) -> List<MSym> ! Error {
+    let syms = check_macho(p)?
+    _ = must_cmd(ctx, "codesign", ["--verify", "--strict", p])?
+    let dy = must_cmd(ctx, "dyld_info", ["-validate_only", p])?
+    let lines = dy.trim().split('\n').collect()
+    need(lines.len() == 1, "dyld_info finds something")?
+    Ok(syms)
+}
+
+fn write_img(ctx: Ctx, kind: str, name: str, src: str) -> (String, List<MSym>) ! Error {
+    let out = path.join(ctx.work, name)
+    _ = must_cmd(ctx, ctx.tool0, [kind, out, src, ctx.runtime])?
+    let b0 = fs.read_bytes(out)?
+    _ = must_cmd(ctx, ctx.tool1, [kind, out, src, ctx.runtime])?
+    let b1 = fs.read_bytes(out)?
+    need(b0 == b1, "the two builds of the tool disagree")?
+    let syms = clean_file(ctx, out)?
+    Ok((out, syms))
+}
+
+fn run_library(ctx: Ctx, src: str, name: str) ! Error {
+    let (lib, _) = write_img(ctx, "library", f"lib{name}.dylib", src)?
+    let csrc = path.join(ctx.here, f"rir/{name}.c")
+    let user = path.join(ctx.work, f"{name}-user")
+    _ = must_cmd(ctx, "clang", ["-O1", csrc, lib, "-o", user])?
+    let out_text = fs.read_text(src[..src.len() - 4] + ".out")?
+    let parts = out_text.split("--\n").collect()
+    let g1 = run_cmd(ctx, user, [lib])?
+    need(g1.0 == 14 && g1.1 == parts[0], "a program in C")?
+    let g2 = run_cmd(ctx, user, [lib, "3"])?
+    need(g2.0 == 101 && g2.1 == parts[0] + parts[1], f"a check that fails under C: {g2.0} {g2.1}")?
+}
+
+fn run_program(ctx: Ctx, src: str) ! Error {
+    let base = path.file_name(src)
+    let name = base[..base.len() - 4]
+    let content = fs.read_text(src)?
+    let first_line = content.split('\n').collect()[0]
+    let first = first_line[1..].split_whitespace().collect()
+    if first.len() == 1 && first[0] == "library" {
+        return run_library(ctx, src, name)
+    }
+    if first[0] == "each" {
+        let want_out = fs.read_text(src[..src.len() - 4] + ".out")?
+        for tool in [ctx.tool0, ctx.tool1] {
+            mut eargs: List<str> = ["each", src]
+            for i in 1..first.len() { eargs.push(first[i]) }
+            let got = run_cmd(ctx, tool, eargs)?
+            need(got.0 == 0 && got.1 == want_out, f"functions one by one: {got.0} {got.1}")?
+        }
+        return Ok(())
+    }
+    let status = int.parse(first[1])?
+    mut pargs = List<str>()
+    for i in 3..first.len() {
+        mut a = first[i]
+        if a.len() >= 2 && a.starts_with("\"") && a.ends_with("\"") { a = a[1..a.len() - 1] }
+        else if a.len() >= 2 && a.starts_with("'") && a.ends_with("'") { a = a[1..a.len() - 1] }
+        pargs.push(a)
+    }
+    let want_out = fs.read_text(src[..src.len() - 4] + ".out")?
+    let (exe, _) = write_img(ctx, "write", name, src)?
+    mut fcmd: List<str> = [exe]
+    for a in pargs { fcmd.push(a) }
+    let fg = run_cmd(ctx, fcmd[0], fcmd[1..])?
+    need(fg.0 == status && fg.1 == want_out, f"file\n   got  ({fg.0}, {fg.1})\n   want ({status}, {want_out})")?
+    if pargs.is_empty() {
+        for (label, tool) in [("memory", ctx.tool0), ("memory, checked build", ctx.tool1)] {
+            let mg = run_cmd(ctx, tool, ["run", src])?
+            need(mg.0 == status && mg.1 == want_out, f"{label}\n   got  ({mg.0}, {mg.1})\n   want ({status}, {want_out})")?
+        }
+        if status != 101 {
+            let m3 = run_cmd(ctx, ctx.tool0, ["run", src, "3"])?
+            need(m3.0 == status && m3.1 == want_out.repeat(3), "three times in one process")?
+        }
+    }
+
+}
+
+fn run_thousands(ctx: Ctx) ! Error {
+    mut rng = Rng(seed: 8)
+    let n = 10000
+    mut ptrs = List<String>()
+    for i in 0..100 { ptrs.push(f"ptr {8 * i} @f{rng.range(0..n)}") }
+    mut out = List<String>()
+    out.push("data @cells align 8 rw zero 80000")
+    out.push(f"data @links align 8 x\"{"00".repeat(800)}\" {ptrs.join(" ")}")
+    out.push("func @f0(i64, i64) -> (i64) noinline {\nb0:\n  %0 = param.i64 0\n  %1 = param.i64 1\n  %2 = add.i64 %0, %1\n  ret %2\n}")
+    for i in 1..n {
+        let off = 8 * rng.range(0..n)
+        let mul = rng.range(3..99999)
+        let callee = rng.range(0..i)
+        out.push(f"func @f{i}(i64, i64) -> (i64) noinline {{\nb0:\n  %0 = param.i64 0\n  %1 = param.i64 1\n  %2 = addr.i64 @cells\n  %3 = load.i64 %2[{off}]\n  %4 = mul.i64 %0, {mul}\n  %5 = xor.i64 %4, %3\n  %6 = and.i64 %5, 4095\n  chkidx %6, 4096, site {i}\n  store.i64 %5, %2[%6*8+0]\n  %7 = icmp.lt.i64 %1, 1\n  br %7, b1, b2\nb1:\n  ret %5\nb2:\n  %8 = sub.i64 %1, 1\n  %9 = call.i64 @f{callee}(%5, %8)\n  %10 = add.i64 %9, {i}\n  ret %10\n}}")
+    }
+    out.push("func @main() -> (i64) {\nb0:\n  %0 = addr.i64 @links\n  jmp b1\nb1:\n  %1 = phi.i64 [b0 0] [b1 %6]\n  %2 = phi.i64 [b0 0] [b1 %5]\n  %3 = load.i64 %0[%1*8+0]\n  %4 = callp.i64(%3, %2, 9)\n  %5 = xor.i64 %4, %2\n  %6 = add.i64 %1, 1\n  %7 = icmp.lt.i64 %6, 100\n  br %7, b1, b2\nb2:\n  callx @rt_test_print(%5)\n  %8 = and.i64 %5, 63\n  ret %8\n}")
+    let src = path.join(ctx.work, "thousands.rir")
+    fs.write_text(src, out.join("\n"))?
+    let got = run_cmd(ctx, ctx.tool0, ["run", src])?
+    let re_num = Regex.new("^-?\\d+\n$")?
+    need(re_num.is_match(got.1) && got.0 == (int.parse(got.1.trim())? & 63), f"bad thousands output: {got.0} {got.1}")?
+    let g1 = run_cmd(ctx, ctx.tool1, ["run", src])?
+    need(g1.0 == got.0 && g1.1 == got.1, "the checked build disagrees")?
+    let (exe, syms) = write_img(ctx, "write", "thousands", src)?
+    let gf = run_cmd(ctx, exe, [])?
+    need(gf.0 == got.0 && gf.1 == got.1, "the file disagrees")?
+    mut fcount = 0
+    for s in syms { if s.name.starts_with("_f") { fcount += 1 } }
+    need(fcount >= n, "names of functions")?
+}
+
+fn main() ! Error {
+    let root = env.current_dir()
+    let here = path.join(root, "tests/image")
+    let work = path.join(root, "build/image-rir")
+    fs.create_dir(work)?
+    let re_callers = Regex.new("\\d+ more callers")?
+    let ctx = Ctx(
+        here: here,
+        work: work,
+        tool0: path.join(root, "build/tool_rir"),
+        tool1: path.join(root, "build/tool_rir.dbg"),
+        runtime: path.join(work, "runtime.a"),
+        re_callers: re_callers,
+    )
+    let rt_dir = path.join(root, "runtime/arm64")
+    mut entries = fs.read_dir(rt_dir)?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut parts = List<String>()
+    for e in entries {
+        if !e.is_dir && e.name.ends_with(".S") {
+            let obj = f"rt_{e.name[..e.name.len() - 2]}.o"
+            _ = must_cmd(ctx, "clang", ["-c", path.join(rt_dir, e.name), "-o", obj])?
+            parts.push(obj)
+        }
+    }
+    if fs.exists(ctx.runtime) { _ = fs.remove(ctx.runtime) }
+    mut ar_args: List<str> = ["rc", ctx.runtime]
+    for p in parts { ar_args.push(p) }
+    _ = must_cmd(ctx, "ar", ar_args)?
+
+    let rir_dir = path.join(here, "rir")
+    mut rir_entries = fs.read_dir(rir_dir)?
+    rir_entries.sort_by(|a, b| a.name < b.name)
+    mut cases = List<(String, String)>()
+    for e in rir_entries {
+        if !e.is_dir && e.name.ends_with(".rir") {
+            cases.push((e.name[..e.name.len() - 4], path.join(rir_dir, e.name)))
+        }
+    }
+    cases.push(("thousands", ""))
+
+    let words = env.args()
+    mut chosen = List<(String, String)>()
+    for c in cases {
+        if words.is_empty() {
+            chosen.push(c)
+        } else {
+            for w in words {
+                if c.0.contains(w) { chosen.push(c); break }
+            }
+        }
+    }
+
+    let start = time.now()
+    mut bad = 0
+    for (name, src) in chosen {
+        let res = if name == "thousands" { run_thousands(ctx) } else { run_program(ctx, src) }
+        match res {
+            Ok(_) => print(f"ok    {name}")
+            Err(e) => {
+                bad += 1
+                print(f"WRONG {name}: {e}")
+            }
+        }
+    }
+    let elapsed = start.elapsed().as_secs()
+    print(f"{chosen.len() - bad} of {chosen.len()} programs passed in {elapsed:.1} s")
+    if bad != 0 { exit(1) }
+}

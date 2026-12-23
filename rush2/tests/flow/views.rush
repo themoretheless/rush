@@ -1,0 +1,312 @@
+//! views.rush [PART/OF] [-n] [-k]: views of a local that a function gives back.
+
+struct OpDef {
+    name: str,
+    tmpl: str,
+}
+
+struct WrapDef {
+    name: str,
+    rt: str,
+    rv: str,
+    rr: str,
+}
+
+struct OwnerDef {
+    name: str,
+    tmpl: str,
+}
+
+struct Case {
+    kind: str,
+    chain: List<str>,
+    wrap: str,
+    owner: str,
+}
+
+struct RunOut {
+    ok: bool,
+    err: String,
+}
+
+fn ops_for(kind: str) -> List<OpDef> {
+    match kind {
+        "str" => [
+            OpDef(name: "trim", tmpl: "{}.trim()"),
+            OpDef(name: "trim_start", tmpl: "{}.trim_start()"),
+            OpDef(name: "trim_end", tmpl: "{}.trim_end()"),
+            OpDef(name: "from", tmpl: "{}[2..]"),
+            OpDef(name: "to", tmpl: "{}[..6]"),
+            OpDef(name: "slice", tmpl: "{}.slice(1, 7)"),
+            OpDef(name: "split", tmpl: "({}.split(\"a\").collect().last() ?? \"\")"),
+            OpDef(name: "once", tmpl: "(({}.split_once(\"a\") ?? (\"\", \"\")).1)"),
+            OpDef(name: "ronce", tmpl: "(({}.rsplit_once(\"a\") ?? (\"\", \"\")).0)"),
+            OpDef(name: "words", tmpl: "({}.split_whitespace().collect().first() ?? \"\")"),
+            OpDef(name: "lines", tmpl: "({}.lines().collect().last() ?? \"\")"),
+            OpDef(name: "prefix", tmpl: "({}.strip_prefix(\" \") ?? \"\")"),
+            OpDef(name: "suffix", tmpl: "({}.strip_suffix(\"t\") ?? \"\")"),
+            OpDef(name: "name", tmpl: "path.file_name({})"),
+            OpDef(name: "parent", tmpl: "path.parent({})"),
+            OpDef(name: "stem", tmpl: "path.stem({})"),
+            OpDef(name: "ext", tmpl: "path.extension({})"),
+            OpDef(name: "bytes", tmpl: "str.from_utf8_lossy({}.bytes())"),
+            OpDef(name: "part_of_bytes", tmpl: "str.from_utf8_lossy({}.bytes()[1..])"),
+        ],
+        "run" => [
+            OpDef(name: "from", tmpl: "{}[1..]"),
+            OpDef(name: "to", tmpl: "{}[..5]"),
+            OpDef(name: "left", tmpl: "{}.split_at(6).0"),
+            OpDef(name: "right", tmpl: "{}.split_at(1).1"),
+            OpDef(name: "chunk", tmpl: "({}.chunks(5).collect()[0])"),
+            OpDef(name: "window", tmpl: "({}.windows(4).collect()[0])"),
+            OpDef(name: "rest", tmpl: "{}.remainder(3)"),
+            OpDef(name: "tensor", tmpl: "Tensor<int, [_]>.from({}, [{}.len()]).flatten()"),
+        ],
+        "tensor" => [
+            OpDef(name: "reshape", tmpl: "{}.reshape([2, _])"),
+            OpDef(name: "reshape_rest", tmpl: "{}.reshape([_, 4])"),
+            OpDef(name: "own_shape", tmpl: "{}.reshape({}.shape)"),
+            OpDef(name: "rows", tmpl: "{}[0..2]"),
+            OpDef(name: "transpose", tmpl: "{}.permute([1, 0])"),
+        ],
+        _ => [],
+    }
+}
+
+fn find_op(ops: [OpDef], name: str) -> str {
+    for o in ops {
+        if o.name == name { return o.tmpl }
+    }
+    "{}"
+}
+
+fn apply_chain(ops: [OpDef], chain: [str], base: str) -> String {
+    mut s = String()
+    s += base
+    for a in chain {
+        s = find_op(ops, a).replace("{}", s)
+    }
+    s
+}
+
+fn kind_type(k: str) -> str {
+    match k {
+        "str" => "str",
+        "run" => "[int]",
+        "tensor" => "Tensor<int, [_, _]>",
+        _ => "str",
+    }
+}
+
+fn kind_make(k: str) -> str {
+    match k {
+        "str" => "fn make_str(n: int) -> String { mut s = String(); for i in 0..n { s += f\" al{i}pha/be ta{i}.xa/ga\\nmma.t{i}xt\" }; s }",
+        "run" => "fn make_run(n: int) -> List<int> { mut l = List<int>(); for i in 0..n * 8 { l.push(i * 7) }; l }",
+        "tensor" => "fn make_tensor(n: int) -> Tensor<int, [_, _]> { mut l = List<int>(); for i in 0..24 { l.push(i * n) }; Tensor<int, [_, _]>.from(l, [6, 4]) }",
+        _ => "",
+    }
+}
+
+fn kind_change(k: str) -> str {
+    match k {
+        "str" => "s.clear(); for _ in 0..40 { s += \"#?\" }",
+        "run" => "for x in mut s { x = -5 }; s.push(1)",
+        "tensor" => "s[0, 0] = -5; s[1] = Tensor<int, [_]>.full([4], -6)",
+        _ => "",
+    }
+}
+
+fn build_text(some: [Case]) -> String {
+    let wraps: [WrapDef] = [
+        WrapDef(name: "self", rt: "{t}", rv: "{v}", rr: "{r}"),
+        WrapDef(name: "struct", rt: "Keep_{k}", rv: "Keep_{k}({v}, 1)", rr: "{r}.v"),
+        WrapDef(name: "list", rt: "List<{t}>", rv: "[{v}, {v}]", rr: "{r}[1]"),
+        WrapDef(name: "option", rt: "({t})?", rv: "Some({v})", rr: "({r}!)"),
+        WrapDef(name: "tuple", rt: "({t}, int)", rv: "({v}, 2)", rr: "{r}.0"),
+    ]
+    let owners: [OwnerDef] = [
+        OwnerDef(name: "local", tmpl: "let s = make_{k}(3); let v = {e}; {w}"),
+        OwnerDef(name: "changed", tmpl: "mut s = make_{k}(2); s = make_{k}(3); let v = {e}; {w}"),
+        OwnerDef(name: "branch", tmpl: "let s = make_{k}(3); let z = make_{k}(4); let v = if s.len() > 100000 { let s = z; {e} } else { {e} }; {w}"),
+        OwnerDef(name: "through", tmpl: "let s = make_{k}(3); inner_{i}(s)"),
+        OwnerDef(name: "later", tmpl: "mut s = make_{k}(3); let v = {e}; {c}; {w}"),
+    ]
+    mut seen_kinds = Set<str>()
+    for c in some { seen_kinds.insert(c.kind) }
+    mut out = List<String>()
+    out.push("// Views of a local that a function gives back (tests/flow/views.rush)")
+    for k in seen_kinds.sorted() {
+        out.push(kind_make(k))
+        out.push(f"struct Keep_{k} {{ v: {kind_type(k)}, n: int }}")
+    }
+    mut main_ls = List<String>()
+    main_ls.push("fn main() {")
+    for (i, c) in some.enumerate() {
+        let ops = ops_for(c.kind)
+        let t = kind_type(c.kind)
+        let e = apply_chain(ops, c.chain, "s")
+        mut wdef = wraps[0]
+        for w in wraps { if w.name == c.wrap { wdef = w; break } }
+        mut odef = owners[0]
+        for o in owners { if o.name == c.owner { odef = o; break } }
+        let rt = wdef.rt.replace("{t}", t).replace("{k}", c.kind)
+        let rv = wdef.rv.replace("{t}", t).replace("{k}", c.kind).replace("{v}", "v")
+        let rr = wdef.rr.replace("{t}", t).replace("{k}", c.kind)
+        if c.owner == "through" {
+            out.push(f"fn inner_{i}(s: {t}) -> {rt} {{ let v = {e}; {rv} }}")
+        }
+        let body = odef.tmpl.replace("{c}", kind_change(c.kind)).replace("{k}", c.kind).replace("{e}", e).replace("{w}", rv).replace("{i}", f"{i}")
+        let ch_name = c.chain.join(".")
+        out.push(f"fn get_{i}() -> {rt} {{ {body} }}      // {c.kind} {ch_name} {c.wrap} {c.owner}")
+        main_ls.push(f"    let r{i} = get_{i}(); let n{i} = make_{c.kind}(5); let m{i} = make_{c.kind}(3)")
+        let e_main = apply_chain(ops, c.chain, f"s{i}")
+        main_ls.push(f"    let s{i} = make_{c.kind}(3); let e{i} = {e_main}")
+        let got = rr.replace("{r}", f"r{i}")
+        main_ls.push(f"    print({i}, f\"{{{got}:?}}\" == f\"{{e{i}:?}}\", n{i}.len() + m{i}.len() > 0)")
+    }
+    main_ls.push("}")
+    mut res = String()
+    for l in out { res += f"{l}\n" }
+    for l in main_ls { res += f"{l}\n" }
+    res
+}
+
+fn run_case(rush: str, p: str, opts: [str], n: int) -> RunOut ! Error {
+    let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
+    mut cmd = List<str>()
+    cmd.push("NO_COLOR=1")
+    cmd.push(f"RUSH_MEMORY_MB={mem}")
+    cmd.push(rush)
+    cmd.push("run")
+    for o in opts { cmd.push(o) }
+    cmd.push(p)
+    match proc.run("env", cmd, timeout: Duration.from_secs(120), check: false) {
+        Ok(r) => {
+            mut want = String()
+            for i in 0..n { want += f"{i} true true\n" }
+            if r.status == 0 && r.stdout == want {
+                return RunOut(ok: true, err: String())
+            }
+            mut found = ""
+            for l in r.stderr.lines() {
+                if l.starts_with("error") || l.starts_with("fatal") {
+                    found = l
+                    break
+                }
+            }
+            if found.is_empty() {
+                for l in r.stdout.lines() {
+                    if l.contains("false") {
+                        found = l
+                        break
+                    }
+                }
+            }
+            if found.is_empty() {
+                found = f"status {r.status}"
+            }
+            let cut = if found.len() > 170 { found[..170] } else { found }
+            RunOut(ok: false, err: cut.to_string())
+        },
+        Err(e) => {
+            if e.text.contains("did not end within") {
+                RunOut(ok: false, err: "time")
+            } else {
+                Err(e)
+            }
+        },
+    }
+}
+
+fn check_batch(rush: str, modes: [[str]], keep: bool, some: [Case], mut stats: List<int>) ! Error {
+    let tmp = fs.temp_dir()?
+    let p = path.join(tmp, "views.rush")
+    let src = build_text(some)
+    fs.write_text(p, src)?
+    for m in modes {
+        let r = run_case(rush, p, m, some.len())?
+        if r.ok { continue }
+        if some.len() > 1 {
+            let h = some.len() / 2
+            check_batch(rush, modes, keep, some[..h], mut stats)?
+            check_batch(rush, modes, keep, some[h..], mut stats)?
+            return Ok(())
+        }
+        let c = some[0]
+        let empty_re = re("slice bound|index \\d+ is outside|out of range|E0604")
+        if empty_re.is_match(r.err) {
+            stats[3] += 1
+            return Ok(())
+        }
+        let front = r.err.starts_with("error[E0") && !r.err.starts_with("error[E04") && !r.err.starts_with("error[E09")
+        let label = if front { "not accepted" } else { "WRONG" }
+        print(f"{label} {c.kind} {c.chain.join(".")} {c.wrap} {c.owner} {m.join(" ")} | {r.err}")
+        if front { stats[2] += 1 } else { stats[1] += 1 }
+        if keep {
+            fs.write_text(f"build/view_{c.kind}_{c.chain.join("_")}_{c.wrap}_{c.owner}.rush", src)?
+        }
+        return Ok(())
+    }
+    stats[0] += some.len()
+}
+
+fn main() ! Error {
+    let args = env.args()
+    mut part_p = 0
+    mut part_n = 1
+    mut no_native = false
+    mut keep = false
+    for a in args {
+        if a == "-n" { no_native = true }
+        else if a == "-k" { keep = true }
+        else if let Some((x, y)) = a.split_once("/") {
+            part_p = int.parse(x)?
+            part_n = int.parse(y)?
+        }
+    }
+    let rush_env = env.get("RUSH") ?? "build/rush"
+    let rush = if rush_env.starts_with("/") { rush_env.to_string() } else { path.join(env.current_dir(), rush_env) }
+    let wraps: [str] = ["self", "struct", "list", "option", "tuple"]
+    let owners: [str] = ["local", "changed", "branch", "through", "later"]
+    let kinds: [str] = ["str", "run", "tensor"]
+    mut every = List<Case>()
+    mut all_idx = 0
+    for k in kinds {
+        let ops = ops_for(k)
+        mut chains = List<List<str>>()
+        for o in ops { chains.push([o.name]) }
+        for a in ops {
+            for b in ops {
+                chains.push([a.name, b.name])
+            }
+        }
+        for (n, chain) in chains.enumerate() {
+            let once = chain.len() == 1
+            for (wi, w) in wraps.enumerate() {
+                for (oi, o) in owners.enumerate() {
+                    if !once && (wi + 5 * oi) != n % 25 { continue }
+                    if all_idx % part_n == part_p {
+                        every.push(Case(kind: k, chain: chain, wrap: w, owner: o))
+                    }
+                    all_idx += 1
+                }
+            }
+        }
+    }
+    mut modes = List<List<str>>()
+    modes.push(["--interp", "--copies"])
+    modes.push(["--interp"])
+    if !no_native {
+        modes.push(["--copies"])
+        modes.push([])
+    }
+    mut stats = [0, 0, 0, 0] // done, bad, refused, empty
+    mut i = 0
+    while i < every.len() {
+        let end = (i + 16).min(every.len())
+        check_batch(rush, modes, keep, every[i..end], mut stats)?
+        i = end
+    }
+    print(f"views: {stats[0]} right, {stats[1]} wrong, {stats[2]} not accepted by the front end, {stats[3]} pairs that slice more than there is")
+    if stats[1] > 0 { exit(1) }
+}

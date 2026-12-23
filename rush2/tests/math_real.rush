@@ -1,0 +1,115 @@
+//! math_real.rush [--interp] [MODULE...]: the modules of numbers through the real compiler (build/rush):
+//! the numbers of tests/math/same_*.rush and the results of tests/math/curves.rush.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/math")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn last_line(text: str) -> String {
+    let ls = text.trim_end().split('\n')
+    if ls.is_empty() { "" } else { ls[^1].to_string() }
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    if !fs.is_file(rush) {
+        print("math_real: no compiler, tools/make.rush rush makes it")
+        exit(2)
+    }
+    let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
+    let args = env.args()
+    mut interp = false
+    mut start = 0
+    if !args.is_empty() && args[0] == "--interp" {
+        interp = true
+        start = 1
+    }
+    mut mods = List<str>()
+    if start < args.len() {
+        for i in start..args.len() { mods.push(args[i]) }
+    } else {
+        mods = ["math", "rand", "stats", "fft", "linalg", "curves"]
+    }
+
+    let o_dir = path.join(root, "build/math_real")
+    fs.create_dir(o_dir)?
+    mut bad = 0
+    mut all = 0
+    for m in mods {
+        if m == "curves" {
+            let dst = path.join(o_dir, "run_curves.rush")
+            fs.copy(path.join(root, "tests/math/curves.rush"), dst)?
+            mut rargs: List<str> = [f"RUSH_MEMORY_MB={mem}", rush, "run", "--std", "std"]
+            if interp { rargs.push("--interp") }
+            rargs.push(dst)
+            let (st, out, err) = match proc.run("env", rargs, dir: root, timeout: Duration.from_secs(120), check: false) {
+                Ok(r) => (r.status, r.stdout, r.stderr)
+                Err(_) => (142, "".to_string(), "timeout\n".to_string())
+            }
+            fs.write_text(path.join(o_dir, "curves.txt"), out)?
+            fs.write_text(path.join(o_dir, "curves.err"), err)?
+            let last = last_line(out)
+            if st == 0 && last.contains("groups right") {
+                print(f"curves: {last}")
+            } else {
+                bad = 1
+                print(f"curves: FAILED, status {st}")
+            }
+            continue
+        }
+        let same_p = path.join(root, f"tests/math/same_{m}.rush")
+        let same_c = path.join(o_dir, "same.c")
+        let log_p = path.join(o_dir, "log.txt")
+        let tr = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/rush2c.rush", same_c, "--root", "numbers", same_p, "std/math.rush", "std/rand.rush", "std/stats.rush", "std/linalg.rush", "std/fft.rush"], dir: root, check: false)?
+        fs.write_text(log_p, tr.stdout + tr.stderr)?
+        if tr.status != 0 { print(f"{m}: the C translation failed"); bad = 1; continue }
+        let num_exe = path.join(o_dir, "numbers")
+        let cr = proc.run("clang", ["-O1", "-Wno-everything", f"-I{o_dir}", "-Itools", "tests/math/numbers.c", "-o", num_exe], dir: root, check: false)?
+        fs.write_text(log_p, cr.stdout + cr.stderr)?
+        if cr.status != 0 { print(f"{m}: the C translation failed"); bad = 1; continue }
+        let (cst, cout) = match proc.run(num_exe, [], dir: root, timeout: Duration.from_secs(60), check: false) {
+            Ok(r) => (r.status, r.stdout)
+            Err(_) => (142, "".to_string())
+        }
+        if cst != 0 { print(f"{m}: the C translation failed"); bad = 1; continue }
+        fs.write_text(path.join(o_dir, f"{m}.c.txt"), cout)?
+
+        let run_p = path.join(o_dir, f"run_{m}.rush")
+        let src = fs.read_text(same_p)? + "\nfn main() { for x in numbers() { print(f\"{x:x}\") } }\n"
+        fs.write_text(run_p, src)?
+        mut rargs: List<str> = [f"RUSH_MEMORY_MB={mem}", rush, "run", "--std", "std"]
+        if interp { rargs.push("--interp") }
+        rargs.push(run_p)
+        let (st, out, err) = match proc.run("env", rargs, dir: root, timeout: Duration.from_secs(120), check: false) {
+            Ok(r) => (r.status, r.stdout, r.stderr)
+            Err(_) => (142, "".to_string(), "timeout\n".to_string())
+        }
+        fs.write_text(path.join(o_dir, f"{m}.txt"), out)?
+        fs.write_text(path.join(o_dir, f"{m}.err"), err)?
+        let n = if cout.is_empty() { 0 } else { cout.trim_end().split('\n').count() }
+        if st == 0 && n > 0 && out == cout {
+            print(f"{m}: {n} numbers equal")
+            all += n
+        } else {
+            bad = 1
+            let got_n = if out.is_empty() { 0 } else { out.trim_end().split('\n').count() }
+            print(f"{m}: FAILED, status {st}, {got_n} of {n} numbers")
+        }
+    }
+    if bad == 0 { print(f"math_real: {all} numbers equal") }
+    if bad != 0 { exit(bad) }
+}

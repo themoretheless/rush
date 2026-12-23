@@ -1,0 +1,383 @@
+//! contract.rush [MODULE...]   compares the public declarations of the modules of this layer with spec/api/*.rush:
+//! names, order and defaults of parameters, results, fields.
+
+const MODULE_MAP: [(str, str)] = [
+    ("path", "path"),
+    ("url", "url"),
+    ("civil", "civil"),
+    ("time", "time"),
+    ("fs", "fs"),
+    ("term", "term"),
+    ("env", "env"),
+    ("cli", "cli"),
+    ("proc", "proc"),
+    ("entropy", "entropy"),
+    ("log", "log"),
+    ("net", "net"),
+    ("http", "http"),
+    ("sql", "sql"),
+    ("duration", "core/duration"),
+]
+
+const SKIP_TRAIT_FNS: [str] = ["show", "cmp", "add", "sub", "mul", "div", "next", "eq", "hash"]
+
+fn find_root() -> String {
+    let cwd = env.current_dir()
+    if fs.is_dir(path.join(cwd, "spec/api")) { return cwd }
+    if fs.is_file(path.join(cwd, "contract.rush")) { return path.parent(path.parent(cwd)) }
+    cwd
+}
+
+fn plain(s_in: str) -> String {
+    mut s = f"{s_in}"
+    if let Ok(rx) = Regex.new(r"(?s)\buses\b.*$|\b(requires|ensures)\b.*$|\b(notrap|noalloc|total)\b") {
+        s = rx.replace_all(s, "")
+    }
+    s = s.trim()
+    while s.ends_with("{") { s = s[..(s.len() - 1)].trim() }
+    if let Ok(rx_ws) = Regex.new(r"\s+") {
+        s = rx_ws.replace_all(s, " ")
+    }
+    if let Ok(rx_sp) = Regex.new(r"\s*([(),:=!<>|&?.\[\]{}-])\s*") {
+        s = rx_sp.replace_all(s, "$1")
+    }
+    s
+}
+
+fn is_char_lit_at(bs: [u8], i: int) -> int {
+    if i + 2 >= bs.len() || bs[i] != '\'' { return 0 }
+    if bs[i + 1] == '\\' {
+        if i + 3 < bs.len() && bs[i + 3] == '\'' { 4 } else { 0 }
+    } else if bs[i + 1] != '\'' && bs[i + 2] == '\'' {
+        3
+    } else {
+        0
+    }
+}
+
+fn string_end(bs: [u8], start: int, form: bool) -> int {
+    mut i = start + 1
+    while i < bs.len() && bs[i] != '"' {
+        if bs[i] == '\\' {
+            i += 2
+        } else if form && bs[i] == '{' && (i + 1 >= bs.len() || bs[i + 1] != '{') {
+            mut d = 1
+            i += 1
+            while d > 0 && i < bs.len() {
+                if bs[i] == '"' {
+                    let is_f = i > 0 && bs[i - 1] == 'f'
+                    i = string_end(bs, i, is_f)
+                    continue
+                }
+                let cl = is_char_lit_at(bs, i)
+                if cl > 0 {
+                    i += cl
+                    continue
+                }
+                if bs[i] == '{' { d += 1 }
+                else if bs[i] == '}' { d -= 1 }
+                i += 1
+            }
+        } else if form && i + 1 < bs.len() && ((bs[i] == '{' && bs[i + 1] == '{') || (bs[i] == '}' && bs[i + 1] == '}')) {
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    if i < bs.len() { i + 1 } else { i }
+}
+
+fn has_meta_byte(bs: [u8], lo: int, hi: int) -> bool {
+    mut i = lo
+    while i < hi {
+        let b = bs[i]
+        if b == '{' || b == '}' || b == '\n' { return true }
+        if b == '/' && i + 1 < hi && bs[i + 1] == '/' { return true }
+        i += 1
+    }
+    false
+}
+
+fn bare(text: str) -> String {
+    let bs = text.bytes()
+    mut out: List<u8> = []
+    mut i = 0
+    while i < bs.len() {
+        let c = bs[i]
+        if c == '/' && i + 1 < bs.len() && bs[i + 1] == '/' {
+            while i < bs.len() && bs[i] != '\n' { i += 1 }
+        } else if c == '"' && i + 2 < bs.len() && bs[i + 1] == '"' && bs[i + 2] == '"' {
+            i += 3
+            while i + 2 < bs.len() && !(bs[i] == '"' && bs[i + 1] == '"' && bs[i + 2] == '"') { i += 1 }
+            if i + 2 < bs.len() { i += 3 }
+            out.push('"')
+            out.push('"')
+        } else if c == '"' {
+            let is_f = i > 0 && bs[i - 1] == 'f'
+            let j = string_end(bs, i, is_f)
+            if has_meta_byte(bs, i, j) {
+                out.push('"')
+                out.push('"')
+            } else {
+                for k in i..j { out.push(bs[k]) }
+            }
+            i = j
+        } else {
+            let cl = is_char_lit_at(bs, i)
+            if cl > 0 {
+                let inner = bs[i + 1]
+                if inner == '{' || inner == '}' || inner == '"' {
+                    out.push('\'')
+                    out.push(' ')
+                    out.push('\'')
+                } else {
+                    for k in i..(i + cl) { out.push(bs[k]) }
+                }
+                i += cl
+            } else {
+                out.push(c)
+                i += 1
+            }
+        }
+    }
+    str.from_utf8_lossy(out)
+}
+
+fn strip_attrs(text: str, rx_attr: Regex) -> String {
+    rx_attr.replace_all(text, "")
+}
+
+fn pieces(s: str) -> List<String> {
+    mut out: List<String> = []
+    mut cur: List<u8> = []
+    mut d = 0
+    for b in s.bytes() {
+        if b == '(' || b == '<' || b == '[' { d += 1 }
+        else if b == ')' || b == '>' || b == ']' { d -= 1 }
+        if b == '\n' || (b == ',' && d <= 0) {
+            out.push(str.from_utf8_lossy(cur))
+            cur = []
+            d = 0
+        } else {
+            cur.push(b)
+        }
+    }
+    out.push(str.from_utf8_lossy(cur))
+    out
+}
+
+fn first_word(s: str) -> String {
+    let t = s.trim()
+    let bs = t.bytes()
+    mut i = 0
+    while i < bs.len() && ((bs[i] >= 'a' && bs[i] <= 'z') || (bs[i] >= 'A' && bs[i] <= 'Z') || (bs[i] >= '0' && bs[i] <= '9') || bs[i] == '_') {
+        i += 1
+    }
+    str.from_utf8_lossy(bs[0..i])
+}
+
+fn functions(text_in: str, only_pub: bool) -> Map<str, String> ! Error {
+    mut out = Map<str, String>()
+    let rx_attr = Regex.new(r"@\w+(\((?:[^()\x22]|\x22[^\x22]*\x22)*\))?\s*")?
+    let text = strip_attrs(bare(text_in), rx_attr)
+    let pat = Regex.new(r"\x22(?:[^\x22\\]|\\.)*\x22|\x27(?:[^\x27\\]|\\.)\x27|\{|\}|\bimpl(?:<[^{]*?>)?\s+([^{]*)\{|(\bpub\s+)?\bfn\s+(\w+)")?
+    mut owner = ""
+    mut depth = 0
+    mut is_trait = false
+    let bs = text.bytes()
+    for m in pat.find_all(text) {
+        let g_impl = m.groups[0]
+        let g_pub = m.groups[1]
+        let g_fn = m.groups[2]
+        if let Some(head_raw) = g_impl {
+            if depth == 0 {
+                let head = head_raw.trim()
+                is_trait = head.contains(" for ")
+                let after = match head.rsplit_once(" for ") {
+                    Some((_, r)) => r
+                    None => head
+                }
+                owner = first_word(after)
+            }
+            depth += 1
+        } else if m.text == "{" {
+            depth += 1
+        } else if m.text == "}" {
+            depth -= 1
+            if depth == 0 {
+                owner = ""
+                is_trait = false
+            }
+        } else if let Some(fname) = g_fn {
+            let want_depth = if owner.is_empty() { 0 } else { 1 }
+            if depth == want_depth {
+                mut i = m.end
+                mut d = 0
+                while i < bs.len() {
+                    let c = bs[i]
+                    if c == '(' || c == '[' { d += 1 }
+                    else if c == ')' || c == ']' { d -= 1 }
+                    else if d == 0 && (c == '{' || c == '}' || c == '\n' || text[i..].starts_with("  fn ") || text[i..].starts_with("\tfn ")) {
+                        break
+                    }
+                    i += 1
+                }
+                if !only_pub || g_pub.is_some() || is_trait {
+                    let start_idx = m.end - fname.len()
+                    let key = f"{owner}\t{fname}"
+                    out[key] = plain(text[start_idx..i])
+                }
+            }
+        }
+    }
+    out
+}
+
+fn types(text_in: str, only_pub: bool) -> Map<str, List<String>> ! Error {
+    mut out = Map<str, List<String>>()
+    let rx_attr = Regex.new(r"@\w+(\([^)]*\))?\s*")?
+    let text = strip_attrs(bare(text_in), rx_attr)
+    let pat = Regex.new(r"(\bpub\s+)?\b(struct|enum)\s+(\w+)\s*(?:<[^>]*>)?\s*(\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})?")?
+    let inv_rx = Regex.new(r"\binvariant\b.*")?
+    for m in pat.find_all(text) {
+        if only_pub && m.groups[0].is_none() { continue }
+        let kind = m.groups[1] ?? ""
+        let tname = m.groups[2] ?? ""
+        let body_raw = m.groups[3] ?? "{}"
+        let inner = if body_raw.len() >= 2 { body_raw[1..(body_raw.len() - 1)] } else { "" }
+        mut parts: List<String> = []
+        if kind == "enum" {
+            for x in inner.split(",") {
+                let xt = x.trim()
+                if !xt.is_empty() && !xt.starts_with("invariant") {
+                    parts.push(plain(inv_rx.replace_all(xt, "")))
+                }
+            }
+        } else {
+            for x in pieces(inner) {
+                let xt = x.trim()
+                if xt.is_empty() || xt.starts_with("invariant") { continue }
+                if only_pub && !xt.starts_with("pub ") { continue }
+                let cleaned = if xt.starts_with("pub ") { xt[4..] } else { xt }
+                parts.push(plain(inv_rx.replace_all(cleaned, "")))
+            }
+        }
+        out[tname] = parts
+    }
+    out
+}
+
+fn declared(root: str) -> Map<str, String> ! Error {
+    mut out = Map<str, String>()
+    let api_dir = path.join(root, "spec/api")
+    let rx = Regex.new(r"^// module ([\w.]+):")?
+    mut entries = fs.read_dir(api_dir)?
+    entries.sort_by_key(|e| e.name)
+    mut now = ""
+    for e in entries {
+        if !e.name.ends_with(".rush") { continue }
+        let txt = fs.read_text(e.path)?
+        for line in txt.split("\n") {
+            if let Some(m) = rx.find(line) {
+                now = m.groups[0] ?? ""
+            }
+            if !now.is_empty() {
+                let prev = out.get(now) ?? ""
+                out[now] = prev + line + "\n"
+            }
+        }
+    }
+    if let Some(core) = out.get("core") {
+        if let Some(a) = core.find("struct Duration") {
+            if let Some(rel) = core[a..].find("\n}") {
+                out["duration"] = core[a..(a + rel + 3)]
+            }
+        }
+    }
+    out
+}
+
+fn format_key(mod_name: str, key: str) -> String {
+    let (owner, fname) = key.split_once("\t") ?? ("", key)
+    if owner.is_empty() { f"{mod_name}.{fname}" } else { f"{mod_name}.{owner}.{fname}" }
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let want = declared(root)?
+    let args = env.args()
+    mut names: List<String> = []
+    if !args.is_empty() {
+        for a in args { names.push(a) }
+    } else {
+        for (m, rel) in MODULE_MAP {
+            if fs.exists(path.join(root, f"std/{rel}.rush")) {
+                names.push(m)
+            }
+        }
+    }
+    mut file_map = Map<str, str>()
+    for (m, rel) in MODULE_MAP { file_map[m] = rel }
+    mut count = 0
+    mut bad = 0
+    for m in names {
+        let rel = file_map.get(m) ?? m
+        mut text = fs.read_text(path.join(root, f"std/{rel}.rush"))?
+        if let Some(idx) = text.find("\ntest \"") {
+            text = text[0..idx]
+        }
+        let want_txt = want.get(m) ?? ""
+        let a = functions(want_txt, false)?
+        let b_all = functions(text, true)?
+        mut b = Map<str, String>()
+        for (k, v) in b_all {
+            let (_, fn_only) = k.split_once("\t") ?? ("", k)
+            if a.contains(k) || !SKIP_TRAIT_FNS.contains(fn_only) {
+                b[k] = v
+            }
+        }
+        mut keys = Set<str>()
+        for (k, _) in a { keys.insert(k) }
+        for (k, _) in b { keys.insert(k) }
+        mut sorted_keys: List<String> = []
+        for k in keys { sorted_keys.push(k) }
+        sorted_keys.sort()
+        for k in sorted_keys {
+            count += 1
+            let x = format_key(m, k)
+            let av = a.get(k)
+            let bv = b.get(k)
+            if bv.is_none() {
+                bad += 1
+                print(f"{x}: missing: {av ?? ""}")
+            } else if av.is_none() {
+                bad += 1
+                print(f"{x}: public, but not in the contract: {bv ?? ""}")
+            } else if (av ?? "") != (bv ?? "") {
+                bad += 1
+                print(f"{x}\n  contract {av ?? ""}\n  here     {bv ?? ""}")
+            }
+        }
+        let ta = types(want_txt, false)?
+        let tb = types(text, true)?
+        mut tkeys = Set<str>()
+        for (k, _) in ta { tkeys.insert(k) }
+        for (k, _) in tb { tkeys.insert(k) }
+        mut sorted_tkeys: List<String> = []
+        for k in tkeys { sorted_tkeys.push(k) }
+        sorted_tkeys.sort()
+        for k in sorted_tkeys {
+            count += 1
+            let av = ta.get(k)
+            let bv = tb.get(k)
+            if av.is_none() || bv.is_none() || (av ?? []) != (bv ?? []) {
+                bad += 1
+                let as_ = match av { Some(xs) => f"[{xs.join(", ")}]", None => "None" }
+                let bs_ = match bv { Some(xs) => f"[{xs.join(", ")}]", None => "None" }
+                print(f"{m}.{k}: contract {as_}, here {bs_}")
+            }
+        }
+    }
+    print(f"contract: {count} declarations of {names.len()} modules, {bad} differ")
+    if bad > 0 { return Err(f"{bad} declaration(s) differ") }
+}

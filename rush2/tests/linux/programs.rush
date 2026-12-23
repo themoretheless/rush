@@ -1,0 +1,41 @@
+//! In the container: every program prints and ends as on macOS.
+
+fn main() ! Error {
+    let here = env.current_dir()
+    let dir = path.join(here, "build/linux/programs")
+    mut entries = fs.read_dir(dir)?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut ok = 0
+    mut bad = 0
+    for e in entries {
+        if e.is_dir || !e.name.ends_with(".want") { continue }
+        let name = e.name[..e.name.len() - 5]
+        let exe = path.join(dir, name)
+        if !fs.is_file(exe) { continue }
+        let want = fs.read_text(path.join(dir, e.name))?
+        let r = proc.run(exe, [], dir: dir, check: false)?
+        let got = r.stdout + r.stderr + f"status {r.status}\n"
+        if got == want {
+            ok += 1
+        } else {
+            bad += 1
+            if bad <= 15 {
+                print(f"FAILED {name}")
+                let wl = want.split('\n')
+                let gl = got.split('\n')
+                let n = wl.len().min(gl.len())
+                mut shown = 0
+                for i in 0..n {
+                    if wl[i] != gl[i] {
+                        print(f"< {wl[i]}")
+                        print(f"> {gl[i]}")
+                        shown += 1
+                        if shown >= 3 { break }
+                    }
+                }
+            }
+        }
+    }
+    print(f"passed: {ok}")
+    if bad != 0 { exit(1) }
+}

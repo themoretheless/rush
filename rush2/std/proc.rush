@@ -82,6 +82,9 @@ impl Child {
     /// assert c.wait()? > 128
     /// ```
     pub fn kill(self) { sys.proc_signal(self.running.process.id, KILLED) }
+
+    /// Process identifier of the running child.
+    @alias("pid") pub fn id(self) -> int { self.running.process.id }
 }
 
 fn status_of(code: int) -> int { if code >= sys.SIGNALLED { code - sys.SIGNALLED + 128 } else { code } }

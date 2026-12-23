@@ -1,0 +1,1196 @@
+//! Values of Rush 2 and their arithmetic by the letter of spec/02-types.md, for slow runs of small inputs.
+
+pub const INT_MIN: int = int.MIN
+pub const INT_MAX: int = int.MAX
+pub const MASK64: u64 = 0xffff_ffff_ffff_ffff
+pub const SHORT: int = 16
+
+pub struct I128 {
+    pub lo: u64,
+    pub hi: int,
+}
+
+impl I128 {
+    pub fn zero() -> I128 { I128(lo: 0, hi: 0) }
+    pub fn from_signed(x: int) -> I128 {
+        I128(lo: u64.wrapping(x), hi: if x < 0 { -1 } else { 0 })
+    }
+    pub fn from_unsigned(x: u64) -> I128 {
+        I128(lo: x, hi: 0)
+    }
+    pub fn from_neg_u64(x: u64) -> I128 {
+        if x == 0 { return I128.zero() }
+        I128(lo: 0 -% x, hi: -1)
+    }
+    pub fn neg(self) -> I128 {
+        let lo = (self.lo ^ MASK64) +% 1
+        let carry = if lo == 0 { 1 } else { 0 }
+        I128(lo: lo, hi: (0 -% self.hi -% 1) +% carry)
+    }
+    pub fn add(self, o: I128) -> I128 {
+        let lo = self.lo +% o.lo
+        let carry = if lo < self.lo { 1 } else { 0 }
+        I128(lo: lo, hi: self.hi +% o.hi +% carry)
+    }
+    pub fn sub(self, o: I128) -> I128 {
+        let lo = self.lo -% o.lo
+        let borrow = if self.lo < o.lo { 1 } else { 0 }
+        I128(lo: lo, hi: self.hi -% o.hi -% borrow)
+    }
+    pub fn is_neg(self) -> bool { self.hi < 0 }
+    pub fn is_zero(self) -> bool { self.hi == 0 && self.lo == 0 }
+    pub fn cmp(self, o: I128) -> int {
+        if self.hi != o.hi { return if self.hi < o.hi { -1 } else { 1 } }
+        if self.lo != o.lo { return if self.lo < o.lo { -1 } else { 1 } }
+        0
+    }
+    pub fn abs_u128(self) -> I128 {
+        if self.hi < 0 { self.neg() } else { self }
+    }
+    pub fn mul_signed_64(a: int, b: int) -> I128 {
+        let ua = u64.wrapping(a)
+        let ub = u64.wrapping(b)
+        let neg_a = a < 0
+        let neg_b = b < 0
+        let ma = if neg_a { 0 -% ua } else { ua }
+        let mb = if neg_b { 0 -% ub } else { ub }
+        let p = I128.mul_u64(ma, mb)
+        if neg_a != neg_b { p.neg() } else { p }
+    }
+    pub fn mul_u64(a: u64, b: u64) -> I128 {
+        let lo = a *% b
+        let a_lo = a & 0xffff_ffff
+        let a_hi = a >> 32
+        let b_lo = b & 0xffff_ffff
+        let b_hi = b >> 32
+        let p0 = a_lo *% b_lo
+        let p1 = a_lo *% b_hi
+        let p2 = a_hi *% b_lo
+        let p3 = a_hi *% b_hi
+        let mid = (p0 >> 32) +% (p1 & 0xffff_ffff) +% (p2 & 0xffff_ffff)
+        let hi = p3 +% (p1 >> 32) +% (p2 >> 32) +% (mid >> 32)
+        I128(lo: lo, hi: int.wrapping(hi))
+    }
+    pub fn fits_signed(self, bits: int) -> bool {
+        if bits == 64 {
+            let s = int.wrapping(self.lo)
+            return (self.hi == 0 && s >= 0) || (self.hi == -1 && s < 0)
+        }
+        let lo_lim = -(1 << (bits - 1))
+        let hi_lim = (1 << (bits - 1)) - 1
+        self.cmp(I128.from_signed(lo_lim)) >= 0 && self.cmp(I128.from_signed(hi_lim)) <= 0
+    }
+    pub fn fits_unsigned(self, bits: int) -> bool {
+        if self.hi != 0 { return false }
+        if bits == 64 { return true }
+        self.lo <= (u64(1) << bits) -% 1
+    }
+    pub fn to_f64(self) -> f64 {
+        if self.hi == 0 { return f64(self.lo) }
+        if self.hi == -1 && self.lo != 0 {
+            let mag = 0 -% self.lo
+            return -f64(mag)
+        }
+        let neg = self.hi < 0
+        let a = if neg { self.neg() } else { self }
+        let two64 = 18446744073709551616.0
+        let v = f64(u64.wrapping(a.hi)) * two64 + f64(a.lo)
+        if neg { -v } else { v }
+    }
+    pub fn to_string_dec(self) -> String {
+        if self.hi == 0 { return f"{self.lo}" }
+        if self.hi == -1 && int.wrapping(self.lo) < 0 {
+            return f"{int.wrapping(self.lo)}"
+        }
+        let neg = self.hi < 0
+        mut a = if neg { self.neg() } else { self }
+        // Divide by 10 iteratively (128-bit unsigned by 10)
+        mut digits = List<u8>()
+        while a.hi != 0 || a.lo != 0 {
+            let uh = u64.wrapping(a.hi)
+            let q_hi = uh / 10
+            let r_hi = uh % 10
+            let lo_hi = (r_hi << 32) | (a.lo >> 32)
+            let q_mid = lo_hi / 10
+            let r_mid = lo_hi % 10
+            let lo_lo = (r_mid << 32) | (a.lo & 0xffff_ffff)
+            let q_lo = lo_lo / 10
+            let r_lo = lo_lo % 10
+            digits.push(u8(int('0') + int(r_lo)))
+            a = I128(lo: (q_mid << 32) | q_lo, hi: int.wrapping(q_hi))
+        }
+        mut out = List<u8>()
+        if neg { out.push('-') }
+        mut i = digits.len() - 1
+        while i >= 0 {
+            out.push(digits[i])
+            i -= 1
+        }
+        String.from(str.from_utf8_lossy(out))
+    }
+}
+
+pub enum Val {
+    Unit,
+    Bool(b: bool),
+    Int(v: int),
+    Lit(bits: u64, is_neg: bool),
+    Open(bits: u64, is_neg: bool),
+    W(kind_id: int, bits: u64),
+    F64(v: f64),
+    LitF(v: f64),
+    F32(v: f32),
+    Char(cp: int, is_lit: bool),
+    Text(id: int),
+    Lst(id: int),
+    Obj(id: int),
+    SomeV(id: int),
+    NoneV,
+    ResOk(id: int),
+    ResErr(id: int),
+    MapV(id: int),
+    Ten(id: int),
+    SoaV(id: int),
+    Range(start: int, stop: int, step: int),
+    Simd(id: int),
+    Mask(id: int),
+    Load(id: int),
+    Hole,
+    It(id: int),
+    Fun(id: int),
+    Ref(id: int),
+    Chan(id: int),
+    Atomic(id: int),
+    Tuple(id: int),
+    Grid(id: int),
+}
+
+pub enum EvalErr {
+    Trap(text: String, line: int),
+    Mistake(text: String, line: int),
+    Syntax(text: String),
+    Leave(val: Val),
+    Jump(label: String, has_label: bool, again: bool),
+}
+
+pub fn trap(text: str, line: int = -1) -> EvalErr {
+    EvalErr.Trap(text: String.from(text), line: line)
+}
+
+pub fn mistake(text: str, line: int = -1) -> EvalErr {
+    EvalErr.Mistake(text: String.from(text), line: line)
+}
+
+pub fn int_kind_id(k: str) -> int {
+    match k {
+        "u8" => 0,
+        "u16" => 1,
+        "u32" => 2,
+        "u64" => 3,
+        "i8" => 4,
+        "i16" => 5,
+        "i32" => 6,
+        _ => 7,
+    }
+}
+
+pub fn int_kind_name(id: int) -> String {
+    String.from(match id {
+        0 => "u8",
+        1 => "u16",
+        2 => "u32",
+        3 => "u64",
+        4 => "i8",
+        5 => "i16",
+        6 => "i32",
+        _ => "int",
+    })
+}
+
+pub fn bits_of_kind(k: str) -> int {
+    match k {
+        "u8" | "i8" => 8,
+        "u16" | "i16" => 16,
+        "u32" | "i32" => 32,
+        "u64" | "int" | "lit" => 64,
+        _ => 0,
+    }
+}
+
+pub fn is_unsigned_kind(k: str) -> bool {
+    k.starts_with("u")
+}
+
+pub fn is_int_kind(k: str) -> bool {
+    match k {
+        "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "int" | "lit" | "char" | "litc" => true,
+        _ => false,
+    }
+}
+
+pub fn is_bit_kind(k: str) -> bool {
+    match k {
+        "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "int" | "lit" => true,
+        _ => false,
+    }
+}
+
+pub fn is_float_kind(k: str) -> bool {
+    k == "f64" || k == "f32" || k == "litf"
+}
+
+pub fn limit_lo(k: str) -> I128 {
+    let b = bits_of_kind(k)
+    if is_unsigned_kind(k) { I128.zero() }
+    else if b == 64 { I128.from_signed(INT_MIN) }
+    else { I128.from_signed(-(1 << (b - 1))) }
+}
+
+pub fn limit_hi(k: str) -> I128 {
+    let b = bits_of_kind(k)
+    if is_unsigned_kind(k) {
+        if b == 64 { I128.from_unsigned(MASK64) }
+        else { I128.from_unsigned((u64(1) << b) -% 1) }
+    } else if b == 64 {
+        I128.from_signed(INT_MAX)
+    } else {
+        I128.from_signed((1 << (b - 1)) - 1)
+    }
+}
+
+pub fn kind_of(v: Val) -> String {
+    match v {
+        Val.Int(_) => String.from("int"),
+        Val.W(kid, _) => int_kind_name(kid),
+        Val.F64(_) => String.from("f64"),
+        Val.Lit(_, _) | Val.Open(_, _) => String.from("lit"),
+        Val.LitF(_) => String.from("litf"),
+        Val.F32(_) => String.from("f32"),
+        Val.Char(_, is_lit) => String.from(if is_lit { "litc" } else { "char" }),
+        Val.Bool(_) => String.from("bool"),
+        Val.Text(_) => String.from("Text"),
+        Val.Lst(_) => String.from("Lst"),
+        Val.Obj(_) => String.from("Obj"),
+        Val.SomeV(_) => String.from("SomeV"),
+        Val.NoneV => String.from("NoneV"),
+        Val.ResOk(_) | Val.ResErr(_) => String.from("Res"),
+        Val.MapV(_) => String.from("MapV"),
+        Val.Ten(_) => String.from("Ten"),
+        Val.SoaV(_) => String.from("SoaV"),
+        Val.Range(_, _, _) => String.from("range"),
+        Val.Simd(_) => String.from("V"),
+        Val.Mask(_) => String.from("M"),
+        Val.Load(_) => String.from("Load"),
+        Val.Hole => String.from("Hole"),
+        Val.It(_) => String.from("It"),
+        Val.Fun(_) => String.from("Fun"),
+        Val.Ref(_) => String.from("Ref"),
+        Val.Chan(_) => String.from("Chan"),
+        Val.Atomic(_) => String.from("AtomicV"),
+        Val.Tuple(_) => String.from("tuple"),
+        Val.Grid(_) => String.from("grid"),
+        Val.Unit => String.from("tuple"),
+    }
+}
+
+pub fn raw_i128(v: Val) -> I128 {
+    match v {
+        Val.Int(x) => I128.from_signed(x),
+        Val.Lit(b, neg) | Val.Open(b, neg) => if neg { I128.from_neg_u64(b) } else { I128.from_unsigned(b) },
+        Val.W(kid, b) => {
+            if kid < 4 { I128.from_unsigned(b) } else { I128.from_signed(int.wrapping(b)) }
+        }
+        Val.Char(cp, _) => I128.from_signed(cp),
+        Val.Bool(b) => I128.from_signed(if b { 1 } else { 0 }),
+        _ => I128.zero(),
+    }
+}
+
+pub fn raw_u64(v: Val) -> u64 {
+    match v {
+        Val.Int(x) => u64.wrapping(x),
+        Val.Lit(b, neg) | Val.Open(b, neg) => if neg { 0 -% b } else { b },
+        Val.W(_, b) => b,
+        Val.Char(cp, _) => u64.wrapping(cp),
+        Val.Bool(b) => if b { 1 } else { 0 },
+        Val.F64(x) | Val.LitF(x) => u64.from_bits(x),
+        Val.F32(x) => u64(u32.from_bits(x)),
+        _ => 0,
+    }
+}
+
+pub fn raw_int(v: Val) -> int {
+    match v {
+        Val.Int(x) => x,
+        Val.Lit(b, neg) | Val.Open(b, neg) => if neg { int.wrapping(0 -% b) } else { int.wrapping(b) },
+        Val.W(_, b) => int.wrapping(b),
+        Val.Char(cp, _) => cp,
+        Val.Bool(b) => if b { 1 } else { 0 },
+        _ => 0,
+    }
+}
+
+pub fn raw_f64(v: Val) -> f64 {
+    match v {
+        Val.F64(x) | Val.LitF(x) => x,
+        Val.F32(x) => f64(x),
+        Val.Int(x) => f64(x),
+        Val.Lit(b, neg) | Val.Open(b, neg) => if neg { -f64(b) } else { f64(b) },
+        Val.W(kid, b) => if kid < 4 { f64(b) } else { f64(int.wrapping(b)) },
+        Val.Char(cp, _) => f64(cp),
+        _ => 0.0,
+    }
+}
+
+pub fn round32(x: f64) -> f32 { f32(x) }
+
+pub fn integer_of_i128(k: str, x: I128) -> Val {
+    if k == "int" { return Val.Int(int.wrapping(x.lo)) }
+    if k == "lit" {
+        if x.is_neg() { return Val.Lit(0 -% x.lo, true) }
+        return Val.Lit(x.lo, false)
+    }
+    Val.W(int_kind_id(k), x.lo)
+}
+
+pub fn fit_i128(k: str, x: I128, what: str = "conversion") -> Val ! EvalErr {
+    if k == "lit" {
+        if x.is_neg() {
+            let neg = x.neg()
+            if neg.hi != 0 { return Err(trap(f"{what}: {x.to_string_dec()} does not fit in {k}")) }
+            return Ok(Val.Lit(neg.lo, true))
+        }
+        if x.hi != 0 { return Err(trap(f"{what}: {x.to_string_dec()} does not fit in {k}")) }
+        return Ok(Val.Lit(x.lo, false))
+    }
+    let fits = if is_unsigned_kind(k) { x.fits_unsigned(bits_of_kind(k)) } else { x.fits_signed(bits_of_kind(k)) }
+    if !fits {
+        return Err(trap(f"{what}: {x.to_string_dec()} does not fit in {k}"))
+    }
+    Ok(integer_of_i128(k, x))
+}
+
+pub fn wrap_u64(k: str, bits: u64) -> Val {
+    let b = bits_of_kind(k)
+    mut x = if b == 64 { bits } else { bits & ((u64(1) << b) -% 1) }
+    if !is_unsigned_kind(k) && b < 64 && ((x >> (b - 1)) & 1) != 0 {
+        x = x | (MASK64 << b)
+    }
+    if k == "int" { return Val.Int(int.wrapping(x)) }
+    if k == "lit" { return Val.Lit(x, false) }
+    Val.W(int_kind_id(k), x)
+}
+
+pub fn wrap_i128(k: str, x: I128) -> Val {
+    if k == "lit" {
+        if x.is_neg() { return Val.Lit(0 -% x.lo, true) }
+        return Val.Lit(x.lo, false)
+    }
+    wrap_u64(k, x.lo)
+}
+
+pub fn real_val(k: str, x: f64) -> Val {
+    match k {
+        "f64" => Val.F64(x),
+        "f32" => Val.F32(round32(x)),
+        _ => Val.LitF(x),
+    }
+}
+
+pub fn common_exact(ka: str, kb: str) -> String ! EvalErr {
+    if is_float_kind(ka) || is_float_kind(kb) {
+        if (!is_float_kind(ka) && !is_int_kind(ka)) || (!is_float_kind(kb) && !is_int_kind(kb)) {
+            return Err(mistake(f"no arithmetic between {ka} and {kb}"))
+        }
+        if ka == "f64" || kb == "f64" { return Ok(String.from("f64")) }
+        if ka == "f32" || kb == "f32" { return Ok(String.from("f32")) }
+        let a_lit = ka == "litf" || ka == "lit"
+        let b_lit = kb == "litf" || kb == "lit"
+        return Ok(String.from(if a_lit && b_lit { "litf" } else { "f64" }))
+    }
+    if !is_int_kind(ka) || !is_int_kind(kb) {
+        return Err(mistake(f"no arithmetic between {ka} and {kb}"))
+    }
+    if ka == "u64" || kb == "u64" {
+        let other = if ka == "u64" { kb } else { ka }
+        if other == "u64" || other == "lit" || other == "litc" {
+            return Ok(String.from("u64"))
+        }
+        if other.starts_with("u") {
+            return Ok(String.from("u64"))
+        }
+        return Err(mistake(f"u64 with {other}: int(x) or u64(y)"))
+    }
+    if ka == "lit" && kb == "lit" { return Ok(String.from("lit")) }
+    Ok(String.from("int"))
+}
+
+pub fn holds(k: str, kv: str) -> bool {
+    limit_lo(k).cmp(limit_lo(kv)) <= 0 && limit_hi(kv).cmp(limit_hi(k)) <= 0
+}
+
+pub fn common_bits(ka: str, kb: str, op: str) -> String ! EvalErr {
+    if !is_bit_kind(ka) || !is_bit_kind(kb) {
+        return Err(mistake(f"no {op} between {ka} and {kb}"))
+    }
+    if ka == kb || kb == "lit" { return Ok(String.from(ka)) }
+    if ka == "lit" { return Ok(String.from(kb)) }
+    if holds(ka, kb) { return Ok(String.from(ka)) }
+    if holds(kb, ka) { return Ok(String.from(kb)) }
+    Err(mistake(f"{ka} {op} {kb}: one of them would lose something"))
+}
+
+pub fn fdiv(x: f64, y: f64) -> f64 {
+    x / y
+}
+
+pub fn fmod64(x: f64, y: f64) -> f64 {
+    x % y
+}
+
+pub fn fma64(a: f64, b: f64, c: f64) -> f64 {
+    fma(a, b, c)
+}
+
+pub fn to_odd(s: f64, up: bool) -> f64 {
+    let n = int.from_bits(s)
+    if (n & 1) != 0 { return s }
+    let delta = if up == (s > 0.0) { 1 } else { -1 }
+    f64.from_bits(n +% delta)
+}
+
+pub fn fma32(a: f64, b: f64, c: f64) -> f64 {
+    let p = a * b
+    let s = p + c
+    if s != s || !s.is_finite() { return f64(round32(s)) }
+    let back = s - p
+    let rest = (p - (s - back)) + (c - back)
+    if rest != 0.0 { f64(round32(to_odd(s, rest > 0.0))) } else { f64(round32(s)) }
+}
+
+pub fn fma_k(k: str, a: f64, b: f64, c: f64) -> f64 {
+    if k == "f32" { fma32(a, b, c) } else { fma64(a, b, c) }
+}
+
+pub fn part_val(v: Val) -> Val {
+    match v {
+        Val.Lit(b, neg) | Val.Open(b, neg) => {
+            if neg { Val.Int(int.wrapping(0 -% b)) } else { Val.Int(int.wrapping(b)) }
+        }
+        _ => v,
+    }
+}
+
+pub fn to_int_val(v: Val) -> Val ! EvalErr {
+    let k = kind_of(v)
+    if k == "int" { return Ok(v) }
+    if is_int_kind(k) && k != "u64" {
+        return Ok(Val.Int(raw_int(v)))
+    }
+    Err(mistake(f"{k} where an int is wanted"))
+}
+
+pub fn convert(k: str, v: Val) -> Val ! EvalErr {
+    let kv = kind_of(v)
+    if k == kv { return Ok(v) }
+    if !is_int_kind(kv) && !is_float_kind(kv) {
+        return Err(mistake(f"{kv} where {k} is wanted"))
+    }
+    if k == "f64" || k == "f32" {
+        if k == "f32" && kv == "f64" {
+            return Err(mistake("f64 where f32 is wanted: f32(x) has to be written"))
+        }
+        return Ok(real_val(k, raw_f64(v)))
+    }
+    if is_float_kind(kv) {
+        return Err(mistake(f"{kv} where {k} is wanted"))
+    }
+    if k == "char" {
+        if kv != "litc" { return Err(mistake(f"{kv} where a char is wanted")) }
+        return Ok(Val.Char(raw_int(v), false))
+    }
+    let x = raw_i128(v)
+    if (kv == "litc" && k == "u8" && x.cmp(I128.from_signed(127)) > 0)
+        || (kv == "char" && k != "int" && k != "u64" && k != "u32") {
+        return Err(mistake(f"a char where {k} is wanted"))
+    }
+    if kv == "litc" || kv == "char" {
+        return Ok(integer_of_i128(k, x))
+    }
+    let is_lit = match v { Val.Lit(_, _) => true, _ => false }
+    if is_lit {
+        let fits = if is_unsigned_kind(k) { x.fits_unsigned(bits_of_kind(k)) } else { x.fits_signed(bits_of_kind(k)) }
+        if !fits {
+            return Err(mistake(f"the constant {x.to_string_dec()} does not fit in {k}"))
+        }
+    }
+    if kv == "int" || kv == "lit" {
+        return fit_i128(k, x)
+    }
+    if !holds(k, kv) {
+        return Err(mistake(f"{kv} where {k} is wanted: {k}(x) has to be written"))
+    }
+    Ok(integer_of_i128(k, x))
+}
+
+pub fn exact_i128(op: str, k: str, x: I128, y: I128) -> I128 ! EvalErr {
+    match op {
+        "+" => return Ok(x.add(y)),
+        "-" => return Ok(x.sub(y)),
+        "*" => {
+            if is_unsigned_kind(k) { return Ok(I128.mul_u64(x.lo, y.lo)) }
+            return Ok(I128.mul_signed_64(int.wrapping(x.lo), int.wrapping(y.lo)))
+        }
+        _ => {}
+    }
+    if is_unsigned_kind(k) {
+        if y.lo == 0 { return Err(trap(f"division by zero: {x.to_string_dec()} {op} 0")) }
+        let q = x.lo / y.lo
+        if op == "/" { return Ok(I128.from_unsigned(q)) }
+        return Ok(I128.from_unsigned(x.lo -% (q *% y.lo)))
+    }
+    let xi = int.wrapping(x.lo)
+    let yi = int.wrapping(y.lo)
+    if yi == 0 { return Err(trap(f"division by zero: {xi} {op} 0")) }
+    if op == "/" {
+        if xi == INT_MIN && yi == -1 { return Ok(I128.from_unsigned(u64(1) << 63)) }
+        return Ok(I128.from_signed(xi / yi))
+    }
+    if xi == INT_MIN && yi == -1 { return Ok(I128.zero()) }
+    Ok(I128.from_signed(xi % yi))
+}
+
+pub fn bit_op_u64(op: str, x: u64, y: u64) -> u64 {
+    match op {
+        "&" => x & y,
+        "|" => x | y,
+        _ => x ^ y,
+    }
+}
+
+pub fn lane_bits_to_f64(k: str, b: u64) -> f64 {
+    if k == "f32" { f64(f32.from_bits(u32.wrapping(b))) } else { f64.from_bits(b) }
+}
+
+pub fn f64_to_lane_bits(k: str, x: f64) -> u64 {
+    if k == "f32" { u64(u32.from_bits(f32(x))) } else { u64.from_bits(x) }
+}
+
+pub fn bits_of_scalar(target_k: str, v: Val) -> Val ! EvalErr {
+    let kv = kind_of(v)
+    let src_bytes = if kv == "f32" || kv == "u32" || kv == "i32" { 4 }
+        else if kv == "f64" || kv == "litf" || kv == "u64" || kv == "int" || kv == "lit" { 8 }
+        else { bits_of_kind(kv) / 8 }
+    let raw = match v {
+        Val.F64(x) | Val.LitF(x) => u64.from_bits(x),
+        Val.F32(x) => u64(u32.from_bits(x)),
+        _ => raw_u64(v),
+    }
+    if target_k == "f64" { return Ok(Val.F64(f64.from_bits(raw))) }
+    if target_k == "f32" { return Ok(Val.F32(f32.from_bits(u32.wrapping(raw)))) }
+    if src_bytes * 8 != bits_of_kind(target_k) {
+        return Err(mistake(f"{target_k}.bits of a value with {src_bytes} bytes"))
+    }
+    Ok(wrap_u64(target_k, raw))
+}
+
+pub fn add_up(v: f64, xs: [f64], has_val: [bool], k: str, order: bool, op: str) -> f64 {
+    let zero = if op == "+" { -0.0 } else { 1.0 }
+    if order || xs.len() < SHORT {
+        mut s = v
+        for i in 0..xs.len() {
+            if has_val[i] {
+                let x = xs[i]
+                let nxt = if op == "+" { s + x } else { s * x }
+                s = if k == "f32" { f64(round32(nxt)) } else { nxt }
+            }
+        }
+        return s
+    }
+    mut blocks = List<f64>()
+    mut block_has = List<bool>()
+    mut at = 0
+    while at < xs.len() {
+        mut l = [zero; 32]
+        let end = xs.len().min(at + 16384)
+        for i in at..end {
+            if has_val[i] {
+                let lane = i % 32
+                let nxt = if op == "+" { l[lane] + xs[i] } else { l[lane] * xs[i] }
+                l[lane] = if k == "f32" { f64(round32(nxt)) } else { nxt }
+            }
+        }
+        blocks.push(lane_tree_f64(mut l, k, op))
+        block_has.push(true)
+        at += 16384
+    }
+    let bsum = add_up(zero, blocks, block_has, k, false, op)
+    let out = if op == "+" { v + bsum } else { v * bsum }
+    if k == "f32" { f64(round32(out)) } else { out }
+}
+
+pub struct ProdItem {
+    pub is_none: bool,
+    pub is_pair: bool,
+    pub a: f64,
+    pub b: f64,
+}
+
+pub fn add_up_items(v: f64, xs: [ProdItem], k: str, order: bool, op: str) -> f64 {
+    let zero = if op == "+" { -0.0 } else { 1.0 }
+    if order || xs.len() < SHORT {
+        mut s = v
+        for x in xs {
+            if !x.is_none {
+                if x.is_pair {
+                    s = fma_k(k, x.a, x.b, s)
+                } else {
+                    let nxt = if op == "+" { s + x.a } else { s * x.a }
+                    s = if k == "f32" { f64(round32(nxt)) } else { nxt }
+                }
+            }
+        }
+        return s
+    }
+    mut blocks = List<ProdItem>()
+    mut at = 0
+    while at < xs.len() {
+        mut l = [zero; 32]
+        let end = xs.len().min(at + 16384)
+        for i in at..end {
+            let x = xs[i]
+            if !x.is_none {
+                let lane = i % 32
+                if x.is_pair {
+                    l[lane] = fma_k(k, x.a, x.b, l[lane])
+                } else {
+                    let nxt = if op == "+" { l[lane] + x.a } else { l[lane] * x.a }
+                    l[lane] = if k == "f32" { f64(round32(nxt)) } else { nxt }
+                }
+            }
+        }
+        blocks.push(ProdItem(is_none: false, is_pair: false, a: lane_tree_f64(mut l, k, op), b: 0.0))
+        at += 16384
+    }
+    let bsum = add_up_items(zero, blocks, k, false, op)
+    let out = if op == "+" { v + bsum } else { v * bsum }
+    if k == "f32" { f64(round32(out)) } else { out }
+}
+
+pub fn lane_tree_f64(mut l: List<f64>, k: str, op: str) -> f64 {
+    mut w = l.len() / 2
+    while w > 0 {
+        for j in 0..w {
+            let nxt = if op == "+" { l[j] + l[j + w] } else { l[j] * l[j + w] }
+            l[j] = if k == "f32" { f64(round32(nxt)) } else { nxt }
+        }
+        w /= 2
+    }
+    l[0]
+}
+
+pub fn shortest32(x: f32) -> String {
+    if x.is_nan() { return String.from("NaN") }
+    if !x.is_finite() { return String.from(if x > 0.0 { "inf" } else { "-inf" }) }
+    let t = f"{x}"
+    if t.contains(".") || t.contains("e") || t.contains("E") { t } else { f"{t}.0" }
+}
+
+pub fn format_f64_rush(x: f64) -> String {
+    if x.is_nan() { return String.from("NaN") }
+    if !x.is_finite() { return String.from(if x > 0.0 { "inf" } else { "-inf" }) }
+    let t = f"{x}"
+    if t.contains(".") || t.contains("e") || t.contains("E") { t } else { f"{t}.0" }
+}
+
+pub struct TextBuf {
+    pub bytes: List<u8>,
+    pub shared: bool,
+}
+
+pub struct LstBuf {
+    pub items: List<Val>,
+    pub has_ty: bool,
+    pub elem_ty: String,
+    pub elem_ty_id: int,
+    pub shared: bool,
+}
+
+pub struct ObjBuf {
+    pub struct_id: int,
+    pub fields: List<Val>,
+    pub shared: bool,
+}
+
+pub struct CellBuf {
+    pub val: Val,
+    pub shared: bool,
+}
+
+pub struct MapBuf {
+    pub keys: List<Val>,
+    pub vals: List<Val>,
+    pub k_ty: int,
+    pub v_ty: int,
+    pub shared: bool,
+}
+
+pub struct TenBuf {
+    pub dims: List<int>,
+    pub data: List<Val>,
+    pub elem_ty: int,
+    pub shared: bool,
+}
+
+pub struct SoaBuf {
+    pub struct_id: int,
+    pub cols: List<int>,
+    pub shared: bool,
+}
+
+pub struct TupleBuf {
+    pub items: List<Val>,
+}
+
+pub struct EnvBuf {
+    pub slots: List<Val>,
+}
+
+pub struct ItBuf {
+    pub items: List<Val>,
+    pub pos: int,
+    pub seq: bool,
+    pub holes: bool,
+    pub used: bool,
+}
+
+pub struct ClosureBuf {
+    pub node_id: int,
+    pub owner: String,
+    pub env_id: int,
+    pub captured: List<(int, Val)>,
+    pub is_user_fn: bool,
+    pub fn_id: int,
+    pub is_builtin: bool,
+    pub builtin_name: String,
+}
+
+pub enum RefTarget {
+    Env(env_id: int, slot: int),
+    Lst(lst_id: int, idx: int),
+    Obj(obj_id: int, idx: int),
+    MapEntry(map_id: int, key: Val),
+    Ten(ten_id: int, idx: int),
+    Temp(val: Val),
+}
+
+pub struct ChanState {
+    pub q: List<Val>,
+    pub cap: int,
+    pub closed: bool,
+}
+
+pub struct AtomicBuf {
+    pub val: Val,
+}
+
+pub struct SumTerm {
+    pub sign: int,
+    pub has_b: bool,
+    pub a: Val,
+    pub b: Val,
+}
+
+pub struct SumBuf {
+    pub k: String,
+    pub op: String,
+    pub nested: bool,
+    pub order: bool,
+    pub one: bool,
+    pub plain: bool,
+    pub rounds: List<List<SumTerm>>,
+}
+
+pub struct SimdBuf {
+    pub kind: String,
+    pub lanes: List<u64>,
+}
+
+pub struct LoadBuf {
+    pub run_id: int,
+    pub at: int,
+    pub is_select: bool,
+    pub mask_bits: List<bool>,
+    pub a_id: int,
+    pub b_id: int,
+}
+
+pub struct GridBuf {
+    pub ranges: List<(int, int, int)>,
+}
+
+pub struct Heap {
+    pub texts: List<TextBuf>,
+    pub lists: List<LstBuf>,
+    pub objs: List<ObjBuf>,
+    pub cells: List<CellBuf>,
+    pub maps: List<MapBuf>,
+    pub tens: List<TenBuf>,
+    pub soas: List<SoaBuf>,
+    pub tuples: List<TupleBuf>,
+    pub envs: List<EnvBuf>,
+    pub iters: List<ItBuf>,
+    pub closures: List<ClosureBuf>,
+    pub refs: List<RefTarget>,
+    pub chans: List<ChanState>,
+    pub atomics: List<AtomicBuf>,
+    pub sums: List<SumBuf>,
+    pub simds: List<SimdBuf>,
+    pub masks: List<List<bool>>,
+    pub loads: List<LoadBuf>,
+    pub grids: List<GridBuf>,
+    pub notes: Map<String, int>,
+    pub out: List<String>,
+}
+
+impl Heap {
+    pub fn new() -> Heap {
+        Heap(
+            texts: List<TextBuf>(),
+            lists: List<LstBuf>(),
+            objs: List<ObjBuf>(),
+            cells: List<CellBuf>(),
+            maps: List<MapBuf>(),
+            tens: List<TenBuf>(),
+            soas: List<SoaBuf>(),
+            tuples: List<TupleBuf>(),
+            envs: List<EnvBuf>(),
+            iters: List<ItBuf>(),
+            closures: List<ClosureBuf>(),
+            refs: List<RefTarget>(),
+            chans: List<ChanState>(),
+            atomics: List<AtomicBuf>(),
+            sums: List<SumBuf>(),
+            simds: List<SimdBuf>(),
+            masks: List<List<bool>>(),
+            loads: List<LoadBuf>(),
+            grids: List<GridBuf>(),
+            notes: Map<String, int>(),
+            out: List<String>(),
+        )
+    }
+
+    pub fn alloc_simd(mut self, kind: str, lanes: List<u64>) -> Val {
+        let id = self.simds.len()
+        self.simds.push(SimdBuf(kind: String.from(kind), lanes: lanes))
+        Val.Simd(id)
+    }
+
+    pub fn alloc_mask(mut self, bits: List<bool>) -> Val {
+        let id = self.masks.len()
+        self.masks.push(bits)
+        Val.Mask(id)
+    }
+
+    pub fn alloc_load(mut self, buf: LoadBuf) -> Val {
+        let id = self.loads.len()
+        self.loads.push(buf)
+        Val.Load(id)
+    }
+
+    pub fn alloc_grid(mut self, ranges: List<(int, int, int)>) -> Val {
+        let id = self.grids.len()
+        self.grids.push(GridBuf(ranges: ranges))
+        Val.Grid(id)
+    }
+
+    pub fn note(mut self, text: str) {
+        let k = String.from(text)
+        self.notes.entry(k, 0) += 1
+    }
+
+    pub fn alloc_text(mut self, bytes: List<u8>) -> Val {
+        let id = self.texts.len()
+        self.texts.push(TextBuf(bytes: bytes, shared: false))
+        Val.Text(id)
+    }
+
+    pub fn alloc_str(mut self, s: str) -> Val {
+        self.alloc_text(List.from(s.bytes()))
+    }
+
+    pub fn text_str(self, id: int) -> String {
+        String.from(str.from_utf8_lossy(self.texts[id].bytes))
+    }
+
+    pub fn alloc_list(mut self, items: List<Val>, has_ty: bool = false, elem_ty: str = "", elem_ty_id: int = -1) -> Val {
+        let id = self.lists.len()
+        self.lists.push(LstBuf(items: items, has_ty: has_ty, elem_ty: String.from(elem_ty), elem_ty_id: elem_ty_id, shared: false))
+        Val.Lst(id)
+    }
+
+    pub fn alloc_obj(mut self, struct_id: int, fields: List<Val>) -> Val {
+        let id = self.objs.len()
+        self.objs.push(ObjBuf(struct_id: struct_id, fields: fields, shared: false))
+        Val.Obj(id)
+    }
+
+    pub fn alloc_cell(mut self, val: Val) -> int {
+        let id = self.cells.len()
+        self.cells.push(CellBuf(val: val, shared: false))
+        id
+    }
+
+    pub fn alloc_some(mut self, val: Val) -> Val {
+        Val.SomeV(self.alloc_cell(val))
+    }
+
+    pub fn alloc_ok(mut self, val: Val) -> Val {
+        Val.ResOk(self.alloc_cell(val))
+    }
+
+    pub fn alloc_err(mut self, val: Val) -> Val {
+        Val.ResErr(self.alloc_cell(val))
+    }
+
+    pub fn alloc_tuple(mut self, items: List<Val>) -> Val {
+        if items.is_empty() { return Val.Unit }
+        let id = self.tuples.len()
+        self.tuples.push(TupleBuf(items: items))
+        Val.Tuple(id)
+    }
+
+    pub fn alloc_map(mut self, k_ty: int = -1, v_ty: int = -1) -> Val {
+        let id = self.maps.len()
+        self.maps.push(MapBuf(keys: List<Val>(), vals: List<Val>(), k_ty: k_ty, v_ty: v_ty, shared: false))
+        Val.MapV(id)
+    }
+
+    pub fn alloc_ten(mut self, dims: List<int>, data: List<Val>, elem_ty: int = -1) -> Val {
+        let id = self.tens.len()
+        self.tens.push(TenBuf(dims: dims, data: data, elem_ty: elem_ty, shared: false))
+        Val.Ten(id)
+    }
+
+    pub fn alloc_soa(mut self, struct_id: int, cols: List<int>) -> Val {
+        let id = self.soas.len()
+        self.soas.push(SoaBuf(struct_id: struct_id, cols: cols, shared: false))
+        Val.SoaV(id)
+    }
+
+    pub fn alloc_iter(mut self, items: List<Val>, seq: bool, holes: bool) -> Val {
+        let id = self.iters.len()
+        self.iters.push(ItBuf(items: items, pos: 0, seq: seq, holes: holes, used: false))
+        Val.It(id)
+    }
+
+    pub fn alloc_env(mut self, size: int) -> int {
+        let id = self.envs.len()
+        mut slots = List<Val>()
+        for _ in 0..size { slots.push(Val.Unit) }
+        self.envs.push(EnvBuf(slots: slots))
+        id
+    }
+
+    pub fn alloc_ref(mut self, target: RefTarget) -> int {
+        let id = self.refs.len()
+        self.refs.push(target)
+        id
+    }
+
+    pub fn alloc_sum(mut self, k: str, op: str, nested: bool, order: bool, one: bool, plain: bool) -> int {
+        let id = self.sums.len()
+        mut rounds = List<List<SumTerm>>()
+        if plain { rounds.push(List<SumTerm>()) }
+        self.sums.push(SumBuf(k: String.from(k), op: String.from(op), nested: nested, order: order, one: one, plain: plain, rounds: rounds))
+        id
+    }
+
+    pub fn share(mut self, v: Val) -> Val {
+        match v {
+            Val.Text(id) => self.texts[id].shared = true,
+            Val.Lst(id) => self.lists[id].shared = true,
+            Val.Obj(id) => self.objs[id].shared = true,
+            Val.SomeV(id) => self.cells[id].shared = true,
+            Val.MapV(id) => self.maps[id].shared = true,
+            Val.Ten(id) => self.tens[id].shared = true,
+            Val.SoaV(id) => self.soas[id].shared = true,
+            Val.Tuple(id) => {
+                let items = self.tuples[id].items
+                for x in items { self.share(x) }
+            }
+            _ => {}
+        }
+        v
+    }
+
+    pub fn share_all(mut self, xs: [Val]) {
+        for x in xs { self.share(x) }
+    }
+
+    pub fn copy_agg(mut self, v: Val) -> Val {
+        match v {
+            Val.Text(id) => {
+                let b = List.from(self.texts[id].bytes)
+                self.alloc_text(b)
+            }
+            Val.Lst(id) => {
+                let items = List.from(self.lists[id].items)
+                let has_ty = self.lists[id].has_ty
+                let elem_ty = String.from(self.lists[id].elem_ty)
+                let elem_ty_id = self.lists[id].elem_ty_id
+                self.share_all(items)
+                self.alloc_list(items, has_ty, elem_ty, elem_ty_id)
+            }
+            Val.Obj(id) => {
+                let sid = self.objs[id].struct_id
+                let fields = List.from(self.objs[id].fields)
+                self.share_all(fields)
+                self.alloc_obj(sid, fields)
+            }
+            Val.SomeV(id) => {
+                let inner = self.cells[id].val
+                self.share(inner)
+                self.alloc_some(inner)
+            }
+            Val.MapV(id) => {
+                let ks = List.from(self.maps[id].keys)
+                let vs = List.from(self.maps[id].vals)
+                let kt = self.maps[id].k_ty
+                let vt = self.maps[id].v_ty
+                self.share_all(vs)
+                let nid = self.maps.len()
+                self.maps.push(MapBuf(keys: ks, vals: vs, k_ty: kt, v_ty: vt, shared: false))
+                Val.MapV(nid)
+            }
+            Val.Ten(id) => {
+                let dims = List.from(self.tens[id].dims)
+                let data = List.from(self.tens[id].data)
+                let et = self.tens[id].elem_ty
+                self.alloc_ten(dims, data, et)
+            }
+            Val.SoaV(id) => {
+                let sid = self.soas[id].struct_id
+                let cols = List.from(self.soas[id].cols)
+                for cid in cols { self.lists[cid].shared = true }
+                self.alloc_soa(sid, cols)
+            }
+            _ => v,
+        }
+    }
+
+    pub fn is_shared(self, v: Val) -> bool {
+        match v {
+            Val.Text(id) => self.texts[id].shared,
+            Val.Lst(id) => self.lists[id].shared,
+            Val.Obj(id) => self.objs[id].shared,
+            Val.SomeV(id) => self.cells[id].shared,
+            Val.MapV(id) => self.maps[id].shared,
+            Val.Ten(id) => self.tens[id].shared,
+            Val.SoaV(id) => self.soas[id].shared,
+            _ => false,
+        }
+    }
+
+    pub fn ref_get(self, ref_id: int) -> Val {
+        match self.refs[ref_id] {
+            RefTarget.Env(eid, slot) => self.envs[eid].slots[slot],
+            RefTarget.Lst(lid, idx) => self.lists[lid].items[idx],
+            RefTarget.Obj(oid, idx) => self.objs[oid].fields[idx],
+            RefTarget.MapEntry(mid, key) => {
+                let n = self.maps[mid].keys.len()
+                for i in 0..n {
+                    if self.keys_eq(self.maps[mid].keys[i], key) {
+                        return self.maps[mid].vals[i]
+                    }
+                }
+                Val.Unit
+            }
+            RefTarget.Ten(tid, idx) => self.tens[tid].data[idx],
+            RefTarget.Temp(v) => v,
+        }
+    }
+
+    pub fn ref_set(mut self, ref_id: int, val: Val) {
+        mut tag = 0
+        mut a = 0
+        mut b = 0
+        mut key = Val.Unit
+        match self.refs[ref_id] {
+            RefTarget.Env(eid, slot) => { tag = 1; a = eid; b = slot }
+            RefTarget.Lst(lid, idx) => { tag = 2; a = lid; b = idx }
+            RefTarget.Obj(oid, idx) => { tag = 3; a = oid; b = idx }
+            RefTarget.MapEntry(mid, k) => { tag = 4; a = mid; key = k }
+            RefTarget.Ten(tid, idx) => { tag = 5; a = tid; b = idx }
+            RefTarget.Temp(_) => { tag = 6 }
+        }
+        if tag == 1 {
+            self.envs[a].slots[b] = val
+        } else if tag == 2 {
+            self.lists[a].items[b] = val
+        } else if tag == 3 {
+            self.objs[a].fields[b] = val
+        } else if tag == 4 {
+            let n = self.maps[a].keys.len()
+            for i in 0..n {
+                let k = self.maps[a].keys[i]
+                if self.keys_eq(k, key) {
+                    self.maps[a].vals[i] = val
+                    return
+                }
+            }
+            self.maps[a].keys.push(key)
+            self.maps[a].vals.push(val)
+        } else if tag == 5 {
+            self.tens[a].data[b] = val
+        } else if tag == 6 {
+            self.refs[ref_id] = RefTarget.Temp(val)
+        }
+    }
+
+    pub fn list_set(mut self, lid: int, idx: int, v: Val) {
+        self.lists[lid].items[idx] = v
+    }
+
+    pub fn ref_own_lst(mut self, ref_id: int) -> int {
+        let target = self.ref_own(ref_id)
+        match target {
+            Val.Lst(l) => l,
+            _ => -1,
+        }
+    }
+
+    pub fn ref_own(mut self, ref_id: int) -> Val {
+        let v = self.ref_get(ref_id)
+        if !self.is_shared(v) { return v }
+        let cp = self.copy_agg(v)
+        self.ref_set(ref_id, cp)
+        cp
+    }
+
+    pub fn keys_eq(self, a: Val, b: Val) -> bool {
+        match (a, b) {
+            (Val.Int(x), Val.Int(y)) => x == y,
+            (Val.Bool(x), Val.Bool(y)) => x == y,
+            (Val.Text(x), Val.Text(y)) => self.texts[x].bytes == self.texts[y].bytes,
+            (Val.Char(x, _), Val.Char(y, _)) => x == y,
+            (Val.W(_, x), Val.W(_, y)) => x == y,
+            (Val.Lit(x, nx), Val.Lit(y, ny)) => x == y && nx == ny,
+            (Val.Tuple(x), Val.Tuple(y)) => {
+                let xs = self.tuples[x].items
+                let ys = self.tuples[y].items
+                if xs.len() != ys.len() { return false }
+                for i in 0..xs.len() { if !self.keys_eq(xs[i], ys[i]) { return false } }
+                true
+            }
+            _ => {
+                let ka = kind_of(a)
+                let kb = kind_of(b)
+                if is_int_kind(ka) && is_int_kind(kb) {
+                    return raw_i128(a).cmp(raw_i128(b)) == 0
+                }
+                false
+            }
+        }
+    }
+}

@@ -1025,8 +1025,27 @@ fn lp_way(m: Ir, mut g: Cfg, r: int, step: int) -> int {
     return lp_row_mix(g, way, step / size, lp_row_new(g, edge * (step / size)), 1)
 }
 
+// Is load v an in-bounds load from immutable static data?
+fn lp_is_ro_const(m: Ir, v: int) -> bool {
+    if m.ins.op[v] != O_LOAD() || m.ins.b[v] >= 0 || m.ins.a[v] < 0 { return false }
+    if m.ins.op[m.ins.a[v]] != O_ADDR() { return false }
+    let off = m.ins.x[v]
+    if off < 0 { return false }
+    let name = m.ins.x[m.ins.a[v]]
+    let sz = lp_mem_size(lp_mem_fmt(m, v))
+    mut di = 0
+    while di < m.dat.name.n {
+        if m.dat.name.d[di] == name {
+            return m.dat.mode.d[di] == 0 && off + sz <= m.dat.size.d[di]
+        }
+        di += 1
+    }
+    return false
+}
+
 // Does access v stay inside one extent in every round that the counter allows, reached or not?
 fn lp_valid(m: Ir, mut g: Cfg, r: int, v: int) -> bool {
+    if lp_is_ro_const(m, v) { return true }
     if g.w.v.extents.n == 0 { return false }
     let row = lp_address(m, g, v)
     if row < 0 { return false }

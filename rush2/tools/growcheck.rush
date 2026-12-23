@@ -1,0 +1,500 @@
+//! growcheck.rush FILE.r... — places where a table may grow while its old buffer is in use.
+//!
+//! The seed compiler takes the address of `x.d` before it computes an index or the value to store. When a call in between makes the
+//! table grow, a read gives 0 and a write is lost, without a word. Found are, for a buffer P = root.field.field and a call that may
+//! replace P:
+//!   read    P[ .. call .. ]              write   P[i] = .. call ..      P[i] += .. call ..
+//!   given   f(P, .. call ..)             kept    let b = P, a call, then b[i]
+//! A comment `// growcheck: why` just above says that the old buffer is meant. For every function the buffers of its parameters that
+//! it may replace are computed first, through all calls. Ends with 1 when there is a place.
+
+struct Tok { k: str, v: str, f: str, l: int, nl: bool }
+struct Fun { name: str, ps: List<str>, a: int, b: int }
+struct CallSite { g: str, al: List<List<str>?> }
+struct Finding { f: str, l: int, kind: str, path: str, g: str }
+
+fn is_alpha(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+fn is_hex(c: u8) -> bool { is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+fn is_alnum(c: u8) -> bool { is_alpha(c) || is_digit(c) }
+
+fn is_assign_op(v: str) -> bool {
+    match v {
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "^=" | "<<=" | ">>=" => true
+        _ => false
+    }
+}
+
+fn is_keyword(v: str) -> bool {
+    match v {
+        "if" | "while" | "for" | "return" | "else" | "let" | "mut" | "in" | "fn" | "struct" | "break" | "continue" => true
+        _ => false
+    }
+}
+
+fn lex_files(files: [str]) -> List<Tok> ! Error {
+    mut out = List<Tok>()
+    for f in files {
+        let text = fs.read_text(f)?
+        let b = text.bytes()
+        mut p = 0
+        mut line = 1
+        mut nl = true
+        while p < b.len() {
+            let c = b[p]
+            if c == ' ' || c == '\t' || c == '\r' {
+                p += 1
+            } else if c == '\n' {
+                line += 1
+                nl = true
+                p += 1
+            } else if c == '/' && p + 1 < b.len() && b[p + 1] == '/' {
+                while p < b.len() && b[p] != '\n' { p += 1 }
+            } else if c == '0' && p + 1 < b.len() && (b[p + 1] == 'x' || b[p + 1] == 'X') {
+                let s = p
+                p += 2
+                while p < b.len() && is_hex(b[p]) { p += 1 }
+                out.push(Tok("num", str.from_utf8_lossy(b[s..p]), f, line, nl))
+                nl = false
+            } else if is_digit(c) {
+                let s = p
+                while p < b.len() && is_digit(b[p]) { p += 1 }
+                if p + 1 < b.len() && b[p] == '.' && is_digit(b[p + 1]) {
+                    p += 1
+                    while p < b.len() && is_digit(b[p]) { p += 1 }
+                    if p < b.len() && (b[p] == 'e' || b[p] == 'E') {
+                        p += 1
+                        if p < b.len() && (b[p] == '+' || b[p] == '-') { p += 1 }
+                        while p < b.len() && is_digit(b[p]) { p += 1 }
+                    }
+                }
+                out.push(Tok("num", str.from_utf8_lossy(b[s..p]), f, line, nl))
+                nl = false
+            } else if is_alpha(c) {
+                let s = p
+                p += 1
+                while p < b.len() && is_alnum(b[p]) { p += 1 }
+                out.push(Tok("id", str.from_utf8_lossy(b[s..p]), f, line, nl))
+                nl = false
+            } else if c == '"' {
+                let s = p
+                p += 1
+                while p < b.len() && b[p] != '"' {
+                    if b[p] == '\\' && p + 1 < b.len() { p += 2 } else { p += 1 }
+                }
+                if p >= b.len() { return Err(f"{f}:{line}: unterminated string") }
+                p += 1
+                out.push(Tok("str", str.from_utf8_lossy(b[s..p]), f, line, nl))
+                nl = false
+            } else {
+                let s = p
+                let c2 = if p + 1 < b.len() { b[p + 1] } else { 0 }
+                let c3 = if p + 2 < b.len() { b[p + 2] } else { 0 }
+                if (c == '.' && c2 == '.' && c3 == '=') || (c == '<' && c2 == '<' && c3 == '=') || (c == '>' && c2 == '>' && c3 == '=') {
+                    p += 3
+                } else if (c == '.' && c2 == '.') || (c == '-' && c2 == '>') || (c == '=' && c2 == '>')
+                    || (c == '=' && c2 == '=') || (c == '!' && c2 == '=') || (c == '<' && c2 == '=')
+                    || (c == '>' && c2 == '=') || (c == '&' && c2 == '&') || (c == '|' && c2 == '|')
+                    || (c == '<' && c2 == '<') || (c == '>' && c2 == '>')
+                    || ((c == '-' || c == '+' || c == '*' || c == '/' || c == '%' || c == '&' || c == '^') && c2 == '=') {
+                    p += 2
+                } else if ".-+*/%&^~!<>=(){}[],.:;".bytes().contains(c) {
+                    p += 1
+                } else {
+                    return Err(f"{f}:{line}: unexpected character '{str.from_utf8_lossy(b[p..p + 1])}'")
+                }
+                out.push(Tok("op", str.from_utf8_lossy(b[s..p]), f, line, nl))
+                nl = false
+            }
+        }
+    }
+    out.push(Tok("eof", "", "", 0, true))
+    Ok(out)
+}
+
+fn is_op(toks: [Tok], i: int, v: str) -> bool {
+    i >= 0 && i < toks.len() && toks[i].k == "op" && toks[i].v == v
+}
+
+fn path_at(toks: [Tok], i: int) -> (List<str>?, int) {
+    if i >= toks.len() || toks[i].k != "id" { return (None, i) }
+    mut names = [toks[i].v]
+    mut j = i + 1
+    while is_op(toks, j, ".") && j + 1 < toks.len() && toks[j + 1].k == "id" && !is_op(toks, j + 2, "(") {
+        names.push(toks[j + 1].v)
+        j += 2
+    }
+    (Some(names), j)
+}
+
+fn args_of(toks: [Tok], matches: [int], i: int) -> List<(int, int)> {
+    mut out = List<(int, int)>()
+    mut j = i + 1
+    mut s = j
+    let e = matches[i]
+    while j < e {
+        if toks[j].k == "op" && (toks[j].v == "(" || toks[j].v == "[" || toks[j].v == "{") {
+            j = matches[j] + 1
+            continue
+        }
+        if is_op(toks, j, ",") {
+            out.push((s, j))
+            s = j + 1
+        }
+        j += 1
+    }
+    if s < e { out.push((s, e)) }
+    out
+}
+
+fn statement_end(toks: [Tok], matches: [int], i: int, e: int) -> int {
+    mut j = i
+    while j < e {
+        if toks[j].k == "op" && (toks[j].v == "(" || toks[j].v == "[" || toks[j].v == "{") {
+            j = matches[j] + 1
+            continue
+        }
+        if is_op(toks, j, ";") || is_op(toks, j, "}") { return j }
+        if j > i && toks[j].nl && !(toks[j - 1].k == "op" && toks[j - 1].v != ")" && toks[j - 1].v != "]" && toks[j - 1].v != "}") && toks[j].v != "else" {
+            return j
+        }
+        j += 1
+    }
+    e
+}
+
+fn replaces(site: CallSite, p: [str], grown: Map<str, Set<(int, String)>>) -> bool {
+    let g_grown = grown.get(site.g) ?? Set<(int, String)>()
+    for (i, oa) in site.al.enumerate() {
+        let Some(a) = oa else { continue }
+        if a.len() <= p.len() && p[..a.len()] == a {
+            let rest = p[a.len()..]
+            let exact = rest.join(".")
+            if g_grown.contains((i, exact)) { return true }
+            for n in 0..rest.len() {
+                let prefix = if n == 0 { "*" } else { f"{rest[..n].join(".")}.*" }
+                if g_grown.contains((i, prefix)) { return true }
+            }
+        }
+    }
+    false
+}
+
+fn hits(p: [str], s: int, e: int, at_call: Map<int, CallSite>, grown: Map<str, Set<(int, String)>>) -> str? {
+    for j in s..e {
+        if let Some(site) = at_call.get(j) {
+            if replaces(site, p, grown) {
+                return Some(site.g)
+            }
+        }
+    }
+    None
+}
+
+fn main() ! Error {
+    let files = env.args()
+    if files.is_empty() {
+        eprint("usage: growcheck.rush FILE.r...")
+        exit(2)
+    }
+    let toks = lex_files(files)?
+    let n = toks.len()
+    mut matches = [0; n]
+    mut stack = List<int>()
+    for (i, t) in toks.enumerate() {
+        if t.k == "op" && (t.v == "(" || t.v == "[" || t.v == "{") {
+            stack.push(i)
+        } else if t.k == "op" && (t.v == ")" || t.v == "]" || t.v == "}") {
+            if let Some(j) = stack.pop() {
+                matches[i] = j
+                matches[j] = i
+            }
+        }
+    }
+
+    mut buffers = Set<str>()
+    mut funs = Map<str, Fun>()
+    mut fun_order = List<str>()
+    mut i = 0
+    while i < n {
+        let t = toks[i]
+        if t.k == "id" && t.v == "struct" && is_op(toks, i + 2, "{") {
+            mut j = i + 3
+            while j < matches[i + 2] {
+                if toks[j].k == "id" && is_op(toks, j + 1, ":") && j + 2 < n {
+                    if toks[j + 2].v.ends_with("_buf") { buffers.insert(toks[j].v) }
+                    j += 3
+                } else {
+                    j += 1
+                }
+            }
+            i = matches[i + 2] + 1
+            continue
+        }
+        if t.k == "id" && t.v == "fn" && is_op(toks, i + 2, "(") {
+            let a = i + 2
+            let b = matches[i + 2]
+            mut ps = List<str>()
+            mut j = a + 1
+            while j < b {
+                if toks[j].v == "mut" { j += 1 }
+                ps.push(toks[j].v)
+                while j < b && !is_op(toks, j, ",") { j += 1 }
+                j += 1
+            }
+            mut k = b + 1
+            while k < n && !is_op(toks, k, "{") { k += 1 }
+            if k < n {
+                let fname = toks[i + 1].v
+                if !funs.contains(fname) { fun_order.push(fname) }
+                funs[fname] = Fun(fname, ps, k, matches[k])
+                i = matches[k] + 1
+                continue
+            }
+        }
+        i += 1
+    }
+
+    mut grown = Map<str, Set<(int, String)>>()
+    mut calls = Map<str, List<CallSite>>()
+    mut users = Map<str, Set<str>>()
+    for f in fun_order {
+        grown[f] = Set<(int, String)>()
+        calls[f] = List<CallSite>()
+        users[f] = Set<str>()
+    }
+    for f in fun_order {
+        let info = funs[f]
+        for j in info.a..info.b {
+            if toks[j].k != "id" || is_op(toks, j - 1, ".") { continue }
+            let (onames, e) = path_at(toks, j)
+            let Some(names) = onames else { continue }
+            if is_op(toks, j + 1, "(") && funs.contains(toks[j].v) {
+                mut al = List<List<str>?>()
+                for (s, x) in args_of(toks, matches, j + 1) {
+                    let (op, z) = path_at(toks, s)
+                    al.push(if z == x { op } else { None })
+                }
+                let g = toks[j].v
+                calls[f].push(CallSite(g, al))
+                users[g].insert(f)
+            } else if names.len() > 1 && is_op(toks, e, "=") {
+                if let Some(idx) = info.ps.position(|p| p == names[0]) {
+                    let tail = names[1..]
+                    let key = if buffers.contains(names[^1]) {
+                        tail.join(".")
+                    } else {
+                        f"{tail.join(".")}.*"
+                    }
+                    grown[f].insert((idx, key))
+                }
+            }
+        }
+    }
+
+    mut work = Deque<str>()
+    mut queued = Set<str>()
+    for f in fun_order {
+        work.push_back(f)
+        queued.insert(f)
+    }
+    while let Some(f) = work.pop_front() {
+        queued.remove(f)
+        let ps = funs[f].ps
+        mut where_map = Map<str, int>()
+        for (k, p) in ps.enumerate() { where_map[p] = k }
+        let before = grown[f].len()
+        for site in calls[f] {
+            let g_items = grown[site.g].collect()
+            for (pi, pstr) in g_items {
+                if pi < site.al.len() {
+                    if let Some(a) = site.al[pi] {
+                        if !a.is_empty() && a.len() + pstr.split(".").count() < 9 {
+                            if let Some(wi) = where_map.get(a[0]) {
+                                let head = a[1..].join(".")
+                                let combined = if head.is_empty() {
+                                    pstr
+                                } else if pstr.is_empty() {
+                                    head
+                                } else {
+                                    f"{head}.{pstr}"
+                                }
+                                grown[f].insert((wi, combined))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if grown[f].len() > before {
+            for u in users[f] {
+                if !queued.contains(u) {
+                    queued.insert(u)
+                    work.push_back(u)
+                }
+            }
+        }
+    }
+
+    mut at_call = Map<int, CallSite>()
+    for f in fun_order {
+        let info = funs[f]
+        for j in info.a..info.b {
+            if toks[j].k == "id" && is_op(toks, j + 1, "(") && funs.contains(toks[j].v) && !grown[toks[j].v].is_empty() && !is_op(toks, j - 1, ".") {
+                mut al = List<List<str>?>()
+                for (x, y) in args_of(toks, matches, j + 1) {
+                    let (op, z) = path_at(toks, x)
+                    al.push(if z == y { op } else { None })
+                }
+                at_call[j] = CallSite(toks[j].v, al)
+            }
+        }
+    }
+
+    mut file_lines = Map<str, List<str>>()
+    for f in files {
+        file_lines[f] = fs.read_text(f)?.split("\n").collect()
+    }
+    mut found_set = Set<(str, int, str, String, str)>()
+    mut found = List<Finding>()
+    for f in fun_order {
+        let info = funs[f]
+        for j in info.a..info.b {
+            if toks[j].k != "id" || is_op(toks, j - 1, ".") || is_keyword(toks[j].v) { continue }
+            let (onames, e) = path_at(toks, j)
+            let Some(names) = onames else { continue }
+            if names.len() > 1 && is_op(toks, e, "[") {
+                if let Some(g) = hits(names, e + 1, matches[e], at_call, grown) {
+                    let tok = toks[j]
+                    let lines = file_lines[tok.f]
+                    let lo = (tok.l - 5).max(0)
+                    let hi = tok.l.min(lines.len())
+                    mut suppressed = false
+                    for li in lo..hi {
+                        if lines[li].contains("growcheck:") { suppressed = true; break }
+                    }
+                    if !suppressed {
+                        let pstr = names.join(".")
+                        let key = (tok.f, tok.l, "read", pstr, g)
+                        if !found_set.contains(key) {
+                            found_set.insert(key)
+                            found.push(Finding(tok.f, tok.l, "read", pstr, g))
+                        }
+                    }
+                }
+                let q = matches[e] + 1
+                if q < n && toks[q].k == "op" && is_assign_op(toks[q].v) {
+                    if let Some(g) = hits(names, q + 1, statement_end(toks, matches, q + 1, info.b), at_call, grown) {
+                        let tok = toks[j]
+                        let lines = file_lines[tok.f]
+                        let lo = (tok.l - 5).max(0)
+                        let hi = tok.l.min(lines.len())
+                        mut suppressed = false
+                        for li in lo..hi {
+                            if lines[li].contains("growcheck:") { suppressed = true; break }
+                        }
+                        if !suppressed {
+                            let pstr = names.join(".")
+                            let key = (tok.f, tok.l, "write", pstr, g)
+                            if !found_set.contains(key) {
+                                found_set.insert(key)
+                                found.push(Finding(tok.f, tok.l, "write", pstr, g))
+                            }
+                        }
+                    }
+                }
+            }
+            if is_op(toks, j + 1, "(") && funs.contains(toks[j].v) {
+                let al = args_of(toks, matches, j + 1)
+                for (idx, (s, x)) in al.enumerate() {
+                    let (op, z) = path_at(toks, s)
+                    if let Some(p) = op {
+                        if z == x && p.len() > 1 && buffers.contains(p[^1]) {
+                            for (s2, x2) in al[idx + 1..] {
+                                if let Some(g) = hits(p, s2, x2, at_call, grown) {
+                                    let tok = toks[j]
+                                    let lines = file_lines[tok.f]
+                                    let lo = (tok.l - 5).max(0)
+                                    let hi = tok.l.min(lines.len())
+                                    mut suppressed = false
+                                    for li in lo..hi {
+                                        if lines[li].contains("growcheck:") { suppressed = true; break }
+                                    }
+                                    if !suppressed {
+                                        let pstr = p.join(".")
+                                        let key = (tok.f, tok.l, "given", pstr, g)
+                                        if !found_set.contains(key) {
+                                            found_set.insert(key)
+                                            found.push(Finding(tok.f, tok.l, "given", pstr, g))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if j > 0 && (toks[j - 1].v == "let" || toks[j - 1].v == "mut") && is_op(toks, j + 1, "=") {
+                let (op, z) = path_at(toks, j + 2)
+                if let Some(p) = op {
+                    if p.len() > 1 && buffers.contains(p[^1]) && !is_op(toks, z, "[") && (toks[z].nl || is_op(toks, z, ";") || is_op(toks, z, "}")) {
+                        mut end = z
+                        while end < info.b {
+                            if is_op(toks, end, "{") { end = matches[end] + 1; continue }
+                            if is_op(toks, end, "}") { break }
+                            end += 1
+                        }
+                        mut k = z
+                        while k < end {
+                            if toks[k].k == "id" && is_op(toks, k + 1, "(") && funs.contains(toks[k].v) {
+                                if hits(p, k, k + 1, at_call, grown).is_some() {
+                                    for u in k..end {
+                                        if toks[u].k == "id" && toks[u].v == toks[j].v && is_op(toks, u + 1, "[") && !is_op(toks, u - 1, ".") {
+                                            let tok = toks[u]
+                                            let lines = file_lines[tok.f]
+                                            let lo = (tok.l - 5).max(0)
+                                            let hi = tok.l.min(lines.len())
+                                            mut suppressed = false
+                                            for li in lo..hi {
+                                                if lines[li].contains("growcheck:") { suppressed = true; break }
+                                            }
+                                            if !suppressed {
+                                                let pstr = p.join(".")
+                                                let key = (tok.f, tok.l, "kept", pstr, toks[k].v)
+                                                if !found_set.contains(key) {
+                                                    found_set.insert(key)
+                                                    found.push(Finding(tok.f, tok.l, "kept", pstr, toks[k].v))
+                                                }
+                                            }
+                                            break
+                                        }
+                                    }
+                                    break
+                                }
+                            }
+                            k += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    found.sort_by(|a, b| {
+        if a.f != b.f { a.f < b.f }
+        else if a.l != b.l { a.l < b.l }
+        else if a.kind != b.kind { a.kind < b.kind }
+        else if a.path != b.path { a.path < b.path }
+        else { a.g < b.g }
+    })
+    mut kinds = Map<str, int>()
+    for x in found {
+        print(f"{x.f}:{x.l}: {x.kind} {x.path}, replaced by {x.g}")
+        kinds.entry(x.kind, 0) += 1
+    }
+    mut summary = List<String>()
+    for (k, v) in kinds { summary.push(f"{v} {k}") }
+    let summary_text = if summary.is_empty() { "nothing" } else { summary.join(", ") }
+    print(f"growcheck: {summary_text} in {fun_order.len()} functions")
+    if !found.is_empty() { exit(1) }
+}

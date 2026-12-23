@@ -1,0 +1,84 @@
+//! watch.rush FOLDER [GB=6] [TOTAL=40] — ends processes of this folder that take too much memory: one of them more than GB,
+//! or all together more than TOTAL (then the largest). Runs by itself for 12 hours, three times a second. A process belongs
+//! to the folder when its program lies in it or its working directory does.
+
+struct ProcInfo { gb: f64, pid: int, comm: String }
+
+fn real_dir(p: str) -> String {
+    match proc.run("realpath", [p], check: false) {
+        Ok(r) => if r.status == 0 { r.stdout.trim() } else { p }
+        Err(_) => p
+    }
+}
+
+fn proc_cwd(pid: int) -> String {
+    match proc.run("lsof", ["-a", "-p", f"{pid}", "-d", "cwd", "-Fn"], check: false) {
+        Ok(r) => {
+            if r.status == 0 {
+                for line in r.stdout.lines() {
+                    if let Some(p) = line.strip_prefix("n") {
+                        return p
+                    }
+                }
+            }
+            ""
+        }
+        Err(_) => ""
+    }
+}
+
+fn is_ours(p: ProcInfo, folder: str) -> bool {
+    if !p.comm.is_empty() && real_dir(p.comm).starts_with(folder) {
+        return true
+    }
+    let cwd = proc_cwd(p.pid)
+    !cwd.is_empty() && real_dir(cwd).starts_with(folder)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: watch.rush FOLDER [GB=6] [TOTAL=40]")
+        exit(2)
+    }
+    let folder = real_dir(args[0])
+    let one = if args.len() > 1 { f64.parse(args[1])? } else { 6.0 }
+    let total = if args.len() > 2 { f64.parse(args[2])? } else { 40.0 }
+    let end = time.now() + Duration.from_secs(12 * 3600)
+    while time.now() < end && fs.is_dir(folder) {
+        let r = proc.run("ps", ["-axo", "pid=,rss=,comm="], check: false)?
+        mut big = List<ProcInfo>()
+        if r.status == 0 {
+            for line in r.stdout.lines() {
+                let parts = line.trim().split_whitespace().collect()
+                if parts.len() < 3 { continue }
+                let Some(pid) = int.parse(parts[0]).ok() else { continue }
+                let Some(rss_kb) = int.parse(parts[1]).ok() else { continue }
+                if pid <= 1 { continue }
+                let gb = f64(rss_kb) / (1024.0 * 1024.0)
+                if gb <= 0.3 { continue }
+                let comm = parts[2..].join(" ")
+                let info = ProcInfo(gb, pid, comm)
+                if is_ours(info, folder) {
+                    big.push(info)
+                }
+            }
+        }
+        big.sort_by(|a, b| a.gb > b.gb)
+        mut kill = List<ProcInfo>()
+        for x in big {
+            if x.gb > one { kill.push(x) }
+        }
+        if kill.is_empty() && !big.is_empty() {
+            mut sum = 0.0
+            for x in big { sum += x.gb }
+            if sum > total { kill.push(big[0]) }
+        }
+        for x in kill {
+            let _ = proc.run("kill", ["-9", f"{x.pid}"], check: false)
+            let dt = time.now().to_local()
+            print(f"{dt.hour:02}:{dt.minute:02}:{dt.second:02} ended {x.pid} {x.gb:.1} GB {x.comm}")
+        }
+        time.sleep(Duration.from_millis(300))
+    }
+}

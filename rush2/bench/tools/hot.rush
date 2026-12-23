@@ -1,0 +1,286 @@
+//! Where a program built by run.rush spends its time: the functions with their share and the loop around the hottest place.
+//!
+//!   tools/hot.rush popcount.v2m [popcount.rust ...]
+
+fn find_bench_root() -> String {
+    let cwd = env.current_dir()
+    if fs.is_file(path.join(cwd, "implementations.json")) { return cwd }
+    if fs.is_file(path.join(cwd, "bench/implementations.json")) { return path.join(cwd, "bench") }
+    let p = path.parent(cwd)
+    if fs.is_file(path.join(p, "implementations.json")) { return p }
+    cwd
+}
+
+fn workload_spec(name: str) -> (str, str) {
+    match name {
+        "empty" => ("start", "")
+        "fib" => ("scalar", "38")
+        "collatz" => ("scalar", "700000")
+        "gcd" => ("scalar", "1200000")
+        "mandelbrot" => ("scalar", "1280 100")
+        "nbody" => ("scalar", "3000000")
+        "spectral_norm" => ("scalar", "2000 7")
+        "popcount" => ("scalar", "16384 25000")
+        "sum_i64" => ("arrays", "10000 70000")
+        "sum_f64" => ("arrays", "10000 12000")
+        "dot_f64" => ("arrays", "10000 12000")
+        "dot_f32" => ("arrays", "10000 15000")
+        "saxpy" => ("arrays", "10000 100000")
+        "prefix_sum" => ("arrays", "10000 25000")
+        "stencil" => ("arrays", "256 5000")
+        "minmax" => ("arrays", "10000 35000")
+        "histogram" => ("arrays", "65536 2500")
+        "filter_count" => ("arrays", "10000 40000")
+        "particles" => ("structs", "2000 25000")
+        "vec3_transform" => ("structs", "4096 20000")
+        "aos_sum" => ("structs", "1500 180000")
+        "ray_sphere" => ("structs", "32 1300")
+        "binary_trees" => ("memory", "14 300")
+        "vec_growth" => ("memory", "50000 600")
+        "linked_list" => ("memory", "10000 500")
+        "small_strings" => ("memory", "10000 220")
+        "byte_count" => ("text", "100000 5000")
+        "word_count" => ("text", "50000 75")
+        "parse_int" => ("text", "20000 350")
+        "format_int" => ("text", "20000 500")
+        "format_float" => ("text", "10000 30")
+        "utf8_validate" => ("text", "100000 700")
+        "json_scan" => ("text", "2000 400")
+        "base64" => ("text", "50000 2900")
+        "sort_i64" => ("algorithms", "1000000 4")
+        "sort_f64" => ("algorithms", "1000000 4")
+        "hash_map" => ("algorithms", "190000 22")
+        "binary_search" => ("algorithms", "100000 3500000")
+        "matmul_f32" => ("algorithms", "256 45")
+        "matmul_f64" => ("algorithms", "256 25")
+        "matvec_f32" => ("algorithms", "512 700")
+        "softmax" => ("algorithms", "4096 9000")
+        "sha256" => ("algorithms", "65536 300")
+        "par_sum" => ("parallel", "4000000 200 4")
+        "par_map" => ("parallel", "1000000 70 4")
+        "chan_ping" => ("parallel", "30000")
+        "chan_stream" => ("parallel", "9000000")
+        _ => ("", "")
+    }
+}
+
+fn is_hex(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+fn parse_hex(s: str) -> int? {
+    let t = s.strip_prefix("0x") ?? s.strip_prefix("0X") ?? s
+    if t.is_empty() { return None }
+    mut v = 0
+    for c in t.bytes() {
+        let d = if c >= '0' && c <= '9' { int(c) - 48 }
+            else if c >= 'a' && c <= 'f' { int(c) - 87 }
+            else if c >= 'A' && c <= 'F' { int(c) - 55 }
+            else { return None }
+        v = v * 16 + d
+    }
+    Some(v)
+}
+
+struct Insn { addr: int, text: String }
+struct FuncAsm { name: String, body: List<Insn> }
+
+fn parse_functions(binary: str) -> List<FuncAsm> ! Error {
+    let r = proc.run("objdump", ["-d", "--no-show-raw-insn", binary], check: false)?
+    mut funcs = List<FuncAsm>()
+    mut cur_name = ""
+    mut cur_body = List<Insn>()
+    for line in r.stdout.lines() {
+        let t = line.trim_start()
+        if line.ends_with(">:") {
+            if let Some((addr_s, rest)) = line.split_once(" <") {
+                if !addr_s.is_empty() && addr_s.bytes().all(is_hex) {
+                    if !cur_body.is_empty() {
+                        funcs.push(FuncAsm(cur_name, cur_body))
+                        cur_body = List<Insn>()
+                    }
+                    cur_name = rest[..rest.len() - 2]
+                    continue
+                }
+            }
+        }
+        if let Some((addr_s, rest)) = t.split_once(":") {
+            if !addr_s.is_empty() && addr_s.bytes().all(is_hex) {
+                if let Some(addr) = parse_hex(addr_s) {
+                    let s1 = match rest.split_once(" ; ") { Some((a, _)) => a, None => rest }
+                    let s2 = match s1.split_once("<") { Some((a, _)) => a, None => s1 }
+                    let clean = s2.split_whitespace().collect().join(" ")
+                    cur_body.push(Insn(addr, clean))
+                }
+            }
+        }
+    }
+    if !cur_body.is_empty() { funcs.push(FuncAsm(cur_name, cur_body)) }
+    Ok(funcs)
+}
+
+fn is_branch_op(op: str) -> bool {
+    op == "b" || op.starts_with("b.") || op == "cbz" || op == "cbnz" || op == "tbz" || op == "tbnz"
+}
+
+fn find_loops(body: [Insn], longest: int) -> List<(int, int)> {
+    mut index = Map<int, int>()
+    for i in 0..body.len() { index[body[i].addr] = i }
+    mut seen = Set<(int, int)>()
+    mut found = List<(int, int)>()
+    for i in 0..body.len() {
+        let ins = body[i]
+        let words = ins.text.split_whitespace().collect()
+        if words.len() < 2 || !is_branch_op(words[0]) { continue }
+        let last = words[words.len() - 1]
+        if !last.starts_with("0x") { continue }
+        if let Some(target) = parse_hex(last) {
+            if target <= ins.addr {
+                if let Some(start_i) = index.get(target) {
+                    if i - start_i < longest && !seen.contains((start_i, i)) {
+                        seen.insert((start_i, i))
+                        found.push((start_i, i))
+                    }
+                }
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0 < b.0 || (a.0 == b.0 && a.1 < b.1))
+    found
+}
+
+fn show_program(root: str, program: str) ! Error {
+    let binary = path.join(root, f"build/bin/{program}")
+    let dot = program.rfind(".") ?? program.len()
+    mut stem = program[..dot]
+    for suf in [".naive", "_best", "_lib"] {
+        if let Some(s) = stem.strip_suffix(suf) { stem = s }
+    }
+    let (group, raw_args) = workload_spec(stem)
+    if group.is_empty() {
+        eprint(f"hot.rush: unknown workload '{stem}'")
+        return Ok(())
+    }
+    mut words: List<String> = ["20261222"]
+    for w in raw_args.split_whitespace() { words.push(w) }
+    if stem == "fib" {
+        words[1] = "45"
+    } else if words.len() > 1 {
+        let at = if group == "parallel" && words.len() > 2 { 2 } else { words.len() - 1 }
+        let n = int.parse(words[at]) ?? 1
+        words[at] = f"{n * 200}"
+    }
+    mut spawn_args: List<str> = ["RUSH_MEMORY_MB=2048", binary]
+    for w in words { spawn_args.push(w) }
+    let child = proc.spawn("/usr/bin/env", spawn_args)?
+    let pid = child.id()
+    let sr = proc.run("/usr/bin/sample", [f"{pid}", "1", "1", "-mayDie", "-file", "/dev/stdout"], timeout: Duration.from_secs(60), check: false)?
+    child.kill()
+    let _ = child.wait()
+    let text = sr.stdout
+
+    // Parse Load Address
+    mut load_addr: int? = None
+    for line in text.lines() {
+        if line.contains("Load Address:") {
+            if let Some(pos) = line.find("0x") {
+                let tail = line[pos + 2..].split_whitespace().next() ?? ""
+                load_addr = parse_hex(tail)
+                break
+            }
+        }
+    }
+    // Parse Sort by top of stack
+    let top_part = match text.split_once("Sort by top of stack") {
+        Some((_, after)) => after
+        None => ""
+    }
+    mut tops = List<(String, int)>()
+    for line in top_part.lines() {
+        let t = line.trim()
+        if let Some((fn_part, rest)) = t.split_once("  (in ") {
+            if let Some((_, count_part)) = rest.split_once(")") {
+                if let Ok(cnt) = int.parse(count_part.trim()) {
+                    tops.push((fn_part, cnt))
+                }
+            }
+        }
+    }
+    mut total = 0
+    for (_, n) in tops { total += n }
+    if total == 0 { total = 1 }
+    mut summary = List<String>()
+    for k in 0..tops.len().min(4) {
+        let (fn_n, cnt) = tops[k]
+        summary.push(f"{fn_n} {100 * cnt / total}%")
+    }
+    print(f"\n######## {program}: {summary.join(", ")}")
+    let Some(base_addr) = load_addr else { print("no samples"); return Ok(()) }
+    if tops.is_empty() { print("no samples"); return Ok(()) }
+    let hottest = tops[0].0
+    let target_tag = f" {hottest}  (in "
+    mut best_cnt = -1
+    mut best_addr_hex = ""
+    for line in text.lines() {
+        if !line.contains(target_tag) { continue }
+        let t = line.trim_start()
+        if let Some((cnt_s, _)) = t.split_once(" ") {
+            if let Ok(cnt) = int.parse(cnt_s) {
+                if let Some(pos) = line.rfind("[0x") {
+                    let rest = line[pos + 3..]
+                    if let Some((hex_s, _)) = rest.split_once("]") {
+                        if cnt > best_cnt {
+                            best_cnt = cnt
+                            best_addr_hex = hex_s
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if best_addr_hex.is_empty() { return Ok(()) }
+    let Some(sample_addr) = parse_hex(best_addr_hex) else { return Ok(()) }
+    let address = sample_addr - base_addr + 0x100000000
+    let funcs = parse_functions(binary)?
+    for f in funcs {
+        mut index = Map<int, int>()
+        for i in 0..f.body.len() { index[f.body[i].addr] = i }
+        let Some(at) = index.get(address) else { continue }
+        mut best_len = 1000000
+        mut best_a = 0
+        mut best_b = 0
+        mut has_loop = false
+        for (a, b) in find_loops(f.body, 400) {
+            if a <= at && at <= b && (b - a) < best_len {
+                best_len = b - a
+                best_a = a
+                best_b = b
+                has_loop = true
+            }
+        }
+        let a = if has_loop { best_a } else { (at - 12).max(0) }
+        let b = if has_loop { best_b } else { (at + 12).min(f.body.len() - 1) }
+        let label = if has_loop { "" } else { ", no loop" }
+        print(f"{f.name}: {b - a + 1} instructions{label}")
+        let end_k = b.min(a + 89)
+        for k in a..=end_k {
+            let ins = f.body[k]
+            let mark = if ins.addr == address { ">" } else { " " }
+            let low24 = ins.addr & 0xffffff
+            print(f"{mark} {low24:>6x}  {ins.text}")
+        }
+        break
+    }
+
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: hot.rush PROGRAM [PROGRAM...]")
+        exit(2)
+    }
+    let root = find_bench_root()
+    for p in args { show_program(root, p)? }
+
+}

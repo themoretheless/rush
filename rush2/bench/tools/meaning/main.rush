@@ -1,0 +1,152 @@
+//! Rush 2 meaning interpreter package CLI.
+//!
+//! Usage:
+//!   meaning run [--notes] FILE.rush [ARGS...]
+//!   meaning compare [--notes] [NAME...]
+//!   meaning test [integers|sums|workers|all] [-v] [ARGS...]
+
+fn find_meaning_dir() -> String {
+    let cwd = env.current_dir()
+    if fs.is_file(path.join(cwd, "rush.toml")) && fs.is_file(path.join(cwd, "prelude.rush")) {
+        return cwd
+    }
+    let c1 = path.join(path.join(path.join(cwd, "bench"), "tools"), "meaning")
+    if fs.is_file(path.join(c1, "prelude.rush")) { return c1 }
+    let c2 = path.join(path.join(cwd, "tools"), "meaning")
+    if fs.is_file(path.join(c2, "prelude.rush")) { return c2 }
+    let p = path.parent(cwd)
+    let c3 = path.join(path.join(path.join(p, "bench"), "tools"), "meaning")
+    if fs.is_file(path.join(c3, "prelude.rush")) { return c3 }
+    cwd
+}
+
+fn find_suite_dir(meaning_dir: str) -> String {
+    let tools_dir = path.parent(meaning_dir)
+    path.parent(tools_dir)
+}
+
+fn find_rush_bin(meaning_dir: str) -> String {
+    let tools_dir = path.parent(meaning_dir)
+    let bench_dir = path.parent(tools_dir)
+    let repo_dir = path.parent(bench_dir)
+    let cand = path.join(path.join(repo_dir, "build"), "rush")
+    if fs.is_file(cand) { return cand }
+    let cwd_cand = path.join(path.join(env.current_dir(), "build"), "rush")
+    if fs.is_file(cwd_cand) { return cwd_cand }
+    String.from("rush")
+}
+
+fn main() -> int ! Error {
+    let raw = env.args()
+    if raw.is_empty() {
+        eprint("usage: meaning <run|compare|test> [ARGS...]")
+        return 2
+    }
+    let meaning_dir = find_meaning_dir()
+    let prelude_path = path.join(meaning_dir, "prelude.rush")
+    let suite_dir = find_suite_dir(meaning_dir)
+    let cmd = raw[0]
+    mut rest = List<String>()
+    for i in 1..raw.len() { rest.push(String.from(raw[i])) }
+
+    match cmd {
+        "run" => {
+            mut show_notes = false
+            mut words = List<String>()
+            for a in rest {
+                if a == "--notes" { show_notes = true } else { words.push(a) }
+            }
+            if words.is_empty() {
+                eprint("usage: meaning run [--notes] FILE.rush [ARGS...]")
+                return 2
+            }
+            let file_arg = words[0]
+            let file_path = if path.is_absolute(file_arg) { file_arg } else { path.join(env.current_dir(), file_arg) }
+            mut prog_args = List<String>()
+            for i in 1..words.len() { prog_args.push(words[i]) }
+            let (ok, out, notes) = run_program(file_path, prog_args, prelude_path)
+            if !ok {
+                eprint(out)
+                return 1
+            }
+            print(out)
+            if show_notes {
+                for (text, count) in notes {
+                    eprint(f"  note: {text} ({count} times)")
+                }
+            }
+            0
+        }
+        "compare" => {
+            mut show_notes = false
+            mut names = List<String>()
+            for a in rest {
+                if a == "--notes" { show_notes = true } else { names.push(a) }
+            }
+            run_compare(suite_dir, prelude_path, names, show_notes)
+        }
+        "test" => {
+            mut which = String.from("all")
+            mut verbose = false
+            mut extra = List<String>()
+            for a in rest {
+                if a == "-v" { verbose = true }
+                else if which == "all" && (a == "integers" || a == "sums" || a == "workers" || a == "all") {
+                    which = a
+                } else {
+                    extra.push(a)
+                }
+            }
+            mut rc = 0
+            if which == "integers" || which == "all" {
+                print("=== integers ===")
+                let r = run_integers_test(verbose)?
+                if r != 0 { rc = 1 }
+            }
+            if which == "sums" || which == "all" {
+                print("=== sums ===")
+                let r = run_sums_test(meaning_dir, extra)?
+                if r != 0 { rc = 1 }
+            }
+            if which == "workers" || which == "all" {
+                print("=== workers ===")
+                let rush_bin = find_rush_bin(meaning_dir)
+                let main_rush = path.join(meaning_dir, "main.rush")
+                let r = run_workers_test(rush_bin, main_rush)?
+                if r != 0 { rc = 1 }
+            }
+            rc
+        }
+        // Internal worker subcommands used by tests/workers
+        "worker-busy" => {
+            mut x = 0
+            loop { x = x +% 1 }
+        }
+        "worker-deadlock" => {
+            let ch = Channel<int>(capacity: 0)
+            let _ = ch.recv()
+            0
+        }
+        "worker-fail" => {
+            eprint("a mistake in a job")
+            1
+        }
+        "worker-square" => {
+            let n = if rest.is_empty() { 0 } else { int.parse(rest[0])? }
+            print(n * n)
+            0
+        }
+        _ => {
+            // Convenience: allow `meaning FILE.rush ARGS...` as direct run
+            let file_path = if path.is_absolute(cmd) { String.from(cmd) } else { path.join(env.current_dir(), cmd) }
+            if fs.is_file(file_path) {
+                let (ok, out, _) = run_program(file_path, rest, prelude_path)
+                if !ok { eprint(out); return 1 }
+                print(out)
+                return 0
+            }
+            eprint(f"unknown subcommand: {cmd}")
+            2
+        }
+    }
+}

@@ -1,0 +1,166 @@
+//! Builds the runtime twice, as it ships and with random pauses (RT_STRESS), and runs the tests of
+//! tests/rt with both, at most 4 programs at a time. Tasks and loops are also tested with RUSH_THREADS = 1, 2 and 3.
+//! lock_model.rush and ring_model.rush check state spaces.
+//!   tests/rt/run.rush          tests
+//!   tests/rt/run.rush bench    speed, tests/rt/bench.c
+
+fn run_checked(prog: str, args: [str]) ! Error {
+    let r = proc.run(prog, args, check: false)?
+    if r.status != 0 {
+        if !r.stdout.is_empty() { eprint(r.stdout.trim_end()) }
+        if !r.stderr.is_empty() { eprint(r.stderr.trim_end()) }
+        return Err(Error(f"{prog} exited with {r.status}", Status(r.status)))
+    }
+}
+
+fn assemble(root: str, here: str, out: str, parts: [str], suffix: str, extra_flags: [str]) -> List<String> ! Error {
+    mut objects = List<String>()
+    let rt_dir = path.join(root, "runtime/arm64")
+    for p in parts {
+        let obj = path.join(out, f"{p}{suffix}.o")
+        mut args = List<str>()
+        for f in extra_flags { args.push(f) }
+        args.push("-c")
+        args.push(path.join(rt_dir, f"{p}.S"))
+        args.push("-o")
+        args.push(obj)
+        run_checked("clang", args)?
+        objects.push(obj)
+    }
+    for p in ["code", "regs"] {
+        let obj = path.join(out, f"{p}.o")
+        run_checked("clang", ["-I", rt_dir, "-c", path.join(here, f"{p}.S"), "-o", obj])?
+        objects.push(obj)
+    }
+    Ok(objects)
+}
+
+fn link_test(here: str, out: str, objects: [String], test_name: str, suffix: str) ! Error {
+    mut args: List<str> = [
+        "-O1", "-g", "-Wall", "-Wno-unused-function", "-Wno-infinite-recursion",
+        "-o", path.join(out, f"{test_name}{suffix}"),
+        path.join(here, f"{test_name}.c"),
+    ]
+    for o in objects { args.push(o) }
+    run_checked("clang", args)
+}
+
+fn shell_quote(s: str) -> String {
+    "'" + s.replace("'", "'\\''") + "'"
+}
+
+fn run_one(out: str, name: str, program: str, args: [str], threads: str) ! Error {
+    let exe = path.join(out, program)
+    mut cmd = ""
+    if !threads.is_empty() { cmd += f"RUSH_THREADS={threads} " }
+    cmd += shell_quote(exe)
+    for a in args { cmd += " " + shell_quote(a) }
+    let r = proc.run("sh", ["-c", f"{cmd} </dev/null"], check: false)?
+    fs.write_text(path.join(out, f"{name}.txt"), r.stdout + r.stderr)?
+    fs.write_text(path.join(out, f"{name}.status.txt"), f"exit {r.status}\n")?
+}
+
+fn main() ! Error {
+    let root = env.current_dir()
+    let here = path.join(root, "tests/rt")
+    let out = path.join(root, "build/rt")
+    fs.create_dir(out)?
+    let parts = [
+        "macos", "macos_sys", "linux", "linux_sys", "memory", "thread", "region", "entry",
+        "pieces", "lock", "task", "scope", "image", "trap", "text", "signal", "pool",
+        "ring", "par", "stall", "output", "start", "stress", "sys", "sysnet", "sysproc", "door",
+    ]
+    let args = env.args()
+    if !args.is_empty() && args[0] == "bench" {
+        let objects = assemble(root, here, out, parts, "", [])?
+        mut cargs: List<str> = [
+            "-O2", "-g", "-Wall", "-Wno-unused-function",
+            "-o", path.join(out, "bench"), path.join(here, "bench.c"),
+        ]
+        for o in objects { cargs.push(o) }
+        run_checked("clang", cargs)?
+        let br = proc.run(path.join(out, "bench"), [], check: false)?
+        if !br.stdout.is_empty() { print(br.stdout.trim_end()) }
+        if !br.stderr.is_empty() { eprint(br.stderr.trim_end()) }
+        if br.status != 0 { exit(br.status) }
+        return
+    }
+
+    let plain_objs = assemble(root, here, out, parts, "", [])?
+    for t in ["region", "trap", "pool", "start", "unwind"] {
+        link_test(here, out, plain_objs, t, "")?
+    }
+    let stress_objs = assemble(root, here, out, parts, "_stress", ["-DRT_STRESS"])?
+    for t in ["region", "trap", "pool", "start", "unwind"] {
+        link_test(here, out, stress_objs, t, "_stress")?
+    }
+
+    for e in fs.read_dir(out)? {
+        if !e.is_dir && e.name.ends_with(".txt") {
+            _ = fs.remove(path.join(out, e.name))
+        }
+    }
+
+    // Run in 4 parallel batches matching the shell script
+    let t1 = spawn {
+        run_one(out, "region", "region", [], "")?
+        run_one(out, "unwind", "unwind", ["100"], "")?
+        run_one(out, "unwind_stress", "unwind_stress", ["20"], "")?
+        run_one(out, "start", "start", [], "")?
+        run_one(out, "start_stress", "start_stress", [], "")?
+        run_one(out, "pool_stress_1", "pool_stress", ["1"], "1")?
+        Ok(())
+    }
+    let t2 = spawn {
+        run_one(out, "trap", "trap", [], "")?
+        run_one(out, "trap_stress", "trap_stress", [], "")?
+        run_one(out, "pool_1", "pool", ["2"], "1")?
+        Ok(())
+    }
+    let t3 = spawn {
+        run_one(out, "pool", "pool", ["10"], "")?
+        run_one(out, "pool_stress_2", "pool_stress", ["1"], "2")?
+        Ok(())
+    }
+    let t4 = spawn {
+        run_one(out, "pool_stress", "pool_stress", ["2"], "")?
+        run_one(out, "region_stress", "region_stress", [], "")?
+        run_one(out, "pool_stress_3", "pool_stress", ["1"], "3")?
+        Ok(())
+    }
+    t1.join()?
+    t2.join()?
+    t3.join()?
+    t4.join()?
+
+    mut failed = false
+    for model in ["lock_model", "ring_model"] {
+        let mr = proc.run("./build/rush", ["--allow", "fs.read", "--allow", "env", f"tests/rt/{model}.rush"], check: false)?
+        fs.write_text(path.join(out, f"{model}.txt"), mr.stdout + mr.stderr)?
+        if mr.status != 0 {
+            failed = true
+            eprint(f"FAILED  {model}")
+            let lines = (mr.stdout + mr.stderr).split('\n')
+            let start = (lines.len() - 40).max(0)
+            for i in start..lines.len() { eprint(lines[i]) }
+        }
+    }
+    let names = [
+        "region", "trap", "pool", "start", "unwind",
+        "unwind_stress", "region_stress", "trap_stress", "pool_stress", "start_stress",
+        "pool_1", "pool_stress_1", "pool_stress_2", "pool_stress_3",
+    ]
+    for t in names {
+        let st = fs.read_text(path.join(out, f"{t}.status.txt"))?.trim()
+        if st == "exit 0" {
+            print(f"passed  {t}")
+        } else {
+            failed = true
+            print(f"FAILED  {t}")
+            let txt = fs.read_text(path.join(out, f"{t}.txt"))?
+            if !txt.is_empty() { print(txt.trim_end()) }
+            print(st)
+        }
+    }
+    if failed { exit(1) }
+}

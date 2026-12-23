@@ -1,0 +1,247 @@
+//! math.rush: elementary functions (f32 and f64, scalar and lanes, with and without subnormal numbers),
+//! random numbers, statistics, matrices, transforms, curves, integrals and searches.
+//! Uses tools/minimax.rush, tests/math/vectors.rush and tests/math/onmodel.rush.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/math")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn fail_msg(msg: str, log_path: str) ! Error {
+    print(f"math: FAILED: {msg}")
+    if !log_path.is_empty() && fs.is_file(log_path) {
+        mut shown = 0
+        for l in fs.read_text(log_path)?.split('\n') {
+            if !l.contains(" ok ") {
+                print(l)
+                shown += 1
+                if shown >= 20 { break }
+            }
+        }
+    }
+    exit(1)
+}
+
+fn extract_names(header: str) -> List<String> ! Error {
+    let re_fg = Regex.new("^[FG]\\(([a-z0-9_]*),")?
+    mut names = List<String>()
+    for l in fs.read_text(header)?.split('\n') {
+        match re_fg.find(l) {
+            Some(m) => { match m.groups[0] { Some(g) => { names.push(g) }, None => {} } }
+            None => {}
+        }
+    }
+    Ok(names)
+}
+
+fn translate_math(root: str, out_c: str, header: str, types: [str], log_p: str) ! Error {
+    let rush = path.join(root, "build/rush")
+    let names = extract_names(header)?
+    mut args: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/rush2c.rush", out_c]
+    for n in names {
+        for t in types {
+            args.push("--root"); args.push(f"{n}<{t}>")
+            args.push("--root"); args.push(f"{n}_v<{t}>")
+        }
+    }
+    args.push("std/math.rush")
+    let r = proc.run(rush, args, dir: root, check: false)?
+    fs.write_text(log_p, r.stdout + r.stderr)?
+    if r.status != 0 { fail_msg("translation", log_p)? }
+}
+
+fn build_c(root: str, inc_dir: str, name: str, out_dir: str) ! Error {
+    let log_p = path.join(out_dir, f"{name}.txt")
+    let r = proc.run("clang", [
+        "-O2", "-fdenormal-fp-math=dynamic", "-Wno-everything",
+        f"-I{inc_dir}", "-Itools", "-Itests/math",
+        f"tests/math/{name}.c", "-o", path.join(out_dir, name),
+    ], dir: root, check: false)?
+    fs.write_text(log_p, r.stdout + r.stderr)?
+    if r.status != 0 { fail_msg(f"{name} does not build", log_p)? }
+}
+
+fn cat_args(a: [str], b: [str]) -> List<str> {
+    mut out = List<str>()
+    for x in a { out.push(x) }
+    for x in b { out.push(x) }
+    out
+}
+
+fn count_ok(text: str) -> int {
+    mut n = 0
+    for l in text.split('\n') {
+        if l.contains(" ok ") { n += 1 }
+    }
+    n
+}
+
+fn last_line(text: str) -> String {
+    let ls = text.trim_end().split('\n')
+    if ls.is_empty() { "" } else { ls[^1].to_string() }
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    let allow: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env"]
+    let out = path.join(root, "build/math")
+    if fs.exists(out) { fs.remove(out, all: true)? }
+    fs.create_dir(out)?
+
+    let mm = proc.run(rush, cat_args(allow, ["tools/minimax.rush", "--check", "std/math.rush"]), dir: root, check: false)?
+    let mm_log = path.join(out, "minimax.txt")
+    fs.write_text(mm_log, mm.stdout + mm.stderr)?
+    if mm.status != 0 { fail_msg("constants and polynomials", mm_log)? }
+
+    for sub in ["one", "two", "d", "both"] { fs.create_dir(path.join(out, sub))? }
+    let tlog = path.join(out, "translate.txt")
+    translate_math(root, path.join(out, "one/math_f32.c"), path.join(root, "tests/math/f32_list.h"), ["f32"], tlog)?
+    build_c(root, path.join(out, "one"), "f32_all", out)?
+    translate_math(root, path.join(out, "two/math_f32.c"), path.join(root, "tests/math/f32_list2.h"), ["f32"], tlog)?
+    build_c(root, path.join(out, "two"), "f32_two", out)?
+    translate_math(root, path.join(out, "d/math_f64.c"), path.join(root, "tests/math/f64_list.h"), ["f64"], tlog)?
+    build_c(root, path.join(out, "d"), "f64_all", out)?
+    translate_math(root, path.join(out, "both/math_both.c"), path.join(root, "tests/math/speed_list.h"), ["f32", "f64"], tlog)?
+    build_c(root, path.join(out, "both"), "dump", out)?
+
+    mut mod_files = List<String>()
+    for mn in ["math", "rand", "stats", "linalg", "fft", "interp", "integrate", "optim"] {
+        let p = f"std/{mn}.rush"
+        if fs.is_file(path.join(root, p)) { mod_files.push(p) }
+    }
+    mut mod_ok_total = 0
+    mut model_lines = 0
+    for m in ["rand", "stats", "linalg", "fft"] {
+        let o = path.join(out, m)
+        fs.create_dir(o)?
+        let mc = path.join(root, f"tests/math/{m}.c")
+        let mc_text = fs.read_text(mc)?
+        let fl = match mc_text.find('\n') { Some(i) => mc_text[..i], None => mc_text }
+        mut r2c_args: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/rush2c.rush", path.join(o, "module.c")]
+        if fl.starts_with("// roots: ") {
+            for w in fl[10..].split_whitespace() {
+                r2c_args.push("--root"); r2c_args.push(w)
+            }
+        }
+        for mf in mod_files { r2c_args.push(mf) }
+        let log_p = path.join(o, "log.txt")
+        let tr = proc.run(rush, r2c_args, dir: root, check: false)?
+        fs.write_text(log_p, tr.stdout + tr.stderr)?
+        if tr.status != 0 { fail_msg(f"{m} does not build", log_p)? }
+        let cr = proc.run("clang", ["-O2", "-Wno-everything", f"-I{o}", "-Itools", mc, "-o", path.join(o, m)], dir: root, check: false)?
+        fs.write_text(log_p, cr.stdout + cr.stderr)?
+        if cr.status != 0 { fail_msg(f"{m} does not build", log_p)? }
+        let rr = proc.run(path.join(o, m), [], dir: root, check: false)?
+        let rout = rr.stdout + rr.stderr
+        fs.write_text(path.join(o, "out.txt"), rout)?
+        if rr.status != 0 { fail_msg(m, path.join(o, "out.txt"))? }
+        mod_ok_total += count_ok(rout)
+
+        let same_p = f"tests/math/same_{m}.rush"
+        mut s_args: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/rush2c.rush", path.join(o, "same.c"), "--root", "numbers", same_p]
+        for mf in mod_files { s_args.push(mf) }
+        let sr = proc.run(rush, s_args, dir: root, check: false)?
+        fs.write_text(log_p, sr.stdout + sr.stderr)?
+        if sr.status != 0 { fail_msg(f"same_{m} does not build", log_p)? }
+        let nc = proc.run("clang", ["-O1", "-Wno-everything", f"-I{o}", "-Itools", "tests/math/numbers.c", "-o", path.join(o, "numbers")], dir: root, check: false)?
+        fs.write_text(log_p, nc.stdout + nc.stderr)?
+        if nc.status != 0 { fail_msg(f"same_{m} does not build", log_p)? }
+        let nr = proc.run(path.join(o, "numbers"), [], dir: root, check: false)?
+        let mr = proc.run(rush, cat_args(allow, ["tests/math/onmodel.rush", "numbers", same_p]), dir: root, check: false)?
+        if nr.status != 0 || mr.status != 0 {
+            fs.write_text(path.join(o, "model.txt"), mr.stdout + mr.stderr)?
+            fail_msg(f"numbers of {m}", path.join(o, "model.txt"))?
+        }
+        if nr.stdout != mr.stdout {
+            fs.write_text(log_p, "differs from model\n")?
+            fail_msg(f"{m}: source and translation differ", log_p)?
+        }
+        model_lines += nr.stdout.split('\n').count() - 1
+    }
+
+    let full = !(env.get("FULL") ?? "").is_empty()
+    let step = if full { "1" } else { "30011" }
+    let pairs = if full { "400" } else { "1" }
+    let points = if full { "200" } else { "6" }
+
+    let r_f32 = proc.run(path.join(out, "f32_all"), [step], dir: root, check: false)?
+    fs.write_text(path.join(out, "f32.txt"), r_f32.stdout + r_f32.stderr)?
+    if r_f32.status != 0 { fail_msg("f32", path.join(out, "f32.txt"))? }
+    let r_f32z = proc.run(path.join(out, "f32_all"), [f"z{step}"], dir: root, check: false)?
+    fs.write_text(path.join(out, "f32z.txt"), r_f32z.stdout + r_f32z.stderr)?
+    if r_f32z.status != 0 { fail_msg("f32 without subnormal numbers", path.join(out, "f32z.txt"))? }
+    let r_p = proc.run(path.join(out, "f32_two"), [pairs], dir: root, check: false)?
+    fs.write_text(path.join(out, "pairs.txt"), r_p.stdout + r_p.stderr)?
+    let r_pz = proc.run(path.join(out, "f32_two"), [f"z{pairs}"], dir: root, check: false)?
+    if r_p.status != 0 || r_pz.status != 0 { fail_msg("f32, two arguments", path.join(out, "pairs.txt"))? }
+
+    let vec_p = path.join(out, "vectors.txt")
+    let vr = proc.run(rush, cat_args(allow, ["tests/math/vectors.rush", vec_p]), dir: root, check: false)?
+    if vr.status != 0 { fail_msg("exact values", "")? }
+    let r_f64 = proc.run(path.join(out, "f64_all"), [vec_p], dir: root, check: false)?
+    fs.write_text(path.join(out, "f64.txt"), r_f64.stdout + r_f64.stderr)?
+    if r_f64.status != 0 { fail_msg("f64", path.join(out, "f64.txt"))? }
+
+    let r_dump = proc.run(path.join(out, "dump"), [points], dir: root, check: false)?
+    fs.write_text(path.join(out, "dump.txt"), r_dump.stdout)?
+    let dump_lines = r_dump.stdout.trim_end().split('\n')
+
+    let tex = spawn proc.run(rush, cat_args(allow, ["tests/math/onmodel.rush", "examples"]), dir: root, check: false)
+    let tcv = spawn proc.run(rush, cat_args(allow, ["tests/math/onmodel.rush", "run", "tests/math/curves.rush"]), dir: root, check: false)
+    let r_ex = tex.join()?
+    let r_cv = tcv.join()?
+    fs.write_text(path.join(out, "examples.txt"), r_ex.stdout + r_ex.stderr)?
+    fs.write_text(path.join(out, "curves.txt"), r_cv.stdout + r_cv.stderr)?
+    if r_ex.status != 0 { fail_msg("examples", path.join(out, "examples.txt"))? }
+    if r_cv.status != 0 || !last_line(r_cv.stdout + r_cv.stderr).contains("groups right") {
+        fail_msg("curves, integrals and searches", path.join(out, "curves.txt"))?
+    }
+
+    let sm_log = path.join(out, "log.txt")
+    let sm_tr = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/rush2c.rush", path.join(out, "same.c"), "--root", "numbers", "tests/math/same_math.rush", "std/math.rush", "std/rand.rush"], dir: root, check: false)?
+    fs.write_text(sm_log, sm_tr.stdout + sm_tr.stderr)?
+    if sm_tr.status != 0 { fail_msg("same_math does not build", sm_log)? }
+    let sm_c = proc.run("clang", ["-O1", "-Wno-everything", f"-I{out}", "-Itools", "tests/math/numbers.c", "-o", path.join(out, "numbers")], dir: root, check: false)?
+    fs.write_text(sm_log, sm_c.stdout + sm_c.stderr)?
+    if sm_c.status != 0 { fail_msg("same_math does not build", sm_log)? }
+    let sm_r = proc.run(path.join(out, "numbers"), [], dir: root, check: false)?
+    let sm_m = proc.run(rush, cat_args(allow, ["tests/math/onmodel.rush", "numbers", "tests/math/same_math.rush"]), dir: root, check: false)?
+    if sm_r.stdout != sm_m.stdout { fail_msg("math: source and translation differ", sm_log)? }
+    model_lines += sm_r.stdout.split('\n').count() - 1
+
+    mut d0 = List<String>()
+    mut d1 = List<String>()
+    for i in 0..dump_lines.len() {
+        if i % 2 == 0 { d0.push(dump_lines[i]) } else { d1.push(dump_lines[i]) }
+    }
+    let d0_p = path.join(out, "dump0.txt")
+    let d1_p = path.join(out, "dump1.txt")
+    fs.write_text(d0_p, d0.join("\n") + "\n")?
+    fs.write_text(d1_p, d1.join("\n") + "\n")?
+    let tc0 = spawn proc.run(rush, cat_args(allow, ["tests/math/onmodel.rush", "compare", d0_p]), dir: root, check: false)
+    let tc1 = spawn proc.run(rush, cat_args(allow, ["tests/math/onmodel.rush", "compare", d1_p]), dir: root, check: false)
+    let rc0 = tc0.join()?
+    let rc1 = tc1.join()?
+    fs.write_text(path.join(out, "compare0.txt"), rc0.stdout + rc0.stderr)?
+    fs.write_text(path.join(out, "compare1.txt"), rc1.stdout + rc1.stderr)?
+    if rc0.status != 0 { fail_msg("source and translation differ", path.join(out, "compare0.txt"))? }
+    if rc1.status != 0 { fail_msg("source and translation differ", path.join(out, "compare1.txt"))? }
+
+    let fn_ok = count_ok(r_f32.stdout) + count_ok(r_p.stdout) + count_ok(r_f64.stdout)
+    let total_res = dump_lines.len() + model_lines
+    print(f"math: {fn_ok} functions right (f32 and f64, one number and lanes, with and without subnormal numbers), {mod_ok_total} tests of random numbers, statistics, matrices and transforms, {last_line(r_cv.stdout + r_cv.stderr)} of curves, integrals and searches, {last_line(r_ex.stdout + r_ex.stderr)}, {total_res} results equal on the reference model")
+    if (env.get("KEEP") ?? "").is_empty() && !full { _ = fs.remove(out, all: true) }
+}

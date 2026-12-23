@@ -1,0 +1,1302 @@
+//! Development aid: what RIR operations give, computed with exact integers, dyadic rationals, and 128-bit vectors.
+//!
+//! A third opinion beside compiler/interp.r and clang. Integers are signed 64-bit values masked to their type width,
+//! floating point numbers are bit patterns, vectors are V128 (two u64 halves). docs/ir.md is the authority.
+
+// ---- 128-bit vector representation ----------------------------------------------------------------------------------
+struct V128 {
+    lo: u64,
+    hi: u64,
+}
+
+impl V128 {
+    fn zero() -> V128 { V128(lo: 0, hi: 0) }
+    fn from_u64(x: u64) -> V128 { V128(lo: x, hi: 0) }
+    fn from_parts(lo: u64, hi: u64) -> V128 { V128(lo: lo, hi: hi) }
+
+    fn bit_and(self, o: V128) -> V128 { V128(lo: self.lo & o.lo, hi: self.hi & o.hi) }
+    fn bit_or(self, o: V128) -> V128 { V128(lo: self.lo | o.lo, hi: self.hi | o.hi) }
+    fn bit_xor(self, o: V128) -> V128 { V128(lo: self.lo ^ o.lo, hi: self.hi ^ o.hi) }
+    fn bit_not(self) -> V128 { V128(lo: ~self.lo, hi: ~self.hi) }
+
+    fn lane_u(self, idx: int, w: int) -> u64 {
+        let bit_off = idx * w
+        let half = if bit_off < 64 { self.lo } else { self.hi }
+        let sh = bit_off % 64
+        let mask: u64 = if w == 64 { u64.MAX } else { (u64(1) << w) - 1 }
+        (half >> sh) & mask
+    }
+
+    fn lane_s(self, idx: int, w: int) -> int {
+        let u = self.lane_u(idx, w)
+        signed_bits(u, w)
+    }
+
+    fn set_lane_u(mut self, idx: int, w: int, val: u64) {
+        let bit_off = idx * w
+        let sh = bit_off % 64
+        let mask: u64 = if w == 64 { u64.MAX } else { (u64(1) << w) - 1 }
+        let cleared = ~(mask << sh)
+        let placed = (val & mask) << sh
+        if bit_off < 64 {
+            self.lo = (self.lo & cleared) | placed
+        } else {
+            self.hi = (self.hi & cleared) | placed
+        }
+    }
+
+    fn byte_at(self, idx: int) -> u8 {
+        if idx < 0 || idx >= 16 { return 0 }
+        u8(self.lane_u(idx, 8))
+    }
+
+    fn to_hex(self) -> String {
+        f"{self.hi:016x}{self.lo:016x}"
+    }
+}
+
+fn lanes_s(x: V128, w: int) -> List<int> {
+    let n = 128 / w
+    mut out = List<int>()
+    for i in 0..n { out.push(x.lane_s(i, w)) }
+    out
+}
+
+fn lanes_u(x: V128, w: int) -> List<u64> {
+    let n = 128 / w
+    mut out = List<u64>()
+    for i in 0..n { out.push(x.lane_u(i, w)) }
+    out
+}
+
+fn join_u(xs: [u64], w: int) -> V128 {
+    mut r = V128.zero()
+    for (i, v) in xs.enumerate() {
+        r.set_lane_u(i, w, v)
+    }
+    r
+}
+
+fn join_s(xs: [int], w: int) -> V128 {
+    mut r = V128.zero()
+    for (i, v) in xs.enumerate() {
+        r.set_lane_u(i, w, unsigned_bits(v, w))
+    }
+    r
+}
+
+// ---- Arbitrary-precision unsigned integers (base 2^32 limbs, little-endian) -----------------------------------------
+const LIMB_MASK: u64 = 0xffffffff
+
+struct BigU {
+    limbs: List<u64>,
+}
+
+impl BigU {
+    fn zero() -> BigU { BigU(limbs: []) }
+
+    fn from_u64(x: u64) -> BigU {
+        if x == 0 { return BigU.zero() }
+        let lo = x & LIMB_MASK
+        let hi = x >> 32
+        if hi == 0 { BigU(limbs: [lo]) } else { BigU(limbs: [lo, hi]) }
+    }
+
+    fn from_int(x: int) -> BigU {
+        if x <= 0 { return BigU.zero() }
+        BigU.from_u64(u64.from_bits(x))
+    }
+
+    fn is_zero(self) -> bool { self.limbs.is_empty() }
+
+    fn trim(mut self) {
+        while !self.limbs.is_empty() && self.limbs[self.limbs.len() - 1] == 0 {
+            let _ = self.limbs.pop()
+        }
+    }
+
+    fn bit_len(self) -> int {
+        if self.limbs.is_empty() { return 0 }
+        let top = self.limbs[self.limbs.len() - 1]
+        (self.limbs.len() - 1) * 32 + (64 - top.leading_zeros())
+    }
+
+    fn cmp(self, o: BigU) -> int {
+        if self.limbs.len() != o.limbs.len() {
+            return if self.limbs.len() < o.limbs.len() { -1 } else { 1 }
+        }
+        mut i = self.limbs.len() - 1
+        while i >= 0 {
+            if self.limbs[i] != o.limbs[i] {
+                return if self.limbs[i] < o.limbs[i] { -1 } else { 1 }
+            }
+            i -= 1
+        }
+        0
+    }
+
+    fn bit_at(self, idx: int) -> u64 {
+        if idx < 0 { return 0 }
+        let li = idx / 32
+        if li >= self.limbs.len() { return 0 }
+        (self.limbs[li] >> (idx % 32)) & 1
+    }
+
+    fn any_below(self, count: int) -> bool {
+        if count <= 0 { return false }
+        let full = count / 32
+        let rem = count % 32
+        let lim = full.min(self.limbs.len())
+        for i in 0..lim {
+            if self.limbs[i] != 0 { return true }
+        }
+        if full < self.limbs.len() && rem > 0 {
+            let mask = (u64(1) << rem) - 1
+            if (self.limbs[full] & mask) != 0 { return true }
+        }
+        false
+    }
+
+    fn shl(self, n: int) -> BigU {
+        if self.is_zero() || n <= 0 { return self }
+        let words = n / 32
+        let bits = n % 32
+        mut out = List<u64>()
+        for _ in 0..words { out.push(0) }
+        if bits == 0 {
+            for x in self.limbs { out.push(x) }
+            return BigU(limbs: out)
+        }
+        mut carry: u64 = 0
+        for x in self.limbs {
+            let shifted = (x << bits) | carry
+            out.push(shifted & LIMB_MASK)
+            carry = shifted >> 32
+        }
+        if carry != 0 { out.push(carry) }
+        mut r = BigU(limbs: out)
+        r.trim()
+        r
+    }
+
+    fn shr(self, n: int) -> BigU {
+        if self.is_zero() || n <= 0 { return self }
+        let words = n / 32
+        if words >= self.limbs.len() { return BigU.zero() }
+        let bits = n % 32
+        mut out = List<u64>()
+        if bits == 0 {
+            for i in words..self.limbs.len() { out.push(self.limbs[i]) }
+            return BigU(limbs: out)
+        }
+        for i in words..self.limbs.len() {
+            let lo = self.limbs[i] >> bits
+            let hi = if i + 1 < self.limbs.len() {
+                (self.limbs[i + 1] << (32 - bits)) & LIMB_MASK
+            } else {
+                0
+            }
+            out.push(lo | hi)
+        }
+        mut r = BigU(limbs: out)
+        r.trim()
+        r
+    }
+
+    fn add(self, o: BigU) -> BigU {
+        let n = self.limbs.len().max(o.limbs.len())
+        mut out = List<u64>()
+        mut carry: u64 = 0
+        for i in 0..n {
+            let a = if i < self.limbs.len() { self.limbs[i] } else { 0 }
+            let b = if i < o.limbs.len() { o.limbs[i] } else { 0 }
+            let s = a + b + carry
+            out.push(s & LIMB_MASK)
+            carry = s >> 32
+        }
+        if carry != 0 { out.push(carry) }
+        mut r = BigU(limbs: out)
+        r.trim()
+        r
+    }
+
+    /// Requires self >= o
+    fn sub(self, o: BigU) -> BigU {
+        mut out = List<u64>()
+        mut borrow: u64 = 0
+        for i in 0..self.limbs.len() {
+            let a = self.limbs[i]
+            let b = if i < o.limbs.len() { o.limbs[i] } else { 0 }
+            let diff = a -% b -% borrow
+            out.push(diff & LIMB_MASK)
+            borrow = if a < b + borrow { 1 } else { 0 }
+        }
+        mut r = BigU(limbs: out)
+        r.trim()
+        r
+    }
+
+    fn mul(self, o: BigU) -> BigU {
+        if self.is_zero() || o.is_zero() { return BigU.zero() }
+        let n = self.limbs.len() + o.limbs.len()
+        mut out = List<u64>()
+        for _ in 0..n { out.push(0) }
+        for i in 0..self.limbs.len() {
+            mut carry: u64 = 0
+            let ai = self.limbs[i]
+            for j in 0..o.limbs.len() {
+                let prod = ai * o.limbs[j] + out[i + j] + carry
+                out[i + j] = prod & LIMB_MASK
+                carry = prod >> 32
+            }
+            mut k = i + o.limbs.len()
+            while carry != 0 {
+                let s = out[k] + carry
+                out[k] = s & LIMB_MASK
+                carry = s >> 32
+                k += 1
+            }
+        }
+        mut r = BigU(limbs: out)
+        r.trim()
+        r
+    }
+
+    fn to_u64_saturating(self) -> u64 {
+        if self.limbs.is_empty() { return 0 }
+        if self.limbs.len() > 2 { return u64.MAX }
+        let lo = self.limbs[0]
+        let hi = if self.limbs.len() > 1 { self.limbs[1] } else { 0 }
+        lo | (hi << 32)
+    }
+
+    fn to_u64_low(self) -> u64 {
+        if self.limbs.is_empty() { return 0 }
+        let lo = self.limbs[0]
+        let hi = if self.limbs.len() > 1 { self.limbs[1] } else { 0 }
+        lo | (hi << 32)
+    }
+}
+
+/// Binary long division: returns (quotient, remainder_is_nonzero)
+fn big_divmod_flag(num: BigU, den: BigU) -> (BigU, bool) {
+    let nb = num.bit_len()
+    let db = den.bit_len()
+    if nb < db { return (BigU.zero(), !num.is_zero()) }
+    mut q = BigU.zero()
+    mut r = num
+    let mut_shift_start = nb - db
+    mut sh = mut_shift_start
+    while sh >= 0 {
+        let d = den.shl(sh)
+        if r.cmp(d) >= 0 {
+            r = r.sub(d)
+            q = q.add(BigU.from_u64(1).shl(sh))
+        }
+        sh -= 1
+    }
+    (q, !r.is_zero())
+}
+
+/// Integer square root via binary restoring algorithm: returns (floor(sqrt(n)), is_exact)
+fn big_isqrt(n: BigU) -> (BigU, bool) {
+    if n.is_zero() { return (BigU.zero(), true) }
+    mut bit_pos = ((n.bit_len() - 1) / 2) * 2
+    mut res = BigU.zero()
+    mut rem = n
+    while bit_pos >= 0 {
+        let trial = res.add(BigU.from_u64(1).shl(bit_pos))
+        if rem.cmp(trial) >= 0 {
+            rem = rem.sub(trial)
+            res = res.shr(1).add(BigU.from_u64(1).shl(bit_pos))
+        } else {
+            res = res.shr(1)
+        }
+        bit_pos -= 2
+    }
+    (res, rem.is_zero())
+}
+
+// ---- Exact widths and bit helpers -----------------------------------------------------------------------------------
+fn bits_of(ty: str) -> int {
+    if ty == "i32" || ty == "f32" { 32 } else { 64 }
+}
+
+fn lane_of(shape: str) -> int {
+    match shape {
+        "16b" => 8,
+        "8h" => 16,
+        "4s" => 32,
+        _ => 64,
+    }
+}
+
+fn fmt_exp_frac(ty: str) -> (int, int) {
+    match ty {
+        "f64" => (11, 52),
+        "f32" => (8, 23),
+        "f16" => (5, 10),
+        _ => (8, 7), // bf16
+    }
+}
+
+fn nan_bits(ty: str) -> u64 {
+    match ty {
+        "f64" => 0x7ff8000000000000,
+        "f32" => 0x7fc00000,
+        "f16" => 0x7e00,
+        _ => 0x7fc0, // bf16
+    }
+}
+
+fn unsigned_bits(x: int, bits: int) -> u64 {
+    let u = u64.from_bits(x)
+    if bits >= 64 { return u }
+    u & ((u64(1) << bits) - 1)
+}
+
+fn signed_bits(x: u64, bits: int) -> int {
+    if bits >= 64 { return int.from_bits(x) }
+    let mask = (u64(1) << bits) - 1
+    let v = x & mask
+    let sign_bit = u64(1) << (bits - 1)
+    if (v & sign_bit) != 0 {
+        return int.from_bits(v | ~mask)
+    }
+    int.from_bits(v)
+}
+
+fn signed(x: int, bits: int) -> int {
+    signed_bits(u64.from_bits(x), bits)
+}
+
+fn unsigned(x: int, bits: int) -> u64 {
+    unsigned_bits(x, bits)
+}
+
+fn u64_mul_hi(a: u64, b: u64) -> u64 {
+    let a0 = a & LIMB_MASK
+    let a1 = a >> 32
+    let b0 = b & LIMB_MASK
+    let b1 = b >> 32
+    let p0 = a0 * b0
+    let p1 = a0 * b1
+    let p2 = a1 * b0
+    let p3 = a1 * b1
+    let mid = (p0 >> 32) + (p1 & LIMB_MASK) + (p2 & LIMB_MASK)
+    p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32)
+}
+
+fn i64_mul_hi(a: int, b: int) -> int {
+    let ua = u64.from_bits(a)
+    let ub = u64.from_bits(b)
+    mut hi = u64_mul_hi(ua, ub)
+    if a < 0 { hi = hi -% ub }
+    if b < 0 { hi = hi -% ua }
+    int.from_bits(hi)
+}
+
+fn u64_mul_wide(a: u64, b: u64) -> (u64, u64) {
+    (a *% b, u64_mul_hi(a, b))
+}
+
+// ---- Integers -------------------------------------------------------------------------------------------------------
+fn sdiv_trunc(a: int, b: int, w: int) -> int {
+    if b == 0 { return 0 }
+    let ua = if a < 0 { 0 -% u64.from_bits(a) } else { u64.from_bits(a) }
+    let ub = if b < 0 { 0 -% u64.from_bits(b) } else { u64.from_bits(b) }
+    let q = ua / ub
+    let neg = (a < 0) != (b < 0)
+    signed_bits(if neg { 0 -% q } else { q }, w)
+}
+
+fn integer(op: str, ty: str, a_in: int, b_in: int = 0) -> int {
+    let w = bits_of(ty)
+    let a = signed(a_in, w)
+    let b = signed(b_in, w)
+    let ua = unsigned(a, w)
+    let ub = unsigned(b, w)
+    let n = int(ub % u64(w))
+    let r: u64 = match op {
+        "add" => ua +% ub,
+        "sub" => ua -% ub,
+        "mul" => ua *% ub,
+        "and" => ua & ub,
+        "or" => ua | ub,
+        "xor" => ua ^ ub,
+        "shl" => ua << n,
+        "shr" => ua >> n,
+        "sar" => u64.from_bits(a >> n),
+        "ror" => if n == 0 { ua } else { (ua >> n) | (ua << (w - n)) },
+        "sdiv" => u64.from_bits(sdiv_trunc(a, b, w)),
+        "srem" => {
+            if b == 0 { ua } else {
+                let q = sdiv_trunc(a, b, w)
+                ua -% (ub *% u64.from_bits(q))
+            }
+        }
+        "udiv" => if ub == 0 { 0 } else { ua / ub },
+        "urem" => if ub == 0 { ua } else { ua % ub },
+        "smulh" => {
+            if w == 32 {
+                u64.from_bits((a * b) >> 32)
+            } else {
+                u64.from_bits(i64_mul_hi(a, b))
+            }
+        }
+        "umulh" => {
+            if w == 32 {
+                (ua * ub) >> 32
+            } else {
+                u64_mul_hi(ua, ub)
+            }
+        }
+        "smin" => u64.from_bits(if a < b { a } else { b }),
+        "smax" => u64.from_bits(if a > b { a } else { b }),
+        "umin" => if ua < ub { ua } else { ub },
+        "umax" => if ua > ub { ua } else { ub },
+        "neg" => 0 -% ua,
+        "not" => ~ua,
+        "abs" => if a < 0 { 0 -% ua } else { ua },
+        "clz" => {
+            if w == 32 { u64(u32.wrapping(ua).leading_zeros()) } else { u64(ua.leading_zeros()) }
+        }
+        "ctz" => {
+            if w == 32 { u64(u32.wrapping(ua).trailing_zeros()) } else { u64(ua.trailing_zeros()) }
+        }
+        "popcnt" => u64(ua.count_ones()),
+        "bswap" => {
+            if w == 32 { u64(u32.wrapping(ua).swap_bytes()) } else { ua.swap_bytes() }
+        }
+        "rbit" => {
+            if w == 32 { u64(u32.wrapping(ua).reverse_bits()) } else { ua.reverse_bits() }
+        }
+        "sext8" => u64.from_bits(signed_bits(ua, 8)),
+        "sext16" => u64.from_bits(signed_bits(ua, 16)),
+        "zext8" => ua & 255,
+        "zext16" => ua & 65535,
+        "sext" => u64.from_bits(signed(a_in, 32)),
+        "zext" => unsigned(a_in, 32),
+        "trunc" => u64.from_bits(a_in),
+        _ => panic(f"unknown integer op {op}"),
+    }
+    signed_bits(r, w)
+}
+
+fn checked(op: str, ty: str, a_in: int, b_in: int) -> int? {
+    let w = bits_of(ty)
+    let is_u = op.starts_with("u")
+    let kind = op[1..4]
+    if is_u {
+        let ua = unsigned(a_in, w)
+        let ub = unsigned(b_in, w)
+        let hi: u64 = if w == 32 { 0xffffffff } else { u64.MAX }
+        if kind == "add" {
+            let r = ua +% ub
+            if r < ua || r > hi { return None }
+            return Some(signed_bits(r, w))
+        }
+        if kind == "sub" {
+            if ua < ub { return None }
+            return Some(signed_bits(ua - ub, w))
+        }
+        // umult
+        if w == 32 {
+            let r = ua * ub
+            if r > hi { return None }
+            return Some(signed_bits(r, 32))
+        }
+        let (lo, mh) = u64_mul_wide(ua, ub)
+        if mh != 0 { return None }
+        return Some(int.from_bits(lo))
+    }
+    let a = signed(a_in, w)
+    let b = signed(b_in, w)
+    if w == 32 {
+        let low = -(1 << 31)
+        let high = (1 << 31) - 1
+        let r = match kind {
+            "add" => a + b,
+            "sub" => a - b,
+            _ => a * b,
+        }
+        if r < low || r > high { return None }
+        return Some(signed(r, 32))
+    }
+    // i64 signed
+    if kind == "add" {
+        let r = u64.from_bits(a) +% u64.from_bits(b)
+        let sr = int.from_bits(r)
+        if (b > 0 && sr < a) || (b < 0 && sr > a) { return None }
+        return Some(sr)
+    }
+    if kind == "sub" {
+        let r = u64.from_bits(a) -% u64.from_bits(b)
+        let sr = int.from_bits(r)
+        if (b > 0 && sr > a) || (b < 0 && sr < a) { return None }
+        return Some(sr)
+    }
+    // smult i64
+    if a == 0 || b == 0 { return Some(0) }
+    if (a == int.MIN && b == -1) || (b == int.MIN && a == -1) { return None }
+    let r = u64.from_bits(a) *% u64.from_bits(b)
+    let sr = int.from_bits(r)
+    if sr / b != a { return None }
+    Some(sr)
+}
+
+fn icmp(cond_in: str, ty: str, a_in: int, b_in: int) -> int {
+    let w = bits_of(ty)
+    let is_u = cond_in.starts_with("u")
+    let cond = if is_u { cond_in[1..] } else { cond_in }
+    let ok = if is_u {
+        let a = unsigned(a_in, w)
+        let b = unsigned(b_in, w)
+        match cond {
+            "eq" => a == b, "ne" => a != b, "lt" => a < b, "le" => a <= b, "gt" => a > b, _ => a >= b,
+        }
+    } else {
+        let a = signed(a_in, w)
+        let b = signed(b_in, w)
+        match cond {
+            "eq" => a == b, "ne" => a != b, "lt" => a < b, "le" => a <= b, "gt" => a > b, _ => a >= b,
+        }
+    }
+    if ok { 1 } else { 0 }
+}
+
+// ---- Exact floating point (dyadic rationals: (-1)^sign * mant * 2^exp) ---------------------------------------------
+enum FKind { Nan, Inf, Num }
+
+struct FVal {
+    kind: FKind,
+    sign: int,
+    mant: BigU,
+    exp: int,
+}
+
+fn unpack(ty: str, x: u64) -> FVal {
+    let (e, f) = fmt_exp_frac(ty)
+    let sign = int((x >> (e + f)) & 1)
+    let ex = int((x >> f) & ((u64(1) << e) - 1))
+    let fr = x & ((u64(1) << f) - 1)
+    if ex == (1 << e) - 1 {
+        let k = if fr != 0 { FKind.Nan } else { FKind.Inf }
+        return FVal(kind: k, sign: sign, mant: BigU.zero(), exp: 0)
+    }
+    let bias = (1 << (e - 1)) - 1
+    let hidden = if ex != 0 { u64(1) << f } else { 0 }
+    let m = BigU.from_u64(fr + hidden)
+    let ev = (if ex > 1 { ex } else { 1 }) - bias - f
+    FVal(kind: FKind.Num, sign: sign, mant: m, exp: ev)
+}
+
+fn infinity(ty: str, sign: int) -> u64 {
+    let (e, f) = fmt_exp_frac(ty)
+    ((u64(sign) << e) | ((u64(1) << e) - 1)) << f
+}
+
+fn zero_bits(ty: str, sign: int) -> u64 {
+    let (e, f) = fmt_exp_frac(ty)
+    u64(sign) << (e + f)
+}
+
+/// Nearest IEEE-754 value, ties to even, for (-1)^sign * mant * 2^exp (with optional sticky bit for exact inexactness)
+fn pack_dyadic(ty: str, sign: int, mant: BigU, exp: int, sticky_in: bool = false) -> u64 {
+    if mant.is_zero() && !sticky_in { return zero_bits(ty, sign) }
+    let (e, f) = fmt_exp_frac(ty)
+    let bias = (1 << (e - 1)) - 1
+    // Normalized binary exponent of MSB: bit_len - 1 + exp
+    let top_exp = mant.bit_len() - 1 + exp
+    let min_exp = 1 - bias
+    let target_exp = if top_exp > min_exp { top_exp } else { min_exp }
+    let lsb_exp = target_exp - f
+    mut m = mant
+    mut round_up = false
+    if exp >= lsb_exp {
+        m = mant.shl(exp - lsb_exp)
+        // sticky_in represents an infinitesimally small positive tail strictly < 0.5 ulp
+    } else {
+        let drop = lsb_exp - exp
+        m = mant.shr(drop)
+        let half = mant.bit_at(drop - 1)
+        let below = mant.any_below(drop - 1) || sticky_in
+        let lsb = m.bit_at(0)
+        if half == 1 && (below || lsb == 1) {
+            round_up = true
+        }
+    }
+    if round_up { m = m.add(BigU.from_u64(1)) }
+    let r = m.to_u64_low() + (u64(target_exp + bias - 1) << f)
+    if r >= (((u64(1) << e) - 1) << f) {
+        return infinity(ty, sign)
+    }
+    (u64(sign) << (e + f)) | r
+}
+
+fn convert(to: str, ty: str, x: u64) -> u64 {
+    let v = unpack(ty, x)
+    match v.kind {
+        FKind.Nan => nan_bits(to),
+        FKind.Inf => infinity(to, v.sign),
+        FKind.Num => pack_dyadic(to, v.sign, v.mant, v.exp, false),
+    }
+}
+
+fn negate(ty: str, x: u64) -> u64 {
+    x ^ zero_bits(ty, 1)
+}
+
+fn fma_exact(ty: str, a: u64, b: u64, c: u64) -> u64 {
+    let va = unpack(ty, a)
+    let vb = unpack(ty, b)
+    let vc = unpack(ty, c)
+    let any_nan = match va.kind { FKind.Nan => true, _ => false }
+        || match vb.kind { FKind.Nan => true, _ => false }
+        || match vc.kind { FKind.Nan => true, _ => false }
+    if any_nan { return nan_bits(ty) }
+    let sp = va.sign ^ vb.sign
+    let a_inf = match va.kind { FKind.Inf => true, _ => false }
+    let b_inf = match vb.kind { FKind.Inf => true, _ => false }
+    let c_inf = match vc.kind { FKind.Inf => true, _ => false }
+    if a_inf || b_inf {
+        if va.mant.is_zero() && !a_inf { return nan_bits(ty) }
+        if vb.mant.is_zero() && !b_inf { return nan_bits(ty) }
+        if c_inf && vc.sign != sp { return nan_bits(ty) }
+        return infinity(ty, sp)
+    }
+    if c_inf { return infinity(ty, vc.sign) }
+    let pm = va.mant.mul(vb.mant)
+    let pe = va.exp + vb.exp
+    if pm.is_zero() && vc.mant.is_zero() {
+        return zero_bits(ty, if sp == vc.sign { sp } else { 0 })
+    }
+    if pm.is_zero() { return pack_dyadic(ty, vc.sign, vc.mant, vc.exp, false) }
+    if vc.mant.is_zero() { return pack_dyadic(ty, sp, pm, pe, false) }
+    let base_exp = pe.min(vc.exp)
+    let ap = pm.shl(pe - base_exp)
+    let cp = vc.mant.shl(vc.exp - base_exp)
+    if sp == vc.sign {
+        return pack_dyadic(ty, sp, ap.add(cp), base_exp, false)
+    }
+    let ord = ap.cmp(cp)
+    if ord == 0 { return zero_bits(ty, 0) }
+    if ord > 0 { return pack_dyadic(ty, sp, ap.sub(cp), base_exp, false) }
+    pack_dyadic(ty, vc.sign, cp.sub(ap), base_exp, false)
+}
+
+fn cmp_finite_mag(a: FVal, b: FVal) -> int {
+    let az = a.mant.is_zero()
+    let bz = b.mant.is_zero()
+    if az && bz { return 0 }
+    if az { return -1 }
+    if bz { return 1 }
+    let ae = a.mant.bit_len() - 1 + a.exp
+    let be = b.mant.bit_len() - 1 + b.exp
+    if ae != be { return if ae < be { -1 } else { 1 } }
+    let base = a.exp.min(b.exp)
+    a.mant.shl(a.exp - base).cmp(b.mant.shl(b.exp - base))
+}
+
+fn cmp_fval(a: FVal, b: FVal) -> int {
+    let a_inf = match a.kind { FKind.Inf => true, _ => false }
+    let b_inf = match b.kind { FKind.Inf => true, _ => false }
+    if a_inf && b_inf {
+        if a.sign == b.sign { return 0 }
+        return if a.sign != 0 { -1 } else { 1 }
+    }
+    if a_inf { return if a.sign != 0 { -1 } else { 1 } }
+    if b_inf { return if b.sign != 0 { 1 } else { -1 } }
+    if a.mant.is_zero() && b.mant.is_zero() { return 0 }
+    if a.sign != b.sign { return if a.sign != 0 { -1 } else { 1 } }
+    let mc = cmp_finite_mag(a, b)
+    if a.sign != 0 { -mc } else { mc }
+}
+
+fn floor_int_dyadic(sign: int, mant: BigU, exp: int) -> (int, BigU) {
+    if mant.is_zero() { return (sign, BigU.zero()) }
+    if exp >= 0 { return (sign, mant.shl(exp)) }
+    let drop = -exp
+    let q = mant.shr(drop)
+    let rem = mant.any_below(drop)
+    if sign == 0 {
+        return (0, q)
+    }
+    if rem {
+        return (1, q.add(BigU.from_u64(1)))
+    }
+    (if q.is_zero() { 1 } else { 1 }, q)
+}
+
+fn floating(op: str, ty: str, a: u64, b: u64 = 0, c: u64 = 0) -> u64 {
+    let one = pack_dyadic(ty, 0, BigU.from_u64(1), 0, false)
+    let va = unpack(ty, a)
+    let vb = unpack(ty, b)
+    let a_nan = match va.kind { FKind.Nan => true, _ => false }
+    let b_nan = match vb.kind { FKind.Nan => true, _ => false }
+    let a_inf = match va.kind { FKind.Inf => true, _ => false }
+    let b_inf = match vb.kind { FKind.Inf => true, _ => false }
+    match op {
+        "fadd" => fma_exact(ty, a, one, b),
+        "fsub" => fma_exact(ty, a, one, negate(ty, b)),
+        "fmul" => fma_exact(ty, a, b, zero_bits(ty, va.sign ^ vb.sign)),
+        "fma" => fma_exact(ty, a, b, c),
+        "fms" => fma_exact(ty, a, b, negate(ty, c)),
+        "fnma" => fma_exact(ty, negate(ty, a), b, c),
+        "fneg" => negate(ty, a),
+        "fabs" => a & ~zero_bits(ty, 1),
+        "fmin" | "fmax" => {
+            if a_nan { return b }
+            if b_nan { return a }
+            mut cmp = cmp_fval(va, vb)
+            if cmp == 0 {
+                // -0 < +0 for fmin/fmax
+                if va.sign != vb.sign {
+                    cmp = if va.sign != 0 { -1 } else { 1 }
+                }
+            }
+            if op == "fmin" { if cmp <= 0 { a } else { b } } else { if cmp >= 0 { a } else { b } }
+        }
+        "fdiv" => {
+            if a_nan || b_nan || (a_inf && b_inf) || (!a_inf && !b_inf && va.mant.is_zero() && vb.mant.is_zero()) {
+                return nan_bits(ty)
+            }
+            let s = va.sign ^ vb.sign
+            if a_inf || (!b_inf && vb.mant.is_zero()) { return infinity(ty, s) }
+            if b_inf || va.mant.is_zero() { return zero_bits(ty, s) }
+            let (_, f) = fmt_exp_frac(ty)
+            let prec = f + 8
+            let shift = (vb.mant.bit_len() - va.mant.bit_len() + prec).max(0)
+            let num = va.mant.shl(shift)
+            let (q, rem) = big_divmod_flag(num, vb.mant)
+            pack_dyadic(ty, s, q, va.exp - vb.exp - shift, rem)
+        }
+        "fsqrt" => {
+            if a_nan { return nan_bits(ty) }
+            if !a_inf && va.mant.is_zero() { return a }
+            if va.sign != 0 { return nan_bits(ty) }
+            if a_inf { return a }
+            let (_, f) = fmt_exp_frac(ty)
+            // Shift so exponent is even and mantissa has plenty of bits for exact rounding
+            mut k = (2 * (f + 8) - va.mant.bit_len()).max(0)
+            if (va.exp - k) % 2 != 0 { k += 1 }
+            let scaled = va.mant.shl(k)
+            let (r, exact) = big_isqrt(scaled)
+            pack_dyadic(ty, 0, r, (va.exp - k) / 2, !exact)
+        }
+        "ffloor" | "fceil" | "ftrunc" | "fround" => {
+            if a_nan { return nan_bits(ty) }
+            if a_inf || va.mant.is_zero() || va.exp >= 0 { return a }
+            let drop = -va.exp
+            let q = va.mant.shr(drop)
+            let rem = va.mant.any_below(drop)
+            let res_m = if op == "ffloor" {
+                if va.sign != 0 && rem { q.add(BigU.from_u64(1)) } else { q }
+            } else if op == "fceil" {
+                if va.sign == 0 && rem { q.add(BigU.from_u64(1)) } else { q }
+            } else if op == "ftrunc" {
+                q
+            } else {
+                // Python round(va): nearest, ties to even
+                let half = va.mant.bit_at(drop - 1)
+                let below = va.mant.any_below(drop - 1)
+                let lsb = q.bit_at(0)
+                if half == 1 && (below || lsb == 1) { q.add(BigU.from_u64(1)) } else { q }
+            }
+            pack_dyadic(ty, va.sign, res_m, 0, false)
+        }
+        _ => panic(f"unknown float op {op}"),
+    }
+}
+
+fn fcmp(cond: str, ty: str, a: u64, b: u64) -> int {
+    let va = unpack(ty, a)
+    let vb = unpack(ty, b)
+    let a_nan = match va.kind { FKind.Nan => true, _ => false }
+    let b_nan = match vb.kind { FKind.Nan => true, _ => false }
+    if a_nan || b_nan { return if cond == "ne" { 1 } else { 0 } }
+    let c = cmp_fval(va, vb)
+    let ok = match cond {
+        "eq" => c == 0, "ne" => c != 0, "lt" => c < 0, "le" => c <= 0, "gt" => c > 0, _ => c >= 0,
+    }
+    if ok { 1 } else { 0 }
+}
+
+fn from_integer(op: str, to: str, bits: int, a: int) -> u64 {
+    if op.starts_with("u") {
+        return pack_dyadic(to, 0, BigU.from_u64(unsigned(a, bits)), 0, false)
+    }
+    let sa = signed(a, bits)
+    if sa < 0 {
+        let mag = 0 -% u64.from_bits(sa)
+        return pack_dyadic(to, 1, BigU.from_u64(mag), 0, false)
+    }
+    pack_dyadic(to, 0, BigU.from_u64(u64.from_bits(sa)), 0, false)
+}
+
+fn to_integer(op: str, bits: int, ty: str, x: u64) -> int {
+    let v = unpack(ty, x)
+    let is_u = op == "ftoui"
+    let low_u: u64 = if is_u { 0 } else { u64(1) << (bits - 1) }
+    let high_u: u64 = if is_u {
+        if bits == 64 { u64.MAX } else { (u64(1) << bits) - 1 }
+    } else {
+        (u64(1) << (bits - 1)) - 1
+    }
+    match v.kind {
+        FKind.Nan => return 0,
+        FKind.Inf => {
+            if is_u {
+                return if v.sign != 0 { 0 } else { signed_bits(high_u, bits) }
+            }
+            return if v.sign != 0 { signed_bits(low_u, bits) } else { signed_bits(high_u, bits) }
+        }
+        FKind.Num => {}
+    }
+    if v.mant.is_zero() { return 0 }
+    let mag = if v.exp >= 0 { v.mant.shl(v.exp) } else { v.mant.shr(-v.exp) }
+    if is_u {
+        if v.sign != 0 { return 0 }
+        let u = mag.to_u64_saturating().min(high_u)
+        return signed_bits(u, bits)
+    }
+    if v.sign != 0 {
+        if mag.cmp(BigU.from_u64(low_u)) >= 0 {
+            return signed_bits(low_u, bits)
+        }
+        let u = mag.to_u64_low()
+        return signed_bits(0 -% u, bits)
+    }
+    let u = mag.to_u64_saturating().min(high_u)
+    signed_bits(u, bits)
+}
+
+// ---- Vectors --------------------------------------------------------------------------------------------------------
+struct VecRes {
+    vec: V128,
+    scalar: int,
+    saturated: bool,
+}
+
+fn clamp_lane(v: int, w: int, is_signed: bool, mut sat: bool) -> u64 {
+    if is_signed {
+        let low = -(1 << (w - 1))
+        let high = (1 << (w - 1)) - 1
+        if v < low { sat = true; return unsigned_bits(low, w) }
+        if v > high { sat = true; return unsigned_bits(high, w) }
+        return unsigned_bits(v, w)
+    }
+    let high = if w == 64 { int.MAX } else { (1 << w) - 1 }
+    if v < 0 { sat = true; return 0 }
+    if v > high { sat = true; return u64.from_bits(high) }
+    u64.from_bits(v)
+}
+
+fn clamp_add_u64(a: u64, b: u64, is_sub: bool, mut sat: bool) -> u64 {
+    if is_sub {
+        if a < b { sat = true; return 0 }
+        return a - b
+    }
+    let r = a +% b
+    if r < a { sat = true; return u64.MAX }
+    r
+}
+
+fn clamp_add_i64(a: int, b: int, is_sub: bool, mut sat: bool) -> u64 {
+    if is_sub {
+        let r = u64.from_bits(a) -% u64.from_bits(b)
+        let sr = int.from_bits(r)
+        if b > 0 && sr > a { sat = true; return u64.from_bits(int.MIN) }
+        if b < 0 && sr < a { sat = true; return u64.from_bits(int.MAX) }
+        return r
+    }
+    let r = u64.from_bits(a) +% u64.from_bits(b)
+    let sr = int.from_bits(r)
+    if b > 0 && sr < a { sat = true; return u64.from_bits(int.MAX) }
+    if b < 0 && sr > a { sat = true; return u64.from_bits(int.MIN) }
+    r
+}
+
+fn vec_res(v: V128, sat: bool = false) -> VecRes { VecRes(vec: v, scalar: 0, saturated: sat) }
+fn scalar_res(x: int) -> VecRes { VecRes(vec: V128.zero(), scalar: x, saturated: false) }
+
+fn vector_op(op: str, shape: str, a: V128, b: V128, c: V128, imm: int, has_b: bool = true) -> VecRes {
+    let w = lane_of(shape)
+    let n = 128 / w
+    let fty = if w == 32 { "f32" } else { "f64" }
+    mut sat = false
+    let sa = lanes_s(a, w)
+    let sb = lanes_s(b, w)
+    let sc = lanes_s(c, w)
+    let ua = lanes_u(a, w)
+    let ub = lanes_u(b, w)
+    let ones: u64 = if w == 64 { u64.MAX } else { (u64(1) << w) - 1 }
+
+    match op {
+        "vsplat" => {
+            mut out = List<u64>()
+            let v = u64.from_bits(imm)
+            for _ in 0..n { out.push(v) }
+            return vec_res(join_u(out, w))
+        }
+        "vins" => {
+            mut r = a
+            r.set_lane_u(imm, w, b.lo)
+            return vec_res(r)
+        }
+        "vext" => return scalar_res(int.from_bits(a.lane_u(imm, w))),
+        "vand" => return vec_res(a.bit_and(b)),
+        "vor" => return vec_res(a.bit_or(b)),
+        "vxor" => return vec_res(a.bit_xor(b)),
+        "vnot" => return vec_res(a.bit_not()),
+        "vbsl" => return vec_res(a.bit_and(b).bit_or(a.bit_not().bit_and(c))),
+        "vadd" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(ua[i] +% ub[i]) }
+            return vec_res(join_u(out, w))
+        }
+        "vsub" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(ua[i] -% ub[i]) }
+            return vec_res(join_u(out, w))
+        }
+        "vmul" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(ua[i] *% ub[i]) }
+            return vec_res(join_u(out, w))
+        }
+        "vmla" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push((ua[i] *% ub[i]) +% u64.from_bits(sc[i])) }
+            return vec_res(join_u(out, w))
+        }
+        "vsmin" => {
+            mut out = List<int>()
+            for i in 0..n { out.push(if sa[i] < sb[i] { sa[i] } else { sb[i] }) }
+            return vec_res(join_s(out, w))
+        }
+        "vsmax" => {
+            mut out = List<int>()
+            for i in 0..n { out.push(if sa[i] > sb[i] { sa[i] } else { sb[i] }) }
+            return vec_res(join_s(out, w))
+        }
+        "vumin" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(if ua[i] < ub[i] { ua[i] } else { ub[i] }) }
+            return vec_res(join_u(out, w))
+        }
+        "vumax" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(if ua[i] > ub[i] { ua[i] } else { ub[i] }) }
+            return vec_res(join_u(out, w))
+        }
+        "vcmeq" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(if sa[i] == sb[i] { ones } else { 0 }) }
+            return vec_res(join_u(out, w))
+        }
+        "vcmgt" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(if sa[i] > sb[i] { ones } else { 0 }) }
+            return vec_res(join_u(out, w))
+        }
+        "vcmge" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(if sa[i] >= sb[i] { ones } else { 0 }) }
+            return vec_res(join_u(out, w))
+        }
+        "vcmhi" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(if ua[i] > ub[i] { ones } else { 0 }) }
+            return vec_res(join_u(out, w))
+        }
+        "vcmhs" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(if ua[i] >= ub[i] { ones } else { 0 }) }
+            return vec_res(join_u(out, w))
+        }
+        "vsqadd" => {
+            mut out = List<u64>()
+            for i in 0..n {
+                if w == 64 { out.push(clamp_add_i64(sa[i], sb[i], false, mut sat)) }
+                else { out.push(clamp_lane(sa[i] + sb[i], w, true, mut sat)) }
+            }
+            return vec_res(join_u(out, w), sat)
+        }
+        "vsqsub" => {
+            mut out = List<u64>()
+            for i in 0..n {
+                if w == 64 { out.push(clamp_add_i64(sa[i], sb[i], true, mut sat)) }
+                else { out.push(clamp_lane(sa[i] - sb[i], w, true, mut sat)) }
+            }
+            return vec_res(join_u(out, w), sat)
+        }
+        "vuqadd" => {
+            mut out = List<u64>()
+            for i in 0..n {
+                if w == 64 { out.push(clamp_add_u64(ua[i], ub[i], false, mut sat)) }
+                else { out.push(clamp_lane(int(ua[i]) + int(ub[i]), w, false, mut sat)) }
+            }
+            return vec_res(join_u(out, w), sat)
+        }
+        "vuqsub" => {
+            mut out = List<u64>()
+            for i in 0..n {
+                if w == 64 { out.push(clamp_add_u64(ua[i], ub[i], true, mut sat)) }
+                else { out.push(clamp_lane(int(ua[i]) - int(ub[i]), w, false, mut sat)) }
+            }
+            return vec_res(join_u(out, w), sat)
+        }
+        "vshl" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(ua[i] << imm) }
+            return vec_res(join_u(out, w))
+        }
+        "vshr" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(ua[i] >> imm) }
+            return vec_res(join_u(out, w))
+        }
+        "vsar" => {
+            mut out = List<int>()
+            for i in 0..n { out.push(sa[i] >> imm) }
+            return vec_res(join_s(out, w))
+        }
+        "vneg" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(0 -% ua[i]) }
+            return vec_res(join_u(out, w))
+        }
+        "vabs" => {
+            mut out = List<u64>()
+            for i in 0..n {
+                out.push(if sa[i] < 0 { 0 -% u64.from_bits(sa[i]) } else { u64.from_bits(sa[i]) })
+            }
+            return vec_res(join_u(out, w))
+        }
+        "vcnt" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(u64(ua[i].count_ones())) }
+            return vec_res(join_u(out, w))
+        }
+        "vaddv" => {
+            mut s: u64 = 0
+            for x in ua { s = s +% x }
+            return scalar_res(signed_bits(s & ones, w.max(32)))
+        }
+        "vsminv" => {
+            mut m = sa[0]
+            for i in 1..n { if sa[i] < m { m = sa[i] } }
+            return scalar_res(m)
+        }
+        "vsmaxv" => {
+            mut m = sa[0]
+            for i in 1..n { if sa[i] > m { m = sa[i] } }
+            return scalar_res(m)
+        }
+        "vuminv" => {
+            mut m = ua[0]
+            for i in 1..n { if ua[i] < m { m = ua[i] } }
+            return scalar_res(signed_bits(m, 32))
+        }
+        "vumaxv" => {
+            mut m = ua[0]
+            for i in 1..n { if ua[i] > m { m = ua[i] } }
+            return scalar_res(signed_bits(m, 32))
+        }
+        "vtbl" => {
+            mut out = List<u64>()
+            let idx = lanes_u(b, 8)
+            for i in idx {
+                out.push(if i < 16 { a.lane_u(int(i), 8) } else { 0 })
+            }
+            return vec_res(join_u(out, 8))
+        }
+        "vzip1" | "vzip2" | "vuzp1" | "vuzp2" | "vaddp" => {
+            mut both = List<u64>()
+            for x in ua { both.push(x) }
+            for x in ub { both.push(x) }
+            mut out = List<u64>()
+            if op == "vzip1" {
+                for i in 0..n { out.push(both[i / 2 + (i % 2) * n]) }
+            } else if op == "vzip2" {
+                for i in 0..n { out.push(both[n / 2 + i / 2 + (i % 2) * n]) }
+            } else if op == "vuzp1" {
+                for i in 0..n { out.push(both[2 * i]) }
+            } else if op == "vuzp2" {
+                for i in 0..n { out.push(both[2 * i + 1]) }
+            } else {
+                for i in 0..n { out.push(both[2 * i] +% both[2 * i + 1]) }
+            }
+            return vec_res(join_u(out, w))
+        }
+        "vrev" => {
+            let g = imm / w
+            mut out = List<u64>()
+            mut i = 0
+            while i < n {
+                mut k = g - 1
+                while k >= 0 { out.push(ua[i + k]); k -= 1 }
+                i += g
+            }
+            return vec_res(join_u(out, w))
+        }
+        "vextq" => {
+            mut out = List<u64>()
+            for i in 0..16 {
+                let pos = i + imm
+                out.push(if pos < 16 { a.lane_u(pos, 8) } else { b.lane_u(pos - 16, 8) })
+            }
+            return vec_res(join_u(out, 8))
+        }
+        "vsxtl" | "vuxtl" => {
+            let start = imm * n / 2
+            let half = n / 2
+            mut out = List<u64>()
+            for i in 0..half {
+                let v = if op == "vsxtl" { u64.from_bits(sa[start + i]) } else { ua[start + i] }
+                out.push(v)
+            }
+            return vec_res(join_u(out, 2 * w))
+        }
+        "vsmull" | "vumull" => {
+            let start = imm * n / 2
+            let half = n / 2
+            mut out = List<u64>()
+            for i in 0..half {
+                if op == "vsmull" {
+                    out.push(u64.from_bits(sa[start + i] * sb[start + i]))
+                } else {
+                    out.push(ua[start + i] *% ub[start + i])
+                }
+            }
+            return vec_res(join_u(out, 2 * w))
+        }
+        "vsadalp" | "vuadalp" => {
+            let wa = lanes_u(a, 2 * w)
+            mut out = List<u64>()
+            for i in 0..n / 2 {
+                if op == "vsadalp" {
+                    out.push(wa[i] +% u64.from_bits(sb[2 * i] + sb[2 * i + 1]))
+                } else {
+                    out.push(wa[i] +% ub[2 * i] +% ub[2 * i + 1])
+                }
+            }
+            return vec_res(join_u(out, 2 * w))
+        }
+        "vshrn" => {
+            let wa = lanes_u(a, 2 * w)
+            mut out = List<u64>()
+            for x in wa { out.push(x >> imm) }
+            return vec_res(join_u(out, w))
+        }
+        "vxtn" | "vsqxtn" | "vuqxtn" | "vsqxtun" => {
+            mut out = List<u64>()
+            let half = n / 2
+            for part in 0..2 {
+                let src = if part == 0 { a } else { b }
+                let use_zero = part == 1 && !has_b
+                if op == "vuqxtn" {
+                    let ws = lanes_u(src, 2 * w)
+                    for i in 0..half {
+                        let x = if use_zero { 0 } else { ws[i] }
+                        let high: u64 = if w == 64 { u64.MAX } else { (u64(1) << w) - 1 }
+                        if x > high { sat = true; out.push(high) } else { out.push(x) }
+                    }
+                } else {
+                    let ws = lanes_s(src, 2 * w)
+                    for i in 0..half {
+                        let x = if use_zero { 0 } else { ws[i] }
+                        if op == "vxtn" {
+                            out.push(unsigned_bits(x, w))
+                        } else {
+                            out.push(clamp_lane(x, w, op == "vsqxtn", mut sat))
+                        }
+                    }
+                }
+            }
+            return vec_res(join_u(out, w), sat)
+        }
+        "vsdot" | "vudot" => {
+            let lc = lanes_s(c, 32)
+            mut out = List<int>()
+            for i in 0..4 {
+                mut sum = lc[i]
+                for j in 4 * i..4 * i + 4 {
+                    if op == "vsdot" {
+                        sum += a.lane_s(j, 8) * b.lane_s(j, 8)
+                    } else {
+                        sum += int(a.lane_u(j, 8)) * int(b.lane_u(j, 8))
+                    }
+                }
+                out.push(sum)
+            }
+            return vec_res(join_s(out, 32))
+        }
+        "vfcmeq" | "vfcmgt" | "vfcmge" => {
+            let cond = op[4..]
+            mut out = List<u64>()
+            for i in 0..n {
+                out.push(if fcmp(cond, fty, ua[i], ub[i]) != 0 { ones } else { 0 })
+            }
+            return vec_res(join_u(out, w))
+        }
+        "vfaddv" | "vfminv" | "vfmaxv" => {
+            let fop = f"f{op[2..5]}"
+            if w == 64 {
+                return scalar_res(int.from_bits(floating(fop, fty, ua[0], ua[1])))
+            }
+            let r0 = floating(fop, fty, ua[0], ua[1])
+            let r1 = floating(fop, fty, ua[2], ua[3])
+            return scalar_res(int.from_bits(floating(fop, fty, r0, r1)))
+        }
+        "vsitof" | "vuitof" => {
+            mut out = List<u64>()
+            for x in ua { out.push(from_integer(op[1..], fty, w, int.from_bits(x))) }
+            return vec_res(join_u(out, w))
+        }
+        "vftosi" | "vftoui" => {
+            mut out = List<u64>()
+            for x in ua { out.push(unsigned_bits(to_integer(op[1..], w, fty, x), w)) }
+            return vec_res(join_u(out, w))
+        }
+        "vfext" => {
+            let ls = lanes_u(a, 32)
+            mut out = List<u64>()
+            for i in 0..2 { out.push(convert("f64", "f32", ls[2 * imm + i])) }
+            return vec_res(join_u(out, 64))
+        }
+        "vfcut" => {
+            mut out = List<u64>()
+            for x in lanes_u(a, 64) { out.push(convert("f32", "f64", x)) }
+            for x in lanes_u(if has_b { b } else { V128.zero() }, 64) {
+                out.push(convert("f32", "f64", x))
+            }
+            return vec_res(join_u(out, 32))
+        }
+        _ => {
+            let uc = lanes_u(c, w)
+            let fop = op[1..]
+            mut out = List<u64>()
+            for i in 0..n {
+                out.push(floating(fop, fty, ua[i], ub[i], uc[i]))
+            }
+            return vec_res(join_u(out, w))
+        }
+    }
+}
+
+fn main() {
+    // Self-check sanity tests matching tools/rirmodel.py
+    assert integer("add", "i32", 2147483647, 1) == -2147483648
+    assert integer("bswap", "i32", 0x12345678) == 0x78563412
+    assert integer("rbit", "i32", 1) == -2147483648
+    assert checked("saddt", "i64", int.MAX, 1) == None
+    assert checked("saddt", "i64", int.MAX - 1, 1) == Some(int.MAX)
+    assert floating("fadd", "f64", u64.from_bits(1.0), u64.from_bits(2.0)) == u64.from_bits(3.0)
+    assert floating("fsqrt", "f64", u64.from_bits(2.0)) == u64.from_bits(2.0.sqrt())
+    assert floating("fdiv", "f64", u64.from_bits(1.0), u64.from_bits(3.0)) == u64.from_bits(1.0 / 3.0)
+    assert convert("f32", "f64", u64.from_bits(1.5)) == u64(u32.from_bits(f32(1.5)))
+    assert from_integer("sitof", "f64", 64, 9007199254740993) == u64.from_bits(9007199254740992.0)
+    print("rirmodel self-check OK")
+}

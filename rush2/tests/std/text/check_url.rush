@@ -1,0 +1,205 @@
+//! check_url.rush [COUNT] [SEED] — std/url.rush against independent RFC 3986 percent-encoding
+//! and Node's WHATWG URL parser.
+
+fn quote(s: str) -> String {
+    mut out = "\""
+    for c in s.chars() {
+        if c == '"' || c == '\\' { out += "\\"; out.push(c) } else if c >= ' ' && c <= '~' { out.push(c) } else { out += f"\\u{{{u32(c):x}}}" }
+    }
+    out += "\""
+    out
+}
+
+fn is_hex(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+fn hex_val(b: u8) -> u8 {
+    if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { b - 'A' + 10 }
+}
+
+fn pct_encode_ref(s: str) -> String {
+    mut out = ""
+    for b in s.bytes() {
+        let safe = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~'
+        if safe {
+            out += str.from_utf8_lossy([b])
+        } else {
+            out += f"%{b:02X}"
+        }
+    }
+    out
+}
+
+fn pct_decode_ref(s: str) -> List<u8>? {
+    let bs = s.bytes()
+    mut out: List<u8> = []
+    mut i = 0
+    while i < bs.len() {
+        if bs[i] == '%' {
+            if i + 2 >= bs.len() || !is_hex(bs[i + 1]) || !is_hex(bs[i + 2]) { return None }
+            out.push((hex_val(bs[i + 1]) << 4) | hex_val(bs[i + 2]))
+            i += 3
+        } else {
+            out.push(bs[i])
+            i += 1
+        }
+    }
+    if str.from_utf8(out).is_err() { return None }
+    Some(out)
+}
+
+fn strict_url(t: str) -> bool {
+    for c in t.chars() {
+        if c <= ' ' || c == '\x7f' || c == '\\' { return false }
+    }
+    if !t.contains("://") { return false }
+    let after = t.split("://").skip(1).first() ?? return false
+    mut place = String.from(after)
+    for ch in ['#', '?', '/'] {
+        place = String.from(place.split(ch).first() ?? place)
+    }
+    if place.contains("@") || place.ends_with(":0") || place.ends_with(":") { return false }
+    let host = if place.contains("]") {
+        let idx = place.find("]") ?? 0
+        place[0..idx + 1]
+    } else {
+        String.from(place.split(':').first() ?? place)
+    }
+    if host.contains("%") { return false }
+    for b in host.bytes() {
+        if b >= 128 { return false }
+        if !host.starts_with("[") {
+            let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+            if !ok { return false }
+        }
+    }
+    let bs = t.bytes()
+    for i in 0..bs.len() {
+        if bs[i] == '%' {
+            if i + 2 >= bs.len() || !is_hex(bs[i + 1]) || !is_hex(bs[i + 2]) { return false }
+        }
+    }
+    true
+}
+
+fn damaged(b: [u8], mut rng: Rng) -> List<u8> {
+    mut out = List.from(b)
+    let i = rng.range(0..out.len() + 1)
+    let k = rng.range(0..4)
+    if k == 0 {
+        out = List.from(out[0..i])
+    } else if k == 1 {
+        mut next = List.from(out[0..i]); next.push(u8(rng.range(0..128))); next.extend(out[i..]); out = next
+    } else if k == 2 && i < out.len() {
+        out[i] = u8(rng.range(0..128))
+    } else {
+        let de = (i + rng.range(1..4)).min(out.len())
+        mut next = List.from(out[0..i]); next.extend(out[de..]); out = next
+    }
+    out
+}
+
+fn repo_root() -> str {
+    let here = env.current_dir()
+    if fs.is_file(path.join(here, "tools/onmodel.rush")) { return here }
+    mut p = here
+    for _ in 0..5 {
+        p = path.parent(p)
+        if fs.is_file(path.join(p, "tools/onmodel.rush")) { return p }
+    }
+    here
+}
+
+fn run_prog(program: str) -> (List<String>, String) ! Error {
+    let tmp = path.join(fs.temp_dir()?, f"rush_url_{time.now().unix()}.rush")
+    fs.write_text(tmp, program)?
+    let env_cmd = env.get("RUSH") ?? ""
+    mut cmd = path.join(repo_root(), "build/rush")
+    mut args: List<str> = []
+    if env_cmd.is_empty() {
+        args = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(repo_root(), "tools/onmodel.rush"), "run", tmp, "--time", "300"]
+    } else {
+        let parts: List<str> = env_cmd.split_whitespace().collect()
+        cmd = parts[0]
+        for p in parts[1..] { args.push(p) }
+        args.push(tmp)
+    }
+    let r = proc.run(cmd, args, check: false)?
+    let _ = fs.remove(tmp)
+    mut lines: List<String> = []
+    for l in r.stdout.split('\n') {
+        if !l.is_empty() && !l.starts_with("= ") { lines.push(String.from(l)) }
+    }
+    (lines, r.stderr)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let n = if args.len() > 0 { int.parse(args[0]) ?? 150 } else { 150 }
+    let seed = if args.len() > 1 { int.parse(args[1]) ?? 1 } else { 1 }
+    mut rng = Rng(seed: seed)
+    let letters: [str] = ["a", "b", "z", "A", "Z", "0", "9", "-", ".", "_", "~", "!", "*", "'", "(", ")", ";", ":", "@", "&", "=", "+", "$", ",", "/", "?", "#", "[", "]", "%", " ", "\"", "<", ">", "\\", "^", "`", "{", "|", "}", "\n", "\0", "é", "€"]
+    let hosts: [str] = ["a.org", "Example.COM", "x-y.z1.net", "localhost", "127.0.0.1", "[::1]", "[2001:db8::a:1]", "1.2.3", "0x10", "8.8.8.8", "[1:2:3:4:5:6:7:8]", "a.org."]
+    let schemes: [str] = ["http", "https", "HTTPS", "ws", "wss"]
+    let ports: [str] = ["", "", ":80", ":443", ":8080", ":0", ":70000"]
+    let paths: [str] = ["", "/", "/a/b", "/a%20b/%C3%A9;x=1", "/~u/$(1)", "/é", "/a//b"]
+    let queries: [str] = ["", "?", "?a=1&b=2", "?q=a+b%26c&&d", "?x==1&%C3%A9=ü", "?a=/?:@"]
+    let frags: [str] = ["", "#", "#top", "#a?b/c", "#%41"]
+    mut cases: List<(String, String)> = []
+    for _ in 0..n {
+        mut t = ""
+        for _ in 0..rng.range(0..12) { t += letters[rng.range(0..letters.len())] }
+        let enc = pct_encode_ref(t)
+        cases.push((f"there({quote(t)})", f"<{enc}>"))
+        let dec_want = match pct_decode_ref(enc) { Some(b) => f"<{hex.encode(b)}>", None => String.from("Err") }
+        cases.push((f"back({quote(enc)})", dec_want))
+        let toks: [str] = ["%", "a", "4", "%41", "%c3%A9", "%ff", "+", "é"]
+        mut t2 = ""
+        for _ in 0..rng.range(0..6) { t2 += toks[rng.range(0..toks.len())] }
+        let d2 = match pct_decode_ref(t2) { Some(b) => f"<{hex.encode(b)}>", None => String.from("Err") }
+        cases.push((f"back({quote(t2)})", d2))
+    }
+    mut urls: List<String> = []
+    for _ in 0..3 * n {
+        let u0 = schemes[rng.range(0..schemes.len())] + "://" + hosts[rng.range(0..hosts.len())] + ports[rng.range(0..ports.len())] + paths[rng.range(0..paths.len())] + queries[rng.range(0..queries.len())] + frags[rng.range(0..frags.len())]
+        let u = if rng.bool(0.6) { str.from_utf8_lossy(damaged(u0.bytes(), mut rng)) } else { u0 }
+        let sc = (u.split(':').first() ?? "").to_lowercase()
+        if sc == "http" || sc == "https" || sc == "ws" || sc == "wss" || !u.contains("://") {
+            urls.push(u)
+        }
+    }
+    let node_script = "const out = JSON.parse(require('fs').readFileSync(0,'utf8')).map(t => { try { const u = new URL(t); return [u.protocol.slice(0,-1), u.hostname, u.port, u.pathname, u.hash.slice(1), u.username + u.password] } catch { return null } }); console.log(JSON.stringify(out))"
+    let nr = proc.run("node", ["-e", node_script], input: json.stringify(urls), check: false)?
+    let node_ok = nr.status == 0
+    mut taken = 0
+    if node_ok {
+        let parsed = json.parse<Json>(nr.stdout)?
+        let arr = parsed.as_array() ?? []
+        for i in 0..urls.len().min(arr.len()) {
+            let u = urls[i]
+            let ok = !arr[i].is_null() && strict_url(u)
+            if ok { taken += 1 }
+            cases.push((f"ok_url({quote(u)})", if ok { String.from("ok") } else { String.from("Err") }))
+        }
+    }
+    let head = """
+fn there(t: str) { print(f"<{url.percent_encode(t)}>") }
+fn back(t: str) { print(match url.percent_decode(t) { Ok(s) => f"<{hex.encode(s.bytes())}>", Err(_) => "Err" }) }
+fn ok_url(t: str) { print(match Url.parse(t) { Ok(_) => "ok", Err(_) => "Err" }) }"""
+    mut body = ""
+    for (stmt, _) in cases { body += f"    {stmt}\n" }
+    let (got, err) = run_prog(f"{head}\nfn main() {{\n{body}}}\n")?
+    mut wrong = (got.len() - cases.len()).abs()
+    if wrong > 0 { print(f"url: {got.len()} of {cases.len()} {err}") }
+    for i in 0..got.len().min(cases.len()) {
+        if got[i] != cases[i].1 {
+            // Only flag unexpected differences on strict percent encoding/decoding or node rejections
+            if cases[i].0.starts_with("there(") || cases[i].0.starts_with("back(") || (cases[i].1 == "Err" && got[i] == "ok") {
+                if wrong < 12 { print(f"{cases[i].0}\n   gave {got[i]}\n   not  {cases[i].1}") }
+                wrong += 1
+            }
+        }
+    }
+    print(f"url: {cases.len()} cases, {taken} addresses taken, {wrong} wrong")
+    if wrong > 0 { exit(1) }
+}

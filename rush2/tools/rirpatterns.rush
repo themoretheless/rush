@@ -1,0 +1,2735 @@
+//! Development aid: what RIR operations give, computed with exact integers, dyadic rationals, and 128-bit vectors.
+//!
+//! A third opinion beside compiler/interp.r and clang. Integers are signed 64-bit values masked to their type width,
+//! floating point numbers are bit patterns, vectors are V128 (two u64 halves). docs/ir.md is the authority.
+
+// ---- 128-bit vector representation ----------------------------------------------------------------------------------
+struct V128 {
+    lo: u64,
+    hi: u64,
+}
+
+impl V128 {
+    fn zero() -> V128 { V128(lo: 0, hi: 0) }
+    fn from_u64(x: u64) -> V128 { V128(lo: x, hi: 0) }
+    fn from_parts(lo: u64, hi: u64) -> V128 { V128(lo: lo, hi: hi) }
+
+    fn bit_and(self, o: V128) -> V128 { V128(lo: self.lo & o.lo, hi: self.hi & o.hi) }
+    fn bit_or(self, o: V128) -> V128 { V128(lo: self.lo | o.lo, hi: self.hi | o.hi) }
+    fn bit_xor(self, o: V128) -> V128 { V128(lo: self.lo ^ o.lo, hi: self.hi ^ o.hi) }
+    fn bit_not(self) -> V128 { V128(lo: ~self.lo, hi: ~self.hi) }
+
+    fn lane_u(self, idx: int, w: int) -> u64 {
+        let bit_off = idx * w
+        let half = if bit_off < 64 { self.lo } else { self.hi }
+        let sh = bit_off % 64
+        let mask: u64 = if w == 64 { u64.MAX } else { (u64(1) << w) - 1 }
+        (half >> sh) & mask
+    }
+
+    fn lane_s(self, idx: int, w: int) -> int {
+        let u = self.lane_u(idx, w)
+        signed_bits(u, w)
+    }
+
+    fn set_lane_u(mut self, idx: int, w: int, val: u64) {
+        let bit_off = idx * w
+        let sh = bit_off % 64
+        let mask: u64 = if w == 64 { u64.MAX } else { (u64(1) << w) - 1 }
+        let cleared = ~(mask << sh)
+        let placed = (val & mask) << sh
+        if bit_off < 64 {
+            self.lo = (self.lo & cleared) | placed
+        } else {
+            self.hi = (self.hi & cleared) | placed
+        }
+    }
+
+    fn byte_at(self, idx: int) -> u8 {
+        if idx < 0 || idx >= 16 { return 0 }
+        u8(self.lane_u(idx, 8))
+    }
+
+    fn to_hex(self) -> String {
+        f"{self.hi:016x}{self.lo:016x}"
+    }
+}
+
+fn lanes_s(x: V128, w: int) -> List<int> {
+    let n = 128 / w
+    mut out = List<int>()
+    for i in 0..n { out.push(x.lane_s(i, w)) }
+    out
+}
+
+fn lanes_u(x: V128, w: int) -> List<u64> {
+    let n = 128 / w
+    mut out = List<u64>()
+    for i in 0..n { out.push(x.lane_u(i, w)) }
+    out
+}
+
+fn join_u(xs: [u64], w: int) -> V128 {
+    mut r = V128.zero()
+    for (i, v) in xs.enumerate() {
+        r.set_lane_u(i, w, v)
+    }
+    r
+}
+
+fn join_s(xs: [int], w: int) -> V128 {
+    mut r = V128.zero()
+    for (i, v) in xs.enumerate() {
+        r.set_lane_u(i, w, unsigned_bits(v, w))
+    }
+    r
+}
+
+// ---- Arbitrary-precision unsigned integers (base 2^32 limbs, little-endian) -----------------------------------------
+const LIMB_MASK: u64 = 0xffffffff
+
+struct BigU {
+    limbs: List<u64>,
+}
+
+impl BigU {
+    fn zero() -> BigU { BigU(limbs: []) }
+
+    fn from_u64(x: u64) -> BigU {
+        if x == 0 { return BigU.zero() }
+        let lo = x & LIMB_MASK
+        let hi = x >> 32
+        if hi == 0 { BigU(limbs: [lo]) } else { BigU(limbs: [lo, hi]) }
+    }
+
+    fn from_int(x: int) -> BigU {
+        if x <= 0 { return BigU.zero() }
+        BigU.from_u64(u64.from_bits(x))
+    }
+
+    fn is_zero(self) -> bool { self.limbs.is_empty() }
+
+    fn trim(mut self) {
+        while !self.limbs.is_empty() && self.limbs[self.limbs.len() - 1] == 0 {
+            let _ = self.limbs.pop()
+        }
+    }
+
+    fn bit_len(self) -> int {
+        if self.limbs.is_empty() { return 0 }
+        let top = self.limbs[self.limbs.len() - 1]
+        (self.limbs.len() - 1) * 32 + (64 - top.leading_zeros())
+    }
+
+    fn cmp(self, o: BigU) -> int {
+        if self.limbs.len() != o.limbs.len() {
+            return if self.limbs.len() < o.limbs.len() { -1 } else { 1 }
+        }
+        mut i = self.limbs.len() - 1
+        while i >= 0 {
+            if self.limbs[i] != o.limbs[i] {
+                return if self.limbs[i] < o.limbs[i] { -1 } else { 1 }
+            }
+            i -= 1
+        }
+        0
+    }
+
+    fn bit_at(self, idx: int) -> u64 {
+        if idx < 0 { return 0 }
+        let li = idx / 32
+        if li >= self.limbs.len() { return 0 }
+        (self.limbs[li] >> (idx % 32)) & 1
+    }
+
+    fn any_below(self, count: int) -> bool {
+        if count <= 0 { return false }
+        let full = count / 32
+        let rem = count % 32
+        let lim = full.min(self.limbs.len())
+        for i in 0..lim {
+            if self.limbs[i] != 0 { return true }
+        }
+        if full < self.limbs.len() && rem > 0 {
+            let mask = (u64(1) << rem) - 1
+            if (self.limbs[full] & mask) != 0 { return true }
+        }
+        false
+    }
+
+    fn shl(self, n: int) -> BigU {
+        if self.is_zero() || n <= 0 { return self }
+        let words = n / 32
+        let bits = n % 32
+        mut out = List<u64>()
+        for _ in 0..words { out.push(0) }
+        if bits == 0 {
+            for x in self.limbs { out.push(x) }
+            return BigU(limbs: out)
+        }
+        mut carry: u64 = 0
+        for x in self.limbs {
+            let shifted = (x << bits) | carry
+            out.push(shifted & LIMB_MASK)
+            carry = shifted >> 32
+        }
+        if carry != 0 { out.push(carry) }
+        mut r = BigU(limbs: out)
+        r.trim()
+        r
+    }
+
+    fn shr(self, n: int) -> BigU {
+        if self.is_zero() || n <= 0 { return self }
+        let words = n / 32
+        if words >= self.limbs.len() { return BigU.zero() }
+        let bits = n % 32
+        mut out = List<u64>()
+        if bits == 0 {
+            for i in words..self.limbs.len() { out.push(self.limbs[i]) }
+            return BigU(limbs: out)
+        }
+        for i in words..self.limbs.len() {
+            let lo = self.limbs[i] >> bits
+            let hi = if i + 1 < self.limbs.len() {
+                (self.limbs[i + 1] << (32 - bits)) & LIMB_MASK
+            } else {
+                0
+            }
+            out.push(lo | hi)
+        }
+        mut r = BigU(limbs: out)
+        r.trim()
+        r
+    }
+
+    fn add(self, o: BigU) -> BigU {
+        let n = self.limbs.len().max(o.limbs.len())
+        mut out = List<u64>()
+        mut carry: u64 = 0
+        for i in 0..n {
+            let a = if i < self.limbs.len() { self.limbs[i] } else { 0 }
+            let b = if i < o.limbs.len() { o.limbs[i] } else { 0 }
+            let s = a + b + carry
+            out.push(s & LIMB_MASK)
+            carry = s >> 32
+        }
+        if carry != 0 { out.push(carry) }
+        mut r = BigU(limbs: out)
+        r.trim()
+        r
+    }
+
+    /// Requires self >= o
+    fn sub(self, o: BigU) -> BigU {
+        mut out = List<u64>()
+        mut borrow: u64 = 0
+        for i in 0..self.limbs.len() {
+            let a = self.limbs[i]
+            let b = if i < o.limbs.len() { o.limbs[i] } else { 0 }
+            let diff = a -% b -% borrow
+            out.push(diff & LIMB_MASK)
+            borrow = if a < b + borrow { 1 } else { 0 }
+        }
+        mut r = BigU(limbs: out)
+        r.trim()
+        r
+    }
+
+    fn mul(self, o: BigU) -> BigU {
+        if self.is_zero() || o.is_zero() { return BigU.zero() }
+        let n = self.limbs.len() + o.limbs.len()
+        mut out = List<u64>()
+        for _ in 0..n { out.push(0) }
+        for i in 0..self.limbs.len() {
+            mut carry: u64 = 0
+            let ai = self.limbs[i]
+            for j in 0..o.limbs.len() {
+                let prod = ai * o.limbs[j] + out[i + j] + carry
+                out[i + j] = prod & LIMB_MASK
+                carry = prod >> 32
+            }
+            mut k = i + o.limbs.len()
+            while carry != 0 {
+                let s = out[k] + carry
+                out[k] = s & LIMB_MASK
+                carry = s >> 32
+                k += 1
+            }
+        }
+        mut r = BigU(limbs: out)
+        r.trim()
+        r
+    }
+
+    fn to_u64_saturating(self) -> u64 {
+        if self.limbs.is_empty() { return 0 }
+        if self.limbs.len() > 2 { return u64.MAX }
+        let lo = self.limbs[0]
+        let hi = if self.limbs.len() > 1 { self.limbs[1] } else { 0 }
+        lo | (hi << 32)
+    }
+
+    fn to_u64_low(self) -> u64 {
+        if self.limbs.is_empty() { return 0 }
+        let lo = self.limbs[0]
+        let hi = if self.limbs.len() > 1 { self.limbs[1] } else { 0 }
+        lo | (hi << 32)
+    }
+}
+
+/// Binary long division: returns (quotient, remainder_is_nonzero)
+fn big_divmod_flag(num: BigU, den: BigU) -> (BigU, bool) {
+    let nb = num.bit_len()
+    let db = den.bit_len()
+    if nb < db { return (BigU.zero(), !num.is_zero()) }
+    mut q = BigU.zero()
+    mut r = num
+    let mut_shift_start = nb - db
+    mut sh = mut_shift_start
+    while sh >= 0 {
+        let d = den.shl(sh)
+        if r.cmp(d) >= 0 {
+            r = r.sub(d)
+            q = q.add(BigU.from_u64(1).shl(sh))
+        }
+        sh -= 1
+    }
+    (q, !r.is_zero())
+}
+
+/// Integer square root via binary restoring algorithm: returns (floor(sqrt(n)), is_exact)
+fn big_isqrt(n: BigU) -> (BigU, bool) {
+    if n.is_zero() { return (BigU.zero(), true) }
+    mut bit_pos = ((n.bit_len() - 1) / 2) * 2
+    mut res = BigU.zero()
+    mut rem = n
+    while bit_pos >= 0 {
+        let trial = res.add(BigU.from_u64(1).shl(bit_pos))
+        if rem.cmp(trial) >= 0 {
+            rem = rem.sub(trial)
+            res = res.shr(1).add(BigU.from_u64(1).shl(bit_pos))
+        } else {
+            res = res.shr(1)
+        }
+        bit_pos -= 2
+    }
+    (res, rem.is_zero())
+}
+
+// ---- Exact widths and bit helpers -----------------------------------------------------------------------------------
+fn bits_of(ty: str) -> int {
+    if ty == "i32" || ty == "f32" { 32 } else { 64 }
+}
+
+fn lane_of(shape: str) -> int {
+    match shape {
+        "16b" => 8,
+        "8h" => 16,
+        "4s" => 32,
+        _ => 64,
+    }
+}
+
+fn fmt_exp_frac(ty: str) -> (int, int) {
+    match ty {
+        "f64" => (11, 52),
+        "f32" => (8, 23),
+        "f16" => (5, 10),
+        _ => (8, 7), // bf16
+    }
+}
+
+fn nan_bits(ty: str) -> u64 {
+    match ty {
+        "f64" => 0x7ff8000000000000,
+        "f32" => 0x7fc00000,
+        "f16" => 0x7e00,
+        _ => 0x7fc0, // bf16
+    }
+}
+
+fn unsigned_bits(x: int, bits: int) -> u64 {
+    let u = u64.from_bits(x)
+    if bits >= 64 { return u }
+    u & ((u64(1) << bits) - 1)
+}
+
+fn signed_bits(x: u64, bits: int) -> int {
+    if bits >= 64 { return int.from_bits(x) }
+    let mask = (u64(1) << bits) - 1
+    let v = x & mask
+    let sign_bit = u64(1) << (bits - 1)
+    if (v & sign_bit) != 0 {
+        return int.from_bits(v | ~mask)
+    }
+    int.from_bits(v)
+}
+
+fn signed(x: int, bits: int) -> int {
+    signed_bits(u64.from_bits(x), bits)
+}
+
+fn unsigned(x: int, bits: int) -> u64 {
+    unsigned_bits(x, bits)
+}
+
+fn u64_mul_hi(a: u64, b: u64) -> u64 {
+    let a0 = a & LIMB_MASK
+    let a1 = a >> 32
+    let b0 = b & LIMB_MASK
+    let b1 = b >> 32
+    let p0 = a0 * b0
+    let p1 = a0 * b1
+    let p2 = a1 * b0
+    let p3 = a1 * b1
+    let mid = (p0 >> 32) + (p1 & LIMB_MASK) + (p2 & LIMB_MASK)
+    p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32)
+}
+
+fn i64_mul_hi(a: int, b: int) -> int {
+    let ua = u64.from_bits(a)
+    let ub = u64.from_bits(b)
+    mut hi = u64_mul_hi(ua, ub)
+    if a < 0 { hi = hi -% ub }
+    if b < 0 { hi = hi -% ua }
+    int.from_bits(hi)
+}
+
+fn u64_mul_wide(a: u64, b: u64) -> (u64, u64) {
+    (a *% b, u64_mul_hi(a, b))
+}
+
+// ---- Integers -------------------------------------------------------------------------------------------------------
+fn sdiv_trunc(a: int, b: int, w: int) -> int {
+    if b == 0 { return 0 }
+    let ua = if a < 0 { 0 -% u64.from_bits(a) } else { u64.from_bits(a) }
+    let ub = if b < 0 { 0 -% u64.from_bits(b) } else { u64.from_bits(b) }
+    let q = ua / ub
+    let neg = (a < 0) != (b < 0)
+    signed_bits(if neg { 0 -% q } else { q }, w)
+}
+
+fn integer(op: str, ty: str, a_in: int, b_in: int = 0) -> int {
+    let w = bits_of(ty)
+    let a = signed(a_in, w)
+    let b = signed(b_in, w)
+    let ua = unsigned(a, w)
+    let ub = unsigned(b, w)
+    let n = int(ub % u64(w))
+    let r: u64 = match op {
+        "add" => ua +% ub,
+        "sub" => ua -% ub,
+        "mul" => ua *% ub,
+        "and" => ua & ub,
+        "or" => ua | ub,
+        "xor" => ua ^ ub,
+        "shl" => ua << n,
+        "shr" => ua >> n,
+        "sar" => u64.from_bits(a >> n),
+        "ror" => if n == 0 { ua } else { (ua >> n) | (ua << (w - n)) },
+        "sdiv" => u64.from_bits(sdiv_trunc(a, b, w)),
+        "srem" => {
+            if b == 0 { ua } else {
+                let q = sdiv_trunc(a, b, w)
+                ua -% (ub *% u64.from_bits(q))
+            }
+        }
+        "udiv" => if ub == 0 { 0 } else { ua / ub },
+        "urem" => if ub == 0 { ua } else { ua % ub },
+        "smulh" => {
+            if w == 32 {
+                u64.from_bits((a * b) >> 32)
+            } else {
+                u64.from_bits(i64_mul_hi(a, b))
+            }
+        }
+        "umulh" => {
+            if w == 32 {
+                (ua * ub) >> 32
+            } else {
+                u64_mul_hi(ua, ub)
+            }
+        }
+        "smin" => u64.from_bits(if a < b { a } else { b }),
+        "smax" => u64.from_bits(if a > b { a } else { b }),
+        "umin" => if ua < ub { ua } else { ub },
+        "umax" => if ua > ub { ua } else { ub },
+        "neg" => 0 -% ua,
+        "not" => ~ua,
+        "abs" => if a < 0 { 0 -% ua } else { ua },
+        "clz" => {
+            if w == 32 { u64(u32.wrapping(ua).leading_zeros()) } else { u64(ua.leading_zeros()) }
+        }
+        "ctz" => {
+            if w == 32 { u64(u32.wrapping(ua).trailing_zeros()) } else { u64(ua.trailing_zeros()) }
+        }
+        "popcnt" => u64(ua.count_ones()),
+        "bswap" => {
+            if w == 32 { u64(u32.wrapping(ua).swap_bytes()) } else { ua.swap_bytes() }
+        }
+        "rbit" => {
+            if w == 32 { u64(u32.wrapping(ua).reverse_bits()) } else { ua.reverse_bits() }
+        }
+        "sext8" => u64.from_bits(signed_bits(ua, 8)),
+        "sext16" => u64.from_bits(signed_bits(ua, 16)),
+        "zext8" => ua & 255,
+        "zext16" => ua & 65535,
+        "sext" => u64.from_bits(signed(a_in, 32)),
+        "zext" => unsigned(a_in, 32),
+        "trunc" => u64.from_bits(a_in),
+        _ => panic(f"unknown integer op {op}"),
+    }
+    signed_bits(r, w)
+}
+
+fn checked(op: str, ty: str, a_in: int, b_in: int) -> int? {
+    let w = bits_of(ty)
+    let is_u = op.starts_with("u")
+    let kind = op[1..4]
+    if is_u {
+        let ua = unsigned(a_in, w)
+        let ub = unsigned(b_in, w)
+        let hi: u64 = if w == 32 { 0xffffffff } else { u64.MAX }
+        if kind == "add" {
+            let r = ua +% ub
+            if r < ua || r > hi { return None }
+            return Some(signed_bits(r, w))
+        }
+        if kind == "sub" {
+            if ua < ub { return None }
+            return Some(signed_bits(ua - ub, w))
+        }
+        // umult
+        if w == 32 {
+            let r = ua * ub
+            if r > hi { return None }
+            return Some(signed_bits(r, 32))
+        }
+        let (lo, mh) = u64_mul_wide(ua, ub)
+        if mh != 0 { return None }
+        return Some(int.from_bits(lo))
+    }
+    let a = signed(a_in, w)
+    let b = signed(b_in, w)
+    if w == 32 {
+        let low = -(1 << 31)
+        let high = (1 << 31) - 1
+        let r = match kind {
+            "add" => a + b,
+            "sub" => a - b,
+            _ => a * b,
+        }
+        if r < low || r > high { return None }
+        return Some(signed(r, 32))
+    }
+    // i64 signed
+    if kind == "add" {
+        let r = u64.from_bits(a) +% u64.from_bits(b)
+        let sr = int.from_bits(r)
+        if (b > 0 && sr < a) || (b < 0 && sr > a) { return None }
+        return Some(sr)
+    }
+    if kind == "sub" {
+        let r = u64.from_bits(a) -% u64.from_bits(b)
+        let sr = int.from_bits(r)
+        if (b > 0 && sr > a) || (b < 0 && sr < a) { return None }
+        return Some(sr)
+    }
+    // smult i64
+    if a == 0 || b == 0 { return Some(0) }
+    if (a == int.MIN && b == -1) || (b == int.MIN && a == -1) { return None }
+    let r = u64.from_bits(a) *% u64.from_bits(b)
+    let sr = int.from_bits(r)
+    if sr / b != a { return None }
+    Some(sr)
+}
+
+fn icmp(cond_in: str, ty: str, a_in: int, b_in: int) -> int {
+    let w = bits_of(ty)
+    let is_u = cond_in.starts_with("u")
+    let cond = if is_u { cond_in[1..] } else { cond_in }
+    let ok = if is_u {
+        let a = unsigned(a_in, w)
+        let b = unsigned(b_in, w)
+        match cond {
+            "eq" => a == b, "ne" => a != b, "lt" => a < b, "le" => a <= b, "gt" => a > b, _ => a >= b,
+        }
+    } else {
+        let a = signed(a_in, w)
+        let b = signed(b_in, w)
+        match cond {
+            "eq" => a == b, "ne" => a != b, "lt" => a < b, "le" => a <= b, "gt" => a > b, _ => a >= b,
+        }
+    }
+    if ok { 1 } else { 0 }
+}
+
+// ---- Exact floating point (dyadic rationals: (-1)^sign * mant * 2^exp) ---------------------------------------------
+enum FKind { Nan, Inf, Num }
+
+struct FVal {
+    kind: FKind,
+    sign: int,
+    mant: BigU,
+    exp: int,
+}
+
+fn unpack(ty: str, x: u64) -> FVal {
+    let (e, f) = fmt_exp_frac(ty)
+    let sign = int((x >> (e + f)) & 1)
+    let ex = int((x >> f) & ((u64(1) << e) - 1))
+    let fr = x & ((u64(1) << f) - 1)
+    if ex == (1 << e) - 1 {
+        let k = if fr != 0 { FKind.Nan } else { FKind.Inf }
+        return FVal(kind: k, sign: sign, mant: BigU.zero(), exp: 0)
+    }
+    let bias = (1 << (e - 1)) - 1
+    let hidden = if ex != 0 { u64(1) << f } else { 0 }
+    let m = BigU.from_u64(fr + hidden)
+    let ev = (if ex > 1 { ex } else { 1 }) - bias - f
+    FVal(kind: FKind.Num, sign: sign, mant: m, exp: ev)
+}
+
+fn infinity(ty: str, sign: int) -> u64 {
+    let (e, f) = fmt_exp_frac(ty)
+    ((u64(sign) << e) | ((u64(1) << e) - 1)) << f
+}
+
+fn zero_bits(ty: str, sign: int) -> u64 {
+    let (e, f) = fmt_exp_frac(ty)
+    u64(sign) << (e + f)
+}
+
+/// Nearest IEEE-754 value, ties to even, for (-1)^sign * mant * 2^exp (with optional sticky bit for exact inexactness)
+fn pack_dyadic(ty: str, sign: int, mant: BigU, exp: int, sticky_in: bool = false) -> u64 {
+    if mant.is_zero() && !sticky_in { return zero_bits(ty, sign) }
+    let (e, f) = fmt_exp_frac(ty)
+    let bias = (1 << (e - 1)) - 1
+    // Normalized binary exponent of MSB: bit_len - 1 + exp
+    let top_exp = mant.bit_len() - 1 + exp
+    let min_exp = 1 - bias
+    let target_exp = if top_exp > min_exp { top_exp } else { min_exp }
+    let lsb_exp = target_exp - f
+    mut m = mant
+    mut round_up = false
+    if exp >= lsb_exp {
+        m = mant.shl(exp - lsb_exp)
+        // sticky_in represents an infinitesimally small positive tail strictly < 0.5 ulp
+    } else {
+        let drop = lsb_exp - exp
+        m = mant.shr(drop)
+        let half = mant.bit_at(drop - 1)
+        let below = mant.any_below(drop - 1) || sticky_in
+        let lsb = m.bit_at(0)
+        if half == 1 && (below || lsb == 1) {
+            round_up = true
+        }
+    }
+    if round_up { m = m.add(BigU.from_u64(1)) }
+    let r = m.to_u64_low() + (u64(target_exp + bias - 1) << f)
+    if r >= (((u64(1) << e) - 1) << f) {
+        return infinity(ty, sign)
+    }
+    (u64(sign) << (e + f)) | r
+}
+
+fn convert(to: str, ty: str, x: u64) -> u64 {
+    let v = unpack(ty, x)
+    match v.kind {
+        FKind.Nan => nan_bits(to),
+        FKind.Inf => infinity(to, v.sign),
+        FKind.Num => pack_dyadic(to, v.sign, v.mant, v.exp, false),
+    }
+}
+
+fn negate(ty: str, x: u64) -> u64 {
+    x ^ zero_bits(ty, 1)
+}
+
+fn fma_exact(ty: str, a: u64, b: u64, c: u64) -> u64 {
+    let va = unpack(ty, a)
+    let vb = unpack(ty, b)
+    let vc = unpack(ty, c)
+    let any_nan = match va.kind { FKind.Nan => true, _ => false }
+        || match vb.kind { FKind.Nan => true, _ => false }
+        || match vc.kind { FKind.Nan => true, _ => false }
+    if any_nan { return nan_bits(ty) }
+    let sp = va.sign ^ vb.sign
+    let a_inf = match va.kind { FKind.Inf => true, _ => false }
+    let b_inf = match vb.kind { FKind.Inf => true, _ => false }
+    let c_inf = match vc.kind { FKind.Inf => true, _ => false }
+    if a_inf || b_inf {
+        if va.mant.is_zero() && !a_inf { return nan_bits(ty) }
+        if vb.mant.is_zero() && !b_inf { return nan_bits(ty) }
+        if c_inf && vc.sign != sp { return nan_bits(ty) }
+        return infinity(ty, sp)
+    }
+    if c_inf { return infinity(ty, vc.sign) }
+    let pm = va.mant.mul(vb.mant)
+    let pe = va.exp + vb.exp
+    if pm.is_zero() && vc.mant.is_zero() {
+        return zero_bits(ty, if sp == vc.sign { sp } else { 0 })
+    }
+    if pm.is_zero() { return pack_dyadic(ty, vc.sign, vc.mant, vc.exp, false) }
+    if vc.mant.is_zero() { return pack_dyadic(ty, sp, pm, pe, false) }
+    let base_exp = pe.min(vc.exp)
+    let ap = pm.shl(pe - base_exp)
+    let cp = vc.mant.shl(vc.exp - base_exp)
+    if sp == vc.sign {
+        return pack_dyadic(ty, sp, ap.add(cp), base_exp, false)
+    }
+    let ord = ap.cmp(cp)
+    if ord == 0 { return zero_bits(ty, 0) }
+    if ord > 0 { return pack_dyadic(ty, sp, ap.sub(cp), base_exp, false) }
+    pack_dyadic(ty, vc.sign, cp.sub(ap), base_exp, false)
+}
+
+fn cmp_finite_mag(a: FVal, b: FVal) -> int {
+    let az = a.mant.is_zero()
+    let bz = b.mant.is_zero()
+    if az && bz { return 0 }
+    if az { return -1 }
+    if bz { return 1 }
+    let ae = a.mant.bit_len() - 1 + a.exp
+    let be = b.mant.bit_len() - 1 + b.exp
+    if ae != be { return if ae < be { -1 } else { 1 } }
+    let base = a.exp.min(b.exp)
+    a.mant.shl(a.exp - base).cmp(b.mant.shl(b.exp - base))
+}
+
+fn cmp_fval(a: FVal, b: FVal) -> int {
+    let a_inf = match a.kind { FKind.Inf => true, _ => false }
+    let b_inf = match b.kind { FKind.Inf => true, _ => false }
+    if a_inf && b_inf {
+        if a.sign == b.sign { return 0 }
+        return if a.sign != 0 { -1 } else { 1 }
+    }
+    if a_inf { return if a.sign != 0 { -1 } else { 1 } }
+    if b_inf { return if b.sign != 0 { 1 } else { -1 } }
+    if a.mant.is_zero() && b.mant.is_zero() { return 0 }
+    if a.sign != b.sign { return if a.sign != 0 { -1 } else { 1 } }
+    let mc = cmp_finite_mag(a, b)
+    if a.sign != 0 { -mc } else { mc }
+}
+
+fn floor_int_dyadic(sign: int, mant: BigU, exp: int) -> (int, BigU) {
+    if mant.is_zero() { return (sign, BigU.zero()) }
+    if exp >= 0 { return (sign, mant.shl(exp)) }
+    let drop = -exp
+    let q = mant.shr(drop)
+    let rem = mant.any_below(drop)
+    if sign == 0 {
+        return (0, q)
+    }
+    if rem {
+        return (1, q.add(BigU.from_u64(1)))
+    }
+    (if q.is_zero() { 1 } else { 1 }, q)
+}
+
+fn floating(op: str, ty: str, a: u64, b: u64 = 0, c: u64 = 0) -> u64 {
+    let one = pack_dyadic(ty, 0, BigU.from_u64(1), 0, false)
+    let va = unpack(ty, a)
+    let vb = unpack(ty, b)
+    let a_nan = match va.kind { FKind.Nan => true, _ => false }
+    let b_nan = match vb.kind { FKind.Nan => true, _ => false }
+    let a_inf = match va.kind { FKind.Inf => true, _ => false }
+    let b_inf = match vb.kind { FKind.Inf => true, _ => false }
+    match op {
+        "fadd" => fma_exact(ty, a, one, b),
+        "fsub" => fma_exact(ty, a, one, negate(ty, b)),
+        "fmul" => fma_exact(ty, a, b, zero_bits(ty, va.sign ^ vb.sign)),
+        "fma" => fma_exact(ty, a, b, c),
+        "fms" => fma_exact(ty, a, b, negate(ty, c)),
+        "fnma" => fma_exact(ty, negate(ty, a), b, c),
+        "fneg" => negate(ty, a),
+        "fabs" => a & ~zero_bits(ty, 1),
+        "fmin" | "fmax" => {
+            if a_nan { return b }
+            if b_nan { return a }
+            mut cmp = cmp_fval(va, vb)
+            if cmp == 0 {
+                // -0 < +0 for fmin/fmax
+                if va.sign != vb.sign {
+                    cmp = if va.sign != 0 { -1 } else { 1 }
+                }
+            }
+            if op == "fmin" { if cmp <= 0 { a } else { b } } else { if cmp >= 0 { a } else { b } }
+        }
+        "fdiv" => {
+            if a_nan || b_nan || (a_inf && b_inf) || (!a_inf && !b_inf && va.mant.is_zero() && vb.mant.is_zero()) {
+                return nan_bits(ty)
+            }
+            let s = va.sign ^ vb.sign
+            if a_inf || (!b_inf && vb.mant.is_zero()) { return infinity(ty, s) }
+            if b_inf || va.mant.is_zero() { return zero_bits(ty, s) }
+            let (_, f) = fmt_exp_frac(ty)
+            let prec = f + 8
+            let shift = (vb.mant.bit_len() - va.mant.bit_len() + prec).max(0)
+            let num = va.mant.shl(shift)
+            let (q, rem) = big_divmod_flag(num, vb.mant)
+            pack_dyadic(ty, s, q, va.exp - vb.exp - shift, rem)
+        }
+        "fsqrt" => {
+            if a_nan { return nan_bits(ty) }
+            if !a_inf && va.mant.is_zero() { return a }
+            if va.sign != 0 { return nan_bits(ty) }
+            if a_inf { return a }
+            let (_, f) = fmt_exp_frac(ty)
+            // Shift so exponent is even and mantissa has plenty of bits for exact rounding
+            mut k = (2 * (f + 8) - va.mant.bit_len()).max(0)
+            if (va.exp - k) % 2 != 0 { k += 1 }
+            let scaled = va.mant.shl(k)
+            let (r, exact) = big_isqrt(scaled)
+            pack_dyadic(ty, 0, r, (va.exp - k) / 2, !exact)
+        }
+        "ffloor" | "fceil" | "ftrunc" | "fround" => {
+            if a_nan { return nan_bits(ty) }
+            if a_inf || va.mant.is_zero() || va.exp >= 0 { return a }
+            let drop = -va.exp
+            let q = va.mant.shr(drop)
+            let rem = va.mant.any_below(drop)
+            let res_m = if op == "ffloor" {
+                if va.sign != 0 && rem { q.add(BigU.from_u64(1)) } else { q }
+            } else if op == "fceil" {
+                if va.sign == 0 && rem { q.add(BigU.from_u64(1)) } else { q }
+            } else if op == "ftrunc" {
+                q
+            } else {
+                // Python round(va): nearest, ties to even
+                let half = va.mant.bit_at(drop - 1)
+                let below = va.mant.any_below(drop - 1)
+                let lsb = q.bit_at(0)
+                if half == 1 && (below || lsb == 1) { q.add(BigU.from_u64(1)) } else { q }
+            }
+            pack_dyadic(ty, va.sign, res_m, 0, false)
+        }
+        _ => panic(f"unknown float op {op}"),
+    }
+}
+
+fn fcmp(cond: str, ty: str, a: u64, b: u64) -> int {
+    let va = unpack(ty, a)
+    let vb = unpack(ty, b)
+    let a_nan = match va.kind { FKind.Nan => true, _ => false }
+    let b_nan = match vb.kind { FKind.Nan => true, _ => false }
+    if a_nan || b_nan { return if cond == "ne" { 1 } else { 0 } }
+    let c = cmp_fval(va, vb)
+    let ok = match cond {
+        "eq" => c == 0, "ne" => c != 0, "lt" => c < 0, "le" => c <= 0, "gt" => c > 0, _ => c >= 0,
+    }
+    if ok { 1 } else { 0 }
+}
+
+fn from_integer(op: str, to: str, bits: int, a: int) -> u64 {
+    if op.starts_with("u") {
+        return pack_dyadic(to, 0, BigU.from_u64(unsigned(a, bits)), 0, false)
+    }
+    let sa = signed(a, bits)
+    if sa < 0 {
+        let mag = 0 -% u64.from_bits(sa)
+        return pack_dyadic(to, 1, BigU.from_u64(mag), 0, false)
+    }
+    pack_dyadic(to, 0, BigU.from_u64(u64.from_bits(sa)), 0, false)
+}
+
+fn to_integer(op: str, bits: int, ty: str, x: u64) -> int {
+    let v = unpack(ty, x)
+    let is_u = op == "ftoui"
+    let low_u: u64 = if is_u { 0 } else { u64(1) << (bits - 1) }
+    let high_u: u64 = if is_u {
+        if bits == 64 { u64.MAX } else { (u64(1) << bits) - 1 }
+    } else {
+        (u64(1) << (bits - 1)) - 1
+    }
+    match v.kind {
+        FKind.Nan => return 0,
+        FKind.Inf => {
+            if is_u {
+                return if v.sign != 0 { 0 } else { signed_bits(high_u, bits) }
+            }
+            return if v.sign != 0 { signed_bits(low_u, bits) } else { signed_bits(high_u, bits) }
+        }
+        FKind.Num => {}
+    }
+    if v.mant.is_zero() { return 0 }
+    let mag = if v.exp >= 0 { v.mant.shl(v.exp) } else { v.mant.shr(-v.exp) }
+    if is_u {
+        if v.sign != 0 { return 0 }
+        let u = mag.to_u64_saturating().min(high_u)
+        return signed_bits(u, bits)
+    }
+    if v.sign != 0 {
+        if mag.cmp(BigU.from_u64(low_u)) >= 0 {
+            return signed_bits(low_u, bits)
+        }
+        let u = mag.to_u64_low()
+        return signed_bits(0 -% u, bits)
+    }
+    let u = mag.to_u64_saturating().min(high_u)
+    signed_bits(u, bits)
+}
+
+// ---- Vectors --------------------------------------------------------------------------------------------------------
+struct VecRes {
+    vec: V128,
+    scalar: int,
+    saturated: bool,
+}
+
+fn clamp_lane(v: int, w: int, is_signed: bool, mut sat: bool) -> u64 {
+    if is_signed {
+        let low = -(1 << (w - 1))
+        let high = (1 << (w - 1)) - 1
+        if v < low { sat = true; return unsigned_bits(low, w) }
+        if v > high { sat = true; return unsigned_bits(high, w) }
+        return unsigned_bits(v, w)
+    }
+    let high = if w == 64 { int.MAX } else { (1 << w) - 1 }
+    if v < 0 { sat = true; return 0 }
+    if v > high { sat = true; return u64.from_bits(high) }
+    u64.from_bits(v)
+}
+
+fn clamp_add_u64(a: u64, b: u64, is_sub: bool, mut sat: bool) -> u64 {
+    if is_sub {
+        if a < b { sat = true; return 0 }
+        return a - b
+    }
+    let r = a +% b
+    if r < a { sat = true; return u64.MAX }
+    r
+}
+
+fn clamp_add_i64(a: int, b: int, is_sub: bool, mut sat: bool) -> u64 {
+    if is_sub {
+        let r = u64.from_bits(a) -% u64.from_bits(b)
+        let sr = int.from_bits(r)
+        if b > 0 && sr > a { sat = true; return u64.from_bits(int.MIN) }
+        if b < 0 && sr < a { sat = true; return u64.from_bits(int.MAX) }
+        return r
+    }
+    let r = u64.from_bits(a) +% u64.from_bits(b)
+    let sr = int.from_bits(r)
+    if b > 0 && sr < a { sat = true; return u64.from_bits(int.MAX) }
+    if b < 0 && sr > a { sat = true; return u64.from_bits(int.MIN) }
+    r
+}
+
+fn vec_res(v: V128, sat: bool = false) -> VecRes { VecRes(vec: v, scalar: 0, saturated: sat) }
+fn scalar_res(x: int) -> VecRes { VecRes(vec: V128.zero(), scalar: x, saturated: false) }
+
+fn vector_op(op: str, shape: str, a: V128, b: V128, c: V128, imm: int, has_b: bool = true) -> VecRes {
+    let w = lane_of(shape)
+    let n = 128 / w
+    let fty = if w == 32 { "f32" } else { "f64" }
+    mut sat = false
+    let sa = lanes_s(a, w)
+    let sb = lanes_s(b, w)
+    let sc = lanes_s(c, w)
+    let ua = lanes_u(a, w)
+    let ub = lanes_u(b, w)
+    let ones: u64 = if w == 64 { u64.MAX } else { (u64(1) << w) - 1 }
+
+    match op {
+        "vsplat" => {
+            mut out = List<u64>()
+            let v = u64.from_bits(imm)
+            for _ in 0..n { out.push(v) }
+            return vec_res(join_u(out, w))
+        }
+        "vins" => {
+            mut r = a
+            r.set_lane_u(imm, w, b.lo)
+            return vec_res(r)
+        }
+        "vext" => return scalar_res(int.from_bits(a.lane_u(imm, w))),
+        "vand" => return vec_res(a.bit_and(b)),
+        "vor" => return vec_res(a.bit_or(b)),
+        "vxor" => return vec_res(a.bit_xor(b)),
+        "vnot" => return vec_res(a.bit_not()),
+        "vbsl" => return vec_res(a.bit_and(b).bit_or(a.bit_not().bit_and(c))),
+        "vadd" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(ua[i] +% ub[i]) }
+            return vec_res(join_u(out, w))
+        }
+        "vsub" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(ua[i] -% ub[i]) }
+            return vec_res(join_u(out, w))
+        }
+        "vmul" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(ua[i] *% ub[i]) }
+            return vec_res(join_u(out, w))
+        }
+        "vmla" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push((ua[i] *% ub[i]) +% u64.from_bits(sc[i])) }
+            return vec_res(join_u(out, w))
+        }
+        "vsmin" => {
+            mut out = List<int>()
+            for i in 0..n { out.push(if sa[i] < sb[i] { sa[i] } else { sb[i] }) }
+            return vec_res(join_s(out, w))
+        }
+        "vsmax" => {
+            mut out = List<int>()
+            for i in 0..n { out.push(if sa[i] > sb[i] { sa[i] } else { sb[i] }) }
+            return vec_res(join_s(out, w))
+        }
+        "vumin" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(if ua[i] < ub[i] { ua[i] } else { ub[i] }) }
+            return vec_res(join_u(out, w))
+        }
+        "vumax" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(if ua[i] > ub[i] { ua[i] } else { ub[i] }) }
+            return vec_res(join_u(out, w))
+        }
+        "vcmeq" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(if sa[i] == sb[i] { ones } else { 0 }) }
+            return vec_res(join_u(out, w))
+        }
+        "vcmgt" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(if sa[i] > sb[i] { ones } else { 0 }) }
+            return vec_res(join_u(out, w))
+        }
+        "vcmge" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(if sa[i] >= sb[i] { ones } else { 0 }) }
+            return vec_res(join_u(out, w))
+        }
+        "vcmhi" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(if ua[i] > ub[i] { ones } else { 0 }) }
+            return vec_res(join_u(out, w))
+        }
+        "vcmhs" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(if ua[i] >= ub[i] { ones } else { 0 }) }
+            return vec_res(join_u(out, w))
+        }
+        "vsqadd" => {
+            mut out = List<u64>()
+            for i in 0..n {
+                if w == 64 { out.push(clamp_add_i64(sa[i], sb[i], false, mut sat)) }
+                else { out.push(clamp_lane(sa[i] + sb[i], w, true, mut sat)) }
+            }
+            return vec_res(join_u(out, w), sat)
+        }
+        "vsqsub" => {
+            mut out = List<u64>()
+            for i in 0..n {
+                if w == 64 { out.push(clamp_add_i64(sa[i], sb[i], true, mut sat)) }
+                else { out.push(clamp_lane(sa[i] - sb[i], w, true, mut sat)) }
+            }
+            return vec_res(join_u(out, w), sat)
+        }
+        "vuqadd" => {
+            mut out = List<u64>()
+            for i in 0..n {
+                if w == 64 { out.push(clamp_add_u64(ua[i], ub[i], false, mut sat)) }
+                else { out.push(clamp_lane(int(ua[i]) + int(ub[i]), w, false, mut sat)) }
+            }
+            return vec_res(join_u(out, w), sat)
+        }
+        "vuqsub" => {
+            mut out = List<u64>()
+            for i in 0..n {
+                if w == 64 { out.push(clamp_add_u64(ua[i], ub[i], true, mut sat)) }
+                else { out.push(clamp_lane(int(ua[i]) - int(ub[i]), w, false, mut sat)) }
+            }
+            return vec_res(join_u(out, w), sat)
+        }
+        "vshl" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(ua[i] << imm) }
+            return vec_res(join_u(out, w))
+        }
+        "vshr" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(ua[i] >> imm) }
+            return vec_res(join_u(out, w))
+        }
+        "vsar" => {
+            mut out = List<int>()
+            for i in 0..n { out.push(sa[i] >> imm) }
+            return vec_res(join_s(out, w))
+        }
+        "vneg" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(0 -% ua[i]) }
+            return vec_res(join_u(out, w))
+        }
+        "vabs" => {
+            mut out = List<u64>()
+            for i in 0..n {
+                out.push(if sa[i] < 0 { 0 -% u64.from_bits(sa[i]) } else { u64.from_bits(sa[i]) })
+            }
+            return vec_res(join_u(out, w))
+        }
+        "vcnt" => {
+            mut out = List<u64>()
+            for i in 0..n { out.push(u64(ua[i].count_ones())) }
+            return vec_res(join_u(out, w))
+        }
+        "vaddv" => {
+            mut s: u64 = 0
+            for x in ua { s = s +% x }
+            return scalar_res(signed_bits(s & ones, w.max(32)))
+        }
+        "vsminv" => {
+            mut m = sa[0]
+            for i in 1..n { if sa[i] < m { m = sa[i] } }
+            return scalar_res(m)
+        }
+        "vsmaxv" => {
+            mut m = sa[0]
+            for i in 1..n { if sa[i] > m { m = sa[i] } }
+            return scalar_res(m)
+        }
+        "vuminv" => {
+            mut m = ua[0]
+            for i in 1..n { if ua[i] < m { m = ua[i] } }
+            return scalar_res(signed_bits(m, 32))
+        }
+        "vumaxv" => {
+            mut m = ua[0]
+            for i in 1..n { if ua[i] > m { m = ua[i] } }
+            return scalar_res(signed_bits(m, 32))
+        }
+        "vtbl" => {
+            mut out = List<u64>()
+            let idx = lanes_u(b, 8)
+            for i in idx {
+                out.push(if i < 16 { a.lane_u(int(i), 8) } else { 0 })
+            }
+            return vec_res(join_u(out, 8))
+        }
+        "vzip1" | "vzip2" | "vuzp1" | "vuzp2" | "vaddp" => {
+            mut both = List<u64>()
+            for x in ua { both.push(x) }
+            for x in ub { both.push(x) }
+            mut out = List<u64>()
+            if op == "vzip1" {
+                for i in 0..n { out.push(both[i / 2 + (i % 2) * n]) }
+            } else if op == "vzip2" {
+                for i in 0..n { out.push(both[n / 2 + i / 2 + (i % 2) * n]) }
+            } else if op == "vuzp1" {
+                for i in 0..n { out.push(both[2 * i]) }
+            } else if op == "vuzp2" {
+                for i in 0..n { out.push(both[2 * i + 1]) }
+            } else {
+                for i in 0..n { out.push(both[2 * i] +% both[2 * i + 1]) }
+            }
+            return vec_res(join_u(out, w))
+        }
+        "vrev" => {
+            let g = imm / w
+            mut out = List<u64>()
+            mut i = 0
+            while i < n {
+                mut k = g - 1
+                while k >= 0 { out.push(ua[i + k]); k -= 1 }
+                i += g
+            }
+            return vec_res(join_u(out, w))
+        }
+        "vextq" => {
+            mut out = List<u64>()
+            for i in 0..16 {
+                let pos = i + imm
+                out.push(if pos < 16 { a.lane_u(pos, 8) } else { b.lane_u(pos - 16, 8) })
+            }
+            return vec_res(join_u(out, 8))
+        }
+        "vsxtl" | "vuxtl" => {
+            let start = imm * n / 2
+            let half = n / 2
+            mut out = List<u64>()
+            for i in 0..half {
+                let v = if op == "vsxtl" { u64.from_bits(sa[start + i]) } else { ua[start + i] }
+                out.push(v)
+            }
+            return vec_res(join_u(out, 2 * w))
+        }
+        "vsmull" | "vumull" => {
+            let start = imm * n / 2
+            let half = n / 2
+            mut out = List<u64>()
+            for i in 0..half {
+                if op == "vsmull" {
+                    out.push(u64.from_bits(sa[start + i] * sb[start + i]))
+                } else {
+                    out.push(ua[start + i] *% ub[start + i])
+                }
+            }
+            return vec_res(join_u(out, 2 * w))
+        }
+        "vsadalp" | "vuadalp" => {
+            let wa = lanes_u(a, 2 * w)
+            mut out = List<u64>()
+            for i in 0..n / 2 {
+                if op == "vsadalp" {
+                    out.push(wa[i] +% u64.from_bits(sb[2 * i] + sb[2 * i + 1]))
+                } else {
+                    out.push(wa[i] +% ub[2 * i] +% ub[2 * i + 1])
+                }
+            }
+            return vec_res(join_u(out, 2 * w))
+        }
+        "vshrn" => {
+            let wa = lanes_u(a, 2 * w)
+            mut out = List<u64>()
+            for x in wa { out.push(x >> imm) }
+            return vec_res(join_u(out, w))
+        }
+        "vxtn" | "vsqxtn" | "vuqxtn" | "vsqxtun" => {
+            mut out = List<u64>()
+            let half = n / 2
+            for part in 0..2 {
+                let src = if part == 0 { a } else { b }
+                let use_zero = part == 1 && !has_b
+                if op == "vuqxtn" {
+                    let ws = lanes_u(src, 2 * w)
+                    for i in 0..half {
+                        let x = if use_zero { 0 } else { ws[i] }
+                        let high: u64 = if w == 64 { u64.MAX } else { (u64(1) << w) - 1 }
+                        if x > high { sat = true; out.push(high) } else { out.push(x) }
+                    }
+                } else {
+                    let ws = lanes_s(src, 2 * w)
+                    for i in 0..half {
+                        let x = if use_zero { 0 } else { ws[i] }
+                        if op == "vxtn" {
+                            out.push(unsigned_bits(x, w))
+                        } else {
+                            out.push(clamp_lane(x, w, op == "vsqxtn", mut sat))
+                        }
+                    }
+                }
+            }
+            return vec_res(join_u(out, w), sat)
+        }
+        "vsdot" | "vudot" => {
+            let lc = lanes_s(c, 32)
+            mut out = List<int>()
+            for i in 0..4 {
+                mut sum = lc[i]
+                for j in 4 * i..4 * i + 4 {
+                    if op == "vsdot" {
+                        sum += a.lane_s(j, 8) * b.lane_s(j, 8)
+                    } else {
+                        sum += int(a.lane_u(j, 8)) * int(b.lane_u(j, 8))
+                    }
+                }
+                out.push(sum)
+            }
+            return vec_res(join_s(out, 32))
+        }
+        "vfcmeq" | "vfcmgt" | "vfcmge" => {
+            let cond = op[4..]
+            mut out = List<u64>()
+            for i in 0..n {
+                out.push(if fcmp(cond, fty, ua[i], ub[i]) != 0 { ones } else { 0 })
+            }
+            return vec_res(join_u(out, w))
+        }
+        "vfaddv" | "vfminv" | "vfmaxv" => {
+            let fop = f"f{op[2..5]}"
+            if w == 64 {
+                return scalar_res(int.from_bits(floating(fop, fty, ua[0], ua[1])))
+            }
+            let r0 = floating(fop, fty, ua[0], ua[1])
+            let r1 = floating(fop, fty, ua[2], ua[3])
+            return scalar_res(int.from_bits(floating(fop, fty, r0, r1)))
+        }
+        "vsitof" | "vuitof" => {
+            mut out = List<u64>()
+            for x in ua { out.push(from_integer(op[1..], fty, w, int.from_bits(x))) }
+            return vec_res(join_u(out, w))
+        }
+        "vftosi" | "vftoui" => {
+            mut out = List<u64>()
+            for x in ua { out.push(unsigned_bits(to_integer(op[1..], w, fty, x), w)) }
+            return vec_res(join_u(out, w))
+        }
+        "vfext" => {
+            let ls = lanes_u(a, 32)
+            mut out = List<u64>()
+            for i in 0..2 { out.push(convert("f64", "f32", ls[2 * imm + i])) }
+            return vec_res(join_u(out, 64))
+        }
+        "vfcut" => {
+            mut out = List<u64>()
+            for x in lanes_u(a, 64) { out.push(convert("f32", "f64", x)) }
+            for x in lanes_u(if has_b { b } else { V128.zero() }, 64) {
+                out.push(convert("f32", "f64", x))
+            }
+            return vec_res(join_u(out, 32))
+        }
+        _ => {
+            let uc = lanes_u(c, w)
+            let fop = op[1..]
+            mut out = List<u64>()
+            for i in 0..n {
+                out.push(floating(fop, fty, ua[i], ub[i], uc[i]))
+            }
+            return vec_res(join_u(out, w))
+        }
+    }
+}
+
+
+// ---- Corpus data and helpers ----------------------------------------------------------------------------------------
+
+fn f64_bits(x: f64) -> u64 { u64.from_bits(x) }
+fn f32_bits(x: f64) -> u64 { convert("f32", "f64", u64.from_bits(x)) }
+
+fn u64_le_hex(x: u64, nbytes: int) -> String {
+    mut out = String.new()
+    for i in 0..nbytes {
+        let b = (x >> (8 * i)) & 0xff
+        out += f"{b:02x}"
+    }
+    out
+}
+
+fn v128_le_hex(v: V128) -> String {
+    f"{u64_le_hex(v.lo, 8)}{u64_le_hex(v.hi, 8)}"
+}
+
+fn le_from_bytes(bs: [u8], at: int, n: int) -> u64 {
+    mut r: u64 = 0
+    for i in 0..n {
+        r = r | (u64(bs[at + i]) << (8 * i))
+    }
+    r
+}
+
+fn put_le_bytes(mut bs: List<u8>, at: int, val: u64, n: int) {
+    for i in 0..n {
+        bs[at + i] = u8((val >> (8 * i)) & 0xff)
+    }
+}
+
+fn pack32_v(a0: f64, a1: f64, a2: f64, a3: f64) -> V128 {
+    let lo = f32_bits(a0) | (f32_bits(a1) << 32)
+    let hi = f32_bits(a2) | (f32_bits(a3) << 32)
+    V128(lo: lo, hi: hi)
+}
+
+fn pack64_v(a0: f64, a1: f64) -> V128 {
+    V128(lo: f64_bits(a0), hi: f64_bits(a1))
+}
+
+fn corpus_ints(ty: str) -> List<int> {
+    if ty == "i32" {
+        return [0, 1, -1, 2, 7, -128, 255, 32767, 65536, 0x12345678, -0x21524111, 2147483647, -2147483648, -2147483647]
+    }
+    [0, 1, -1, 2, 7, -128, 65535, 2147483648, -2147483649, 4294967296, 0x123456789abcdef0, -0x0123456789abcdef, int.MAX, int.MIN, int.MIN + 1]
+}
+
+fn corpus_pairs(ty: str) -> List<(int, int)> {
+    let l = corpus_ints(ty)
+    let idx: [(int, int)] = [
+        (1, 1), (2, 1), (4, 3), (1, 4), (5, 4), (4, 5), (9, 10), (10, 9), (10, 10), (11, 1),
+        (12, 2), (12, 1), (-3, -1), (-2, -3), (9, 0), (0, 0), (-3, -3), (-2, -2), (7, 8), (3, 11),
+    ]
+    mut out = List<(int, int)>()
+    for (i, j) in idx {
+        let a = if i < 0 { l[l.len() + i] } else { l[i] }
+        let b = if j < 0 { l[l.len() + j] } else { l[j] }
+        out.push((a, b))
+    }
+    out
+}
+
+fn corpus_counts() -> List<int> { [0, 1, 5, 31, 32, 33, 63, 64, 65, -1] }
+
+fn corpus_floats(ty: str) -> List<u64> {
+    let inf = 1.0 / 0.0
+    let ninf = -inf
+    if ty == "f64" {
+        return [
+            f64_bits(0.0), f64_bits(-0.0), f64_bits(1.0), f64_bits(-1.5), f64_bits(0.1),
+            f64_bits(2.5), f64_bits(3.5), f64_bits(-2.5), f64_bits(1e30), f64_bits(inf), f64_bits(ninf),
+            nan_bits("f64"), 1, 0x000fffffffffffff, 0x0010000000000000, 0x7fefffffffffffff,
+            f64_bits(9007199254740994.0), f64_bits(4503599627370497.5), f64_bits(-1e308), f64_bits(1.0 / 3.0),
+        ]
+    }
+    [
+        f32_bits(0.0), f32_bits(-0.0), f32_bits(1.0), f32_bits(-1.5), f32_bits(0.1),
+        f32_bits(2.5), f32_bits(3.5), f32_bits(-2.5), f32_bits(1e30), f32_bits(inf), f32_bits(ninf),
+        nan_bits("f32"), 1, 0x007fffff, 0x00800000, 0x7f7fffff,
+        f32_bits(16777218.0), f32_bits(8388609.0), f32_bits(-1e38), f32_bits(1.0 / 3.0),
+    ]
+}
+
+fn corpus_fpairs() -> List<(int, int)> {
+    [
+        (2, 4), (4, 19), (0, 1), (1, 0), (1, 1), (3, 5), (8, 3), (9, 2), (9, 10), (9, 9),
+        (9, 0), (11, 2), (2, 11), (11, 11), (12, 12), (13, 12), (14, 7), (15, 15), (18, 18), (16, 2),
+        (2, 0), (0, 0), (14, 13), (19, 5),
+    ]
+}
+
+fn corpus_ftriples() -> List<(int, int, int)> {
+    [
+        (4, 4, 3), (19, 19, 1), (2, 1, 1), (3, 0, 0), (9, 0, 2), (9, 2, 10), (11, 2, 2),
+        (2, 2, 11), (15, 15, 10), (15, 2, 15), (14, 4, 12), (17, 17, 18), (5, 6, 7), (12, 19, 0),
+    ]
+}
+
+fn corpus_vectors() -> List<V128> {
+    [
+        V128(lo: 0x0706050403020100, hi: 0x0f0e0d0c0b0a0908),
+        V128(lo: 0x8001fffe7fff8000, hi: 0xff80017f7f8000ff),
+        V128(lo: 0xffffffff00000001, hi: 0x7fffffff80000000),
+        V128(lo: 0x7fffffffffffffff, hi: 0x8000000000000000),
+        V128(lo: 0x89abcdeff00dcafe, hi: 0xdeadbeef01234567),
+        V128(lo: 0xffffffffffffffff, hi: 0xffffffffffffffff),
+        V128(lo: 0xf1f2f3f4f5f6f7f8, hi: 0x0102030405060708),
+        V128(lo: 0, hi: 0),
+    ]
+}
+
+fn corpus_vpairs() -> List<(int, int)> {
+    [(0, 1), (1, 0), (2, 3), (3, 3), (4, 1), (1, 4), (5, 0), (5, 5), (6, 4), (2, 5), (7, 3), (4, 4)]
+}
+
+fn corpus_fvectors(shape: str) -> List<V128> {
+    let inf = 1.0 / 0.0
+    if shape == "4s" {
+        return [
+            pack32_v(1.5, -2.25, 0.1, 1e30),
+            pack32_v(0.0, -0.0, inf, -3.5),
+            pack32_v(2.5, -0.5, 1e-40, 1e38),
+            pack32_v(-0.0, 0.0, 7.0, 2.5),
+            V128(lo: nan_bits("f32") | (f32_bits(4.0) << 32), hi: f32_bits(-1.0) | (0x7f7fffff << 32)),
+        ]
+    }
+    [
+        pack64_v(1.5, -2.25),
+        pack64_v(0.0, inf),
+        pack64_v(-0.0, 1e308),
+        pack64_v(0.1, -3.5),
+        V128(lo: nan_bits("f64"), hi: f64_bits(9.0)),
+        pack64_v(4503599627370497.5, -2.5),
+    ]
+}
+
+fn fmt_size(f: str) -> int {
+    match f {
+        "u8" | "i8" => 1,
+        "u16" | "i16" | "f16" | "bf16" => 2,
+        "u32" | "i32" | "f32" => 4,
+        "i64" | "f64" => 8,
+        _ => 16,
+    }
+}
+
+fn make_pattern() -> List<u8> {
+    mut out = List<u8>()
+    for i in 0..64 { out.push(u8((i * 73 + 129) & 255)) }
+    out
+}
+
+fn bytes_to_hex(bs: [u8]) -> String {
+    mut out = String.new()
+    for b in bs { out += f"{b:02x}" }
+    out
+}
+
+enum CArg {
+    Int(v: int),
+    Bits(v: u64),
+    Vec(v: V128),
+}
+
+struct Test {
+    about: String,
+    data: List<String>,
+    funs: List<String>,
+    main_lines: List<String>,
+    out: List<String>,
+    notes: Map<int, String>,
+    n: int,
+    trap: int?,
+}
+
+impl Test {
+    fn new(about: str) -> Test {
+        Test(about: about, data: [], funs: [], main_lines: [], out: [], notes: Map(), n: 0, trap: None)
+    }
+
+    fn fresh(mut self) -> String {
+        self.n += 1
+        f"%{self.n}"
+    }
+
+    fn line(mut self, text: str) { self.main_lines.push(f"  {text}") }
+
+    fn fun(mut self, name: str, params: [str], ret: str, body: str) {
+        mut head = String.new()
+        for (i, t) in params.enumerate() {
+            head += f"  %{i} = param.{t} {i}\n"
+        }
+        self.funs.push(f"func @{name}({params.join(", ")}) -> ({ret}) noinline {{\nb0:\n{head}{body}\n  ret %9\n}}")
+    }
+
+    fn show(mut self, ty: str, value: str, want: CArg) {
+        for l in self.printing(ty, value) { self.main_lines.push(l) }
+        self.expect(ty, want)
+    }
+
+    fn expect(mut self, ty: str, want: CArg) {
+        if ty == "i32" || ty == "i64" {
+            let v = match want { CArg.Int(x) => x, CArg.Bits(u) => int.from_bits(u), _ => 0 }
+            self.out.push(f"{v}")
+        } else if ty == "v" {
+            let v = match want { CArg.Vec(x) => x, _ => V128.zero() }
+            self.out.push(f"{int.from_bits(v.lo)}")
+            self.out.push(f"{int.from_bits(v.hi)}")
+        } else {
+            let raw = match want { CArg.Bits(u) => u, CArg.Int(x) => u64.from_bits(x), _ => 0 }
+            let w64 = if ty == "f32" { convert("f64", "f32", raw) } else { raw }
+            let is_nan = match unpack("f64", w64).kind { FKind.Nan => true, _ => false }
+            let canon = if is_nan { nan_bits("f64") } else { w64 }
+            self.out.push(f"{canon:016x}")
+        }
+    }
+
+    fn printing(mut self, ty: str, value_in: str) -> List<String> {
+        mut value = value_in
+        mut out = List<String>()
+        if ty == "i32" {
+            let n = self.fresh()
+            out.push(f"  {n} = sext.i64 {value}")
+            value = n
+        }
+        if ty == "i32" || ty == "i64" {
+            out.push(f"  callx @rt_test_print({value})")
+            return out
+        }
+        if ty == "v" {
+            for lane in 0..2 {
+                let n = self.fresh()
+                out.push(f"  {n} = vext.i64.2d {value}, {lane}")
+                out.push(f"  callx @rt_test_print({n})")
+            }
+            return out
+        }
+        if ty == "f32" {
+            let n = self.fresh()
+            out.push(f"  {n} = fext.f64 {value}")
+            value = n
+        }
+        let number = "func @number(f64) -> (f64) {\nb0:\n  %0 = param.f64 0\n  %1 = fcmp.eq.f64 %0, %0\n  %2 = const.f64 0x7ff8000000000000\n  %3 = select.f64 %1, %0, %2\n  ret %3\n}"
+        if !self.funs.contains(number) { self.funs.push(number) }
+        let n = self.fresh()
+        out.push(f"  {n} = call.f64 @number({value})")
+        out.push(f"  callx @rt_test_print_f64({n})")
+        out
+    }
+
+    fn arg(mut self, ty: str, x: CArg) -> String {
+        if ty == "i64" {
+            let v = match x { CArg.Int(i) => i, CArg.Bits(u) => int.from_bits(u), _ => 0 }
+            return f"{v}"
+        }
+        if ty == "v" {
+            let v = match x { CArg.Vec(vx) => vx, _ => V128.zero() }
+            let name = f"@v{v.to_hex()}"
+            let line = f"data {name} align 16 x\"{v128_le_hex(v)}\""
+            if !self.data.contains(line) { self.data.push(line) }
+            let a = self.fresh()
+            let n = self.fresh()
+            self.line(f"{a} = addr.i64 {name}")
+            self.line(f"{n} = load.v {a}[0]")
+            return n
+        }
+        let n = self.fresh()
+        if ty == "i32" {
+            let v = match x { CArg.Int(i) => i, CArg.Bits(u) => signed_bits(u, 32), _ => 0 }
+            self.line(f"{n} = const.i32 {v}")
+        } else {
+            let u = match x { CArg.Bits(u) => u, CArg.Int(i) => u64.from_bits(i), _ => 0 }
+            self.line(f"{n} = const.{ty} 0x{u:x}")
+        }
+        n
+    }
+
+    fn call(mut self, name: str, params: [str], ret: str, values: [CArg], want: CArg) {
+        mut args = List<String>()
+        for i in 0..params.len() { args.push(self.arg(params[i], values[i])) }
+        let n = self.fresh()
+        self.line(f"{n} = call.{ret} @{name}({args.join(", ")})")
+        self.show(ret, n, want)
+    }
+
+    fn text(self) -> String {
+        mut head = List<String>()
+        head.push(f"; {self.about}")
+        for (i, l) in self.out.enumerate() {
+            if let Some(note) = self.notes.get(i) { head.push(f"; {note}") }
+            head.push(f"; out: {l}")
+        }
+        if let Some(tr) = self.trap {
+            head.push(f"; trap: {tr}")
+        } else {
+            head.push(f"; expect: {self.out.len()}")
+        }
+        mut out = List<String>()
+        for h in head { out.push(h) }
+        for d in self.data { out.push(d) }
+        for f in self.funs { out.push(f) }
+        out.push("func @main() -> (i64) {")
+        out.push("b0:")
+        for m in self.main_lines { out.push(m) }
+        if let Some(_) = self.trap { out.push("  ret 0") } else { out.push(f"  ret {self.out.len()}") }
+        out.push("}")
+        f"{out.join("\n")}\n"
+    }
+}
+
+
+// ---- Patterns and division generator --------------------------------------------------------------------------------
+
+enum Expr {
+    Var(idx: int),
+    IntC(v: int),
+    FloatC(v: f64),
+    Op(op: String, ty: String, args: List<Expr>),
+}
+
+fn va() -> Expr { Expr.Var(0) }
+fn vb() -> Expr { Expr.Var(1) }
+fn vc() -> Expr { Expr.Var(2) }
+fn ic(v: int) -> Expr { Expr.IntC(v) }
+fn fc(v: f64) -> Expr { Expr.FloatC(v) }
+fn eop(op: str, ty: str, args: [Expr]) -> Expr {
+    mut ls = List<Expr>()
+    for a in args { ls.push(a) }
+    Expr.Op(op: op, ty: ty, args: ls)
+}
+fn eop1(op: str, ty: str, a: Expr) -> Expr { eop(op, ty, [a]) }
+fn eop2(op: str, ty: str, a: Expr, b: Expr) -> Expr { eop(op, ty, [a, b]) }
+fn eop3(op: str, ty: str, a: Expr, b: Expr, c: Expr) -> Expr { eop(op, ty, [a, b, c]) }
+
+fn min_of(ty: str) -> int { if ty == "i32" { -2147483648 } else { int.MIN } }
+fn max_of(ty: str) -> int { if ty == "i32" { 2147483647 } else { int.MAX } }
+
+fn is_int_bin_op(name: str) -> bool {
+    match name {
+        "add" | "sub" | "mul" | "and" | "or" | "xor" | "shl" | "shr" | "sar" | "ror"
+        | "sdiv" | "udiv" | "srem" | "urem" | "smulh" | "umulh" | "smin" | "smax" | "umin" | "umax" => true,
+        _ => false,
+    }
+}
+
+fn is_int_un_op(name: str) -> bool {
+    match name {
+        "neg" | "not" | "clz" | "ctz" | "popcnt" | "bswap" | "rbit" | "abs"
+        | "sext8" | "sext16" | "zext8" | "zext16" | "sext" | "zext" | "trunc" => true,
+        _ => false,
+    }
+}
+
+fn is_float_op(name: str) -> bool {
+    match name {
+        "fadd" | "fsub" | "fmul" | "fdiv" | "fmin" | "fmax" | "fma" | "fms" | "fnma"
+        | "fneg" | "fabs" | "fsqrt" | "ffloor" | "fceil" | "ftrunc" | "fround" => true,
+        _ => false,
+    }
+}
+
+fn operand_types(op: str, t: str) -> (List<String>, String) {
+    let name = op.split(".")[0]
+    let suf = f".{t}"
+    if name == "icmp" || name == "fcmp" { return ([t, t], suf) }
+    if name == "select" { return (["i32", t, t], suf) }
+    if name == "sext" || name == "zext" { return (["i32"], suf) }
+    if name == "trunc" { return (["i64"], suf) }
+    if name == "fext" { return (["f32"], suf) }
+    if name == "fcut" { return (["f64"], suf) }
+    if name == "sitof" || name == "uitof" || name == "ftosi" || name == "ftoui" || name == "bits" {
+        let parts = t.split(".").collect()
+        return ([parts[1]], suf)
+    }
+    if name.starts_with("v") {
+        match name {
+            "vsplat" => return (["i64"], suf),
+            "vext" => return (["v", ""], suf),
+            "vins" => return (["v", "i64", ""], suf),
+            "vextq" => return (["v", "v", ""], suf),
+            "vshl" | "vshr" | "vsar" | "vrev" | "vsxtl" | "vuxtl" | "vshrn" | "vfext" => {
+                return (["v", ""], suf)
+            }
+            _ => return (["v", "v", "v"], suf),
+        }
+    }
+    ([t, t, t], suf)
+}
+
+fn result_type(e: Expr) -> String {
+    match e {
+        Expr.Op(op, t, _) => {
+            let name = op.split(".")[0]
+            if name == "icmp" || name == "fcmp" { return "i32" }
+            t.split(".")[0]
+        }
+        _ => "i64",
+    }
+}
+
+fn shown(e: Expr) -> String {
+    match e {
+        Expr.Var(i) => if i == 0 { "a" } else if i == 1 { "b" } else { "c" },
+        Expr.IntC(v) => if v > 99 { f"0x{v:x}" } else { f"{v}" },
+        Expr.FloatC(v) => f"{v}",
+        Expr.Op(op, ty, args) => {
+            mut ps = List<String>()
+            for a in args { ps.push(shown(a)) }
+            f"{op}.{ty}({ps.join(", ")})"
+        }
+    }
+}
+
+fn max_var_idx(e: Expr) -> int {
+    match e {
+        Expr.Var(i) => i,
+        Expr.Op(_, _, args) => {
+            mut m = 0
+            for a in args {
+                let x = max_var_idx(a)
+                if x > m { m = x }
+            }
+            m
+        }
+        _ => 0,
+    }
+}
+
+struct Chain {
+    lines: List<String>,
+    n: int,
+}
+
+impl Chain {
+    fn new() -> Chain { Chain(lines: [], n: 9) }
+    fn fresh(mut self) -> String { self.n += 1; f"%{self.n}" }
+
+    fn emit(mut self, e: Expr, ty: str) -> String {
+        match e {
+            Expr.Var(i) => f"%{i}",
+            Expr.FloatC(fv) => {
+                let r = self.fresh()
+                let bits = if ty == "f32" { f32_bits(fv) } else { f64_bits(fv) }
+                self.lines.push(f"  {r} = const.{ty} 0x{bits:x}")
+                r
+            }
+            Expr.IntC(v) => {
+                if ty.starts_with("f") {
+                    let r = self.fresh()
+                    let u = u64.from_bits(v)
+                    self.lines.push(f"  {r} = const.{ty} 0x{u:x}")
+                    return r
+                }
+                f"{signed(v, bits_of(ty))}"
+            }
+            Expr.Op(op, t, rest) => {
+                let (types, suffix) = operand_types(op, t)
+                mut args = List<String>()
+                for i in 0..rest.len() {
+                    let k = types[i]
+                    if k.is_empty() {
+                        let iv = match rest[i] { Expr.IntC(x) => x, _ => 0 }
+                        args.push(f"{iv}")
+                    } else {
+                        args.push(self.emit(rest[i], k))
+                    }
+                }
+                let r = self.fresh()
+                self.lines.push(f"  {r} = {op}{suffix} {args.join(", ")}")
+                r
+            }
+        }
+    }
+}
+
+fn eval_expr(e: Expr, args: [CArg], ty: str) -> CArg {
+    match e {
+        Expr.Var(i) => args[i],
+        Expr.FloatC(fv) => CArg.Bits(if ty == "f32" { f32_bits(fv) } else { f64_bits(fv) }),
+        Expr.IntC(v) => {
+            if ty.starts_with("f") { return CArg.Bits(u64.from_bits(v)) }
+            CArg.Int(signed(v, bits_of(ty)))
+        }
+        Expr.Op(op, t, rest) => {
+            let (types, _) = operand_types(op, t)
+            mut vs = List<CArg>()
+            for i in 0..rest.len() {
+                let k = types[i]
+                if k.is_empty() {
+                    let iv = match rest[i] { Expr.IntC(x) => x, _ => 0 }
+                    vs.push(CArg.Int(iv))
+                } else {
+                    vs.push(eval_expr(rest[i], args, k))
+                }
+            }
+            let dot = op.find(".")
+            let name = if let Some(di) = dot { op[..di] } else { op }
+            let cond = if let Some(di) = dot { op[di + 1..] } else { "" }
+            fn as_int(x: CArg) -> int {
+                match x { CArg.Int(i) => i, CArg.Bits(u) => int.from_bits(u), _ => 0 }
+            }
+            fn as_bits(x: CArg) -> u64 {
+                match x { CArg.Bits(u) => u, CArg.Int(i) => u64.from_bits(i), _ => 0 }
+            }
+            fn as_vec(x: CArg) -> V128 {
+                match x { CArg.Vec(v) => v, CArg.Int(i) => V128.from_u64(u64.from_bits(i)), CArg.Bits(u) => V128.from_u64(u) }
+            }
+            if name == "icmp" { return CArg.Int(icmp(cond, t, as_int(vs[0]), as_int(vs[1]))) }
+            if name == "fcmp" { return CArg.Int(fcmp(cond, t, as_bits(vs[0]), as_bits(vs[1]))) }
+            if name == "select" { return if as_int(vs[0]) != 0 { vs[1] } else { vs[2] } }
+            if is_int_bin_op(name) { return CArg.Int(integer(name, t, as_int(vs[0]), as_int(vs[1]))) }
+            if is_int_un_op(name) { return CArg.Int(integer(name, t, as_int(vs[0]))) }
+            if is_float_op(name) {
+                let b = if vs.len() > 1 { as_bits(vs[1]) } else { 0 }
+                let c = if vs.len() > 2 { as_bits(vs[2]) } else { 0 }
+                return CArg.Bits(floating(name, t, as_bits(vs[0]), b, c))
+            }
+            if name == "fext" { return CArg.Bits(convert("f64", "f32", as_bits(vs[0]))) }
+            if name == "fcut" { return CArg.Bits(convert("f32", "f64", as_bits(vs[0]))) }
+            let tparts = t.split(".")
+            let to = tparts[0]
+            let src = tparts[1]
+            if name == "sitof" || name == "uitof" {
+                return CArg.Bits(from_integer(name, to, bits_of(src), as_int(vs[0])))
+            }
+            if name == "ftosi" || name == "ftoui" {
+                return CArg.Int(to_integer(name, bits_of(to), src, as_bits(vs[0])))
+            }
+            if name == "bits" {
+                if to.starts_with("i") {
+                    return CArg.Int(signed_bits(as_bits(vs[0]), bits_of(to)))
+                }
+                let mask: u64 = if to == "f32" { 0xffffffff } else { u64.MAX }
+                return CArg.Bits(as_bits(vs[0]) & mask)
+            }
+            if name == "vsplat" {
+                return CArg.Vec(vector_op(name, src, V128.zero(), V128.zero(), V128.zero(), as_int(vs[0]), true).vec)
+            }
+            if name == "vext" {
+                let res = vector_op(name, src, as_vec(vs[0]), V128.zero(), V128.zero(), as_int(vs[1]), true).scalar
+                if to.starts_with("i") {
+                    return CArg.Int(signed(res, bits_of(to)))
+                }
+                return CArg.Bits(u64.from_bits(res))
+            }
+            if name == "vins" {
+                return CArg.Vec(vector_op(name, src, as_vec(vs[0]), V128.from_u64(as_bits(vs[1])), V128.zero(), as_int(vs[2]), true).vec)
+            }
+            if name == "vextq" {
+                return CArg.Vec(vector_op(name, src, as_vec(vs[0]), as_vec(vs[1]), V128.zero(), as_int(vs[2]), true).vec)
+            }
+            if name == "vshl" || name == "vshr" || name == "vsar" || name == "vrev" || name == "vsxtl" || name == "vuxtl" || name == "vshrn" || name == "vfext" {
+                return CArg.Vec(vector_op(name, src, as_vec(vs[0]), V128.zero(), V128.zero(), as_int(vs[1]), true).vec)
+            }
+            let va0 = as_vec(vs[0])
+            let vb0 = if vs.len() > 1 { as_vec(vs[1]) } else { V128.zero() }
+            let vc0 = if vs.len() > 2 { as_vec(vs[2]) } else { V128.zero() }
+            let r = vector_op(name, src, va0, vb0, vc0, 0, true)
+            if name == "vaddv" || name == "vsminv" || name == "vsmaxv" || name == "vuminv" || name == "vumaxv" {
+                return CArg.Int(r.scalar)
+            }
+            CArg.Vec(r.vec)
+        }
+    }
+}
+
+fn table_each(mut t: Test, name: str, params: [str], ret: str, rows: [List<CArg>], wants: [CArg], note: str, total: bool = false) {
+    mut raw = String.new()
+    for row in rows {
+        for i in 0..params.len() {
+            if params[i] == "v" {
+                let v = match row[i] { CArg.Vec(x) => x, _ => V128.zero() }
+                raw += v128_le_hex(v)
+            } else {
+                let u = match row[i] { CArg.Bits(b) => b, CArg.Int(x) => u64.from_bits(x), _ => 0 }
+                raw += u64_le_hex(u, 8)
+            }
+        }
+    }
+    let needle = f"x\"{raw}\""
+    mut table = ""
+    for d in t.data {
+        if d.ends_with(needle) {
+            table = d.split(" ")[1]
+            break
+        }
+    }
+    if table.is_empty() {
+        table = f"@t{t.data.len()}"
+        t.data.push(f"data {table} align 16 {needle}")
+    }
+    let helper = f"@each_{params.join("_")}_to_{ret}"
+    let hp = f"{helper}("
+    if !t.funs.any(|f| f.contains(hp)) {
+        mut out = List<String>()
+        out.push(f"func {helper}(i64, i64, i64) -> () noinline {{")
+        out.push("b0:")
+        out.push("  %0 = param.i64 0")
+        out.push("  %1 = param.i64 1")
+        out.push("  %2 = param.i64 2")
+        out.push("  jmp b1")
+        out.push("b1:")
+        out.push("  %3 = phi.i64 [b0 0] [b1 %5]")
+        out.push("  %4 = phi.i64 [b0 %1] [b1 %6]")
+        out.push("  %7 = phi.i64 [b0 0] [b1 %8]")
+        mut at = 0
+        mut cargs = List<String>()
+        for (k, ty) in params.enumerate() {
+            let extra = if ty == "i32" { ".i32" } else { "" }
+            out.push(f"  %{20 + k} = load.{ty}{extra} %4[{at}] ro")
+            cargs.push(f"%{20 + k}")
+            at += if ty == "v" { 16 } else { 8 }
+        }
+        if t.n < 100 { t.n = 100 }
+        out.push(f"  %9 = callp.{ret}(%0, {cargs.join(", ")})")
+        if total {
+            out.push(if ret == "i32" { "  %10 = sext.i64 %9" } else { "  %10 = add.i64 %9, 0" })
+            out.push("  %11 = mul.i64 %7, 31")
+            out.push("  %8 = add.i64 %11, %10")
+        } else {
+            for l in t.printing(ret, "%9") { out.push(l) }
+            out.push("  %8 = add.i64 %7, 1")
+        }
+        out.push("  %5 = add.i64 %3, 1")
+        out.push(f"  %6 = add.i64 %4, {at}")
+        out.push("  %12 = icmp.lt.i64 %5, %2")
+        out.push("  br %12, b1, b2")
+        out.push("b2:")
+        if total { out.push("  callx @rt_test_print(%8)") }
+        out.push("  ret")
+        out.push("}")
+        t.funs.push(out.join("\n"))
+    }
+    let fv = t.fresh()
+    let tv = t.fresh()
+    t.main_lines.push(f"  {fv} = addr.i64 @{name}")
+    t.main_lines.push(f"  {tv} = addr.i64 {table}")
+    t.main_lines.push(f"  call {helper}({fv}, {tv}, {rows.len()})")
+    t.notes[t.out.len()] = f"{name}: {note}"
+    if total {
+        mut h: u64 = 0
+        for x in wants {
+            let xv = match x { CArg.Int(i) => u64.from_bits(i), CArg.Bits(u) => u, _ => 0 }
+            h = h *% 31 +% xv
+        }
+        t.expect("i64", CArg.Int(int.from_bits(h)))
+    } else {
+        for x in wants { t.expect(ret, x) }
+    }
+}
+
+fn carg_key(c: CArg) -> String {
+    match c {
+        CArg.Int(i) => f"i:{i}",
+        CArg.Bits(u) => f"b:{u}",
+        CArg.Vec(v) => f"v:{v.hi}:{v.lo}",
+    }
+}
+
+fn row_key(row: [CArg]) -> String {
+    mut ps = List<String>()
+    for x in row { ps.push(carg_key(x)) }
+    ps.join(",")
+}
+
+fn write_group(mut files: Map<String, Test>, name: str, about: str, params: [str], chains: [Expr], cases: [List<CArg>]) {
+    mut t = Test.new(about)
+    for e in chains {
+        let used = 1 + max_var_idx(e)
+        mut types = List<str>()
+        for i in 0..used { types.push(params[i]) }
+        mut c = Chain.new()
+        let ret = result_type(e)
+        let last = c.emit(e, ret)
+        let k = t.funs.len()
+        let last_idx = c.lines.len() - 1
+        c.lines[last_idx] = c.lines[last_idx].replace(f"  {last} =", "  %9 =")
+        t.fun(f"f{k}", types, ret, c.lines.join("\n"))
+        mut seen = Set<String>()
+        mut rows = List<List<CArg>>()
+        mut wants = List<CArg>()
+        for args in cases {
+            mut row = List<CArg>()
+            for i in 0..used { row.push(args[i]) }
+            let rk = row_key(row)
+            if !seen.contains(rk) {
+                seen.insert(rk)
+                wants.push(eval_expr(e, args, ret))
+                rows.push(row)
+            }
+        }
+        table_each(mut t, f"f{k}", types, ret, rows, wants, shown(e), false)
+    }
+    files[f"combine_{name}"] = t
+}
+
+fn int_rows(xs: [(int, int, int)]) -> List<List<CArg>> {
+    mut out = List<List<CArg>>()
+    for (a, b, c) in xs { out.push([CArg.Int(a), CArg.Int(b), CArg.Int(c)]) }
+    out
+}
+
+fn triples_for(ty: str) -> List<List<CArg>> {
+    if ty == "i64" {
+        return int_rows([
+            (0x123456789abcdef0, -0x0fedcba987654321, 77),
+            (int.MAX, 1, int.MIN),
+            (int.MIN, -1, 3),
+            (0, 0, 0),
+            (-9, 5, -1),
+            (8589934599, 8589934599, 2147483648),
+            (3, int.MIN, 64),
+        ])
+    }
+    int_rows([
+        (0x12345678, -0x0fedcba9, 77),
+        (2147483647, 1, -2147483648),
+        (-2147483648, -1, 3),
+        (0, 0, 0),
+        (-9, 5, -1),
+        (65543, 65543, 40000),
+        (3, -2147483648, 32),
+    ])
+}
+
+fn pat_integers(mut files: Map<String, Test>) {
+    for ty in ["i32", "i64"] {
+        let w = bits_of(ty)
+        let lo = min_of(ty)
+        let hi = max_of(ty)
+        let p = [ty, ty, ty]
+        let cases = triples_for(ty)
+        mut c5 = List<List<CArg>>()
+        for i in 0..5 { c5.push(cases[i]) }
+        mut c6 = List<List<CArg>>()
+        for i in 0..6 { c6.push(cases[i]) }
+
+        mut shifted = List<Expr>()
+        let sn_pairs: [(str, int)] = [("shl", 3), ("shr", w - 1), ("sar", 7), ("ror", 9)]
+        for o in ["add", "sub", "and", "or", "xor"] {
+            for (s, n) in sn_pairs {
+                shifted.push(eop2(o, ty, va(), eop2(s, ty, vb(), ic(n))))
+            }
+        }
+        shifted.push(eop2("sub", ty, eop2("shl", ty, va(), ic(2)), vb()))
+        shifted.push(eop2("add", ty, eop2("shl", ty, va(), ic(w - 1)), vb()))
+        shifted.push(eop1("neg", ty, eop2("shl", ty, va(), ic(5))))
+        shifted.push(eop1("neg", ty, eop2("sar", ty, va(), ic(5))))
+        shifted.push(eop2("add", ty, eop2("shl", ty, va(), ic(1)), eop2("shl", ty, vb(), ic(2))))
+        shifted.push(eop2("add", ty, eop2("shl", ty, va(), ic(3)), va()))
+        write_group(mut files, f"shifted_{ty}", f"{ty}: the second operand is shifted by a constant", p, shifted, c5)
+
+        write_group(mut files, f"bits_{ty}", f"{ty}: fields of bits, masks, complements, rotations", p, [
+            eop2("and", ty, eop2("shr", ty, va(), ic(5)), ic(255)),
+            eop2("and", ty, eop2("sar", ty, va(), ic(5)), ic(7)),
+            eop2("shr", ty, eop2("shl", ty, va(), ic(10)), ic(20)),
+            eop2("sar", ty, eop2("shl", ty, va(), ic(10)), ic(20)),
+            eop2("shl", ty, eop2("and", ty, va(), ic(255)), ic(8)),
+            eop2("and", ty, eop2("shl", ty, va(), ic(8)), ic(0xff00)),
+            eop2("shl", ty, eop1("sext8", ty, va()), ic(4)),
+            eop2("or", ty, eop2("and", ty, va(), ic(~0xff00)), eop2("shl", ty, eop2("and", ty, vb(), ic(255)), ic(8))),
+            eop2("or", ty, eop2("and", ty, va(), ic(~255)), eop2("and", ty, vb(), ic(255))),
+            eop2("or", ty, eop2("and", ty, va(), ic(0xf0)), eop2("and", ty, vb(), ic(0x0f))),
+            eop2("or", ty, eop2("shl", ty, va(), ic(10)), eop2("shr", ty, vb(), ic(w - 10))),
+            eop2("or", ty, eop2("shl", ty, va(), ic(7)), eop2("shr", ty, va(), ic(w - 7))),
+            eop2("or", ty, eop2("shr", ty, va(), ic(7)), eop2("shl", ty, va(), ic(w - 7))),
+            eop2("or", ty, eop2("shl", ty, va(), ic(7)), eop2("shr", ty, va(), ic(w - 8))),
+            eop2("or", ty, eop2("shl", ty, va(), vb()), eop2("shr", ty, va(), eop2("sub", ty, ic(w), vb()))),
+            eop2("ror", ty, va(), eop1("neg", ty, vb())),
+            eop2("shl", ty, va(), eop1("neg", ty, vb())),
+            eop2("shr", ty, va(), eop2("sub", ty, ic(w), vb())),
+            eop2("shl", ty, va(), eop2("and", ty, vb(), ic(w - 1))),
+            eop2("sar", ty, va(), eop2("xor", ty, vb(), ic(w - 1))),
+            eop2("and", ty, va(), eop1("not", ty, vb())),
+            eop2("or", ty, va(), eop1("not", ty, vb())),
+            eop2("xor", ty, va(), eop1("not", ty, vb())),
+            eop2("and", ty, eop1("not", ty, va()), eop1("not", ty, vb())),
+            eop2("and", ty, va(), eop1("not", ty, eop2("shl", ty, vb(), ic(3)))),
+            eop1("not", ty, eop2("xor", ty, va(), vb())),
+            eop2("and", ty, va(), eop1("neg", ty, va())),
+            eop2("and", ty, va(), eop2("sub", ty, va(), ic(1))),
+            eop2("xor", ty, va(), eop2("sub", ty, va(), ic(1))),
+            eop1("zext8", ty, eop2("shr", ty, va(), ic(24))),
+            eop1("sext16", ty, eop2("sar", ty, va(), ic(16))),
+            eop2("shr", ty, eop1("bswap", ty, va()), ic(w - 16)),
+            eop2("and", ty, eop2("and", ty, va(), ic(0xff0)), ic(0x1ff)),
+        ], c6)
+
+        write_group(mut files, f"mul_{ty}", f"{ty}: products inside sums, products that wrap in front of a division", p, [
+            eop2("add", ty, vc(), eop2("mul", ty, va(), vb())),
+            eop2("sub", ty, vc(), eop2("mul", ty, va(), vb())),
+            eop2("sub", ty, eop2("mul", ty, va(), vb()), vc()),
+            eop1("neg", ty, eop2("mul", ty, va(), vb())),
+            eop2("mul", ty, eop1("neg", ty, va()), vb()),
+            eop2("add", ty, eop2("mul", ty, va(), vb()), eop2("mul", ty, vb(), vc())),
+            eop2("add", ty, eop2("mul", ty, va(), ic(12)), vb()),
+            eop2("mul", ty, eop2("add", ty, va(), ic(1)), vb()),
+            eop2("sub", ty, eop2("mul", ty, va(), vb()), va()),
+            eop2("mul", ty, eop2("mul", ty, va(), ic(6)), ic(7)),
+            eop2("mul", ty, eop2("shl", ty, va(), ic(3)), ic(5)),
+            eop2("sdiv", ty, eop2("mul", ty, va(), ic(8)), ic(8)),
+            eop2("udiv", ty, eop2("mul", ty, va(), ic(4)), ic(4)),
+            eop2("sdiv", ty, eop2("shl", ty, va(), ic(3)), ic(8)),
+            eop2("sdiv", ty, eop2("mul", ty, va(), vb()), vb()),
+            eop2("mul", ty, eop2("sdiv", ty, va(), vb()), vb()),
+            eop2("mul", ty, eop2("sdiv", ty, va(), ic(8)), ic(8)),
+            eop2("sub", ty, va(), eop2("mul", ty, eop2("sdiv", ty, va(), vb()), vb())),
+            eop2("srem", ty, va(), vb()),
+            eop2("add", ty, eop2("sdiv", ty, va(), vb()), eop2("srem", ty, va(), vb())),
+            eop2("sdiv", ty, eop2("sdiv", ty, va(), ic(3)), ic(5)),
+            eop2("udiv", ty, eop2("udiv", ty, va(), ic(3)), ic(5)),
+            eop2("srem", ty, eop2("srem", ty, va(), ic(12)), ic(4)),
+            eop2("sdiv", ty, eop1("neg", ty, va()), ic(3)),
+            eop2("sdiv", ty, va(), eop1("neg", ty, vb())),
+            eop2("srem", ty, va(), eop1("neg", ty, vb())),
+        ], cases)
+
+        let near = int_rows([
+            (hi, 1, 0), (lo, 1, 0), (hi, -1, 0), (lo, hi, 0), (0, lo, 0),
+            (5, 9, 0), (9, 5, 0), (-3, -3, 0), (hi - 5, 0, 0), (0, 0, 0),
+            (2, 1, 0), (lo + 2, 0, 0), (4, 12, 0), (0x8000, 4096, 0),
+        ])
+        write_group(mut files, f"compare_{ty}", f"{ty}: comparisons of sums, differences and masks; a sum that wraps must not become another comparison", p, [
+            eop2("icmp.lt", ty, eop2("sub", ty, va(), vb()), ic(0)),
+            eop2("icmp.gt", ty, eop2("sub", ty, va(), vb()), ic(0)),
+            eop2("icmp.ge", ty, eop2("sub", ty, va(), vb()), ic(0)),
+            eop2("icmp.eq", ty, eop2("sub", ty, va(), vb()), ic(0)),
+            eop2("icmp.lt", ty, eop2("add", ty, va(), vb()), ic(0)),
+            eop2("icmp.le", ty, eop2("add", ty, va(), vb()), ic(0)),
+            eop2("icmp.ugt", ty, eop2("sub", ty, va(), vb()), ic(0)),
+            eop2("icmp.lt", ty, eop2("add", ty, va(), ic(1)), eop2("add", ty, vb(), ic(1))),
+            eop2("icmp.lt", ty, eop2("add", ty, va(), ic(10)), ic(20)),
+            eop2("icmp.eq", ty, eop2("add", ty, va(), ic(10)), ic(20)),
+            eop2("icmp.gt", ty, eop2("add", ty, va(), ic(1)), va()),
+            eop2("icmp.ugt", ty, eop2("add", ty, va(), vb()), va()),
+            eop2("icmp.ult", ty, eop2("add", ty, va(), vb()), vb()),
+            eop2("icmp.ult", ty, eop2("sub", ty, va(), ic(5)), ic(10)),
+            eop2("icmp.ule", ty, eop2("add", ty, va(), ic(5)), ic(10)),
+            eop2("icmp.eq", ty, eop1("neg", ty, va()), vb()),
+            eop2("icmp.lt", ty, va(), eop1("neg", ty, vb())),
+            eop2("icmp.ult", ty, va(), eop1("neg", ty, vb())),
+            eop2("icmp.uge", ty, va(), eop1("neg", ty, vb())),
+            eop2("icmp.lt", ty, eop1("neg", ty, va()), eop1("neg", ty, vb())),
+            eop2("icmp.lt", ty, eop1("not", ty, va()), eop1("not", ty, vb())),
+            eop2("icmp.lt", ty, eop1("neg", ty, va()), ic(7)),
+            eop2("icmp.eq", ty, eop2("and", ty, va(), ic(4)), ic(0)),
+            eop2("icmp.ne", ty, eop2("and", ty, va(), vb()), ic(0)),
+            eop2("icmp.ne", ty, eop2("and", ty, va(), ic(0x8000)), ic(0)),
+            eop2("icmp.eq", ty, eop2("and", ty, va(), ic(12)), ic(12)),
+            eop2("icmp.lt", ty, eop2("and", ty, va(), vb()), ic(0)),
+            eop2("icmp.gt", ty, eop2("and", ty, va(), vb()), ic(0)),
+            eop2("icmp.eq", ty, eop2("mul", ty, va(), ic(2)), ic(4)),
+            eop2("icmp.lt", ty, eop2("shl", ty, va(), ic(1)), ic(10)),
+            eop2("icmp.eq", ty, eop2("shr", ty, va(), ic(3)), ic(1)),
+            eop2("icmp.lt", ty, va(), eop2("shl", ty, vb(), ic(2))),
+            eop2("icmp.ge", ty, va(), eop2("sar", ty, vb(), ic(1))),
+            eop2("icmp.le", ty, va(), ic(hi)),
+            eop2("icmp.gt", ty, va(), ic(hi)),
+            eop2("icmp.ult", ty, va(), ic(1)),
+            eop2("icmp.uge", ty, va(), ic(1)),
+            eop2("icmp.ult", ty, va(), ic(0)),
+            eop2("icmp.uge", ty, va(), ic(lo)),
+            eop2("icmp.lt", ty, va(), ic(lo + 1)),
+            eop2("icmp.gt", ty, va(), ic(4096)),
+            eop2("icmp.le", ty, va(), ic(4095)),
+            eop2("icmp.le", ty, va(), ic(-4096)),
+            eop2("icmp.ult", ty, va(), ic(-4096)),
+        ], near)
+
+        write_group(mut files, f"logic_{ty}", f"{ty}: comparisons joined by and, or, xor, chosen by select", p, [
+            eop2("and", "i32", eop2("icmp.gt", ty, va(), ic(0)), eop2("icmp.lt", ty, va(), vb())),
+            eop2("or", "i32", eop2("icmp.lt", ty, va(), ic(0)), eop2("icmp.ge", ty, va(), vb())),
+            eop2("and", "i32", eop2("icmp.eq", ty, va(), vb()), eop2("icmp.ne", ty, vb(), vc())),
+            eop2("or", "i32", eop2("icmp.eq", ty, va(), ic(1)), eop2("icmp.eq", ty, va(), ic(3))),
+            eop2("and", "i32", eop2("and", "i32", eop2("icmp.ge", ty, va(), vb()), eop2("icmp.ugt", ty, va(), vc())), eop2("icmp.ne", ty, va(), ic(7))),
+            eop2("or", "i32", eop2("or", "i32", eop2("icmp.lt", ty, va(), vb()), eop2("icmp.lt", ty, vb(), vc())), eop2("icmp.eq", ty, vc(), ic(0))),
+            eop2("and", "i32", eop2("or", "i32", eop2("icmp.lt", ty, va(), vb()), eop2("icmp.lt", ty, vb(), vc())), eop2("icmp.ne", ty, vc(), ic(0))),
+            eop2("xor", "i32", eop2("icmp.lt", ty, va(), vb()), eop2("icmp.lt", ty, vb(), vc())),
+            eop2("xor", "i32", eop2("icmp.lt", ty, va(), vb()), ic(1)),
+            eop2("add", "i32", eop2("icmp.lt", ty, va(), vb()), eop2("icmp.le", ty, va(), vb())),
+            eop3("select", "i32", eop2("icmp.lt", ty, va(), vb()), eop2("icmp.lt", ty, vb(), vc()), ic(0)),
+            eop3("select", "i32", eop2("icmp.lt", ty, va(), vb()), ic(1), eop2("icmp.eq", ty, vb(), vc())),
+            eop2("and", "i32", eop2("icmp.uge", ty, va(), ic(5)), eop2("icmp.ule", ty, va(), ic(90))),
+            eop2("and", "i32", eop2("icmp.ge", ty, va(), ic(-5)), eop2("icmp.le", ty, va(), ic(9))),
+        ], cases)
+
+        let less = eop2("icmp.lt", ty, va(), vb())
+        let parity = if ty == "i32" { eop2("and", ty, va(), ic(1)) } else { eop1("trunc", "i32", eop2("and", ty, va(), ic(1))) }
+        write_group(mut files, f"select_{ty}", f"{ty}: a choice between a value and a small change of another one", p, [
+            eop3("select", ty, less, eop2("add", ty, va(), ic(1)), vb()),
+            eop3("select", ty, less, va(), eop2("add", ty, vb(), ic(1))),
+            eop3("select", ty, less, eop1("neg", ty, va()), vb()),
+            eop3("select", ty, less, vc(), eop1("neg", ty, vb())),
+            eop3("select", ty, less, eop1("not", ty, va()), vb()),
+            eop3("select", ty, less, eop2("sub", ty, vc(), ic(1)), vc()),
+            eop3("select", ty, less, eop2("add", ty, vc(), ic(1)), vc()),
+            eop3("select", ty, less, ic(1), ic(0)),
+            eop3("select", ty, less, ic(0), ic(1)),
+            eop3("select", ty, less, ic(-1), ic(0)),
+            eop3("select", ty, less, va(), ic(0)),
+            eop3("select", ty, less, ic(0), vb()),
+            eop3("select", ty, less, ic(5), ic(6)),
+            eop3("select", ty, less, ic(1000), ic(1)),
+            eop3("select", ty, less, va(), vb()),
+            eop3("select", ty, less, vb(), va()),
+            eop3("select", ty, eop2("icmp.gt", ty, va(), vb()), va(), vb()),
+            eop3("select", ty, eop2("icmp.ult", ty, va(), vb()), va(), vb()),
+            eop3("select", ty, eop2("icmp.lt", ty, va(), ic(0)), eop1("neg", ty, va()), va()),
+            eop3("select", ty, eop2("icmp.eq", ty, va(), ic(0)), ic(1), va()),
+            eop3("select", ty, eop2("icmp.ne", ty, va(), ic(0)), va(), ic(5)),
+            eop3("select", ty, eop2("icmp.eq", ty, va(), vb()), va(), vb()),
+            eop3("select", ty, eop2("icmp.eq", ty, va(), ic(0)), ic(0), eop2("sdiv", ty, vb(), va())),
+            eop3("select", ty, eop2("icmp.ne", "i32", less, ic(0)), va(), vc()),
+            eop3("select", ty, eop2("icmp.eq", "i32", less, ic(0)), va(), vc()),
+            eop3("select", ty, parity, vb(), vc()),
+        ], cases)
+
+        write_group(mut files, f"again_{ty}", f"{ty}: two operations with constants one behind the other", p, [
+            eop2("add", ty, eop2("add", ty, va(), ic(5)), ic(-5)),
+            eop2("add", ty, eop2("add", ty, va(), ic(hi)), ic(hi)),
+            eop2("sub", ty, eop2("add", ty, va(), ic(100)), ic(4200)),
+            eop2("sub", ty, ic(5000), eop2("sub", ty, va(), ic(7))),
+            eop2("sub", ty, eop2("sub", ty, ic(1), va()), vb()),
+            eop2("shl", ty, eop2("shl", ty, va(), ic(20)), ic(w - 14)),
+            eop2("shl", ty, eop2("shl", ty, va(), ic(3)), ic(4)),
+            eop2("sar", ty, eop2("sar", ty, va(), ic(w - 24)), ic(40 % w)),
+            eop2("shr", ty, eop2("shr", ty, va(), ic(w - 20)), ic(w - 20)),
+            eop2("shl", ty, eop2("shr", ty, va(), ic(4)), ic(4)),
+            eop2("shr", ty, eop2("shl", ty, va(), ic(4)), ic(4)),
+            eop2("sar", ty, eop2("shl", ty, va(), ic(w - 8)), ic(w - 8)),
+            eop2("and", ty, eop2("and", ty, va(), ic(0xff00)), ic(0x0ff0)),
+            eop2("or", ty, eop2("or", ty, va(), ic(0xf0)), ic(15)),
+            eop2("xor", ty, eop2("xor", ty, va(), ic(255)), ic(255)),
+            eop2("and", ty, eop2("or", ty, va(), ic(0xff)), ic(0xf0)),
+            eop2("or", ty, eop2("and", ty, va(), ic(0xf0)), ic(0xf0)),
+            eop1("not", ty, eop1("not", ty, va())),
+            eop1("neg", ty, eop1("neg", ty, va())),
+            eop1("not", ty, eop1("neg", ty, va())),
+            eop1("neg", ty, eop1("not", ty, va())),
+            eop2("add", ty, eop1("not", ty, va()), ic(1)),
+            eop2("sub", ty, ic(-1), va()),
+            eop2("sub", ty, ic(0), eop2("sub", ty, va(), vb())),
+            eop2("add", ty, eop2("sub", ty, va(), vb()), vb()),
+            eop2("sub", ty, eop2("add", ty, va(), vb()), va()),
+            eop2("smin", ty, eop2("smin", ty, va(), ic(10)), ic(20)),
+            eop2("smax", ty, eop2("smin", ty, va(), ic(100)), ic(-100)),
+            eop2("umin", ty, eop2("umax", ty, va(), ic(3)), ic(9)),
+            eop1("abs", ty, eop1("neg", ty, va())),
+            eop1("abs", ty, eop1("abs", ty, va())),
+            eop1("bswap", ty, eop1("bswap", ty, va())),
+            eop1("rbit", ty, eop1("rbit", ty, va())),
+        ], c6)
+    }
+}
+
+fn pat_widths(mut files: Map<String, Test>) {
+    let p = ["i64", "i32", "i32"]
+    let cases = int_rows([
+        (0x123456789abcdef0, -5, 7),
+        (-1, -2147483648, 2147483647),
+        (4294967296, 2147483647, -1),
+        (0, 0, 0),
+        (-0x100000001, 65535, -65536),
+        (int.MAX, 1, 200),
+    ])
+    fn sx(x: Expr) -> Expr { eop1("sext", "i64", x) }
+    fn zx(x: Expr) -> Expr { eop1("zext", "i64", x) }
+    fn tr(x: Expr) -> Expr { eop1("trunc", "i32", x) }
+    write_group(mut files, "widen", "i32 operands that are widened first", p, [
+        eop2("add", "i64", va(), sx(vb())),
+        eop2("add", "i64", va(), zx(vb())),
+        eop2("sub", "i64", va(), sx(vb())),
+        eop2("add", "i64", va(), eop2("shl", "i64", sx(vb()), ic(3))),
+        eop2("add", "i64", va(), eop2("shl", "i64", zx(vb()), ic(2))),
+        eop2("add", "i64", va(), eop2("shl", "i64", sx(vb()), ic(5))),
+        eop2("mul", "i64", sx(vb()), sx(vc())),
+        eop2("mul", "i64", zx(vb()), zx(vc())),
+        eop2("mul", "i64", sx(vb()), zx(vc())),
+        eop2("add", "i64", va(), eop2("mul", "i64", sx(vb()), sx(vc()))),
+        eop2("sub", "i64", va(), eop2("mul", "i64", zx(vb()), zx(vc()))),
+        eop2("mul", "i64", sx(vb()), ic(1000)),
+        eop2("mul", "i64", zx(vb()), ic(3)),
+        eop2("add", "i64", va(), eop2("and", "i64", va(), ic(255))),
+        eop2("add", "i64", va(), eop2("and", "i64", va(), ic(65535))),
+        eop2("add", "i64", va(), eop2("and", "i64", va(), ic(0xffffffff))),
+        eop2("add", "i64", va(), eop1("sext8", "i64", va())),
+        eop2("add", "i64", va(), eop2("shl", "i64", eop1("sext16", "i64", va()), ic(2))),
+        eop2("and", "i64", sx(vb()), ic(0xffffffff)),
+        eop2("or", "i64", zx(vb()), eop2("shl", "i64", zx(vc()), ic(32))),
+        eop2("or", "i64", sx(vb()), eop2("shl", "i64", sx(vc()), ic(32))),
+        eop2("shl", "i64", sx(vb()), ic(32)),
+        eop2("shr", "i64", zx(vb()), ic(4)),
+        eop2("sar", "i64", sx(vb()), ic(4)),
+        eop2("sar", "i64", eop2("shl", "i64", zx(vb()), ic(32)), ic(32)),
+        eop2("sdiv", "i64", sx(vb()), sx(vc())),
+        eop2("srem", "i64", sx(vb()), sx(vc())),
+        eop2("udiv", "i64", zx(vb()), zx(vc())),
+        eop2("smin", "i64", sx(vb()), sx(vc())),
+        eop2("umax", "i64", zx(vb()), zx(vc())),
+    ], cases)
+
+    write_group(mut files, "narrow", "i64 values that are cut, and cut values that are widened again", p, [
+        tr(va()),
+        sx(tr(va())),
+        zx(tr(va())),
+        tr(eop2("shr", "i64", va(), ic(32))),
+        tr(eop2("sar", "i64", va(), ic(40))),
+        sx(tr(eop2("shr", "i64", va(), ic(16)))),
+        tr(eop2("add", "i64", va(), sx(vb()))),
+        eop2("add", "i32", tr(va()), vb()),
+        zx(eop2("add", "i32", tr(va()), vb())),
+        sx(eop2("add", "i32", vb(), vc())),
+        sx(eop2("sub", "i32", vb(), vc())),
+        zx(eop2("mul", "i32", vb(), vc())),
+        zx(eop2("shl", "i32", vb(), ic(4))),
+        sx(eop2("shr", "i32", vb(), ic(4))),
+        zx(eop1("neg", "i32", vb())),
+        zx(eop1("not", "i32", vb())),
+        tr(eop2("mul", "i64", va(), sx(vb()))),
+        tr(eop2("mul", "i64", sx(vb()), sx(vc()))),
+        sx(eop1("sext8", "i32", tr(va()))),
+        zx(eop1("zext8", "i32", vb())),
+        zx(eop1("sext16", "i32", vb())),
+        eop1("sext8", "i64", sx(vb())),
+        tr(eop1("zext16", "i64", va())),
+        eop2("and", "i32", tr(va()), ic(255)),
+        zx(eop2("and", "i32", tr(va()), ic(-256))),
+        eop2("shr", "i32", tr(va()), ic(8)),
+        eop2("sar", "i32", tr(va()), ic(8)),
+        eop2("udiv", "i32", tr(va()), ic(10)),
+        eop2("smulh", "i32", tr(va()), vb()),
+        zx(eop2("smax", "i32", tr(va()), vc())),
+    ], cases)
+
+    write_group(mut files, "compare_widths", "comparisons of widened and cut values", p, [
+        eop2("icmp.lt", "i64", sx(vb()), ic(1099511627776)),
+        eop2("icmp.gt", "i64", sx(vb()), ic(-1099511627776)),
+        eop2("icmp.eq", "i64", zx(vb()), ic(-1)),
+        eop2("icmp.lt", "i64", zx(vb()), ic(0)),
+        eop2("icmp.ult", "i64", zx(vb()), ic(8589934592)),
+        eop2("icmp.eq", "i64", sx(vb()), ic(-1)),
+        eop2("icmp.ult", "i64", sx(vb()), ic(4294967296)),
+        eop2("icmp.lt", "i64", sx(vb()), sx(vc())),
+        eop2("icmp.lt", "i64", zx(vb()), zx(vc())),
+        eop2("icmp.ult", "i64", sx(vb()), sx(vc())),
+        eop2("icmp.lt", "i64", sx(vb()), zx(vc())),
+        eop2("icmp.eq", "i32", tr(va()), vb()),
+        eop2("icmp.lt", "i32", tr(va()), ic(0)),
+        eop2("icmp.eq", "i32", tr(va()), ic(0)),
+        eop2("icmp.ult", "i32", tr(va()), vc()),
+        eop2("icmp.eq", "i64", va(), sx(vb())),
+        eop2("icmp.gt", "i64", va(), zx(vb())),
+        eop2("icmp.eq", "i64", sx(tr(va())), va()),
+        eop2("icmp.eq", "i64", zx(tr(va())), va()),
+        eop2("icmp.ne", "i32", tr(eop2("and", "i64", va(), ic(4294967297))), ic(0)),
+        eop2("icmp.ne", "i64", eop2("and", "i64", va(), ic(4294967296)), ic(0)),
+    ], cases)
+}
+
+fn pat_divisions(mut files: Map<String, Test>) {
+    let numbers: [int] = [
+        1, -1, 2, 3, 5, 6, 7, 9, 10, 11, 12, 13, 25, 60, 100, 125, 127, 128, 255, 641,
+        1000, 10007, 65535, 65536, 1073741824, 1000000007, 2147483647, -2, -3, -7, -10, -128, -1000,
+    ]
+    let more_i32: [int] = [-2147483648, -2147483647, 0x55555555, -0x55555555]
+    let more_i64: [int] = [
+        2147483648, 4294967295, 4294967297, 1000000000000000000, 4611686018427387904,
+        int.MAX, int.MIN, int.MIN + 1, 0x5555555555555555, -6700417 * 641,
+    ]
+    for ty in ["i32", "i64"] {
+        let w = bits_of(ty)
+        let lo = min_of(ty)
+        let hi = max_of(ty)
+        mut divisors = List<int>()
+        for d in numbers { divisors.push(d) }
+        for d in (if ty == "i32" { more_i32 } else { more_i64 }) { divisors.push(d) }
+
+        mut seen = Set<int>()
+        mut rows = List<List<CArg>>()
+        let seed_xs: [int] = [0, 1, -1, 7, lo, lo + 1, hi, 0x12345678]
+        for x in seed_xs {
+            let sx = signed(x, w)
+            if !seen.contains(sx) { seen.insert(sx); rows.push([CArg.Int(sx)]) }
+        }
+        let two_w = BigU.from_u64(1).shl(w)
+        let two_wm1 = BigU.from_u64(1).shl(w - 1)
+        for d in divisors {
+            let ad = if d < 0 { 0 -% u64.from_bits(d) } else { u64.from_bits(d) }
+            let big_ad = BigU.from_u64(ad)
+            let q2 = big_divmod_flag(two_w, big_ad).0.to_u64_low()
+            let q1 = big_divmod_flag(two_wm1, big_ad).0.to_u64_low()
+            let du = u64.from_bits(d)
+            for q in [u64(1), u64(2), q2, q1] {
+                let prod = q *% du
+                for r in [-1, 0, 1] {
+                    let xv = signed_bits(prod +% u64.from_bits(r), w)
+                    if !seen.contains(xv) { seen.insert(xv); rows.push([CArg.Int(xv)]) }
+                }
+            }
+        }
+        for op in ["sdiv", "udiv", "srem", "urem"] {
+            mut t = Test.new(f"{op}.{ty} by constants, one number made of all results for each divisor")
+            for (k, d) in divisors.enumerate() {
+                t.fun(f"f{k}", [ty], ty, f"  %9 = {op}.{ty} %0, {d}")
+                mut wants = List<CArg>()
+                for row in rows {
+                    let x = match row[0] { CArg.Int(i) => i, _ => 0 }
+                    wants.push(CArg.Int(integer(op, ty, x, d)))
+                }
+                table_each(mut t, f"f{k}", [ty], ty, rows, wants, f"{op} by {d}", true)
+            }
+            files[f"div_{op}_{ty}"] = t
+        }
+    }
+}
+
+fn pat_floats(mut files: Map<String, Test>) {
+    for ty in ["f32", "f64"] {
+        let p = [ty, ty, ty]
+        let it = if ty == "f32" { "i32" } else { "i64" }
+        let sign_bit = int.from_bits(u64(1) << (if ty == "f32" { 31 } else { 63 }))
+        let l = corpus_floats(ty)
+        fn row3(a: u64, b: u64, c: u64) -> List<CArg> { [CArg.Bits(a), CArg.Bits(b), CArg.Bits(c)] }
+        let cases: List<List<CArg>> = [
+            row3(l[4], l[19], l[3]), row3(l[0], l[1], l[1]), row3(l[1], l[1], l[0]),
+            row3(l[1], l[0], l[0]), row3(l[11], l[2], l[2]), row3(l[2], l[11], l[3]),
+            row3(l[9], l[10], l[2]), row3(l[15], l[5], l[15]), row3(l[12], l[13], l[14]),
+            row3(l[3], l[3], l[6]),
+        ]
+        write_group(mut files, f"float_{ty}", f"{ty}: chains that look like one instruction; each operation rounds by itself", p, [
+            eop1("fneg", ty, eop2("fmul", ty, va(), vb())),
+            eop2("fmul", ty, eop1("fneg", ty, va()), vb()),
+            eop2("fadd", ty, eop2("fmul", ty, va(), vb()), vc()),
+            eop2("fadd", ty, vc(), eop2("fmul", ty, va(), vb())),
+            eop2("fsub", ty, eop2("fmul", ty, va(), vb()), vc()),
+            eop2("fsub", ty, vc(), eop2("fmul", ty, va(), vb())),
+            eop1("fneg", ty, eop3("fma", ty, va(), vb(), vc())),
+            eop3("fma", ty, eop1("fneg", ty, va()), vb(), vc()),
+            eop3("fma", ty, va(), vb(), eop1("fneg", ty, vc())),
+            eop3("fms", ty, eop1("fneg", ty, va()), vb(), vc()),
+            eop3("fnma", ty, va(), vb(), eop1("fneg", ty, vc())),
+            eop1("fabs", ty, eop2("fsub", ty, va(), vb())),
+            eop2("fadd", ty, va(), eop1("fneg", ty, vb())),
+            eop2("fsub", ty, va(), eop1("fneg", ty, vb())),
+            eop1("fneg", ty, eop2("fsub", ty, va(), vb())),
+            eop1("fneg", ty, eop1("fneg", ty, va())),
+            eop1("fabs", ty, eop1("fneg", ty, va())),
+            eop1("fneg", ty, eop1("fabs", ty, va())),
+            eop2("fmin", ty, va(), eop1("fneg", ty, vb())),
+            eop1("fneg", ty, eop2("fmax", ty, va(), vb())),
+            eop1("fsqrt", ty, eop2("fmul", ty, va(), va())),
+            eop2("fmul", ty, eop1("fneg", ty, va()), eop1("fneg", ty, vb())),
+            eop2("fdiv", ty, eop1("fneg", ty, va()), vb()),
+        ], cases)
+
+        write_group(mut files, f"float_const_{ty}", f"{ty}: constants that look like neutral ones", p, [
+            eop2("fadd", ty, va(), fc(0.0)),
+            eop2("fadd", ty, va(), fc(-0.0)),
+            eop2("fsub", ty, va(), fc(0.0)),
+            eop2("fsub", ty, va(), fc(-0.0)),
+            eop2("fsub", ty, fc(0.0), va()),
+            eop2("fsub", ty, fc(-0.0), va()),
+            eop2("fmul", ty, va(), fc(0.0)),
+            eop2("fmul", ty, va(), fc(1.0)),
+            eop2("fmul", ty, va(), fc(-1.0)),
+            eop2("fmul", ty, va(), fc(2.0)),
+            eop2("fdiv", ty, va(), fc(2.0)),
+            eop2("fdiv", ty, va(), fc(3.0)),
+            eop2("fdiv", ty, va(), fc(1.0)),
+            eop2("fdiv", ty, fc(1.0), va()),
+            eop2("fdiv", ty, fc(0.0), va()),
+            eop2("fdiv", ty, va(), va()),
+            eop2("fsub", ty, va(), va()),
+            eop2("fmin", ty, va(), va()),
+            eop2("fmax", ty, va(), fc(0.0)),
+            eop2("fmin", ty, fc(0.0), va()),
+            eop2("fadd", ty, eop2("fadd", ty, va(), fc(0.1)), fc(0.2)),
+            eop2("fmul", ty, eop2("fmul", ty, va(), fc(3.0)), fc(0.1)),
+            eop3("fma", ty, va(), fc(1.0), vb()),
+            eop3("fma", ty, va(), vb(), fc(0.0)),
+            eop3("fma", ty, va(), vb(), fc(-0.0)),
+            eop3("fma", ty, va(), fc(0.0), vb()),
+        ], cases)
+
+        write_group(mut files, f"float_compare_{ty}", f"{ty}: comparisons that are turned round, joined or used by select; NaN makes the difference", p, [
+            eop2("xor", "i32", eop2("fcmp.lt", ty, va(), vb()), ic(1)),
+            eop2("xor", "i32", eop2("fcmp.ge", ty, va(), vb()), ic(1)),
+            eop2("xor", "i32", eop2("fcmp.eq", ty, va(), vb()), ic(1)),
+            eop2("or", "i32", eop2("fcmp.lt", ty, va(), vb()), eop2("fcmp.gt", ty, va(), vb())),
+            eop2("or", "i32", eop2("fcmp.lt", ty, va(), vb()), eop2("fcmp.eq", ty, va(), vb())),
+            eop2("and", "i32", eop2("fcmp.le", ty, va(), vb()), eop2("fcmp.ge", ty, va(), vb())),
+            eop2("and", "i32", eop2("fcmp.eq", ty, va(), va()), eop2("fcmp.eq", ty, vb(), vb())),
+            eop2("or", "i32", eop2("fcmp.ne", ty, va(), va()), eop2("fcmp.ne", ty, vb(), vb())),
+            eop2("fcmp.lt", ty, va(), fc(0.0)),
+            eop2("fcmp.ge", ty, va(), fc(0.0)),
+            eop2("fcmp.eq", ty, va(), fc(-0.0)),
+            eop2("fcmp.gt", ty, fc(0.0), va()),
+            eop2("fcmp.lt", ty, eop1("fabs", ty, va()), fc(2.0)),
+            eop2("fcmp.gt", ty, eop1("fneg", ty, va()), eop1("fneg", ty, vb())),
+            eop2("fcmp.eq", ty, eop2("fsub", ty, va(), vb()), fc(0.0)),
+            eop2("fcmp.ne", ty, va(), vb()),
+            eop2("icmp.eq", "i32", eop2("fcmp.le", ty, va(), vb()), ic(0)),
+            eop1("zext", "i64", eop2("fcmp.gt", ty, va(), vb())),
+            eop3("select", ty, eop2("fcmp.lt", ty, va(), vb()), va(), vb()),
+            eop3("select", ty, eop2("fcmp.gt", ty, va(), vb()), va(), vb()),
+            eop3("select", ty, eop2("fcmp.le", ty, vb(), va()), vb(), va()),
+            eop3("select", ty, eop2("fcmp.lt", ty, va(), fc(0.0)), eop1("fneg", ty, va()), va()),
+            eop3("select", ty, eop2("fcmp.eq", ty, va(), vb()), va(), vb()),
+            eop3("select", ty, eop2("fcmp.ne", ty, va(), va()), fc(0.0), va()),
+            eop3("select", "i64", eop2("fcmp.ge", ty, va(), vb()), ic(5), ic(-5)),
+            eop3("select", ty, eop2("and", "i32", eop2("fcmp.lt", ty, va(), vb()), eop2("fcmp.lt", ty, vb(), vc())), va(), vc()),
+        ], cases)
+
+        mut rcases = List<List<CArg>>()
+        for k in [0, 1, 2, 3, 5, 6, 7, 9, 10, 12, 14, 17, 18] { rcases.push([CArg.Bits(l[k])]) }
+        for x in [0.49999997, -0.5, 2147483647.0, -2147483649.0, 127.5, 4294967295.5, -1e19] {
+            rcases.push([CArg.Bits(if ty == "f32" { f32_bits(x) } else { f64_bits(x) })])
+        }
+        let it_ty = f"i64.{ty}"
+        let ti_ty = f"{ty}.i64"
+        write_group(mut files, f"float_round_{ty}", f"{ty}: rounding and conversions one behind the other", p, [
+            eop1("ftosi", it_ty, eop1("ffloor", ty, va())),
+            eop1("ftosi", it_ty, eop1("fceil", ty, va())),
+            eop1("ftosi", it_ty, eop1("fround", ty, va())),
+            eop1("ftosi", it_ty, eop1("ftrunc", ty, va())),
+            eop1("ftoui", it_ty, eop1("ffloor", ty, va())),
+            eop1("ftosi", f"i32.{ty}", eop1("fround", ty, va())),
+            eop1("ftoui", f"i32.{ty}", eop1("fceil", ty, va())),
+            eop1("sitof", ti_ty, eop1("ftosi", it_ty, va())),
+            eop1("uitof", ti_ty, eop1("ftoui", it_ty, va())),
+            eop1("sitof", f"{ty}.i32", eop1("ftosi", f"i32.{ty}", va())),
+            eop1("sext", "i64", eop1("ftosi", f"i32.{ty}", va())),
+            eop1("trunc", "i32", eop1("ftosi", it_ty, va())),
+            eop1("sext8", "i64", eop1("ftosi", it_ty, va())),
+            eop1("ffloor", ty, eop1("ffloor", ty, va())),
+            eop1("ftrunc", ty, eop2("fadd", ty, va(), fc(0.5))),
+            eop2("fsub", ty, va(), eop1("ffloor", ty, va())),
+            eop1("bits", f"{it}.{ty}", eop1("fneg", ty, va())),
+            eop1("bits", f"{ty}.{it}", eop2("xor", it, eop1("bits", f"{it}.{ty}", va()), ic(sign_bit))),
+            eop1("bits", f"{ty}.{it}", eop2("and", it, eop1("bits", f"{it}.{ty}", va()), ic(if ty == "f32" { 0x7fffffff } else { int.MAX }))),
+            eop2("shr", it, eop1("bits", f"{it}.{ty}", va()), ic(bits_of(it) - 1)),
+            eop2("icmp.lt", it, eop1("bits", f"{it}.{ty}", va()), ic(0)),
+        ], rcases)
+    }
+
+    let l32 = corpus_floats("f32")
+    let wcases: List<List<CArg>> = [
+        [CArg.Bits(l32[4]), CArg.Bits(l32[19]), CArg.Bits(l32[3])],
+        [CArg.Bits(l32[12]), CArg.Bits(l32[13]), CArg.Bits(l32[14])],
+        [CArg.Bits(l32[15]), CArg.Bits(l32[15]), CArg.Bits(l32[5])],
+        [CArg.Bits(l32[16]), CArg.Bits(l32[2]), CArg.Bits(l32[17])],
+        [CArg.Bits(l32[1]), CArg.Bits(l32[1]), CArg.Bits(l32[0])],
+        [CArg.Bits(l32[9]), CArg.Bits(l32[2]), CArg.Bits(l32[3])],
+    ]
+    write_group(mut files, "float_widths", "f32 computed through f64 and back", ["f32", "f32", "f32"], [
+        eop1("fcut", "f32", eop2("fadd", "f64", eop1("fext", "f64", va()), eop1("fext", "f64", vb()))),
+        eop1("fcut", "f32", eop2("fmul", "f64", eop1("fext", "f64", va()), eop1("fext", "f64", vb()))),
+        eop1("fcut", "f32", eop2("fdiv", "f64", eop1("fext", "f64", va()), eop1("fext", "f64", vb()))),
+        eop1("fcut", "f32", eop1("fsqrt", "f64", eop1("fext", "f64", va()))),
+        eop1("fcut", "f32", eop1("fext", "f64", va())),
+        eop2("fadd", "f64", eop1("fext", "f64", va()), eop1("fext", "f64", vb())),
+        eop1("fcut", "f32", eop2("fadd", "f64", eop2("fmul", "f64", eop1("fext", "f64", va()), eop1("fext", "f64", vb())), eop1("fext", "f64", vc()))),
+        eop1("fcut", "f32", eop3("fma", "f64", eop1("fext", "f64", va()), eop1("fext", "f64", vb()), eop1("fext", "f64", vc()))),
+        eop1("fext", "f64", eop2("fadd", "f32", va(), vb())),
+        eop2("fcmp.lt", "f64", eop1("fext", "f64", va()), eop1("fext", "f64", vb())),
+        eop1("fcut", "f32", eop1("ffloor", "f64", eop1("fext", "f64", va()))),
+        eop1("ftosi", "i64.f64", eop1("fext", "f64", va())),
+        eop1("fcut", "f32", eop2("fmul", "f64", eop1("fext", "f64", va()), fc(0.1))),
+    ], wcases)
+
+    let ifcases: List<List<CArg>> = [
+        [CArg.Int(0)], [CArg.Int(1)], [CArg.Int(-1)], [CArg.Int(9007199254740993)],
+        [CArg.Int(int.MAX)], [CArg.Int(int.MIN)], [CArg.Int(0x4000004000000001)],
+        [CArg.Int(0x123456789abcdef0)], [CArg.Int(4294967295)], [CArg.Int(-2147483648)],
+    ]
+    write_group(mut files, "integer_float", "integers through floating point numbers", ["i64", "i32"], [
+        eop1("ftosi", "i64.f64", eop1("sitof", "f64.i64", va())),
+        eop1("ftoui", "i64.f64", eop1("uitof", "f64.i64", va())),
+        eop1("ftosi", "i64.f32", eop1("sitof", "f32.i64", va())),
+        eop1("fcut", "f32", eop1("sitof", "f64.i64", va())),
+        eop1("sitof", "f32.i64", va()),
+        eop1("sitof", "f64.i64", eop1("sext", "i64", eop1("trunc", "i32", va()))),
+        eop1("sitof", "f32.i64", eop1("zext", "i64", eop1("trunc", "i32", va()))),
+        eop1("uitof", "f64.i32", eop1("trunc", "i32", va())),
+        eop1("sitof", "f64.i64", eop2("and", "i64", va(), ic(255))),
+        eop2("fdiv", "f64", eop1("sitof", "f64.i64", va()), fc(8.0)),
+        eop2("fmul", "f64", eop1("sitof", "f64.i64", va()), fc(0.0)),
+    ], ifcases)
+}
+
+fn pat_vectors(mut files: Map<String, Test>) {
+    let vecs = corpus_vectors()
+    let cases: List<List<CArg>> = [
+        [CArg.Vec(vecs[0]), CArg.Vec(vecs[1]), CArg.Vec(vecs[4])],
+        [CArg.Vec(vecs[1]), CArg.Vec(vecs[4]), CArg.Vec(vecs[2])],
+        [CArg.Vec(vecs[2]), CArg.Vec(vecs[3]), CArg.Vec(vecs[1])],
+        [CArg.Vec(vecs[4]), CArg.Vec(vecs[6]), CArg.Vec(vecs[0])],
+    ]
+    let p = ["v", "v", "v"]
+    let shape_entries: [(str, int, str)] = [("16b", 8, "8h"), ("8h", 16, "4s"), ("4s", 32, "2d")]
+    for (s, w, wide) in shape_entries {
+        let vt = f"v.{s}"
+        let bt = "v.16b"
+        let wt = f"v.{wide}"
+        mut chains: List<Expr> = [
+            eop2("vadd", vt, vc(), eop2("vmul", vt, va(), vb())),
+            eop2("vadd", vt, eop2("vmul", vt, va(), vb()), vc()),
+            eop2("vsub", vt, vc(), eop2("vmul", vt, va(), vb())),
+            eop2("vsub", vt, eop2("vmul", vt, va(), vb()), vc()),
+            eop1("vabs", vt, eop2("vsub", vt, va(), vb())),
+            eop2("vsub", vt, eop2("vsmax", vt, va(), vb()), eop2("vsmin", vt, va(), vb())),
+            eop2("vadd", vt, va(), eop2("vshr", vt, vb(), ic(3))),
+            eop2("vadd", vt, va(), eop2("vsar", vt, vb(), ic(w - 1))),
+            eop2("vor", bt, eop2("vshl", vt, va(), ic(3)), eop2("vshr", vt, va(), ic(w - 3))),
+            eop2("vor", bt, eop2("vshl", vt, va(), ic(3)), eop2("vshr", vt, vb(), ic(w - 3))),
+            eop2("vand", bt, va(), eop1("vnot", bt, vb())),
+            eop2("vor", bt, va(), eop1("vnot", bt, vb())),
+            eop1("vnot", bt, eop2("vor", bt, va(), vb())),
+            eop1("vnot", bt, eop2("vcmeq", vt, va(), vb())),
+            eop1("vnot", bt, eop2("vcmgt", vt, va(), vb())),
+            eop1("vnot", bt, eop2("vcmeq", vt, eop2("vand", bt, va(), vb()), eop1("vsplat", vt, ic(0)))),
+            eop3("vbsl", bt, eop2("vcmgt", vt, va(), vb()), va(), vb()),
+            eop3("vbsl", bt, eop2("vcmhi", vt, va(), vb()), vb(), va()),
+            eop3("vbsl", bt, eop1("vnot", bt, va()), vb(), vc()),
+            eop2("vor", bt, eop2("vand", bt, va(), vb()), eop2("vand", bt, eop1("vnot", bt, va()), vc())),
+            eop2("vcmgt", vt, va(), eop1("vsplat", vt, ic(0))),
+            eop2("vcmgt", vt, eop1("vsplat", vt, ic(0)), va()),
+            eop2("vcmge", vt, va(), eop1("vsplat", vt, ic(0))),
+            eop2("vcmhs", vt, va(), eop1("vsplat", vt, ic(1))),
+            eop1("vneg", vt, eop1("vneg", vt, va())),
+            eop2("vsub", vt, eop1("vsplat", vt, ic(0)), va()),
+            eop2("vmul", vt, va(), eop1("vsplat", vt, ic(2))),
+            eop2("vmul", vt, va(), eop1("vsplat", vt, ic(-1))),
+            eop2("vmul", vt, va(), eop1("vsplat", vt, ic(10))),
+            eop2("vsar", vt, eop2("vshl", vt, va(), ic(w / 2)), ic(w / 2)),
+            eop2("vuzp1", vt, eop2("vzip1", vt, va(), vb()), eop2("vzip2", vt, va(), vb())),
+            eop2("vzip1", vt, eop2("vuzp1", vt, va(), vb()), eop2("vuzp2", vt, va(), vb())),
+            eop2("vaddp", vt, va(), va()),
+            eop2("vzip1", vt, va(), va()),
+            eop2("vadd", wt, eop2("vsxtl", vt, va(), ic(0)), eop2("vsxtl", vt, vb(), ic(0))),
+            eop2("vadd", wt, vc(), eop2("vuxtl", vt, va(), ic(1))),
+            eop2("vxtn", vt, eop2("vadd", wt, va(), vb()), eop2("vadd", wt, vb(), vc())),
+            eop2("vshrn", vt, eop2("vadd", wt, va(), vb()), ic(w)),
+            eop2("vxtn", vt, eop2("vshr", wt, va(), ic(w)), eop2("vshr", wt, vb(), ic(w))),
+        ]
+        if s != "4s" {
+            chains.push(eop2("vmul", wt, eop2("vsxtl", vt, va(), ic(0)), eop2("vsxtl", vt, vb(), ic(0))))
+            chains.push(eop2("vmul", wt, eop2("vuxtl", vt, va(), ic(1)), eop2("vuxtl", vt, vb(), ic(1))))
+            chains.push(eop1("vaddv", f"i32.{wide}", eop2("vadd", wt, eop2("vuxtl", vt, va(), ic(0)), eop2("vuxtl", vt, va(), ic(1)))))
+        }
+        write_group(mut files, f"vector_{s}", f"{s}: chains of integer operations that look like one instruction", p, chains, cases)
+    }
+
+    let const_nums: [(str, int)] = [
+        ("16b", 0), ("16b", 1), ("16b", 255), ("16b", 128), ("16b", 0x55),
+        ("8h", 1), ("8h", 255), ("8h", 256), ("8h", 0xff00), ("8h", 0xfffe), ("8h", 0x1234), ("8h", 0x8000),
+        ("4s", 1), ("4s", 0xff), ("4s", 0xff00), ("4s", 0xff0000), ("4s", 0xff000000), ("4s", 0xffff),
+        ("4s", 0x1ff), ("4s", 0x12ff), ("4s", 0xffffff00), ("4s", 0x3f800000), ("4s", 0x40490fdb),
+        ("4s", 0x80000000), ("4s", 0x7fffffff),
+        ("2d", 0), ("2d", 1), ("2d", -1), ("2d", -71777214294589696),
+        ("2d", 0x3ff0000000000000), ("2d", 0x400921fb54442d18), ("2d", int.MIN),
+        ("2d", 0xffffffff), ("2d", 0x0123456789abcdef),
+    ]
+    mut cchains = List<Expr>()
+    for (s, x) in const_nums {
+        cchains.push(eop2("vxor", "v.16b", va(), eop1("vsplat", f"v.{s}", ic(x))))
+    }
+    write_group(mut files, "vector_const", "the same constant in all lanes: every kind of encoding", p, cchains, [[CArg.Vec(V128.zero())], [CArg.Vec(vecs[4])]])
+
+    write_group(mut files, "vector_lanes", "lanes that are taken out, put in and spread", p, [
+        eop1("vsplat", "v.4s", eop2("vext", "i64.4s", va(), ic(2))),
+        eop1("vsplat", "v.2d", eop2("vext", "i64.2d", va(), ic(1))),
+        eop1("vsplat", "v.16b", eop2("vext", "i64.16b", va(), ic(9))),
+        eop3("vins", "v.4s", va(), eop2("vext", "i64.4s", vb(), ic(3)), ic(0)),
+        eop3("vins", "v.2d", va(), eop2("vext", "i64.2d", va(), ic(0)), ic(1)),
+        eop3("vins", "v.8h", va(), eop2("vext", "i64.8h", vb(), ic(5)), ic(5)),
+        eop3("vins", "v.16b", va(), ic(0), ic(15)),
+        eop3("vins", "v.2d", eop1("vsplat", "v.2d", ic(7)), ic(9), ic(1)),
+        eop2("add", "i64", eop2("vext", "i64.2d", va(), ic(0)), eop2("vext", "i64.2d", va(), ic(1))),
+        eop1("sext8", "i64", eop2("vext", "i64.16b", va(), ic(3))),
+        eop1("sext16", "i64", eop2("vext", "i64.8h", va(), ic(4))),
+        eop1("sext", "i64", eop2("vext", "i32.4s", va(), ic(1))),
+        eop1("zext", "i64", eop2("vext", "i32.4s", va(), ic(3))),
+        eop2("and", "i64", eop2("vext", "i64.8h", va(), ic(7)), ic(255)),
+        eop3("vextq", "v.16b", va(), va(), ic(8)),
+        eop3("vextq", "v.16b", va(), vb(), ic(4)),
+        eop2("vrev", "v.4s", eop3("vextq", "v.16b", va(), va(), ic(8)), ic(64)),
+        eop2("vtbl", "v.16b", va(), eop1("vsplat", "v.16b", ic(3))),
+        eop2("vtbl", "v.16b", va(), eop1("vsplat", "v.16b", ic(200))),
+        eop2("vmul", "v.4s", va(), eop1("vsplat", "v.4s", eop2("vext", "i64.4s", vb(), ic(1)))),
+    ], cases)
+
+    for s in ["4s", "2d"] {
+        let vt = f"v.{s}"
+        let l = corpus_fvectors(s)
+        let fcases: List<List<CArg>> = [
+            [CArg.Vec(l[0]), CArg.Vec(l[2]), CArg.Vec(l[3])],
+            [CArg.Vec(l[2]), CArg.Vec(l[0]), CArg.Vec(l[3])],
+            [CArg.Vec(l[3]), CArg.Vec(l[3]), CArg.Vec(l[0])],
+        ]
+        write_group(mut files, f"vector_float_{s}", f"{s}: floating point chains, two roundings stay two", p, [
+            eop2("vfadd", vt, eop2("vfmul", vt, va(), vb()), vc()),
+            eop2("vfsub", vt, vc(), eop2("vfmul", vt, va(), vb())),
+            eop2("vfsub", vt, eop2("vfmul", vt, va(), vb()), vc()),
+            eop1("vfneg", vt, eop2("vfmul", vt, va(), vb())),
+            eop1("vfabs", vt, eop2("vfsub", vt, va(), vb())),
+            eop3("vfma", vt, eop1("vfneg", vt, va()), vb(), vc()),
+            eop3("vfma", vt, va(), vb(), eop1("vfneg", vt, vc())),
+            eop3("vfnma", vt, va(), eop1("vfneg", vt, vb()), vc()),
+            eop1("vfneg", vt, eop3("vfma", vt, va(), vb(), vc())),
+            eop2("vfcmgt", vt, va(), eop1("vsplat", vt, ic(0))),
+            eop2("vfcmgt", vt, eop1("vsplat", vt, ic(0)), va()),
+            eop2("vfcmge", vt, va(), eop1("vsplat", vt, ic(0))),
+            eop1("vnot", "v.16b", eop2("vfcmgt", vt, va(), vb())),
+            eop3("vbsl", "v.16b", eop2("vfcmgt", vt, va(), vb()), va(), vb()),
+            eop2("vfmax", vt, va(), eop1("vsplat", vt, ic(0))),
+            eop1("vftosi", vt, eop1("vfround", vt, va())),
+            eop1("vftosi", vt, eop1("vffloor", vt, va())),
+            eop1("vsitof", vt, eop1("vftosi", vt, va())),
+            eop1("vfneg", vt, eop1("vfabs", vt, va())),
+            eop1("vfsqrt", vt, eop2("vfmul", vt, va(), va())),
+        ], fcases)
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: rirpatterns.rush DIRECTORY")
+        exit(2)
+    }
+    let dir = args[0]
+    fs.create_dir(dir)?
+    mut files = Map<String, Test>()
+    pat_integers(mut files)
+    pat_widths(mut files)
+    pat_divisions(mut files)
+    pat_floats(mut files)
+    pat_vectors(mut files)
+    for (name, t) in files {
+        fs.write_text(path.join(dir, f"{name}.rir"), t.text())?
+    }
+    print(f"{files.len()} files")
+}

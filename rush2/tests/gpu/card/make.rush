@@ -1,0 +1,62 @@
+//! make.rush   makes cases.xz for check.rush: all kernels of tests/gpu and those of the programs in tests/gpu/rush, every level.
+//! Needs build/tool_cuda (tests/ptx.rush) and build/rush (tools/make.rush).
+
+fn shell_quote(s: str) -> String {
+    "'" + s.replace("'", "'\\''") + "'"
+}
+
+fn list_rir(dir: str) -> List<String> ! Error {
+    mut entries = fs.read_dir(dir)?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut out = List<String>()
+    for e in entries {
+        if !e.is_dir && e.name.ends_with(".rir") {
+            out.push(path.join(dir, e.name))
+        }
+    }
+    Ok(out)
+}
+
+fn run_checked(prog: str, args: [str], dir: str) ! Error {
+    let r = proc.run(prog, args, dir: dir, check: false)?
+    if !r.stdout.is_empty() { print(r.stdout, end: "") }
+    if r.status != 0 {
+        if !r.stderr.is_empty() { eprint(r.stderr, end: "") }
+        return Err(Error(f"{prog} exited with {r.status}", Status(r.status)))
+    }
+}
+
+fn main() ! Error {
+    let root = env.current_dir()
+    let rush_bin = path.join(root, "build/rush")
+    let tool_cuda = path.join(root, "build/tool_cuda")
+    let ptx_progs = path.join(root, "build/ptx-programs")
+    let cases_txt = path.join(root, "build/cases.txt")
+    let cases_xz = path.join(root, "tests/gpu/card/cases.xz")
+
+    run_checked(rush_bin, [
+        "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env",
+        path.join(root, "tests/gpu/rush/make.rush"),
+        rush_bin, tool_cuda, ptx_progs,
+    ], root)?
+
+    mut cmd = f"{shell_quote(tool_cuda)} x w"
+    for dir in [path.join(root, "tests/gpu"), path.join(root, "tests/gpu/ptx"), ptx_progs] {
+        for f in list_rir(dir)? {
+            cmd += " " + shell_quote(f)
+        }
+    }
+    cmd += f" </dev/null >{shell_quote(cases_txt)}"
+    run_checked("sh", ["-c", cmd], root)?
+
+    let xz_cmd = f"xz -9e -c {shell_quote(cases_txt)} >{shell_quote(cases_xz)}"
+    run_checked("sh", ["-c", xz_cmd], root)?
+
+    let text = fs.read_text(cases_txt)?
+    mut count = 0
+    for l in text.split('\n') {
+        if l.starts_with("case ") { count += 1 }
+    }
+    let sz = fs.size(cases_xz)?
+    print(f"{count} launches, {sz} bytes")
+}

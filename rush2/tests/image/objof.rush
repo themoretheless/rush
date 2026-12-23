@@ -1,0 +1,347 @@
+//! Development aid: turns an object file of clang into the text form of an object of this compiler
+//! (compiler/objtext.r), so that the image writer can be tested without a back end.
+//!
+//! usage: tests/image/objof.rush FILE.o ENTRY [EXPORT...] > FILE.obj
+
+fn u32_at(b: [u8], off: int) -> u64 {
+    u64(b[off]) | (u64(b[off + 1]) << 8) | (u64(b[off + 2]) << 16) | (u64(b[off + 3]) << 24)
+}
+
+fn i32_at(b: [u8], off: int) -> int {
+    let v = u32_at(b, off)
+    if (v >> 31) != 0 { int(v) - (1 << 32) } else { int(v) }
+}
+
+fn u16_at(b: [u8], off: int) -> int {
+    int(b[off]) | (int(b[off + 1]) << 8)
+}
+
+fn u64_at(b: [u8], off: int) -> u64 {
+    mut v: u64 = 0
+    for i in 0..8 { v = v | (u64(b[off + i]) << (i * 8)) }
+    v
+}
+
+fn i64_at(b: [u8], off: int) -> int {
+    int.from_bits(u64_at(b, off))
+}
+
+fn fixed_str(b: [u8], off: int, len: int) -> String {
+    mut end = off + len
+    while end > off && b[end - 1] == 0 { end -= 1 }
+    str.from_utf8_lossy(b[off..end])
+}
+
+fn c_str(b: [u8], off: int) -> String {
+    mut i = off
+    while i < b.len() && b[i] != 0 { i += 1 }
+    str.from_utf8_lossy(b[off..i])
+}
+
+fn hex_of(data: [u8]) -> String {
+    let digits = "0123456789abcdef".bytes()
+    mut out = List<u8>()
+    for b in data {
+        out.push(digits[int(b >> 4)])
+        out.push(digits[int(b & 15)])
+    }
+    str.from_utf8_lossy(out)
+}
+
+struct Sect {
+    name: String,
+    seg: String,
+    addr: int,
+    size: int,
+    off: int,
+    align: int,
+    rel: int,
+    nrel: int,
+    kind: int,
+    to: int,
+    base: int,
+}
+
+struct Sym {
+    name: String,
+    ty: int,
+    sect: int,
+    value: int,
+    desc: int,
+    to: int,
+    at: int,
+}
+
+struct RelRec {
+    bucket: int,
+    pos: int,
+    line: String,
+}
+
+fn rel_less(a: RelRec, b: RelRec) -> bool {
+    if a.bucket != b.bucket { return a.bucket < b.bucket }
+    if a.pos != b.pos { return a.pos < b.pos }
+    a.line < b.line
+}
+
+fn align_up(x: int, a: int) -> int {
+    let r = x % a
+    if r == 0 { x } else { x + (a - r) }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 {
+        eprint("usage: tests/image/objof.rush FILE.o ENTRY [EXPORT...]")
+        exit(2)
+    }
+    let fpath = args[0]
+    let entry = args[1]
+    mut exports = Set<String>()
+    for i in 2..args.len() { exports.insert(args[i]) }
+
+    let f = fs.read_bytes(fpath)?
+    let magic = u32_at(f, 0)
+    let cpu = u32_at(f, 4)
+    let kind = u32_at(f, 12)
+    let ncmds = int(u32_at(f, 16))
+    assert magic == 0xfeedfacf && cpu == 0x0100000c && kind == 1, "expected arm64 Mach-O object"
+
+    mut sects = List<Sect>()
+    mut syms = List<Sym>()
+    mut at = 32
+    for _ in 0..ncmds {
+        let cmd = u32_at(f, at)
+        let n = int(u32_at(f, at + 4))
+        if cmd == 0x19 {
+            let nsects = int(u32_at(f, at + 64))
+            for i in 0..nsects {
+                let s = at + 72 + 80 * i
+                sects.push(Sect(
+                    name: fixed_str(f, s, 16),
+                    seg: fixed_str(f, s + 16, 16),
+                    addr: int(u64_at(f, s + 32)),
+                    size: int(u64_at(f, s + 40)),
+                    off: int(u32_at(f, s + 48)),
+                    align: 1 << int(u32_at(f, s + 52)),
+                    rel: int(u32_at(f, s + 56)),
+                    nrel: int(u32_at(f, s + 60)),
+                    kind: int(u32_at(f, s + 64) & 255),
+                    to: 0,
+                    base: 0,
+                ))
+            }
+        }
+        if cmd == 2 {
+            let so = int(u32_at(f, at + 8))
+            let ns = int(u32_at(f, at + 12))
+            let st = int(u32_at(f, at + 16))
+            for i in 0..ns {
+                let p = so + 16 * i
+                let strx = int(u32_at(f, p))
+                let ty = int(f[p + 4])
+                let sect = int(f[p + 5])
+                let desc = u16_at(f, p + 6)
+                let val = int(u64_at(f, p + 8))
+                let raw_name = c_str(f, st + strx)
+                let name = if raw_name.starts_with("_") { raw_name[1..] } else { "$" + raw_name }
+                syms.push(Sym(name: name, ty: ty, sect: sect, value: val, desc: desc, to: 0, at: 0))
+            }
+        }
+        at += n
+    }
+
+    mut body1 = List<u8>()
+    mut body2 = List<u8>()
+    mut body3 = List<u8>()
+    mut zero = 0
+    for i in 0..sects.len() {
+        let s = sects[i]
+        if s.seg == "__DWARF" || s.seg == "__LD" || s.name == "__eh_frame" {
+            sects[i].to = 0
+            continue
+        }
+        let to = if s.name == "__text" {
+            1
+        } else if s.kind == 1 {
+            4
+        } else if s.seg == "__TEXT" || s.name == "__const" {
+            2
+        } else {
+            3
+        }
+        sects[i].to = to
+        if to == 4 {
+            zero = align_up(zero, s.align)
+            sects[i].base = zero
+            zero += s.size
+            continue
+        }
+        if to == 1 {
+            while body1.len() % s.align != 0 { body1.push(0) }
+            sects[i].base = body1.len()
+            for k in s.off..(s.off + s.size) { body1.push(f[k]) }
+        } else if to == 2 {
+            while body2.len() % s.align != 0 { body2.push(0) }
+            sects[i].base = body2.len()
+            for k in s.off..(s.off + s.size) { body2.push(f[k]) }
+        } else {
+            while body3.len() % s.align != 0 { body3.push(0) }
+            sects[i].base = body3.len()
+            for k in s.off..(s.off + s.size) { body3.push(f[k]) }
+        }
+    }
+
+    mut defined = List<Sym>()
+    mut common = List<Sym>()
+    mut notes = Map<int, String>()
+    for y in syms {
+        if (y.ty & 0xe0) == 0 && (y.ty & 0xe) == 0xe && sects[y.sect - 1].to != 0 {
+            let sc = sects[y.sect - 1]
+            let pos = sc.base + y.value - sc.addr
+            if y.name.starts_with("$T$") {
+                notes[pos] = y.name
+            } else {
+                defined.push(Sym(name: y.name, ty: y.ty, sect: y.sect, value: y.value, desc: y.desc, to: sc.to, at: pos))
+            }
+        } else if (y.ty & 0xe) == 0 && y.value != 0 {
+            let a = 1 << ((y.desc >> 8) & 15)
+            zero = align_up(zero, a)
+            let pos = zero
+            zero += y.value
+            common.push(Sym(name: y.name, ty: y.ty, sect: y.sect, value: y.value, desc: y.desc, to: 4, at: pos))
+        }
+    }
+
+    mut named = Set<(int, int)>()
+    for y in defined {
+        if !y.name.starts_with("$ltmp") { named.insert((y.to, y.at)) }
+    }
+    mut filtered_def = List<Sym>()
+    for y in defined {
+        if !y.name.starts_with("$ltmp") || !named.contains((y.to, y.at)) {
+            filtered_def.push(y)
+        }
+    }
+    defined = filtered_def
+
+    mut code = List<Sym>()
+    for y in defined {
+        if y.to == 1 { code.push(y) }
+    }
+    code.sort_by(|a, b| {
+        if a.at != b.at { a.at < b.at } else {
+            let ad = if a.name.starts_with("$") { 1 } else { 0 }
+            let bd = if b.name.starts_with("$") { 1 } else { 0 }
+            ad < bd
+        }
+    })
+
+    mut out = List<String>()
+    mut seen = Set<int>()
+    for y in code {
+        if seen.contains(y.at) {
+            out.push(f"fun {y.name} {y.at} 0 0")
+            continue
+        }
+        seen.insert(y.at)
+        mut end = body1.len()
+        for z in code {
+            if z.at > y.at && z.at < end { end = z.at }
+        }
+        let flag = if exports.contains(y.name) { 64 } else { 0 }
+        out.push(f"fun {y.name} {y.at} {end - y.at} {flag}")
+    }
+    for y in defined {
+        if y.to != 1 {
+            let a = sects[y.sect - 1].align
+            out.push(f"sym {y.name} {y.to} {y.at} 0 {a}")
+        }
+    }
+    for y in common {
+        let a = 1 << ((y.desc >> 8) & 15)
+        out.push(f"sym {y.name} {y.to} {y.at} 0 {a}")
+    }
+
+    mut rels = List<RelRec>()
+    mut traps = List<RelRec>()
+    mut lines = List<RelRec>()
+    mut sites = 0
+    for s in sects {
+        if s.to == 0 { continue }
+        mut add = 0
+        for i in 0..s.nrel {
+            let rp = s.rel + 8 * i
+            let a = i32_at(f, rp)
+            let w = u32_at(f, rp + 4)
+            let num = int(w & 0xffffff)
+            let ext = int((w >> 27) & 1)
+            let t = int(w >> 28)
+            let ln = int((w >> 25) & 3)
+            let p = s.base + a
+            if t == 10 {
+                add = if (num >> 23) != 0 { num - (1 << 24) } else { num }
+                continue
+            }
+            mut name = ""
+            if ext != 0 { name = syms[num].name }
+            if s.to == 1 {
+                assert ext != 0, "a reference to a section"
+                let k = match t { 2 => 1, 3 => 2, 4 => 3, 5 => 4, _ => 5 }
+                rels.push(RelRec(bucket: 1, pos: p, line: f"rel 1 {p} {k} {name} {add}"))
+                if t == 2 {
+                    lines.push(RelRec(bucket: 0, pos: p, line: f"line {p + 4} demo.rush {p / 4} {(p / 4) % 100 + 1}"))
+                }
+                if name == "rt_trapped" {
+                    let parts = notes[p].split('$').collect()
+                    let site = int.parse(parts[2])?
+                    let left = parts[3]
+                    let right = parts[4]
+                    let leaf = parts[5]
+                    traps.push(RelRec(bucket: 0, pos: p, line: f"trap {p + 4} {site} {left} {right} {leaf}"))
+                    if site + 1 > sites { sites = site + 1 }
+                }
+            } else {
+                assert t == 0 && ln == 3, "only addresses are allowed in data"
+                mut val = i64_at(f, s.off + a)
+                if s.to == 2 {
+                    for z in 0..8 { body2[p + z] = 0 }
+                } else {
+                    for z in 0..8 { body3[p + z] = 0 }
+                }
+                if ext == 0 {
+                    let target = sects[num - 1]
+                    let tp = target.base + val - target.addr
+                    mut best_at = -1
+                    mut best_name = ""
+                    for y in defined {
+                        if y.to == target.to && y.at <= tp && y.at >= best_at {
+                            best_at = y.at
+                            best_name = y.name
+                        }
+                    }
+                    name = best_name
+                    val = tp - best_at
+                }
+                rels.push(RelRec(bucket: s.to, pos: p, line: f"rel {s.to} {p} 6 {name} {val}"))
+            }
+            add = 0
+        }
+    }
+    rels.sort_by(|a, b| rel_less(a, b))
+    traps.sort_by(|a, b| rel_less(a, b))
+    lines.sort_by(|a, b| rel_less(a, b))
+    for i in 0..sites {
+        out.push(f"site {i % 16 + 1} demo.rush {100 + i} {i + 1} text{i} left{i} right{i}")
+    }
+    for r in rels { out.push(r.line) }
+    for r in traps { out.push(r.line) }
+    for r in lines { out.push(r.line) }
+    out.push(f"entry {entry}")
+
+    if !body1.is_empty() { print(f"text {hex_of(body1)}") }
+    if !body2.is_empty() { print(f"ro {hex_of(body2)}") }
+    if !body3.is_empty() { print(f"data {hex_of(body3)}") }
+    print(f"zero {zero}")
+    for l in out { print(l) }
+}

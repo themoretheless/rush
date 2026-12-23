@@ -1,0 +1,1048 @@
+//! Compare implementations of the same small programs (Rush 2 port of bench/run.py).
+//!
+//!   run.rush                         everything
+//!   run.rush sort_i64 arrays         workloads and groups by name
+//!   run.rush --impl rust,v2m         only these implementations
+//!   run.rush --variants main,best    without _lib and .naive
+//!   run.rush --record                the table of the day: results/DATE-TIME-COMMIT.md
+//!   run.rush --gate v2m              list where v2m loses to rust or v1, fail if losses.json has no reason
+//!   run.rush --json r.json           save the samples; run.rush --show r.json [more.json] prints them again
+//!   run.rush --set v2.ext=rs2 --set "v2.build=mycc {src} -o {out}" --set "v2.run={out} {args}"
+
+const SEED = "20261222"
+const THREADS = "4"
+const LEAST_RUNS = 3
+const MOST_RUNS = 9
+const SLOW_RUN = 0.35
+const SLOW_CORE = 3.0
+const TIMEOUT_SECS = 20
+const BUILD_TIMEOUT_SECS = 120
+const MARGIN = 1.03
+
+struct Workload { name: str, group: str, args: str, tol: f64 }
+
+fn all_workloads() -> List<Workload> {
+    [
+        Workload("empty", "start", "", 0.0),
+        Workload("fib", "scalar", "38", 0.0),
+        Workload("collatz", "scalar", "700000", 0.0),
+        Workload("gcd", "scalar", "1200000", 0.0),
+        Workload("mandelbrot", "scalar", "1280 100", 0.0),
+        Workload("nbody", "scalar", "3000000", 1e-9),
+        Workload("spectral_norm", "scalar", "2000 7", 1e-9),
+        Workload("popcount", "scalar", "16384 25000", 0.0),
+        Workload("sum_i64", "arrays", "10000 70000", 0.0),
+        Workload("sum_f64", "arrays", "10000 12000", 0.0),
+        Workload("dot_f64", "arrays", "10000 12000", 0.0),
+        Workload("dot_f32", "arrays", "10000 15000", 0.0),
+        Workload("saxpy", "arrays", "10000 100000", 0.0),
+        Workload("prefix_sum", "arrays", "10000 25000", 0.0),
+        Workload("stencil", "arrays", "256 5000", 0.0),
+        Workload("minmax", "arrays", "10000 35000", 0.0),
+        Workload("histogram", "arrays", "65536 2500", 0.0),
+        Workload("filter_count", "arrays", "10000 40000", 0.0),
+        Workload("particles", "structs", "2000 25000", 0.0),
+        Workload("vec3_transform", "structs", "4096 20000", 1e-4),
+        Workload("aos_sum", "structs", "1500 180000", 0.0),
+        Workload("ray_sphere", "structs", "32 1300", 1e-9),
+        Workload("binary_trees", "memory", "14 300", 0.0),
+        Workload("vec_growth", "memory", "50000 600", 0.0),
+        Workload("linked_list", "memory", "10000 500", 0.0),
+        Workload("small_strings", "memory", "10000 220", 0.0),
+        Workload("byte_count", "text", "100000 5000", 0.0),
+        Workload("word_count", "text", "50000 75", 0.0),
+        Workload("parse_int", "text", "20000 350", 0.0),
+        Workload("format_int", "text", "20000 500", 0.0),
+        Workload("format_float", "text", "10000 30", 0.0),
+        Workload("utf8_validate", "text", "100000 700", 0.0),
+        Workload("json_scan", "text", "2000 400", 0.0),
+        Workload("base64", "text", "50000 2900", 0.0),
+        Workload("sort_i64", "algorithms", "1000000 4", 0.0),
+        Workload("sort_f64", "algorithms", "1000000 4", 0.0),
+        Workload("hash_map", "algorithms", "190000 22", 0.0),
+        Workload("binary_search", "algorithms", "100000 3500000", 0.0),
+        Workload("matmul_f32", "algorithms", "256 45", 0.0),
+        Workload("matmul_f64", "algorithms", "256 25", 0.0),
+        Workload("matvec_f32", "algorithms", "512 700", 0.0),
+        Workload("softmax", "algorithms", "4096 9000", 2e-5),
+        Workload("sha256", "algorithms", "65536 300", 0.0),
+        Workload("par_sum", "parallel", "4000000 200 4", 0.0),
+        Workload("par_map", "parallel", "1000000 70 4", 0.0),
+        Workload("chan_ping", "parallel", "30000", 0.0),
+        Workload("chan_stream", "parallel", "9000000", 0.0),
+    ]
+}
+
+fn find_bench_root() -> String {
+    let cwd = env.current_dir()
+    if fs.is_file(path.join(cwd, "implementations.json")) { return cwd }
+    if fs.is_file(path.join(cwd, "bench/implementations.json")) { return path.join(cwd, "bench") }
+    let p = path.parent(cwd)
+    if fs.is_file(path.join(p, "implementations.json")) { return p }
+    cwd
+}
+
+fn resolve_rel(base: str, rel: str) -> String {
+    mut cur = if path.is_absolute(rel) { "/" } else { base }
+    for seg in rel.split('/') {
+        if seg.is_empty() || seg == "." { continue }
+        if seg == ".." { cur = path.parent(cur) }
+        else { cur = path.join(cur, seg) }
+    }
+    cur
+}
+
+struct ImplSpec {
+    name: String,
+    dir: String,
+    ext: String,
+    optional: bool,
+    build: List<String>,
+    run_cmd: String,
+    env_pairs: List<(String, String)>,
+}
+
+struct Sample {
+    user: f64,
+    system: f64,
+    wall: f64,
+    instructions: int,
+    cycles: int,
+    memory: int,
+}
+
+struct Prog {
+    impl_name: String,
+    spec: ImplSpec,
+    workload: str,
+    group: str,
+    variant: String,
+    stem: String,
+    label: String,
+    source: String,
+    binary: String,
+    samples: List<Sample>,
+    slow_cores: int,
+    failure: String,
+}
+
+fn make_prog(spec: ImplSpec, w: Workload, variant: str, root: str, bin_dir: str) -> Prog {
+    let stem = if variant == "main" { w.name }
+        else if variant == "naive" { f"{w.name}.naive" }
+        else { f"{w.name}_{variant}" }
+    let label = if variant == "main" { spec.name } else { f"{spec.name} {variant}" }
+    let src = path.join(path.join(root, spec.dir), f"{stem}.{spec.ext}")
+    let bin = path.join(bin_dir, f"{stem}.{spec.name}")
+    Prog(spec.name, spec, w.name, w.group, variant, stem, label, src, bin, List<Sample>(), 0, "")
+}
+
+fn fill_template(tmpl: str, vars: Map<String, String>, p: Prog, w_args: str) -> String {
+    mut s: String = tmpl
+    for (k, v) in vars { s = s.replace(f"{{{k}}}", v) }
+    let a = if w_args.is_empty() { SEED } else { f"{SEED} {w_args}" }
+    s = s.replace("{src}", p.source).replace("{out}", p.binary).replace("{args}", a)
+    s
+}
+
+/// Splits a simple shell command line respecting single and double quotes.
+fn split_cmd(cmd: str) -> List<String> {
+    mut out = List<String>()
+    mut cur = List<u8>()
+    mut in_sq = false
+    mut in_dq = false
+    mut has_tok = false
+    let b = cmd.bytes()
+    mut i = 0
+    while i < b.len() {
+        let c = b[i]
+        if in_sq {
+            if c == '\'' { in_sq = false } else { cur.push(c) }
+            has_tok = true
+        } else if in_dq {
+            if c == '"' { in_dq = false } else { cur.push(c) }
+            has_tok = true
+        } else if c == '\'' {
+            in_sq = true
+            has_tok = true
+        } else if c == '"' {
+            in_dq = true
+            has_tok = true
+        } else if c == ' ' || c == '\t' {
+            if has_tok {
+                out.push(str.from_utf8_lossy(cur))
+                cur = List<u8>()
+                has_tok = false
+            }
+        } else {
+            cur.push(c)
+            has_tok = true
+        }
+        i += 1
+    }
+    if has_tok { out.push(str.from_utf8_lossy(cur)) }
+    out
+}
+
+fn build_one(mut p: Prog, vars: Map<String, String>, w_args: str) ! Error {
+    if p.spec.build.is_empty() { return Ok(()) }
+    mut cmds = List<String>()
+    for t in p.spec.build { cmds.push(fill_template(t, vars, p, w_args)) }
+    let stamp = f"{p.binary}.stamp"
+    let first_toks = split_cmd(cmds[0])
+    let tool = if first_toks.is_empty() { "" } else { first_toks[0] }
+    let ver = if path.is_absolute(tool) && fs.exists(tool) {
+        f"{fs.metadata(tool)?.modified.unix()}"
+    } else { "" }
+    mut key_bytes = fs.read_bytes(p.source)?
+    let meta = f"{cmds.join("\n")}\n{ver}"
+    for x in meta.bytes() { key_bytes.push(x) }
+    let key = crypto.sha256(key_bytes).to_hex()
+    if fs.is_file(p.binary) && fs.is_file(stamp) && fs.read_text(stamp)? == key {
+        return Ok(())
+    }
+    if fs.exists(p.binary) { fs.remove(p.binary)? }
+    for ci in 0..cmds.len() {
+        let raw_cmd = cmds[ci]
+        mut redir_out = ""
+        let cmd_body = match raw_cmd.split_once(" > ") {
+            Some((left, right)) => { redir_out = right.trim(); left }
+            None => raw_cmd
+        }
+        let toks = split_cmd(cmd_body)
+        if toks.is_empty() { continue }
+        let prog = toks[0]
+        mut cargs = List<str>()
+        for k in 1..toks.len() { cargs.push(toks[k]) }
+        let r = proc.run(prog, cargs, timeout: Duration.from_secs(BUILD_TIMEOUT_SECS), check: false)?
+        if r.status != 0 {
+            let combined = r.stdout + "\n" + r.stderr
+            mut first_nonempty = f"status {r.status}"
+            mut err_line = ""
+            for line in combined.lines() {
+                let t = line.trim()
+                if t.is_empty() { continue }
+                if first_nonempty == f"status {r.status}" { first_nonempty = t }
+                if t.contains("error") && err_line.is_empty() { err_line = t }
+            }
+            let msg = if !err_line.is_empty() { err_line } else { first_nonempty }
+            let clipped = if msg.len() > 200 { msg[..200] } else { msg }
+            p.failure = f"does not build: {clipped}"
+            return Ok(())
+        }
+        if !redir_out.is_empty() {
+            fs.write_text(redir_out, r.stdout)?
+        }
+        if ci == cmds.len() - 1 && !fs.is_file(p.binary) {
+            p.failure = "does not build: no output binary produced"
+            return Ok(())
+        }
+    }
+    fs.write_text(stamp, key)?
+
+}
+
+fn parse_time_counter(stderr: str, needle: str) -> int? {
+    for line in stderr.lines() {
+        if line.contains(needle) {
+            let w = line.trim().split_whitespace().next() ?? ""
+            if let Ok(n) = int.parse(w) { return Some(n) }
+        }
+    }
+    None
+}
+
+fn parse_real_user_sys(stderr: str, fallback_wall: f64) -> (f64, f64, f64) {
+    mut wall = fallback_wall
+    mut user = 0.0
+    mut sys = 0.0
+    for line in stderr.lines() {
+        let t = line.trim()
+        if t.contains(" real") && t.contains(" user") && t.contains(" sys") {
+            let words = t.split_whitespace().collect()
+            for i in 0..words.len() - 1 {
+                if words[i + 1] == "real" { wall = f64.parse(words[i]) ?? wall }
+                else if words[i + 1] == "user" { user = f64.parse(words[i]) ?? user }
+                else if words[i + 1] == "sys" { sys = f64.parse(words[i]) ?? sys }
+            }
+            break
+        }
+    }
+    (wall, user, sys)
+}
+
+fn measure_one(cmd_toks: [String], env_pairs: [(String, String)]) -> (String, Sample, bool)? ! Error {
+    mut args: List<str> = ["RUSH_MEMORY_MB=2048"]
+    for (k, v) in env_pairs { args.push(f"{k}={v}") }
+    args.push("/usr/bin/time")
+    args.push("-l")
+    for t in cmd_toks { args.push(t) }
+    let t0 = time.now()
+    let r = proc.run("/usr/bin/env", args, timeout: Duration.from_secs(TIMEOUT_SECS), check: false)?
+    let elapsed = t0.elapsed().as_secs()
+    if r.status != 0 {
+        return Err(Error(f"exit code {r.status}: {(r.stderr + r.stdout).trim()}", Status(r.status)))
+    }
+    let (wall, user, sys) = parse_real_user_sys(r.stderr, elapsed)
+    let ins = parse_time_counter(r.stderr, "instructions retired") ?? 0
+    let cyc = parse_time_counter(r.stderr, "cycles elapsed") ?? 0
+    let mem = parse_time_counter(r.stderr, "peak memory footprint") ?? 0
+    let slow = (user + sys) > 0.02 && f64(cyc) < SLOW_CORE * 1e9 * (user + sys)
+    Ok(Some((r.stdout.trim(), Sample(user, sys, wall, ins, cyc, mem), slow)))
+}
+
+fn same_output(a: str, b: str, tol: f64) -> bool {
+    if a == b { return true }
+    if tol == 0.0 { return false }
+    let fa = f64.parse(a) ?? return false
+    let fb = f64.parse(b) ?? return false
+    let denom = fa.abs().max(fb.abs()).max(1e-300)
+    (fa - fb).abs() <= tol * denom
+}
+
+fn sample_least_cyc(samples: [Sample]) -> int {
+    mut best = samples[0].cycles
+    for s in samples { if s.cycles < best { best = s.cycles } }
+    best
+}
+fn sample_least_ins(samples: [Sample]) -> int {
+    mut best = samples[0].instructions
+    for s in samples { if s.instructions < best { best = s.instructions } }
+    best
+}
+fn sample_least_mem(samples: [Sample]) -> int {
+    mut best = samples[0].memory
+    for s in samples { if s.memory < best { best = s.memory } }
+    best
+}
+fn sample_least_user(samples: [Sample]) -> f64 {
+    mut best = samples[0].user
+    for s in samples { if s.user < best { best = s.user } }
+    best
+}
+fn sample_least_wall(samples: [Sample]) -> f64 {
+    mut best = samples[0].wall
+    for s in samples { if s.wall < best { best = s.wall } }
+    best
+}
+fn median_int(mut xs: List<int>) -> f64 {
+    if xs.is_empty() { return 0.0 }
+    xs.sort()
+    let n = xs.len()
+    if n % 2 == 1 { f64(xs[n / 2]) } else { f64(xs[n / 2 - 1] + xs[n / 2]) / 2.0 }
+}
+fn median_f64(mut xs: List<f64>) -> f64 {
+    if xs.is_empty() { return 0.0 }
+    xs.sort()
+    let n = xs.len()
+    if n % 2 == 1 { xs[n / 2] } else { (xs[n / 2 - 1] + xs[n / 2]) / 2.0 }
+}
+fn median_cyc(samples: [Sample]) -> f64 {
+    mut xs = List<int>()
+    for s in samples { xs.push(s.cycles) }
+    median_int(mut xs)
+}
+fn median_ins(samples: [Sample]) -> f64 {
+    mut xs = List<int>()
+    for s in samples { xs.push(s.instructions) }
+    median_int(mut xs)
+}
+fn median_user(samples: [Sample]) -> f64 {
+    mut xs = List<f64>()
+    for s in samples { xs.push(s.user) }
+    median_f64(mut xs)
+}
+fn median_wall(samples: [Sample]) -> f64 {
+    mut xs = List<f64>()
+    for s in samples { xs.push(s.wall) }
+    median_f64(mut xs)
+}
+
+fn prog_cycles(p: Prog, startup: Map<String, int>) -> int {
+    let raw = sample_least_cyc(p.samples)
+    if p.workload == "empty" { return raw }
+    (raw - (startup.get(p.impl_name) ?? 0)).max(1)
+}
+
+fn geomean(xs: [f64]) -> f64 {
+    if xs.is_empty() { return 0.0 }
+    mut sum = 0.0
+    for x in xs { sum += x.ln() }
+    (sum / f64(xs.len())).exp()
+}
+
+fn load_avg() -> f64 ! Error {
+    let r = proc.run("sysctl", ["-n", "vm.loadavg"], check: false)?
+    let words = r.stdout.replace("{", "").replace("}", "").split_whitespace().collect()
+    if !words.is_empty() { return Ok(f64.parse(words[0]) ?? 0.0) }
+    Ok(0.0)
+}
+
+fn j_str(j: Json, k: str) -> String? { match j.get(k) { Some(x) => match x.as_str() { Some(s) => Some(s), None => None }, None => None } }
+fn j_int(j: Json, k: str) -> int? { match j.get(k) { Some(x) => x.as_int(), None => None } }
+fn j_f64(j: Json, k: str) -> f64? { match j.get(k) { Some(x) => x.as_f64(), None => None } }
+fn j_bool(j: Json, k: str) -> bool? { match j.get(k) { Some(x) => x.as_bool(), None => None } }
+fn j_arr(j: Json, k: str) -> List<Json>? { match j.get(k) { Some(x) => x.as_array(), None => None } }
+
+fn load_config(root: str, sets: [String]) -> (Map<String, ImplSpec>, Map<String, String>) ! Error {
+    let doc = json.parse<Json>(fs.read_text(path.join(root, "implementations.json"))?)?
+    mut vars = Map<String, String>()
+    if let Some(vj) = doc.get("vars") {
+        for (k, arr_j) in vj.items() {
+            let places = arr_j.as_array() ?? []
+            mut chosen = if !places.is_empty() { resolve_rel(root, places[0].as_str() ?? "") } else { root }
+            if let Some(ev) = env.get(f"BENCH_{k.to_uppercase()}") {
+                if !ev.is_empty() { chosen = ev }
+            } else {
+                for pj in places {
+                    let cand = resolve_rel(root, pj.as_str() ?? "")
+                    if fs.is_file(path.join(cand, "build/rush")) {
+                        chosen = cand
+                        break
+                    }
+                }
+            }
+            vars[k] = chosen
+        }
+    }
+    mut specs = Map<String, ImplSpec>()
+    for (k, v) in doc.items() {
+        if k == "vars" { continue }
+        let dir = j_str(v, "dir") ?? k
+        let ext = j_str(v, "ext") ?? ""
+        let opt = j_bool(v, "optional") ?? false
+        let run_c = j_str(v, "run") ?? "{out} {args}"
+        mut build_cs = List<String>()
+        if let Some(ba) = j_arr(v, "build") {
+            for bj in ba { build_cs.push(bj.as_str() ?? "") }
+        }
+        mut ep = List<(String, String)>()
+        if let Some(ej) = v.get("env") {
+            for (ek, ev) in ej.items() { ep.push((ek, ev.as_str() ?? "")) }
+        }
+        specs[k] = ImplSpec(k, dir, ext, opt, build_cs, run_c, ep)
+    }
+    for s in sets {
+        let Some((lhs, val)) = s.split_once("=") else { continue }
+        let Some((imp, key)) = lhs.split_once(".") else { continue }
+        mut sp = specs.get(imp) ?? ImplSpec(imp, imp, "", false, List<String>(), "{out} {args}", List<(String, String)>())
+        match key {
+            "dir" => sp.dir = val
+            "ext" => sp.ext = val
+            "run" => sp.run_cmd = val
+            "build" => {
+                mut bs = List<String>()
+                for part in val.split(" && ") { bs.push(part) }
+                sp.build = bs
+            }
+            _ => {}
+        }
+        specs[imp] = sp
+    }
+    Ok((specs, vars))
+}
+
+fn load_reason_map(file: str) -> Map<String, Map<String, String>> ! Error {
+    mut out = Map<String, Map<String, String>>()
+    if !fs.is_file(file) { return Ok(out) }
+    let doc = json.parse<Json>(fs.read_text(file)?)?
+    for (impl_k, obj) in doc.items() {
+        mut inner = Map<String, String>()
+        for (wk, wv) in obj.items() {
+            if let Some(s) = wv.as_str() { inner[wk] = s }
+        }
+        out[impl_k] = inner
+    }
+    Ok(out)
+}
+
+fn print_table(head: [String], rows: [List<String>], left_cols: int, last_left: bool) {
+    mut all_rows = List<List<String>>()
+    mut h = List<String>()
+    for x in head { h.push(x) }
+    all_rows.push(h)
+    for r in rows { all_rows.push(r) }
+    mut widths = List<int>()
+    for i in 0..head.len() {
+        mut w = 0
+        for r in all_rows { if i < r.len() && r[i].len() > w { w = r[i].len() } }
+        widths.push(w)
+    }
+    for r in all_rows {
+        mut cells = List<String>()
+        for i in 0..head.len() {
+            let c = if i < r.len() { r[i] } else { "" }
+            let w = widths[i]
+            let is_left = i < left_cols || (last_left && i == head.len() - 1)
+            let pad = " ".repeat((w - c.len()).max(0))
+            cells.push(if is_left { c + pad } else { pad + c })
+        }
+        print(cells.join("  ").trim_end())
+    }
+}
+
+fn markdown_table(head: [String], rows: [List<String>]) -> String {
+    mut out = List<String>()
+    out.push(f"| {head.join(" | ")} |")
+    mut seps = List<str>()
+    for _ in head { seps.push("---") }
+    out.push(f"| {seps.join(" | ")} |")
+    for r in rows { out.push(f"| {r.join(" | ")} |") }
+    out.join("\n") + "\n"
+}
+
+fn fastest_prog(progs: [Prog], impl_name: str, variants: [str], startup: Map<String, int>) -> Prog? {
+    mut found: Prog? = None
+    mut best_c = 0
+    for p in progs {
+        if !p.failure.is_empty() || p.samples.is_empty() { continue }
+        if p.impl_name != impl_name || !variants.contains(p.variant) { continue }
+        let c = prog_cycles(p, startup)
+        match found {
+            None => { found = Some(p); best_c = c }
+            Some(_) => if c < best_c { found = Some(p); best_c = c }
+        }
+    }
+    found
+}
+
+fn ratio_of(progs: [Prog], impl_name: str, base: str, own: [str], other: [str], startup: Map<String, int>) -> f64? {
+    let a = fastest_prog(progs, impl_name, own, startup)?
+    let b = fastest_prog(progs, base, other, startup)?
+    Some(f64(prog_cycles(a, startup)) / f64(prog_cycles(b, startup)))
+}
+
+fn show_f(v: f64?) -> String {
+    match v { Some(x) => f"{x:.2}", None => "" }
+}
+
+fn save_json(path_out: str, load: f64, took: f64, by_name: Map<String, List<Prog>>, checksums: Map<String, String>, names: [Workload]) ! Error {
+    mut w_parts = List<String>()
+    for w in names {
+        let progs = by_name.get(w.name) ?? []
+        mut p_parts = List<String>()
+        for p in progs {
+            mut s_parts = List<String>()
+            if p.failure.is_empty() {
+                for s in p.samples {
+                    s_parts.push(f"{{\"user\":{s.user},\"system\":{s.system},\"wall\":{s.wall},\"instructions\":{s.instructions},\"cycles\":{s.cycles},\"memory\":{s.memory}}}")
+                }
+            }
+            let fail_json = if p.failure.is_empty() { "null" } else { json.stringify(p.failure) }
+            p_parts.push(f"{json.stringify(p.label)}:{{\"slow_core_runs\":{p.slow_cores},\"samples\":[{s_parts.join(",")}],\"failure\":{fail_json}}}")
+        }
+        let cs = json.stringify(checksums.get(w.name) ?? "")
+        w_parts.push(f"{json.stringify(w.name)}:{{\"group\":{json.stringify(w.group)},\"arguments\":{json.stringify(w.args)},\"checksum\":{cs},\"programs\":{{{p_parts.join(",")}}}}}")
+    }
+    let body = f"{{\"load\":{load},\"seconds\":{took},\"seed\":{json.stringify(SEED)},\"workloads\":{{{w_parts.join(",")}}}}}\n"
+    fs.write_text(path_out, body)?
+
+}
+
+fn load_saved(files: [String], specs: Map<String, ImplSpec>, root: str, bin_dir: str, wmap: Map<String, Workload>) -> Map<String, List<Prog>> ! Error {
+    mut by_name = Map<String, List<Prog>>()
+    mut starts = Map<String, List<Sample>>()
+    for f in files {
+        let doc = json.parse<Json>(fs.read_text(f)?)?
+        let Some(ws) = doc.get("workloads") else { continue }
+        for (wname, wj) in ws.items() {
+            let Some(w) = wmap.get(wname) else { continue }
+            mut plist = List<Prog>()
+            if let Some(pj_map) = wj.get("programs") {
+                for (label, pj) in pj_map.items() {
+                    let (imp, var) = match label.split_once(" ") {
+                        Some((a, b)) => (a, b)
+                        None => (label, "main")
+                    }
+                    let Some(sp) = specs.get(imp) else { continue }
+                    mut p = make_prog(sp, w, var, root, bin_dir)
+                    if let Some(fs_str) = j_str(pj, "failure") { p.failure = fs_str }
+                    p.slow_cores = j_int(pj, "slow_core_runs") ?? 0
+                    if let Some(sa) = j_arr(pj, "samples") {
+                        for sj in sa {
+                            p.samples.push(Sample(
+                                j_f64(sj, "user") ?? 0.0,
+                                j_f64(sj, "system") ?? 0.0,
+                                j_f64(sj, "wall") ?? 0.0,
+                                j_int(sj, "instructions") ?? 0,
+                                j_int(sj, "cycles") ?? 0,
+                                j_int(sj, "memory") ?? 0,
+                            ))
+                        }
+                    }
+                    if wname == "empty" {
+                        mut prev = starts.get(label) ?? List<Sample>()
+                        for s in p.samples { prev.push(s) }
+                        starts[label] = prev
+                        p.samples = prev
+                    }
+                    plist.push(p)
+                }
+            }
+            by_name[wname] = plist
+        }
+    }
+    Ok(by_name)
+}
+
+fn outcome(r: f64?) -> int {
+    match r {
+        None => 3
+        Some(x) => if x < 1.0 / MARGIN { 0 } else if x > MARGIN { 2 } else { 1 }
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    mut pos = List<String>()
+    mut impl_opt = ""
+    mut var_opt = "main,best,lib,naive"
+    mut budget = 2.0
+    mut sets = List<String>()
+    mut json_out = ""
+    mut md_out = ""
+    mut show_files = List<String>()
+    mut gate_impl = ""
+    mut do_record = false
+    mut commit_opt = ""
+    mut do_list = false
+    mut build_only = false
+
+    mut i = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--impl" && i + 1 < args.len() { impl_opt = args[i + 1]; i += 2 }
+        else if a == "--variants" && i + 1 < args.len() { var_opt = args[i + 1]; i += 2 }
+        else if a == "--budget" && i + 1 < args.len() { budget = f64.parse(args[i + 1]) ?? 2.0; i += 2 }
+        else if a == "--set" && i + 1 < args.len() { sets.push(args[i + 1]); i += 2 }
+        else if a == "--json" && i + 1 < args.len() { json_out = args[i + 1]; i += 2 }
+        else if a == "--markdown" && i + 1 < args.len() { md_out = args[i + 1]; i += 2 }
+        else if a == "--gate" && i + 1 < args.len() { gate_impl = args[i + 1]; i += 2 }
+        else if a == "--commit" && i + 1 < args.len() { commit_opt = args[i + 1]; i += 2 }
+        else if a == "--record" { do_record = true; i += 1 }
+        else if a == "--list" { do_list = true; i += 1 }
+        else if a == "--build-only" { build_only = true; i += 1 }
+        else if a == "--show" {
+            i += 1
+            while i < args.len() && !args[i].starts_with("-") {
+                show_files.push(args[i])
+                i += 1
+            }
+        } else {
+            pos.push(a)
+            i += 1
+        }
+    }
+
+    let ws_all = all_workloads()
+    mut wmap = Map<String, Workload>()
+    mut groups_order = List<str>()
+    for w in ws_all {
+        wmap[w.name] = w
+        if !groups_order.contains(w.group) { groups_order.push(w.group) }
+    }
+
+    mut chosen = List<Workload>()
+    if pos.is_empty() {
+        chosen = ws_all
+    } else {
+        for word in pos {
+            if !wmap.contains(word) && !groups_order.contains(word) {
+                eprint(f"no such workload or group: {word}")
+                exit(2)
+            }
+        }
+        for w in ws_all {
+            if pos.contains(w.name) || pos.contains(w.group) { chosen.push(w) }
+        }
+    }
+
+    if do_list {
+        mut rows = List<List<String>>()
+        for w in chosen { rows.push([w.name, w.group, w.args, ""]) }
+        print_table(["workload", "group", "arguments after the seed", ""], rows, 1, true)
+        return Ok(())
+    }
+
+    let root = find_bench_root()
+    let bin_dir = path.join(root, "build/bin")
+    let (specs, vars) = load_config(root, sets)?
+    mut impls = List<String>()
+    if !impl_opt.is_empty() {
+        for x in impl_opt.split(',') { impls.push(x) }
+    } else if do_record {
+        for x in ["rust", "v1", "v2", "v2m", "v2p"] { impls.push(x) }
+    } else {
+        for (k, sp) in specs { if !sp.optional { impls.push(k) } }
+    }
+    let variants = var_opt.split(',').collect()
+
+    mut by_name = Map<String, List<Prog>>()
+    mut checksums = Map<String, String>()
+    mut commit = commit_opt
+    mut took_sec = 0.0
+    mut final_load = 0.0
+
+    if !show_files.is_empty() {
+        let loaded = load_saved(show_files, specs, root, bin_dir, wmap)?
+        for w in ws_all {
+            if w.name == "empty" || chosen.any(|cw| cw.name == w.name) {
+                if let Some(plist) = loaded.get(w.name) {
+                    mut keep = List<Prog>()
+                    for p in plist {
+                        if impls.contains(p.impl_name) && variants.contains(p.variant) { keep.push(p) }
+                    }
+                    if !keep.is_empty() { by_name[w.name] = keep }
+                }
+            }
+        }
+    } else {
+        mut measured = List<Workload>()
+        let has_empty = chosen.any(|w| w.name == "empty")
+        if !has_empty { measured.push(wmap["empty"]) }
+        for w in chosen { measured.push(w) }
+        for w in measured {
+            mut plist = List<Prog>()
+            for imp in impls {
+                let Some(sp) = specs.get(imp) else { continue }
+                for v in variants {
+                    let p = make_prog(sp, w, v, root, bin_dir)
+                    if fs.is_file(p.source) { plist.push(p) }
+                }
+            }
+            if !plist.is_empty() { by_name[w.name] = plist }
+        }
+        fs.create_dir(bin_dir)?
+        if do_record && commit.is_empty() {
+            let v2_dir = vars.get("v2") ?? path.parent(root)
+            let gr = proc.run("git", ["-C", v2_dir, "rev-parse", "--short", "HEAD"], check: false)?
+            commit = gr.stdout.trim()
+            if commit.is_empty() { commit = "unknown" }
+        }
+        let bt0 = time.now()
+        for w in measured {
+            let Some(plist) = by_name.get(w.name) else { continue }
+            mut updated = List<Prog>()
+            for p in plist {
+                mut pc = p
+                build_one(mut pc, vars, w.args)?
+                updated.push(pc)
+            }
+            by_name[w.name] = updated
+        }
+        eprint(f"built in {bt0.elapsed().as_secs():.1} s, load {load_avg()?.round():.0}")
+        if build_only {
+            mut any_fail = false
+            for w in measured {
+                for p in by_name.get(w.name) ?? [] {
+                    if !p.failure.is_empty() {
+                        print(f"{path.file_name(p.binary)}: {p.failure}")
+                        any_fail = true
+                    }
+                }
+            }
+            exit(if any_fail { 1 } else { 0 })
+        }
+        let mt0 = time.now()
+        for w in measured {
+            let Some(mut_plist) = by_name.get(w.name) else { continue }
+            eprint(f"\r{w.name:<20}", end: "")
+            mut plist = mut_plist
+            mut slow_lists = List<List<Sample>>()
+            for _ in 0..plist.len() { slow_lists.push(List<Sample>()) }
+            mut expected_out = ""
+            mut expected_lbl = ""
+            mut has_expected = false
+            let wt0 = time.now()
+            for turn in 0..(2 * MOST_RUNS) {
+                let spent = wt0.elapsed().as_secs()
+                mut pending = List<int>()
+                for idx in 0..plist.len() {
+                    let p = plist[idx]
+                    if !p.failure.is_empty() { continue }
+                    let least = if !p.samples.is_empty() && p.samples[0].wall > 2.0 * SLOW_RUN { 2 } else { LEAST_RUNS }
+                    if p.samples.len() < least && turn < 3 * LEAST_RUNS {
+                        pending.push(idx)
+                    }
+                }
+                if spent + spent / f64(turn.max(1)) < budget {
+                    for idx in 0..plist.len() {
+                        let p = plist[idx]
+                        if !p.failure.is_empty() || pending.contains(idx) { continue }
+                        if p.samples.len() < MOST_RUNS && !p.samples.is_empty() && median_wall(p.samples) < SLOW_RUN {
+                            pending.push(idx)
+                        }
+                    }
+                }
+                if pending.is_empty() { break }
+                let shift = turn % pending.len()
+                for k in 0..pending.len() {
+                    let idx = pending[(k + shift) % pending.len()]
+                    mut p = plist[idx]
+                    let cmd_s = fill_template(p.spec.run_cmd, vars, p, w.args)
+                    let toks = split_cmd(cmd_s)
+                    match measure_one(toks, p.spec.env_pairs) {
+                        Ok(Some((out_s, samp, is_slow))) => {
+                            if !has_expected {
+                                expected_out = out_s
+                                expected_lbl = p.label
+                                has_expected = true
+                            } else if !same_output(out_s, expected_out, w.tol) {
+                                let a = if out_s.len() > 60 { out_s[..60] } else { out_s }
+                                let b = if expected_out.len() > 60 { expected_out[..60] } else { expected_out }
+                                p.failure = f"prints {a}, {expected_lbl} prints {b}"
+                                plist[idx] = p
+                                continue
+                            }
+                            if is_slow { slow_lists[idx].push(samp) }
+                            else { p.samples.push(samp) }
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            let msg = if e.text.len() > 200 { e.text[..200] } else { e.text }
+                            p.failure = msg
+                        }
+                    }
+                    plist[idx] = p
+                }
+            }
+            for idx in 0..plist.len() {
+                mut p = plist[idx]
+                p.slow_cores = slow_lists[idx].len()
+                if p.samples.is_empty() && !slow_lists[idx].is_empty() {
+                    p.samples = slow_lists[idx]
+                }
+                plist[idx] = p
+            }
+            by_name[w.name] = plist
+            checksums[w.name] = expected_out
+        }
+        took_sec = mt0.elapsed().as_secs()
+        final_load = load_avg()?
+        eprint(f"\rmeasured in {took_sec:.0} s, load {final_load:.0}")
+        if !json_out.is_empty() {
+            save_json(json_out, final_load, took_sec, by_name, checksums, measured)?
+        }
+    }
+
+    let losses = load_reason_map(path.join(root, "losses.json"))?
+    let wins = load_reason_map(path.join(root, "wins.json"))?
+    mut startup = Map<String, int>()
+    for p in by_name.get("empty") ?? [] {
+        if p.variant == "main" && p.failure.is_empty() && !p.samples.is_empty() {
+            startup[p.impl_name] = sample_least_cyc(p.samples)
+        }
+    }
+
+    if do_record {
+        let now_dt = time.now().to_local()
+        let stamp_md = f"{now_dt.year:04}-{now_dt.month:02}-{now_dt.day:02} {now_dt.hour:02}:{now_dt.minute:02}"
+        let stamp_fn = f"{now_dt.year:04}-{now_dt.month:02}-{now_dt.day:02}-{now_dt.hour:02}{now_dt.minute:02}"
+        let v2_causes = losses.get("v2") ?? Map<String, String>()
+        let v2_wins = wins.get("v2") ?? Map<String, String>()
+        let head: [String] = ["program", "v2", "-m", "-m -p", "rust", "rust*", "v1", "best/rust", "best/rust*", "best/v1", "state", "why it wins, or the cause (part: what)"]
+        mut rows = List<List<String>>()
+        for w in chosen {
+            if w.name == "empty" { continue }
+            let plist = by_name.get(w.name) ?? []
+            if plist.is_empty() { continue }
+            let r_fast = fastest_prog(plist, "rust", ["main", "best", "lib"], startup)
+            let r_main = fastest_prog(plist, "rust", ["main"], startup)
+            let v1_main = fastest_prog(plist, "v1", ["main"], startup)
+            for var in ["main", "best", "naive"] {
+                let p_v2 = fastest_prog(plist, "v2", [var], startup)
+                let p_m = fastest_prog(plist, "v2m", [var], startup)
+                let p_p = fastest_prog(plist, "v2p", [var], startup)
+                let title = if var == "main" { w.name } else if var == "naive" { f"{w.name}.naive" } else { f"{w.name}_{var}" }
+                if p_v2.is_none() && p_m.is_none() && p_p.is_none() { continue }
+                let c_v2 = match p_v2 { Some(x) => f"{f64(prog_cycles(x, startup)) / 1e6:.0}", None => "" }
+                let c_m = match p_m { Some(x) => f"{f64(prog_cycles(x, startup)) / 1e6:.0}", None => "" }
+                mut c_p = match p_p { Some(x) => f"{f64(prog_cycles(x, startup)) / 1e6:.0}", None => "" }
+                if let (Some(am), Some(ap)) = (p_m, p_p) {
+                    let im = f64(sample_least_ins(am.samples))
+                    let ip = f64(sample_least_ins(ap.samples))
+                    if im > 0.0 && (ip / im - 1.0).abs() < 0.01 { c_p = "=" }
+                }
+                let cmp_r = if var == "best" { r_fast } else { r_main }
+                let cr = match cmp_r { Some(x) => f"{f64(prog_cycles(x, startup)) / 1e6:.0}", None => "" }
+                let cf = match r_fast { Some(x) => f"{f64(prog_cycles(x, startup)) / 1e6:.0}", None => "" }
+                let cv1 = match v1_main { Some(x) => f"{f64(prog_cycles(x, startup)) / 1e6:.0}", None => "" }
+                let br = match (p_m, cmp_r) {
+                    (Some(a), Some(b)) => Some(f64(prog_cycles(a, startup)) / f64(prog_cycles(b, startup)))
+                    _ => None
+                }
+                let bf = match (p_m, r_fast) {
+                    (Some(a), Some(b)) => Some(f64(prog_cycles(a, startup)) / f64(prog_cycles(b, startup)))
+                    _ => None
+                }
+                let bv1 = match (p_m, v1_main) {
+                    (Some(a), Some(b)) => Some(f64(prog_cycles(a, startup)) / f64(prog_cycles(b, startup)))
+                    _ => None
+                }
+                let o1 = outcome(br)
+                let o2 = outcome(bv1)
+                let state = if p_m.is_none() { "FAILS" } else if o1 == 2 || o2 == 2 { "loses" } else if o1 == 1 || o2 == 1 { "ties" } else { "wins" }
+                let note = if state == "wins" { v2_wins.get(title) ?? "not looked at" } else { v2_causes.get(title) ?? "not looked at" }
+                rows.push([title, c_v2, c_m, c_p, cr, cf, cv1, show_f(br), show_f(bf), show_f(bv1), state, note])
+            }
+        }
+        let text = f"# {stamp_md}, commit {commit}\n\nLoad {load_avg()?.round():.0}.\n\n## Programs\n\n{markdown_table(head, rows)}"
+        let res_dir = path.join(root, "results")
+        fs.create_dir(res_dir)?
+        let out_file = path.join(res_dir, f"{stamp_fn}-{commit}.md")
+        fs.write_text(out_file, text)?
+        print(text)
+        eprint(out_file)
+        return Ok(())
+    }
+
+    // Build failed list and filter working programs
+    mut failed = List<Prog>()
+    mut working = Map<String, List<Prog>>()
+    mut names_ok = List<Workload>()
+    for w in chosen {
+        let plist = by_name.get(w.name) ?? []
+        mut ok_list = List<Prog>()
+        for p in plist {
+            if !p.failure.is_empty() { failed.push(p) }
+            else if !p.samples.is_empty() { ok_list.push(p) }
+        }
+        if !ok_list.is_empty() {
+            working[w.name] = ok_list
+            names_ok.push(w)
+        }
+    }
+
+    // Detail table
+    let d_head: [String] = ["workload", "program", "runs", "user ms", "median", "wall ms", "instr M", "median", "cycles M", "median", "IPC", "peak MB", "/ rust"]
+    mut d_rows = List<List<String>>()
+    for w in names_ok {
+        let plist = working[w.name]
+        let base_p = fastest_prog(plist, "rust", ["main"], startup) ?? plist[0]
+        let base_c = f64(prog_cycles(base_p, startup))
+        for p in plist {
+            let cy = sample_least_cyc(p.samples)
+            let ins = sample_least_ins(p.samples)
+            let ipc = if cy > 0 { f64(ins) / f64(cy) } else { 0.0 }
+            d_rows.push([
+                w.name, p.label, f"{p.samples.len()}",
+                f"{sample_least_user(p.samples) * 1e3:.1}", f"{median_user(p.samples) * 1e3:.1}",
+                f"{sample_least_wall(p.samples) * 1e3:.1}",
+                f"{f64(ins) / 1e6:.1}", f"{median_ins(p.samples) / 1e6:.1}",
+                f"{f64(cy) / 1e6:.1}", f"{median_cyc(p.samples) / 1e6:.1}",
+                f"{ipc:.2}",
+                f"{f64(sample_least_mem(p.samples)) / 1048576.0:.1}",
+                f"{f64(prog_cycles(p, startup)) / base_c:.2}",
+            ])
+        }
+    }
+    print_table(d_head, d_rows, 2, false)
+    print("")
+
+    // Summary table
+    mut present = List<String>()
+    for imp in impls {
+        mut found = false
+        for w in names_ok {
+            if working[w.name].any(|p| p.impl_name == imp) { found = true; break }
+        }
+        if found { present.push(imp) }
+    }
+    mut pairs = List<(String, String)>()
+    for imp in present {
+        for base in ["rust", "v1"] {
+            if present.contains(base) && imp != "rust" && imp != base {
+                pairs.push((imp, base))
+            }
+        }
+    }
+    mut s_head: List<String> = ["workload"]
+    mut s_rows = List<List<String>>()
+    if !pairs.is_empty() {
+        for (imp, base) in pairs {
+            s_head.push(f"{imp}/{base}")
+            s_head.push(f"{imp}*/{base}*")
+        }
+        s_head.push("reason")
+        for w in names_ok {
+            let plist = working[w.name]
+            mut row: List<String> = [w.name]
+            mut notes = List<String>()
+            for (imp, base) in pairs {
+                let rm = ratio_of(plist, imp, base, ["main"], ["main"], startup)
+                let rb = ratio_of(plist, imp, base, ["main", "best", "lib"], ["main", "best", "lib"], startup)
+                row.push(show_f(rm))
+                row.push(show_f(rb))
+                let rmap = losses.get(imp) ?? Map<String, String>()
+                let mx = (rm ?? 0.0).max(rb ?? 0.0)
+                if mx > MARGIN {
+                    match rmap.get(w.name) {
+                        Some(n) => if !notes.contains(n) { notes.push(n) }
+                        None => if (rm ?? 0.0) > MARGIN { notes.push(f"no reason given for {imp}") }
+                    }
+                }
+            }
+            row.push(notes.join("; "))
+            s_rows.push(row)
+        }
+        mut mean_groups = List<(String, List<Workload>)>()
+        for g in groups_order {
+            if g == "start" { continue }
+            let inside = names_ok.filter(|w| w.group == g).collect()
+            if !inside.is_empty() { mean_groups.push((g, inside)) }
+        }
+        let non_empty = names_ok.filter(|w| w.name != "empty").collect()
+        if !non_empty.is_empty() { mean_groups.push(("all", non_empty)) }
+        for (lbl, inside) in mean_groups {
+            mut row: List<String> = [f"mean of {lbl}"]
+            for (imp, base) in pairs {
+                mut ms = List<f64>()
+                mut bs = List<f64>()
+                for w in inside {
+                    let plist = working[w.name]
+                    if let Some(x) = ratio_of(plist, imp, base, ["main"], ["main"], startup) { ms.push(x) }
+                    if let Some(x) = ratio_of(plist, imp, base, ["main", "best", "lib"], ["main", "best", "lib"], startup) { bs.push(x) }
+                }
+                row.push(if ms.is_empty() { "" } else { f"{geomean(ms):.2}" })
+                row.push(if bs.is_empty() { "" } else { f"{geomean(bs):.2}" })
+            }
+            row.push("")
+            s_rows.push(row)
+        }
+        print_table(s_head, s_rows, 1, true)
+        print("")
+    }
+
+    if !md_out.is_empty() {
+        mut md = markdown_table(d_head, d_rows)
+        if !pairs.is_empty() { md += "\n" + markdown_table(s_head, s_rows) }
+        fs.write_text(md_out, md)?
+    }
+
+    if !failed.is_empty() {
+        print(f"{failed.len()} programs without a result:")
+        for p in failed { print(f"  {path.file_name(p.binary)}: {p.failure}") }
+    }
+
+    if !gate_impl.is_empty() {
+        let rmap = losses.get(gate_impl) ?? Map<String, String>()
+        mut silent = false
+        for w in names_ok {
+            let plist = working[w.name]
+            for base in ["rust", "v1"] {
+                if base == gate_impl { continue }
+                let cmps: List<(str, List<str>, List<str>)> = [("", ["main"], ["main"]), ("*", ["main", "best", "lib"], ["main", "best", "lib"])]
+                for (mark, own, other) in cmps {
+                    if let Some(r) = ratio_of(plist, gate_impl, base, own, other, startup) {
+                        if r > MARGIN {
+                            if !rmap.contains(w.name) { silent = true }
+                            print(f"{w.name}: {gate_impl}{mark} takes {r:.2} times as long as {base}{mark}, {rmap.get(w.name) ?? "NO REASON GIVEN"}")
+                        }
+                    }
+                }
+            }
+        }
+        let own_fail = failed.any(|p| p.impl_name == gate_impl)
+        exit(if silent || own_fail { 1 } else { 0 })
+    }
+
+}

@@ -1,0 +1,91 @@
+//! rir.rush: everything behind the front end on the corpus tests/rir (compiler/rirc.r):
+//! both builds of build/rirc on tests/rir/*.rir and tests/rir_misuse/*.rir.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/rir")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn is_stale(root: str) -> bool ! Error {
+    let dbg = path.join(root, "build/rirc.dbg")
+    if !fs.is_file(dbg) { return true }
+    let mt = fs.metadata(dbg)?.modified
+    for dir in ["compiler", "tools", "runtime/arm64"] {
+        let d = path.join(root, dir)
+        if !fs.is_dir(d) { continue }
+        for e in fs.walk(d, skip: [])? {
+            if !e.is_dir && (e.name.ends_with(".r") || e.name.ends_with(".S") || e.name.ends_with(".rush")) {
+                if fs.metadata(e.path)?.modified > mt { return true }
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn list_rir(dir: str) -> List<String> ! Error {
+    mut out = List<String>()
+    for e in fs.read_dir(dir)? {
+        if !e.is_dir && e.name.ends_with(".rir") { out.push(e.path) }
+    }
+    out.sort()
+    Ok(out)
+}
+
+fn check_cmd(root: str, name: str, args: [str], lines_shown: int) -> bool ! Error {
+    mut cmd: List<str> = ["-n", "5"]
+    for a in args { cmd.push(a) }
+    let r = proc.run("nice", cmd, dir: root, check: false)?
+    if r.status == 0 { return Ok(true) }
+    print(f"FAILED {name}")
+    let ls = (r.stdout + r.stderr).split('\n')
+    for i in 0..ls.len().min(lines_shown) { print(ls[i]) }
+    Ok(false)
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    fs.create_dir(path.join(root, "build"))?
+    if is_stale(root)? {
+        let mr = proc.run("nice", ["-n", "15", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "rirc"], dir: root, check: false)?
+        fs.write_text(path.join(root, "build/rirc.log"), mr.stdout + mr.stderr)?
+        if mr.status != 0 {
+            print("FAILED to build build/rirc")
+            exit(1)
+        }
+    }
+    let corpus = list_rir(path.join(root, "tests/rir"))?
+    let misuse = list_rir(path.join(root, "tests/rir_misuse"))?
+    let lines_shown = int.parse(env.get("LINES_SHOWN") ?? "") ?? 20
+    mut ok = 0
+    mut bad = 0
+    for tool in ["build/rirc", "build/rirc.dbg"] {
+        mut a1: List<str> = [path.join(root, tool), "corpus"]
+        for f in corpus { a1.push(f) }
+        a1.push("--strict")
+        a1.push("--jobs")
+        a1.push("2")
+        if check_cmd(root, f"{tool}, corpus", a1, lines_shown)? { ok += 1 } else { bad += 1 }
+
+        mut a2: List<str> = [path.join(root, tool), "corpus"]
+        for f in misuse { a2.push(f) }
+        a2.push("--strict")
+        a2.push("--steps")
+        a2.push("100000")
+        if check_cmd(root, f"{tool}, programs with a mistake", a2, lines_shown)? { ok += 1 } else { bad += 1 }
+    }
+    print(f"rir: {ok} passed, {bad} failed")
+    if bad > 0 { exit(1) }
+}

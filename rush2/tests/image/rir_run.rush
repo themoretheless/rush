@@ -1,0 +1,51 @@
+//! Builds the ARM64 back end, the image writer and the runtime into one tool and runs the programs
+//! of tests/image/rir with it.
+//! usage: tests/image/rir_run.rush [WORD...]
+
+fn main() ! Error {
+    let here = env.current_dir()
+    if !fs.is_file(path.join(here, "compiler/a64.r")) || !fs.is_dir(path.join(here, "runtime/arm64")) {
+        eprint("the back end (compiler/a64*.r) or the runtime (runtime/arm64) is not in this tree")
+        exit(2)
+    }
+    fs.create_dir(path.join(here, "build"))?
+    mut rt_entries = fs.read_dir(path.join(here, "runtime/arm64"))?
+    rt_entries.sort_by(|a, b| a.name < b.name)
+    mut extras = List<String>()
+    for e in rt_entries {
+        if !e.is_dir && e.name.ends_with(".S") { extras.push(f"runtime/arm64/{e.name}") }
+    }
+    mut make_args: List<str> = [
+        "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env",
+        "tools/make.rush", "custom", "build/tool_rir",
+        "--extra", extras.join(" "),
+        "--",
+        "compiler/base.r", "compiler/rir.r", "compiler/rirtext.r", "compiler/cfg.r",
+        "compiler/obj.r", "compiler/host1.r",
+    ]
+    mut c_entries = fs.read_dir(path.join(here, "compiler"))?
+    c_entries.sort_by(|a, b| a.name < b.name)
+    for e in c_entries {
+        if !e.is_dir && e.name.starts_with("a64") && e.name.ends_with(".r") && e.name != "a64load.r" {
+            make_args.push(f"compiler/{e.name}")
+        }
+    }
+    for f in ["compiler/image.r", "compiler/macho.r", "compiler/elf.r", "compiler/elf_names.r", "compiler/tool_rir.r"] {
+        make_args.push(f)
+    }
+    let br = proc.run("./build/rush", make_args, check: false)?
+    if br.status != 0 {
+        if !br.stdout.is_empty() { eprint(br.stdout) }
+        if !br.stderr.is_empty() { eprint(br.stderr) }
+        exit(br.status)
+    }
+    mut test_args: List<str> = [
+        "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env",
+        "tests/image/rir.rush",
+    ]
+    for a in env.args() { test_args.push(a) }
+    let tr = proc.run("./build/rush", test_args, check: false)?
+    if !tr.stdout.is_empty() { print(tr.stdout.trim_end()) }
+    if !tr.stderr.is_empty() { eprint(tr.stderr.trim_end()) }
+    if tr.status != 0 { exit(tr.status) }
+}

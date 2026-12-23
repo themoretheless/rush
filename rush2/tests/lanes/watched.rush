@@ -1,0 +1,226 @@
+//! watched.rush FIRST COUNT: random exact totals of checked products, with and without the optimiser.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "build")) && fs.is_dir(path.join(d, "tests/lanes")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn ri(mut rng: Rng, n: int) -> int {
+    int(rng.u64() % u64(n))
+}
+
+struct Builder {
+    rng: Rng,
+    fmts: List<str>,
+    fields: int,
+    o: List<String>,
+    n: int,
+    seen: Map<int, String>,
+}
+
+impl Builder {
+    fn op(mut self, text: str) -> String {
+        self.n += 1
+        let v = f"%{self.n}"
+        self.o.push(f"  {v} = {text}")
+        v
+    }
+
+    fn leaf_load(mut self) -> String {
+        let fmt = self.fmts[0]
+        self.op(f"load.{fmt} %8[0]")
+    }
+
+    fn leaf(mut self) -> String {
+        let x = self.rng.f64()
+        if x < 0.1 {
+            let cs: [str] = ["0", "1", "2", "3", "-1", "100", "65535", "-7"]
+            return cs[ri(mut self.rng, cs.len())].to_string()
+        }
+        if x < 0.2 { return "%3" }
+        let k = ri(mut self.rng, self.fields)
+        if !self.seen.contains(k) || self.rng.f64() < 0.3 {
+            let fmt = self.fmts[k]
+            let v = self.op(f"load.{fmt} %8[{8 * k}]")
+            self.seen[k] = v
+        }
+        self.seen[k]
+    }
+
+    fn tree(mut self, d: int) -> String {
+        if d == 0 || self.rng.f64() < 0.15 { return self.leaf() }
+        let ops: [str] = ["smult", "smult", "saddt", "ssubt", "add", "sub", "mul"]
+        let x = ops[ri(mut self.rng, ops.len())]
+        mut a = self.tree(d - 1)
+        let b = self.tree(d - 1)
+        if !a.starts_with("%") && !b.starts_with("%") {
+            a = self.leaf_load()
+        }
+        let tail = if x.ends_with("t") { f", site {self.n + 1}" } else { "" }
+        self.op(f"{x}.i64 {a}, {b}{tail}")
+    }
+}
+
+fn program(seed: int) -> String {
+    let big = int.MAX
+    mut rng = Rng(seed: seed)
+    let fields = 1 + ri(mut rng, 8)
+    let all_fmts: [str] = ["i64", "i64", "i64", "u32", "i32", "u8", "i16"]
+    mut fmts = List<str>()
+    for _ in 0..fields { fmts.push(all_fmts[ri(mut rng, all_fmts.len())]) }
+    mut b = Builder(rng: rng, fmts: fmts, fields: fields, o: [], n: 9, seen: Map<int, String>())
+    mut x = String()
+    if b.rng.f64() < 0.8 {
+        b.fmts[0] = "i64"
+        if b.fields > 1 { b.fmts[1] = "i64" }
+        let l0 = b.op("load.i64 %8[0]")
+        let off1 = 8 * (if b.fields > 1 { 1 } else { 0 })
+        let l1 = b.op(f"load.i64 %8[{off1}]")
+        x = b.op(f"smult.i64 {l0}, {l1}, site 5")
+        let y = b.tree(ri(mut b.rng, 2))
+        if b.rng.f64() < 0.8 {
+            let op = if ri(mut b.rng, 2) == 0 { "saddt" } else { "ssubt" }
+            let pair = if ri(mut b.rng, 2) == 0 { f"{x}, {y}" } else { f"{y}, {x}" }
+            x = b.op(f"{op}.i64 {pair}, site 6")
+        }
+    } else {
+        x = b.tree(1 + ri(mut b.rng, 3))
+    }
+    if !x.starts_with("%") || x == "%3" {
+        let ll = b.leaf_load()
+        x = b.op(f"smult.i64 {ll}, 3, site 7")
+    }
+    mut body = String()
+    for l in b.o { body += f"{l}\n" }
+    mut text = f"""func @k(i64, i64, i64, i64, i64) -> (i64, i64) noinline {{
+b0:
+  %1 = param.i64 0
+  %2 = param.i64 1
+  %3 = param.i64 2
+  %4 = param.i64 3
+  %5 = param.i64 4
+  %1000 = icmp.gt.i64 %2, 0
+  br %1000, b1, b2
+b1:
+  %6 = phi.i64 [b0 0] [b1 %1010]
+  %1001 = phi.i64 [b0 %4] [b1 %1005]
+  %1002 = phi.i64 [b0 %5] [b1 %1009]
+  %7 = mul.i64 %6, {8 * fields}
+  %8 = add.i64 %1, %7
+{body}  %1003 = sar.i64 {x}, 63
+  %1005 = add.i64 %1001, {x}
+  %1006 = icmp.ult.i64 %1005, {x}
+  %1007 = zext.i64 %1006
+  %1008 = add.i64 %1002, %1003
+  %1009 = add.i64 %1008, %1007
+  %1010 = add.i64 %6, 1
+  %1011 = icmp.lt.i64 %1010, %2
+  br %1011, b1, b2
+b2:
+  %1012 = phi.i64 [b0 %4] [b1 %1005]
+  %1013 = phi.i64 [b0 %5] [b1 %1009]
+  ret %1012, %1013
+}}
+func @main() -> (i64) {{
+b0:
+"""
+    mut t = 0
+    let kinds: [str] = ["small", "small", "one", "one", "one", "negative", "mixed", "large"]
+    let kind = kinds[ri(mut b.rng, kinds.len())]
+    let round_list: [int] = [0, 1, 7, 8, 9, 16, 17 + ri(mut b.rng, 44), 60 + ri(mut b.rng, 141)]
+    let shifts: [int] = [4, 10, 16, 20]
+    let mixed_vals: [int] = [1 << 26, (1 << 26) - 1, 1 << 27, 1 << 31, -(1 << 31)]
+    let large_vals: [int] = [1 << 40, -(1 << 33), 1 << 61, -(1 << 62), 3037000500]
+    let one_vals: [int] = [big, int.MIN, 1 << 32, -1, 1 << 45, 1 << 62]
+    let c_vals: [int] = [1, 3, 100, -2, 1 << 30, big]
+    let lohis: [(int, int)] = [(0, 0), (0, 0), (-1, 0), (-1, -1), (5, 7), (big, 0)]
+    for rounds in round_list {
+        let alloc_bytes = 8 * fields * rounds.max(1)
+        t += 1
+        let p = f"%{t}"
+        text += f"  {p} = callx.i64 @rt_test_alloc({alloc_bytes})\n"
+        let odd = ri(mut b.rng, rounds.max(1))
+        for i in 0..rounds {
+            for k in 0..fields {
+                let sh = shifts[ri(mut b.rng, shifts.len())]
+                mut v = ri(mut b.rng, 1 << sh)
+                if kind == "negative" && b.rng.f64() < 0.5 { v = -v }
+                if kind == "mixed" {
+                    let pick = ri(mut b.rng, 8)
+                    if pick == 3 { v = -v }
+                    else if pick >= 4 { v = mixed_vals[pick - 4] }
+                }
+                if kind == "large" {
+                    let pick = ri(mut b.rng, 6)
+                    if pick >= 1 { v = large_vals[pick - 1] }
+                }
+                if kind == "one" && i == odd && b.rng.f64() < 0.6 {
+                    v = one_vals[ri(mut b.rng, one_vals.len())]
+                }
+                text += f"  store.i64 {v}, {p}[{8 * (i * fields + k)}]\n"
+            }
+        }
+        let (lo, hi) = lohis[ri(mut b.rng, lohis.len())]
+        let cv = c_vals[ri(mut b.rng, c_vals.len())]
+        t += 1
+        let a = f"%{t}"
+        text += f"  {a} = call.i64 @k({p}, {rounds}, {cv}, {lo}, {hi})\n"
+        t += 1
+        let bp = f"%{t}"
+        text += f"  {bp} = proj.i64 {a}, 1\n"
+        text += f"  callx @rt_test_print({a})\n  callx @rt_test_print({bp})\n"
+    }
+    text += "  ret 0\n}\n"
+    text
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 {
+        eprint("usage: watched.rush FIRST COUNT")
+        exit(2)
+    }
+    let root = find_root()
+    let first = int.parse(args[0])?
+    let count = int.parse(args[1])?
+    let room = path.join(root, "build/watched")
+    fs.create_dir(room)?
+    let opt = path.join(root, "build/opt")
+    mut wrong = 0
+    mut turns = 0
+    mut traps = 0
+    for seed in first..(first + count) {
+        let p = path.join(room, f"{seed}.rir")
+        fs.write_text(p, program(seed))?
+        let out = proc.run(opt, ["compare", p, "--strict"], timeout: Duration.from_secs(60), check: false)?
+        let notes = proc.run(opt, ["print", p, "--notes"], timeout: Duration.from_secs(60), check: false)?
+        if f"{notes.stderr}{notes.stdout}".contains("1 rounds in a vector, 8 vectors") {
+            turns += 1
+        }
+        if out.stdout.contains(" 1 end with a trap") {
+            traps += 1
+        }
+        if !out.stdout.starts_with("1 programs") || !out.stdout.contains(" 0 skipped, 0 wrong") {
+            wrong += 1
+            let o = if out.stdout.len() > 200 { out.stdout[..200] } else { out.stdout }
+            let e = if out.stderr.len() > 200 { out.stderr[..200] } else { out.stderr }
+            print(f"{p} {o} {e}")
+        } else {
+            fs.remove(p)?
+        }
+    }
+    print(f"watched: {count} totals, {turns} in turns of eight rounds, {traps} end with a trap, {wrong} wrong")
+    if wrong > 0 { exit(1) }
+}

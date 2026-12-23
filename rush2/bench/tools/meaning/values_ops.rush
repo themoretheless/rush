@@ -1,0 +1,783 @@
+//! Arithmetic, comparison, coercion, SIMD lanes, Sum totals, dot, and display for values.rush.
+
+pub fn as_bytes_of(h: Heap, v: Val) -> List<u8> ! EvalErr {
+    match v {
+        Val.Text(id) => Ok(h.texts[id].bytes),
+        Val.Char(cp, _) => {
+            mut out = List<u8>()
+            encode_utf8(cp, mut out)
+            Ok(out)
+        }
+        _ => Err(mistake(f"{kind_of(v)} joined with text")),
+    }
+}
+
+pub fn lanes_of(mut h: Heap, v: Val, k: str, n: int) -> List<u64> ! EvalErr {
+    match v {
+        Val.Simd(sid) => {
+            let sb = h.simds[sid]
+            if sb.kind != k || sb.lanes.len() != n {
+                return Err(mistake(f"lanes {sb.kind}x{sb.lanes.len()} with {k}x{n}"))
+            }
+            return Ok(sb.lanes)
+        }
+        Val.Load(_) => {
+            let lv = load_simd(mut h, v, k, n)?
+            return lanes_of(mut h, lv, k, n)
+        }
+        _ => {}
+    }
+    if is_float_kind(k) {
+        let bits = f64_to_lane_bits(k, raw_f64(v))
+        return Ok([bits; n])
+    }
+    let x = raw_i128(v)
+    if x.cmp(limit_lo(k)) < 0 || x.cmp(limit_hi(k)) > 0 {
+        return Err(mistake(f"{x.to_string_dec()} is not a {k}"))
+    }
+    Ok([x.lo; n])
+}
+
+pub fn load_simd(mut h: Heap, v: Val, k: str, n: int) -> Val ! EvalErr {
+    match v {
+        Val.Load(lid) => {
+            let lb = h.loads[lid]
+            if lb.is_select {
+                let a = h.cells[lb.a_id].val
+                let b = h.cells[lb.b_id].val
+                let xs = lanes_of(mut h, a, k, n)?
+                let ys = lanes_of(mut h, b, k, n)?
+                mut out = List<u64>()
+                for i in 0..n {
+                    out.push(if lb.mask_bits[i] { xs[i] } else { ys[i] })
+                }
+                return Ok(h.alloc_simd(k, out))
+            }
+            let len = h.lists[lb.run_id].items.len()
+            if lb.at < 0 || lb.at > len - n {
+                return Err(trap(f"simd.load of {n} at {lb.at} of {len}"))
+            }
+            mut out = List<u64>()
+            for i in lb.at..(lb.at + n) {
+                let item = convert(k, h.lists[lb.run_id].items[i])?
+                if is_float_kind(k) {
+                    out.push(f64_to_lane_bits(k, raw_f64(item)))
+                } else {
+                    out.push(raw_u64(item))
+                }
+            }
+            Ok(h.alloc_simd(k, out))
+        }
+        _ => Ok(v),
+    }
+}
+
+pub fn by_lanes(mut h: Heap, op: str, a_in: Val, b_in: Val) -> Val ! EvalErr {
+    mut k = String.new()
+    mut n = 0
+    match a_in {
+        Val.Simd(sid) => { k = h.simds[sid].kind; n = h.simds[sid].lanes.len() }
+        _ => {
+            match b_in {
+                Val.Simd(sid) => { k = h.simds[sid].kind; n = h.simds[sid].lanes.len() }
+                _ => return Err(mistake("by_lanes without vector")),
+            }
+        }
+    }
+    let a = match a_in { Val.Load(_) => load_simd(mut h, a_in, k, n)?, _ => a_in }
+    let b = match b_in { Val.Load(_) => load_simd(mut h, b_in, k, n)?, _ => b_in }
+    if op == "<<" || op == ">>" {
+        let count = raw_int(b)
+        let bits = bits_of_kind(k)
+        if count < 0 || count >= bits { return Err(trap(f"shift by {count}")) }
+        let xs = lanes_of(mut h, a, k, n)?
+        mut out = List<u64>()
+        for x in xs {
+            let shifted = if op == "<<" { x << count } else if is_unsigned_kind(k) { x >> count } else { u64.wrapping(int.wrapping(x) >> count) }
+            out.push(raw_u64(wrap_u64(k, shifted)))
+        }
+        return Ok(h.alloc_simd(k, out))
+    }
+    let xs = lanes_of(mut h, a, k, n)?
+    let ys = lanes_of(mut h, b, k, n)?
+    mut out = List<u64>()
+    if op == "&" || op == "|" || op == "^" {
+        for i in 0..n {
+            out.push(raw_u64(wrap_u64(k, bit_op_u64(op, xs[i], ys[i]))))
+        }
+        return Ok(h.alloc_simd(k, out))
+    }
+    let is_wrap = op.len() == 2 && op.ends_with("%")
+    let base_op = if is_wrap { op[0..1] } else { op }
+    if is_float_kind(k) {
+        for i in 0..n {
+            let fx = lane_bits_to_f64(k, xs[i])
+            let fy = lane_bits_to_f64(k, ys[i])
+            let r = match base_op {
+                "+" => fx + fy,
+                "-" => fx - fy,
+                "*" => fx * fy,
+                "/" => fdiv(fx, fy),
+                _ => fmod64(fx, fy),
+            }
+            out.push(f64_to_lane_bits(k, r))
+        }
+        return Ok(h.alloc_simd(k, out))
+    }
+    for i in 0..n {
+        let ix = if is_unsigned_kind(k) { I128.from_unsigned(xs[i]) } else { I128.from_signed(int.wrapping(xs[i])) }
+        let iy = if is_unsigned_kind(k) { I128.from_unsigned(ys[i]) } else { I128.from_signed(int.wrapping(ys[i])) }
+        let r = exact_i128(base_op, k, ix, iy)?
+        if is_wrap {
+            out.push(raw_u64(wrap_i128(k, r)))
+        } else {
+            let fv = fit_i128(k, r, f"lane of {op}")?
+            out.push(raw_u64(fv))
+        }
+    }
+    Ok(h.alloc_simd(k, out))
+}
+
+pub fn binary_val(mut h: Heap, op: str, a: Val, b: Val) -> Val ! EvalErr {
+    let a_open = match a { Val.Open(_, _) => true, _ => false }
+    let b_open = match b { Val.Open(_, _) => true, _ => false }
+    let r = arithmetic_val(mut h, op, a, b, a_open || b_open)?
+    if a_open || b_open {
+        match r {
+            Val.Lit(bits, neg) => return Ok(Val.Open(bits, neg)),
+            _ => {}
+        }
+    }
+    Ok(r)
+}
+
+pub fn arithmetic_val(mut h: Heap, op: str, a: Val, b: Val, is_open: bool) -> Val ! EvalErr {
+    // Fast path: int + int, int - int, int * int
+    match (a, b) {
+        (Val.Int(x), Val.Int(y)) => {
+            if op == "+" {
+                let r = x +% y
+                if ((x ^ r) & (y ^ r)) < 0 { return Err(trap(f"overflow: {x} + {y}")) }
+                return Ok(Val.Int(r))
+            }
+            if op == "-" {
+                let r = x -% y
+                if ((x ^ y) & (x ^ r)) < 0 { return Err(trap(f"overflow: {x} - {y}")) }
+                return Ok(Val.Int(r))
+            }
+            if op == "*" {
+                let p = I128.mul_signed_64(x, y)
+                if !p.fits_signed(64) { return Err(trap(f"overflow: {x} * {y}")) }
+                return Ok(Val.Int(int.wrapping(p.lo)))
+            }
+        }
+        _ => {}
+    }
+    let a_vec = match a { Val.Simd(_) => true, _ => false }
+    let b_vec = match b { Val.Simd(_) => true, _ => false }
+    if a_vec || b_vec { return by_lanes(mut h, op, a, b) }
+    match (a, b) {
+        (Val.Mask(ia), Val.Mask(ib)) => {
+            let ma = h.masks[ia]
+            let mb = h.masks[ib]
+            mut out = List<bool>()
+            let m = ma.len().min(mb.len())
+            for i in 0..m {
+                out.push(match op {
+                    "&" => ma[i] && mb[i],
+                    "|" => ma[i] || mb[i],
+                    _ => ma[i] != mb[i],
+                })
+            }
+            return Ok(h.alloc_mask(out))
+        }
+        _ => {}
+    }
+    let a_txt = match a { Val.Text(_) => true, _ => false }
+    let b_txt = match b { Val.Text(_) => true, _ => false }
+    if a_txt || b_txt {
+        if op != "+" { return Err(mistake(f"{op} on text")) }
+        mut out = as_bytes_of(h, a)?
+        let rb = as_bytes_of(h, b)?
+        out.extend(rb)
+        return Ok(h.alloc_text(out))
+    }
+    let ka = kind_of(a)
+    let kb = kind_of(b)
+    if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" {
+        let k = common_exact(ka, kb)?
+        if is_float_kind(k) {
+            let fx = raw_f64(a)
+            let fy = raw_f64(b)
+            let r = match op {
+                "+" => fx + fy,
+                "-" => fx - fy,
+                "*" => fx * fy,
+                "/" => fdiv(fx, fy),
+                _ => fmod64(fx, fy),
+            }
+            return Ok(real_val(k, r))
+        }
+        let ix = raw_i128(a)
+        let iy = raw_i128(b)
+        let r = exact_i128(op, k, ix, iy)?
+        return fit_i128(k, r, f"overflow of {ix.to_string_dec()} {op} {iy.to_string_dec()}")
+    }
+    if ka == "char" || ka == "litc" || kb == "char" || kb == "litc" {
+        return Err(mistake(f"a char counts as its number for + - * / % only, not for {op}: u8('0')"))
+    }
+    if op == "<<" || op == ">>" {
+        if !is_bit_kind(ka) || !is_bit_kind(kb) { return Err(mistake(f"{ka} {op} {kb}")) }
+        let count = raw_i128(b)
+        let bbits = bits_of_kind(ka)
+        if count.cmp(I128.zero()) < 0 || count.cmp(I128.from_signed(bbits)) >= 0 {
+            return Err(trap(f"shift of {ka} by {count.to_string_dec()}"))
+        }
+        let sh = int.wrapping(count.lo)
+        let ux = raw_u64(a)
+        let res = if op == "<<" {
+            ux << sh
+        } else if is_unsigned_kind(ka) {
+            ux >> sh
+        } else {
+            u64.wrapping(int.wrapping(ux) >> sh)
+        }
+        return Ok(wrap_u64(ka, res))
+    }
+    let k = if is_open && !(ka == "lit" && kb == "lit") {
+        String.from(if ka == "u64" || kb == "u64" { "u64" } else { "int" })
+    } else {
+        common_bits(ka, kb, op)?
+    }
+    let ix = raw_i128(a)
+    let iy = raw_i128(b)
+    if k != "lit" {
+        let lo = limit_lo(k)
+        let hi = limit_hi(k)
+        let is_bit = op == "&" || op == "|" || op == "^"
+        if ka == "lit" && (ix.cmp(lo) < 0 || ix.cmp(hi) > 0) {
+            if !(k == "int" && is_bit && ix.fits_unsigned(64)) {
+                return Err(mistake(f"the constant {ix.to_string_dec()} does not fit in {k}"))
+            }
+        }
+        if kb == "lit" && (iy.cmp(lo) < 0 || iy.cmp(hi) > 0) {
+            if !(k == "int" && is_bit && iy.fits_unsigned(64)) {
+                return Err(mistake(f"the constant {iy.to_string_dec()} does not fit in {k}"))
+            }
+        }
+    }
+    if op == "&" || op == "|" || op == "^" {
+        return Ok(wrap_u64(k, bit_op_u64(op, ix.lo, iy.lo)))
+    }
+    let base_op = op[0..1]
+    let r = exact_i128(base_op, k, ix, iy)?
+    if op.len() >= 2 && op.byte_at(1) == '%' {
+        return Ok(wrap_i128(k, r))
+    }
+    let lo = limit_lo(k)
+    let hi = limit_hi(k)
+    if r.cmp(lo) < 0 { return Ok(integer_of_i128(k, lo)) }
+    if r.cmp(hi) > 0 { return Ok(integer_of_i128(k, hi)) }
+    Ok(integer_of_i128(k, r))
+}
+
+pub fn signed_fma(k: str, op: str, a: f64, b: f64, c: f64, first: bool) -> f64 {
+    if op == "+" { fma_k(k, a, b, c) }
+    else if first { fma_k(k, a, b, -c) }
+    else { fma_k(k, -a, b, c) }
+}
+
+pub fn contract_val(mut h: Heap, op: str, a: Val, b: Val, c: Val, first: bool) -> Val ! EvalErr {
+    let any_vec = match (a, b, c) {
+        (Val.Simd(_), _, _) | (_, Val.Simd(_), _) | (_, _, Val.Simd(_)) => true,
+        _ => false,
+    }
+    let any_load = match (a, b, c) {
+        (Val.Load(_), _, _) | (_, Val.Load(_), _) | (_, _, Val.Load(_)) => true,
+        _ => false,
+    }
+    if any_vec && !any_load {
+        mut k = String.new()
+        mut n = 0
+        match a { Val.Simd(sid) => { k = h.simds[sid].kind; n = h.simds[sid].lanes.len() }, _ => {} }
+        if k.is_empty() { match b { Val.Simd(sid) => { k = h.simds[sid].kind; n = h.simds[sid].lanes.len() }, _ => {} } }
+        if k.is_empty() { match c { Val.Simd(sid) => { k = h.simds[sid].kind; n = h.simds[sid].lanes.len() }, _ => {} } }
+        if is_float_kind(k) {
+            let xs = lanes_of(mut h, a, k, n)?
+            let ys = lanes_of(mut h, b, k, n)?
+            let zs = lanes_of(mut h, c, k, n)?
+            mut out = List<u64>()
+            for i in 0..n {
+                let r = signed_fma(k, op, lane_bits_to_f64(k, xs[i]), lane_bits_to_f64(k, ys[i]), lane_bits_to_f64(k, zs[i]), first)
+                out.push(f64_to_lane_bits(k, r))
+            }
+            return Ok(h.alloc_simd(k, out))
+        }
+    } else {
+        let both_int = match (a, b) { (Val.Int(_), Val.Int(_)) => true, _ => false }
+        if !both_int {
+            let ka = kind_of(a)
+            let kb = kind_of(b)
+            let kc = kind_of(c)
+            let all_num = (is_float_kind(ka) || is_int_kind(ka))
+                && (is_float_kind(kb) || is_int_kind(kb))
+                && (is_float_kind(kc) || is_int_kind(kc))
+            if all_num && (is_float_kind(ka) || is_float_kind(kb)) {
+                let kp = common_exact(ka, kb)?
+                let k = common_exact(kp, kc)?
+                if kp == k || kp == "litf" {
+                    return Ok(real_val(k, signed_fma(k, op, raw_f64(a), raw_f64(b), raw_f64(c), first)))
+                }
+                h.note(f"a product of {kp} in a sum of {k}: rounded to {kp} first")
+            }
+        }
+    }
+    let p = binary_val(mut h, "*", a, b)?
+    if first { binary_val(mut h, op, p, c) } else { binary_val(mut h, op, c, p) }
+}
+
+/// Returns -1, 0, 1, or 2 for unordered (NaN).
+pub fn order_val(mut h: Heap, a: Val, b: Val) -> int ! EvalErr {
+    match (a, b) {
+        (Val.Int(x), Val.Int(y)) => return Ok(if x > y { 1 } else if x < y { -1 } else { 0 }),
+        (Val.Bool(x), Val.Bool(y)) => {
+            let ix = if x { 1 } else { 0 }
+            let iy = if y { 1 } else { 0 }
+            return Ok(ix - iy)
+        }
+        (Val.Text(x), Val.Text(y)) => {
+            let bx = h.texts[x].bytes
+            let by = h.texts[y].bytes
+            let m = bx.len().min(by.len())
+            for i in 0..m {
+                if bx[i] != by[i] { return Ok(if bx[i] > by[i] { 1 } else { -1 }) }
+            }
+            return Ok(if bx.len() > by.len() { 1 } else if bx.len() < by.len() { -1 } else { 0 })
+        }
+        (Val.Lst(x), Val.Lst(y)) => {
+            let xs = h.lists[x].items
+            let ys = h.lists[y].items
+            return order_runs(mut h, xs, ys)
+        }
+        (Val.Tuple(x), Val.Tuple(y)) => {
+            let xs = h.tuples[x].items
+            let ys = h.tuples[y].items
+            return order_runs(mut h, xs, ys)
+        }
+        (Val.Unit, Val.Unit) => return Ok(0),
+        (Val.Obj(x), Val.Obj(y)) => {
+            let xs = h.objs[x].fields
+            let ys = h.objs[y].fields
+            return order_runs(mut h, xs, ys)
+        }
+        (Val.NoneV, Val.NoneV) => return Ok(0),
+        (Val.SomeV(_), Val.NoneV) => return Ok(1),
+        (Val.NoneV, Val.SomeV(_)) => return Ok(-1),
+        (Val.SomeV(x), Val.SomeV(y)) => {
+            let vx = h.cells[x].val
+            let vy = h.cells[y].val
+            return order_val(mut h, vx, vy)
+        }
+        (Val.SomeV(x), _) => {
+            let vx = h.cells[x].val
+            return order_val(mut h, vx, b)
+        }
+        (_, Val.SomeV(y)) => {
+            let vy = h.cells[y].val
+            return order_val(mut h, a, vy)
+        }
+        (Val.NoneV, _) => return Ok(-1),
+        (_, Val.NoneV) => return Ok(1),
+        _ => {}
+    }
+    let ka = kind_of(a)
+    let kb = kind_of(b)
+    if (ka == "char" || ka == "litc") && (kb == "char" || kb == "litc") {
+        let xa = raw_int(a)
+        let xb = raw_int(b)
+        return Ok(if xa > xb { 1 } else if xa < xb { -1 } else { 0 })
+    }
+    let _ = common_exact(ka, kb)?
+    if is_float_kind(ka) || is_float_kind(kb) {
+        let fx = raw_f64(a)
+        let fy = raw_f64(b)
+        if fx != fx || fy != fy { return Ok(2) }
+        return Ok(if fx > fy { 1 } else if fx < fy { -1 } else { 0 })
+    }
+    let ix = raw_i128(a)
+    let iy = raw_i128(b)
+    Ok(ix.cmp(iy))
+}
+
+pub fn order_runs(mut h: Heap, xs: [Val], ys: [Val]) -> int ! EvalErr {
+    let m = xs.len().min(ys.len())
+    for i in 0..m {
+        let o = order_val(mut h, xs[i], ys[i])?
+        if o != 0 { return Ok(o) }
+    }
+    Ok(if xs.len() > ys.len() { 1 } else if xs.len() < ys.len() { -1 } else { 0 })
+}
+
+pub fn compare_val(mut h: Heap, op: str, a: Val, b: Val) -> Val ! EvalErr {
+    let any_vec = match (a, b) {
+        (Val.Simd(_), _) | (_, Val.Simd(_)) => true,
+        _ => false,
+    }
+    if any_vec {
+        mut k = String.new()
+        mut n = 0
+        match a { Val.Simd(sid) => { k = h.simds[sid].kind; n = h.simds[sid].lanes.len() }, _ => {} }
+        if k.is_empty() { match b { Val.Simd(sid) => { k = h.simds[sid].kind; n = h.simds[sid].lanes.len() }, _ => {} } }
+        let xs = lanes_of(mut h, a, k, n)?
+        let ys = lanes_of(mut h, b, k, n)?
+        mut out = List<bool>()
+        for i in 0..n {
+            if is_float_kind(k) {
+                let fx = lane_bits_to_f64(k, xs[i])
+                let fy = lane_bits_to_f64(k, ys[i])
+                out.push(match op {
+                    "==" => fx == fy,
+                    "!=" => fx != fy,
+                    "<" => fx < fy,
+                    "<=" => fx <= fy,
+                    ">" => fx > fy,
+                    _ => fx >= fy,
+                })
+            } else {
+                let ix = if is_unsigned_kind(k) { I128.from_unsigned(xs[i]) } else { I128.from_signed(int.wrapping(xs[i])) }
+                let iy = if is_unsigned_kind(k) { I128.from_unsigned(ys[i]) } else { I128.from_signed(int.wrapping(ys[i])) }
+                let c = ix.cmp(iy)
+                out.push(match op {
+                    "==" => c == 0,
+                    "!=" => c != 0,
+                    "<" => c < 0,
+                    "<=" => c <= 0,
+                    ">" => c > 0,
+                    _ => c >= 0,
+                })
+            }
+        }
+        return Ok(h.alloc_mask(out))
+    }
+    let o = order_val(mut h, a, b)?
+    if o == 2 { return Ok(Val.Bool(op == "!=")) }
+    Ok(Val.Bool(match op {
+        "==" => o == 0,
+        "!=" => o != 0,
+        "<" => o < 0,
+        "<=" => o <= 0,
+        ">" => o > 0,
+        _ => o >= 0,
+    }))
+}
+
+pub fn back_val(old: Val, new_val: Val) -> Val ! EvalErr {
+    let ko = kind_of(old)
+    let kn = kind_of(new_val)
+    let new_lit = match new_val { Val.Lit(_, _) => true, _ => false }
+    let old_open = match old { Val.Open(_, _) => true, _ => false }
+    if is_bit_kind(kn) && is_bit_kind(ko) && !new_lit && !old_open {
+        return fit_i128(ko, raw_i128(new_val))
+    }
+    like_val_noheap(old, new_val)
+}
+
+pub fn like_val(mut h: Heap, old: Val, new_val: Val) -> Val ! EvalErr {
+    match new_val {
+        Val.Load(_) => {
+            match old {
+                Val.Simd(sid) => return load_simd(mut h, new_val, h.simds[sid].kind, h.simds[sid].lanes.len()),
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    match old {
+        Val.SomeV(_) | Val.NoneV => {
+            match new_val {
+                Val.SomeV(_) | Val.NoneV => return Ok(new_val),
+                _ => return Ok(h.alloc_some(new_val)),
+            }
+        }
+        _ => {}
+    }
+    like_val_noheap(old, new_val)
+}
+
+fn like_val_noheap(old: Val, new_val: Val) -> Val ! EvalErr {
+    match (old, new_val) {
+        (Val.Lit(_, _), Val.Lit(b, n)) | (Val.Open(_, _), Val.Lit(b, n)) => return Ok(Val.Open(b, n)),
+        (Val.Int(_), _) => return to_int_val(new_val),
+        (Val.W(kid, _), _) => return convert(int_kind_name(kid), new_val),
+        (Val.F64(_), _) => return convert("f64", new_val),
+        (Val.F32(_), _) => return convert("f32", new_val),
+        (Val.LitF(_), _) => {
+            if is_float_kind(kind_of(new_val)) { return Ok(new_val) }
+            return convert("f64", new_val)
+        }
+        (Val.Simd(_), Val.Simd(_)) => return Ok(new_val),
+        (Val.Simd(_), _) => return Err(mistake("a number stored in a vector: splat")),
+        _ => Ok(new_val),
+    }
+}
+
+pub fn sum_kind(h: Heap, sid: int) -> String ! EvalErr {
+    let s = h.sums[sid]
+    mut has_f64 = false
+    mut has_f32 = false
+    mut has_any_float = false
+    mut has_u64 = s.k == "u64"
+    for r in s.rounds {
+        for t in r {
+            let kt = if t.has_b {
+                common_exact(kind_of(t.a), kind_of(t.b))?
+            } else {
+                kind_of(t.a)
+            }
+            if kt == "f64" { has_f64 = true; has_any_float = true }
+            else if kt == "f32" { has_f32 = true; has_any_float = true }
+            else if kt == "litf" { has_any_float = true }
+            else if kt == "u64" { has_u64 = true }
+        }
+    }
+    if s.k == "litf" || (s.k == "lit" && has_any_float) {
+        if has_f64 { return Ok(String.from("f64")) }
+        if has_f32 { return Ok(String.from("f32")) }
+        return Ok(String.from("f64"))
+    }
+    if is_float_kind(s.k) { return Ok(s.k) }
+    if has_any_float { return Err(mistake(f"a float added to an {s.k}")) }
+    Ok(String.from(if has_u64 { "u64" } else { "int" }))
+}
+
+pub fn sum_total(mut h: Heap, sid: int, has_old: bool, old: Val) -> (String, bool, I128, f64) ! EvalErr {
+    let k = sum_kind(h, sid)?
+    let s = h.sums[sid]
+    if !is_float_kind(k) {
+        mut acc = if has_old { raw_i128(old) } else { I128.zero() }
+        for r in s.rounds {
+            for t in r {
+                let v = if t.has_b {
+                    binary_val(mut h, "*", t.a, t.b)?
+                } else {
+                    t.a
+                }
+                let iv = raw_i128(v)
+                acc = if t.sign < 0 { acc.sub(iv) } else { acc.add(iv) }
+            }
+        }
+        return Ok((k, false, acc, 0.0))
+    }
+    let zero = if s.op == "+" { -0.0 } else { 1.0 }
+    mut items = List<ProdItem>()
+    for r in s.rounds {
+        if r.is_empty() {
+            items.push(ProdItem(is_none: true, is_pair: false, a: 0.0, b: 0.0))
+            continue
+        }
+        let t0 = r[0]
+        if s.one && t0.has_b {
+            let kp = common_exact(kind_of(t0.a), kind_of(t0.b))?
+            if kp == k || kp == "litf" {
+                let pa = f64(t0.sign) * raw_f64(t0.a)
+                let pb = raw_f64(t0.b)
+                items.push(ProdItem(is_none: false, is_pair: true, a: pa, b: pb))
+                continue
+            }
+        }
+        mut acc = zero
+        for t in r {
+            mut is_pair = false
+            mut pa = 0.0
+            mut pb = 0.0
+            if t.has_b {
+                let kp = common_exact(kind_of(t.a), kind_of(t.b))?
+                if kp == k || kp == "litf" {
+                    is_pair = true
+                    pa = f64(t.sign) * raw_f64(t.a)
+                    pb = raw_f64(t.b)
+                }
+            }
+            if s.op == "*" {
+                let x = if t.has_b { binary_val(mut h, "*", t.a, t.b)? } else { t.a }
+                let cx = if kind_of(x) != "litf" { convert(k, x)? } else { x }
+                let nxt = acc * (f64(t.sign) * raw_f64(cx))
+                acc = if k == "f32" { f64(round32(nxt)) } else { nxt }
+            } else if is_pair {
+                acc = fma_k(k, pa, pb, acc)
+            } else {
+                let x = if t.has_b { binary_val(mut h, "*", t.a, t.b)? } else { t.a }
+                let cx = if kind_of(x) != "litf" { convert(k, x)? } else { x }
+                let nxt = acc + (f64(t.sign) * raw_f64(cx))
+                acc = if k == "f32" { f64(round32(nxt)) } else { nxt }
+            }
+        }
+        items.push(ProdItem(is_none: false, is_pair: false, a: acc, b: 0.0))
+    }
+    let init = if has_old { raw_f64(old) } else { zero }
+    let res = add_up_items(init, items, k, s.order || s.plain, s.op)
+    Ok((k, true, I128.zero(), res))
+}
+
+pub fn sum_store(mut h: Heap, sid: int, old: Val) -> Val ! EvalErr {
+    mut any_round = false
+    for r in h.sums[sid].rounds {
+        if !r.is_empty() { any_round = true; break }
+    }
+    if !any_round { return Ok(old) }
+    let (k, is_flt, iv, fv) = sum_total(mut h, sid, true, old)?
+    if is_flt {
+        let rv = real_val(k, fv)
+        match old {
+            Val.LitF(_) | Val.Lit(_, _) | Val.Open(_, _) => return Ok(rv),
+            _ => return like_val(mut h, old, rv),
+        }
+    }
+    let fitted = fit_i128(k, iv, "overflow of a total")?
+    like_val(mut h, old, fitted)
+}
+
+pub fn total_val(mut h: Heap, xs: [Val], order: bool) -> Val ! EvalErr {
+    mut has_any = false
+    mut has_f64 = false
+    mut has_f32 = false
+    mut has_float = false
+    mut has_u64 = false
+    mut has_other_int = false
+    mut all_num = true
+    for x in xs {
+        match x { Val.Hole => continue, _ => {} }
+        has_any = true
+        let kx = kind_of(x)
+        if kx == "f64" { has_f64 = true; has_float = true }
+        else if kx == "f32" { has_f32 = true; has_float = true }
+        else if kx == "litf" { has_float = true }
+        else if kx == "u64" { has_u64 = true }
+        else if is_int_kind(kx) {
+            if kx != "lit" { has_other_int = true }
+        } else {
+            all_num = false
+        }
+    }
+    if !has_any { return Ok(Val.Lit(0, false)) }
+    if has_float {
+        let k = if has_f64 { "f64" } else if has_f32 { "f32" } else { "f64" }
+        mut vals = List<f64>()
+        mut flags = List<bool>()
+        for x in xs {
+            match x {
+                Val.Hole => { vals.push(0.0); flags.push(false) }
+                _ => { vals.push(raw_f64(x)); flags.push(true) }
+            }
+        }
+        return Ok(real_val(k, add_up(0.0, vals, flags, k, order, "+")))
+    }
+    if !all_num {
+        mut started = false
+        mut acc = Val.Unit
+        for x in xs {
+            match x { Val.Hole => continue, _ => {} }
+            if !started { acc = x; started = true }
+            else { acc = binary_val(mut h, "+", acc, x)? }
+        }
+        return Ok(acc)
+    }
+    if has_u64 && has_other_int {
+        return Err(mistake("sum of u64 and other integers"))
+    }
+    let k = if has_u64 { "u64" } else { "int" }
+    mut acc = I128.zero()
+    for x in xs {
+        match x { Val.Hole => continue, _ => {} }
+        acc = acc.add(raw_i128(x))
+    }
+    fit_i128(k, acc, "overflow of a sum")
+}
+
+pub fn dot_val(mut h: Heap, a_id: int, b_id: int) -> Val ! EvalErr {
+    let ad = h.lists[a_id].items
+    let bd = h.lists[b_id].items
+    if ad.len() != bd.len() { return Err(trap("dot of different lengths")) }
+    if ad.is_empty() { return Ok(Val.Lit(0, false)) }
+    let k = common_exact(kind_of(ad[0]), kind_of(bd[0]))?
+    if !is_float_kind(k) {
+        mut prods = List<Val>()
+        for i in 0..ad.len() {
+            prods.push(binary_val(mut h, "*", ad[i], bd[i])?)
+        }
+        return total_val(mut h, prods, false)
+    }
+    mut items = List<ProdItem>()
+    for i in 0..ad.len() {
+        items.push(ProdItem(is_none: false, is_pair: true, a: raw_f64(ad[i]), b: raw_f64(bd[i])))
+    }
+    Ok(real_val(k, add_up_items(0.0, items, k, false, "+")))
+}
+
+pub fn wins_val(mut h: Heap, a: Val, b: Val, want: int) -> bool ! EvalErr {
+    let o = order_val(mut h, a, b)?
+    if o == 2 {
+        let fa = raw_f64(a)
+        return Ok(fa == fa)
+    }
+    if o == 0 && is_float_kind(kind_of(a)) && raw_f64(a) == 0.0 {
+        let ba = u64.from_bits(raw_f64(a)) >> 63
+        let bb = u64.from_bits(raw_f64(b)) >> 63
+        let sa = if ba != 0 { -1 } else { 1 }
+        let sb = if bb != 0 { -1 } else { 1 }
+        return Ok(sa * want > sb * want)
+    }
+    Ok(o == want)
+}
+
+pub fn show_val(h: Heap, struct_names: [String], struct_fields: [List<String>], v: Val, inner: bool = false) -> String ! EvalErr {
+    match v {
+        Val.Bool(b) => Ok(String.from(if b { "true" } else { "false" })),
+        Val.Int(x) => Ok(f"{x}"),
+        Val.Lit(_, _) | Val.Open(_, _) | Val.W(_, _) => Ok(raw_i128(v).to_string_dec()),
+        Val.F64(x) | Val.LitF(x) => Ok(format_f64_rush(x)),
+        Val.F32(x) => Ok(shortest32(x)),
+        Val.Char(cp, _) => {
+            mut out = List<u8>()
+            encode_utf8(cp, mut out)
+            let s = str.from_utf8_lossy(out)
+            if inner { Ok(f"'{s}'") } else { Ok(String.from(s)) }
+        }
+        Val.Text(id) => {
+            let s = h.text_str(id)
+            if inner { Ok(f"\"{s}\"") } else { Ok(s) }
+        }
+        Val.Lst(id) => {
+            mut parts = List<String>()
+            for x in h.lists[id].items {
+                parts.push(show_val(h, struct_names, struct_fields, x, true)?)
+            }
+            Ok(f"[{parts.join(", ")}]")
+        }
+        Val.Tuple(id) => {
+            mut parts = List<String>()
+            for x in h.tuples[id].items {
+                parts.push(show_val(h, struct_names, struct_fields, x, true)?)
+            }
+            Ok(f"({parts.join(", ")})")
+        }
+        Val.Unit => Ok(String.from("()")),
+        Val.SomeV(id) => {
+            let s = show_val(h, struct_names, struct_fields, h.cells[id].val, true)?
+            Ok(f"Some({s})")
+        }
+        Val.NoneV => Ok(String.from("None")),
+        Val.Obj(id) => {
+            let obj = h.objs[id]
+            let sname = struct_names[obj.struct_id]
+            let fnames = struct_fields[obj.struct_id]
+            mut parts = List<String>()
+            for i in 0..obj.fields.len() {
+                let fv = show_val(h, struct_names, struct_fields, obj.fields[i], true)?
+                parts.push(f"{fnames[i]}: {fv}")
+            }
+            Ok(f"{sname}({parts.join(", ")})")
+        }
+        _ => Err(mistake(f"print of {kind_of(v)}")),
+    }
+}

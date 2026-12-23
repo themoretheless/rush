@@ -1,0 +1,132 @@
+//! sys.rush: tests of the system layer: the wrappers from C, then the modules of the library
+//! as far as the compiler runs them. KEEP=1 leaves the built files in build/sys.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/sys")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    let out = path.join(root, "build/sys")
+    fs.create_dir(out)?
+    if !fs.is_file(path.join(root, "runtime/arm64/rt.inc")) {
+        print("sys: runtime/arm64/rt.inc is not there, nothing was tested")
+        exit(2)
+    }
+    for e in fs.read_dir(out)? {
+        if !e.is_dir && e.name.ends_with(".o") { _ = fs.remove(e.path) }
+    }
+    mut objs = List<String>()
+    mut rt_files = List<String>()
+    for e in fs.read_dir(path.join(root, "runtime/arm64"))? {
+        if !e.is_dir && e.name.ends_with(".S") && e.name != "stress.S" { rt_files.push(e.name) }
+    }
+    rt_files.sort()
+    for fn_name in rt_files {
+        let nm = fn_name[..fn_name.len() - 2]
+        let dst = path.join(out, f"{nm}.o")
+        let cr = proc.run("clang", ["-c", "-arch", "arm64", "-Iruntime/arm64", path.join(root, f"runtime/arm64/{fn_name}"), "-o", dst], dir: root, check: false)?
+        if cr.status != 0 { print(f"sys: runtime/arm64/{fn_name} does not assemble"); exit(1) }
+        objs.push(dst)
+    }
+
+    let harness_exe = path.join(out, "harness")
+    mut hb_args: List<str> = ["-arch", "arm64", "-O1", "-Wall", "-Wno-unused-function", "-Iruntime/arm64", "tests/sys/harness.c", "tests/sys/call.S"]
+    for o in objs { hb_args.push(o) }
+    hb_args.push("-lutil"); hb_args.push("-o"); hb_args.push(harness_exe)
+    let hb = proc.run("clang", hb_args, dir: root, check: false)?
+    if hb.status != 0 { print("sys: the harness does not build"); exit(1) }
+    let hr = proc.run(harness_exe, [], dir: root, check: false)?
+    let htxt = hr.stdout + hr.stderr
+    fs.write_text(path.join(out, "harness.txt"), htxt)?
+    if hr.status != 0 { print(htxt, end: ""); print(f"sys: FAILED, status {hr.status}"); exit(1) }
+
+    let head_exe = path.join(out, "head")
+    let hdb = proc.run("clang", ["-arch", "arm64", "-O2", "-Wall", "tests/sys/head.c", path.join(out, "head.o"), "-o", head_exe], dir: root, check: false)?
+    if hdb.status != 0 { print("sys: the test of the heads does not build"); exit(1) }
+    let hdr = proc.run(head_exe, [], dir: root, check: false)?
+    fs.write_text(path.join(out, "head.txt"), hdr.stdout + hdr.stderr)?
+    if hdr.status != 0 { print(hdr.stdout + hdr.stderr, end: ""); print("sys: FAILED, heads of HTTP"); exit(1) }
+
+    mut rest = List<String>()
+    for o in objs {
+        if path.file_name(o) != "tls.o" { rest.push(o) }
+    }
+    let tls_test_o = path.join(out, "tls_test.o2")
+    let tls_plain = path.join(out, "tls_plain")
+    let tls_test = path.join(out, "tls_test")
+    let fw: [str] = ["-lutil", "-framework", "Security", "-framework", "CoreFoundation"]
+    let t1 = proc.run("clang", ["-c", "-arch", "arm64", "-DTLS_TEST", "-Iruntime/arm64", "runtime/arm64/tls.S", "-o", tls_test_o], dir: root, check: false)?
+    mut t2_args: List<str> = ["-arch", "arm64", "-O1", "-Wall", "tests/sys/tls.c"]
+    for o in rest { t2_args.push(o) }
+    t2_args.push(path.join(out, "tls.o"))
+    for f in fw { t2_args.push(f) }
+    t2_args.push("-o"); t2_args.push(tls_plain)
+    mut t3_args: List<str> = ["-arch", "arm64", "-O1", "-Wall", "-DTLS_TEST", "tests/sys/tls.c"]
+    for o in rest { t3_args.push(o) }
+    t3_args.push(tls_test_o)
+    for f in fw { t3_args.push(f) }
+    t3_args.push("-o"); t3_args.push(tls_test)
+    let t2 = proc.run("clang", t2_args, dir: root, check: false)?
+    let t3 = proc.run("clang", t3_args, dir: root, check: false)?
+    if t1.status != 0 || t2.status != 0 || t3.status != 0 { print("sys: the test of protected connections does not build"); exit(1) }
+    let auth_dir = path.join(out, "authority")
+    fs.create_dir(auth_dir)?
+    let ts_r = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/sys/tls_server.rush", auth_dir, tls_plain, tls_test], dir: root, check: false)?
+    fs.write_text(path.join(out, "tls.txt"), ts_r.stdout + ts_r.stderr)?
+    if ts_r.status != 0 { print(ts_r.stdout + ts_r.stderr, end: ""); print("sys: FAILED, protected connections"); exit(1) }
+
+    mut bad = 0
+    let cr_r = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/sys/contract.rush"], dir: root, check: false)?
+    print(cr_r.stdout + cr_r.stderr, end: "")
+    if cr_r.status != 0 { bad = 1 }
+    let rr_r = proc.run(rush, ["--allow", "fs.read", "--allow", "env", "tools/rights_rush.rush", "--check"], dir: root, check: false)?
+    if rr_r.status != 0 { print("sys: std/rights.rush is not the translation of compiler/rights.r"); bad = 1 }
+
+    if fs.is_file(rush) {
+        let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
+        let how = env.get("RUSH_HOW") ?? "-m"
+        for what in ["tests", "examples"] {
+            let r = proc.run("env", [f"RUSH_MEMORY_MB={mem}", f"RUSH_HOW={how}", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/sys/compiled.rush", "build/rush", what], dir: root, check: false)?
+            print(r.stdout + r.stderr, end: "")
+            if r.status != 0 { bad = 1 }
+        }
+        let pr = proc.run("env", [f"RUSH_MEMORY_MB={mem}", f"RUSH_HOW={how}", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "--allow", "net", "--allow", "listen", "tests/sys/programs.rush", "--rush", "build/rush", "rights_files", "other_programs", "rights_net", "rights_ways", "bounds", "lines_of_log", "database", "database_nested", "web", "web_beside", "thousand"], dir: root, check: false)?
+        print(pr.stdout + pr.stderr, end: "")
+        if pr.status != 0 { bad = 1 }
+        let cl = proc.run("env", [f"RUSH_MEMORY_MB={mem}", f"RUSH_HOW={how}", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "--allow", "net", "--allow", "listen", "tests/sys/client.rush", "build/rush"], dir: root, check: false)?
+        print(cl.stdout + cl.stderr, end: "")
+        if cl.status != 0 { bad = 1 }
+        let https_exe = path.join(out, "https")
+        let hb2 = proc.run("env", [f"RUSH_MEMORY_MB={mem}", rush, "build", how, "--std", "std", "-o", https_exe, "tests/sys/https.rush"], dir: root, check: false)?
+        let hs2 = if hb2.status == 0 {
+            let r = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/sys/tls_server.rush", auth_dir, https_exe], dir: root, check: false)?
+            fs.write_text(path.join(out, "https.txt"), hb2.stdout + hb2.stderr + r.stdout + r.stderr)?
+            r.status
+        } else {
+            fs.write_text(path.join(out, "https.txt"), hb2.stdout + hb2.stderr)?
+            hb2.status
+        }
+        if hs2 != 0 { print(fs.read_text(path.join(out, "https.txt"))?, end: ""); print("sys: FAILED, https"); bad = 1 }
+    } else {
+        print("sys: no build/rush, the library was not run")
+    }
+    let hls = htxt.trim_end().split('\n')
+    if !hls.is_empty() { print(hls[^1]) }
+    if (env.get("KEEP") ?? "").is_empty() { _ = fs.remove(out, all: true) }
+    if bad != 0 { exit(1) }
+}

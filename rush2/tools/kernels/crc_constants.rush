@@ -1,0 +1,53 @@
+//! Constants of runtime/arm64/kernels_checksum.S.
+//!
+//! Checksums see the first bit of the data as the highest power of x, so all numbers stand
+//! reversed: bit 31 of a word is x^0. The product of two reversed numbers of 64 bits is one place
+//! short, which the constants for folding make up for by standing one place higher.
+
+fn power(exponent: int, polynomial: u64) -> u64 {
+    mut value: u64 = 1
+    let steps = if exponent < 0 { -exponent } else { exponent }
+    for _ in 0..steps {
+        if exponent > 0 {
+            value <<= 1
+            if (value >> 32) != 0 {
+                value ^= polynomial
+            }
+        } else {
+            if (value & 1) != 0 {
+                value ^= polynomial
+            }
+            value >>= 1
+        }
+    }
+    value
+}
+
+fn reverse32(value: u64) -> u64 {
+    mut out: u64 = 0
+    for i in 0..32 {
+        if ((value >> i) & 1) != 0 {
+            out |= 1 << (31 - i)
+        }
+    }
+    out
+}
+
+fn main() {
+    let names = ["crc32", "crc32c"]
+    let polys: [u64] = [0x104C11DB7, 0x11EDC6F41]
+    let distances = [1536, 512, 384, 256, 128]
+    for idx in 0..names.len() {
+        let name = names[idx]
+        let polynomial = polys[idx]
+        print(f"Lfold_{name}:")
+        for distance in distances {
+            let low = reverse32(power(distance + 32, polynomial)) << 1
+            let high = reverse32(power(distance - 32, polynomial)) << 1
+            print(f"    .quad 0x{low:09x}, 0x{high:09x}    // {distance} bits")
+        }
+        // crc32x(0, a * b) is a b x^33: x^-25 stands for a shift by one byte
+        let byte_fold = reverse32(power(-25, polynomial))
+        print(f"    .quad 0x{byte_fold:08x}                 // one byte, for combining")
+    }
+}

@@ -1,0 +1,159 @@
+//! run.rush [NAME...]: all tests: every suite runner tests/<name>.rush, tests/rt/run.rush and tests/image/run.rush,
+//! two at a time, one line for each: ok or FAILED, seconds, its summary.
+//! build/tests/NAME.out keeps what each one wrote. LIMIT sets timeout in seconds (default 280).
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_file(path.join(d, "tools/make.rush")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn cksum_files(root: str, paths: [str]) -> String ! Error {
+    mut args = List<str>()
+    for p in paths { args.push(path.join(root, p)) }
+    let r = proc.run("cksum", args, dir: root, check: false)?
+    Ok(r.stdout.trim())
+}
+
+fn summary_line(text: str) -> String {
+    mut last = ""
+    for l in text.split('\n') {
+        if l.contains("passed") || l.contains("right") || l.contains("wrong") || l.contains("FAILED") || l.contains("all") {
+            last = l
+        }
+    }
+    if last.len() > 120 { last[..120].to_string() } else { last.to_string() }
+}
+
+fn run_one(root: str, out_dir: str, name: str, script: str, cuda_full: bool, limit_default: int) -> (bool, String) ! Error {
+    let from = time.now()
+    let is_cuda_full = name == "cuda" && cuda_full
+    let most = if is_cuda_full {
+        int.parse(env.get("LIMIT") ?? "") ?? 600
+    } else {
+        limit_default
+    }
+    let rush = path.join(root, "build/rush")
+    mut cmd = List<str>()
+    if is_cuda_full { cmd.push("FULL=1") }
+    cmd.push("nice")
+    cmd.push("-n")
+    cmd.push("10")
+    cmd.push(rush)
+    for rt in ["fs.read", "fs.write", "proc", "env", "net"] {
+        cmd.push("--allow")
+        cmd.push(rt)
+    }
+    cmd.push(path.join(root, script))
+    let (status, timed_out, body) = match proc.run("env", cmd, dir: root, timeout: Duration.from_secs(most), check: false) {
+        Ok(r) => (r.status, false, r.stdout + r.stderr)
+        Err(_) => (142, true, "")
+    }
+    fs.write_text(path.join(out_dir, f"{name}.out"), body)?
+    let secs = int((time.now() - from).as_secs())
+    let ok = status == 0
+    let word = if ok { "ok    " } else { "FAILED" }
+    let last = if timed_out { f"ended after {most} seconds" } else { summary_line(body) }
+    let line = f"{word} {name:<9} {secs:>4}s  {last}"
+    fs.write_text(path.join(out_dir, f"{name}.line"), line + "\n")?
+    Ok((ok, line))
+}
+
+fn is_skipped(name: str) -> bool {
+    match name {
+        "gpu_info" | "window_hidden" | "run" | "run_rir" | "consts_damage" | "consts_random" => true
+        _ => false
+    }
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let out_dir = path.join(root, "build/tests")
+    fs.create_dir(out_dir)?
+    for e in fs.read_dir(out_dir)? {
+        if !e.is_dir && (e.name.ends_with(".out") || e.name.ends_with(".line")) {
+            _ = fs.remove(path.join(out_dir, e.name))
+        }
+    }
+    let began = time.now()
+    let rush = path.join(root, "build/rush")
+    if !fs.is_file(rush) {
+        let mr = proc.run("env", ["NODBG=1", "nice", "-n", "10", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "rush"], dir: root, check: false)?
+        fs.write_text(path.join(out_dir, "build.log"), mr.stdout + mr.stderr)?
+        if mr.status != 0 {
+            print("FAILED to build build/rush")
+            exit(1)
+        }
+    }
+
+    let cur_ck = cksum_files(root, ["runtime/arm64/cuda.S", "runtime/arm64/gpu_shared.inc", "runtime/arm64/gpu_launch.inc"])?
+    let ok_path = path.join(root, "build/cudart/full.ok")
+    let prev_ck = if fs.is_file(ok_path) { fs.read_text(ok_path)?.trim() } else { "" }
+    let cuda_full = cur_ck != prev_ck
+
+    let filter_args = env.args()
+    mut filter = Set<String>()
+    for a in filter_args { filter.insert(a) }
+
+    mut entries = fs.read_dir(path.join(root, "tests"))?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut list = List<(String, String)>()
+    mut skipped = List<String>()
+    for e in entries {
+        if e.is_dir || !e.name.ends_with(".rush") { continue }
+        let name = e.name[..e.name.len() - 5]
+        if is_skipped(name) {
+            if name == "run_rir" { skipped.push("skipped run_rir: an older form of rir") }
+            continue
+        }
+        if !filter.is_empty() && !filter.contains(name) { continue }
+        list.push((name, f"tests/{e.name}"))
+    }
+    for sub in ["rt", "image"] {
+        if !filter.is_empty() && !filter.contains(sub) { continue }
+        let sp = f"tests/{sub}/run.rush"
+        if fs.is_file(path.join(root, sp)) {
+            list.push((sub, sp))
+        }
+    }
+
+    let limit_default = int.parse(env.get("LIMIT") ?? "") ?? 280
+    mut good = 0
+    mut bad = 0
+    mut pos = 0
+    while pos < list.len() {
+        let end = (pos + 2).min(list.len())
+        mut tasks = List<Task<(bool, String) ! Error>>()
+        for i in pos..end {
+            let (n, s) = list[i]
+            let r = root
+            let o = out_dir
+            let cf = cuda_full
+            let ld = limit_default
+            tasks.push(spawn run_one(r, o, n, s, cf, ld))
+        }
+        for t in tasks {
+            let (ok, line) = t.join()?
+            print(line)
+            if ok { good += 1 } else { bad += 1 }
+        }
+        pos = end
+    }
+    if filter.is_empty() {
+        for s in skipped { print(s) }
+    }
+    let elapsed = int((time.now() - began).as_secs())
+    print(f"all: {good} passed, {bad} failed, {elapsed} seconds")
+    if bad > 0 { exit(1) }
+}

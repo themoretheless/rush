@@ -1,0 +1,203 @@
+//! Runs the programs of tests/rir as x86-64 code under Rosetta and compares with the comments at their top.
+//! usage: tests/x64/corpus.rush [--dbg] [--scalar] [--show N] [LEVEL..] [-- FILE..]    LEVEL = raw, 0, 1 (all when missing)
+
+const SIZE = 60
+
+fn shell_quote(s: str) -> String {
+    "'" + s.replace("'", "'\\''") + "'"
+}
+
+fn wanted(text: str) -> String ! Error {
+    let re_out = Regex.new("^; out: ?(.*)")?
+    let re_exp = Regex.new("^; expect: (\\S+)")?
+    let re_trp = Regex.new("^; trap: (\\S+) ?(\\S*)")?
+    mut out = List<String>()
+    mut last = ""
+    for l in text.split('\n') {
+        if let Some(m) = re_out.find(l) {
+            out.push(m.groups[0] ?? "")
+        } else if let Some(m) = re_exp.find(l) {
+            last = "= " + (m.groups[0] ?? "")
+        } else if let Some(m) = re_trp.find(l) {
+            let g1 = m.groups[0] ?? ""
+            let g2 = m.groups[1] ?? ""
+            last = if g1 == "any" {
+                "trap any"
+            } else if g1 == "kind" {
+                f"trap kind {g2}"
+            } else {
+                f"trap site {g1}"
+            }
+        }
+    }
+    if !last.is_empty() { out.push(last) }
+    out.push("exit 0")
+    Ok(out.join("\n"))
+}
+
+fn same_out(got: str, want: str) -> bool ! Error {
+    if want.ends_with("trap any\nexit 0") {
+        let rx = Regex.new("trap (site|kind) \\S+\nexit 0$")?
+        return Ok(rx.replace_all(got, "trap any\nexit 0") == want)
+    }
+    Ok(got == want)
+}
+
+fn pack_files(root: str, tool: str, files: [String], level: str, extra: [str]) -> Map<String, String> ! Error {
+    let ppath = path.join(root, f"build/x64_{level}_{(time.now() - Instant.from_unix(0.0)).as_nanos()}.pack")
+    mut cmd = f"{shell_quote(tool)} pack {shell_quote(level)}"
+    for f in files { cmd += " " + shell_quote(f) }
+    cmd += f" > {shell_quote(ppath)}"
+    let pr = proc.run("sh", ["-c", cmd], timeout: Duration.from_secs(100), check: false)?
+    if pr.status != 0 {
+        if fs.exists(ppath) { _ = fs.remove(ppath) }
+        if files.len() == 1 {
+            mut m = Map<String, String>()
+            let err_s = pr.stderr
+            m[files[0]] = f"compiler: {pr.status} " + err_s
+            return Ok(m)
+        }
+        let k = files.len() / 2
+        mut left = List<String>()
+        mut right = List<String>()
+        for i in 0..k { left.push(files[i]) }
+        for i in k..files.len() { right.push(files[i]) }
+        mut res = pack_files(root, tool, left, level, extra)?
+        for (key, val) in pack_files(root, tool, right, level, extra)? {
+            res[key] = val
+        }
+        return Ok(res)
+    }
+    let loader = path.join(root, "build/x64_loader")
+    mut largs: List<str> = ["-x86_64", loader, ppath]
+    for e in extra { largs.push(e) }
+    let lr = proc.run("arch", largs, timeout: Duration.from_secs(100), check: false)?
+    if fs.exists(ppath) { _ = fs.remove(ppath) }
+    mut res = Map<String, String>()
+    mut cur_name = ""
+    mut cur_lines = List<String>()
+    mut have = false
+    for l in lr.stdout.split('\n') {
+        if l.starts_with("== ") {
+            if have {
+                while !cur_lines.is_empty() && cur_lines[^1].is_empty() { _ = cur_lines.pop() }
+                res[cur_name] = cur_lines.join("\n")
+            }
+            cur_name = l[3..]
+            cur_lines = List<String>()
+            have = true
+        } else if have {
+            cur_lines.push(l)
+        }
+    }
+    if have {
+        while !cur_lines.is_empty() && cur_lines[^1].is_empty() { _ = cur_lines.pop() }
+        res[cur_name] = cur_lines.join("\n")
+    }
+    Ok(res)
+}
+
+fn rel_path(p: str, root: str) -> str {
+    let prefix = root + "/"
+    if p.starts_with(prefix) { p[prefix.len()..] } else { p }
+}
+
+fn main() ! Error {
+    let root = env.current_dir()
+    let raw_args = env.args()
+    mut args = List<str>()
+    mut files = List<String>()
+    mut after_sep = false
+    for a in raw_args {
+        if after_sep {
+            files.push(a)
+        } else if a == "--" {
+            after_sep = true
+        } else {
+            args.push(a)
+        }
+    }
+    mut tool = path.join(root, "build/tool_x64")
+    mut scalar = false
+    mut show = 5
+    mut levels = List<str>()
+    mut i = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--dbg" {
+            tool += ".dbg"
+            i += 1
+        } else if a == "--scalar" {
+            scalar = true
+            i += 1
+        } else if a == "--show" && i + 1 < args.len() {
+            show = int.parse(args[i + 1])?
+            i += 2
+        } else {
+            levels.push(a)
+            i += 1
+        }
+    }
+    if files.is_empty() {
+        let rir_dir = path.join(root, "tests/rir")
+        mut entries = fs.read_dir(rir_dir)?
+        entries.sort_by(|a, b| a.name < b.name)
+        for e in entries {
+            if !e.is_dir && e.name.ends_with(".rir") {
+                files.push(path.join(rir_dir, e.name))
+            }
+        }
+    }
+    let re_needs = Regex.new("^; needs: (region|stack|math)")?
+    let re_vec = Regex.new("\\.v\\b|\\bq(cclr|cget)|chkqc|prefetch|[ .(]v[ ,)]|: v\\b")?
+    mut names = List<String>()
+    mut texts = Map<String, String>()
+    for f in files {
+        let t = fs.read_text(f)?
+        mut skip = t.contains("@rt_region_")
+        if !skip {
+            for l in t.split('\n') {
+                if re_needs.is_match(l) { skip = true; break }
+            }
+        }
+        if !skip && scalar && re_vec.is_match(t) { skip = true }
+        if !skip {
+            names.push(f)
+            texts[f] = t
+        }
+    }
+    let run_levels: List<str> = if levels.is_empty() { ["raw", "0", "1"] } else { levels }
+    mut bad = 0
+    for level in run_levels {
+        mut wrong = 0
+        mut at = 0
+        while at < names.len() {
+            let end = (at + SIZE).min(names.len())
+            mut batch = List<String>()
+            for j in at..end { batch.push(names[j]) }
+            let got = pack_files(root, tool, batch, level, [])?
+            for n in batch {
+                let g = got.get(n) ?? "nothing"
+                let w = wanted(texts[n])?
+                if same_out(g, w)? { continue }
+                wrong += 1
+                if wrong <= show {
+                    let a = g.split('\n').collect()
+                    let b = w.split('\n').collect()
+                    let mn = a.len().min(b.len())
+                    mut k = mn
+                    for j in 0..mn {
+                        if a[j] != b[j] { k = j; break }
+                    }
+                    let gslice = if k + 2 <= a.len() { f"[{a[k]}, {a[k + 1]}]" } else if k < a.len() { f"[{a[k]}]" } else { "[]" }
+                    let wslice = if k + 2 <= b.len() { f"[{b[k]}, {b[k + 1]}]" } else if k < b.len() { f"[{b[k]}]" } else { "[]" }
+                    print(f"FAILED {level} {rel_path(n, root)} line {k + 1}: got {gslice}, want {wslice}")
+                }
+            }
+            at = end
+        }
+        bad += wrong
+        print(f"x64 corpus {level}: {names.len() - wrong} passed, {wrong} failed")
+    }
+    if bad != 0 { exit(1) }
+}

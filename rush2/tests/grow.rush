@@ -1,0 +1,187 @@
+//! grow.rush: tools/growcheck.rush on the compiler, the server and the x86-64 back end: a table that grows
+//! while its old buffer is in use loses writes without a word. Under two minutes, builds nothing.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_file(path.join(d, "tools/growcheck.rush")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn c_glob(root: str, prefix: str, suffix: str = ".r", exclude: [str] = []) -> List<String> ! Error {
+    mut entries = fs.read_dir(path.join(root, "compiler"))?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut out = List<String>()
+    for e in entries {
+        if e.is_dir { continue }
+        if !e.name.starts_with(prefix) || !e.name.ends_with(suffix) { continue }
+        mut skip = false
+        for ex in exclude {
+            if e.name.contains(ex) { skip = true; break }
+        }
+        if !skip { out.push(f"compiler/{e.name}") }
+    }
+    Ok(out)
+}
+
+fn push_all(mut dst: List<String>, src: [String]) {
+    for x in src { dst.push(x) }
+}
+
+fn push_strs(mut dst: List<String>, src: [str]) {
+    for x in src { dst.push(x) }
+}
+
+fn target_files(root: str, kind: str) -> List<String> ! Error {
+    let base: List<String> = ["compiler/base.r", "compiler/host1.r"]
+    mut front: List<String> = [
+        "compiler/ast.r", "compiler/types.r", "compiler/prog.r", "compiler/tokens.r",
+        "compiler/decfloat.r", "compiler/json.r", "compiler/diag.r", "compiler/format.r",
+        "compiler/format_expr.r", "compiler/format_type.r", "compiler/format_item.r",
+        "compiler/lex.r", "compiler/words.r", "compiler/foreign.r", "compiler/foreign_expr.r",
+        "compiler/foreign_text.r", "compiler/foreign_item.r", "compiler/scan.r",
+        "compiler/parse.r", "compiler/parse_type.r", "compiler/parse_expr.r",
+        "compiler/parse_stmt.r", "compiler/parse_item.r",
+    ]
+    mut dci = List<String>()
+    dci.push("compiler/decl.r")
+    push_all(mut dci, c_glob(root, "decl_", ".r", ["decltest", "declfuzz"])?)
+    dci.push("compiler/infer.r")
+    push_all(mut dci, c_glob(root, "check", ".r", ["checktest", "decltest", "declfuzz"])?)
+    dci.sort()
+    push_all(mut front, dci)
+    push_strs(mut front, ["compiler/accum.r", "compiler/secret.r", "compiler/record.r"])
+    let ir: List<String> = ["compiler/rir.r", "compiler/rirtext.r", "compiler/cfg.r"]
+    let memory: List<String> = [
+        "compiler/mt.r", "compiler/mtrir.r", "compiler/flowset.r", "compiler/flowrule.r",
+        "compiler/flowhome.r", "compiler/flowexcl.r", "compiler/flow.r", "compiler/flowsay.r",
+        "compiler/mttext.r", "compiler/flowshow.r",
+    ]
+    mut lower: List<String> = ["compiler/low.r", "compiler/lay.r"]
+    push_all(mut lower, c_glob(root, "low_")?)
+    push_all(mut lower, c_glob(root, "consts")?)
+    lower.push("compiler/lower.r")
+    mut opt = c_glob(root, "opt")?
+    push_strs(mut opt, [
+        "compiler/loops.r", "compiler/loop_facts.r", "compiler/vec_code.r",
+        "compiler/vec_loop.r", "compiler/vec_lanes.r", "compiler/vec_watch.r",
+    ])
+    mut a64: List<String> = ["compiler/obj.r"]
+    push_all(mut a64, c_glob(root, "a64", ".r", ["a64load"])?)
+    let image: List<String> = ["compiler/image.r", "compiler/macho.r", "compiler/elf.r", "compiler/elf_names.r"]
+    mut back = List<String>()
+    push_all(mut back, opt)
+    push_all(mut back, a64)
+    push_all(mut back, image)
+    push_strs(mut back, ["compiler/interp.r", "compiler/back.r"])
+    let gpu: List<String> = [
+        "compiler/gpu_common.r", "compiler/gpu_range.r", "compiler/gpu_narrow.r",
+        "compiler/gpu_bound.r", "compiler/gpu_shape.r", "compiler/gpu_blob.r",
+        "compiler/gpu_out.r", "compiler/gpu_start.r", "compiler/gpu_wait.r",
+        "compiler/msl.r", "compiler/msl_expr.r", "compiler/msl_unit.r",
+        "compiler/ptx.r", "compiler/ptx_ops.r", "compiler/ptx_flow.r", "compiler/ptx_unit.r",
+    ]
+    mut prove = List<String>()
+    push_all(mut prove, c_glob(root, "oblig", ".r", ["provetest"])?)
+    push_all(mut prove, c_glob(root, "prove", ".r", ["provetest"])?)
+    prove.sort()
+    prove.push("compiler/cert.r")
+    let snap: List<String> = ["compiler/snap.r", "build/snap_tables.r"]
+    mut whole = List<String>()
+    push_all(mut whole, base)
+    push_all(mut whole, front)
+    push_all(mut whole, ir)
+    push_all(mut whole, memory)
+    push_all(mut whole, prove)
+    push_all(mut whole, lower)
+    push_all(mut whole, back)
+    push_all(mut whole, snap)
+    whole.push("compiler/job.r")
+    let server: List<String> = [
+        "compiler/proc.r", "compiler/store.r", "compiler/schema.r", "compiler/rights.r",
+        "compiler/toml.r", "compiler/gen.r", "compiler/rpc.r", "compiler/pool.r",
+        "compiler/files.r", "compiler/runs.r", "compiler/answer.r", "compiler/door.r",
+        "compiler/help.r", "compiler/import.r", "compiler/edit.r", "compiler/dev.r",
+        "compiler/config.r", "compiler/home.r", "compiler/mcp.r", "compiler/serve.r",
+        "compiler/known.r", "compiler/service.r", "compiler/whole.r", "compiler/vars.r",
+        "build/front_copy.r", "compiler/warm.r", "compiler/proofs.r", "compiler/measure.r",
+        "compiler/change.r", "compiler/play.r", "compiler/playrun.r", "compiler/worker.r",
+        "compiler/mcpmain.r",
+    ]
+    mut out = List<String>()
+    if kind == "rush" {
+        push_all(mut out, whole)
+        push_all(mut out, server)
+        out.push("compiler/probe0.r")
+        push_all(mut out, gpu)
+        out.push("compiler/rush_kernel.r")
+        out.push("compiler/rush.r")
+    } else if kind == "mcp" {
+        push_all(mut out, whole)
+        push_all(mut out, server)
+        out.push("compiler/probe0.r")
+        out.push("compiler/mcpalone.r")
+    } else {
+        push_all(mut out, base)
+        push_all(mut out, ir)
+        push_all(mut out, opt)
+        out.push("compiler/interp.r")
+        let names: [str] = [
+            "obj", "a64sum", "a64way", "a64pre", "a64enc", "a64mir", "a64cut", "a64sel", "a64int",
+            "a64mem", "a64flt", "a64fun", "a64live", "a64ra", "a64mov", "a64frm", "a64lay", "a64out",
+            "a64emit", "a64", "x64enc", "x64mir", "x64sel", "x64int", "x64mem", "x64flt", "x64vec",
+            "x64fun", "x64live", "x64ra", "x64mov", "x64frm", "x64lay", "x64out", "x64emit", "x64", "tool_x64",
+        ]
+        for n in names { out.push(f"compiler/{n}.r") }
+    }
+    mut seen = Set<String>()
+    mut uniq = List<String>()
+    for f in out {
+        if !seen.contains(f) && fs.is_file(path.join(root, f)) {
+            seen.insert(f)
+            uniq.push(f)
+        }
+    }
+    uniq.sort()
+    Ok(uniq)
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    mut bad = false
+    for b in ["rush", "mcp", "x64"] {
+        let files = target_files(root, b)?
+        mut args: List<str> = ["nice", "-n", "15", rush, "--allow", "fs.read", "--allow", "env", "tools/growcheck.rush"]
+        for f in files { args.push(f) }
+        match proc.run("env", args, dir: root, timeout: Duration.from_secs(170), check: false) {
+            Ok(r) => {
+                if r.status != 0 { bad = true }
+                let text = r.stdout + r.stderr
+                for l in text.split('\n') {
+                    if l.is_empty() { continue }
+                    if l.starts_with("growcheck:") {
+                        print(f"{b}:{l[10..]}")
+                    } else {
+                        print(l)
+                    }
+                }
+            }
+            Err(_) => {
+                bad = true
+                print(f"{b}: timed out after 170s")
+            }
+        }
+    }
+    if bad { exit(1) }
+}

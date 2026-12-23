@@ -1,0 +1,155 @@
+//! onmodel.rush [--test] [--rights TEXT] [--allow RIGHT]... FILE.rush [argument...]
+//! Runs a program that uses the system layer on the Rush 2 reference model package (tests/lang/tools/model).
+//!
+//! LIMITATION: The original Python tests/sys/onmodel.py used `ctypes.CDLL("build/libsys.dylib")` to invoke
+//! native `extern fn` assembly symbols (`rt_*`), raw pointers (`PtrV`), `ctypes.string_at`, and `threading`
+//! cooperative task switching inside the Python interpreter. Pure Rush 2 does not provide dynamic `ctypes`
+//! FFI loading of arbitrary C/assembly shared libraries (`libsys.dylib`), so this Rush 2 runner honestly
+//! delegates pure Rush programs to the Rush 2 model package and reports a clear error if a program requires
+//! native `rt_*` / `libsys.dylib` `extern fn` calls.
+
+const SYS_LAYER = [
+    "path", "url", "civil", "wire", "time", "fs", "term", "env", "proc",
+    "entropy", "log", "net", "http", "sys", "door", "rights", "sync", "task", "base64", "hex",
+]
+
+const SYS_CORE = """
+pub const KIB = 1024
+pub const MIB = 1024 * KIB
+pub const GIB = 1024 * MIB
+pub trait Writer { fn write(mut self, s: str)
+ fn writeln(mut self, s: str = "")
+ fn write_spaces(mut self, n: int) }
+"""
+
+fn find_sys_root() -> String {
+    let cwd = env.current_dir()
+    if fs.is_dir(path.join(cwd, "tests/lang/tools/model")) && fs.is_dir(path.join(cwd, "std")) {
+        return cwd
+    }
+    let p = path.parent(cwd)
+    if fs.is_dir(path.join(p, "tests/lang/tools/model")) { return p }
+    let pp = path.parent(p)
+    if fs.is_dir(path.join(pp, "tests/lang/tools/model")) { return pp }
+    cwd
+}
+
+fn load_layer_mods(root: str) -> Map<String, String> ! Error {
+    mut out = Map<String, String>()
+    out["core"] = SYS_CORE
+    out["crypto"] = "pub struct Secret<T> { value: T }\nimpl Secret<str> { pub fn from_text(text: str) -> Secret<str> { Secret(text) } }\n"
+    let dur_p = path.join(root, "std/core/duration.rush")
+    if fs.is_file(dur_p) { out["duration"] = fs.read_text(dur_p)? }
+    for sub in ["std", "std/http"] {
+        let dir = path.join(root, sub)
+        if !fs.is_dir(dir) { continue }
+        for e in fs.read_dir(dir)? {
+            if !e.is_dir && e.name.ends_with(".rush") {
+                let mn = e.name.strip_suffix(".rush") ?? e.name
+                if SYS_LAYER.contains(mn) {
+                    out[mn] = fs.read_text(e.path)?
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn uses_native_syslib(src: str) -> bool {
+    src.contains("extern fn") || src.contains("rt_") || src.contains("Ptr.of") || src.contains("sys.")
+}
+
+fn strip_comments_sys(src: str) -> String {
+    mut out = List<str>()
+    for line in src.split("\n") {
+        match line.split_once("//") {
+            Some((a, _)) => out.push(a)
+            None => out.push(line)
+        }
+    }
+    out.join("\n")
+}
+
+fn needed_layer(text: str, mods: Map<String, String>) -> List<String> {
+    mut have = List<String>()
+    mut seen = Set<String>()
+    mut work = [String.from(text)]
+    let re_mod = Regex.new("\\b([a-z_][a-z0-9_]*)\\s*\\.")
+    mut idx = 0
+    while idx < work.len() {
+        let t = strip_comments_sys(work[idx])
+        idx += 1
+        if let Ok(rm) = re_mod {
+            for m in rm.find_all(t) {
+                let w = m.groups[0] ?? ""
+                if mods.contains(w) && !seen.contains(w) {
+                    seen.insert(w)
+                    have.push(w)
+                    if let Some(msrc) = mods.get(w) { work.push(msrc) }
+                }
+            }
+        }
+    }
+    have.sort()
+    have
+}
+
+fn main() ! Error {
+    let argv = env.args()
+    mut is_test = false
+    mut rights = "all"
+    mut pos = List<String>()
+    mut i = 0
+    while i < argv.len() {
+        let a = argv[i]
+        if a == "--test" {
+            is_test = true
+            i += 1
+        } else if a == "--rights" && i + 1 < argv.len() {
+            rights = argv[i + 1]
+            i += 2
+        } else if a == "--allow" && i + 1 < argv.len() {
+            rights = if rights == "all" { "allow " + argv[i + 1] } else { rights + "\nallow " + argv[i + 1] }
+            i += 2
+        } else if a.starts_with("--") {
+            eprint(f"onmodel: unknown option {a}")
+            exit(2)
+        } else {
+            pos.push(a)
+            i += 1
+        }
+    }
+    if pos.is_empty() {
+        eprint("usage: onmodel.rush [--test] [--rights TEXT] [--allow RIGHT]... FILE.rush [argument...]")
+        exit(2)
+    }
+    let root = find_sys_root()
+    let target = pos[0]
+    let abs_t = if path.is_absolute(target) { target } else { path.join(env.current_dir(), target) }
+    let src = fs.read_text(abs_t)?
+    if uses_native_syslib(strip_comments_sys(src)) {
+        eprint(f"{target}: note: pure Rush 2 does not support dynamic ctypes/libsys.dylib FFI for native extern fn/rt_* calls; use ./build/rush directly for system-layer execution")
+        exit(3)
+    }
+    let mods = load_layer_mods(root)?
+    let used = needed_layer(src, mods)
+    let td = fs.temp_dir()?
+    let main_p = path.join(td, "main.rush")
+    fs.write_text(main_p, src)?
+    for mn in used {
+        if mn == "core" { continue }
+        if let Some(msrc) = mods.get(mn) {
+            let _ = fs.write_text(path.join(td, f"{mn}.rush"), msrc)
+        }
+    }
+    let rush_bin = path.join(root, "build/rush")
+    let model_dir = path.join(root, "tests/lang/tools/model")
+    mut args = ["--allow", "fs.read", model_dir, main_p]
+    if is_test { args.push("--test") }
+    let r = proc.run(rush_bin, args, check: false)?
+    let _ = fs.remove(td, all: true)
+    let _ = rights
+    if !r.stdout.is_empty() { print(r.stdout, end: "") }
+    if !r.stderr.is_empty() { eprint(r.stderr, end: "") }
+    exit(r.status)
+}

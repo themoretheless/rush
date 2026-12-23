@@ -1,0 +1,83 @@
+//! x64.rush: the x86-64 back end: every encoding against clang, the programs of tests/rir and 60 random
+//! ones under Rosetta. Needs a Mac that can run x86-64 programs; elsewhere it says so and passes.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/x64")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn x64_stale(root: str) -> bool ! Error {
+    let bin = path.join(root, "build/tool_x64")
+    if !fs.is_file(bin) { return true }
+    let mt = fs.metadata(bin)?.modified
+    for e in fs.walk(path.join(root, "compiler"), skip: [])? {
+        if !e.is_dir && e.name.ends_with(".r") && fs.metadata(e.path)?.modified > mt { return true }
+    }
+    let loader = path.join(root, "tests/x64/loader.c")
+    if fs.is_file(loader) && fs.metadata(loader)?.modified > mt { return true }
+    Ok(false)
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let probe = proc.run("arch", ["-x86_64", "/usr/bin/true"], check: false)?
+    if probe.status != 0 {
+        print("x64: skipped, this machine does not run x86-64 programs")
+        return
+    }
+    let rush = path.join(root, "build/rush")
+    let allow: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env"]
+    mut bad = false
+
+    mut e_args = List<str>()
+    for a in allow { e_args.push(a) }
+    e_args.push("tests/x64/encoders.rush")
+    let r1 = proc.run(rush, e_args, dir: root, check: false)?
+    print(r1.stdout + r1.stderr, end: "")
+    if r1.status != 0 { bad = true }
+
+    if x64_stale(root)? {
+        mut m_args: List<str> = ["NODBG=1", rush]
+        for a in allow { m_args.push(a) }
+        m_args.push("tools/make.rush"); m_args.push("x64")
+        let mr = proc.run("env", m_args, dir: root, check: false)?
+        if mr.status != 0 { eprint(mr.stdout + mr.stderr, end: ""); exit(1) }
+    }
+    if !fs.is_file(path.join(root, "build/interp")) {
+        mut i_args: List<str> = ["NODBG=1", rush]
+        for a in allow { i_args.push(a) }
+        i_args.push("tools/make.rush"); i_args.push("interp")
+        let mr = proc.run("env", i_args, dir: root, check: false)?
+        if mr.status != 0 { eprint(mr.stdout + mr.stderr, end: ""); exit(1) }
+    }
+
+    mut c_args = List<str>()
+    for a in allow { c_args.push(a) }
+    c_args.push("tests/x64/corpus.rush")
+    let r2 = proc.run(rush, c_args, dir: root, check: false)?
+    print(r2.stdout + r2.stderr, end: "")
+    if r2.status != 0 { bad = true }
+
+    let seed = env.get("SEED") ?? "1"
+    let count = env.get("COUNT") ?? "60"
+    mut f_args = List<str>()
+    for a in allow { f_args.push(a) }
+    for x in ["tests/x64/fuzz.rush", seed, count, "--levels", "raw,1"] { f_args.push(x) }
+    let r3 = proc.run(rush, f_args, dir: root, check: false)?
+    print(r3.stdout + r3.stderr, end: "")
+    if r3.status != 0 { bad = true }
+
+    if bad { exit(1) }
+}

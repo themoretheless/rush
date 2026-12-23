@@ -1,0 +1,207 @@
+//! make.rush DIR: programs that exchange elements: every way to do it, for elements of every shape, in every container.
+
+struct Shape {
+    name: str,
+    ty: str,
+    decl: str,
+    codes: [str],
+    texts: [str],
+}
+
+struct CaseDef {
+    name: str,
+    code: str,
+    res: [str],
+}
+
+fn show(vals: [str]) -> String {
+    mut out = String()
+    out += "["
+    for (i, v) in vals.enumerate() {
+        if i > 0 { out += ", " }
+        out += v
+    }
+    out += "]"
+    out
+}
+
+fn swap_vec(vals: [str], i: int, j: int) -> List<str> {
+    mut v = List<str>()
+    for x in vals { v.push(x) }
+    let tmp = v[i]
+    v[i] = v[j]
+    v[j] = tmp
+    v
+}
+
+fn esc_str(s: str) -> String {
+    s.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 1 {
+        eprint("usage: make.rush DIR")
+        exit(2)
+    }
+    let out_dir = args[0]
+    fs.create_dir(out_dir)?
+
+    let shapes: [Shape] = [
+        Shape(name: "num", ty: "int", decl: "", codes: ["1", "2", "3", "4"], texts: ["1", "2", "3", "4"]),
+        Shape(name: "small", ty: "u8", decl: "", codes: ["1", "2", "3", "4"], texts: ["1", "2", "3", "4"]),
+        Shape(name: "pair", ty: "(int, f64)", decl: "", codes: ["(1, 1.5)", "(2, 2.5)", "(3, 3.5)", "(4, 4.5)"], texts: ["(1, 1.5)", "(2, 2.5)", "(3, 3.5)", "(4, 4.5)"]),
+        Shape(name: "arr2", ty: "[u32; 2]", decl: "", codes: ["[1, 1]", "[2, 2]", "[3, 3]", "[4, 4]"], texts: ["[1, 1]", "[2, 2]", "[3, 3]", "[4, 4]"]),
+        Shape(name: "arr3", ty: "[int; 3]", decl: "", codes: ["[1, 0, 1]", "[2, 0, 2]", "[3, 0, 3]", "[4, 0, 4]"], texts: ["[1, 0, 1]", "[2, 0, 2]", "[3, 0, 3]", "[4, 0, 4]"]),
+        Shape(name: "arr8", ty: "[int; 8]", decl: "",
+            codes: ["[1; 8]", "[2; 8]", "[3; 8]", "[4; 8]"],
+            texts: ["[1, 1, 1, 1, 1, 1, 1, 1]", "[2, 2, 2, 2, 2, 2, 2, 2]", "[3, 3, 3, 3, 3, 3, 3, 3]", "[4, 4, 4, 4, 4, 4, 4, 4]"]),
+        Shape(name: "arrs", ty: "[str; 2]", decl: "",
+            codes: ["[\"a\", \"x\"]", "[\"b\", \"x\"]", "[\"c\", \"x\"]", "[\"d\", \"x\"]"],
+            texts: ["[\"a\", \"x\"]", "[\"b\", \"x\"]", "[\"c\", \"x\"]", "[\"d\", \"x\"]"]),
+        Shape(name: "arrl", ty: "[List<int>; 2]", decl: "",
+            codes: ["[[1], [0, 1]]", "[[2], [0, 2]]", "[[3], [0, 3]]", "[[4], [0, 4]]"],
+            texts: ["[[1], [0, 1]]", "[[2], [0, 2]]", "[[3], [0, 3]]", "[[4], [0, 4]]"]),
+        Shape(name: "text", ty: "str", decl: "",
+            codes: ["\"ta\"", "\"tb\"", "\"tc\"", "\"td\""],
+            texts: ["\"ta\"", "\"tb\"", "\"tc\"", "\"td\""]),
+        Shape(name: "string", ty: "String", decl: "",
+            codes: ["f\"s{1}\"", "f\"s{2}\"", "f\"s{3}\"", "f\"s{4}\""],
+            texts: ["\"s1\"", "\"s2\"", "\"s3\"", "\"s4\""]),
+        Shape(name: "st", ty: "St", decl: "struct St { n: int, t: String }\n",
+            codes: ["St(1, f\"t{1}\")", "St(2, f\"t{2}\")", "St(3, f\"t{3}\")", "St(4, f\"t{4}\")"],
+            texts: ["St(n: 1, t: \"t1\")", "St(n: 2, t: \"t2\")", "St(n: 3, t: \"t3\")", "St(n: 4, t: \"t4\")"]),
+        Shape(name: "big", ty: "Big", decl: "struct Big { a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int, j: List<int> }\n",
+            codes: [
+                "Big(1, 0, 0, 0, 0, 0, 0, 0, 1, [1])",
+                "Big(2, 0, 0, 0, 0, 0, 0, 0, 2, [2])",
+                "Big(3, 0, 0, 0, 0, 0, 0, 0, 3, [3])",
+                "Big(4, 0, 0, 0, 0, 0, 0, 0, 4, [4])",
+            ],
+            texts: [
+                "Big(a: 1, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0, i: 1, j: [1])",
+                "Big(a: 2, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0, i: 2, j: [2])",
+                "Big(a: 3, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0, i: 3, j: [3])",
+                "Big(a: 4, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0, i: 4, j: [4])",
+            ]),
+        Shape(name: "list", ty: "List<int>", decl: "",
+            codes: ["[1, 1, 0]", "[2, 2, 0]", "[3, 3, 0]", "[4, 4, 0]"],
+            texts: ["[1, 1, 0]", "[2, 2, 0]", "[3, 3, 0]", "[4, 4, 0]"]),
+        Shape(name: "opt", ty: "int?", decl: "",
+            codes: ["Some(1)", "None", "Some(3)", "Some(4)"],
+            texts: ["Some(1)", "None", "Some(3)", "Some(4)"]),
+        Shape(name: "opl", ty: "List<int>?", decl: "",
+            codes: ["Some([1])", "None", "Some([3, 3])", "Some([])"],
+            texts: ["Some([1])", "None", "Some([3, 3])", "Some([])"]),
+        Shape(name: "en", ty: "En", decl: "enum En { No, Num(int), Txt(String), Two(int, List<int>) }\n",
+            codes: ["En.No", "En.Num(2)", "En.Txt(f\"x{3}\")", "En.Two(4, [4])"],
+            texts: ["No", "Num(2)", "Txt(\"x3\")", "Two(4, [4])"]),
+    ]
+
+    mut n = 0
+    for sh in shapes {
+        let name = sh.name
+        let ty = sh.ty
+        let lit = show(sh.codes)
+        let texts = sh.texts
+        mut rev = List<str>()
+        for i in 0..texts.len() { rev.push(texts[texts.len() - 1 - i]) }
+        let by = texts.sorted_by(|a, b| a < b)
+        let rot: [str] = [texts[1], texts[2], texts[0], texts[3]]
+        let keep: [str] = [texts[1], texts[0], texts[2], texts[0]]
+        let shifted: [str] = [texts[1], texts[2], texts[3], texts[0]]
+        let inserted: [str] = [texts[0], texts[3], texts[1], texts[2], texts[3]]
+        let sw_rem: [str] = [texts[3], texts[1], texts[2], texts[0]]
+        let popped: [str] = [texts[0], texts[1], texts[3], texts[2]]
+        let sw02 = swap_vec(texts, 0, 2)
+        let sw13 = swap_vec(texts, 1, 3)
+        let sw01 = swap_vec(texts, 0, 1)
+        let sw12 = swap_vec(texts, 1, 2)
+        let sw03 = swap_vec(texts, 0, 3)
+
+        mut p = String()
+        p += f"// made by tests/lower/swaps/make.rush\n{sh.decl}"
+        p += f"struct Box {{ xs: List<{ty}>, k: int }}\n"
+        p += "fn same(what: str, got: str, want: str) -> int { if got != want { print(f\"{what}: {got} instead of {want}\") } 1 }\n"
+
+        mut fn_names = List<str>()
+        mut wants = List<str>()
+
+        let holders: [(str, String, str, str)] = [
+            ("list", f"mut c: List<{ty}> = {lit}", "c", "c"),
+            ("array", f"mut c: [{ty}; 4] = {lit}", "c", "c"),
+            ("field", f"mut b = Box({lit}, 0)", "b.xs", "b.xs"),
+            ("inner", f"mut o: List<List<{ty}>> = [[], {lit}]", "o[1]", "o[1]"),
+            ("map", f"mut m = Map<str, List<{ty}>>(); m[\"k\"] = {lit}", "m[\"k\"]", "m[\"k\"]"),
+        ]
+        for (hn, mk, c, seen) in holders {
+            let cases: [CaseDef] = [
+                CaseDef(name: "hand", code: f"let t = {c}[0]; {c}[0] = {c}[2]; {c}[2] = t", res: sw02),
+                CaseDef(name: "hand_mut", code: f"mut t = {c}[3]; {c}[3] = {c}[1]; {c}[1] = t", res: sw13),
+                CaseDef(name: "pair", code: f"({c}[0], {c}[1]) = ({c}[1], {c}[0])", res: sw01),
+                CaseDef(name: "swap", code: f"{c}.swap(1, 2)", res: sw12),
+                CaseDef(name: "rotate", code: f"let t = {c}[0]; {c}[0] = {c}[1]; {c}[1] = {c}[2]; {c}[2] = t", res: rot),
+                CaseDef(name: "reverse", code: f"{c}.reverse()", res: rev),
+                CaseDef(name: "keep", code: f"let t = {c}[0]; {c}[0] = {c}[1]; {c}[3] = t; {c}[1] = t", res: keep),
+                CaseDef(name: "loop", code: f"for i in 0..3 {{ let t = {c}[i]; {c}[i] = {c}[i + 1]; {c}[i + 1] = t }}", res: shifted),
+            ]
+            for cs in cases {
+                let fname = f"f{n}"
+                n += 1
+                let idx = wants.len()
+                p += f"fn {fname}() -> int {{ {mk}; {cs.code}; same(\"{name} {hn} {cs.name}\", f\"{{{seen}:?}}\", WANT[{idx}]) }}\n"
+                fn_names.push(fname)
+                wants.push(show(cs.res))
+            }
+        }
+
+        let runs: [CaseDef] = [
+            CaseDef(name: "r0", code: "let t = xs[0]; xs[0] = xs[2]; xs[2] = t", res: sw02),
+            CaseDef(name: "r1", code: "(xs[0], xs[3]) = (xs[3], xs[0])", res: sw03),
+            CaseDef(name: "r2", code: "xs.swap(1, 2)", res: sw12),
+        ]
+        for rs in runs {
+            p += f"fn {name}_{rs.name}(mut xs: [{ty}]) {{ {rs.code} }}\n"
+            let fname = f"f{n}"
+            n += 1
+            let idx = wants.len()
+            p += f"fn {fname}() -> int {{ mut c: List<{ty}> = {lit}; {name}_{rs.name}(mut c[..]); same(\"{name} run {rs.name}\", f\"{{c:?}}\", WANT[{idx}]) }}\n"
+            fn_names.push(fname)
+            wants.push(show(rs.res))
+        }
+
+        let lib_cases: [CaseDef] = [
+            CaseDef(name: "sort", code: "c.sort_by_key(|x| f\"{x:?}\")", res: by),
+            CaseDef(name: "sort_back", code: "c.reverse(); c.sort_by_key(|x| f\"{x:?}\")", res: by),
+            CaseDef(name: "sorted", code: "c = c.sorted_by_key(|x| f\"{x:?}\")", res: by),
+            CaseDef(name: "insert", code: "let t = c[3]; c.insert(1, t)", res: inserted),
+            CaseDef(name: "remove", code: "let t = c.remove(0); c.push(t)", res: shifted),
+            CaseDef(name: "swap_remove", code: "let t = c.swap_remove(0); c.push(t)", res: sw_rem),
+            CaseDef(name: "pop", code: "let t = c.pop(); let u = c.pop(); if let Some(x) = t { c.push(x) }; if let Some(x) = u { c.push(x) }", res: popped),
+            CaseDef(name: "rotate_left", code: "c.rotate_left(1)", res: shifted),
+            CaseDef(name: "deque", code: f"mut d = Deque<{ty}>(); for x in c {{ d.push_front(x) }}; c = d.iter().collect()", res: rev),
+        ]
+        for lc in lib_cases {
+            let fname = f"f{n}"
+            n += 1
+            let idx = wants.len()
+            p += f"fn {fname}() -> int {{ mut c: List<{ty}> = {lit}; {lc.code}; same(\"{name} {lc.name}\", f\"{{c:?}}\", WANT[{idx}]) }}\n"
+            fn_names.push(fname)
+            wants.push(show(lc.res))
+        }
+
+        p += "const WANT: [str] = ["
+        for (i, w) in wants.enumerate() {
+            if i > 0 { p += ", " }
+            p += f"\"{esc_str(w)}\""
+        }
+        p += "]\n"
+        p += "fn main() {\n    mut n = 0\n"
+        for fname in fn_names {
+            p += f"    n += {fname}()\n"
+        }
+        p += "    print(n)\n}\n"
+
+        fs.write_text(path.join(out_dir, f"swap_{name}.rush"), p)?
+    }
+}

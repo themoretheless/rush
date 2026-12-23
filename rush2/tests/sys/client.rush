@@ -1,0 +1,192 @@
+//! client.rush RUSH   the client of std/http.rush, as machine code, against a server on this machine that answers piece by piece,
+//! falls silent, breaks off and sends damaged heads. `http.stream` is hidden from programs, so the program is a module in a copy of the library.
+
+const OK: str = "HTTP/1.1 200 OK\r\n"
+
+const PROGRAM: str = """
+fn told(r: Response ! Error, got: String) -> String { match r { Ok(x) => f"{x.status} {got} {x.headers.get("retry-after") ?? "-"} {x.body.len()}", Err(e) => f"{e.kind} after {got}" } }
+
+pub fn go(port: str) {
+    for p in ["pieces", "length", "end", "first", "wait", "cut", "cut2", "silent", "twice", "endless", "none"] {
+        mut got = ""
+        mut count = 0
+        let r = http.stream(Request(url: f"http://127.0.0.1:{port}/{p}"), Duration.from_secs(20), Duration.from_secs(1), |piece| { got += str.from_utf8_lossy(piece); count += 1; count < 4 })
+        print(f"{p}: {told(r, got)}")
+        if p == "endless" || p == "silent" { continue }
+        print(f"  get: {match http.get(f"http://127.0.0.1:{port}/{p}", timeout: Duration.from_secs(20), check: false) { Ok(x) => f"{x.status} {str.from_utf8_lossy(x.body)}", Err(e) => f"{e.kind}" }}")
+    }
+}
+"""
+
+const WANT: str = """pieces: 200 abcdef - 0
+  get: 200 abcdef
+length: 200 abcdef - 0
+  get: 200 abcdef
+end: 200 abcd - 0
+  get: 200 abcd
+first: 200 ok - 0
+  get: 200 ok
+wait: 429  7 9
+  get: 429 slow down
+cut: Closed after ab
+  get: Closed
+cut2: Closed after abc
+  get: Closed
+silent: Timeout after ab
+twice: Format after 
+  get: Format
+endless: 200 abcdeabcdeabcdeabcde - 0
+none: Closed after 
+  get: Closed
+"""
+
+enum Part {
+    Data(s: String)
+    Pause(ms: int)
+}
+
+fn parts_for(req_path: str) -> List<Part> {
+    match req_path {
+        "/pieces" => [
+            Part.Data(f"{OK}Transfer-Encoding: chunked\r\n\r\n"),
+            Part.Data("3\r\nabc\r\n"),
+            Part.Data("2\r\nd"),
+            Part.Data("e\r\n1\r\nf\r\n"),
+            Part.Data("0\r\n\r\n"),
+        ]
+        "/length" => [
+            Part.Data(f"{OK}Content-Length: 6\r\n\r\nab"),
+            Part.Data("cd"),
+            Part.Data("efXXX"),
+        ]
+        "/end" => [Part.Data(OK), Part.Data("\r\n"), Part.Data("ab"), Part.Data("cd")]
+        "/first" => [
+            Part.Data("HTTP/1.1 100 Continue\r\n\r\n"),
+            Part.Data("HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\n"),
+            Part.Data(f"{OK}Content-Length: 2\r\n\r\nok"),
+        ]
+        "/wait" => [
+            Part.Data("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\nContent-Length: 9\r\n\r\n"),
+            Part.Data("slow down"),
+        ]
+        "/cut" => [Part.Data(f"{OK}Content-Length: 6\r\n\r\nab")]
+        "/cut2" => [Part.Data(f"{OK}Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n")]
+        "/silent" => [Part.Data(f"{OK}Content-Length: 6\r\n\r\nab"), Part.Pause(1500), Part.Data("cdef")]
+        "/twice" => [Part.Data(f"{OK}Content-Length: 1\r\nContent-Length: 2\r\n\r\nab")]
+        "/endless" => {
+            mut out: List<Part> = [Part.Data(f"{OK}Transfer-Encoding: chunked\r\n\r\n")]
+            for _ in 0..100 { out.push(Part.Data("5\r\nabcde\r\n")) }
+            out
+        }
+        _ => []
+    }
+}
+
+fn find_root() -> String {
+    let cwd = env.current_dir()
+    if fs.is_dir(path.join(cwd, "std")) && fs.is_dir(path.join(cwd, "tests/sys")) { return cwd }
+    if fs.is_file(path.join(cwd, "client.rush")) { return path.parent(path.parent(cwd)) }
+    cwd
+}
+
+fn copy_tree(src: str, dst: str) ! Error {
+    fs.create_dir(dst)?
+    for entry in fs.read_dir(src)? {
+        let target = path.join(dst, entry.name)
+        if entry.is_dir { copy_tree(entry.path, target)? }
+        else { fs.copy(entry.path, target)? }
+    }
+}
+
+fn serve_conn(s: Socket) {
+    mut head: List<u8> = []
+    mut buf = [u8(0); 65536]
+    loop {
+        let n = match s.read(mut buf) {
+            Ok(k) => k
+            Err(_) => { s.close(); return }
+        }
+        if n == 0 { s.close(); return }
+        for i in 0..n { head.push(buf[i]) }
+        let hs = str.from_utf8_lossy(head)
+        if hs.contains("\r\n\r\n") {
+            let parts = hs.split(" ").collect()
+            let req_path = if parts.count() > 1 { parts[1] } else { "/" }
+            for part in parts_for(req_path) {
+                match part {
+                    Pause(ms) => time.sleep(Duration.from_millis(ms))
+                    Data(d) => {
+                        if s.write(d.bytes()).is_err() {
+                            s.close()
+                            return
+                        }
+                        time.sleep(Duration.from_millis(100))
+                    }
+                }
+            }
+            s.close()
+            return
+        }
+    }
+}
+
+fn accept_loop(listener: Listener) {
+    loop {
+        match listener.accept() {
+            Ok(s) => { let _ = spawn serve_conn(s) }
+            Err(_) => return
+        }
+    }
+}
+
+fn split_words(s: str) -> List<String> {
+    mut out: List<String> = []
+    for w in s.split_whitespace() { out.push(w) }
+    out
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() { return Err("usage: client.rush RUSH") }
+    let rush = if path.is_absolute(args[0]) { args[0] } else { path.join(env.current_dir(), args[0]) }
+    let root = find_root()
+    let listener = net.listen("127.0.0.1:0")?
+    let port = listener.port()
+    let _ = spawn accept_loop(listener)
+
+    let base_tmp = env.get("TMPDIR") ?? "/tmp"
+    let top = path.join(base_tmp, f"rush-client-{time.now().unix()}")
+    let std_dir = path.join(top, "std")
+    let app_dir = path.join(top, "app")
+    let prog = path.join(top, "program")
+    copy_tree(path.join(root, "std"), std_dir)?
+    fs.write_text(path.join(std_dir, "probe.rush"), PROGRAM)?
+    fs.create_dir(app_dir)?
+    fs.write_text(path.join(app_dir, "main.rush"), "fn main() { probe.go(env.args()[0]) }\n")?
+
+    mut bargs: List<String> = ["build"]
+    if let Some(how) = env.get("RUSH_HOW") {
+        for w in split_words(how) { bargs.push(w) }
+    }
+    bargs.push("--std")
+    bargs.push(std_dir)
+    bargs.push("-o")
+    bargs.push(prog)
+    bargs.push(path.join(app_dir, "main.rush"))
+
+    let br = proc.run(rush, bargs, timeout: Duration.from_secs(120), check: false)?
+    mut out = br.stdout + br.stderr
+    if br.status == 0 {
+        match proc.run(prog, [f"{port}"], timeout: Duration.from_secs(60), check: false) {
+            Ok(rr) => { out = rr.stdout + rr.stderr }
+            Err(e) => { out = f"{e}\n" }
+        }
+    }
+    let _ = fs.remove(top, all: true)
+    if out != WANT {
+        let shown = if out.len() > 3000 { out.slice(0, 3000) } else { out }
+        print(f"client: other than expected\n{shown}")
+        return Err("client failed")
+    }
+    print("client: ok")
+}

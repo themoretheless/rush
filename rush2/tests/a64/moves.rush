@@ -1,0 +1,295 @@
+//! Writes tests/rir/moves_*.rir: calls and loops whose arguments and phis change places among each other,
+//! in circles of every length, with other moves, constants and values from memory beside them, of whole numbers,
+//! floats and vectors. moves.rush [FOLDER FIRST COUNT] writes others.
+
+fn f64_hex(x: f64) -> String {
+    let bits = u64.from_bits(x)
+    f"0x{bits:x}"
+}
+
+fn rand_choice_str(mut rng: Rng, xs: [str]) -> String {
+    xs[rng.range(0..xs.len())]
+}
+
+fn rand_choice_int(mut rng: Rng, xs: [int]) -> int {
+    xs[rng.range(0..xs.len())]
+}
+
+fn permutation(mut rng: Rng, n: int) -> List<int> {
+    mut to = List<int>()
+    for i in 0..n { to.push(i) }
+    if rng.f64() < 0.4 {
+        rng.shuffle(mut to)
+    } else {
+        let len_c = n.min(rand_choice_int(mut rng, [2, 3, 4, 5]))
+        let at = rng.sample(to, len_c)
+        for i in 0..at.len() {
+            to[at[i]] = at[(i + 1) % at.len()]
+        }
+        mut in_at = Set<int>()
+        for x in at { in_at.insert(x) }
+        for i in 0..n {
+            if !in_at.contains(i) && rng.f64() < 0.6 {
+                to[i] = rng.range(0..n)
+            }
+        }
+    }
+    to
+}
+
+struct LiveItem {
+    id: int,
+    kind: String,
+    src_idx: int,
+    j: int,
+}
+
+struct Prog {
+    text: String,
+    kinds: List<String>,
+    to: List<int>,
+    consts: Map<int, int>,
+    lives: List<LiveItem>,
+    is_loop: bool,
+}
+
+fn run_prog(p: Prog, vals: [int], rounds: int) -> int {
+    let n = p.kinds.len()
+    let start = vals.copy()
+    mut now = vals.copy()
+    if p.is_loop {
+        for t in 0..rounds {
+            if t > 0 {
+                mut next = List<int>()
+                for i in 0..n {
+                    if let Some(c) = p.consts.get(i) {
+                        next.push(c)
+                    } else {
+                        next.push(now[p.to[i]])
+                    }
+                }
+                now = next
+            }
+        }
+    }
+    mut sent = List<int>()
+    for i in 0..n {
+        if let Some(c) = p.consts.get(i) {
+            sent.push(c)
+        } else {
+            sent.push(now[p.to[i]])
+        }
+    }
+    mut s: u64 = 0
+    for x in sent {
+        s = s *% 31 +% u64.from_bits(x)
+    }
+    for lv in p.lives {
+        s = s *% 7 +% u64.from_bits(start[lv.src_idx] + lv.j)
+    }
+    for x in now {
+        s = s *% 5 +% u64.from_bits(x)
+    }
+    int.from_bits(s)
+}
+
+fn make_program(mut rng: Rng) -> Prog {
+    let ty = rand_choice_str(mut rng, ["f64", "f64", "i64", "mixed"])
+    let n = rand_choice_int(mut rng, [3, 4, 5, 6, 8, 8, 10, 12, 18, 22, 24, 26, 28, 30])
+    let extra = rand_choice_int(mut rng, [0, 4, 10, 20, 30])
+    mut kinds = List<String>()
+    for _ in 0..n {
+        if ty == "mixed" {
+            kinds.push(rand_choice_str(mut rng, ["f64", "i64"]))
+        } else {
+            kinds.push(ty)
+        }
+    }
+    mut to = [0; n]
+    for gkind in ["f64", "i64"] {
+        mut g = List<int>()
+        for i in 0..n {
+            if kinds[i] == gkind { g.push(i) }
+        }
+        if !g.is_empty() {
+            let p = permutation(mut rng, g.len())
+            for i in 0..g.len() {
+                to[g[i]] = g[p[i]]
+            }
+        }
+    }
+    mut consts = Map<int, int>()
+    for i in 0..n {
+        if rng.f64() < 0.2 {
+            consts[i] = rng.range(1..9)
+        }
+    }
+    mut lines = List<String>()
+    lines.push(f"func @sum({kinds.join(", ")}) -> (i64) noinline {{")
+    lines.push("b0:")
+    mut v = 1
+    mut names = List<int>()
+    for (i, k) in kinds.enumerate() {
+        lines.push(f"  %{v} = param.{k} {i}")
+        names.push(v)
+        v += 1
+    }
+    mut acc = -1
+    for (i, k) in kinds.enumerate() {
+        mut x = names[i]
+        if k == "f64" {
+            lines.push(f"  %{v} = ftosi.i64.f64 %{x}")
+            x = v
+            v += 1
+        }
+        let acc_s = if acc >= 0 { f"%{acc}" } else { "0" }
+        lines.push(f"  %{v} = mul.i64 {acc_s}, 31")
+        lines.push(f"  %{v + 1} = add.i64 %{v}, %{x}")
+        acc = v + 1
+        v += 2
+    }
+    lines.push(f"  ret %{acc}")
+    lines.push("}")
+
+    let is_loop = rng.f64() < 0.5
+    mut turn_kinds = kinds.copy()
+    turn_kinds.push("i64")
+    lines.push(f"func @turn({turn_kinds.join(", ")}) -> (i64) noinline {{")
+    lines.push("b10:")
+    mut p = List<int>()
+    for i in 0..n {
+        p.push(100 + i)
+        lines.push(f"  %{100 + i} = param.{kinds[i]} {i}")
+    }
+    lines.push(f"  %{100 + n} = param.i64 {n}")
+    mut lives = List<LiveItem>()
+    for j in 0..extra {
+        let k = if ty == "mixed" { rand_choice_str(mut rng, ["f64", "i64"]) } else { ty }
+        mut cand = List<int>()
+        for i in 0..n {
+            if kinds[i] == k { cand.push(i) }
+        }
+        if cand.is_empty() { continue }
+        let a = cand[rng.range(0..cand.len())]
+        let cval = if k == "f64" { f64_hex(f64(j)) } else { f"{j}" }
+        lines.push(f"  %{400 + j} = const.{k} {cval}")
+        let op = if k == "f64" { "fadd" } else { "add" }
+        lines.push(f"  %{200 + j} = {op}.{k} %{p[a]}, %{400 + j}")
+        lives.push(LiveItem(id: 200 + j, kind: k, src_idx: a, j: j))
+    }
+    mut old = p.copy()
+    if is_loop {
+        mut q = List<int>()
+        for i in 0..n { q.push(600 + i) }
+        lines.push("  jmp b11")
+        lines.push("b11:")
+        for i in 0..n {
+            let back = if consts.contains(i) { f"%{700 + i}" } else { f"%{q[to[i]]}" }
+            lines.push(f"  %{q[i]} = phi.{kinds[i]} [b10 %{p[i]}] [b11 {back}]")
+        }
+        lines.push("  %800 = phi.i64 [b10 0] [b11 %801]")
+        for i in 0..n {
+            if let Some(c) = consts.get(i) {
+                let cval = if kinds[i] == "f64" { f64_hex(f64(c)) } else { f"{c}" }
+                lines.push(f"  %{700 + i} = const.{kinds[i]} {cval}")
+            }
+        }
+        lines.push("  %801 = add.i64 %800, 1")
+        lines.push(f"  %802 = icmp.lt.i64 %801, %{100 + n}")
+        lines.push("  br %802, b11, b12")
+        lines.push("b12:")
+        old = q
+    }
+    mut cargs = List<String>()
+    for i in 0..n {
+        if let Some(c) = consts.get(i) {
+            let cval = if kinds[i] == "f64" { f64_hex(f64(c)) } else { f"{c}" }
+            lines.push(f"  %{850 + i} = const.{kinds[i]} {cval}")
+            cargs.push(f"%{850 + i}")
+        } else {
+            cargs.push(f"%{old[to[i]]}")
+        }
+    }
+    lines.push(f"  %900 = call.i64 @sum({cargs.join(", ")})")
+    acc = 900
+    v = 901
+    for lv in lives {
+        mut x = lv.id
+        if lv.kind == "f64" {
+            lines.push(f"  %{v} = ftosi.i64.f64 %{x}")
+            x = v
+            v += 1
+        }
+        lines.push(f"  %{v} = mul.i64 %{acc}, 7")
+        lines.push(f"  %{v + 1} = add.i64 %{v}, %{x}")
+        acc = v + 1
+        v += 2
+    }
+    for i in 0..n {
+        mut x = old[i]
+        if kinds[i] == "f64" {
+            lines.push(f"  %{v} = ftosi.i64.f64 %{x}")
+            x = v
+            v += 1
+        }
+        lines.push(f"  %{v} = mul.i64 %{acc}, 5")
+        lines.push(f"  %{v + 1} = add.i64 %{v}, %{x}")
+        acc = v + 1
+        v += 2
+    }
+    lines.push(f"  ret %{acc}")
+    lines.push("}")
+    Prog(text: lines.join("\n"), kinds: kinds, to: to, consts: consts, lives: lives, is_loop: is_loop)
+}
+
+fn whole(seed: int, many: int) -> String {
+    mut rng = Rng(seed: seed)
+    mut texts = List<String>()
+    mut main_lines: List<String> = ["func @main() -> (i64) {", "b0:"]
+    mut outs = List<int>()
+    mut v = 1
+    for g in 0..many {
+        let prog = make_program(mut rng)
+        texts.push(prog.text.replace("@sum", f"@sum{g}").replace("@turn", f"@turn{g}"))
+        for _ in 0..2 {
+            mut vals = List<int>()
+            mut cargs = List<String>()
+            for k in prog.kinds {
+                let x = rng.range(10..1000)
+                vals.push(x)
+                let cval = if k == "f64" { f64_hex(f64(x)) } else { f"{x}" }
+                main_lines.push(f"  %{v} = const.{k} {cval}")
+                cargs.push(f"%{v}")
+                v += 1
+            }
+            let rounds = rng.range(1..9)
+            main_lines.push(f"  %{v} = call.i64 @turn{g}({cargs.join(", ")}, {rounds})")
+            main_lines.push(f"  callx @rt_test_print(%{v})")
+            v += 1
+            outs.push(run_prog(prog, vals, rounds))
+        }
+    }
+    mut out = "; values that change places among each other in calls and loops (tests/a64/moves.rush)\n"
+    for x in outs { out += f"; out: {x}\n" }
+    out += "; expect: 0\n"
+    out += texts.join("\n") + "\n"
+    out += main_lines.join("\n") + "\n  ret 0\n}\n"
+    out
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() >= 3 {
+        let dir = args[0]
+        let first = int.parse(args[1])?
+        let count = int.parse(args[2])?
+        for s in first..(first + count) {
+            fs.write_text(path.join(dir, f"moves_{s}.rir"), whole(s, 12))?
+        }
+    } else {
+        let out = path.join(env.current_dir(), "tests/rir")
+        for s in [1, 2, 3] {
+            fs.write_text(path.join(out, f"moves_{s}.rir"), whole(s, 12))?
+        }
+    }
+}

@@ -1,0 +1,1061 @@
+//! Builtin functions and methods for the Rush 2 reference model.
+//! Part of the reference model package (port of lib.py).
+
+fn lib_is_builtin_fn(name: str) -> bool {
+    match name {
+        "print" | "eprint" | "min" | "max" | "fma" | "panic" | "todo" | "unreachable" | "exit" |
+        "Some" | "Ok" | "Err" | "Error" | "Reverse" | "List" | "Map" | "SortedMap" | "Set" | "SortedSet" |
+        "Deque" | "MinHeap" | "MaxHeap" | "Pool" | "String" | "Rng" | "re" | "int" | "i8" | "i16" | "i32" |
+        "u8" | "u16" | "u32" | "u64" | "f16" | "bf16" | "f32" | "f64" | "char" | "str" | "bool" => true
+        _ => false
+    }
+}
+
+fn lib_call_builtin(mut st: InterpState, name: str, args: [MVal], end_opt: String?, line: int) -> MVal ! MFlow {
+    match name {
+        "print" => {
+            let end_s = end_opt ?? "\n"
+            if args.is_empty() {
+                st.out.write_raw(end_s)
+            } else {
+                mut parts = List<String>()
+                for a in args { parts.push(val_text(st.heap, a, false)) }
+                st.out.write_raw(parts.join(" ") + end_s)
+            }
+            Ok(VUnit)
+        }
+        "eprint" => {
+            let end_s = end_opt ?? "\n"
+            if args.is_empty() {
+                st.err.write_raw(end_s)
+            } else {
+                mut parts = List<String>()
+                for a in args { parts.push(val_text(st.heap, a, false)) }
+                st.err.write_raw(parts.join(" ") + end_s)
+            }
+            Ok(VUnit)
+        }
+        "min" => {
+            if args.len() != 2 { return Err(FErr(Reject("E03", line, 0, "min expects 2 arguments"))) }
+            match val_compare(st.heap, args[0], args[1], false) {
+                Some(c) => Ok(if c <= 0 { args[0] } else { args[1] })
+                None => Ok(args[0])
+            }
+        }
+        "max" => {
+            if args.len() != 2 { return Err(FErr(Reject("E03", line, 0, "max expects 2 arguments"))) }
+            match val_compare(st.heap, args[0], args[1], false) {
+                Some(c) => Ok(if c >= 0 { args[0] } else { args[1] })
+                None => Ok(args[0])
+            }
+        }
+        "fma" => {
+            if args.len() != 3 { return Err(FErr(Reject("E03", line, 0, "fma expects 3 arguments"))) }
+            let ftid = match args[0] { VFlt(_, ft) => ft, _ => FTID_F64 }
+            let t = val_flt_tname(ftid)
+            Ok(VFlt(sum_fma(val_as_f64(args[0]), val_as_f64(args[1]), val_as_f64(args[2]), t), ftid))
+        }
+        "panic" => {
+            let msg = if args.is_empty() { String.from("panic") } else { val_text(st.heap, args[0], false) }
+            Err(FErr(Trap(16, line, msg)))
+        }
+        "todo" => {
+            let msg = if args.is_empty() { String.from("not written yet") } else { val_text(st.heap, args[0], false) }
+            Err(FErr(Trap(9, line, msg)))
+        }
+        "unreachable" => {
+            let msg = if args.is_empty() { String.from("this place cannot be reached") } else { val_text(st.heap, args[0], false) }
+            Err(FErr(Trap(9, line, msg)))
+        }
+        "exit" => {
+            let code = if args.is_empty() { 0 } else { match args[0] { VInt(n, _) => n, _ => 0 } }
+            Err(FErr(Exit(code)))
+        }
+        "Some" => {
+            if args.len() != 1 { return Err(FErr(Reject("E03", line, 0, "Some expects 1 argument"))) }
+            Ok(st.heap.mk_some(args[0]))
+        }
+        "Ok" => {
+            let v = if args.is_empty() { VUnit } else { args[0] }
+            Ok(st.heap.mk_ok(v))
+        }
+        "Err" => {
+            let v = if args.is_empty() { VUnit } else {
+                match args[0] {
+                    VStr(id, _) => st.heap.mk_error(st.heap.strs[id], "Other")
+                    other => other
+                }
+            }
+            Ok(st.heap.mk_err(v))
+        }
+        "Error" => {
+            let txt = if args.is_empty() { String.from("") } else { val_text(st.heap, args[0], false) }
+            let kind = if args.len() >= 2 { val_text(st.heap, args[1], false) } else { String.from("Other") }
+            Ok(st.heap.mk_error(txt, kind))
+        }
+        "Reverse" => {
+            if args.len() != 1 { return Err(FErr(Reject("E03", line, 0, "Reverse expects 1 argument"))) }
+            Ok(st.heap.mk_rev(args[0]))
+        }
+        "List" => Ok(st.heap.mk_list([], "any", "List"))
+        "Map" => Ok(st.heap.mk_map([], false))
+        "SortedMap" => Ok(st.heap.mk_map([], true))
+        "Set" => Ok(st.heap.mk_set([], false))
+        "SortedSet" => Ok(st.heap.mk_set([], true))
+        "Deque" => Ok(st.heap.mk_deque([]))
+        "MinHeap" => Ok(st.heap.mk_heap([], false))
+        "MaxHeap" => Ok(st.heap.mk_heap([], true))
+        "Pool" => Ok(st.heap.mk_pool())
+        "String" => {
+            let s = if args.is_empty() { String.from("") } else { val_text(st.heap, args[0], false) }
+            Ok(st.heap.mk_str(s, true))
+        }
+        "Rng" => {
+            let seed = if args.is_empty() { 0 } else { match args[0] { VInt(n, _) => n, _ => 0 } }
+            Ok(VRng(seed))
+        }
+        "re" => {
+            let pat = if args.is_empty() { String.from("") } else { val_text(st.heap, args[0], false) }
+            let ic = if args.len() >= 2 { match args[1] { VBool(b) => b, _ => false } } else { false }
+            Ok(st.heap.mk_regex(pat, ic))
+        }
+        "i8" | "i16" | "i32" | "int" | "u8" | "u16" | "u32" | "u64" => {
+            if args.len() != 1 { return Err(FErr(Reject("E03", line, 0, f"{name} expects 1 argument"))) }
+            lib_conv_int(st.heap, args[0], name, line)
+        }
+        "f16" | "bf16" | "f32" | "f64" => {
+            if args.len() != 1 { return Err(FErr(Reject("E03", line, 0, f"{name} expects 1 argument"))) }
+            lib_conv_flt(st.heap, args[0], name, line)
+        }
+        "char" => {
+            if args.len() != 1 { return Err(FErr(Reject("E03", line, 0, "char expects 1 argument"))) }
+            match args[0] {
+                VChar(c) => Ok(VChar(c))
+                VInt(n, _) => {
+                    if n < 0 || n >= 0x110000 || (n >= 0xD800 && n < 0xE000) {
+                        return Err(FErr(Trap(6, line, f"{n} is not a Unicode scalar value")))
+                    }
+                    Ok(VChar(n))
+                }
+                _ => Err(FErr(Reject("E03", line, 0, "cannot convert to char")))
+            }
+        }
+        "str" => {
+            let s = if args.is_empty() { String.from("") } else { val_text(st.heap, args[0], false) }
+            Ok(st.heap.mk_str(s, false))
+        }
+        "bool" => {
+            if args.len() != 1 { return Err(FErr(Reject("E03", line, 0, "bool expects 1 argument"))) }
+            match args[0] {
+                VBool(b) => Ok(VBool(b))
+                VInt(n, _) => Ok(VBool(n != 0))
+                _ => Err(FErr(Reject("E03", line, 0, "cannot convert to bool")))
+            }
+        }
+        _ => Err(FErr(Reject("E0201", line, 0, f"unknown function `{name}`")))
+    }
+}
+
+fn lib_conv_int(h: MHeap, v: MVal, t: str, line: int) -> MVal ! MFlow {
+    let n = match v {
+        VInt(x, _) => x
+        VChar(c) => c
+        VBool(b) => if b { 1 } else { 0 }
+        VFlt(x, _) => {
+            if x.is_nan() || x.is_infinite() {
+                return Err(FErr(Trap(6, line, f"cannot convert {x} to {t}")))
+            }
+            int(x.trunc())
+        }
+        _ => return Err(FErr(Reject("E03", line, 0, f"cannot convert {val_typeof(h, v)} to {t}")))
+    }
+    if !val_fits(n, t) {
+        return Err(FErr(Trap(6, line, f"{n} does not fit into {t}")))
+    }
+    Ok(VInt(n, val_int_tid(t)))
+}
+
+fn lib_conv_flt(h: MHeap, v: MVal, t: str, line: int) -> MVal ! MFlow {
+    let x = match v {
+        VFlt(f, _) => val_fround(f, t)
+        VInt(n, _) => val_int_to_float(n, t)
+        _ => return Err(FErr(Reject("E03", line, 0, f"cannot convert {val_typeof(h, v)} to {t}")))
+    }
+    Ok(VFlt(x, val_flt_tid(t)))
+}
+
+fn lib_module_call(mut h: MHeap, mod_name: str, fn_name: str, args: [MVal], line: int) -> MVal? ! MFlow {
+    if mod_name == "math" {
+        return Ok(Some(lib_math_call(fn_name, args, line)?))
+    }
+    if mod_name == "json" {
+        match fn_name {
+            "parse" => {
+                if args.is_empty() { return Err(FErr(Reject("E03", line, 0, "json.parse expects text"))) }
+                match js_parse(val_text(h, args[0], false)) {
+                    Ok(j) => {
+                        let jv = h.mk_json(j)
+                        return Ok(Some(h.mk_ok(jv)))
+                    }
+                    Err(e) => {
+                        let ev = h.mk_error(e.text, "Format")
+                        return Ok(Some(h.mk_err(ev)))
+                    }
+                }
+            }
+            "stringify" => {
+                if args.is_empty() { return Err(FErr(Reject("E03", line, 0, "json.stringify expects value"))) }
+                match js_of_val(h, args[0]) {
+                    Ok(j) => {
+                        let indent = if args.len() >= 2 { match args[1] { VInt(n, _) => n, _ => 0 } } else { 0 }
+                        let s = if indent > 0 { js_layout(j, indent) } else { js_dump(j) }
+                        return Ok(Some(h.mk_str(s, true)))
+                    }
+                    Err(e) => return Err(FErr(e))
+                }
+            }
+            _ => {}
+        }
+    }
+    if mod_name == "base64" {
+        match fn_name {
+            "encode" => {
+                if args.is_empty() { return Err(FErr(Reject("E03", line, 0, "base64.encode expects bytes"))) }
+                let bs = lib_as_bytes(h, args[0])
+                return Ok(Some(h.mk_str(base64.encode(bs), true)))
+            }
+            "decode" => {
+                if args.is_empty() { return Err(FErr(Reject("E03", line, 0, "base64.decode expects text"))) }
+                match base64.decode(val_text(h, args[0], false)) {
+                    Ok(bs) => {
+                        let bv = h.mk_bytes(bs)
+                        return Ok(Some(h.mk_ok(bv)))
+                    }
+                    Err(e) => {
+                        let ev = h.mk_error(e.text, "Format")
+                        return Ok(Some(h.mk_err(ev)))
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if mod_name == "hex" {
+        match fn_name {
+            "encode" => {
+                let bs = lib_as_bytes(h, args[0])
+                return Ok(Some(h.mk_str(hex.encode(bs), true)))
+            }
+            "decode" => {
+                match hex.decode(val_text(h, args[0], false)) {
+                    Ok(bs) => {
+                        let bv = h.mk_bytes(bs)
+                        return Ok(Some(h.mk_ok(bv)))
+                    }
+                    Err(e) => {
+                        let ev = h.mk_error(e.text, "Format")
+                        return Ok(Some(h.mk_err(ev)))
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if mod_name == "str" {
+        match fn_name {
+            "from_utf8" => {
+                let bs = lib_as_bytes(h, args[0])
+                match str.from_utf8(bs) {
+                    Ok(s) => {
+                        let sv = h.mk_str(s, false)
+                        return Ok(Some(h.mk_ok(sv)))
+                    }
+                    Err(e) => {
+                        let ev = h.mk_error(e.text, "Format")
+                        return Ok(Some(h.mk_err(ev)))
+                    }
+                }
+            }
+            "from_utf8_lossy" => {
+                let bs = lib_as_bytes(h, args[0])
+                return Ok(Some(h.mk_str(str.from_utf8_lossy(bs), false)))
+            }
+            _ => {}
+        }
+    }
+    if mod_name == "Duration" {
+        let n = if args.is_empty() { 0 } else { match args[0] { VInt(x, _) => x, _ => 0 } }
+        match fn_name {
+            "from_nanos" => return Ok(Some(VDur(n)))
+            "from_micros" => return Ok(Some(VDur(n * 1000)))
+            "from_millis" => return Ok(Some(VDur(n * 1000000)))
+            "from_secs" => return Ok(Some(VDur(n * 1000000000)))
+            "from_mins" => return Ok(Some(VDur(n * 60000000000)))
+            "from_hours" => return Ok(Some(VDur(n * 3600000000000)))
+            "from_days" => return Ok(Some(VDur(n * 86400000000000)))
+            _ => {}
+        }
+    }
+    if mod_name == "Tensor" {
+        match ten_static_call(mut h, fn_name, args, line) {
+            Ok(v) => return Ok(Some(v))
+            Err(e) => return Err(FErr(e))
+        }
+    }
+    if val_is_int_type(mod_name) {
+        return Ok(Some(lib_int_static(mut h, mod_name, fn_name, args, line)?))
+    }
+    if val_is_float_type(mod_name) {
+        return Ok(Some(lib_flt_static(mut h, mod_name, fn_name, args, line)?))
+    }
+    if mod_name == "Regex" && fn_name == "new" {
+        let pat = if args.is_empty() { String.from("") } else { val_text(h, args[0], false) }
+        let ic = if args.len() >= 2 { match args[1] { VBool(b) => b, _ => false } } else { false }
+        match Regex.new(pat, ignore_case: ic) {
+            Ok(_) => {
+                let rv = h.mk_regex(pat, ic)
+                return Ok(Some(h.mk_ok(rv)))
+            }
+            Err(e) => {
+                let ev = h.mk_error(e.text, "Format")
+                return Ok(Some(h.mk_err(ev)))
+            }
+        }
+    }
+    if mod_name == "fs" || mod_name == "net" || mod_name == "proc" || mod_name == "env" || mod_name == "http" {
+        return Err(FErr(Ask(line, f"module {mod_name} requires system rights not available in the model")))
+    }
+    Ok(None)
+}
+
+fn lib_as_bytes(h: MHeap, v: MVal) -> List<u8> {
+    match v {
+        VBytes(id) => h.bytes[id]
+        VStr(id, _) => h.strs[id].bytes().collect()
+        VList(id) => {
+            mut bs = List<u8>()
+            for x in h.lists[id].items { match x { VInt(n, _) => bs.push(u8.wrapping(n)), _ => {} } }
+            bs
+        }
+        _ => []
+    }
+}
+
+fn lib_int_static(mut h: MHeap, t: str, fn_name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    let tid = val_int_tid(t)
+    match fn_name {
+        "parse" => {
+            let s = val_text(h, args[0], false).trim().replace("_", "")
+            match int.parse(s) {
+                Ok(n) => {
+                    if val_fits(n, t) { Ok(h.mk_ok(VInt(n, tid))) }
+                    else {
+                        let ev = h.mk_error(f"{s} does not fit into {t}", "Format")
+                        Ok(h.mk_err(ev))
+                    }
+                }
+                Err(e) => {
+                    let ev = h.mk_error(e.text, "Format")
+                    Ok(h.mk_err(ev))
+                }
+            }
+        }
+        "wrapping" => {
+            let n = match args[0] { VInt(x, _) => x, _ => 0 }
+            Ok(VInt(val_wrap(n, t), tid))
+        }
+        "saturating" => {
+            let n = match args[0] {
+                VInt(x, _) => x
+                VFlt(f, _) => if f.is_nan() { 0 } else if f >= f64(val_hi(t)) { val_hi(t) } else if f <= f64(val_lo(t)) { val_lo(t) } else { int(f.trunc()) }
+                _ => 0
+            }
+            Ok(VInt(val_sat(n, t), tid))
+        }
+        "from_bits" => {
+            let n = match args[0] {
+                VInt(x, _) => x
+                VFlt(f, _) => if t == "u32" || t == "i32" { int(u32.from_bits(f32(f))) } else { int(u64.from_bits(f)) }
+                _ => 0
+            }
+            Ok(VInt(val_wrap(n, t), tid))
+        }
+        _ => Err(FErr(Reject("E02", line, 0, f"{t} has no function {fn_name}")))
+    }
+}
+
+fn lib_flt_static(mut h: MHeap, t: str, fn_name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    let tid = val_flt_tid(t)
+    match fn_name {
+        "parse" => {
+            let s = val_text(h, args[0], false).trim().replace("_", "")
+            match f64.parse(s) {
+                Ok(f) => Ok(h.mk_ok(VFlt(val_fround(f, t), tid)))
+                Err(e) => {
+                    let ev = h.mk_error(e.text, "Format")
+                    Ok(h.mk_err(ev))
+                }
+            }
+        }
+        "from_bits" => {
+            let n = match args[0] { VInt(x, _) => x, _ => 0 }
+            let f = if t == "f32" { f64(f32.from_bits(u32.wrapping(n))) } else { f64.from_bits(u64.wrapping(n)) }
+            Ok(VFlt(f, tid))
+        }
+        _ => Err(FErr(Reject("E02", line, 0, f"{t} has no function {fn_name}")))
+    }
+}
+
+fn lib_math_call(fn_name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    let x = if args.is_empty() { 0.0 } else { val_as_f64(args[0]) }
+    let ftid = if !args.is_empty() { match args[0] { VFlt(_, ft) => ft, _ => FTID_F64 } } else { FTID_F64 }
+    let t = val_flt_tname(ftid)
+    let r = match fn_name {
+        "sqrt" => x.sqrt()
+        "rsqrt" => 1.0 / x.sqrt()
+        "cbrt" => x.cbrt()
+        "exp" => x.exp()
+        "exp2" => x.exp2()
+        "ln" => x.ln()
+        "log2" => x.log2()
+        "log10" => x.log10()
+        "sin" => x.sin()
+        "cos" => x.cos()
+        "tan" => x.tan()
+        "asin" => x.asin()
+        "acos" => x.acos()
+        "atan" => x.atan()
+        "sinh" => x.sinh()
+        "cosh" => x.cosh()
+        "tanh" => x.tanh()
+        "floor" => x.floor()
+        "ceil" => x.ceil()
+        "trunc" => x.trunc()
+        "round" => x.round()
+        "round_ties_even" => x.round_ties_even()
+        "abs" => x.abs()
+        "signum" => x.signum()
+        "atan2" => x.atan2(val_as_f64(args[1]))
+        "hypot" => x.hypot(val_as_f64(args[1]))
+        "pow" => x.pow(val_as_f64(args[1]))
+        "copysign" => x.copysign(val_as_f64(args[1]))
+        "min" => x.min(val_as_f64(args[1]))
+        "max" => x.max(val_as_f64(args[1]))
+        "sigmoid" => 1.0 / (1.0 + (-x).exp())
+        "to_radians" => x.to_radians()
+        "to_degrees" => x.to_degrees()
+        _ => return Err(FErr(Reject("E02", line, 0, f"math has no function {fn_name}")))
+    }
+    Ok(VFlt(val_fround(r, t), ftid))
+}
+
+fn lib_method_val(mut h: MHeap, recv: MVal, name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    match recv {
+        VInt(n, tid) => lib_int_method(mut h, n, tid, name, args, line)
+        VFlt(x, tid) => lib_flt_method(mut h, x, tid, name, args, line)
+        VChar(c) => lib_char_method(mut h, c, name, args, line)
+        VStr(id, _) => lib_str_method(mut h, id, name, args, line)
+        VBytes(id) => lib_bytes_method(mut h, id, name, args, line)
+        VList(id) => lib_list_method(mut h, h.lists[id].items, h.lists[id].elem_t, h.lists[id].kind, name, args, line)
+        VMap(id) => lib_map_method(mut h, id, name, args, line)
+        VSet(id) => lib_set_method(mut h, id, name, args, line)
+        VDeque(id) => lib_deque_method(mut h, id, name, args, line)
+        VHeap(id) => lib_heap_method(mut h, id, name, args, line)
+        VRange(id) => lib_range_method(mut h, id, name, args, line)
+        VOpt(some, id) => lib_opt_method(mut h, some, id, name, args, line)
+        VRes(ok, id) => lib_res_method(mut h, ok, id, name, args, line)
+        VError(id) => lib_err_method(mut h, id, name, args, line)
+        VDur(ns) => lib_dur_method(mut h, ns, name, args, line)
+        VJson(id) => {
+            match js_method(mut h, id, name, args, line) {
+                Ok(v) => Ok(v)
+                Err(e) => Err(FErr(e))
+            }
+        }
+        VTensor(id) => {
+            match ten_method(mut h, id, name, args, line) {
+                Ok(v) => Ok(v)
+                Err(e) => Err(FErr(e))
+            }
+        }
+        VRegex(id) => lib_regex_method(mut h, id, name, args, line)
+        VOrd(o) => lib_ord_method(o, name, args, line)
+        VIter(id) => lib_list_method(mut h, h.iters[id], "any", "run", name, args, line)
+        _ => {
+            if name == "to_string" { return Ok(h.mk_str(val_text(h, recv, false), true)) }
+            if name == "copy" { return Ok(recv) }
+            Err(FErr(Reject("E02", line, 0, f"{val_typeof(h, recv)} has no method `{name}`")))
+        }
+    }
+}
+
+fn lib_int_method(mut h: MHeap, n: int, tid: int, name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    let other = if args.is_empty() { 0 } else { match args[0] { VInt(x, _) => x, _ => 0 } }
+    match name {
+        "abs" => Ok(VInt(n.abs(), tid))
+        "min" => Ok(VInt(n.min(other), tid))
+        "max" => Ok(VInt(n.max(other), tid))
+        "clamp" => {
+            let hi = match args[1] { VInt(x, _) => x, _ => 0 }
+            Ok(VInt(n.clamp(other, hi), tid))
+        }
+        "sign" => Ok(VInt(n.sign(), tid))
+        "pow" => Ok(VInt(n.pow(other), tid))
+        "div_floor" => Ok(VInt(n.div_floor(other), tid))
+        "div_ceil" => Ok(VInt(n.div_ceil(other), tid))
+        "mod_floor" => Ok(VInt(n.mod_floor(other), tid))
+        "rem_euclid" => Ok(VInt(n.rem_euclid(other), tid))
+        "gcd" => Ok(VInt(n.gcd(other), tid))
+        "abs_diff" => Ok(VInt((n - other).abs(), tid))
+        "count_ones" => {
+            let bits = match tid { 1 | 5 => 8, 2 | 6 => 16, 3 | 7 => 32, _ => 64 }
+            let m = if bits == 64 { u64.wrapping(n) } else { u64.wrapping(n) & ((u64(1) << bits) - 1) }
+            Ok(VInt(m.count_ones(), TID_INT))
+        }
+        "leading_zeros" => Ok(VInt(n.leading_zeros(), TID_INT))
+        "trailing_zeros" => Ok(VInt(n.trailing_zeros(), TID_INT))
+        "ilog2" => Ok(VInt(n.ilog2(), TID_INT))
+        "is_power_of_two" => Ok(VBool(n.is_power_of_two()))
+        "next_power_of_two" => Ok(VInt(n.next_power_of_two(), tid))
+        "to_string" => Ok(h.mk_str(f"{n}", true))
+        "copy" => Ok(VInt(n, tid))
+        _ => Err(FErr(Reject("E02", line, 0, f"{val_int_tname(tid)} has no method `{name}`")))
+    }
+}
+
+fn lib_flt_method(mut h: MHeap, x: f64, tid: int, name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    let t = val_flt_tname(tid)
+    match name {
+        "is_nan" => Ok(VBool(x.is_nan()))
+        "is_finite" => Ok(VBool(x.is_finite()))
+        "is_infinite" => Ok(VBool(x.is_infinite()))
+        "to_string" => Ok(h.mk_str(val_float_text(x, t), true))
+        "copy" => Ok(VFlt(x, tid))
+        "clamp" => {
+            let lo = val_as_f64(args[0])
+            let hi = val_as_f64(args[1])
+            Ok(VFlt(val_fround(x.clamp(lo, hi), t), tid))
+        }
+        "fract" => Ok(VFlt(val_fround(x.fract(), t), tid))
+        _ => lib_math_call(name, [VFlt(x, tid)], line)
+    }
+}
+
+fn lib_char_method(mut h: MHeap, c: int, name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    let ch = char(c)
+    match name {
+        "is_digit" => Ok(VBool(ch.is_digit()))
+        "is_alphabetic" => Ok(VBool(ch.is_alphabetic()))
+        "is_alphanumeric" => Ok(VBool(ch.is_alphanumeric()))
+        "is_whitespace" => Ok(VBool(ch.is_whitespace()))
+        "is_punctuation" => Ok(VBool(ch.is_punctuation()))
+        "is_uppercase" => Ok(VBool(ch.is_uppercase()))
+        "is_lowercase" => Ok(VBool(ch.is_lowercase()))
+        "to_uppercase" => Ok(VChar(int(ch.to_uppercase())))
+        "to_lowercase" => Ok(VChar(int(ch.to_lowercase())))
+        "len_utf8" => Ok(VInt(ch.len_utf8(), TID_INT))
+        "to_digit" => {
+            let radix = if args.is_empty() { 10 } else { match args[0] { VInt(r, _) => r, _ => 10 } }
+            match ch.to_digit(radix) {
+                Some(d) => Ok(h.mk_some(VInt(d, TID_INT)))
+                None => Ok(h.mk_none())
+            }
+        }
+        "to_string" => {
+            mut s = ""
+            s.push(ch)
+            Ok(h.mk_str(s, true))
+        }
+        "copy" => Ok(VChar(c))
+        _ => Err(FErr(Reject("E02", line, 0, f"char has no method `{name}`")))
+    }
+}
+
+fn lib_str_method(mut h: MHeap, sid: int, name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    let s = h.strs[sid]
+    match name {
+        "len" => Ok(VInt(s.len(), TID_INT))
+        "is_empty" => Ok(VBool(s.is_empty()))
+        "trim" => Ok(h.mk_str(s.trim(), false))
+        "trim_start" => Ok(h.mk_str(s.trim_start(), false))
+        "trim_end" => Ok(h.mk_str(s.trim_end(), false))
+        "to_uppercase" => Ok(h.mk_str(s.to_uppercase(), true))
+        "to_lowercase" => Ok(h.mk_str(s.to_lowercase(), true))
+        "contains" => Ok(VBool(s.contains(val_text(h, args[0], false))))
+        "starts_with" => Ok(VBool(s.starts_with(val_text(h, args[0], false))))
+        "ends_with" => Ok(VBool(s.ends_with(val_text(h, args[0], false))))
+        "strip_prefix" => {
+            match s.strip_prefix(val_text(h, args[0], false)) {
+                Some(r) => {
+                    let sv = h.mk_str(r, false)
+                    Ok(h.mk_some(sv))
+                }
+                None => Ok(h.mk_none())
+            }
+        }
+        "strip_suffix" => {
+            match s.strip_suffix(val_text(h, args[0], false)) {
+                Some(r) => {
+                    let sv = h.mk_str(r, false)
+                    Ok(h.mk_some(sv))
+                }
+                None => Ok(h.mk_none())
+            }
+        }
+        "find" => {
+            match s.find(val_text(h, args[0], false)) {
+                Some(i) => Ok(h.mk_some(VInt(i, TID_INT)))
+                None => Ok(h.mk_none())
+            }
+        }
+        "rfind" => {
+            match s.rfind(val_text(h, args[0], false)) {
+                Some(i) => Ok(h.mk_some(VInt(i, TID_INT)))
+                None => Ok(h.mk_none())
+            }
+        }
+        "replace" => Ok(h.mk_str(s.replace(val_text(h, args[0], false), val_text(h, args[1], false)), true))
+        "repeat" => {
+            let n = match args[0] { VInt(k, _) => k, _ => 0 }
+            if n < 0 { return Err(FErr(Trap(13, line, "negative repeat count"))) }
+            Ok(h.mk_str(s.repeat(n), true))
+        }
+        "byte_at" => {
+            let i = match args[0] { VInt(k, _) => k, _ => 0 }
+            if i < 0 || i >= s.len() { return Err(FErr(Trap(1, line, f"index {i} outside 0..{s.len()}"))) }
+            Ok(VInt(int(s.byte_at(i)), TID_U8))
+        }
+        "bytes" => Ok(h.mk_bytes(s.bytes().collect()))
+        "chars" => {
+            mut out = List<MVal>()
+            for c in s.chars() { out.push(VChar(int(c))) }
+            Ok(h.mk_iter(out))
+        }
+        "lines" => {
+            mut out = List<MVal>()
+            for l in s.lines() { out.push(h.mk_str(l, false)) }
+            Ok(h.mk_iter(out))
+        }
+        "split" => {
+            let sep = val_text(h, args[0], false)
+            mut out = List<MVal>()
+            for p in s.split(sep) { out.push(h.mk_str(p, false)) }
+            Ok(h.mk_iter(out))
+        }
+        "split_whitespace" => {
+            mut out = List<MVal>()
+            for p in s.split_whitespace() { out.push(h.mk_str(p, false)) }
+            Ok(h.mk_iter(out))
+        }
+        "split_once" => {
+            match s.split_once(val_text(h, args[0], false)) {
+                Some((a, b)) => {
+                    let av = h.mk_str(a, false)
+                    let bv = h.mk_str(b, false)
+                    let tv = h.mk_tup([av, bv])
+                    Ok(h.mk_some(tv))
+                }
+                None => Ok(h.mk_none())
+            }
+        }
+        "rsplit_once" => {
+            match s.rsplit_once(val_text(h, args[0], false)) {
+                Some((a, b)) => {
+                    let av = h.mk_str(a, false)
+                    let bv = h.mk_str(b, false)
+                    let tv = h.mk_tup([av, bv])
+                    Ok(h.mk_some(tv))
+                }
+                None => Ok(h.mk_none())
+            }
+        }
+        "slice" => {
+            let a = if args.is_empty() { 0 } else { match args[0] { VInt(k, _) => k, _ => 0 } }
+            let b = if args.len() >= 2 { match args[1] { VInt(k, _) => k, _ => s.len() } } else { s.len() }
+            Ok(h.mk_str(s.slice(a, b), false))
+        }
+        "to_string" => Ok(h.mk_str(s, true))
+        "copy" => Ok(h.mk_str(s, true))
+        _ => Err(FErr(Reject("E02", line, 0, f"str has no method `{name}`")))
+    }
+}
+
+fn lib_bytes_method(mut h: MHeap, bid: int, name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    let _ = args
+    let bs = h.bytes[bid]
+    match name {
+        "len" => Ok(VInt(bs.len(), TID_INT))
+        "is_empty" => Ok(VBool(bs.is_empty()))
+        "first" => if bs.is_empty() { Ok(h.mk_none()) } else { Ok(h.mk_some(VInt(int(bs[0]), TID_U8))) }
+        "last" => if bs.is_empty() { Ok(h.mk_none()) } else { Ok(h.mk_some(VInt(int(bs[^1]), TID_U8))) }
+        "copy" => Ok(h.mk_bytes(bs))
+        _ => Err(FErr(Reject("E02", line, 0, f"[u8] has no method `{name}`")))
+    }
+}
+
+fn lib_list_method(mut h: MHeap, xs: [MVal], et: str, kind: String, name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    match name {
+        "len" => Ok(VInt(xs.len(), TID_INT))
+        "is_empty" => Ok(VBool(xs.is_empty()))
+        "first" => if xs.is_empty() { Ok(h.mk_none()) } else { Ok(h.mk_some(xs[0])) }
+        "last" => if xs.is_empty() { Ok(h.mk_none()) } else { Ok(h.mk_some(xs[^1])) }
+        "get" => {
+            let i = match args[0] { VInt(k, _) => k, _ => -1 }
+            if i >= 0 && i < xs.len() { Ok(h.mk_some(xs[i])) } else { Ok(h.mk_none()) }
+        }
+        "contains" => {
+            for x in xs { if val_equal(h, x, args[0]) { return Ok(VBool(true)) } }
+            Ok(VBool(false))
+        }
+        "collect" | "to_list" => Ok(h.mk_list(xs, et, "List"))
+        "rev" => {
+            mut out = List<MVal>()
+            mut i = xs.len() - 1
+            while i >= 0 { out.push(xs[i]); i -= 1 }
+            Ok(h.mk_iter(out))
+        }
+        "enumerate" => {
+            mut out = List<MVal>()
+            for i in 0..xs.len() { out.push(h.mk_tup([VInt(i, TID_INT), xs[i]])) }
+            Ok(h.mk_iter(out))
+        }
+        "take" => {
+            let n = match args[0] { VInt(k, _) => k.max(0).min(xs.len()), _ => 0 }
+            Ok(h.mk_iter(xs[0..n]))
+        }
+        "skip" => {
+            let n = match args[0] { VInt(k, _) => k.max(0).min(xs.len()), _ => 0 }
+            Ok(h.mk_iter(xs[n..]))
+        }
+        "join" => {
+            let sep = if args.is_empty() { String.from("") } else { val_text(h, args[0], false) }
+            mut ps = List<String>()
+            for x in xs { ps.push(val_text(h, x, false)) }
+            Ok(h.mk_str(ps.join(sep), true))
+        }
+        "sum" => {
+            if xs.is_empty() { return Ok(VInt(0, TID_INT)) }
+            mut is_flt = false
+            for x in xs { match x { VFlt(_, _) => { is_flt = true; break }, _ => {} } }
+            if is_flt {
+                mut s = 0.0
+                for x in xs { s += val_as_f64(x) }
+                Ok(VFlt(s, FTID_F64))
+            } else {
+                mut s = 0
+                for x in xs { match x { VInt(k, _) => s += k, _ => {} } }
+                Ok(VInt(s, TID_INT))
+            }
+        }
+        "min" => {
+            if xs.is_empty() { return Ok(h.mk_none()) }
+            mut best = xs[0]
+            for x in xs {
+                match val_compare(h, x, best, false) {
+                    Some(c) => if c < 0 { best = x }
+                    None => {}
+                }
+            }
+            Ok(h.mk_some(best))
+        }
+        "max" => {
+            if xs.is_empty() { return Ok(h.mk_none()) }
+            mut best = xs[0]
+            for x in xs {
+                match val_compare(h, x, best, false) {
+                    Some(c) => if c > 0 { best = x }
+                    None => {}
+                }
+            }
+            Ok(h.mk_some(best))
+        }
+        "count" => Ok(VInt(xs.len(), TID_INT))
+        "sorted" => {
+            let out = val_sort_vals(h, xs)
+            Ok(h.mk_list(out, et, "List"))
+        }
+        "is_sorted" => {
+            for i in 1..xs.len() {
+                if (val_compare(h, xs[i - 1], xs[i], true) ?? 0) > 0 { return Ok(VBool(false)) }
+            }
+            Ok(VBool(true))
+        }
+        "split_at" => {
+            let i = match args[0] { VInt(k, _) => k, _ => 0 }
+            if i < 0 || i > xs.len() { return Err(FErr(Trap(10, line, f"split_at {i} outside 0..{xs.len()}"))) }
+            let left = h.mk_list(xs[0..i], et, "run")
+            let right = h.mk_list(xs[i..], et, "run")
+            Ok(h.mk_tup([left, right]))
+        }
+        "copy" => Ok(h.mk_list(xs, et, kind))
+        _ => Err(FErr(Reject("E02", line, 0, f"list has no method `{name}`")))
+    }
+}
+
+fn lib_map_method(mut h: MHeap, mid: int, name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    let ps = h.maps[mid].pairs
+    let sorted = h.maps[mid].sorted
+    match name {
+        "len" => Ok(VInt(ps.len(), TID_INT))
+        "is_empty" => Ok(VBool(ps.is_empty()))
+        "contains" => {
+            for (k, _) in ps { if val_equal(h, k, args[0]) { return Ok(VBool(true)) } }
+            Ok(VBool(false))
+        }
+        "get" => {
+            for (k, v) in ps { if val_equal(h, k, args[0]) { return Ok(h.mk_some(v)) } }
+            Ok(h.mk_none())
+        }
+        "keys" => {
+            mut out = List<MVal>()
+            for (k, _) in ps { out.push(k) }
+            Ok(h.mk_iter(out))
+        }
+        "values" => {
+            mut out = List<MVal>()
+            for (_, v) in ps { out.push(v) }
+            Ok(h.mk_iter(out))
+        }
+        "copy" => Ok(h.mk_map(ps, sorted))
+        _ => Err(FErr(Reject("E02", line, 0, f"Map has no method `{name}`")))
+    }
+}
+
+fn lib_set_method(mut h: MHeap, sid: int, name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    let xs = h.sets[sid].items
+    let sorted = h.sets[sid].sorted
+    match name {
+        "len" => Ok(VInt(xs.len(), TID_INT))
+        "is_empty" => Ok(VBool(xs.is_empty()))
+        "contains" => {
+            for x in xs { if val_equal(h, x, args[0]) { return Ok(VBool(true)) } }
+            Ok(VBool(false))
+        }
+        "copy" => Ok(h.mk_set(xs, sorted))
+        _ => Err(FErr(Reject("E02", line, 0, f"Set has no method `{name}`")))
+    }
+}
+
+fn lib_deque_method(mut h: MHeap, did: int, name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    let xs = h.deques[did]
+    match name {
+        "len" => Ok(VInt(xs.len(), TID_INT))
+        "is_empty" => Ok(VBool(xs.is_empty()))
+        "front" => if xs.is_empty() { Ok(h.mk_none()) } else { Ok(h.mk_some(xs[0])) }
+        "back" => if xs.is_empty() { Ok(h.mk_none()) } else { Ok(h.mk_some(xs[^1])) }
+        "get" => {
+            let i = match args[0] { VInt(k, _) => k, _ => -1 }
+            if i >= 0 && i < xs.len() { Ok(h.mk_some(xs[i])) } else { Ok(h.mk_none()) }
+        }
+        "copy" => Ok(h.mk_deque(xs))
+        _ => Err(FErr(Reject("E02", line, 0, f"Deque has no method `{name}`")))
+    }
+}
+
+fn lib_heap_method(mut h: MHeap, hid: int, name: str, _args: [MVal], line: int) -> MVal ! MFlow {
+    let xs = h.heaps[hid].items
+    let is_max = h.heaps[hid].is_max
+    match name {
+        "len" => Ok(VInt(xs.len(), TID_INT))
+        "is_empty" => Ok(VBool(xs.is_empty()))
+        "peek" => {
+            if xs.is_empty() { return Ok(h.mk_none()) }
+            mut best = xs[0]
+            for x in xs {
+                let c = val_compare(h, x, best, true) ?? 0
+                if (is_max && c > 0) || (!is_max && c < 0) { best = x }
+            }
+            Ok(h.mk_some(best))
+        }
+        "copy" => Ok(h.mk_heap(xs, is_max))
+        _ => Err(FErr(Reject("E02", line, 0, f"Heap has no method `{name}`")))
+    }
+}
+
+fn lib_range_method(mut h: MHeap, rid: int, name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    let r = h.ranges[rid]
+    match name {
+        "contains" => {
+            let x = match args[0] { VInt(k, _) => k, _ => return Ok(VBool(false)) }
+            let lo_ok = match r.a { Some(lo) => x >= lo, None => true }
+            let hi_ok = match r.b { Some(hi) => if r.incl { x <= hi } else { x < hi }, None => true }
+            Ok(VBool(lo_ok && hi_ok))
+        }
+        "rev" => {
+            let xs = lib_expand_range(r.a, r.b, r.incl)
+            mut out = List<MVal>()
+            mut i = xs.len() - 1
+            while i >= 0 { out.push(VInt(xs[i], TID_INT)); i -= 1 }
+            Ok(h.mk_iter(out))
+        }
+        "collect" => {
+            mut out = List<MVal>()
+            for x in lib_expand_range(r.a, r.b, r.incl) { out.push(VInt(x, TID_INT)) }
+            Ok(h.mk_list(out, "int", "List"))
+        }
+        _ => Err(FErr(Reject("E02", line, 0, f"Range has no method `{name}`")))
+    }
+}
+
+fn lib_expand_range(a: int?, b: int?, incl: bool) -> List<int> {
+    let lo = a ?? 0
+    let Some(hi_raw) = b else { return [] }
+    let hi = if incl { hi_raw + 1 } else { hi_raw }
+    mut out = List<int>()
+    mut i = lo
+    while i < hi {
+        out.push(i)
+        i += 1
+    }
+    out
+}
+
+fn lib_opt_method(mut h: MHeap, some: bool, id: int, name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    match name {
+        "is_some" => Ok(VBool(some))
+        "is_none" => Ok(VBool(!some))
+        "unwrap" => {
+            if some { Ok(val_unwrap(h, id)) }
+            else { Err(FErr(Trap(15, line, "called unwrap on None"))) }
+        }
+        "expect" => {
+            if some { Ok(val_unwrap(h, id)) }
+            else { Err(FErr(Trap(15, line, val_text(h, args[0], false)))) }
+        }
+        "ok_or" => {
+            if some { Ok(h.mk_ok(val_unwrap(h, id))) }
+            else { Ok(h.mk_err(args[0])) }
+        }
+        _ => Err(FErr(Reject("E02", line, 0, f"Option has no method `{name}`")))
+    }
+}
+
+fn lib_res_method(mut h: MHeap, ok: bool, id: int, name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    match name {
+        "is_ok" => Ok(VBool(ok))
+        "is_err" => Ok(VBool(!ok))
+        "unwrap" => {
+            if ok { Ok(val_unwrap(h, id)) }
+            else { Err(FErr(Trap(15, line, "called unwrap on Err: " + val_text(h, val_unwrap(h, id), false)))) }
+        }
+        "expect" => {
+            if ok { Ok(val_unwrap(h, id)) }
+            else { Err(FErr(Trap(15, line, val_text(h, args[0], false)))) }
+        }
+        "ok" => if ok { Ok(h.mk_some(val_unwrap(h, id))) } else { Ok(h.mk_none()) }
+        "err" => if !ok { Ok(h.mk_some(val_unwrap(h, id))) } else { Ok(h.mk_none()) }
+        "context" => {
+            if ok { Ok(VRes(true, id)) }
+            else {
+                let p = val_text(h, args[0], false)
+                let msg = val_text(h, val_unwrap(h, id), false)
+                let ev = h.mk_error(f"{p}: {msg}", "Other")
+                Ok(h.mk_err(ev))
+            }
+        }
+        "ignore" => Ok(VUnit)
+        _ => Err(FErr(Reject("E02", line, 0, f"Result has no method `{name}`")))
+    }
+}
+
+fn lib_err_method(mut h: MHeap, eid: int, name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    let txt = h.errors[eid].text
+    let kind = h.errors[eid].kind
+    match name {
+        "context" => Ok(h.mk_error(f"{val_text(h, args[0], false)}: {txt}", kind))
+        "to_string" => Ok(h.mk_str(txt, true))
+        _ => Err(FErr(Reject("E02", line, 0, f"Error has no method `{name}`")))
+    }
+}
+
+fn lib_dur_method(mut h: MHeap, ns: int, name: str, _args: [MVal], line: int) -> MVal ! MFlow {
+    match name {
+        "as_nanos" => Ok(VInt(ns, TID_INT))
+        "as_micros" => Ok(VInt(ns / 1000, TID_INT))
+        "as_millis" => Ok(VInt(ns / 1000000, TID_INT))
+        "as_secs" => Ok(VFlt(f64(ns) / 1e9, FTID_F64))
+        "to_string" => Ok(h.mk_str(val_fmt_duration(ns), true))
+        _ => Err(FErr(Reject("E02", line, 0, f"Duration has no method `{name}`")))
+    }
+}
+
+fn lib_regex_method(mut h: MHeap, rid: int, name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    let pat = h.regexes[rid].pat
+    let ic = h.regexes[rid].ignore_case
+    let rx = match Regex.new(pat, ignore_case: ic) {
+        Ok(r) => r
+        Err(e) => return Err(FErr(Trap(16, line, e.text)))
+    }
+    let text = if args.is_empty() { String.from("") } else { val_text(h, args[0], false) }
+    match name {
+        "is_match" => Ok(VBool(rx.is_match(text)))
+        "find" => {
+            match rx.find(text) {
+                Some(m) => {
+                    mut gs = List<MVal>()
+                    for g in m.groups {
+                        match g {
+                            Some(s) => {
+                                let sv = h.mk_str(s, false)
+                                gs.push(h.mk_some(sv))
+                            }
+                            None => gs.push(h.mk_none())
+                        }
+                    }
+                    let tv = h.mk_str(m.text, false)
+                    let gv = h.mk_list(gs, "str?", "List")
+                    let mv = h.mk_struct("Match", [
+                        (String.from("start"), VInt(m.start, TID_INT)),
+                        (String.from("end"), VInt(m.end, TID_INT)),
+                        (String.from("text"), tv),
+                        (String.from("groups"), gv),
+                    ])
+                    Ok(h.mk_some(mv))
+                }
+                None => Ok(h.mk_none())
+            }
+        }
+        "find_all" => {
+            mut out = List<MVal>()
+            for m in rx.find_all(text) {
+                mut gs = List<MVal>()
+                for g in m.groups {
+                    match g {
+                        Some(s) => {
+                            let sv = h.mk_str(s, false)
+                            gs.push(h.mk_some(sv))
+                        }
+                        None => gs.push(h.mk_none())
+                    }
+                }
+                let tv = h.mk_str(m.text, false)
+                let gv = h.mk_list(gs, "str?", "List")
+                out.push(h.mk_struct("Match", [
+                    (String.from("start"), VInt(m.start, TID_INT)),
+                    (String.from("end"), VInt(m.end, TID_INT)),
+                    (String.from("text"), tv),
+                    (String.from("groups"), gv),
+                ]))
+            }
+            Ok(h.mk_list(out, "Match", "List"))
+        }
+        "replace_all" => Ok(h.mk_str(rx.replace_all(text, val_text(h, args[1], false)), true))
+        "split" => {
+            mut out = List<MVal>()
+            for p in rx.split(text) { out.push(h.mk_str(p, false)) }
+            Ok(h.mk_list(out, "str", "List"))
+        }
+        _ => Err(FErr(Reject("E02", line, 0, f"Regex has no method `{name}`")))
+    }
+}
+
+fn lib_ord_method(o: int, name: str, args: [MVal], line: int) -> MVal ! MFlow {
+    match name {
+        "reverse" => Ok(VOrd(-o))
+        "then" => {
+            if o != 0 { Ok(VOrd(o)) }
+            else { Ok(args[0]) }
+        }
+        _ => Err(FErr(Reject("E02", line, 0, f"Ordering has no method `{name}`")))
+    }
+}

@@ -30,10 +30,20 @@ fn GO_FIX() -> int { return 6 }
 fn GO_ASM() -> int { return 7 }
 fn GO_IR() -> int { return 8 }
 fn GO_KERNEL() -> int { return 9 }
+fn GO_PROVE() -> int { return 10 }
+fn GO_RIGHTS() -> int { return 11 }
+fn GO_AUDIT() -> int { return 12 }
+fn GO_CONTRACTS() -> int { return 13 }
+
+fn SF_CONTRACTS() -> int { return 1 }
+fn SF_NO_CACHE() -> int { return 2 }
+fn SF_SANDBOX() -> int { return 4 }
+fn SF_RIGHTS_FILE() -> int { return 8 }
 
 struct Rush {
     cmd: int,
     interp: bool, nogpu: bool, json: bool, time: bool, all: bool, debug: bool, show: bool, only: bool, copies: bool, trace: bool, unproved: bool, // only: `fmt --check`
+    safety: int,                                // bitmask SF_*
     inner: int,                                 // about the library: 1 = check it, 2 = write its constants, 4 = write its tables, 8 = read its texts anew
     proofs: int,                                // 1 = what is proved is not tested, 2 = it is tested and a failure says so
     level: int, verify: bool, steps: int, jobs: int, threads: int, cases: int, seed: int,
@@ -47,11 +57,57 @@ struct Rush {
     bad: int                                    // argument that nobody understands, -1 = none
 }
 
+// rush pack lz4|lzfse IN OUT   compress an embedded blob with macOS libcompression into RSHZ0001
+fn rush_pack() -> int {
+    mut algo = 0
+    if io_argc() == 4 {
+        let kind = io_arg(1)
+        if same_str(kind, "lz4") { algo = 256 }
+        else if same_str(kind, "lzfse") { algo = 2049 }
+    }
+    if algo == 0 {
+        mut e = bytes_new(64)
+        put_str(e, "usage: rush pack lz4|lzfse IN OUT") ; put(e, 10)
+        write_out(2, e)
+        return 2
+    }
+    let in_path = io_arg(2)
+    let fd = io_open(in_path, 0)
+    if fd < 0 {
+        mut e = bytes_new(128)
+        put_str(e, "rush pack: cannot open ") ; put_str(e, in_path) ; put(e, 10)
+        write_out(2, e)
+        return 1
+    }
+    mut raw = bytes_new(65536)
+    while true {
+        bytes_room(raw, 65536)
+        let n = io_read(fd, raw.d, raw.n, 65536)
+        if n <= 0 { break }
+        raw.n += n
+    }
+    io_close(fd)
+    mut h = host_new()
+    mut out = bytes_new(raw.n + 65536)
+    back_pack(h, algo, raw, out)
+    mut out_path = bytes_new(128)
+    put_str(out_path, io_arg(3))
+    let rc = file_write(h, out_path, out, 0)
+    if rc != 0 {
+        mut e = bytes_new(128)
+        put_str(e, "rush pack: cannot write ") ; put_str(e, io_arg(3)) ; put(e, 10)
+        write_out(2, e)
+        return 1
+    }
+    return 0
+}
+
 fn main() -> int {
     // rush mcp, rush allow, and the processes that the server starts (mcpmain.r)
     let served = mcp_started()
     if served >= 0 { return served }
-    mut r = Rush { cmd: GO_NONE(), interp: false, nogpu: false, json: false, time: false, all: false, debug: false, show: false, only: false, copies: false, trace: false, unproved: false, inner: 0, proofs: 0, level: 1, verify: false,
+    if io_argc() > 0 && same_str(io_arg(0), "pack") { return rush_pack() }
+    mut r = Rush { cmd: GO_NONE(), interp: false, nogpu: false, json: false, time: false, all: false, debug: false, show: false, only: false, copies: false, trace: false, unproved: false, safety: 0, inner: 0, proofs: 0, level: 1, verify: false,
                    steps: 1 << 62, jobs: 4, threads: 0, cases: 256, seed: 0 - 1, std: 0 - 1, out: 0 - 1, code: 0 - 1, input: false, files: ints_new(16), rest: io_argc(),
                    allow: ints_new(8), bare: false, target: KT_METAL(), bad: 0 - 1 }
     if !rush_options(r) { return rush_usage(r) }
@@ -69,15 +125,30 @@ fn main() -> int {
     if r.seed >= 0 { j.seed = str_number(io_arg(r.seed)) }
     if r.cmd == GO_FMT() { return rush_fmt(r, j) }
     if !job_library(j, arg_bytes(r.std), r.inner != 0 || r.all || j.target != 0) { return job_refused(j) }
-    if (r.inner & 4) != 0 { return library_tables(j) }
-    if (r.inner & 2) != 0 { return library_values(j) }
+    if (r.inner & 4) != 0 { return library_tables(r, j) }
+    if (r.inner & 2) != 0 { return library_values(r, j) }
     if (r.inner & 1) != 0 { return library_check(r, j) }
+    if r.cmd == GO_CONTRACTS() {
+        if r.files.n < 1 || !same_str(io_arg(r.files.d[0]), "lock") {
+            mut ce = bytes_new(64)
+            put_str(ce, "usage: rush contracts lock [FILE]") ; put(ce, 10)
+            write_out(2, ce)
+            return 2
+        }
+        mut cfiles = ints_new(8)
+        for ci in irange(1, r.files.n) { ints_push(cfiles, r.files.d[ci]) }
+        r.files = cfiles
+    }
     if !rush_program(r, j) { return job_refused(j) }
     job_step(j, "read")
     if r.cmd == GO_RUN() { return rush_run(r, j) }
     if r.cmd == GO_CHECK() { return rush_check(r, j) }
     if r.cmd == GO_TEST() { return rush_test(r, j) }
     if r.cmd == GO_FIX() { return rush_fix(r, j) }
+    if r.cmd == GO_PROVE() { return rush_prove_cmd(r, j) }
+    if r.cmd == GO_RIGHTS() { return rush_rights_cmd(r, j) }
+    if r.cmd == GO_AUDIT() { return rush_audit_cmd(r, j) }
+    if r.cmd == GO_CONTRACTS() { return rush_contracts_cmd(r, j) }
     return rush_output(r, j)
 }
 
@@ -105,6 +176,10 @@ fn command_of(s: str) -> int {
     if same_str(s, "asm") { return GO_ASM() }
     if same_str(s, "ir") { return GO_IR() }
     if same_str(s, "kernel") { return GO_KERNEL() }
+    if same_str(s, "prove") { return GO_PROVE() }
+    if same_str(s, "rights") { return GO_RIGHTS() }
+    if same_str(s, "audit") { return GO_AUDIT() }
+    if same_str(s, "contracts") { return GO_CONTRACTS() }
     return GO_NONE()
 }
 
@@ -135,6 +210,10 @@ fn rush_options(mut r: Rush) -> bool {
         else if same_str(s, "--no-tables") { r.inner = bor(r.inner, 8) }
         else if same_str(s, "--copies") { r.copies = true }
         else if same_str(s, "--unproved") { r.unproved = true }
+        else if same_str(s, "--contracts") { r.safety = bor(r.safety, SF_CONTRACTS()) }
+        else if same_str(s, "--no-proof-cache") { r.safety = bor(r.safety, SF_NO_CACHE()) }
+        else if same_str(s, "--sandbox") { r.safety = bor(r.safety, SF_SANDBOX()) }
+        else if same_str(s, "--rights-file") { r.safety = bor(r.safety, SF_RIGHTS_FILE()) }
         else if same_str(s, "-p") { r.proofs = 1 }
         else if same_str(s, "--paranoid") || same_str(s, "-P") { r.proofs = 2 }
         else if same_str(s, "-m") { r.copies = false }
@@ -195,9 +274,10 @@ fn rush_usage(r: Rush) -> int {
     if r.bad >= 0 { put_str(b, "error: rush does not know ") ; put_str(b, io_arg(r.bad)) ; put(b, 10) }
     put_str(b, "usage: rush FILE [ARGS]                run a program")                ; put(b, 10)
     put_str(b, "       rush run -e CODE | rush -       a program from the command line, from standard input") ; put(b, 10)
-    put_str(b, "       rush check | test | build | fmt | fix | asm | kernel [FILE]")           ; put(b, 10)
+    put_str(b, "       rush check | test | build | fmt | fix | asm | kernel | prove | rights | audit | contracts lock [FILE]") ; put(b, 10)
     put_str(b, "       rush mcp [install]              the server for agents; install says how it is connected") ; put(b, 10)
-    put_str(b, "options: --std DIR --interp --time --json --allow RIGHT --only-allow RIGHT --threads N -o OUT") ; put(b, 10)
+    put_str(b, "options: --std DIR --interp --time --json --allow RIGHT --only-allow RIGHT --rights-file --sandbox") ; put(b, 10)
+    put_str(b, "         --contracts --no-proof-cache -p --paranoid --threads N -o OUT") ; put(b, 10)
     write_out(2, b)
     return 2
 }
@@ -282,17 +362,24 @@ fn job_changes(mut j: Job, f: Front, mut o: Bytes) {
 }
 
 // Obligations: what can never hold is an error, what is not proved keeps its test
+fn rush_prove_with(r: Rush, mut j: Job, mut f: Front, mut o: Ob, full: bool) {
+    if f.dg.errors.n > 0 || r.unproved { return }
+    proof_cache_load(r, j, o)
+    proofs_want(o, full)
+    for d in irange(1, f.de.kind.n) {
+        let k = f.de.kind.d[d]
+        if (k == D_FN() || k == D_TEST() || k == D_BENCH()) && (r.all || full || is_mine(f, d)) { prove_body(f, o, d) }
+    }
+    proof_cache_save(r, j, o)
+    say_end(f)
+    job_step(j, "prove")
+}
+
 fn rush_prove(r: Rush, mut j: Job, mut f: Front) {
     if f.dg.errors.n > 0 || r.unproved { return }
     mut o = ob_new(f)
     // Nobody uses the outcomes of checks here: proofs where the author has said something, a quick walk for what certainly fails
-    proofs_want(o, false)
-    for d in irange(1, f.de.kind.n) {
-        let k = f.de.kind.d[d]
-        if (k == D_FN() || k == D_TEST() || k == D_BENCH()) && (r.all || is_mine(f, d)) { prove_body(f, o, d) }
-    }
-    say_end(f)
-    job_step(j, "prove")
+    rush_prove_with(r, j, f, o, false)
 }
 
 fn rush_times(r: Rush, mut j: Job) {
@@ -333,22 +420,34 @@ fn rush_check(r: Rush, mut j: Job) -> int {
     rush_prove(r, j, f)
     if f.dg.errors.n == 0 { memory_check(r, j, f) }
     let bad = rush_tell(r, j, f, 1, true)
+    mut cbad = 0
+    if !bad && (r.safety & SF_CONTRACTS()) != 0 { cbad = rush_check_contracts(r, j, f) }
     rush_times(r, j)
-    return b2i(bad)
+    return if bad || cbad != 0 { 1 } else { 0 }
 }
 
 // The values of the library's constants, for tools/build_rush.sh (consts_kept.r)
-fn library_values(mut j: Job) -> int {
-    j.kept.n = 0
-    mut f = job_front(j, 2)
-    mut o = bytes_new(65536)
-    kept_write(f, o)
+fn write_inner_out(r: Rush, mut j: Job, o: Bytes) -> int {
+    if r.out >= 0 {
+        mut p = bytes_new(128)
+        put_str(p, io_arg(r.out))
+        let rc = file_write(j.h, p, o, 0)
+        return if rc == 0 { 0 } else { FAILED_COMPILER() }
+    }
     write_out(1, o)
     return 0
 }
 
+fn library_values(r: Rush, mut j: Job) -> int {
+    j.kept.n = 0
+    mut f = job_front(j, 2)
+    mut o = bytes_new(65536)
+    kept_write(f, o)
+    return write_inner_out(r, j, o)
+}
+
 // The tables of the library as a file of numbers (snap.r)
-fn library_tables(mut j: Job) -> int {
+fn library_tables(r: Rush, mut j: Job) -> int {
     mut o = ints_new(1048576)
     if !job_tables(j, o) { return FAILED_COMPILER() }
     mut b = bytes_new(8 * o.n)
@@ -358,8 +457,7 @@ fn library_tables(mut j: Job) -> int {
     v[2] = 8 * o.n
     host_copy(v)
     b.n = 8 * o.n
-    write_out(1, b)
-    return 0
+    return write_inner_out(r, j, b)
 }
 
 // The library alone: every message, one in a line
@@ -480,15 +578,21 @@ fn main_of(mut f: Front, file: int) -> int {
 }
 
 // RIR of everything that main or the tests reach: 0, or the exit status: 1 = a constant of the program has a mistake, 70 = the compiler has one
-fn rush_lower(r: Rush, mut j: Job, mut f: Front, mut g: Low, start: int) -> int {
+fn rush_lower_with(r: Rush, mut j: Job, mut f: Front, mut g: Low, start: int, mut obs: Ob, has_obs: bool) -> int {
     if r.debug || r.cmd == GO_TEST() { g.s.dbg = 1 }
     if r.cmd == GO_TEST() { for d in irange(1, f.de.kind.n) { if f.de.kind.d[d] == D_TEST() && is_mine(f, d) { inst_of(f, g, d, 0, IK_TEST()) } } }
     if r.cmd == GO_CHECK() { f.va.left = 100000000 }
     if r.proofs > 0 {
-        mut obs = ob_new(f)
-        proofs_make(f, obs)
-        proofs_give(obs, g, r.proofs == 2)
-        job_step(j, "proofs")
+        if has_obs {
+            proofs_give(obs, g, r.proofs == 2)
+        } else {
+            mut obs2 = ob_new(f)
+            proof_cache_load(r, j, obs2)
+            proofs_make(f, obs2)
+            proof_cache_save(r, j, obs2)
+            proofs_give(obs2, g, r.proofs == 2)
+            job_step(j, "proofs")
+        }
     }
     mut e = eval_new(f)
     mut good = lower_first(f, g, e, start)
@@ -544,7 +648,9 @@ fn rush_broken(mut m: Ir) -> bool {
 
 fn rush_run(r: Rush, mut j: Job) -> int {
     mut f = job_front(j, if r.all { 2 } else { 0 })
-    rush_prove(r, j, f)
+    mut obs = ob_new(f)
+    let has_obs = r.proofs > 0
+    if has_obs { rush_prove_with(r, j, f, obs, true) } else { rush_prove(r, j, f) }
     if rush_tell(r, j, f, 2, false) { return 1 }
     let start = main_of(f, j.main)
     if start == 0 {
@@ -553,7 +659,7 @@ fn rush_run(r: Rush, mut j: Job) -> int {
         return job_refused(j)
     }
     mut g = low_new(f)
-    let made = rush_lower(r, j, f, g, start)
+    let made = rush_lower_with(r, j, f, g, start, obs, has_obs)
     if made != 0 { return made }
     let entry = name_of_str(g.m.names, "main")
     if r.interp {
@@ -569,10 +675,20 @@ fn rush_run(r: Rush, mut j: Job) -> int {
     mut l = link_new(j.h)
     mut im = image_load(j.h, l, g.m, o, entry)
     if l.bad != 0 { put(l.msg, 10) ; write_out(2, l.msg) ; return FAILED_COMPILER() }
-    rush_begin(r, j)
+    mut rt = bytes_new(1024)
+    rush_rights(r, j, rt)
+    rush_begin_with(r, j, rt)
     if g.s.ext.tasks.gpu.n > 0 { kernels_folder(j) }
     job_step(j, "load")
     rush_times(r, j)
+    if (r.safety & SF_SANDBOX()) != 0 {
+        if !rush_os_sandbox(rt) {
+            mut se = bytes_new(160)
+            put_str(se, "error: --sandbox failed: cannot apply OS sandbox (already sandboxed or denied by kernel)") ; put(se, 10)
+            write_out(2, se)
+            return 2
+        }
+    }
     if host_named(j.h, "rt_memory_start") != 0 { host_c(j.h, "rt_memory_start", 0, 0, 0, 0) }
     return back_start(j.h, im)
 }
@@ -595,6 +711,10 @@ fn kernels_folder(mut j: Job) {
 fn rush_begin(r: Rush, mut j: Job) {
     mut t = bytes_new(1024)
     rush_rights(r, j, t)
+    rush_begin_with(r, j, t)
+}
+
+fn rush_begin_with(r: Rush, mut j: Job, t: Bytes) {
     host_c(j.h, "rt_rights_set", host_addr(t.d), t.n, 0, 0)
     if r.threads > 0 { host_c(j.h, "rt_threads_set", r.threads, 0, 0, 0) }
     // Name of the program, then its arguments, as C strings
@@ -667,6 +787,7 @@ fn rush_rights(r: Rush, mut j: Job, mut t: Bytes) {
         put_str(one, "fs.read:./")
         rush_allow(p, one, t)
     }
+    if (r.safety & SF_RIGHTS_FILE()) != 0 { rush_load_rights_file(p, j, t) }
     for i in irange(0, r.allow.n) { rush_allow(p, arg_bytes(r.allow.d[i]), t) }
 }
 
@@ -693,12 +814,14 @@ fn die_with(mut b: Bytes) {
 fn rush_output(r: Rush, mut j: Job) -> int {
     // For kernels --all means their texts
     mut f = job_front(j, if r.all && r.cmd != GO_KERNEL() { 2 } else { 0 })
-    rush_prove(r, j, f)
+    mut obs = ob_new(f)
+    let has_obs = r.proofs > 0
+    if has_obs { rush_prove_with(r, j, f, obs, true) } else { rush_prove(r, j, f) }
     if rush_tell(r, j, f, 2, false) { return 1 }
     let start = main_of(f, j.main)
     if start == 0 { j.msg.n = 0 ; put_str(j.msg, "error: the program has no main") ; return job_refused(j) }
     mut g = low_new(f)
-    let made = rush_lower(r, j, f, g, start)
+    let made = rush_lower_with(r, j, f, g, start, obs, has_obs)
     if made != 0 { return made }
     let entry = name_of_str(g.m.names, "main")
     mut b = bytes_new(65536)
@@ -768,10 +891,12 @@ fn name_has(t: Names, id: int, part: Bytes) -> bool {
 // Every test runs in a copy of this process, r.jobs at a time; what it writes is shown when it fails
 fn rush_test(r: Rush, mut j: Job) -> int {
     mut f = job_front(j, if r.all { 2 } else { 0 })
-    rush_prove(r, j, f)
+    mut obs = ob_new(f)
+    let has_obs = r.proofs > 0
+    if has_obs { rush_prove_with(r, j, f, obs, true) } else { rush_prove(r, j, f) }
     if rush_tell(r, j, f, 2, false) { return 1 }
     mut g = low_new(f)
-    let made = rush_lower(r, j, f, g, 0)
+    let made = rush_lower_with(r, j, f, g, 0, obs, has_obs)
     if made != 0 { return made }
     mut funs = ints_new(64)
     mut names = ints_new(64)

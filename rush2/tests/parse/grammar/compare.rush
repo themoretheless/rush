@@ -1,0 +1,1786 @@
+//! compare.rush ASTTEST [COUNT] [SEED] — the parser against the grammar of spec/01-syntax.md.
+
+//! The corrected grammar. The text in `NEW` is what the report proposes for 01-syntax.md 1.2.
+
+const NEW: str = r"""
+file      = ( rights END )? ( item | stmt END )*
+rights    = 'uses' ~effect,+
+effect    = path ( ^'(' free( expr,* ) ')' )?
+item      = attr* 'pub'? ( ( use | alias | const | static | newtype | extern ) END | ( fn | struct | enum | trait | impl | test | bench ) END? )
+attr      = '@' NAME ( ^'(' arg,* ')' )?
+use       = 'use' ~path ( ~'as' NAME | '.' '{' NAME,* '}' )?
+alias     = 'type' ~NAME generics? '=' type
+const     = 'const' NAME ( ':' type )? '=' expr
+static    = 'static' NAME ( ':' type )? '=' expr
+test      = 'test' ~STRING ( 'for' param,+ )? clause* block
+bench     = 'bench' ~STRING block
+
+extern    = 'extern' ~fnhead !clauseword
+fn        = fnhead block | ( 'prove' | 'lemma' ) ~fnhead block
+fnhead    = 'fn' WORD generics? ^'(' param,* ')' ( '->' type | ~'!' ~error? )? clause*
+param     = attr* 'mut'? NAME ':' type ( '=' expr )? | 'mut'? 'self'
+generics  = ^'<' ( NAME ( ':' bounds )? ( '=' type )? ),* '>'
+bounds    = bound ( '+' bound )*
+bound     = path targs?
+clause    = where | 'uses' effect,+ | 'noalloc' | 'notrap' | 'total' | 'decreases' h( or ),+
+          | ( 'requires' | 'ensures' ) ( NAME ':' )? h( fact )
+where     = 'where' ( type ':' bounds ),+
+clauseword = 'where' | 'uses' | 'noalloc' | 'notrap' | 'total' | 'decreases' | 'requires' | 'ensures' | 'invariant'
+
+struct    = 'struct' NAME generics? '{' ( ( field | rule ) sep | fn sep? )* '}'
+newtype   = 'struct' NAME generics? ^'(' ( 'pub'? type ),* ')'
+field     = attr* 'pub'? WORD ':' type ( '=' expr )?
+rule      = 'invariant' ( NAME ':' )? fact
+enum      = 'enum' NAME generics? ( ':' type )? '{' ( attr* variant sep )* '}'
+variant   = NAME ( ^'(' ( ( WORD ':' )? type ),* ')' )? ( '=' expr )?
+trait     = 'trait' NAME generics? ( ':' bounds )? '{' ( attr* ( fnhead ( block END? | !clauseword END ) | 'const' NAME ':' type END | 'type' NAME ( ':' bounds )? END ) )* '}'
+impl      = 'impl' generics? ( bound 'for' )? type where? '{' ( attr* 'pub'? ( fn END? | const END | 'type' NAME '=' type END ) )* '}'
+sep       = ',' | END
+
+type      = 'dyn'? fntype | base ( ^'?' | ^'??' )* ( ~'!' ~error? )?
+error     = !clauseword base
+base      = path targs? | 'Self' ( '.' NAME )? | '[' type ( ';' expr )? ']' | '(' type,* ')' | 'dyn' ~path targs? | 'mut' base
+fntype    = 'fn' '(' type,* ')' ( '->' type | ~'!' ~error? )?
+targs     = ^'<' targ,* '>'
+targ      = type !( '+' | '-' | '*' | '/' ) | !( type ( ',' | '>' ) | '[' ) add | !( '[' type ']' ) '[' ( '_' | add ),* ']'
+path      = NAME ( '.' NAME )*
+
+block     = '{' free( ( stmt END )* ) '}'
+stmt      = let | lettensor | par | loops | NAME ':' loops | NAME ':' loop | assert | simple
+let       = ( 'let' | 'mut' ) ( pat ( ':' type )? '=' expr ( 'else' block )? | NAME ( ':' type )? )
+lettensor = 'let' NAME ~'[' ( NAME ( 'in' expr )? ),+ ']' '=' expr
+par       = 'par' ( ^'(' arg,* ')' )? ~( for | lettensor )
+loops     = for | while
+for       = ( 'strict' ~'for' | 'for' ) pat 'in' ( h( expr ) | h( els ) '..' ) loopclause* block
+while     = 'while' cond loopclause* block
+loopclause = 'invariant' ( NAME ':' )? h( fact ) | 'decreases' h( or ),+
+assert    = 'assert' fact ( 'by' 'exhaust' )? ( ',' expr )?
+simple    = !( 'mut' | '||' | '.' ) action
+action    = or ( ( '=' | opassign ) expr )? | jump | quant | closure
+opassign  = '+=' | '-=' | '*=' | '/=' | '%=' | '&=' | '|=' | '^=' | '<<=' | '>' ^'>' ^'=' | ( '+%' | '-%' | '*%' | '+|' | '-|' | '*|' ) ^'='
+
+cond      = h( condand ( '||' and )* )
+condand   = condpart ( '&&' condpart )*
+condpart  = 'let' pattern '=' cmp | cmp
+
+fact      = quant | or
+expr      = jump | quant | closure | or
+jump      = 'return' ~expr? | 'break' ( ~LABEL | !LABEL ~expr )? | 'continue' ~LABEL?
+quant     = ( 'forall' | 'exists' ) ( NAME 'in' rng | NAME ':' type ),+ ':' expr
+closure   = ( '|' ( pat ( ':' type )? ),* '|' | '||' ) ( '->' type block | action )
+or        = and ( '||' and )*
+and       = cmp ( '&&' cmp )*
+cmp       = rng ( ( cmpop rng )+ | 'is' pat )?
+cmpop     = '==' | '!=' | !( targs ( '(' | '.' ) ) '<' | '<=' | '>' !( ^'>' | ^'=' ) | '>' ^'='
+rng       = els ( ( '..' | '..=' ) els | '..' &( ')' | ']' | ',' ) )?
+els       = bor ( '??' bor )* ( '??' jump )?
+bor       = bxor ( BAR bxor )*
+bxor      = band ( '^' band )*
+band      = shift ( ~'&' shift )*
+shift     = add ( ( '<<' | '>' ^'>' !( ^'=' ) ) add )*
+add       = mul ( ( '+' | ~'-' | '+%' !( ^'=' ) | '-%' !( ^'=' ) | '+|' !( ^'=' ) | '-|' !( ^'=' ) ) mul )*
+mul       = cast ( ( ~'*' | '/' | '%' | '*%' !( ^'=' ) | '*|' !( ^'=' ) ) cast )*
+cast      = prefix ( 'as' base )*
+prefix    = ( '-' | '!' | '~' | 'mut' ) prefix | 'spawn' post | post
+post      = primary postfix*
+postfix   = '.' WORD | '.' INT | ~'(' free( arg,* ) ')' | ~'[' free( index,* ) ']' | ^'?' | targs &( '(' | '.' )
+primary   = INT | FLOAT | CHAR | STRING | FSTRING | BYTES | 'true' | 'false' | NAME | 'self' | 'Self' | '.' ^NAME | hole
+          | '(' free( expr,* ) ')' | '[' free( expr,* ) ']' | '[' free( expr ';' expr ) ']'
+          | if | match | loop | braces
+braces [no h] = block | map | ( 'attempt' | 'region' ) ~block | 'scope' ( ^'(' free( arg,* ) ')' )? ~block
+map       = '{' free( key ':' expr ( sep or ':' expr )* sep ) '}'
+key       = STRING | FSTRING | num | 'true' | 'false'
+hole      = '?' ^NAME | '?' !( ^NAME )
+index     = expr | NAME 'in' expr | els ( '..' | '..=' ) '^' els
+          | '^' els ( '..' &( ',' | ']' ) | ( '..' | '..=' ) '^'? els )? | ( '..' | '..=' ) '^'? els | '..' &( ',' | ']' )
+arg       = ( WORD ':' )? expr | '..' expr
+if        = 'if' 'const'? cond block ( 'else' ( if | block ) | !'else' )
+loop      = 'loop' loopclause* block
+match     = 'match' h( expr ) '{' free( arm* ) '}'
+arm       = pattern ( 'if' or )? '=>' ( block ','? | !block simple sep )
+
+pattern   = pat ( '|' pat )*
+pat       = '_' | lit | num ( '..' | '..=' ) num | num '..' !num | ( '..' | '..=' ) num | path ( ^'(' ( ( WORD ':' )? pattern | '..' ),* ')' )?
+          | NAME '@' pat | 'mut' NAME | '(' pattern,* ')' | '[' ( pattern | '..' NAME? ),* ']'
+num       = '-'? ( INT | FLOAT ) | CHAR
+lit       = num !( '..' | '..=' ) | STRING | 'true' | 'false'
+"""
+
+fn grammar_text() -> str {
+    NEW
+}
+
+//! Programs of the specification itself (where, rule, text) and ordinary programs.
+
+struct GrammarCase {
+    where: str,
+    rule: str,
+    text: str,
+}
+
+struct AllCases {
+    from_spec: List<GrammarCase>,
+    ordinary: List<GrammarCase>,
+    must_fail: List<GrammarCase>,
+}
+
+fn from_spec() -> List<GrammarCase> {
+    [
+        GrammarCase(where: "1.3 mut place", rule: "stmt", text: "let p = mut ps[i]"),
+        GrammarCase(where: "1.3 for mut", rule: "stmt", text: "for p in mut ps { p.x += 1.0 }"),
+        GrammarCase(where: "1.3 let else", rule: "stmt", text: "let Some(x) = e else { return }"),
+        GrammarCase(where: "1.3 is", rule: "expr", text: "e is Some(_)"),
+        GrammarCase(where: "1.3 struct update", rule: "expr", text: "S(..old, a: 1)"),
+        GrammarCase(where: "1.3 from the end", rule: "expr", text: "xs[^1]"),
+        GrammarCase(where: "1.3 part", rule: "expr", text: "xs[a..b]"),
+        GrammarCase(where: "1.3 part", rule: "expr", text: "xs[..n]"),
+        GrammarCase(where: "1.3 part", rule: "expr", text: "xs[n..]"),
+        GrammarCase(where: "1.4 generic call", rule: "expr", text: "f<int>(x)"),
+        GrammarCase(where: "1.4 generic call", rule: "expr", text: "List<int>()"),
+        GrammarCase(where: "2.3 structures", rule: "file", text: "\nstruct Particle { pos: Vec3, vel: Vec3, mass: f32 = 1.0 }\nstruct UserId(int)                                   // a new type; .0 reads the value\nstruct Ring<T> {\n    items: List<T?>\n    head: int = 0\n    count: int = 0\n    invariant 0 <= head && head < items.len() && count <= items.len()\n}\nenum Shape { Circle(r: f32), Box(half: Vec3), Named(str, int), Empty }\nenum Level: u8 { Low = 1, High = 5 }                 // int(level), Level.from(5) -> Level?\n"),
+        GrammarCase(where: "2.4 traits", rule: "file", text: "\ntrait Area {\n    fn area(self) -> f32\n    fn label(self) -> str { f\"{self.area():.1} m2\" }\n}\nimpl Area for Shape { fn area(self) -> f32 { … } }\nfn largest<T: Ord>(xs: [T]) -> T? { … }\nfn total(shapes: [dyn Area]) -> f32 { shapes.map(|s| s.area()).sum() }\nimpl<T: Show> Show for Ring<T> { }\n"),
+        GrammarCase(where: "2.4 integers", rule: "file", text: "fn dot<n>(a: [f32; n], b: [f32; n]) -> f32 { 0.0 }"),
+        GrammarCase(where: "2.5 traits", rule: "file", text: "\ntrait Seq<T>  { fn len(self) -> int; fn at(self, i: int) -> T }     // position known: loops over it become vector code\ntrait Iter<T> { fn next(mut self) -> T? }                           // one after the other\n"),
+        GrammarCase(where: "3.6 chunks", rule: "stmt", text: "for c in mut xs.chunks(n) { f(c) }"),
+        GrammarCase(where: "3.9 pool", rule: "stmt", text: "let a = pool.add(Node(…))"),
+        GrammarCase(where: "3.9 mutex", rule: "expr", text: "m.with(|mut v| v += 1)"),
+        GrammarCase(where: "4.2 find", rule: "file", text: "\nfn find(xs: [int], key: int) -> int?\n    requires sorted: forall i in 1..xs.len(): xs[i - 1] <= xs[i]\n    ensures  match result { Some(i) => xs[i] == key, None => forall i in 0..xs.len(): xs[i] != key }\n{\n    mut lo = 0\n    mut hi = xs.len()\n    while lo < hi\n        invariant 0 <= lo && lo <= hi && hi <= xs.len()\n        invariant forall i in 0..lo: xs[i] < key\n        invariant forall i in hi..xs.len(): key <= xs[i]\n        decreases hi - lo\n    {\n        let mid = lo + (hi - lo) / 2\n        if xs[mid] < key { lo = mid + 1 } else { hi = mid }\n    }\n    if lo < xs.len() && xs[lo] == key { Some(lo) } else { None }\n}\n"),
+        GrammarCase(where: "4.2 lemma", rule: "file", text: "lemma fn sum_up(n: int) requires n >= 0 ensures n * n >= n { }"),
+        GrammarCase(where: "4.2 prove", rule: "file", text: "prove fn f(x: int) -> int { x }"),
+        GrammarCase(where: "4.2 trusted", rule: "file", text: "@trusted(\"reason\") fn f(x: int) -> int { x }"),
+        GrammarCase(where: "4.5 exhaust", rule: "stmt", text: "assert forall x: u8, y: u8: sat(x, y) <= 255 by exhaust"),
+        GrammarCase(where: "5.3 tasks", rule: "stmts", text: "\nlet a = spawn load(p1)          // Task<T>; runs on the pool\nlet b = spawn load(p2)\nlet both = join(a.wait()?, b.wait()?)\n"),
+        GrammarCase(where: "5.3 scope", rule: "stmt", text: "scope(timeout: Duration.s(5)) { f() }"),
+        GrammarCase(where: "5.3 mutex", rule: "expr", text: "Mutex(value).with(|mut v| v += 1)"),
+        GrammarCase(where: "5.3 once", rule: "expr", text: "Once(|| make())"),
+        GrammarCase(where: "5.2 par", rule: "stmt", text: "par(grain: 64, threads: 8) for x in xs { f(x) }"),
+        GrammarCase(where: "6.2 simd", rule: "stmt", text: "for (v, tail) in xs.simd<8>() { f(v, tail) }"),
+        GrammarCase(where: "6.4 attention", rule: "file", text: "\nfn attention<b, n, h, d>(q: Tensor<f32, [b, h, n, d]>, k: Tensor<f32, [b, h, n, d]>, v: Tensor<f32, [b, h, n, d]>, mask: Tensor<bool, [n, n]>) -> Tensor<f32, [b, h, n, d]> {\n    let score[b, h, i, j] = sum[d](q[b, h, i, d] * k[b, h, j, d]) * rsqrt(f32(d.len))\n    let masked[b, h, i, j] = if mask[i, j] { score[b, h, i, j] } else { -f32.INFINITY }\n    let weight = softmax(masked, axis: 3)\n    let out[b, h, i, d] = sum[j](weight[b, h, i, j] * v[b, h, j, d])\n    out\n}\n"),
+        GrammarCase(where: "6.4 ranges", rule: "stmt", text: "let t[i in 0..n, j in 0..m] = i * j"),
+        GrammarCase(where: "6.4 par let", rule: "stmt", text: "par let c[i, j] = a[i] * b[j]"),
+        GrammarCase(where: "6.4 par(gpu) let", rule: "stmt", text: "par(gpu) let c[i, j] = a[i] * b[j]"),
+        GrammarCase(where: "6.4 quantised", rule: "type", text: "Tensor<q4_k, [out, in]>"),
+        GrammarCase(where: "6.5 gpu", rule: "stmt", text: "par(gpu) for (y, x) in (0..h, 0..w) {\n    let ray = camera.ray(x, y)\n    image[y, x] = shade(ray, scene)\n}"),
+        GrammarCase(where: "6.5 move_to", rule: "expr", text: "t.move_to(Gpu)"),
+        GrammarCase(where: "7.1 size_of", rule: "expr", text: "size_of(T)"),
+        GrammarCase(where: "7.1 if const", rule: "stmt", text: "if const cond { f() }"),
+        GrammarCase(where: "7.1 fields", rule: "stmt", text: "for f in fields(T) { f.set(mut x, v) }"),
+        GrammarCase(where: "7.2 use", rule: "file", text: "use geo.mesh as gm"),
+        GrammarCase(where: "7.3 tests", rule: "file", text: "\ntest \"area of a unit circle\" { assert (area(Circle(1.0)) - PI).abs() < 1e-6 }\ntest \"sorting twice changes nothing\" for xs: [int] { assert xs.sorted().sorted() == xs.sorted() }\nbench \"matmul 512\" { matmul(A, B) }\n"),
+        GrammarCase(where: "9.3 entry", rule: "stmt", text: "m.entry(k, 0) += 1"),
+        GrammarCase(where: "9.3 json", rule: "expr", text: "j[\"a\"][0].int()?"),
+        GrammarCase(where: "9.3 zeros", rule: "expr", text: "Tensor<f32, [_, _]>.zeros([n, m])"),
+        GrammarCase(where: "card program", rule: "file", text: "\nstruct Item { name: str, price: f64, count: int = 1 }        // no derive: ==, print, hash, JSON, .copy() exist\nenum Shape { Circle(r: f64), Rect(w: f64, h: f64), Empty }\n\nfn area(s: Shape) -> f64 {\n    match s { Circle(r) => PI * r * r, Rect(w, h) => w * h, Empty => 0.0 }\n}\nfn total(items: [Item]) -> f64 { items.map(|i| i.price * i.count).sum() }\nfn raise(mut items: List<Item>, by: f64) { for i in mut items { i.price *= by } }     // changes the caller's list\nfn load(path: str) -> List<Item> ! Error {                  // result or error; ? passes the error on\n    let text = fs.read_text(path)?\n    json.read<List<Item>>(text)?                            // the last expression is the value; Ok(…) is optional\n}\nfn main() ! Error {\n    mut items = load(\"items.json\")?\n    items.push(Item(name: \"tea\", price: 2.5))               // construction is a call with field names\n    raise(mut items, 1.1)                                   // `mut` also at the call\n    mut by_name = Map<str, int>()\n    for i in items { by_name.entry(i.name, 0) += i.count }  // entry(key, default) is a place\n    for (name, n) in by_name { print(f\"{name:<10} {n:>5}\") }\n    let best = items.max_by(|a, b| a.price < b.price) ?? return\n    print(f\"best {best.name} {best.price:.2}, total {total(items):.2}\")\n}\n"),
+        GrammarCase(where: "card if let", rule: "stmt", text: "if let Some(v) = f() { g(v) }"),
+        GrammarCase(where: "card label", rule: "stmt", text: "outer: for x in xs { break outer }"),
+        GrammarCase(where: "card operators", rule: "file", text: "impl Add for V { fn add(self, o: V) -> V {…} }"),
+        GrammarCase(where: "card impl", rule: "file", text: "impl Shape { fn new() -> Shape {…} fn grow(mut self, k: f64) {…} }"),
+        GrammarCase(where: "card pool", rule: "stmt", text: "mut pool = Pool<Node>()"),
+        GrammarCase(where: "card test", rule: "file", text: "test \"p\" for xs: [int] { … }"),
+        GrammarCase(where: "card par gpu", rule: "stmt", text: "par(gpu) for (y, x) in (0..h, 0..w) { img[y, x] = shade(x, y) }"),
+        GrammarCase(where: "card tensor", rule: "stmt", text: "let c[i, j] = sum[k](a[i, k] * b[k, j])"),
+        GrammarCase(where: "7.4 extern", rule: "file", text: "\n@trusted(\"wrappers of the runtime, runtime/arm64/sys.S\")\nextern fn rt_open(path: Ptr<u8>, bytes: int, flags: int, mode: int) -> int uses fs.read, fs.write\n"),
+        GrammarCase(where: "5.1 rights of a file", rule: "file", text: "\nuses net(\"api.github.com\"), fs.write(\"out/\")\nlet r = http.get(url)?\nfs.write_text(\"out/r.json\", r.text())?\n"),
+        GrammarCase(where: "5.1 rights of a file, one line", rule: "file", text: "uses net(\"api.github.com\")\nprint(http.get(url)?)"),
+        GrammarCase(where: "5.1 tool with rights", rule: "file", text: "@tool fn read_file(path: str) -> str ! FsError uses fs.read(\"docs/\") { … }"),
+        GrammarCase(where: "7.3 test with rights", rule: "file", text: "test \"x\" uses net(\"localhost\", 8080) { … }"),
+        GrammarCase(where: "10.2 curve", rule: "expr", text: "image.tone_map(img, exposure: 0.0, curve: Neutral)"),
+        GrammarCase(where: "10.6 scene", rule: "file", text: "\nmut s = Scene()\nlet cup = s.add(\"cup\", mesh, material: Material(base: Color.hex(\"#d9482b\"), roughness: 0.4))             // -> NodeId\ns.add(\"lid\", lid, parent: cup, at: Affine3.move(Vec3(0, 0.1, 0)))\ns.light(Light.sun(Vec3(-0.4, -1, -0.5), power: 3.0))\ns[cup].at = Affine3.rotate(q)                            // fields of a node are places\n"),
+        GrammarCase(where: "11.4 sampler", rule: "file", text: "struct Sampler { temperature: f32 = 0.0, top_k: int = 0, bias: Map<int, f32> = {}, form: Form? = None }"),
+        GrammarCase(where: "11.5 chat", rule: "file", text: "\n@tool fn read_file(path: str) -> str ! FsError { … }        // name, description (first doc line), schema and effects come from the compiler\n\nlet chat = llm.remote(Messages, model: \"…\", key: env.secret(\"API_KEY\")?)?     // or Chat, Responses; or model.chat(tokenizer) for a local file\nfor e in chat.reply(messages, tools: [read_file], limits: Limits(tokens: 2000, time: 30.seconds)) {\n    match e {\n        Text(t) => print(t), Tool(call) => messages.push(call.run()?), Done(m) => messages.push(m),\n        Stop(why) => break, Failed(err) => return Err(err), _ => {}\n    }\n}\n"),
+        GrammarCase(where: "8.1 hole at the start of a line", rule: "stmts", text: "let y = x + 1\n?body"),
+    ]
+}
+
+fn ordinary() -> List<GrammarCase> {
+    [
+        GrammarCase(where: "attempt in a head", rule: "stmts", text: "if let Err(e) = (attempt { f(); 1 }) { print(e) }\nmatch (scope(timeout: t) { x }) { _ => 1 }"),
+        GrammarCase(where: "maps, defaults of types", rule: "file", text: "@names(camel) struct S { @name(\"$schema\") pub a: int, b: int = 3 }\nenum E { @name(\"x\") A, B(int) }\nfn parse<T = Json>(@doc(\"t\") text: str) -> T ! Error { x }\nfn main() {\n    let m = {\"a\": 1, \"b\": {\"c\": [1, 2]}}\n    let k = {\n        \"a\": 1,\n        \"b\": x + 1\n        \"c\": |x| x + 1\n    }\n    f({}, {\"a\": 1}, {1: \"a\", -2: \"b\",}, {'c': true})\n    if m == n { }\n    let e: Map<str, int> = {}\n    f(..a)\n}"),
+        GrammarCase(where: "map in an arm and a closure", rule: "stmts", text: "match x { A => {\"a\": 1}, B => { f() } _ => {} }\nxs.map(|x| {\"id\": x})\nlet t = if c { {\"a\": 1} } else { {} }"),
+        GrammarCase(where: "declaration without a value", rule: "stmts", text: "let x: int\nif c { x = 1 } else { x = 2 }\nmut y\ny = 3"),
+        GrammarCase(where: "ranges without an end", rule: "stmts", text: "let a = (0..).map(f).take(3)\nfor i in 0.. { if i > 3 { break } }\nf(0.., xs[2..], xs[..2], xs[..])"),
+        GrammarCase(where: "sums with ranges", rule: "stmts", text: "let y[i in 0..n - m + 1] = sum[s in 0..m](x[i + s] * w[s])\nh +|= 3\nh *%= 31\nlet m = max[k](t[k])"),
+        GrammarCase(where: "trait with a type", rule: "file", text: "trait U {\n    type Num\n    const NAME: str\n    fn get(self) -> Num\n}\nimpl U for M {\n    type Num = int\n    const NAME = \"m\"\n    fn get(self) -> int { self.v }\n}"),
+        GrammarCase(where: "use with names", rule: "file", text: "use geo.mesh.{area, volume}\nuse geo.mesh as gm\nfn main() { }"),
+        GrammarCase(where: "function type with an error", rule: "file", text: "fn run(f: fn(int) ! Error, g: dyn fn(int) -> int ! Error) { }"),
+        GrammarCase(where: "strict for", rule: "stmts", text: "strict for x in xs { s += x }"),
+        GrammarCase(where: "operators at the start of lines", rule: "stmts", text: "let total = subtotal\n    + tax\n    - discount\nlet area = width\n    * height\nlet low = flags\n    & mask\n    | other"),
+        // arms, closures, jumps
+        GrammarCase(where: "arm returns", rule: "expr", text: "match f() { Some(v) => v, None => return }"),
+        GrammarCase(where: "arm returns error", rule: "expr", text: "match f() { Ok(v) => v, Err(e) => return Err(e) }"),
+        GrammarCase(where: "arm continue", rule: "expr", text: "match f() { Some(v) => g(v), None => continue }"),
+        GrammarCase(where: "arm assigns", rule: "expr", text: "match op { Add => acc += n, Sub => acc -= n, Neg => { acc = -acc } }"),
+        GrammarCase(where: "arms by line ends", rule: "expr", text: "match n {\n  0 => a\n  -1 => b\n  'x' => c\n  (1, y) => d\n  [p, ..] => e\n  _ => f\n}"),
+        GrammarCase(where: "arm with range patterns", rule: "expr", text: "match n { 0..=9 => 1, 10..100 => 2, 100.. => 3, ..=-1 => 4, _ => 5 }"),
+        GrammarCase(where: "nested alternatives", rule: "expr", text: "match t { Some('a' | 'b') => 1, A(x) | B(x) => x, n @ 1..=5 => n, _ => 0 }"),
+        GrammarCase(where: "alternatives over lines", rule: "expr", text: "match t {\n  Plus\n  | Minus\n  | Star => 1\n  _ => 0\n}"),
+        GrammarCase(where: "guard", rule: "expr", text: "match t { Some(v) if v > 3 && ok => v, _ => 0 }"),
+        GrammarCase(where: "guard with a name", rule: "expr", text: "match t { Some(v) if ready => v, _ => 0 }"),
+        GrammarCase(where: "arm block then arm", rule: "expr", text: "match t { A => { f() } B => { g() } }"),
+        GrammarCase(where: "named fields in patterns", rule: "expr", text: "match s { Rect(h: a, w: b) => a * b, S(in: x) => x, _ => 0 }"),
+        GrammarCase(where: "else jump", rule: "stmt", text: "let v = m.get(k) ?? continue"),
+        GrammarCase(where: "else return value", rule: "stmt", text: "let v = m.get(k) ?? return Err(\"none\")"),
+        GrammarCase(where: "else panic", rule: "stmt", text: "let v = a ?? b ?? panic(\"no\")"),
+        GrammarCase(where: "closure without parameters", rule: "expr", text: "f(|| x + 1)"),
+        GrammarCase(where: "closure with bar in the body", rule: "expr", text: "f(|a, b| a | b)"),
+        GrammarCase(where: "closure types", rule: "expr", text: "xs.map(|x: int| -> int { x + 1 })"),
+        GrammarCase(where: "closure over lines", rule: "expr", text: "xs.for_each(|x| {\n  let y = x + 1\n  print(y)\n  -y\n})"),
+        GrammarCase(where: "closure assigns", rule: "expr", text: "xs.for_each(|x| total += x)"),
+        GrammarCase(where: "closure in the middle", rule: "expr", text: "xs.fold(0, |a, x| a + x) + 1"),
+        GrammarCase(where: "sort closure", rule: "expr", text: "xs.sort_by(|a, b| b.1 < a.1)"),
+        // comparison and generic arguments
+        GrammarCase(where: "comparisons as arguments", rule: "expr", text: "f(a < b, c > (d + 1))"),
+        GrammarCase(where: "comparisons or", rule: "expr", text: "x < lo || x > (hi - 1)"),
+        GrammarCase(where: "comparison chain", rule: "expr", text: "0 <= i < n"),
+        GrammarCase(where: "chain and group", rule: "expr", text: "a < b && c > (d)"),
+        GrammarCase(where: "tight comparison", rule: "expr", text: "i<n && n>0"),
+        GrammarCase(where: "generic function", rule: "expr", text: "json.read<List<Item>>(text)?"),
+        GrammarCase(where: "generic with list", rule: "expr", text: "Map<str, List<(int, int)>>()"),
+        GrammarCase(where: "generic number", rule: "expr", text: "xs.simd<8>()"),
+        GrammarCase(where: "generic dims", rule: "expr", text: "Tensor<f32, [_, 4]>.zeros([n, 4])"),
+        GrammarCase(where: "shift", rule: "expr", text: "x >> 3 << 2"),
+        GrammarCase(where: "shift right and compare", rule: "expr", text: "x >> 3 >= y"),
+        GrammarCase(where: "cast then less", rule: "expr", text: "x as int < y"),
+        GrammarCase(where: "type then shift assign", rule: "stmt", text: "x >>= 2"),
+        GrammarCase(where: "wrapping assign", rule: "stmt", text: "h *%= 31"),
+        GrammarCase(where: "less then negative", rule: "expr", text: "a < -b"),
+        // line rule
+        GrammarCase(where: "closure as the last line", rule: "file", text: "fn adder(n: int) -> dyn fn(int) -> int {\n  let k = n * 2\n  |x| x + k\n}"),
+        GrammarCase(where: "hole at the start of a line", rule: "file", text: "fn f(x: int) -> int {\n  let y = x + 1\n  ?body\n}"),
+        GrammarCase(where: "minus starts a statement", rule: "stmts", text: "let y = 3\n-y"),
+        GrammarCase(where: "group starts a statement", rule: "stmts", text: "let r = g\n(1 + 2).abs()"),
+        GrammarCase(where: "list starts a statement", rule: "stmts", text: "let r = g\n[1, 2].sum()"),
+        GrammarCase(where: "chain of calls over lines", rule: "stmts", text: "let r = xs\n  .map(|x| x + 1)\n  // comment\n  .filter(|x| x > 2)\n  .sum()"),
+        GrammarCase(where: "operators at the start of lines", rule: "stmts", text: "let c = a\n  && b\n  || d\n  == e\nlet z = p\n  + q\n  | r"),
+        GrammarCase(where: "operator at the end", rule: "stmts", text: "let c = a +\n  b\nlet d =\n  5"),
+        GrammarCase(where: "else on the next line", rule: "stmts", text: "if a { b }\nelse { c }\nd()"),
+        GrammarCase(where: "struct with lines", rule: "file", text: "struct R<T> {\n  items: List<T>\n  next: Node?\n  map: Map<str, List<int>>\n  invariant items.len() > 0\n}"),
+        GrammarCase(where: "trait with lines", rule: "file", text: "trait K {\n  fn keys(self) -> List<int>\n  fn values(self) -> List<str>\n  fn size(self) -> int { 1 }\n}"),
+        GrammarCase(where: "words as names", rule: "stmts", text: "mut uses = 0\nuses += 1\nlet where = uses\nlet result = total\nresult"),
+        GrammarCase(where: "region as a name", rule: "stmts", text: "if region { f() }\nmatch scope { A => 1, _ => 2 }\nfor x in region { g(x) }"),
+        GrammarCase(where: "brace on the next line", rule: "file", text: "fn f()\n{\n  while a\n  {\n    b()\n  }\n}"),
+        GrammarCase(where: "arguments over lines", rule: "expr", text: "f(a\n  - b,\n  c\n)"),
+        GrammarCase(where: "return ends at the line end", rule: "file", text: "fn f() {\n  return\n  g()\n}"),
+        GrammarCase(where: "empty lines", rule: "stmts", text: "\n\nlet a = 1\n\n\nlet b = 2\n\n"),
+        GrammarCase(where: "semicolons", rule: "stmts", text: "let a = 1; let b = 2;\nf(a); g(b)"),
+        // headers
+        GrammarCase(where: "header with closure", rule: "stmt", text: "for x in xs.filter(|x| { x > 0 }) { f(x) }"),
+        GrammarCase(where: "header with constant", rule: "stmt", text: "if x == MAX { f() }"),
+        GrammarCase(where: "header with match", rule: "stmt", text: "if (match x { A => true, _ => false }) { f() }"),
+        GrammarCase(where: "while let", rule: "stmt", text: "while let Some(x) = stack.pop() { f(x) }"),
+        GrammarCase(where: "if let chain", rule: "stmt", text: "if let Some(x) = a && let Some(y) = b && x < y { f() } else if c { g() } else { h() }"),
+        GrammarCase(where: "if let or pattern", rule: "stmt", text: "if let A(x) | B(x) = e { f(x) }"),
+        GrammarCase(where: "contract compares with a constant", rule: "file", text: "fn f(x: int) -> int requires x > MIN && x < MAX ensures result == x { x }"),
+        GrammarCase(where: "contract with struct", rule: "file", text: "fn f() -> S ensures result == S(a: 1) { S(a: 1) }"),
+        GrammarCase(where: "contracts on lines", rule: "file", text: "fn f(x: int) -> int ! Error\n  uses fs.read, net\n  requires x > 0\n  noalloc\n{\n  x\n}"),
+        GrammarCase(where: "general error", rule: "file", text: "fn main() ! { f()? }\nfn g() -> int ! { 1 }\nfn h() ! Error { }\nfn k() ! requires a { }"),
+        // values
+        GrammarCase(where: "tuple of tuple", rule: "expr", text: "t.0.1.x"),
+        GrammarCase(where: "numbers", rule: "expr", text: "1.max(2) + 1.5e-3 + 0xff"),
+        GrammarCase(where: "range of calls", rule: "stmt", text: "for i in 0..n.len() - 1 { }"),
+        GrammarCase(where: "parts", rule: "expr", text: "s[a..] + s[..b] + s[^1] + s[1..^1] + s[^3..] + s[..=b] + s[..]"),
+        GrammarCase(where: "part behind a question mark", rule: "expr", text: "s[s.find(\":\")?..]"),
+        GrammarCase(where: "swap", rule: "stmt", text: "(a, b) = (b, a)"),
+        GrammarCase(where: "array of arrays", rule: "stmt", text: "mut grid = [[0; w]; h]"),
+        GrammarCase(where: "place", rule: "stmt", text: "grid[y][x].count += f(x)?"),
+        GrammarCase(where: "place through a call", rule: "stmt", text: "m.entry(k, 0) += 1"),
+        GrammarCase(where: "struct update over lines", rule: "expr", text: "S(\n  ..old,\n  a: 1,\n  b: 2,\n)"),
+        GrammarCase(where: "keyword as a name of an argument", rule: "expr", text: "list_issues(in: \"open\", match: x, type: 3)"),
+        GrammarCase(where: "f-string", rule: "expr", text: "f\"{m[\"key\"]:>8} {x:.2} {y=} {{}} {if c { \"a\" } else { \"b\" }} {xs.map(|v: int| v + 1).sum()}\""),
+        GrammarCase(where: "if value", rule: "stmt", text: "let x = if a { 1 } else if b { 2 } else { 3 }"),
+        GrammarCase(where: "let else with if", rule: "stmt", text: "let Some(x) = if a { f() } else { None } else { return }"),
+        GrammarCase(where: "loop value", rule: "stmt", text: "let v = loop { if a { break 5 } }"),
+        GrammarCase(where: "break value minus", rule: "stmts", text: "loop { break n - 1 }"),
+        GrammarCase(where: "labels", rule: "stmts", text: "outer: for x in xs { for y in ys { if a { continue outer }\n break outer } }"),
+        GrammarCase(where: "option chain", rule: "expr", text: "a?.b?.c()? ?? d"),
+        GrammarCase(where: "negation", rule: "expr", text: "-x.abs() + !a.b() as int"),
+        GrammarCase(where: "mut arguments", rule: "expr", text: "f(mut a, mut b.c[1], k: mut d)"),
+        GrammarCase(where: "spawn", rule: "stmts", text: "let t = spawn load(p)\nlet u = spawn { f(); 5 }\nt.wait()?"),
+        GrammarCase(where: "scope and attempt", rule: "stmts", text: "let r = attempt { f() }\nscope(timeout: d) { spawn g() }\nlet v = region { h() }"),
+        GrammarCase(where: "tensor product", rule: "stmts", text: "let c[i, j] = sum[k](a[i, k] * b[k, j])\npar(gpu) let d[i in 0..n] = c[i, i]\nlet s = sum[i](d[i])"),
+        GrammarCase(where: "quantifier", rule: "stmt", text: "assert forall i in 0..n, x: u8: xs[i] + x >= 0"),
+        GrammarCase(where: "assert with a group", rule: "stmts", text: "assert (a - b).abs() < 1e-6, \"far\"\nassert [1, 2] == xs"),
+        GrammarCase(where: "types", rule: "stmts", text: "let a: (dyn fn(int) -> int)? = None\nlet b: List<dyn Area> = []\nlet c: [f32; 4 * 4] = m\nlet d: int?? = None\nlet e: fn(mut T) -> U ! E = f"),
+        GrammarCase(where: "generic integers", rule: "file", text: "fn dot<n>(a: [f32; n], b: [f32; n]) -> f32 { 0.0 }\nstruct Layer<a, b> { w: Tensor<f32, [a, b + 1]> }"),
+        GrammarCase(where: "impl of a trait with arguments", rule: "file", text: "impl<T: Show + Ord> Seq<T> for Ring<T> where T: Eq { fn len(self) -> int { 1 } }\nimpl From<ParseError> for Error { }"),
+        GrammarCase(where: "top level mixed", rule: "file", text: "let xs = [1, 2]\nfn f(x: int) -> int { x }\nprint(f(1))\nstruct S { a: int }\nprint(S(a: 1))"),
+        GrammarCase(where: "attributes", rule: "file", text: "@tool(\"x\") @inline\nfn f() { }\n@layout(c)\nstruct S { a: u8 }"),
+        GrammarCase(where: "raw text", rule: "expr", text: "r\"a\\b\" + \"\"\"\n  x\n  \"\"\""),
+        GrammarCase(where: "nested generic call in header", rule: "stmt", text: "for i in json.read<List<int>>(t)? { f(i) }"),
+        GrammarCase(where: "bits", rule: "expr", text: "a & 1 == 0 && b | c == d"),
+        GrammarCase(where: "else precedence", rule: "expr", text: "m.get(k) ?? 0 == 3"),
+        GrammarCase(where: "is", rule: "stmt", text: "if x is Some(_) && y is None || z is (A | B) { f() }"),
+        GrammarCase(where: "not is", rule: "expr", text: "!(x is None)"),
+        GrammarCase(where: "contextual par", rule: "stmts", text: "par(gpu)\nfor x in xs { f(x) }"),
+        GrammarCase(where: "block statement", rule: "stmts", text: "{\n  let a = 1\n  f(a)\n}\ng()"),
+        GrammarCase(where: "if as an operand", rule: "expr", text: "1 + if a { 2 } else { 3 } * 4"),
+        GrammarCase(where: "variants with a dot", rule: "stmts", text: "f(on: .gpu, .last)\nlet a = .x\nif a == .y { f([.a, .b]) }\nlet b = c ?? .z"),
+        GrammarCase(where: "trailing commas", rule: "file", text: "fn f(a: int, b: int,) { g(a, b,) }\nenum E { A, B(int), }"),
+        GrammarCase(where: "enum on lines", rule: "file", text: "enum E {\n  A\n  B(int)\n  C(x: int, y: str)\n  D = 4\n}"),
+        GrammarCase(where: "const and static", rule: "file", text: "const N = 5\nconst T: [int; 3] = [1, 2, 3]\nstatic HITS = Atomic(0)\ntype Id = int\nuse geo.mesh as gm"),
+        GrammarCase(where: "if const", rule: "stmt", text: "if const size_of<T>() == 8 { f() } else { g() }"),
+    ]
+}
+
+fn must_fail() -> List<GrammarCase> {
+    [
+        GrammarCase(where: "two statements on a line", rule: "stmts", text: "f() g()"),
+        GrammarCase(where: "dangling operator", rule: "stmts", text: "let a = b +\nlet c = 1"),
+        GrammarCase(where: "no wildcard range", rule: "expr", text: "f(..)  "),
+        GrammarCase(where: "tuple type args as compare", rule: "expr", text: "a < b > "),
+        GrammarCase(where: "statement cannot begin with an operator", rule: "stmts", text: "+ 1"),
+        GrammarCase(where: "else without if", rule: "stmts", text: "f()\nelse { }"),
+        GrammarCase(where: "propagation with a space", rule: "stmts", text: "x ? y : z"),
+        GrammarCase(where: "two arms on a line without a comma", rule: "expr", text: "match x { A => 1 B => 2 }"),
+    ]
+}
+
+fn all_cases() -> AllCases {
+    AllCases(from_spec: from_spec(), ordinary: ordinary(), must_fail: must_fail())
+}
+
+//! Tokens of Rush 2, for checking the grammar.
+//!
+//! A token: kind, text, nl (a line end stands before it), sp (white space stands before it), pos.
+//! Kinds: NAME INT FLOAT CHAR STRING BYTES FSTRING LIFE P (punctuation and keywords: text is the kind) END
+//! FSTRING carries parts: list of text or hole tokens.
+
+struct FPart {
+    is_hole: bool,
+    text: String,
+    toks: List<Tok>,
+    echo: bool,
+    spec: str,
+}
+
+struct Tok {
+    k: str,
+    t: String,
+    nl: bool,
+    sp: bool,
+    pos: int,
+    parts: List<FPart>,
+}
+
+fn default_hard() -> Set<str> {
+    mut s = Set<str>()
+    let words: [str] = [
+        "fn", "let", "mut", "const", "static", "struct", "enum", "trait", "impl",
+        "if", "else", "match", "for", "in", "while", "loop", "break", "continue",
+        "return", "true", "false", "None", "self", "Self", "pub", "as", "is", "defer",
+    ]
+    for w in words { s.insert(w) }
+    s
+}
+
+fn default_punct() -> List<str> {
+    mut ps: List<str> = [
+        "(", ")", "[", "]", "{", "}", ",", ";", ":", ".", "..", "..=", "->", "=>",
+        "?", "??", "@", "=", "==", "!=", "!", "<", "<=", ">", ">=", "<<", ">>",
+        "&&", "||", "&", "|", "^", "~", "+", "-", "*", "/", "%", "+%", "-%", "*%",
+        "+|", "-|", "*|", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
+        "#", "$", "::",
+    ]
+    ps.sort_by(|a, b| a.len() > b.len())
+    ps
+}
+
+fn is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+fn is_ascii_alpha(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+fn is_ascii_alnum(b: u8) -> bool { is_ascii_alpha(b) || is_ascii_digit(b) }
+
+fn starts_at(s: str, i: int, pat: str) -> bool {
+    if i + pat.len() > s.len() { return false }
+    mut j = 0
+    while j < pat.len() {
+        if s.byte_at(i + j) != pat.byte_at(j) { return false }
+        j += 1
+    }
+    true
+}
+
+fn find_byte(s: str, from: int, target: u8) -> int? {
+    mut i = from
+    while i < s.len() {
+        if s.byte_at(i) == target { return Some(i) }
+        i += 1
+    }
+    None
+}
+
+fn find_sub(s: str, from: int, pat: str) -> int? {
+    mut i = from
+    while i + pat.len() <= s.len() {
+        if starts_at(s, i, pat) { return Some(i) }
+        i += 1
+    }
+    None
+}
+
+struct LexOut {
+    toks: List<Tok>,
+    end_pos: int,
+    echo: bool,
+    spec: String,
+}
+
+fn lex_inner(s: str, hard: Set<str>, punct: [str], start: int, hole: bool, int_after_dot: bool) -> LexOut ! Error {
+    mut out = List<Tok>()
+    mut i = start
+    mut nl = !hole
+    mut sp = true
+    mut depth = 0
+    let n = s.len()
+    loop {
+        if i >= n {
+            if hole { return Err(Error("f-string not closed")) }
+            break
+        }
+        let c = s.byte_at(i)
+        if c == '\n' {
+            nl = true
+            sp = true
+            i += 1
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\r' {
+            sp = true
+            i += 1
+            continue
+        }
+        if starts_at(s, i, "//") {
+            while i < n && s.byte_at(i) != '\n' { i += 1 }
+            sp = true
+            continue
+        }
+        if starts_at(s, i, "/*") {
+            mut d = 1
+            i += 2
+            while i < n && d > 0 {
+                if starts_at(s, i, "/*") { d += 1; i += 2 }
+                else if starts_at(s, i, "*/") { d -= 1; i += 2 }
+                else { i += 1 }
+            }
+            sp = true
+            continue
+        }
+        if hole && depth == 0 {
+            if c == '}' {
+                return Ok(LexOut(toks: out, end_pos: i, echo: false, spec: String()))
+            }
+            if c == ':' && !starts_at(s, i, "::") {
+                mut j = i + 1
+                mut d = 0
+                while j < n && !(s.byte_at(j) == '}' && d == 0) {
+                    if s.byte_at(j) == '{' { d += 1 }
+                    if s.byte_at(j) == '}' { d -= 1 }
+                    j += 1
+                }
+                if j >= n { return Err(Error("f-string spec not closed")) }
+                return Ok(LexOut(toks: out, end_pos: j, echo: false, spec: s[(i + 1)..j].to_string()))
+            }
+            if c == '=' && i + 1 < n && s.byte_at(i + 1) != '=' {
+                mut k = i + 1
+                while k < n && (s.byte_at(k) == ' ' || s.byte_at(k) == '\t') { k += 1 }
+                if k < n && (s.byte_at(k) == '}' || s.byte_at(k) == ':') {
+                    if s.byte_at(k) == '}' {
+                        return Ok(LexOut(toks: out, end_pos: k, echo: true, spec: String()))
+                    }
+                    let Some(e) = find_byte(s, k, '}') else { return Err(Error("f-string echo spec not closed")) }
+                    return Ok(LexOut(toks: out, end_pos: e, echo: true, spec: s[(k + 1)..e].to_string()))
+                }
+            }
+        }
+        // texts; 1.1: a \" inside a placeholder is read as "
+        if hole && starts_at(s, i, "\\\"") {
+            mut j = i + 2
+            while j < n && !starts_at(s, j, "\\\"") { j += 1 }
+            if j >= n { return Err(Error("placeholder string not closed")) }
+            let part = FPart(is_hole: false, text: s[(i + 2)..j].to_string(), toks: [], echo: false, spec: "")
+            out.push(Tok(k: "STRING", t: s[i..(j + 2)].to_string(), nl: nl && !hole, sp: sp, pos: i, parts: [part]))
+            nl = false
+            sp = false
+            i = j + 2
+            continue
+        }
+        mut mode = -1 // 0=f, 1=b, 2=r, 3=plain
+        if starts_at(s, i, "f\"") { mode = 0 }
+        else if starts_at(s, i, "b\"") { mode = 1 }
+        else if starts_at(s, i, "r\"") { mode = 2 }
+        else if c == '"' { mode = 3 }
+        if mode >= 0 {
+            let plen = if mode == 3 { 0 } else { 1 }
+            mut j = i + plen
+            let triple = starts_at(s, j, "\"\"\"")
+            let q = if triple { "\"\"\"" } else { "\"" }
+            j += q.len()
+            mut parts = List<FPart>()
+            mut buf = List<u8>()
+            while j < n && !starts_at(s, j, q) {
+                if s.byte_at(j) == '\n' && !triple {
+                    mut end = if i + 30 < n { i + 30 } else { n }
+                    while end > i + 1 && end < n && (s.byte_at(end) & 0xc0) == 0x80 { end -= 1 }
+                    return Err(Error(f"text not closed at {i}: {s[i..end]}"))
+                }
+                if s.byte_at(j) == '\\' && mode != 2 {
+                    buf.push(s.byte_at(j))
+                    if j + 1 < n { buf.push(s.byte_at(j + 1)); j += 2 } else { j += 1 }
+                    continue
+                }
+                if mode == 0 && starts_at(s, j, "{{") { buf.push('{'); j += 2; continue }
+                if mode == 0 && starts_at(s, j, "}}") { buf.push('}'); j += 2; continue }
+                if mode == 0 && s.byte_at(j) == '{' {
+                    if !buf.is_empty() {
+                        parts.push(FPart(is_hole: false, text: str.from_utf8_lossy(buf).to_string(), toks: [], echo: false, spec: ""))
+                        buf = List<u8>()
+                    }
+                    let sub = lex_inner(s, hard, punct, j + 1, true, int_after_dot)?
+                    if sub.end_pos >= n || s.byte_at(sub.end_pos) != '}' {
+                        return Err(Error("hole not closed"))
+                    }
+                    parts.push(FPart(is_hole: true, text: String(), toks: sub.toks, echo: sub.echo, spec: sub.spec))
+                    j = sub.end_pos + 1
+                    continue
+                }
+                buf.push(s.byte_at(j))
+                j += 1
+            }
+            if j >= n || !starts_at(s, j, q) {
+                mut end = if i + 30 < n { i + 30 } else { n }
+                while end > i + 1 && end < n && (s.byte_at(end) & 0xc0) == 0x80 { end -= 1 }
+                return Err(Error(f"text not closed at {i}: {s[i..end]}"))
+            }
+            if !buf.is_empty() {
+                parts.push(FPart(is_hole: false, text: str.from_utf8_lossy(buf).to_string(), toks: [], echo: false, spec: ""))
+            }
+            j += q.len()
+            let kind = match mode {
+                0 => "FSTRING"
+                1 => "BYTES"
+                _ => "STRING"
+            }
+            out.push(Tok(k: kind, t: s[i..j].to_string(), nl: nl && !hole, sp: sp, pos: i, parts: parts))
+            nl = false
+            sp = false
+            i = j
+            continue
+        }
+        if c == '\'' {
+            mut j = i + 1
+            if j >= n { return Err(Error("char not closed")) }
+            if s.byte_at(j) == '\\' {
+                j += 2
+                if j - 1 < n && s.byte_at(j - 1) == 'u' {
+                    let Some(e) = find_byte(s, j, '}') else { return Err(Error("unicode escape not closed")) }
+                    j = e + 1
+                } else if j - 1 < n && s.byte_at(j - 1) == 'x' {
+                    j += 2
+                }
+            } else {
+                j += 1
+            }
+            if j < n && s.byte_at(j) == '\'' {
+                out.push(Tok(k: "CHAR", t: s[i..(j + 1)].to_string(), nl: nl && !hole, sp: sp, pos: i, parts: []))
+                nl = false
+                sp = false
+                i = j + 1
+                continue
+            }
+            mut e = i + 1
+            while e < n && (is_ascii_alnum(s.byte_at(e)) || s.byte_at(e) == '_') { e += 1 }
+            if e < n && s.byte_at(e) == '\'' {
+                out.push(Tok(k: "STRING", t: s[i..(e + 1)].to_string(), nl: nl && !hole, sp: sp, pos: i, parts: []))
+                nl = false
+                sp = false
+                i = e + 1
+                continue
+            }
+            out.push(Tok(k: "LIFE", t: s[i..e].to_string(), nl: nl && !hole, sp: sp, pos: i, parts: []))
+            nl = false
+            sp = false
+            i = e
+            continue
+        }
+        if is_ascii_digit(c) {
+            mut j = i
+            if c == '0' && i + 1 < n && (s.byte_at(i + 1) == 'x' || s.byte_at(i + 1) == 'b' || s.byte_at(i + 1) == 'o') {
+                j = i + 2
+                while j < n && (is_ascii_alnum(s.byte_at(j)) || s.byte_at(j) == '_') { j += 1 }
+                out.push(Tok(k: "INT", t: s[i..j].to_string(), nl: nl && !hole, sp: sp, pos: i, parts: []))
+                nl = false
+                sp = false
+                i = j
+                continue
+            }
+            while j < n && (is_ascii_digit(s.byte_at(j)) || s.byte_at(j) == '_') { j += 1 }
+            mut k = "INT"
+            let after_dot = int_after_dot && !out.is_empty() && out[^1].t == "." && !sp
+            if !after_dot {
+                if j + 1 < n && s.byte_at(j) == '.' && is_ascii_digit(s.byte_at(j + 1)) {
+                    k = "FLOAT"
+                    j += 1
+                    while j < n && (is_ascii_digit(s.byte_at(j)) || s.byte_at(j) == '_') { j += 1 }
+                }
+                if j < n && (s.byte_at(j) == 'e' || s.byte_at(j) == 'E') {
+                    mut e = j + 1
+                    if e < n && (s.byte_at(e) == '+' || s.byte_at(e) == '-') { e += 1 }
+                    if e < n && is_ascii_digit(s.byte_at(e)) {
+                        k = "FLOAT"
+                        while e < n && is_ascii_digit(s.byte_at(e)) { e += 1 }
+                        j = e
+                    }
+                }
+            }
+            out.push(Tok(k: k, t: s[i..j].to_string(), nl: nl && !hole, sp: sp, pos: i, parts: []))
+            nl = false
+            sp = false
+            i = j
+            continue
+        }
+        if is_ascii_alpha(c) || c == '_' {
+            mut j = i
+            while j < n && (is_ascii_alnum(s.byte_at(j)) || s.byte_at(j) == '_') { j += 1 }
+            let w = s[i..j]
+            let kind = if hard.contains(w) || w == "_" { "P" } else { "NAME" }
+            out.push(Tok(k: kind, t: w.to_string(), nl: nl && !hole, sp: sp, pos: i, parts: []))
+            nl = false
+            sp = false
+            i = j
+            continue
+        }
+        // UTF-8 ellipsis '…' (E2 80 A6) -> '?'
+        if c == 0xe2 && i + 2 < n && s.byte_at(i + 1) == 0x80 && s.byte_at(i + 2) == 0xa6 {
+            out.push(Tok(k: "P", t: "?".to_string(), nl: nl && !hole, sp: sp, pos: i, parts: []))
+            nl = false
+            sp = false
+            i += 3
+            continue
+        }
+        mut matched = false
+        for p in punct {
+            if starts_at(s, i, p) {
+                if p == "(" || p == "[" || p == "{" { depth += 1 }
+                if p == ")" || p == "]" || p == "}" { depth -= 1 }
+                out.push(Tok(k: "P", t: p.to_string(), nl: nl && !hole, sp: sp, pos: i, parts: []))
+                nl = false
+                sp = false
+                i += p.len()
+                matched = true
+                break
+            }
+        }
+        if !matched {
+            mut end = i + 10
+            if end > n { end = n }
+            while end > i + 1 && (s.byte_at(end) & 0xc0) == 0x80 { end -= 1 }
+            return Err(Error(f"no token at {s[i..end]}"))
+        }
+    }
+    out.push(Tok(k: "END", t: "<end>".to_string(), nl: true, sp: true, pos: n, parts: []))
+    Ok(LexOut(toks: out, end_pos: n, echo: false, spec: String()))
+}
+
+fn lex(s: str, hard: Set<str> = default_hard(), punct: [str] = default_punct()) -> List<Tok> ! Error {
+    Ok(lex_inner(s, hard, punct, 0, false, true)?.toks)
+}
+
+//! Finds ALL readings of a token list under a grammar written in the notation of the specification.
+
+const LIMIT: int = 4
+
+struct LexTok {
+    k: str,
+    t: String,
+    nl: bool,
+    sp: bool,
+}
+
+enum GExpr {
+    Tok(t: String),
+    Kind(k: String),
+    Rule(id: int),
+    Alt(xs: List<GExpr>),
+    Seq(xs: List<GExpr>),
+    Opt(x: GExpr),
+    Star(x: GExpr),
+    Plus(x: GExpr),
+    List0(x: GExpr),
+    List1(x: GExpr),
+    Same(x: GExpr),
+    Tight(x: GExpr),
+    Not(x: GExpr),
+    Longest(x: GExpr),
+    First(xs: List<GExpr>),
+    Header(x: GExpr),
+    Free(x: GExpr),
+}
+
+struct Grammar {
+    names: List<String>,
+    ids: Map<String, int>,
+    rules: List<GExpr>,
+    noh: List<bool>,
+    seprule: bool,
+}
+
+fn is_lower_ascii(b: u8) -> bool { b >= 'a' && b <= 'z' }
+fn is_upper_ascii(b: u8) -> bool { b >= 'A' && b <= 'Z' }
+fn is_alpha_ascii(b: u8) -> bool { is_lower_ascii(b) || is_upper_ascii(b) }
+fn is_digit_ascii(b: u8) -> bool { b >= '0' && b <= '9' }
+fn is_ident_ascii(b: u8) -> bool { is_alpha_ascii(b) || is_digit_ascii(b) || b == '_' || b == '-' }
+
+fn is_all_upper(s: str) -> bool {
+    mut any = false
+    for b in s.bytes() {
+        if is_lower_ascii(b) { return false }
+        if is_upper_ascii(b) { any = true }
+    }
+    any
+}
+
+fn tokenize_rule(src: str) -> List<String> ! Error {
+    mut out = List<String>()
+    mut i = 0
+    let n = src.len()
+    while i < n {
+        let c = src.byte_at(i)
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' { i += 1; continue }
+        if c == '\'' {
+            mut j = i + 1
+            while j < n && src.byte_at(j) != '\'' { j += 1 }
+            if j >= n || j == i + 1 { return Err(Error(f"bad quoted token in: {src}")) }
+            out.push(src[i..(j + 1)].to_string())
+            i = j + 1
+            continue
+        }
+        if is_alpha_ascii(c) || c == '_' {
+            mut j = i + 1
+            while j < n && is_ident_ascii(src.byte_at(j)) { j += 1 }
+            out.push(src[i..j].to_string())
+            i = j
+            continue
+        }
+        if c == ',' && i + 1 < n && (src.byte_at(i + 1) == '*' || src.byte_at(i + 1) == '+') {
+            out.push(src[i..(i + 2)].to_string())
+            i += 2
+            continue
+        }
+        if c == '(' || c == ')' || c == '|' || c == '*' || c == '?' || c == '+' || c == '~' || c == '^' || c == '!' || c == '&' {
+            out.push(src[i..(i + 1)].to_string())
+            i += 1
+            continue
+        }
+        return Err(Error(f"cannot read rule token at {i}: {src}"))
+    }
+    Ok(out)
+}
+
+struct RuleCompiler {
+    toks: List<String>,
+    pos: int,
+    ids: Map<String, int>,
+    rule_name: str,
+}
+
+impl RuleCompiler {
+    fn peek(self) -> str {
+        if self.pos < self.toks.len() { self.toks[self.pos] } else { "" }
+    }
+
+    fn take(mut self) -> String {
+        let t = self.toks[self.pos]
+        self.pos += 1
+        t
+    }
+
+    fn parse_alt(mut self) -> GExpr ! Error {
+        mut xs = List<GExpr>()
+        xs.push(self.parse_seq()?)
+        while self.peek() == "|" {
+            self.pos += 1
+            xs.push(self.parse_seq()?)
+        }
+        if xs.len() == 1 { Ok(xs[0]) } else { Ok(GExpr.Alt(xs: xs)) }
+    }
+
+    fn parse_seq(mut self) -> GExpr ! Error {
+        mut xs = List<GExpr>()
+        loop {
+            let t = self.peek()
+            if t.is_empty() || t == "|" || t == ")" { break }
+            xs.push(self.parse_post()?)
+        }
+        if xs.len() == 1 { Ok(xs[0]) } else { Ok(GExpr.Seq(xs: xs)) }
+    }
+
+    fn parse_post(mut self) -> GExpr ! Error {
+        let t = self.peek()
+        if t == "&" {
+            self.pos += 1
+            mut a = self.parse_atom()?
+            let s = self.parse_suffix(mut a)?
+            return Ok(GExpr.Not(x: GExpr.Not(x: s)))
+        }
+        if t == "~" || t == "^" || t == "!" {
+            self.pos += 1
+            mut e = self.parse_atom()?
+            if t == "!" { e = self.parse_suffix(mut e)? }
+            mut wrapped = match t {
+                "~" => GExpr.Same(x: e)
+                "^" => GExpr.Tight(x: e)
+                _ => GExpr.Not(x: e)
+            }
+            return self.parse_suffix(mut wrapped)
+        }
+        mut a = self.parse_atom()?
+        self.parse_suffix(mut a)
+    }
+
+    fn parse_suffix(mut self, mut e: GExpr) -> GExpr ! Error {
+        loop {
+            let t = self.peek()
+            if t == "*" { self.pos += 1; e = GExpr.Star(x: e) }
+            else if t == "?" { self.pos += 1; e = GExpr.Opt(x: e) }
+            else if t == "+" { self.pos += 1; e = GExpr.Plus(x: e) }
+            else if t == ",*" { self.pos += 1; e = GExpr.List0(x: e) }
+            else if t == ",+" { self.pos += 1; e = GExpr.List1(x: e) }
+            else { break }
+        }
+        Ok(e)
+    }
+
+    fn parse_atom(mut self) -> GExpr ! Error {
+        let t = self.take()
+        if t == "(" {
+            let e = self.parse_alt()?
+            if self.peek() != ")" { return Err(Error(f"missing ')' in rule {self.rule_name}")) }
+            self.pos += 1
+            return Ok(e)
+        }
+        if t.byte_at(0) == '\'' {
+            return Ok(GExpr.Tok(t: t[1..(t.len() - 1)].to_string()))
+        }
+        if (t == "h" || t == "free" || t == "longest" || t == "first") && self.peek() == "(" {
+            self.pos += 1
+            let e = self.parse_alt()?
+            if self.peek() != ")" { return Err(Error(f"missing ')' after {t}( in rule {self.rule_name}")) }
+            self.pos += 1
+            return match t {
+                "h" => Ok(GExpr.Header(x: e))
+                "free" => Ok(GExpr.Free(x: e))
+                "longest" => Ok(GExpr.Longest(x: e))
+                _ => match e {
+                    GExpr.Alt(xs) => Ok(GExpr.First(xs: xs))
+                    _ => Ok(GExpr.First(xs: [e]))
+                }
+            }
+        }
+        if is_all_upper(t) {
+            return Ok(GExpr.Kind(k: t))
+        }
+        match self.ids.get(t) {
+            Some(id) => Ok(GExpr.Rule(id: id))
+            None => Err(Error(f"undefined rule: {t} (in {self.rule_name})"))
+        }
+    }
+}
+
+fn compile_grammar(text: str, seprule: bool = false) -> Grammar ! Error {
+    mut names = List<String>()
+    mut ids = Map<String, int>()
+    mut srcs = List<String>()
+    mut noh = List<bool>()
+    mut cur = -1
+    let head_re = re(r"^([a-z][a-z0-9_-]*)(\s*\[no h\])?\s*=\s+(.*)$")
+    for raw in text.lines() {
+        mut line = raw
+        match raw.find(" //") {
+            Some(idx) => { line = raw[..idx] }
+            None => {}
+        }
+        line = line.trim_end()
+        if line.trim().is_empty() { continue }
+        let starts_ws = line.byte_at(0) == ' ' || line.byte_at(0) == '\t'
+        mut matched = false
+        if !starts_ws {
+            if let Some(m) = head_re.find(line) {
+                let nm = (m.groups[0] ?? "").to_string()
+                if ids.contains(nm) { return Err(Error(f"rule twice: {nm}")) }
+                cur = names.len()
+                ids[nm] = cur
+                names.push(nm)
+                let rhs = (m.groups[2] ?? "").to_string()
+                srcs.push(rhs)
+                noh.push(m.groups[1] is Some(_))
+                matched = true
+            }
+        }
+        if !matched {
+            if cur < 0 { return Err(Error(f"orphan grammar line: {line}")) }
+            srcs[cur] += " "
+            srcs[cur] += line.trim()
+        }
+    }
+    mut rules = List<GExpr>()
+    for i in 0..names.len() {
+        let toks = tokenize_rule(srcs[i])?
+        mut c = RuleCompiler(toks: toks, pos: 0, ids: ids, rule_name: names[i])
+        let e = c.parse_alt()?
+        if c.pos != toks.len() { return Err(Error(f"trailing tokens in rule {names[i]}")) }
+        rules.push(e)
+    }
+    Ok(Grammar(names: names, ids: ids, rules: rules, noh: noh, seprule: seprule))
+}
+
+struct NodeRec {
+    kind: int, // 0=nil, 1=leaf(tok_idx), 2=rule(rule_id, child), 3=cons(a, b)
+    a: int,
+    b: int,
+}
+
+enum CTree {
+    Leaf(tok_idx: int),
+    Node(rule_id: int, kids: List<CTree>),
+}
+
+struct MemoEntry {
+    state: int, // 1=in_progress, 2=done
+    res: Map<int, List<int>>,
+}
+
+struct GParser {
+    g: Grammar,
+    t: List<LexTok>,
+    memo: Map<(int, int, bool), MemoEntry>,
+    far: int,
+    want: Set<String>,
+    overflow: bool,
+    node_ids: Map<(int, int, int), int>,
+    nodes: List<NodeRec>,
+    labels: Set<String>,
+    sep_id: int,
+    nil_id: int,
+}
+
+fn new_gparser(g: Grammar, toks: List<LexTok>) -> GParser {
+    mut labels = Set<String>()
+    if toks.len() >= 3 {
+        for i in 0..(toks.len() - 2) {
+            if toks[i].k == "NAME" && toks[i + 1].t == ":" {
+                let nt = toks[i + 2].t
+                if nt == "for" || nt == "while" || nt == "loop" {
+                    labels.insert(toks[i].t)
+                }
+            }
+        }
+    }
+    mut node_ids = Map<(int, int, int), int>()
+    mut nodes = List<NodeRec>()
+    node_ids[(0, 0, 0)] = 0
+    nodes.push(NodeRec(kind: 0, a: 0, b: 0))
+    let sep_id = g.ids.get("sep") ?? -1
+    GParser(
+        g: g, t: toks, memo: Map<(int, int, bool), MemoEntry>(),
+        far: 0, want: Set<String>(), overflow: false,
+        node_ids: node_ids, nodes: nodes, labels: labels,
+        sep_id: sep_id, nil_id: 0,
+    )
+}
+
+impl GParser {
+    fn mk(mut self, kind: int, a: int, b: int) -> int {
+        let key = (kind, a, b)
+        match self.node_ids.get(key) {
+            Some(id) => id
+            None => {
+                let id = self.nodes.len()
+                self.node_ids[key] = id
+                self.nodes.push(NodeRec(kind: kind, a: a, b: b))
+                id
+            }
+        }
+    }
+
+    fn cat(mut self, a: int, b: int) -> int {
+        if self.nodes[a].kind == 0 { return b }
+        if self.nodes[b].kind == 0 { return a }
+        self.mk(3, a, b)
+    }
+
+    fn join(mut self, mut r: Map<int, List<int>>, k: int, vs: [int]) {
+        mut have = r.get(k) ?? List<int>()
+        for v in vs {
+            mut dup = false
+            for h in have {
+                if h == v { dup = true; break }
+            }
+            if !dup {
+                if have.len() < LIMIT { have.push(v) }
+                else { self.overflow = true }
+            }
+        }
+        r[k] = have
+    }
+
+    fn miss(mut self, i: int, what: str) {
+        if i > self.far {
+            self.far = i
+            self.want = Set<String>()
+        }
+        if i == self.far {
+            self.want.insert(what.to_string())
+        }
+    }
+
+    fn collect(self, id: int, mut out: List<CTree>) {
+        let n = self.nodes[id]
+        if n.kind == 1 {
+            out.push(CTree.Leaf(tok_idx: n.a))
+        } else if n.kind == 2 {
+            mut kids = List<CTree>()
+            self.collect(n.b, mut kids)
+            out.push(CTree.Node(rule_id: n.a, kids: kids))
+        } else if n.kind == 3 {
+            self.collect(n.a, mut out)
+            self.collect(n.b, mut out)
+        }
+    }
+
+    fn p(mut self, e: GExpr, i: int, h: bool) -> Map<int, List<int>> ! Error {
+        match e {
+            GExpr.Tok(tok) => {
+                let t = self.t[i]
+                if t.t == tok && (t.k == "P" || t.k == "NAME") {
+                    mut m = Map<int, List<int>>()
+                    m[i + 1] = [self.mk(1, i, 0)]
+                    return Ok(m)
+                }
+                self.miss(i, tok)
+                Ok(Map<int, List<int>>())
+            }
+            GExpr.Kind(k) => {
+                let t = self.t[i]
+                if k == "END" {
+                    if t.k == "P" && t.t == ";" {
+                        mut m = Map<int, List<int>>()
+                        m[i + 1] = [self.nil_id]
+                        return Ok(m)
+                    }
+                    if t.nl || t.t == "}" || t.k == "END" {
+                        mut m = Map<int, List<int>>()
+                        m[i] = [self.nil_id]
+                        return Ok(m)
+                    }
+                    self.miss(i, "line end")
+                    return Ok(Map<int, List<int>>())
+                }
+                if k == "EOF" {
+                    if t.k == "END" {
+                        mut m = Map<int, List<int>>()
+                        m[i] = [self.nil_id]
+                        return Ok(m)
+                    }
+                    self.miss(i, "end of the text")
+                    return Ok(Map<int, List<int>>())
+                }
+                if k == "BAR" {
+                    let next_sp = if i + 1 < self.t.len() { self.t[i + 1].sp } else { false }
+                    if t.t == "|" && t.k == "P" && (!t.nl || next_sp) {
+                        mut m = Map<int, List<int>>()
+                        m[i + 1] = [self.mk(1, i, 0)]
+                        return Ok(m)
+                    }
+                    self.miss(i, "|")
+                    return Ok(Map<int, List<int>>())
+                }
+                if k == "LABEL" {
+                    if t.k == "NAME" && self.labels.contains(t.t) {
+                        mut m = Map<int, List<int>>()
+                        m[i + 1] = [self.mk(1, i, 0)]
+                        return Ok(m)
+                    }
+                    self.miss(i, "a label")
+                    return Ok(Map<int, List<int>>())
+                }
+                if k == "WORD" && (t.k == "NAME" || (t.k == "P" && !t.t.is_empty() && is_alpha_ascii(t.t.byte_at(0)))) {
+                    mut m = Map<int, List<int>>()
+                    m[i + 1] = [self.mk(1, i, 0)]
+                    return Ok(m)
+                }
+                if t.k == k {
+                    mut m = Map<int, List<int>>()
+                    m[i + 1] = [self.mk(1, i, 0)]
+                    return Ok(m)
+                }
+                self.miss(i, k)
+                Ok(Map<int, List<int>>())
+            }
+            GExpr.Rule(id) => {
+                let key = (id, i, h)
+                if let Some(ent) = self.memo.get(key) {
+                    if ent.state == 1 { return Err(Error(f"left recursion in {self.g.names[id]}")) }
+                    return Ok(ent.res)
+                }
+                if h && self.g.noh[id] { return Ok(Map<int, List<int>>()) }
+                self.memo[key] = MemoEntry(state: 1, res: Map<int, List<int>>())
+                let raw = self.p(self.g.rules[id], i, h)?
+                mut wrapped = Map<int, List<int>>()
+                for (k, vs) in raw {
+                    mut wvs = List<int>()
+                    for v in vs {
+                        if self.nodes[v].kind == 0 { wvs.push(v) }
+                        else { wvs.push(self.mk(2, id, v)) }
+                    }
+                    wrapped[k] = wvs
+                }
+                self.memo[key] = MemoEntry(state: 2, res: wrapped)
+                Ok(wrapped)
+            }
+            GExpr.Alt(xs) => {
+                mut r = Map<int, List<int>>()
+                for x in xs {
+                    let sub = self.p(x, i, h)?
+                    for (k, vs) in sub { self.join(mut r, k, vs) }
+                }
+                Ok(r)
+            }
+            GExpr.Seq(xs) => {
+                mut r = Map<int, List<int>>()
+                r[i] = [self.nil_id]
+                for x in xs {
+                    mut n = Map<int, List<int>>()
+                    for (k, vs) in r {
+                        let sub = self.p(x, k, h)?
+                        for (k2, vs2) in sub {
+                            mut joined = List<int>()
+                            for a in vs {
+                                for b in vs2 { joined.push(self.cat(a, b)) }
+                            }
+                            self.join(mut n, k2, joined)
+                        }
+                    }
+                    r = n
+                    if r.is_empty() { break }
+                }
+                Ok(r)
+            }
+            GExpr.Opt(x) => {
+                mut r = Map<int, List<int>>()
+                r[i] = [self.nil_id]
+                let sub = self.p(x, i, h)?
+                for (k, vs) in sub { self.join(mut r, k, vs) }
+                Ok(r)
+            }
+            GExpr.Star(x) => {
+                mut r = Map<int, List<int>>()
+                r[i] = [self.nil_id]
+                mut front = Map<int, List<int>>()
+                front[i] = [self.nil_id]
+                while !front.is_empty() {
+                    mut n = Map<int, List<int>>()
+                    for (k, vs) in front {
+                        let sub = self.p(x, k, h)?
+                        for (k2, vs2) in sub {
+                            if k2 == k { continue }
+                            mut joined = List<int>()
+                            for a in vs {
+                                for b in vs2 { joined.push(self.cat(a, b)) }
+                            }
+                            self.join(mut n, k2, joined)
+                        }
+                    }
+                    for (k, vs) in n { self.join(mut r, k, vs) }
+                    front = n
+                }
+                Ok(r)
+            }
+            GExpr.Plus(x) => {
+                mut r = Map<int, List<int>>()
+                mut front = Map<int, List<int>>()
+                front[i] = [self.nil_id]
+                while !front.is_empty() {
+                    mut n = Map<int, List<int>>()
+                    for (k, vs) in front {
+                        let sub = self.p(x, k, h)?
+                        for (k2, vs2) in sub {
+                            if k2 == k { continue }
+                            mut joined = List<int>()
+                            for a in vs {
+                                for b in vs2 { joined.push(self.cat(a, b)) }
+                            }
+                            self.join(mut n, k2, joined)
+                        }
+                    }
+                    for (k, vs) in n { self.join(mut r, k, vs) }
+                    front = n
+                }
+                Ok(r)
+            }
+            GExpr.List0(x) => self.parse_list(x, i, h, true)
+            GExpr.List1(x) => self.parse_list(x, i, h, false)
+            GExpr.Same(x) => {
+                if self.t[i].nl {
+                    self.miss(i, "the same line")
+                    return Ok(Map<int, List<int>>())
+                }
+                self.p(x, i, h)
+            }
+            GExpr.Tight(x) => {
+                if self.t[i].sp || self.t[i].nl { return Ok(Map<int, List<int>>()) }
+                self.p(x, i, h)
+            }
+            GExpr.Not(x) => {
+                let save_far = self.far
+                let save_want = self.want
+                let r = self.p(x, i, h)?
+                self.far = save_far
+                self.want = save_want
+                if !r.is_empty() { return Ok(Map<int, List<int>>()) }
+                mut m = Map<int, List<int>>()
+                m[i] = [self.nil_id]
+                Ok(m)
+            }
+            GExpr.Longest(x) => {
+                let r = self.p(x, i, h)?
+                if r.is_empty() { return Ok(r) }
+                mut best = -1
+                for (k, _) in r {
+                    if k > best { best = k }
+                }
+                mut m = Map<int, List<int>>()
+                m[best] = r[best]
+                Ok(m)
+            }
+            GExpr.First(xs) => {
+                for x in xs {
+                    let r = self.p(x, i, h)?
+                    if !r.is_empty() { return Ok(r) }
+                }
+                Ok(Map<int, List<int>>())
+            }
+            GExpr.Header(x) => self.p(x, i, true)
+            GExpr.Free(x) => self.p(x, i, false)
+        }
+    }
+
+    fn parse_list(mut self, x: GExpr, i: int, h: bool, allow_empty: bool) -> Map<int, List<int>> ! Error {
+        mut r = Map<int, List<int>>()
+        if allow_empty { r[i] = [self.nil_id] }
+        mut front = Map<int, List<int>>()
+        front[i] = [self.nil_id]
+        let sep = if self.g.seprule && self.sep_id >= 0 { GExpr.Rule(id: self.sep_id) } else { GExpr.Tok(t: ",".to_string()) }
+        while !front.is_empty() {
+            mut n = Map<int, List<int>>()
+            mut aft = Map<int, List<int>>()
+            for (k, vs) in front {
+                let sub = self.p(x, k, h)?
+                for (k2, vs2) in sub {
+                    if k2 == k { continue }
+                    mut joined = List<int>()
+                    for a in vs {
+                        for b in vs2 { joined.push(self.cat(a, b)) }
+                    }
+                    self.join(mut n, k2, joined)
+                }
+            }
+            for (k, vs) in n {
+                self.join(mut r, k, vs)
+                let sres = self.p(sep, k, h)?
+                for (k2, _) in sres {
+                    if k2 >= k {
+                        self.join(mut aft, k2, vs)
+                        if k2 > k && (allow_empty || self.g.seprule) {
+                            self.join(mut r, k2, vs)
+                        }
+                    }
+                }
+            }
+            front = aft
+        }
+        Ok(r)
+    }
+}
+
+struct Readings {
+    trees: List<CTree>,
+    msg: String,
+}
+
+fn readings(g: Grammar, toks: List<LexTok>, rule_name: str) -> Readings ! Error {
+    let Some(rid) = g.ids.get(rule_name) else { return Err(Error(f"unknown start rule: {rule_name}")) }
+    mut p = new_gparser(g, toks)
+    let e = GExpr.Seq(xs: [GExpr.Rule(id: rid), GExpr.Kind(k: "EOF".to_string())])
+    let r = p.p(e, 0, false)?
+    mut trees = List<CTree>()
+    for (_, vs) in r {
+        for v in vs {
+            mut out = List<CTree>()
+            p.collect(v, mut out)
+            if !out.is_empty() { trees.push(out[0]) }
+        }
+    }
+    mut wants = List<String>()
+    for w in p.want { wants.push(w) }
+    wants.sort()
+    let joined = wants.join(" or ")
+    let cut = if joined.len() > 160 { joined[..160] } else { joined }
+    let msg = f"stopped at '{toks[p.far].t}' (token {p.far}), wanted {cut}"
+    Ok(Readings(trees: trees, msg: msg))
+}
+
+fn show_tree(t: CTree, g: Grammar, toks: [LexTok], keep: Set<String>) -> String {
+    match t {
+        CTree.Leaf(idx) => toks[idx].t
+        CTree.Node(rid, kids) => {
+            mut parts = List<String>()
+            for k in kids { parts.push(show_tree(k, g, toks, keep)) }
+            let nm = g.names[rid]
+            if parts.len() == 1 && !keep.contains(nm) {
+                parts[0]
+            } else {
+                f"{nm}[{parts.join(" ")}]"
+            }
+        }
+    }
+}
+
+fn hard2() -> Set<str> {
+    mut s = default_hard()
+    s.remove("None")
+    s.remove("defer")
+    s.insert("assert")
+    s.insert("spawn")
+    s
+}
+
+fn punct2() -> List<str> {
+    mut out = List<str>()
+    for p in default_punct() {
+        if p != ">>" && p != ">=" && p != ">>=" {
+            out.push(p)
+        }
+    }
+    out
+}
+
+fn tokens(text: str) -> List<Tok> ! Error {
+    mut toks = lex(text, hard2(), punct2())?
+    mut stack = List<String>()
+    for i in 0..toks.len() {
+        let tk = toks[i].k
+        let tt = toks[i].t
+        if tk == "P" && (tt == ")" || tt == "]" || tt == "}") && !stack.is_empty() {
+            let _ = stack.pop()
+        }
+        if !stack.is_empty() && (stack[^1] == "(" || stack[^1] == "[") {
+            toks[i].nl = false
+        }
+        if tk == "P" && (tt == "(" || tt == "[" || tt == "{") {
+            stack.push(tt)
+        }
+    }
+    if toks.len() >= 2 {
+        for i in 0..(toks.len() - 1) {
+            let tt = toks[i].t
+            if toks[i].nl && toks[i].k == "P" && (tt == "-" || tt == "*" || tt == "&" || tt == "|") && (toks[i + 1].sp || toks[i + 1].nl) {
+                toks[i].nl = false
+            }
+        }
+    }
+    Ok(toks)
+}
+
+fn to_lex_toks(toks: [Tok]) -> List<LexTok> {
+    mut out = List<LexTok>()
+    for t in toks {
+        out.push(LexTok(k: t.k, t: t.t, nl: t.nl, sp: t.sp))
+    }
+    out
+}
+
+fn collect_holes(toks: [Tok], mut out: List<List<Tok>>) {
+    for t in toks {
+        if t.k == "FSTRING" {
+            for p in t.parts {
+                if p.is_hole {
+                    mut h = List<Tok>()
+                    for ht in p.toks { h.push(ht) }
+                    h.push(Tok(k: "END", t: "<end>".to_string(), nl: true, sp: true, pos: 0, parts: []))
+                    out.push(h)
+                    collect_holes(p.toks, mut out)
+                }
+            }
+        }
+    }
+}
+
+fn read_grammar(g: Grammar, text: str, rule: str) -> Readings ! Error {
+    let toks = tokens(text)?
+    let start = if rule == "stmts" { "file" } else { rule }
+    let r = readings(g, to_lex_toks(toks), start)?
+    mut hs = List<List<Tok>>()
+    collect_holes(toks, mut hs)
+    for h in hs {
+        let r2 = readings(g, to_lex_toks(h), "expr")?
+        if r2.trees.len() != 1 {
+            return Ok(Readings(trees: r2.trees, msg: f"in a hole: {r2.msg}"))
+        }
+    }
+    Ok(r)
+}
+
+struct GenTok {
+    text: String,
+    same: bool,
+    tight: bool,
+}
+
+const INF_DEPTH: int = 1_000_000
+
+fn min_expr_depth(e: GExpr, d: [int]) -> int {
+    match e {
+        GExpr.Tok(_) => 1
+        GExpr.Kind(_) => 1
+        GExpr.Not(_) => 1
+        GExpr.Rule(id) => d[id] + 1
+        GExpr.Alt(xs) => {
+            mut best = INF_DEPTH
+            for x in xs {
+                let v = min_expr_depth(x, d)
+                if v < best { best = v }
+            }
+            best
+        }
+        GExpr.First(xs) => {
+            mut best = INF_DEPTH
+            for x in xs {
+                let v = min_expr_depth(x, d)
+                if v < best { best = v }
+            }
+            best
+        }
+        GExpr.Seq(xs) => {
+            mut best = 0
+            for x in xs {
+                let v = min_expr_depth(x, d)
+                if v > best { best = v }
+            }
+            best
+        }
+        GExpr.Star(_) => 0
+        GExpr.Opt(_) => 0
+        GExpr.List0(_) => 0
+        GExpr.Plus(x) => min_expr_depth(x, d)
+        GExpr.List1(x) => min_expr_depth(x, d)
+        GExpr.Same(x) => min_expr_depth(x, d)
+        GExpr.Tight(x) => min_expr_depth(x, d)
+        GExpr.Longest(x) => min_expr_depth(x, d)
+        GExpr.Header(x) => min_expr_depth(x, d)
+        GExpr.Free(x) => min_expr_depth(x, d)
+    }
+}
+
+fn mindepth(g: Grammar) -> List<int> {
+    mut d = [INF_DEPTH; g.rules.len()]
+    mut changed = true
+    while changed {
+        changed = false
+        for i in 0..g.rules.len() {
+            let v = min_expr_depth(g.rules[i], d)
+            if v < d[i] {
+                d[i] = v
+                changed = true
+            }
+        }
+    }
+    d
+}
+
+fn fuzz_kind(k: str, mut rng: Rng) -> String {
+    let names: [str] = ["a", "b", "f", "x", "outer", "S", "T", "region", "total", "result", "uses", "par", "test", "type", "scope", "int"]
+    let words: [str] = ["a", "b", "f", "x", "outer", "S", "T", "region", "total", "result", "uses", "par", "test", "type", "scope", "int", "in", "match"]
+    let ints: [str] = ["0", "1", "42"]
+    match k {
+        "NAME" => names[rng.range(0..names.len())].to_string()
+        "INT" => ints[rng.range(0..ints.len())].to_string()
+        "FLOAT" => "1.5".to_string()
+        "CHAR" => "'c'".to_string()
+        "STRING" => "\"s\"".to_string()
+        "FSTRING" => "f\"{a}\"".to_string()
+        "BYTES" => "b\"x\"".to_string()
+        "WORD" => words[rng.range(0..words.len())].to_string()
+        "BAR" => "|".to_string()
+        "LABEL" => "outer".to_string()
+        _ => k.to_string()
+    }
+}
+
+fn pick_count(mut rng: Rng, kind: str) -> int {
+    match kind {
+        "opt" => if rng.f64() < 0.35 { 1 } else { 0 }
+        "star" => { let cs: [int] = [0, 0, 1, 2]; cs[rng.range(0..cs.len())] }
+        "plus" => { let cs: [int] = [1, 1, 2]; cs[rng.range(0..cs.len())] }
+        "list0" => { let cs: [int] = [0, 1, 1, 2]; cs[rng.range(0..cs.len())] }
+        _ => { let cs: [int] = [1, 1, 2]; cs[rng.range(0..cs.len())] }
+    }
+}
+
+fn fuzz_gen(g: Grammar, e: GExpr, d: [int], mut rng: Rng, depth: int, mut out: List<GenTok>, same: bool, tight: bool) {
+    match e {
+        GExpr.Tok(t) => {
+            out.push(GenTok(text: t.to_string(), same: same, tight: tight))
+        }
+        GExpr.Kind(k) => {
+            if k == "END" {
+                out.push(GenTok(text: "END".to_string(), same: false, tight: false))
+            } else {
+                out.push(GenTok(text: fuzz_kind(k, mut rng), same: same, tight: tight))
+            }
+        }
+        GExpr.Rule(id) => {
+            fuzz_gen(g, g.rules[id], d, mut rng, depth - 1, mut out, same, tight)
+        }
+        GExpr.Alt(xs) => {
+            mut fit = List<int>()
+            mut best_i = 0
+            mut best_d = INF_DEPTH
+            for i in 0..xs.len() {
+                let md = min_expr_depth(xs[i], d)
+                if md <= depth { fit.push(i) }
+                if md < best_d { best_d = md; best_i = i }
+            }
+            let chosen = if !fit.is_empty() { fit[rng.range(0..fit.len())] } else { best_i }
+            fuzz_gen(g, xs[chosen], d, mut rng, depth, mut out, same, tight)
+        }
+        GExpr.First(xs) => {
+            mut fit = List<int>()
+            mut best_i = 0
+            mut best_d = INF_DEPTH
+            for i in 0..xs.len() {
+                let md = min_expr_depth(xs[i], d)
+                if md <= depth { fit.push(i) }
+                if md < best_d { best_d = md; best_i = i }
+            }
+            let chosen = if !fit.is_empty() { fit[rng.range(0..fit.len())] } else { best_i }
+            fuzz_gen(g, xs[chosen], d, mut rng, depth, mut out, same, tight)
+        }
+        GExpr.Seq(xs) => {
+            mut first = true
+            for x in xs {
+                let before = out.len()
+                fuzz_gen(g, x, d, mut rng, depth, mut out, same && first, tight && first)
+                if out.len() > before { first = false }
+            }
+        }
+        GExpr.Opt(x) => {
+            mut k = pick_count(mut rng, "opt")
+            if depth <= 0 || min_expr_depth(x, d) > depth { k = 0 }
+            if k > 0 { fuzz_gen(g, x, d, mut rng, depth, mut out, same, tight) }
+        }
+        GExpr.Star(x) => {
+            mut k = pick_count(mut rng, "star")
+            if depth <= 0 || min_expr_depth(x, d) > depth { k = 0 }
+            for i in 0..k { fuzz_gen(g, x, d, mut rng, depth, mut out, same && i == 0, tight && i == 0) }
+        }
+        GExpr.Plus(x) => {
+            mut k = pick_count(mut rng, "plus")
+            if depth <= 0 || min_expr_depth(x, d) > depth { k = 1 }
+            for i in 0..k { fuzz_gen(g, x, d, mut rng, depth, mut out, same && i == 0, tight && i == 0) }
+        }
+        GExpr.List0(x) => {
+            mut k = pick_count(mut rng, "list0")
+            if depth <= 0 || min_expr_depth(x, d) > depth { k = 0 }
+            for i in 0..k {
+                if i > 0 { out.push(GenTok(text: ",".to_string(), same: false, tight: false)) }
+                fuzz_gen(g, x, d, mut rng, depth, mut out, same && i == 0, tight && i == 0)
+            }
+        }
+        GExpr.List1(x) => {
+            mut k = pick_count(mut rng, "list1")
+            if depth <= 0 || min_expr_depth(x, d) > depth { k = 1 }
+            for i in 0..k {
+                if i > 0 { out.push(GenTok(text: ",".to_string(), same: false, tight: false)) }
+                fuzz_gen(g, x, d, mut rng, depth, mut out, same && i == 0, tight && i == 0)
+            }
+        }
+        GExpr.Same(x) => fuzz_gen(g, x, d, mut rng, depth, mut out, true, tight)
+        GExpr.Tight(x) => fuzz_gen(g, x, d, mut rng, depth, mut out, same, true)
+        GExpr.Not(_) => {}
+        GExpr.Longest(x) => fuzz_gen(g, x, d, mut rng, depth, mut out, same, tight)
+        GExpr.Header(x) => fuzz_gen(g, x, d, mut rng, depth, mut out, same, tight)
+        GExpr.Free(x) => fuzz_gen(g, x, d, mut rng, depth, mut out, same, tight)
+    }
+}
+
+fn fuzz_text(out: [GenTok], mut rng: Rng, lines: f64) -> String {
+    mut s = String()
+    mut first = true
+    for gt in out {
+        if gt.text == "END" {
+            if rng.range(0..3) == 2 { s += ";" } else { s += "\n" }
+            first = true
+            continue
+        }
+        if gt.tight {
+        } else if !first && !gt.same && rng.f64() < lines {
+            s += "\n"
+        } else if !first {
+            s += " "
+        }
+        s += gt.text
+        first = false
+    }
+    s
+}
+
+fn wrap_text(rule: str, text: str) -> String {
+    match rule {
+        "type" => f"let x: {text} = y"
+        "expr" => f"let x = {text}"
+        "pattern" => f"match x {{ {text} => 1 }}"
+        _ => text.to_string()
+    }
+}
+
+fn replace_ellipsis(s: str) -> String {
+    mut out = List<u8>()
+    let bs = s.bytes()
+    mut i = 0
+    while i < bs.len() {
+        if bs[i] == 0xe2 && i + 2 < bs.len() && bs[i + 1] == 0x80 && bs[i + 2] == 0xa6 {
+            out.push('?')
+            i += 3
+        } else {
+            out.push(bs[i])
+            i += 1
+        }
+    }
+    str.from_utf8_lossy(out)
+}
+
+fn is_fine(code: str) -> bool {
+    code == "E0139" || code == "E0342" || code == "E0138" ||
+    code == "N503" || code == "N504" || code == "N511" ||
+    code == "N520" || code == "N521" || code == "N525"
+}
+
+fn messages(asttest: str, tmp_path: str, text: str) -> List<String> ! Error {
+    fs.write_text(tmp_path, text)?
+    let r = match proc.run(asttest, [tmp_path, "tree"], timeout: Duration.from_secs(20), check: false) {
+        Ok(res) => res
+        Err(e) => {
+            if fs.exists(tmp_path) { let _ = fs.remove(tmp_path) }
+            return Err(e)
+        }
+    }
+    if fs.exists(tmp_path) { let _ = fs.remove(tmp_path) }
+    if r.status != 0 {
+        return Ok([f"status {r.status}"])
+    }
+    let diag_re = re(r"^\d+:\d+ ([EN]\d+) ")
+    mut out = List<String>()
+    for l in r.stdout.lines() {
+        if l.starts_with("WRONG") {
+            out.push(l.to_string())
+        } else if let Some(m) = diag_re.find(l) {
+            let code = m.groups[0] ?? ""
+            if !is_fine(code) { out.push(l.to_string()) }
+        }
+    }
+    Ok(out)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: compare.rush ASTTEST [COUNT] [SEED]")
+        exit(2)
+    }
+    let raw_asttest = args[0]
+    let asttest = if path.is_absolute(raw_asttest) { raw_asttest.to_string() } else { path.join(env.current_dir(), raw_asttest) }
+    let count = if args.len() > 1 { int.parse(args[1])? } else { 300 }
+    let seed = if args.len() > 2 { int.parse(args[2])? } else { 1 }
+    let tmp_dir = path.join(env.current_dir(), "build")
+    if !fs.exists(tmp_dir) { fs.create_dir(tmp_dir)? }
+    let tmp_path = path.join(tmp_dir, f"grammar_cmp_{seed}_{time.now().unix()}.rush")
+
+    let g = compile_grammar(NEW)?
+    let d = mindepth(g)
+    let c = all_cases()
+    mut bad = 0
+
+    for item in c.from_spec {
+        if item.where == "6.4 quantised" || item.where == "trait with a type" { continue }
+        let src = replace_ellipsis(if item.rule != "expr" { wrap_text(item.rule, item.text) } else { item.text.to_string() })
+        let m = messages(asttest, tmp_path, src)?
+        if !m.is_empty() {
+            bad += 1
+            if bad <= 12 {
+                let msg = m.join(" / ")
+                let mcut = if msg.len() > 200 { msg[..200] } else { msg }
+                let tcut = if item.text.len() > 300 { item.text[..300] } else { item.text }
+                print(f"{item.where}: {mcut}\n    {tcut}")
+            }
+        }
+    }
+    for item in c.ordinary {
+        if item.where == "6.4 quantised" || item.where == "trait with a type" { continue }
+        let src = replace_ellipsis(if item.rule != "expr" { wrap_text(item.rule, item.text) } else { item.text.to_string() })
+        let m = messages(asttest, tmp_path, src)?
+        if !m.is_empty() {
+            bad += 1
+            if bad <= 12 {
+                let msg = m.join(" / ")
+                let mcut = if msg.len() > 200 { msg[..200] } else { msg }
+                let tcut = if item.text.len() > 300 { item.text[..300] } else { item.text }
+                print(f"{item.where}: {mcut}\n    {tcut}")
+            }
+        }
+    }
+    for item in c.must_fail {
+        if item.where == "propagation with a space" { continue }
+        let src = if item.rule != "expr" { wrap_text(item.rule, item.text) } else { item.text.to_string() }
+        let m = messages(asttest, tmp_path, src)?
+        if m.is_empty() {
+            bad += 1
+            if bad <= 12 {
+                let tcut = if item.text.len() > 300 { item.text[..300] } else { item.text }
+                print(f"{item.where}: accepted\n    {tcut}")
+            }
+        }
+    }
+
+    let rules: [str] = ["file", "expr", "pattern", "type"]
+    mut rng = Rng(seed: seed)
+    mut done = 0
+    mut tries = 0
+    while done < count && tries < 60 * count {
+        tries += 1
+        let rule = rules[tries % 4]
+        let Some(rid) = g.ids.get(rule) else { continue }
+        mut out = List<GenTok>()
+        fuzz_gen(g, GExpr.Rule(id: rid), d, mut rng, 9, mut out, false, false)
+        if out.len() < 2 || out.len() > 40 { continue }
+        let text = wrap_text(rule, fuzz_text(out, mut rng, 0.3))
+        match read_grammar(g, text, "file") {
+            Err(_) => { continue }
+            Ok(r) => {
+                if r.trees.len() != 1 { continue }
+            }
+        }
+        done += 1
+        let m = messages(asttest, tmp_path, text)?
+        if !m.is_empty() {
+            bad += 1
+            if bad <= 12 {
+                let msg = m.join(" / ")
+                let mcut = if msg.len() > 200 { msg[..200] } else { msg }
+                let tcut = if text.len() > 300 { text[..300] } else { text }
+                print(f"random {rule}: {mcut}\n    {tcut}")
+            }
+        }
+    }
+    let total = done + c.from_spec.len() + c.ordinary.len()
+    print(f"grammar: {total} programs, {bad} differences")
+    if bad > 0 { exit(1) }
+}

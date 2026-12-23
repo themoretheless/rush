@@ -1,0 +1,182 @@
+//! front_copy.rush FILE   writes functions that copy a front end (struct Front with everything below it) and give its memory back,
+//! from the declarations in compiler/*.r. The server copies the front end that knows the library for every cell instead of reading
+//! the library again; a field that is new is copied without anybody having to think of it.
+
+fn is_ident_start(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+fn is_ident(c: u8) -> bool { is_ident_start(c) || (c >= '0' && c <= '9') }
+
+fn strip_comments(s: str) -> String {
+    let b = s.bytes()
+    mut out = String.with_capacity(b.len())
+    mut i = 0
+    while i < b.len() {
+        if b[i] == '/' && i + 1 < b.len() && b[i + 1] == '/' {
+            while i < b.len() && b[i] != '\n' { i += 1 }
+        } else {
+            out += str.from_utf8_lossy(b[i..i + 1])
+            i += 1
+        }
+    }
+    out
+}
+
+fn parse_struct_fields(body: str) -> List<(String, String)> {
+    mut out = List<(String, String)>()
+    for part in body.split(',') {
+        if let Some((f, t)) = part.split_once(":") {
+            let fn_name = f.trim()
+            let ty_name = t.trim()
+            if !fn_name.is_empty() && !ty_name.is_empty() {
+                out.push((fn_name, ty_name))
+            }
+        }
+    }
+    out
+}
+
+fn collect_structs(compiler_dir: str) -> Map<String, List<(String, String)>> ! Error {
+    mut found = Map<String, List<(String, String)>>()
+    mut entries = fs.read_dir(compiler_dir)?
+    entries.sort_by(|a, b| a.name < b.name)
+    for e in entries {
+        if e.is_dir || !e.name.ends_with(".r") { continue }
+        let text = strip_comments(fs.read_text(e.path)?)
+        let b = text.bytes()
+        mut i = 0
+        while i < b.len() {
+            let ls = i
+            mut le = i
+            while le < b.len() && b[le] != '\n' { le += 1 }
+            let line = str.from_utf8_lossy(b[ls..le])
+            if let Some(rest) = line.strip_prefix("struct ") {
+                let rb = rest.bytes()
+                mut k = 0
+                while k < rb.len() && is_ident(rb[k]) { k += 1 }
+                if k > 0 {
+                    let sname = str.from_utf8_lossy(rb[..k])
+                    mut q = k
+                    while q < rb.len() && (rb[q] == ' ' || rb[q] == '\t') { q += 1 }
+                    if q < rb.len() && rb[q] == '{' {
+                        let bs = ls + 7 + q + 1
+                        mut j = bs
+                        while j < b.len() && b[j] != '}' { j += 1 }
+                        let body = str.from_utf8_lossy(b[bs..j])
+                        found[sname] = parse_struct_fields(body)
+                        i = if j < b.len() { j + 1 } else { b.len() }
+                        continue
+                    }
+                }
+            }
+            i = if le < b.len() { le + 1 } else { b.len() }
+        }
+    }
+    Ok(found)
+}
+
+fn visit(
+    name: str,
+    known: Map<String, List<(String, String)>>,
+    mut seen: Set<String>,
+    mut order: List<String>
+) ! Error {
+    if seen.contains(name) { return Ok(()) }
+    seen.insert(name)
+    order.push(name)
+    let Some(fields) = known.get(name) else {
+        return Err(f"front_copy.rush: unknown struct {name}")
+    }
+    for (_, t) in fields {
+        if known.contains(t) {
+            visit(t, known, mut seen, mut order)?
+        } else if t != "int" && t != "bool" && t != "i64_buf" && t != "u8_buf" {
+            return Err(f"front_copy.rush: {name} has a field of type {t}, which nobody has taught this tool to copy")
+        }
+    }
+
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: front_copy.rush OUT_FILE [COMPILER_DIR]")
+        exit(2)
+    }
+    let out_file = args[0]
+    let comp_dir = if args.len() >= 2 { args[1] } else { "compiler" }
+    let known = collect_structs(comp_dir)?
+    mut seen = Set<String>()
+    mut order = List<String>()
+    visit("Front", known, mut seen, mut order)?
+
+    mut out = List<String>()
+    out.push("// Made by tools/front_copy.rush from the structures of the front end: not to be changed by hand\n")
+    for name in order {
+        if name == "Ints" || name == "Bytes" { continue }
+        let fields = known[name]
+        mut parts = List<String>()
+        mut rels = List<String>()
+        for (field, t) in fields {
+            if known.contains(t) || t.ends_with("_buf") {
+                parts.push(f"{field}: copy_of_{t}(x.{field})")
+                rels.push(f"    release_{t}(h, x.{field})\n")
+            } else {
+                parts.push(f"{field}: x.{field}")
+            }
+        }
+        out.push(f"fn copy_of_{name}(x: {name}) -> {name} {{\n    return {name} {{ {parts.join(", ")} }}\n}}\n")
+        out.push(f"fn release_{name}(mut h: Host, x: {name}) {{\n{rels.join("")}}}\n")
+    }
+    out.push("""fn copy_of_Ints(x: Ints) -> Ints {
+    // Room behind the end, so that the first new row does not move everything
+    // One without rows may be a table that is used by its places
+    if x.n == 0 { return Ints { d: copy_of_i64_buf(x.d), n: 0 } }
+    mut to = i64_buf(x.n + x.n / 16 + 64)
+    copy_of_memory(host_addr_i(to), host_addr_i(x.d), x.n * 8)
+    return Ints { d: to, n: x.n }
+}
+fn copy_of_Bytes(x: Bytes) -> Bytes {
+    mut to = u8_buf(x.n + x.n / 16 + 64)
+    copy_of_memory(host_addr(to), host_addr(x.d), x.n)
+    return Bytes { d: to, n: x.n }
+}
+fn copy_of_i64_buf(x: i64_buf) -> i64_buf {
+    mut to = i64_buf(len(x))
+    copy_of_memory(host_addr_i(to), host_addr_i(x), len(x) * 8)
+    return to
+}
+fn copy_of_u8_buf(x: u8_buf) -> u8_buf {
+    mut to = u8_buf(len(x))
+    copy_of_memory(host_addr(to), host_addr(x), len(x))
+    return to
+}
+// The compiler language gives no memory back by itself. A front end that nobody uses any more loses its whole pages: they are zero afterwards
+fn release_Ints(mut h: Host, x: Ints) { release_i64_buf(h, x.d) }
+fn release_Bytes(mut h: Host, x: Bytes) { release_u8_buf(h, x.d) }
+fn release_i64_buf(mut h: Host, x: i64_buf) { release_memory(h, host_addr_i(x), len(x) * 8) }
+fn release_u8_buf(mut h: Host, x: u8_buf) { release_memory(h, host_addr(x), len(x)) }
+fn release_memory(mut h: Host, at: int, n: int) {
+    let from = (at + 16383) / 16384 * 16384
+    let to = (at + n) / 16384 * 16384
+    // Private, nobody else's, at this place
+    if to > from { host_c6(h, "mmap", from, to - from, 3, 4114, 0 - 1, 0) }
+}
+fn copy_of_memory(to: int, from: int, n: int) {
+    if n <= 0 { return }
+    mut words = i64_buf(3)
+    words[0] = to
+    words[1] = from
+    words[2] = n
+    host_copy(words)
+}
+""")
+    let text = out.join("\n")
+    let parent = path.parent(out_file)
+    if !parent.is_empty() && parent != "." && !fs.exists(parent) {
+        fs.create_dir(parent)?
+    }
+    let unchanged = fs.exists(out_file) && fs.read_text(out_file)? == text
+    if !unchanged {
+        fs.write_text(out_file, text)?
+    }
+
+}

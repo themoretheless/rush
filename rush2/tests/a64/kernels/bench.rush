@@ -1,0 +1,148 @@
+//! Compares the code of the ARM64 back end with clang -O3 without vectors: cycles and instructions of each kernel.
+//!
+//! usage: tests/a64/kernels/bench.rush [--translate] [-n RUNS] [KERNEL...]     needs build/tool_a64
+
+struct Best {
+    cycles: int,
+    instr: int,
+    res: String,
+}
+
+fn run_ok(prog: str, args: [str], out_file: str = "") ! Error {
+    let r = proc.run(prog, args, check: false)?
+    if r.status != 0 {
+        if !r.stderr.is_empty() { eprint(r.stderr.trim_end()) }
+        return Err(Error(f"{prog} exited with {r.status}", Status(r.status)))
+    }
+    if !out_file.is_empty() {
+        fs.write_text(out_file, r.stdout)?
+    }
+}
+
+fn link_prog(build: str, name: str, objects: [String], shift: int) -> String ! Error {
+    let ss = path.join(build, f"shift{shift}.s")
+    let so = path.join(build, f"shift{shift}.o")
+    let exe = path.join(build, f"{name}{shift}")
+    fs.write_text(ss, f".text\n.p2align 4\n.space {shift}\n")?
+    run_ok("clang", ["-c", ss, "-o", so])?
+    mut args: List<str> = [so]
+    for o in objects { args.push(o) }
+    args.push("-o")
+    args.push(exe)
+    run_ok("clang", args)?
+    Ok(exe)
+}
+
+fn measure(programs: [String], names: [str]) -> (List<String>, Map<String, Best>) ! Error {
+    mut order = List<String>()
+    mut best = Map<String, Best>()
+    let queries: List<str> = if names.is_empty() { [""] } else { names.map(|x| x).collect() }
+    for p in programs {
+        for n in queries {
+            let pargs: List<str> = if n.is_empty() { [] } else { [n] }
+            let r = proc.run(p, pargs, check: false)?
+            if r.status != 0 {
+                return Err(Error(f"{p} exited with {r.status}", Status(r.status)))
+            }
+            for line in r.stdout.lines() {
+                let parts = line.split_whitespace().collect()
+                if parts.len() < 4 { continue }
+                let k = parts[0]
+                let c = int.parse(parts[1])?
+                let ins = int.parse(parts[2])?
+                let res = parts[3]
+                if let Some(old) = best.get(k) {
+                    best[k] = Best(cycles: c.min(old.cycles), instr: ins.min(old.instr), res: res)
+                } else {
+                    order.push(k)
+                    best[k] = Best(cycles: c, instr: ins, res: res)
+                }
+            }
+        }
+    }
+    Ok((order, best))
+}
+
+fn fmt_commas(n: int) -> String {
+    let neg = n < 0
+    let s = f"{if neg { -n } else { n }}"
+    let b = s.bytes()
+    mut out = List<u8>()
+    for (i, ch) in b.enumerate() {
+        if i > 0 && (b.len() - i) % 3 == 0 { out.push(',') }
+        out.push(ch)
+    }
+    let body = str.from_utf8_lossy(out)
+    if neg { "-" + body } else { body }
+}
+
+fn main() ! Error {
+    let root = env.current_dir()
+    let here = path.join(root, "tests/a64/kernels")
+    let build = path.join(root, "build")
+    let clang_flags: List<str> = [
+        "-O3", "-fno-vectorize", "-fno-slp-vectorize", "-ffp-contract=off", "-mcpu=apple-m4", "-Wall",
+    ]
+    let args = env.args()
+    mut names = List<str>()
+    mut runs = 3
+    mut i = 0
+    mut translate = false
+    while i < args.len() {
+        if args[i] == "--translate" {
+            translate = true
+            i += 1
+        } else if args[i] == "-n" && i + 1 < args.len() {
+            runs = int.parse(args[i + 1])?
+            i += 2
+        } else {
+            names.push(args[i])
+            i += 1
+        }
+    }
+    if translate {
+        let c2rir = env.get("C2RIR") ?? return Err(Error("C2RIR env var not set", Format))
+        let opt = env.get("OPT") ?? return Err(Error("OPT env var not set", Format))
+        let tmp_rir = path.join(build, "kernels.rir")
+        run_ok("python3", [c2rir, "--clang", path.join(here, "kernels.c")], tmp_rir)?
+        run_ok(opt, ["print", tmp_rir], path.join(here, "kernels.rir"))?
+    }
+    mut c1 = clang_flags.copy()
+    for a in ["-c", path.join(here, "bench.c"), "-o", path.join(build, "bench.o")] { c1.push(a) }
+    run_ok("clang", c1)?
+    mut c2 = clang_flags.copy()
+    for a in ["-c", path.join(here, "kernels.c"), "-o", path.join(build, "kernels_c.o")] { c2.push(a) }
+    run_ok("clang", c2)?
+
+    mut ours = List<String>()
+    for n in ["kernels", "hand"] {
+        let asm_path = path.join(build, f"{n}.s")
+        let obj_path = path.join(build, f"{n}_r.o")
+        run_ok(path.join(build, "tool_a64"), ["asm", path.join(here, f"{n}.rir")], asm_path)?
+        run_ok("clang", ["-c", asm_path, "-o", obj_path])?
+        ours.push(obj_path)
+    }
+
+    mut c_progs = List<String>()
+    mut r_progs = List<String>()
+    let c_objs: List<String> = [path.join(build, "bench.o"), path.join(build, "kernels_c.o")]
+    mut r_objs: List<String> = [path.join(build, "bench.o")]
+    for o in ours { r_objs.push(o) }
+    for idx in 0..runs {
+        let s = 16 * idx
+        c_progs.push(link_prog(build, "bench_c", c_objs, s)?)
+        r_progs.push(link_prog(build, "bench_r", r_objs, s)?)
+    }
+    let (order, c) = measure(c_progs, names)?
+    let (_, r) = measure(r_progs, names)?
+    print(f"{"kernel":<10} {"clang cycles":>13} {"ours":>13} {"ratio":>7} {"clang instr":>13} {"ours":>13} {"ratio":>7}")
+    for k in order {
+        let a = c[k]
+        let b = r[k]
+        let cr = f64(b.cycles) / f64(a.cycles)
+        let ir = f64(b.instr) / f64(a.instr)
+        let wrong = if a.res == b.res { "" } else { "   WRONG RESULT" }
+        let slow = if f64(b.cycles) > 1.03 * f64(a.cycles) { "  <--" } else { "" }
+        print(f"{k:<10} {fmt_commas(a.cycles):>13} {fmt_commas(b.cycles):>13} {cr:>7.3} {fmt_commas(a.instr):>13} {fmt_commas(b.instr):>13} {ir:>7.3}{wrong}{slow}")
+    }
+}

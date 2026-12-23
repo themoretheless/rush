@@ -1,0 +1,105 @@
+//! native.rush OUT MODULE...
+//! For each module writes two programs in OUT: MODULE_tests.rush calls its test blocks (rewritten to `pub fn native_N()`
+//! in a copy OUT/std), and MODULE_examples.rush runs the ```...``` examples inside `///` doc comments.
+
+fn copy_tree(src: str, dst: str) ! Error {
+    fs.create_dir(dst)?
+    for e in fs.read_dir(src)? {
+        let to = path.join(dst, e.name)
+        if e.is_dir {
+            copy_tree(e.path, to)?
+        } else {
+            fs.copy(e.path, to)?
+        }
+    }
+}
+
+fn clean_label(t: str) -> String {
+    mut out: List<u8> = []
+    for b in t.bytes() {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == ' ' || b == ',' || b == '.' || b == ':' || b == '-'
+        out.push(if ok { b } else { ' ' })
+    }
+    str.from_utf8_lossy(out)
+}
+
+fn write_program(out: str, name: str, runs: [(String, String)], more: str) ! Error {
+    mut calls = ""
+    for (label, call) in runs {
+        calls += f"    eprint(\"{label}\")\n    {call}\n"
+    }
+    let body = f"{more}fn main() ! Error {{\n{calls}    print(\"{runs.len()} right\")\n}}\n"
+    fs.write_text(path.join(out, f"{name}.rush"), body)?
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 {
+        eprint("usage: native.rush OUT MODULE...")
+        exit(2)
+    }
+    let out = args[0]
+    let out_std = path.join(out, "std")
+    if fs.exists(out_std) { fs.remove(out_std, all: true)? }
+    copy_tree("std", out_std)?
+    let test_re = Regex.new("^test \"(.*)\" \\{$")?
+    let tick_re = Regex.new("```(.+?)```")?
+    for m in args[1..] {
+        let p = path.join(out_std, f"{m}.rush")
+        let s = fs.read_text(p)?
+        mut out_lines: List<String> = []
+        mut test_runs: List<(String, String)> = []
+        mut idx = 0
+        for line in s.split('\n') {
+            if let Some(mt) = test_re.find(line) {
+                let raw_name = mt.groups[0] ?? ""
+                test_runs.push((f"{m}: {clean_label(raw_name)}", f"{m}.native_{idx}()?"))
+                out_lines.push(f"pub fn native_{idx}() ! Error {{")
+                idx += 1
+            } else {
+                out_lines.push(String.from(line))
+            }
+        }
+        fs.write_text(p, out_lines.join("\n"))?
+        write_program(out, f"{m}_tests", test_runs, "")?
+
+        let orig = fs.read_text(f"std/{m}.rush")?
+        mut more = ""
+        mut ex_runs: List<(String, String)> = []
+        for (k, line) in orig.lines().enumerate() {
+            let lineno = k + 1
+            if !line.trim().starts_with("///") { continue }
+            for mt in tick_re.find_all(line) {
+                let ex = mt.groups[0] ?? ""
+                // Split on `; ` at brace depth 0
+                mut parts: List<String> = []
+                mut cur = ""
+                mut depth = 0
+                mut j = 0
+                let eb = ex.bytes()
+                while j < eb.len() {
+                    let b = eb[j]
+                    if b == '{' { depth += 1 } else if b == '}' { depth -= 1 }
+                    if depth == 0 && b == ';' && j + 1 < eb.len() && eb[j + 1] == ' ' {
+                        parts.push(String.from(cur.trim()))
+                        cur = ""
+                        j += 2
+                        while j < eb.len() && eb[j] == ' ' { j += 1 }
+                        continue
+                    }
+                    cur += str.from_utf8_lossy([b])
+                    j += 1
+                }
+                if !cur.trim().is_empty() { parts.push(String.from(cur.trim())) }
+                if parts.is_empty() { continue }
+                more += f"fn example_{lineno}() ! Error {{\n"
+                for stmt in parts[0..parts.len() - 1] {
+                    more += f"    {stmt}\n"
+                }
+                more += f"    assert {parts[^1]}\n}}\n"
+                ex_runs.push((f"{m}, example of line {lineno}", f"example_{lineno}()?"))
+            }
+        }
+        write_program(out, f"{m}_examples", ex_runs, more)?
+    }
+}

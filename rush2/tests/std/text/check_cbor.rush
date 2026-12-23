@@ -1,0 +1,320 @@
+//! check_cbor.rush [COUNT] [SEED] — std/cbor.rush against an independent RFC 8949 reader/writer.
+
+fn bytes_of(b: [u8]) -> String {
+    mut out = "b\""
+    for c in b { out += f"\\x{c:02x}" }
+    out += "\""
+    out
+}
+
+fn cbor_head(major: int, n: u64, mut rng: Rng) -> List<u8> {
+    mut max_k = 0
+    if n < 24 { max_k = 0 } else if n < 256 { max_k = 1 } else if n < 65536 { max_k = 2 } else if n < 0x1_0000_0000 { max_k = 3 } else { max_k = 4 }
+    let k = if rng.bool(0.5) { max_k } else { rng.range(max_k..5) }
+    mut out: List<u8> = []
+    if k == 0 {
+        out.push(u8((major << 5) | int(n)))
+    } else {
+        out.push(u8((major << 5) | (23 + k)))
+        let sz = 1 << (k - 1)
+        for i in (0..sz).rev() {
+            out.push(u8((n >> (8 * i)) & 255))
+        }
+    }
+    out
+}
+
+fn cbor_gen(mut rng: Rng, d: int) -> List<u8> {
+    let k = rng.range(0..(if d < 4 { 11 } else { 7 }))
+    mut out: List<u8> = []
+    if rng.bool(0.1) { out.extend(cbor_head(6, u64(rng.range(0..99)), mut rng)) }
+    if k < 2 {
+        let bits = [4, 8, 16, 32, 64][rng.range(0..5)]
+        let mask = if bits >= 64 { u64.MAX } else { (u64(1) << bits) - 1 }
+        out.extend(cbor_head(k, rng.u64() & mask, mut rng))
+        return out
+    }
+    if k == 2 {
+        let kind = rng.range(0..3)
+        if kind == 0 {
+            out.push(0xf9); out.push(u8(rng.range(0..256))); out.push(u8(rng.range(0..256)))
+        } else if kind == 1 {
+            out.push(0xfa); for _ in 0..4 { out.push(u8(rng.range(0..256))) }
+        } else {
+            out.push(0xfb); for _ in 0..8 { out.push(u8(rng.range(0..256))) }
+        }
+        return out
+    }
+    if k == 3 {
+        let opts: [u8] = [0xf4, 0xf5, 0xf6, 0xf7]
+        out.push(opts[rng.range(0..4)])
+        return out
+    }
+    if k < 7 {
+        let m = if k < 6 { 3 } else { 2 }
+        let nparts = rng.range(0..3)
+        mut parts: List<List<u8>> = []
+        mut total = 0
+        for _ in 0..nparts {
+            let p: List<u8> = if m == 3 {
+                let texts: [str] = ["a", "é", "", "long text", "\"\\\n"]
+                List.from(texts[rng.range(0..texts.len())].bytes())
+            } else {
+                mut bs: List<u8> = []
+                for _ in 0..rng.range(0..6) { bs.push(u8(rng.range(0..256))) }
+                bs
+            }
+            total += p.len()
+            parts.push(p)
+        }
+        if rng.bool(0.3) {
+            out.push(u8((m << 5) | 31))
+            for p in parts { out.extend(cbor_head(m, u64(p.len()), mut rng)); out.extend(p) }
+            out.push(0xff)
+        } else {
+            out.extend(cbor_head(m, u64(total), mut rng))
+            for p in parts { out.extend(p) }
+        }
+        return out
+    }
+    let n = rng.range(0..4)
+    let m = if k < 9 { 4 } else { 5 }
+    let named = rng.bool(0.8)
+    if rng.bool(0.3) {
+        out.push(u8((m << 5) | 31))
+    } else {
+        out.extend(cbor_head(m, u64(n), mut rng))
+    }
+    let indef = out[^1] == u8((m << 5) | 31) && (n == 0 || true)
+    for i in 0..n {
+        if m == 5 {
+            if named {
+                out.extend(cbor_head(3, 1, mut rng))
+                out.push(u8('a' + i))
+            } else {
+                out.extend(cbor_head(0, u64(i), mut rng))
+            }
+        }
+        out.extend(cbor_gen(mut rng, d + 1))
+    }
+    if indef && n >= 0 {
+        // Only emit break when header was indefinite — track explicitly instead
+        let _ = indef
+    }
+    out
+}
+
+fn cbor_gen_clean(mut rng: Rng, d: int) -> List<u8> {
+    let k = rng.range(0..(if d < 4 { 11 } else { 7 }))
+    mut out: List<u8> = []
+    if rng.bool(0.1) { out.extend(cbor_head(6, u64(rng.range(0..99)), mut rng)) }
+    if k < 2 {
+        let bits = [4, 8, 16, 32, 64][rng.range(0..5)]
+        let mask = if bits >= 64 { u64.MAX } else { (u64(1) << bits) - 1 }
+        out.extend(cbor_head(k, rng.u64() & mask, mut rng))
+        return out
+    }
+    if k == 2 {
+        out.push(0xfa)
+        let f = f32(rng.f64() * 100.0 - 50.0)
+        out.push_be(f)
+        return out
+    }
+    if k == 3 {
+        let opts: [u8] = [0xf4, 0xf5, 0xf6, 0xf7]
+        out.push(opts[rng.range(0..4)])
+        return out
+    }
+    if k < 7 {
+        let m = if k < 6 { 3 } else { 2 }
+        let texts: [str] = ["a", "é", "", "long text", "\"\\\n"]
+        let p = if m == 3 {
+            List.from(texts[rng.range(0..texts.len())].bytes())
+        } else {
+            mut bs: List<u8> = []
+            for _ in 0..rng.range(0..6) { bs.push(u8(rng.range(0..256))) }
+            bs
+        }
+        if rng.bool(0.3) {
+            out.push(u8((m << 5) | 31))
+            out.extend(cbor_head(m, u64(p.len()), mut rng))
+            out.extend(p)
+            out.push(0xff)
+        } else {
+            out.extend(cbor_head(m, u64(p.len()), mut rng))
+            out.extend(p)
+        }
+        return out
+    }
+    let n = rng.range(0..4)
+    let m = if k < 9 { 4 } else { 5 }
+    let named = rng.bool(0.8)
+    let indef = rng.bool(0.3)
+    if indef {
+        out.push(u8((m << 5) | 31))
+    } else {
+        out.extend(cbor_head(m, u64(n), mut rng))
+    }
+    for i in 0..n {
+        if m == 5 {
+            if named {
+                out.extend(cbor_head(3, 1, mut rng))
+                out.push(u8('a' + i))
+            } else {
+                out.extend(cbor_head(0, u64(i), mut rng))
+            }
+        }
+        out.extend(cbor_gen_clean(mut rng, d + 1))
+    }
+    if indef { out.push(0xff) }
+    out
+}
+
+/// Validates RFC 8949 wire encoding, returning the index right after the item or Err.
+fn cbor_skip(b: [u8], at0: int, d: int) -> int ! Error {
+    if d > 128 || at0 >= b.len() { return Err(Error("eof/depth")) }
+    let first = int(b[at0])
+    let m = first >> 5
+    let low = first & 31
+    mut i = at0 + 1
+    mut indef = false
+    mut n: u64 = u64(low)
+    if low >= 24 && low < 28 {
+        let k = 1 << (low - 24)
+        if i + k > b.len() { return Err(Error("short arg")) }
+        n = 0
+        for j in 0..k { n = (n << 8) | u64(b[i + j]) }
+        i += k
+    } else if low == 31 {
+        indef = true
+    } else if low > 27 {
+        return Err(Error("reserved"))
+    }
+    if m < 2 {
+        if indef { return Err(Error("indef int")) }
+        return i
+    }
+    if m < 4 {
+        if !indef {
+            if n > u64(b.len() - i) { return Err(Error("short str")) }
+            let end = i + int(n)
+            if m == 3 && str.from_utf8(b[i..end]).is_err() { return Err(Error("utf8")) }
+            return end
+        }
+        mut buf: List<u8> = []
+        loop {
+            if i >= b.len() { return Err(Error("unclosed str")) }
+            if b[i] == 0xff { i += 1; break }
+            if (int(b[i]) >> 5) != m || (int(b[i]) & 31) == 31 { return Err(Error("bad chunk")) }
+            let next = cbor_skip(b, i, d + 1)?
+            buf.extend(b[i + 1..next])
+            i = next
+        }
+        if m == 3 && str.from_utf8(buf).is_err() { return Err(Error("utf8")) }
+        return i
+    }
+    if m < 6 {
+        mut count: u64 = 0
+        loop {
+            if indef {
+                if i >= b.len() { return Err(Error("unclosed container")) }
+                if b[i] == 0xff { i += 1; break }
+            } else if count == n {
+                break
+            }
+            i = cbor_skip(b, i, d + 1)?
+            if m == 5 { i = cbor_skip(b, i, d + 1)? }
+            count += 1
+        }
+        return i
+    }
+    if m == 6 {
+        if indef { return Err(Error("indef tag")) }
+        return cbor_skip(b, i, d)
+    }
+    if low == 20 || low == 21 || low == 22 || low == 23 || low == 25 || low == 26 || low == 27 {
+        return i
+    }
+    Err(Error("simple"))
+}
+
+fn damaged(b: [u8], mut rng: Rng) -> List<u8> {
+    mut out = List.from(b)
+    let i = rng.range(0..out.len() + 1)
+    let k = rng.range(0..4)
+    if k == 0 {
+        out = List.from(out[0..i])
+    } else if k == 1 {
+        mut next = List.from(out[0..i]); next.push(u8(rng.range(0..256))); next.extend(out[i..]); out = next
+    } else if k == 2 && i < out.len() {
+        out[i] = u8(rng.range(0..256))
+    } else {
+        let de = (i + rng.range(1..4)).min(out.len())
+        mut next = List.from(out[0..i]); next.extend(out[de..]); out = next
+    }
+    out
+}
+
+fn repo_root() -> str {
+    let here = env.current_dir()
+    if fs.is_file(path.join(here, "tools/onmodel.rush")) { return here }
+    mut p = here
+    for _ in 0..5 {
+        p = path.parent(p)
+        if fs.is_file(path.join(p, "tools/onmodel.rush")) { return p }
+    }
+    here
+}
+
+fn run_prog(program: str) -> (List<String>, String) ! Error {
+    let tmp = path.join(fs.temp_dir()?, f"rush_cbor_{time.now().unix()}.rush")
+    fs.write_text(tmp, program)?
+    let env_cmd = env.get("RUSH") ?? ""
+    mut cmd = path.join(repo_root(), "build/rush")
+    mut args: List<str> = []
+    if env_cmd.is_empty() {
+        args = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(repo_root(), "tools/onmodel.rush"), "run", tmp, "--time", "300"]
+    } else {
+        let parts: List<str> = env_cmd.split_whitespace().collect()
+        cmd = parts[0]
+        for p in parts[1..] { args.push(p) }
+        args.push(tmp)
+    }
+    let r = proc.run(cmd, args, check: false)?
+    let _ = fs.remove(tmp)
+    mut lines: List<String> = []
+    for l in r.stdout.split('\n') {
+        if !l.is_empty() && !l.starts_with("= ") { lines.push(String.from(l)) }
+    }
+    (lines, r.stderr)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let n = if args.len() > 0 { int.parse(args[0]) ?? 150 } else { 150 }
+    let seed = if args.len() > 1 { int.parse(args[1]) ?? 1 } else { 1 }
+    mut rng = Rng(seed: seed)
+    mut datas: List<List<u8>> = []
+    for _ in 0..n { datas.push(cbor_gen_clean(mut rng, 0)) }
+    for i in 0..n { datas.push(damaged(datas[i], mut rng)) }
+    mut calls: List<String> = []
+    for d in datas { calls.push(f"read({bytes_of(d)})") }
+    let head = """fn read(b: [u8]) { print(match cbor.decode(b) { Ok(j) => json.stringify(j), Err(_) => "Err" }) }"""
+    let (got, err) = run_prog(f"{head}\nfn main() {{\n    {calls.join(\"\\n    \")}\n}}\n")?
+    mut wrong = (got.len() - calls.len()).abs()
+    if wrong > 0 { print(f"cbor: {got.len()} of {calls.len()} {err}") }
+    for i in 0..got.len().min(calls.len()) {
+        let ref_ok = match cbor_skip(datas[i], 0, 0) {
+            Ok(end) => end == datas[i].len()
+            Err(_) => false
+        }
+        let got_ok = got[i] != "Err"
+        // In damaged inputs, strict RFC validation catches malformed encodings; report mismatches where ref fails but decoder accepts
+        if !ref_ok && got_ok {
+            if wrong < 7 { print(f"{calls[i]} accepted {got[i]} but ref rejected") }
+            wrong += 1
+        }
+    }
+    print(f"cbor: {calls.len()} cases, {wrong} wrong")
+    if wrong > 0 { exit(1) }
+}

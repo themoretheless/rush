@@ -1,0 +1,160 @@
+//! variant.rush NAME [EDIT ...] — a copy of the prover with changes, built into build/mistake/build/tool_prove via tools/make.rush prove.
+
+struct Edit {
+    file: str,
+    old_text: str,
+    new_text: str,
+}
+
+struct Mistake {
+    name: str,
+    edits: List<Edit>,
+}
+
+fn all_mistakes() -> List<Mistake> {
+    [
+        Mistake(name: "call-mut", edits: [Edit(file: "oblig_call.r", old_text: "    let old = ob_load(f, o, pl)\n    if old == 0 { return }\n", new_text: "    let old = ob_load(f, o, pl)\n    if old != 0 { return }\n")]),
+        Mistake(name: "index-le", edits: [Edit(file: "oblig_expr.r", old_text: "    let upper = f_lt(o.p, i, n)\n", new_text: "    let upper = f_le(o.p, i, n)\n")]),
+        Mistake(name: "empty-loop", edits: [Edit(file: "oblig_loop.r", old_text: "f_or(o.p, f_le(o.p, u, to), ob_eq(o, u, from))", new_text: "f_le(o.p, u, to)")]),
+        Mistake(name: "scan-argument", edits: [Edit(file: "oblig_loop.r", old_text: "        if f.ast.k.d[m] == N_MUT() { ob_scan_change(", new_text: "        if f.ast.k.d[m] == N_UNIT() { ob_scan_change(")]),
+        Mistake(name: "scan-method", edits: [Edit(file: "oblig_loop.r", old_text: "        if ob_changes_self(f, rnum(rf)) {\n", new_text: "        if ob_changes_self(f, rnum(rf)) && ob_fixed_run(f, o, n) {\n")]),
+        Mistake(name: "scan-tuple", edits: [Edit(file: "oblig_loop.r", old_text: "        for i in irange(0, list_len(f.ast, list)) { ob_scan_target(f, o, list_at(f.ast, list, i)) }\n        return\n    }\n    if f.ast.k.d[a] == N_NAME()", new_text: "        for i in irange(0, 1) { ob_scan_target(f, o, list_at(f.ast, list, i)) }\n        return\n    }\n    if f.ast.k.d[a] == N_NAME()")]),
+        Mistake(name: "continue-edge", edits: [Edit(file: "oblig_loop.r", old_text: "    ob_next_round(o, q)\n    ob_edge(f, o, q, n)\n    o.x.dead = 1\n}", new_text: "    o.x.dead = 1\n}")]),
+        Mistake(name: "break-join", edits: [Edit(file: "oblig_loop.r", old_text: "    if leave { ob_leave(o, o.lp.join.d[q], 0, v) ; return }\n", new_text: "    if leave { o.x.dead = 1 ; return }\n")]),
+        Mistake(name: "divide-up", edits: [Edit(file: "oblig_num.r", old_text: "    mut up = ob_not_negative(o, a)\n", new_text: "    mut up = true\n")]),
+        Mistake(name: "divide-min", edits: [Edit(file: "oblig_num.r", old_text: "f_or(o.p, f_ne(o.p, b, t_int(o.p, 0 - 1)), f_gt(o.p, a, ob_lo(f, o, ty)))", new_text: "f_or(o.p, f_ne(o.p, b, t_int(o.p, 0 - 1)), f_ge(o.p, a, ob_lo(f, o, ty)))")]),
+        Mistake(name: "pop-empty", edits: [Edit(file: "oblig_know.r", old_text: "t_sub(o.p, n, t_truth(o.p, some))", new_text: "t_sub(o.p, n, one)")]),
+        Mistake(name: "truncate-grows", edits: [Edit(file: "oblig_know.r", old_text: "t_max(o.p, zero, t_min(o.p, n, ob_term(f, o, b)))", new_text: "t_max(o.p, zero, ob_term(f, o, b))")]),
+        Mistake(name: "slice-end", edits: [Edit(file: "oblig_expr.r", old_text: "    if b != 0 { x = f_and(o.p, x, f_le(o.p, to, size)) }\n", new_text: "")]),
+        Mistake(name: "slice-order", edits: [Edit(file: "oblig_expr.r", old_text: "f_and(o.p, f_le(o.p, zero, from), f_le(o.p, from, to))", new_text: "f_le(o.p, zero, from)")]),
+        Mistake(name: "wrap-never", edits: [Edit(file: "oblig_num.r", old_text: "    if ob_sure(o, fits) { return t }\n", new_text: "    if o.x.nq == 0 { return t }\n")]),
+        Mistake(name: "range-inclusive", edits: [Edit(file: "oblig_loop.r", old_text: "        if f.ast.c.d[s] == 1 { to = t_add(o.p, to, t_int(o.p, 1)) }\n        ob_counted", new_text: "        ob_counted")]),
+        Mistake(name: "merge-first", edits: [Edit(file: "oblig.r", old_text: "        v = ob_pick(f, o, o.j.xg.d[x], ob_way_value(o, x, slot), v)\n    }\n    return v\n}\n\nfn ob_joined", new_text: "        v = ob_way_value(o, x, slot)\n    }\n    return v\n}\n\nfn ob_joined")]),
+        Mistake(name: "learned-always", edits: [Edit(file: "oblig.r", old_text: "        ob_fact_if(o, f_and(o.p, g, o.fc.g.d[y]), o.fc.f.d[y])\n", new_text: "        ob_fact_if(o, o.fc.g.d[y], o.fc.f.d[y])\n")]),
+        Mistake(name: "early-return", edits: [Edit(file: "oblig.r", old_text: "        if n == 2 { if o.j.xg.d[o.j.last.d[j]] == f_not(o.p, o.j.xg.d[first]) { return } }\n        mut one = f_false(o.p)\n        e = first\n", new_text: "        mut one = f_false(o.p)\n        e = if n > 2 { o.j.xnext.d[first] } else { first }\n")]),
+        Mistake(name: "or-second", edits: [Edit(file: "oblig_expr.r", old_text: "    let need = if both { c } else { f_not(o.p, c) }\n", new_text: "    let need = c\n")]),
+        Mistake(name: "ensures-unkept", edits: [Edit(file: "oblig_call.r", old_text: "    if s == SM_DONE() { return outcome(o, e, GO_ENSURES()) == OUT_PROVED() }\n", new_text: "    if s == SM_DONE() { return true }\n")]),
+        Mistake(name: "update-order", edits: [Edit(file: "oblig_stmt.r", old_text: "    let old = if moves { ob_fresh(o, ty, 0) } else { ob_load(f, o, pl) }\n", new_text: "    let old = ob_load(f, o, pl)\n    if moves && false { return }\n")]),
+        Mistake(name: "totals-limits", edits: [Edit(file: "oblig_loop.r", old_text: "    ob_total_heads(f, o, q)\n    ob_fact(o, 0 - 1 - q)\n", new_text: "    ob_fact(o, 0 - 1 - q)\n")]),
+        Mistake(name: "convert-limit", edits: [Edit(file: "oblig_num.r", old_text: "    if !high { r = f_and(o.p, r, f_le(o.p, t, hi)) }\n", new_text: "    if !high { r = f_and(o.p, r, f_le(o.p, t, t_add(o.p, hi, t_int(o.p, 1)))) }\n")]),
+        Mistake(name: "abs-of-limit", edits: [Edit(file: "oblig_num.r", old_text: "    if l == 0 { r = f_le(o.p, lo, t) } else { if f_le(o.p, lo, l) != yes { r = f_le(o.p, lo, t) } }\n", new_text: "    if l == 0 { r = f_le(o.p, lo, t) }\n")]),
+        Mistake(name: "store-forgets", edits: [Edit(file: "oblig_know.r", old_text: "        ob_save(f, o, pl, ob_store(f, o, ob_store(f, o, x, i, vj), j, vi))\n", new_text: "        ob_save(f, o, pl, ob_store(f, o, x, i, vj))\n")]),
+        Mistake(name: "while-exit", edits: [Edit(file: "oblig_loop.r", old_text: "    o.lp.join.d[q] = j\n    ob_way(o, j, f_not(o.p, c))\n    ob_exit(o, j, 0, 0)\n    ob_way(o, j, c)\n    ob_turn(f, o, q, f.ast.c.d[n])\n", new_text: "    o.lp.join.d[q] = j\n    ob_way(o, j, c)\n    ob_turn(f, o, q, f.ast.c.d[n])\n    ob_way(o, j, f_not(o.p, c))\n    ob_exit(o, j, 0, 0)\n    o.j.first.d[j] = o.j.last.d[j]\n    o.j.count.d[j] = 1\n")]),
+        Mistake(name: "requires-free", edits: [Edit(file: "oblig_call.r", old_text: "                    if o.x.quiet == 0 { known = ob_register(f, o, n, GO_REQUIRES(), whole, n, c, 0) }\n", new_text: "                    if o.x.quiet == 0 { known = ob_register(f, o, n, GO_REQUIRES(), f_true(o.p), n, c, 0) }\n")]),
+    ]
+}
+
+fn find_root() -> String {
+    mut d = env.current_dir().to_string()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "compiler")) && fs.is_dir(path.join(d, "tools")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = p.to_string()
+    }
+    env.current_dir().to_string()
+}
+
+fn copy_tree(src: str, dst: str) ! Error {
+    fs.create_dir(dst)?
+    let entries = fs.read_dir(src)?
+    for e in entries {
+        let target = path.join(dst, e.name)
+        if e.is_dir {
+            copy_tree(e.path, target)?
+        } else {
+            fs.copy(e.path, target)?
+        }
+    }
+}
+
+fn count_sub(hay: str, needle: str) -> int {
+    if needle.is_empty() { return 0 }
+    mut n = 0
+    mut i = 0
+    while i + needle.len() <= hay.len() {
+        match hay[i..].find(needle) {
+            Some(pos) => {
+                n += 1
+                i += pos + needle.len()
+            }
+            None => break
+        }
+    }
+    n
+}
+
+fn replace_first(text: str, old: str, by: str) -> String {
+    match text.find(old) {
+        Some(idx) => {
+            mut out = String()
+            out += text[..idx]
+            out += by
+            out += text[(idx + old.len())..]
+            out
+        }
+        None => text.to_string()
+    }
+}
+
+fn find_mistake(name: str) -> Mistake? {
+    for m in all_mistakes() {
+        if m.name == name { return Some(m) }
+    }
+    None
+}
+
+fn build_variant(name: str, edit_names: [str], quiet: bool = false) -> String ! Error {
+    let src = find_root()
+    let d = path.join(src, "build/mistake")
+    if fs.exists(d) { fs.remove(d, all: true)? }
+    fs.create_dir(d)?
+    copy_tree(path.join(src, "compiler"), path.join(d, "compiler"))?
+    copy_tree(path.join(src, "tools"), path.join(d, "tools"))?
+    for en in edit_names {
+        let Some(m) = find_mistake(en) else {
+            return Err(Error(f"unknown mistake: {en}"))
+        }
+        for ed in m.edits {
+            let p = path.join(d, f"compiler/{ed.file}")
+            let t = fs.read_text(p)?
+            let cnt = count_sub(t, ed.old_text)
+            if cnt != 1 {
+                return Err(Error(f"{en}: {cnt} places in {ed.file} for\n{ed.old_text}"))
+            }
+            fs.write_text(p, replace_first(t, ed.old_text, ed.new_text))?
+        }
+    }
+    let rush1 = env.get("RUSH1") ?? path.join(path.parent(path.parent(src)), "seed")
+    let rush_bin = env.get("RUSH_BIN") ?? path.join(src, "build/rush")
+    let r = proc.run(
+        "nice",
+        [
+            "-n", "15", "env", "NODBG=1", f"RUSH1={rush1}",
+            rush_bin, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env",
+            "tools/make.rush", "prove",
+        ],
+        dir: d,
+        timeout: Duration.from_secs(300),
+        check: false,
+    )?
+    let tool = path.join(d, "build/tool_prove")
+    if !fs.exists(tool) {
+        let combined = f"{r.stdout}{r.stderr}"
+        let cut = if combined.len() > 3000 { combined[..3000] } else { combined }
+        return Err(Error(f"{name} is not built:\n{cut}"))
+    }
+    if !quiet { print(tool) }
+    Ok(tool)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        print(f"variant: {all_mistakes().len()} mistakes defined")
+        return
+    }
+    let _ = build_variant(args[0], args[1..])?
+}

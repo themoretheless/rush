@@ -1,0 +1,158 @@
+//! core.rush [write]: the library std/core: the programs of tests/core run in build/interp with --strict,
+//! containers against simple models.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/core")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn c_glob(root: str, prefix: str, suffix: str = ".r", exclude: [str] = []) -> List<String> ! Error {
+    mut entries = fs.read_dir(path.join(root, "compiler"))?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut out = List<String>()
+    for e in entries {
+        if e.is_dir { continue }
+        if !e.name.starts_with(prefix) || !e.name.ends_with(suffix) { continue }
+        mut skip = false
+        for ex in exclude {
+            if e.name.contains(ex) { skip = true; break }
+        }
+        if !skip { out.push(f"compiler/{e.name}") }
+    }
+    Ok(out)
+}
+
+fn push_all(mut dst: List<String>, src: [String]) { for x in src { dst.push(x) } }
+
+fn rushc_files(root: str) -> List<String> ! Error {
+    mut f: List<String> = [
+        "compiler/base.r", "compiler/ast.r", "compiler/types.r", "compiler/prog.r", "compiler/tokens.r",
+        "compiler/decfloat.r", "compiler/json.r", "compiler/diag.r", "compiler/format.r",
+        "compiler/format_expr.r", "compiler/format_type.r", "compiler/format_item.r",
+        "compiler/lex.r", "compiler/words.r", "compiler/foreign.r", "compiler/foreign_expr.r",
+        "compiler/foreign_text.r", "compiler/foreign_item.r", "compiler/scan.r",
+        "compiler/parse.r", "compiler/parse_type.r", "compiler/parse_expr.r",
+        "compiler/parse_stmt.r", "compiler/parse_item.r",
+    ]
+    mut dci = List<String>()
+    dci.push("compiler/decl.r")
+    push_all(mut dci, c_glob(root, "decl_", ".r", ["decltest", "declfuzz"])?)
+    dci.push("compiler/infer.r")
+    push_all(mut dci, c_glob(root, "check", ".r", ["checktest", "decltest", "declfuzz"])?)
+    dci.sort()
+    push_all(mut f, dci)
+    for x in [
+        "compiler/accum.r", "compiler/rir.r", "compiler/rirtext.r", "compiler/cfg.r",
+        "compiler/opt_fold.r", "compiler/mt.r", "compiler/mtrir.r", "compiler/flowset.r",
+        "compiler/flowrule.r", "compiler/flowhome.r", "compiler/flowexcl.r", "compiler/flow.r",
+        "compiler/flowsay.r", "compiler/mttext.r", "compiler/flowshow.r", "compiler/host1.r",
+        "compiler/interp.r", "compiler/low.r", "compiler/lay.r",
+    ] { f.push(x) }
+    push_all(mut f, c_glob(root, "low_")?)
+    push_all(mut f, c_glob(root, "consts")?)
+    f.push("compiler/lower.r")
+    mut pv = List<String>()
+    push_all(mut pv, c_glob(root, "prove", ".r", ["provetest"])?)
+    push_all(mut pv, c_glob(root, "oblig", ".r", ["provetest"])?)
+    pv.sort()
+    push_all(mut f, pv)
+    f.push("compiler/cert.r")
+    f.push("compiler/rushc.r")
+    Ok(f)
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let args = env.args()
+    let write_mode = !args.is_empty() && args[0] == "write"
+    let rush = path.join(root, "build/rush")
+    fs.create_dir(path.join(root, "build"))?
+
+    mut rushc = env.get("RUSHC") ?? ""
+    if rushc.is_empty() {
+        rushc = path.join(root, "build/rushc")
+        let files = rushc_files(root)?
+        mut margs: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "custom", "build/rushc", "--nodbg", "--"]
+        for f in files { margs.push(f) }
+        let mr = proc.run(rush, margs, dir: root, check: false)?
+        fs.write_text(path.join(root, "build/core.log"), mr.stdout + mr.stderr)?
+        if mr.status != 0 {
+            print("FAILED to build rushc")
+            exit(1)
+        }
+    }
+    mut interp = ""
+    let env_i = env.get("INTERP") ?? ""
+    if !env_i.is_empty() && fs.is_file(env_i) {
+        interp = env_i
+    } else if fs.is_file(path.join(root, "build/interp")) {
+        interp = path.join(root, "build/interp")
+    }
+    if interp.is_empty() {
+        print("core: no interpreter")
+        exit(1)
+    }
+
+    mut lib = List<String>()
+    for e in fs.read_dir(path.join(root, "std/core"))? {
+        if !e.is_dir && e.name.ends_with(".rush") { lib.push(e.path) }
+    }
+    lib.sort()
+
+    mut cases = List<String>()
+    for e in fs.read_dir(path.join(root, "tests/core"))? {
+        if !e.is_dir && e.name.ends_with(".rush") { cases.push(e.name) }
+    }
+    cases.sort()
+
+    let re_trap = Regex.new("^trap site [0-9]*$")?
+    let tmp = fs.temp_dir()?
+    mut ok = 0
+    mut bad = 0
+    mut waits = 0
+    for cn in cases {
+        let name = cn[..cn.len() - 5]
+        let p = path.join(root, f"tests/core/{cn}")
+        let src = fs.read_text(p)?
+        if src.starts_with("// waits:") { waits += 1; continue }
+        mut cargs = List<str>()
+        for l in lib { cargs.push(l) }
+        cargs.push(p)
+        let cr = proc.run(rushc, cargs, dir: root, check: false)?
+        mut got = ""
+        if cr.status == 0 {
+            let rir_p = path.join(tmp, "out.rir")
+            fs.write_text(rir_p, cr.stdout)?
+            let ir = proc.run(interp, ["run", rir_p, "--strict"], dir: root, check: false)?
+            mut gl = List<String>()
+            for l in (ir.stdout + ir.stderr).split('\n') {
+                gl.push(if re_trap.find(l) is Some(_) { "trap" } else { l })
+            }
+            got = gl.join("\n")
+        } else {
+            let el = cr.stderr.split('\n')
+            mut head = List<String>()
+            for i in 0..el.len().min(20) { head.push(el[i]) }
+            got = head.join("\n")
+        }
+        let want_p = path.join(root, f"tests/core/{name}.out")
+        if write_mode { fs.write_text(want_p, got)? }
+        let want = if fs.exists(want_p) { fs.read_text(want_p)? } else { "" }
+        if !got.is_empty() && got == want { ok += 1 } else { bad += 1; print(f"FAILED {name}") }
+    }
+    _ = fs.remove(tmp, all: true)
+    print(f"core: {ok} passed, {bad} failed, {waits} wait")
+    if bad > 0 { exit(1) }
+}

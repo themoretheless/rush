@@ -12,6 +12,20 @@ impl<T, n> simd<T, n> {
     @alias("from_slice") @inline pub fn load(xs: [T], i: int) -> simd<T, n> requires 0 <= i && i <= xs.len() - n { mem.ptr(xs).add(i).cast<simd<T, n>>().load(0) }
     /// Writes the lanes over the n elements from position i on: ```mut xs = [0; 5]; i64x2.splat(7).store(mut xs, 3); xs == [0, 0, 0, 7, 7]```
     @alias("write_to", "copy_to_slice") @inline pub fn store(self, mut xs: [T], i: int) requires 0 <= i && i <= xs.len() - n { mut p = mem.ptr(xs).add(i).cast<simd<T, n>>(); p.store(0, self) }
+    @builtin("v_load2") extern fn raw_load2(p: Ptr<T>) -> (simd<T, n>, simd<T, n>)
+    @builtin("v_load3") extern fn raw_load3(p: Ptr<T>) -> (simd<T, n>, simd<T, n>, simd<T, n>)
+    @builtin("v_load4") extern fn raw_load4(p: Ptr<T>) -> (simd<T, n>, simd<T, n>, simd<T, n>, simd<T, n>)
+    @builtin("v_store2") extern fn raw_store2(p: Ptr<T>, a: simd<T, n>, b: simd<T, n>)
+    @builtin("v_store3") extern fn raw_store3(p: Ptr<T>, a: simd<T, n>, b: simd<T, n>, c: simd<T, n>)
+    @builtin("v_store4") extern fn raw_store4(p: Ptr<T>, a: simd<T, n>, b: simd<T, n>, c: simd<T, n>, d: simd<T, n>)
+    /// De-interleaving load of 2, 3, or 4 vectors of 16 bytes from position i
+    @inline pub fn load2(xs: [T], i: int) -> (simd<T, n>, simd<T, n>) requires 0 <= i && i <= xs.len() - 2 * n && size_of<T>() * n == 16 { simd<T, n>.raw_load2(mem.ptr(xs).add(i)) }
+    @inline pub fn load3(xs: [T], i: int) -> (simd<T, n>, simd<T, n>, simd<T, n>) requires 0 <= i && i <= xs.len() - 3 * n && size_of<T>() * n == 16 { simd<T, n>.raw_load3(mem.ptr(xs).add(i)) }
+    @inline pub fn load4(xs: [T], i: int) -> (simd<T, n>, simd<T, n>, simd<T, n>, simd<T, n>) requires 0 <= i && i <= xs.len() - 4 * n && size_of<T>() * n == 16 { simd<T, n>.raw_load4(mem.ptr(xs).add(i)) }
+    /// Interleaving store of 2, 3, or 4 vectors of 16 bytes at position i
+    @inline pub fn store2(mut xs: [T], i: int, a: simd<T, n>, b: simd<T, n>) requires 0 <= i && i <= xs.len() - 2 * n && size_of<T>() * n == 16 { simd<T, n>.raw_store2(mem.ptr(xs).add(i), a, b) }
+    @inline pub fn store3(mut xs: [T], i: int, a: simd<T, n>, b: simd<T, n>, c: simd<T, n>) requires 0 <= i && i <= xs.len() - 3 * n && size_of<T>() * n == 16 { simd<T, n>.raw_store3(mem.ptr(xs).add(i), a, b, c) }
+    @inline pub fn store4(mut xs: [T], i: int, a: simd<T, n>, b: simd<T, n>, c: simd<T, n>, d: simd<T, n>) requires 0 <= i && i <= xs.len() - 4 * n && size_of<T>() * n == 16 { simd<T, n>.raw_store4(mem.ptr(xs).add(i), a, b, c, d) }
     /// The same bits as lanes of another type, as many bytes: ```u8x16.from_bits(u32x4.splat(0x0101_0101)) == u8x16.splat(1)```
     @alias("bitcast", "transmute", "cast_bits") @builtin("v_same") pub extern fn from_bits<U, m>(x: simd<U, m>) -> simd<T, n>
     /// The lanes as an array: ```i32x4.splat(2).to_array() == [2, 2, 2, 2]```
@@ -43,10 +57,19 @@ impl<n> simd<bool, n> {
     /// ```(i32x4.from([1, 2, 3, 4]) > 0).all()```
     @builtin("v_all") pub extern fn all(self) -> bool
     @builtin("v_bits") extern fn bits(self) -> u64
+    @builtin("v_nibbles") extern fn nibbles(self) -> u64
     /// How many lanes are true: ```(i32x4.from([1, 2, 3, 4]) > 2).count() == 2```
-    @alias("count_true") @inline pub fn count(self) -> int { self.bits().count_ones() }
+    @alias("count_true") @builtin("v_count") pub extern fn count(self) -> int
     /// The first lane that is true: ```(i32x4.from([1, 2, 3, 4]) > 2).first_true() == Some(2)```
-    @alias("first", "first_set") @inline pub fn first_true(self) -> int? { let b = self.bits(); if b == 0 { None } else { Some(b.trailing_zeros()) } }
+    @alias("first", "first_set") @inline pub fn first_true(self) -> int? {
+        if n <= 16 {
+            let b = self.nibbles()
+            if b == 0 { None } else { Some(b.trailing_zeros() >> 2) }
+        } else {
+            let b = self.bits()
+            if b == 0 { None } else { Some(b.trailing_zeros()) }
+        }
+    }
     /// Lane by lane a where the mask is true, otherwise b: ```(i32x4.from([1, 5, 2, 6]) > 3).select(i32x4.splat(1), i32x4.splat(0)).sum() == 2```
     @alias("blend") @builtin("v_select") pub extern fn select<T>(self, a: simd<T, n>, b: simd<T, n>) -> simd<T, n>
 }

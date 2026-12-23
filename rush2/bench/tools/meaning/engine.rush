@@ -1,0 +1,2167 @@
+//! Runs a program of the suite by the letter of the specification: core VM, world, scopes, types, loops, sums, and AST evaluation.
+
+pub enum TyKind {
+    Any,
+    Unit,
+    Bool,
+    Num(k: String),
+    Text,
+    Run(elem: int, has_len: bool, len_node: int),
+    Opt(inner: int),
+    Res(ok: int),
+    Struct(name: String),
+    Tuple(elems: List<int>),
+    Simd(k: String, lanes: int),
+    Tensor(elem: int, dims: List<int>),
+    Map(k: int, v: int),
+    Fn,
+}
+
+pub struct StructDef {
+    pub name: String,
+    pub field_names: List<String>,
+    pub field_ty_nodes: List<int>,
+    pub field_def_nodes: List<int>,
+    pub field_tys: List<int>,
+    pub is_tuple: bool,
+    pub invariants: List<int>,
+    pub ready: bool,
+}
+
+pub struct FnDef {
+    pub id: int,
+    pub name: String,
+    pub owner: String,
+    pub node_id: int,
+    pub ast_idx: int,
+    pub param_names: List<String>,
+    pub param_muts: List<bool>,
+    pub param_ty_nodes: List<int>,
+    pub param_def_nodes: List<int>,
+    pub param_tys: List<int>,
+    pub result_ty: int,
+    pub gens: List<String>,
+    pub gen_names_lower: List<String>,
+    pub requires: List<int>,
+    pub body: int,
+    pub self_mut: bool,
+    pub ready: bool,
+}
+
+pub struct ConstDef {
+    pub name: String,
+    pub node_id: int,
+    pub ast_idx: int,
+    pub ty_node: int,
+    pub val_node: int,
+    pub computed: bool,
+    pub val: Val,
+}
+
+pub struct ScopeFrame {
+    pub names: Map<String, int>,
+    pub runs: Set<String>,
+}
+
+pub struct Scope {
+    pub frames: List<ScopeFrame>,
+    pub next_slot: int,
+}
+
+impl Scope {
+    pub fn new() -> Scope {
+        mut frames = List<ScopeFrame>()
+        frames.push(ScopeFrame(names: Map<String, int>(), runs: Set<String>()))
+        Scope(frames: frames, next_slot: 0)
+    }
+    pub fn push(mut self) {
+        self.frames.push(ScopeFrame(names: Map<String, int>(), runs: Set<String>()))
+    }
+    pub fn pop(mut self) {
+        self.frames.pop()
+    }
+    pub fn add(mut self, name: str) -> int {
+        let slot = self.next_slot
+        self.next_slot += 1
+        let top = self.frames.len() - 1
+        let k = String.from(name)
+        self.frames[top].names[k] = slot
+        self.frames[top].runs.remove(k)
+        slot
+    }
+    pub fn add_run(mut self, name: str) {
+        let top = self.frames.len() - 1
+        self.frames[top].runs.insert(String.from(name))
+    }
+    pub fn find(self, name: str) -> int? {
+        mut i = self.frames.len() - 1
+        let k = String.from(name)
+        while i >= 0 {
+            if let Some(slot) = self.frames[i].names.get(k) {
+                return Some(slot)
+            }
+            i -= 1
+        }
+        None
+    }
+    pub fn around(self, name: str) -> bool {
+        mut i = self.frames.len() - 1
+        let k = String.from(name)
+        while i >= 0 {
+            if self.frames[i].names.contains(k) {
+                return self.frames[i].runs.contains(k)
+            }
+            i -= 1
+        }
+        false
+    }
+    pub fn snapshot(self) -> Scope {
+        Scope(frames: self.frames, next_slot: self.next_slot)
+    }
+}
+
+pub enum PlaceVal {
+    Ref(id: int),
+    Slice(lst_id: int, a: int, b: int),
+    ReadOnly(val: Val),
+}
+
+pub struct SumBinding {
+    pub path_key: String,
+    pub path: List<String>,
+    pub op: String,
+    pub one: bool,
+    pub free: bool,
+    pub has_outer: bool,
+    pub outer_sum_id: int,
+    pub place_node: int,
+    pub cur_sum_id: int,
+    pub outer_ref_id: int,
+}
+
+pub struct Vm {
+    pub asts: List<Ast>,
+    pub cur_ast: int,
+    pub h: Heap,
+    pub types: List<TyKind>,
+    pub structs: List<StructDef>,
+    pub struct_map: Map<String, int>,
+    pub struct_names: List<String>,
+    pub struct_fields: List<List<String>>,
+    pub fns: List<FnDef>,
+    pub fn_map: Map<String, int>,
+    pub user_methods: Map<String, List<int>>,
+    pub consts: List<ConstDef>,
+    pub const_map: Map<String, int>,
+    pub args: List<String>,
+    pub active_sums: List<Map<String, int>>,
+    pub cur_owner: String,
+    pub cur_gens: Set<String>,
+    pub closure_scopes: List<Scope>,
+}
+
+impl Vm {
+    pub fn new() -> Vm {
+        mut active_sums = List<Map<String, int>>()
+        active_sums.push(Map<String, int>())
+        Vm(
+            asts: List<Ast>(),
+            cur_ast: 0,
+            h: Heap.new(),
+            types: List<TyKind>(),
+            structs: List<StructDef>(),
+            struct_map: Map<String, int>(),
+            struct_names: List<String>(),
+            struct_fields: List<List<String>>(),
+            fns: List<FnDef>(),
+            fn_map: Map<String, int>(),
+            user_methods: Map<String, List<int>>(),
+            consts: List<ConstDef>(),
+            const_map: Map<String, int>(),
+            args: List<String>(),
+            active_sums: active_sums,
+            cur_owner: String.new(),
+            cur_gens: Set<String>(),
+            closure_scopes: List<Scope>(),
+        )
+    }
+
+    pub fn ast(self) -> Ast { self.asts[self.cur_ast] }
+
+    pub fn add_ty(mut self, k: TyKind) -> int {
+        let id = self.types.len()
+        self.types.push(k)
+        id
+    }
+
+    pub fn add_ast(mut self, ast: Ast) ! EvalErr {
+        let aidx = self.asts.len()
+        self.asts.push(ast)
+        for item_id in self.asts[aidx].items {
+            match self.asts[aidx].nodes[item_id].data {
+                NodeData.Struct(name, _, fields, is_tuple, members, invs, _) => {
+                    mut fnames = List<String>()
+                    mut fty = List<int>()
+                    mut fdef = List<int>()
+                    for f in fields {
+                        fnames.push(f.name)
+                        fty.push(f.ty)
+                        fdef.push(f.default_val)
+                    }
+                    let sid = self.structs.len()
+                    self.structs.push(StructDef(
+                        name: name, field_names: fnames, field_ty_nodes: fty, field_def_nodes: fdef,
+                        field_tys: List<int>(), is_tuple: is_tuple, invariants: invs, ready: false,
+                    ))
+                    self.struct_map[name] = sid
+                    self.struct_names.push(name)
+                    self.struct_fields.push(fnames)
+                    for mid in members {
+                        self.register_fn(aidx, mid, name, true)?
+                    }
+                }
+                NodeData.Impl(_, self_ty, members, _) => {
+                    let owner = match self.asts[aidx].nodes[self_ty].data {
+                        NodeData.YName(nm, _) => nm,
+                        _ => String.new(),
+                    }
+                    for mid in members {
+                        self.register_fn(aidx, mid, owner, true)?
+                    }
+                }
+                NodeData.Fn(_, _, _, _, _, _, _) => {
+                    self.register_fn(aidx, item_id, String.new(), false)?
+                }
+                NodeData.Const(name, ty, val) => {
+                    let cid = self.consts.len()
+                    self.consts.push(ConstDef(
+                        name: name, node_id: item_id, ast_idx: aidx,
+                        ty_node: ty, val_node: val, computed: false, val: Val.Unit,
+                    ))
+                    self.const_map[name] = cid
+                }
+                _ => return Err(mistake("declaration is not supported here")),
+            }
+        }
+    }
+
+    fn register_fn(mut self, aidx: int, node_id: int, owner: str, is_method: bool) ! EvalErr {
+        match self.asts[aidx].nodes[node_id].data {
+            NodeData.Fn(name, params, _, gens, clauses, body, _) => {
+                mut pnames = List<String>()
+                mut pmuts = List<bool>()
+                mut ptys = List<int>()
+                mut pdefs = List<int>()
+                for p in params {
+                    pnames.push(p.name)
+                    let mut_ty = if p.ty >= 0 {
+                        match self.asts[aidx].nodes[p.ty].data { NodeData.YMut(_) => true, _ => false }
+                    } else { false }
+                    pmuts.push(p.is_mut || mut_ty)
+                    ptys.push(p.ty)
+                    pdefs.push(p.default_val)
+                }
+                let self_mut = !params.is_empty() && params[0].name == "self" && pmuts[0]
+                mut gnames = List<String>()
+                mut glower = List<String>()
+                for g in gens {
+                    gnames.push(g.name)
+                    if !g.name.is_empty() && g.name.byte_at(0) >= 'a' && g.name.byte_at(0) <= 'z' {
+                        glower.push(g.name)
+                    }
+                }
+                mut reqs = List<int>()
+                for cl in clauses {
+                    if cl.word == "requires" { reqs.push(cl.expr) }
+                }
+                let full_name = if owner.is_empty() { name } else { String.from(f"{owner}.{name}") }
+                let fid = self.fns.len()
+                self.fns.push(FnDef(
+                    id: fid, name: full_name, owner: String.from(owner),
+                    node_id: node_id, ast_idx: aidx,
+                    param_names: pnames, param_muts: pmuts, param_ty_nodes: ptys, param_def_nodes: pdefs,
+                    param_tys: List<int>(), result_ty: -1, gens: gnames, gen_names_lower: glower,
+                    requires: reqs, body: body, self_mut: self_mut, ready: false,
+                ))
+                if is_method {
+                    let key = String.from(f"{owner}.{name}")
+                    if self.user_methods.contains(key) {
+                        self.user_methods[key].push(fid)
+                    } else {
+                        self.user_methods[key] = List.from([fid])
+                    }
+                } else {
+                    self.fn_map[name] = fid
+                }
+                Ok(())
+            }
+            _ => Err(mistake("expected fn declaration")),
+        }
+    }
+
+    pub fn resolve_type(mut self, aidx: int, node_id: int, gens: Set<String>, owner: str) -> int {
+        if node_id < 0 { return self.add_ty(TyKind.Any) }
+        match self.asts[aidx].nodes[node_id].data {
+            NodeData.YName(raw_name, args) => {
+                let name = if raw_name == "i64" { String.from("int") }
+                    else if raw_name == "Self" { String.from(owner) }
+                    else { raw_name }
+                if is_number_type(name) { return self.add_ty(TyKind.Num(name)) }
+                if name == "bool" { return self.add_ty(TyKind.Bool) }
+                if name == "str" || name == "String" { return self.add_ty(TyKind.Text) }
+                if self.struct_map.contains(name) && !gens.contains(name) {
+                    return self.add_ty(TyKind.Struct(name))
+                }
+                let (is_s, sk, sl) = is_simd_name(name)
+                if is_s { return self.add_ty(TyKind.Simd(sk, sl)) }
+                if name == "List" && !args.is_empty() {
+                    let e = self.resolve_type(aidx, args[0], gens, owner)
+                    return self.add_ty(TyKind.Run(e, false, -1))
+                }
+                if name == "Map" && args.len() >= 2 {
+                    let k = self.resolve_type(aidx, args[0], gens, owner)
+                    let v = self.resolve_type(aidx, args[1], gens, owner)
+                    return self.add_ty(TyKind.Map(k, v))
+                }
+                if name == "Tensor" && !args.is_empty() {
+                    let e = self.resolve_type(aidx, args[0], gens, owner)
+                    mut dims = List<int>()
+                    if args.len() > 1 {
+                        match self.asts[aidx].nodes[args[1]].data {
+                            NodeData.YDims(ds) => dims = ds,
+                            _ => {}
+                        }
+                    }
+                    return self.add_ty(TyKind.Tensor(e, dims))
+                }
+                self.add_ty(TyKind.Any)
+            }
+            NodeData.YRun(elem) => {
+                let e = self.resolve_type(aidx, elem, gens, owner)
+                self.add_ty(TyKind.Run(e, false, -1))
+            }
+            NodeData.YArr(elem, sz) => {
+                let e = self.resolve_type(aidx, elem, gens, owner)
+                self.add_ty(TyKind.Run(e, true, sz))
+            }
+            NodeData.YOpt(inner) => {
+                let e = self.resolve_type(aidx, inner, gens, owner)
+                self.add_ty(TyKind.Opt(e))
+            }
+            NodeData.YRes(ok, _) => {
+                let e = self.resolve_type(aidx, ok, gens, owner)
+                self.add_ty(TyKind.Res(e))
+            }
+            NodeData.YTuple(items) => {
+                if items.is_empty() { return self.add_ty(TyKind.Unit) }
+                mut ts = List<int>()
+                for x in items { ts.push(self.resolve_type(aidx, x, gens, owner)) }
+                self.add_ty(TyKind.Tuple(ts))
+            }
+            NodeData.YMut(inner) => self.resolve_type(aidx, inner, gens, owner),
+            NodeData.YFn(_, _, _) => self.add_ty(TyKind.Fn),
+            _ => self.add_ty(TyKind.Any),
+        }
+    }
+
+    pub fn ensure_fn_ready(mut self, fid: int) {
+        if self.fns[fid].ready { return }
+        let aidx = self.fns[fid].ast_idx
+        let owner = self.fns[fid].owner
+        mut gens = Set<String>()
+        for g in self.fns[fid].gens { gens.insert(g) }
+        mut ptys = List<int>()
+        for tn in self.fns[fid].param_ty_nodes {
+            ptys.push(self.resolve_type(aidx, tn, gens, owner))
+        }
+        let rnode = match self.asts[aidx].nodes[self.fns[fid].node_id].data {
+            NodeData.Fn(_, _, res, _, _, _, _) => res,
+            _ => -1,
+        }
+        let rty = if rnode >= 0 { self.resolve_type(aidx, rnode, gens, owner) } else { self.add_ty(TyKind.Unit) }
+        self.fns[fid].param_tys = ptys
+        self.fns[fid].result_ty = rty
+        self.fns[fid].ready = true
+    }
+
+    pub fn ensure_struct_ready(mut self, sid: int) {
+        if self.structs[sid].ready { return }
+        mut ftys = List<int>()
+        let empty = Set<String>()
+        for tn in self.structs[sid].field_ty_nodes {
+            ftys.push(self.resolve_type(self.cur_ast, tn, empty, ""))
+        }
+        self.structs[sid].field_tys = ftys
+        self.structs[sid].ready = true
+    }
+
+    pub fn ty_short_name(self, ty_id: int) -> String {
+        if ty_id < 0 { return String.new() }
+        match self.types[ty_id] {
+            TyKind.Num(k) => k,
+            TyKind.Bool => String.from("bool"),
+            TyKind.Text => String.from("text"),
+            TyKind.Struct(nm) => nm,
+            _ => String.new(),
+        }
+    }
+
+    pub fn coerce(mut self, v: Val, ty_id: int) -> Val ! EvalErr {
+        if ty_id < 0 { return Ok(v) }
+        match self.types[ty_id] {
+            TyKind.Any | TyKind.Fn => return Ok(v),
+            TyKind.Unit => return Ok(Val.Unit),
+            TyKind.Num(k) => {
+                if k == "int" {
+                    match v { Val.Int(_) => return Ok(v), _ => {} }
+                }
+                return convert(k, v)
+            }
+            TyKind.Bool => {
+                match v { Val.Bool(_) => return Ok(v), _ => return Err(mistake(f"{kind_of(v)} where a bool is wanted")) }
+            }
+            TyKind.Text => {
+                match v { Val.Text(_) => return Ok(v), _ => return Err(mistake(f"{kind_of(v)} where text is wanted")) }
+            }
+            TyKind.Run(elem_ty, has_len, len_node) => {
+                let is_u8 = match self.types[elem_ty] { TyKind.Num(k) => k == "u8", _ => false }
+                match v {
+                    Val.Text(tid) if is_u8 => {
+                        mut bs = List<Val>()
+                        for b in self.h.texts[tid].bytes {
+                            bs.push(Val.W(0, u64(b)))
+                        }
+                        return Ok(self.h.alloc_list(bs, true, "u8", elem_ty))
+                    }
+                    _ => {}
+                }
+                let mv = self.materialise(v, "argument")?
+                match mv {
+                    Val.Lst(lid) => {
+                        let existing_ty = self.h.lists[lid].elem_ty
+                        let want_short = self.ty_short_name(elem_ty)
+                        if !existing_ty.is_empty() && !want_short.is_empty() && existing_ty != want_short {
+                            if is_number_type(existing_ty) && is_number_type(want_short) {
+                                return Err(mistake(f"a run of {existing_ty} where a run of {want_short} is wanted"))
+                            }
+                        }
+                        let is_any = match self.types[elem_ty] { TyKind.Any => true, _ => false }
+                        if !is_any {
+                            let len = self.h.lists[lid].items.len()
+                            for i in 0..len {
+                                let item = self.h.lists[lid].items[i]
+                                self.h.lists[lid].items[i] = self.coerce(item, elem_ty)?
+                            }
+                            self.h.lists[lid].has_ty = true
+                            self.h.lists[lid].elem_ty = want_short
+                            self.h.lists[lid].elem_ty_id = elem_ty
+                        }
+                        if has_len {
+                            mut empty_scope = Scope.new()
+                            let empty_env = self.h.alloc_env(0)
+                            let sz_val = self.eval_expr(len_node, mut empty_scope, empty_env, -1)?
+                            let want_len = raw_int(sz_val)
+                            let got_len = self.h.lists[lid].items.len()
+                            if got_len != want_len {
+                                return Err(trap(f"an array of {want_len} elements is wanted, this one has {got_len}"))
+                            }
+                        }
+                        return Ok(Val.Lst(lid))
+                    }
+                    _ => return Err(mistake(f"{kind_of(mv)} where a run is wanted")),
+                }
+            }
+            TyKind.Opt(inner) => {
+                match v {
+                    Val.NoneV => return Ok(Val.NoneV),
+                    Val.SomeV(cid) => {
+                        let cv = self.h.cells[cid].val
+                        self.h.cells[cid].val = self.coerce(cv, inner)?
+                        return Ok(Val.SomeV(cid))
+                    }
+                    _ => {
+                        let cv = self.coerce(v, inner)?
+                        return Ok(self.h.alloc_some(cv))
+                    }
+                }
+            }
+            TyKind.Res(ok_ty) => {
+                match v {
+                    Val.ResOk(cid) => {
+                        let cv = self.coerce(self.h.cells[cid].val, ok_ty)?
+                        return Ok(self.h.alloc_ok(cv))
+                    }
+                    Val.ResErr(_) => return Ok(v),
+                    _ => {
+                        let cv = self.coerce(v, ok_ty)?
+                        return Ok(self.h.alloc_ok(cv))
+                    }
+                }
+            }
+            TyKind.Struct(nm) => {
+                match v {
+                    Val.Obj(oid) => {
+                        let got = self.struct_names[self.h.objs[oid].struct_id]
+                        if got != nm { return Err(mistake(f"{got} where {nm} is wanted")) }
+                        return Ok(v)
+                    }
+                    _ => return Err(mistake(f"{kind_of(v)} where {nm} is wanted")),
+                }
+            }
+            TyKind.Tuple(elems) => {
+                match v {
+                    Val.Tuple(tid) => {
+                        let xs = self.h.tuples[tid].items
+                        if xs.len() != elems.len() {
+                            return Err(mistake(f"{kind_of(v)} where a tuple of {elems.len()} is wanted"))
+                        }
+                        mut out = List<Val>()
+                        for i in 0..elems.len() { out.push(self.coerce(xs[i], elems[i])?) }
+                        return Ok(self.h.alloc_tuple(out))
+                    }
+                    _ => return Err(mistake(f"{kind_of(v)} where a tuple of {elems.len()} is wanted")),
+                }
+            }
+            TyKind.Simd(k, n) => {
+                match v {
+                    Val.Load(_) => return load_simd(mut self.h, v, k, n),
+                    Val.Simd(sid) => {
+                        let vk = self.h.simds[sid].kind
+                        let vn = self.h.simds[sid].lanes.len()
+                        if vk != k || vn != n {
+                            return Err(mistake(f"{vk}x{vn} where {k}x{n} is wanted"))
+                        }
+                        return Ok(v)
+                    }
+                    _ => return Err(mistake(f"{kind_of(v)} where {k}x{n} is wanted")),
+                }
+            }
+            TyKind.Tensor(elem_ty, _) => {
+                match v {
+                    Val.Ten(tid) => {
+                        if self.h.tens[tid].elem_ty != elem_ty {
+                            let len = self.h.tens[tid].data.len()
+                            for i in 0..len {
+                                let x = self.h.tens[tid].data[i]
+                                self.h.tens[tid].data[i] = self.coerce(x, elem_ty)?
+                            }
+                            self.h.tens[tid].elem_ty = elem_ty
+                        }
+                        return Ok(v)
+                    }
+                    _ => return Err(mistake(f"{kind_of(v)} where a tensor is wanted")),
+                }
+            }
+            TyKind.Map(kt, vt) => {
+                match v {
+                    Val.MapV(mid) => {
+                        self.h.maps[mid].k_ty = kt
+                        self.h.maps[mid].v_ty = vt
+                        return Ok(v)
+                    }
+                    _ => return Ok(v),
+                }
+            }
+        }
+    }
+
+    pub fn materialise(mut self, v: Val, why: str) -> Val ! EvalErr {
+        match v {
+            Val.It(_) | Val.Range(_, _, _) => {
+                self.h.note(f"a chain is used as a run ({why}): .collect() is added")
+                let xs = self.seq_items(v)?
+                Ok(self.h.alloc_list(xs))
+            }
+            _ => Ok(v),
+        }
+    }
+
+    pub fn get_const(mut self, name: str) -> Val ! EvalErr {
+        let cid = match self.const_map.get(String.from(name)) {
+            Some(c) => c,
+            None => return Err(mistake(f"unknown const {name}")),
+        }
+        if !self.consts[cid].computed {
+            let saved_ast = self.cur_ast
+            self.cur_ast = self.consts[cid].ast_idx
+            let ty_node = self.consts[cid].ty_node
+            let val_node = self.consts[cid].val_node
+            let ty_id = if ty_node >= 0 { self.resolve_type(self.cur_ast, ty_node, Set<String>(), "") } else { -1 }
+            mut sc = Scope.new()
+            let eid = self.h.alloc_env(0)
+            mut v = self.eval_expr(val_node, mut sc, eid, ty_id)?
+            if ty_id >= 0 { v = self.coerce(v, ty_id)? }
+            self.h.share(v)
+            self.consts[cid].val = v
+            self.consts[cid].computed = true
+            self.cur_ast = saved_ast
+        }
+        Ok(self.consts[cid].val)
+    }
+
+    pub fn hold_invariants(mut self, obj_id: int) ! EvalErr {
+        let sid = self.h.objs[obj_id].struct_id
+        if self.structs[sid].invariants.is_empty() { return Ok(()) }
+        let fields = self.h.objs[obj_id].fields
+        let fnames = self.structs[sid].field_names
+        mut sc = Scope.new()
+        let eid = self.h.alloc_env(fnames.len() + 16)
+        for i in 0..fnames.len() {
+            let slot = sc.add(fnames[i])
+            self.h.envs[eid].slots[slot] = fields[i]
+        }
+        let invs = self.structs[sid].invariants
+        let sname = self.structs[sid].name
+        for inv in invs {
+            let ok = self.eval_cond(inv, mut sc, eid)?
+            if !ok { return Err(trap(f"invariant of {sname} violated")) }
+        }
+    }
+
+    pub fn call_fn_def(mut self, fid: int, args: [Val]) -> Val ! EvalErr {
+        self.ensure_fn_ready(fid)
+        let saved_ast = self.cur_ast
+        let saved_owner = self.cur_owner
+        let saved_gens = self.cur_gens
+        let saved_sums = self.active_sums
+        self.cur_ast = self.fns[fid].ast_idx
+        self.cur_owner = self.fns[fid].owner
+        mut gset = Set<String>()
+        for g in self.fns[fid].gens { gset.insert(g) }
+        self.cur_gens = gset
+        self.active_sums = List.from([Map<String, int>()])
+
+        let pcount = self.fns[fid].param_names.len()
+        mut sc = Scope.new()
+        for nm in self.fns[fid].param_names { sc.add(nm) }
+        let eid = self.h.alloc_env(pcount + 64)
+        for i in 0..pcount {
+            mut v = if i < args.len() { args[i] } else { Val.Unit }
+            let need_default = i >= args.len()
+            if need_default {
+                let dnode = self.fns[fid].param_def_nodes[i]
+                if dnode >= 0 {
+                    mut dsc = Scope.new()
+                    let deid = self.h.alloc_env(8)
+                    v = self.eval_expr(dnode, mut dsc, deid, -1)?
+                }
+            }
+            let t = self.fns[fid].param_tys[i]
+            if self.fns[fid].param_muts[i] {
+                match v {
+                    Val.Ref(rid) => {
+                        let old = self.h.ref_get(rid)
+                        let nw = self.coerce(old, t)?
+                        self.h.ref_set(rid, nw)
+                    }
+                    _ => {
+                        self.cur_ast = saved_ast; self.cur_owner = saved_owner; self.cur_gens = saved_gens; self.active_sums = saved_sums
+                        return Err(mistake(f"{self.fns[fid].name}: the argument {self.fns[fid].param_names[i]} needs `mut`"))
+                    }
+                }
+            } else {
+                match v {
+                    Val.Ref(_) => {
+                        self.cur_ast = saved_ast; self.cur_owner = saved_owner; self.cur_gens = saved_gens; self.active_sums = saved_sums
+                        return Err(mistake(f"{self.fns[fid].name}: `mut` for {self.fns[fid].param_names[i]}, which is only read"))
+                    }
+                    _ => {}
+                }
+                v = self.coerce(v, t)?
+            }
+            self.h.envs[eid].slots[i] = v
+        }
+
+        let reqs = self.fns[fid].requires
+        for r in reqs {
+            let ok = match self.eval_expr(r, mut sc, eid, -1) {
+                Ok(rv) => match rv { Val.Bool(b) => b, _ => false },
+                Err(e) => {
+                    self.cur_ast = saved_ast; self.cur_owner = saved_owner; self.cur_gens = saved_gens; self.active_sums = saved_sums
+                    return Err(e)
+                }
+            }
+            if !ok {
+                self.cur_ast = saved_ast; self.cur_owner = saved_owner; self.cur_gens = saved_gens; self.active_sums = saved_sums
+                return Err(trap(f"requires of {self.fns[fid].name} violated"))
+            }
+        }
+
+        let body = self.fns[fid].body
+        let rty = self.fns[fid].result_ty
+        let res = self.eval_block(body, mut sc, eid, rty)
+        self.cur_ast = saved_ast
+        self.cur_owner = saved_owner
+        self.cur_gens = saved_gens
+        self.active_sums = saved_sums
+        match res {
+            Ok(v) => self.coerce(v, rty),
+            Err(EvalErr.Leave(v)) => self.coerce(v, rty),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn ensure_env_slot(mut self, eid: int, slot: int) {
+        while self.h.envs[eid].slots.len() <= slot {
+            self.h.envs[eid].slots.push(Val.Unit)
+        }
+    }
+
+    pub fn set_slot(mut self, eid: int, slot: int, v: Val) {
+        self.ensure_env_slot(eid, slot)
+        self.h.envs[eid].slots[slot] = v
+    }
+
+    pub fn get_slot(self, eid: int, slot: int) -> Val {
+        if slot < self.h.envs[eid].slots.len() { self.h.envs[eid].slots[slot] } else { Val.Unit }
+    }
+
+    fn attach_line(self, e: EvalErr, line: int) -> EvalErr {
+        match e {
+            EvalErr.Trap(msg, ln) => EvalErr.Trap(msg, if ln < 0 { line } else { ln }),
+            EvalErr.Mistake(msg, ln) => EvalErr.Mistake(msg, if ln < 0 { line } else { ln }),
+            _ => e,
+        }
+    }
+
+    pub fn eval_block(mut self, node_id: int, mut sc: Scope, eid: int, want: int = -1) -> Val ! EvalErr {
+        match self.ast().nodes[node_id].data {
+            NodeData.Block(stmts, last) => {
+                sc.push()
+                for st in stmts {
+                    let sln = self.ast().nodes[st].line
+                    match self.eval_stmt(st, mut sc, eid) {
+                        Ok(_) => {}
+                        Err(e) => {
+                            sc.pop()
+                            return Err(self.attach_line(e, sln))
+                        }
+                    }
+                }
+                let out = if last >= 0 {
+                    let lln = self.ast().nodes[last].line
+                    match self.eval_expr(last, mut sc, eid, want) {
+                        Ok(v) => Ok(v),
+                        Err(e) => Err(self.attach_line(e, lln)),
+                    }
+                } else {
+                    Ok(Val.Unit)
+                }
+                sc.pop()
+                out
+            }
+            _ => self.eval_expr(node_id, mut sc, eid, want),
+        }
+    }
+
+    pub fn eval_stmt(mut self, id: int, mut sc: Scope, eid: int) -> Val ! EvalErr {
+        let node = self.ast().nodes[id]
+        match node.data {
+            NodeData.Do(e) => self.eval_expr(e, mut sc, eid, -1),
+            NodeData.Block(_, _) => self.eval_block(id, mut sc, eid, -1),
+            NodeData.Return(_) | NodeData.Break(_, _) | NodeData.Continue(_, _) => self.eval_expr(id, mut sc, eid, -1),
+            NodeData.Assert(e, _) => {
+                let v = self.eval_expr(e, mut sc, eid, -1)?
+                match v {
+                    Val.Bool(true) => Ok(Val.Unit),
+                    _ => Err(trap("assert failed", node.line)),
+                }
+            }
+            NodeData.Let(pat, ty_node, val_node, is_mut, orelse) => {
+                let want = if ty_node >= 0 { self.resolve_type(self.cur_ast, ty_node, self.cur_gens, self.cur_owner) } else { -1 }
+                if val_node >= 0 {
+                    match self.ast().nodes[val_node].data {
+                        NodeData.MutPlace(inner) => {
+                            let pv = self.eval_place(inner, mut sc, eid)?
+                            match self.ast().nodes[pat].data {
+                                NodeData.PBind(nm, _, _) => {
+                                    let slot = sc.add(nm)
+                                    let rv = match pv {
+                                        PlaceVal.Ref(rid) => Val.Ref(rid),
+                                        PlaceVal.ReadOnly(v) => Val.Ref(self.h.alloc_ref(RefTarget.Temp(v))),
+                                        PlaceVal.Slice(_, _, _) => return Err(mistake("mut of a slice")),
+                                    }
+                                    self.set_slot(eid, slot, rv)
+                                    return Ok(Val.Unit)
+                                }
+                                _ => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                mut v = if val_node >= 0 { self.eval_expr(val_node, mut sc, eid, want)? } else { Val.Unit }
+                match self.ast().nodes[pat].data {
+                    NodeData.PBind(nm, sub, _) if sub < 0 && orelse < 0 => {
+                        let slot = sc.add(nm)
+                        if want >= 0 {
+                            v = self.coerce(v, want)?
+                        } else {
+                            match v {
+                                Val.Lit(bits, neg) | Val.Open(bits, neg) => {
+                                    v = if is_mut { part_val(v) } else { Val.Lit(bits, neg) }
+                                }
+                                _ => {}
+                            }
+                        }
+                        self.set_slot(eid, slot, v)
+                        return Ok(Val.Unit)
+                    }
+                    _ => {}
+                }
+                if want >= 0 { v = self.coerce(v, want)? }
+                let matched = self.match_pat(pat, v, mut sc, eid)?
+                if !matched {
+                    if orelse < 0 { return Err(mistake("this pattern does not always match")) }
+                    self.eval_block(orelse, mut sc, eid, -1)?
+                    return Err(mistake("the block after else must leave"))
+                }
+                Ok(Val.Unit)
+            }
+            NodeData.Assign(place_node, op, val_node) => {
+                if op == "=" {
+                    match self.ast().nodes[place_node].data {
+                        NodeData.Tuple(ps) => {
+                            let rhs = self.eval_expr(val_node, mut sc, eid, -1)?
+                            let vs = match rhs {
+                                Val.Tuple(tid) => self.h.tuples[tid].items,
+                                _ => return Err(mistake("tuple assignment needs a tuple")),
+                            }
+                            mut rids = List<int>()
+                            for p in ps {
+                                match self.eval_place(p, mut sc, eid)? {
+                                    PlaceVal.Ref(rid) => rids.push(rid),
+                                    _ => return Err(mistake("cannot assign to this place")),
+                                }
+                            }
+                            for i in 0..rids.len().min(vs.len()) {
+                                let old = self.h.ref_get(rids[i])
+                                let nw = like_val(mut self.h, old, vs[i])?
+                                self.h.ref_set(rids[i], nw)
+                            }
+                            return Ok(Val.Unit)
+                        }
+                        _ => {}
+                    }
+                    let pv = self.eval_place(place_node, mut sc, eid)?
+                    match pv {
+                        PlaceVal.Slice(lid, a, b) => {
+                            let rhs = self.materialise(self.eval_expr(val_node, mut sc, eid, -1)?, "stored in a part")?
+                            match rhs {
+                                Val.Lst(rlid) => {
+                                    let len = self.h.lists[lid].items.len()
+                                    let ritems = self.h.lists[rlid].items
+                                    if a < 0 || b < a || b > len || ritems.len() != b - a {
+                                        return Err(trap(f"{ritems.len()} elements stored in {a}..{b} of {len}"))
+                                    }
+                                    self.h.share_all(ritems)
+                                    for i in 0..(b - a) {
+                                        let old = self.h.lists[lid].items[a + i]
+                                        self.h.lists[lid].items[a + i] = like_val(mut self.h, old, ritems[i])?
+                                    }
+                                    return Ok(Val.Unit)
+                                }
+                                _ => return Err(mistake("slice assignment needs a run")),
+                            }
+                        }
+                        PlaceVal.Ref(rid) => {
+                            let rhs = self.eval_expr(val_node, mut sc, eid, -1)?
+                            let old = self.h.ref_get(rid)
+                            let nw = match old {
+                                Val.Unit => rhs,
+                                _ => like_val(mut self.h, old, rhs)?,
+                            }
+                            self.h.ref_set(rid, nw)
+                            return Ok(Val.Unit)
+                        }
+                        PlaceVal.ReadOnly(_) => return Err(mistake("cannot assign to constant")),
+                    }
+                }
+                let base_op = op[0..op.len() - 1]
+                let pv = self.eval_place(place_node, mut sc, eid)?
+                let pkey_opt = path_of(self.ast(), place_node)
+                mut sum_id = -1
+                if base_op == "+" || base_op == "-" || base_op == "*" {
+                    if let Some(p) = pkey_opt {
+                        let top = self.active_sums.len() - 1
+                        let key = path_key(p)
+                        if let Some(sid) = self.active_sums[top].get(key) {
+                            sum_id = sid
+                        }
+                    }
+                }
+                if (base_op == "+" || base_op == "-") && is_product(self.ast(), val_node) {
+                    let (lhs_n, rhs_n) = match self.ast().nodes[val_node].data {
+                        NodeData.Binary(_, l, r) => (l, r),
+                        _ => (-1, -1),
+                    }
+                    let a = self.eval_expr(lhs_n, mut sc, eid, -1)?
+                    let b = self.eval_expr(rhs_n, mut sc, eid, -1)?
+                    if sum_id >= 0 {
+                        let sgn = if base_op == "-" { -1 } else { 1 }
+                        let rl = self.h.sums[sum_id].rounds.len()
+                        self.h.sums[sum_id].rounds[rl - 1].push(SumTerm(sign: sgn, has_b: true, a: a, b: b))
+                        return Ok(Val.Unit)
+                    }
+                    match pv {
+                        PlaceVal.Ref(rid) => {
+                            let old = self.h.ref_get(rid)
+                            let cv = contract_val(mut self.h, base_op, a, b, old, false)?
+                            self.h.ref_set(rid, back_val(old, cv)?)
+                            return Ok(Val.Unit)
+                        }
+                        _ => return Err(mistake("cannot assign to this place")),
+                    }
+                }
+                let rhs = self.eval_expr(val_node, mut sc, eid, -1)?
+                if sum_id >= 0 {
+                    let sgn = if base_op == "-" { -1 } else { 1 }
+                    let rl = self.h.sums[sum_id].rounds.len()
+                    self.h.sums[sum_id].rounds[rl - 1].push(SumTerm(sign: sgn, has_b: false, a: rhs, b: Val.Unit))
+                    return Ok(Val.Unit)
+                }
+                match pv {
+                    PlaceVal.Ref(rid) => {
+                        let old = self.h.ref_get(rid)
+                        match old {
+                            Val.Text(_) => {
+                                let owned = self.h.ref_own(rid)
+                                match owned {
+                                    Val.Text(tid) => {
+                                        let rb = as_bytes_of(self.h, rhs)?
+                                        self.h.texts[tid].bytes.extend(rb)
+                                        return Ok(Val.Unit)
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            _ => {}
+                        }
+                        let bv = binary_val(mut self.h, base_op, old, rhs)?
+                        self.h.ref_set(rid, back_val(old, bv)?)
+                        Ok(Val.Unit)
+                    }
+                    _ => Err(mistake("cannot assign to this place")),
+                }
+            }
+            NodeData.For(_, _, _, _, _, _, _, _) => self.eval_for(id, mut sc, eid),
+            NodeData.While(_, _, _, _, _, _) => self.eval_while(id, mut sc, eid),
+            NodeData.Loop(_, _, _, _) => self.eval_loop(id, mut sc, eid),
+            NodeData.TLet(nm, indices, val_node) => self.eval_tlet(nm, indices, val_node, mut sc, eid),
+            _ => Ok(Val.Unit),
+        }
+    }
+
+    fn eval_tlet(mut self, nm: str, indices: [TLetIdx], val_node: int, mut sc: Scope, eid: int) -> Val ! EvalErr {
+        let mut_names = indices.map(|x| x.name).collect()
+        let dims = self.infer_sizes(val_node, indices, mut sc, eid)?
+        sc.push()
+        mut slots = List<int>()
+        for idx in indices {
+            let s = sc.add(idx.name)
+            sc.add_run(idx.name)
+            slots.push(s)
+        }
+        mut shape = List<int>()
+        mut ranges = List<List<int>>()
+        for idx in indices {
+            let r = dims[idx.name]
+            shape.push(r.len())
+            ranges.push(r)
+        }
+        let _ = mut_names
+        mut out = List<Val>()
+        self.tlet_rec(0, slots, ranges, val_node, mut sc, eid, mut out)?
+        sc.pop()
+        let slot = sc.add(nm)
+        self.set_slot(eid, slot, self.h.alloc_ten(shape, out, -1))
+        Ok(Val.Unit)
+    }
+
+    fn tlet_rec(mut self, depth: int, slots: [int], ranges: [List<int>], val_node: int, mut sc: Scope, eid: int, mut out: List<Val>) ! EvalErr {
+        if depth == slots.len() {
+            out.push(self.eval_expr(val_node, mut sc, eid, -1)?)
+            return Ok(())
+        }
+        for v in ranges[depth] {
+            self.set_slot(eid, slots[depth], Val.Int(v))
+            self.tlet_rec(depth + 1, slots, ranges, val_node, mut sc, eid, mut out)?
+        }
+    }
+
+    fn infer_sizes(mut self, expr: int, indices: [TLetIdx], mut sc: Scope, eid: int) -> Map<String, List<int>> ! EvalErr {
+        mut out = Map<String, List<int>>()
+        mut want = Set<String>()
+        mut written = Set<String>()
+        for idx in indices {
+            want.insert(idx.name)
+            if idx.range_node >= 0 {
+                let rv = self.eval_expr(idx.range_node, mut sc, eid, -1)?
+                let xs = self.range_to_ints(rv)?
+                out[idx.name] = xs
+                written.insert(idx.name)
+            }
+        }
+        self.walk_infer_sizes(expr, want, written, mut out, mut sc, eid)?
+        Ok(out)
+    }
+
+    fn range_to_ints(self, rv: Val) -> List<int> ! EvalErr {
+        match rv {
+            Val.Range(a, b, s) => {
+                mut xs = List<int>()
+                mut cur = a
+                while (s > 0 && cur < b) || (s < 0 && cur > b) {
+                    xs.push(cur)
+                    cur += s
+                }
+                Ok(xs)
+            }
+            _ => Err(mistake("expected a range for index")),
+        }
+    }
+
+    fn walk_infer_sizes(mut self, id: int, want: Set<String>, written: Set<String>, mut out: Map<String, List<int>>, mut sc: Scope, eid: int) ! EvalErr {
+        if id < 0 { return Ok(()) }
+        match self.ast().nodes[id].data {
+            NodeData.Index(base, idxs) => {
+                let is_red = match self.ast().nodes[base].data {
+                    NodeData.Name(nm) => is_reduce_name(nm),
+                    _ => false,
+                }
+                let is_nf = match self.ast().nodes[base].data {
+                    NodeData.Name(_) | NodeData.Field(_, _) => true,
+                    _ => false,
+                }
+                if is_nf && !is_red {
+                    for i in 0..idxs.len() {
+                        match self.ast().nodes[idxs[i]].data {
+                            NodeData.Name(nm) if want.contains(nm) && !written.contains(nm) => {
+                                let pv = self.eval_place(base, mut sc, eid)?
+                                let bv = self.place_peek(pv)
+                                let sz = match bv {
+                                    Val.Ten(tid) => self.h.tens[tid].dims[i],
+                                    Val.Lst(lid) => self.h.lists[lid].items.len(),
+                                    _ => 0,
+                                }
+                                if out.contains(nm) {
+                                    if out[nm].len() != sz { return Err(trap(f"ranges of {nm} do not agree")) }
+                                } else {
+                                    mut r = List<int>()
+                                    for k in 0..sz { r.push(k) }
+                                    out[nm] = r
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        for ch in children(self.ast(), id) {
+            self.walk_infer_sizes(ch, want, written, mut out, mut sc, eid)?
+        }
+    }
+
+    fn prepare_sums(mut self, loop_id: int, mut sc: Scope, eid: int) -> (bool, bool, List<SumBinding>) ! EvalErr {
+        let sc_snap = sc.snapshot()
+        let scan = scan_loop(self.ast(), loop_id, |nm| sc_snap.around(nm))
+        let top = self.active_sums.len() - 1
+        let outer_map = self.active_sums[top]
+        mut bindings = List<SumBinding>()
+        for i in 0..scan.rows.len() {
+            let c = scan.rows[i]
+            let key = path_key(c.path)
+            let free = scan.is_acc(i) && sc.find(c.path[0]) is Some(_)
+            let in_outer = outer_map.contains(key)
+            if (c.op == "+" || c.op == "*") && (free || in_outer) {
+                let one = c.op == "+" && c.one >= 0 && match self.ast().nodes[c.one].data {
+                    NodeData.Assign(_, _, rhs) => is_product(self.ast(), rhs),
+                    _ => false,
+                }
+                let outer_sid = if in_outer { outer_map[key] } else { -1 }
+                let pv = self.eval_place(c.place, mut sc, eid)?
+                let outer_rid = match pv { PlaceVal.Ref(rid) => rid, _ => -1 }
+                let plain = scan.order == PLACE
+                let chain = scan.order == CHAIN
+                mut cur_sid = -1
+                if in_outer {
+                    let ak = self.h.sums[outer_sid].k
+                    cur_sid = self.h.alloc_sum(ak, c.op, true, chain, one, plain)
+                } else if free {
+                    let old = self.place_peek(pv)
+                    let k = kind_of(old)
+                    if (is_float_kind(k) && !plain) || (is_int_kind(k) && c.op == "+") {
+                        cur_sid = self.h.alloc_sum(k, c.op, false, chain, one, plain)
+                    }
+                }
+                if cur_sid >= 0 {
+                    bindings.push(SumBinding(
+                        path_key: key, path: c.path, op: c.op, one: one, free: free,
+                        has_outer: in_outer, outer_sum_id: outer_sid, place_node: c.place,
+                        cur_sum_id: cur_sid, outer_ref_id: outer_rid,
+                    ))
+                }
+            }
+        }
+        let plain = scan.order == PLACE
+        let chain = scan.order == CHAIN
+        Ok((plain, chain, bindings))
+    }
+
+    fn finish_sums(mut self, bindings: [SumBinding]) ! EvalErr {
+        for bi in 0..bindings.len() {
+            let sid = bindings[bi].cur_sum_id
+            let has_outer = bindings[bi].has_outer
+            let outer_sum_id = bindings[bi].outer_sum_id
+            let outer_ref_id = bindings[bi].outer_ref_id
+            mut any_round = false
+            let rcount = self.h.sums[sid].rounds.len()
+            for ri in 0..rcount {
+                if !self.h.sums[sid].rounds[ri].is_empty() { any_round = true; break }
+            }
+            if has_outer {
+                if any_round {
+                    let (k, is_flt, iv, fv) = sum_total(mut self.h, sid, false, Val.Unit)?
+                    let tv = if is_flt { real_val(k, fv) } else { integer_of_i128(k, iv) }
+                    let rl = self.h.sums[outer_sum_id].rounds.len()
+                    self.h.sums[outer_sum_id].rounds[rl - 1].push(SumTerm(sign: 1, has_b: false, a: tv, b: Val.Unit))
+                }
+            } else if outer_ref_id >= 0 {
+                let old = self.h.ref_get(outer_ref_id)
+                let nw = sum_store(mut self.h, sid, old)?
+                self.h.ref_set(outer_ref_id, nw)
+            }
+        }
+    }
+
+    fn push_sum_round(mut self, bindings: [SumBinding]) {
+        for b in bindings {
+            let sid = b.cur_sum_id
+            if !self.h.sums[sid].plain {
+                self.h.sums[sid].rounds.push(List<SumTerm>())
+            }
+        }
+    }
+
+    fn eval_for(mut self, id: int, mut sc: Scope, eid: int) -> Val ! EvalErr {
+        let (pat, src_node, body, label) = match self.ast().nodes[id].data {
+            NodeData.For(p, s, b, _, _, lbl, _, _) => (p, s, b, lbl),
+            _ => return Ok(Val.Unit),
+        }
+        let (_, _, bindings) = self.prepare_sums(id, mut sc, eid)?
+        mut next_map = self.active_sums[self.active_sums.len() - 1]
+        for b in bindings { next_map[b.path_key] = b.cur_sum_id }
+        self.active_sums.push(next_map)
+
+        mut is_mut_iter = false
+        let src_val = match self.ast().nodes[src_node].data {
+            NodeData.MutPlace(inner) => {
+                is_mut_iter = true
+                let pv = self.eval_place(inner, mut sc, eid)?
+                match pv {
+                    PlaceVal.Ref(rid) => self.h.ref_own(rid),
+                    _ => { self.active_sums.pop(); return Err(mistake("for x in mut: not a run")) }
+                }
+            }
+            _ => self.eval_expr(src_node, mut sc, eid, -1)?,
+        }
+        mut items = List<Val>()
+        if is_mut_iter {
+            match src_val {
+                Val.Lst(lid) => {
+                    for i in 0..self.h.lists[lid].items.len() {
+                        items.push(Val.Ref(self.h.alloc_ref(RefTarget.Lst(lid, i))))
+                    }
+                }
+                _ => { self.active_sums.pop(); return Err(mistake("for x in mut: not a run")) }
+            }
+        } else if !bindings.is_empty() {
+            let hp = match src_val {
+                Val.Lst(_) | Val.Range(_, _, _) | Val.SoaV(_) | Val.Grid(_) => true,
+                Val.It(iid) => self.h.iters[iid].seq || self.h.iters[iid].holes,
+                _ => false,
+            }
+            if !hp {
+                for bi in 0..bindings.len() { self.h.sums[bindings[bi].cur_sum_id].order = true }
+            }
+            match self.rounds_items(src_val) {
+                Ok(xs) => items = xs,
+                Err(e) => { self.active_sums.pop(); return Err(e) }
+            }
+        } else {
+            match self.seq_items(src_val) {
+                Ok(xs) => items = xs,
+                Err(e) => { self.active_sums.pop(); return Err(e) }
+            }
+        }
+
+        sc.push()
+        mut bind_slot = -1
+        let is_simple_bind = match self.ast().nodes[pat].data {
+            NodeData.PBind(nm, sub, _) if sub < 0 => {
+                bind_slot = sc.add(nm)
+                sc.add_run(nm)
+                true
+            }
+            _ => false,
+        }
+        let is_wild = match self.ast().nodes[pat].data { NodeData.PWild => true, _ => false }
+
+        mut err_out: EvalErr? = None
+        for x in items {
+            self.push_sum_round(bindings)
+            match x { Val.Hole => continue, _ => {} }
+            if is_simple_bind {
+                self.set_slot(eid, bind_slot, x)
+            } else if !is_wild {
+                let ok = self.match_pat(pat, x, mut sc, eid)?
+                if !ok {
+                    err_out = Some(mistake("the pattern of a loop must always match"))
+                    break
+                }
+                let top = sc.frames.len() - 1
+                let keys = sc.frames[top].names.keys().collect()
+                for k in keys { sc.frames[top].runs.insert(k) }
+            }
+            match self.eval_block(body, mut sc, eid, -1) {
+                Ok(_) => {}
+                Err(EvalErr.Jump(jl, has_jl, again)) => {
+                    if has_jl && jl != label {
+                        err_out = Some(EvalErr.Jump(jl, true, again))
+                        break
+                    }
+                    if !again { break }
+                }
+                Err(e) => {
+                    err_out = Some(e)
+                    break
+                }
+            }
+        }
+        sc.pop()
+        self.active_sums.pop()
+        self.finish_sums(bindings)?
+        match err_out {
+            Some(e) => Err(e),
+            None => Ok(Val.Unit),
+        }
+    }
+
+    fn eval_while(mut self, id: int, mut sc: Scope, eid: int) -> Val ! EvalErr {
+        let (cond, body, invs, label) = match self.ast().nodes[id].data {
+            NodeData.While(c, b, ivs, lbl, _, _) => (c, b, ivs, lbl),
+            _ => return Ok(Val.Unit),
+        }
+        let (_, _, bindings) = self.prepare_sums(id, mut sc, eid)?
+        mut next_map = self.active_sums[self.active_sums.len() - 1]
+        for b in bindings { next_map[b.path_key] = b.cur_sum_id }
+        self.active_sums.push(next_map)
+
+        mut err_out: EvalErr? = None
+        loop {
+            for iv in invs {
+                match self.eval_cond(iv, mut sc, eid) {
+                    Ok(true) => {}
+                    Ok(false) => { err_out = Some(trap("invariant of a loop violated")); break }
+                    Err(e) => { err_out = Some(e); break }
+                }
+            }
+            if err_out is Some(_) { break }
+            let go = match self.eval_cond(cond, mut sc, eid) {
+                Ok(b) => b,
+                Err(e) => { err_out = Some(e); break }
+            }
+            if !go { break }
+            match self.eval_block(body, mut sc, eid, -1) {
+                Ok(_) => {}
+                Err(EvalErr.Jump(jl, has_jl, again)) => {
+                    if has_jl && jl != label {
+                        err_out = Some(EvalErr.Jump(jl, true, again))
+                        break
+                    }
+                    if !again { break }
+                }
+                Err(e) => { err_out = Some(e); break }
+            }
+        }
+        self.active_sums.pop()
+        self.finish_sums(bindings)?
+        match err_out {
+            Some(e) => Err(e),
+            None => Ok(Val.Unit),
+        }
+    }
+
+    fn eval_loop(mut self, id: int, mut sc: Scope, eid: int) -> Val ! EvalErr {
+        let (body, label) = match self.ast().nodes[id].data {
+            NodeData.Loop(b, lbl, _, _) => (b, lbl),
+            _ => return Ok(Val.Unit),
+        }
+        let (_, _, bindings) = self.prepare_sums(id, mut sc, eid)?
+        mut next_map = self.active_sums[self.active_sums.len() - 1]
+        for b in bindings { next_map[b.path_key] = b.cur_sum_id }
+        self.active_sums.push(next_map)
+
+        mut err_out: EvalErr? = None
+        loop {
+            match self.eval_block(body, mut sc, eid, -1) {
+                Ok(_) => {}
+                Err(EvalErr.Jump(jl, has_jl, again)) => {
+                    if has_jl && jl != label {
+                        err_out = Some(EvalErr.Jump(jl, true, again))
+                        break
+                    }
+                    if !again { break }
+                }
+                Err(e) => { err_out = Some(e); break }
+            }
+        }
+        self.active_sums.pop()
+        self.finish_sums(bindings)?
+        match err_out {
+            Some(e) => Err(e),
+            None => Ok(Val.Unit),
+        }
+    }
+
+    pub fn eval_cond(mut self, id: int, mut sc: Scope, eid: int) -> bool ! EvalErr {
+        match self.ast().nodes[id].data {
+            NodeData.LetCond(pat, ex) => {
+                let v = self.eval_expr(ex, mut sc, eid, -1)?
+                self.match_pat(pat, v, mut sc, eid)
+            }
+            NodeData.AllOf(parts) => {
+                for p in parts {
+                    if !self.eval_cond(p, mut sc, eid)? { return Ok(false) }
+                }
+                Ok(true)
+            }
+            _ => {
+                let v = self.eval_expr(id, mut sc, eid, -1)?
+                match v {
+                    Val.Bool(b) => Ok(b),
+                    _ => Err(mistake(f"condition of type {kind_of(v)}")),
+                }
+            }
+        }
+    }
+
+    pub fn match_pat(mut self, pat_id: int, v: Val, mut sc: Scope, eid: int) -> bool ! EvalErr {
+        match self.ast().nodes[pat_id].data {
+            NodeData.PWild => Ok(true),
+            NodeData.PBind(nm, sub, _) => {
+                if sub >= 0 && !self.match_pat(sub, v, mut sc, eid)? { return Ok(false) }
+                let slot = sc.add(nm)
+                let pv = part_val(v)
+                self.h.share(pv)
+                self.set_slot(eid, slot, pv)
+                Ok(true)
+            }
+            NodeData.PLit(ex) => {
+                let lv = self.eval_expr(ex, mut sc, eid, -1)?
+                let o = order_val(mut self.h, v, lv)?
+                Ok(o == 0)
+            }
+            NodeData.PRange(lo_n, hi_n, closed) => {
+                let lo = self.eval_expr(lo_n, mut sc, eid, -1)?
+                let hi = self.eval_expr(hi_n, mut sc, eid, -1)?
+                let xv = raw_i128(v)
+                let lv = raw_i128(lo)
+                let hv = raw_i128(hi)
+                let ok_lo = xv.cmp(lv) >= 0
+                let ok_hi = if closed { xv.cmp(hv) <= 0 } else { xv.cmp(hv) < 0 }
+                Ok(ok_lo && ok_hi)
+            }
+            NodeData.POr(parts) => {
+                for p in parts {
+                    if self.match_pat(p, v, mut sc, eid)? { return Ok(true) }
+                }
+                Ok(false)
+            }
+            NodeData.PTuple(parts) => {
+                match v {
+                    Val.Tuple(tid) => {
+                        let xs = self.h.tuples[tid].items
+                        if xs.len() != parts.len() { return Ok(false) }
+                        for i in 0..parts.len() {
+                            if !self.match_pat(parts[i], xs[i], mut sc, eid)? { return Ok(false) }
+                        }
+                        Ok(true)
+                    }
+                    _ => Ok(false),
+                }
+            }
+            NodeData.PRun(front, back, rest_mode, rest_name) => {
+                match v {
+                    Val.Lst(lid) => {
+                        let items = self.h.lists[lid].items
+                        if items.len() < front.len() + back.len() { return Ok(false) }
+                        if rest_mode == 0 && items.len() != front.len() { return Ok(false) }
+                        if rest_mode == 2 {
+                            mut mid = List<Val>()
+                            for i in front.len()..(items.len() - back.len()) { mid.push(items[i]) }
+                            let slot = sc.add(rest_name)
+                            let lbuf = self.h.lists[lid]
+                            self.set_slot(eid, slot, self.h.alloc_list(mid, lbuf.has_ty, lbuf.elem_ty, lbuf.elem_ty_id))
+                        }
+                        for i in 0..front.len() {
+                            if !self.match_pat(front[i], items[i], mut sc, eid)? { return Ok(false) }
+                        }
+                        let off = items.len() - back.len()
+                        for i in 0..back.len() {
+                            if !self.match_pat(back[i], items[off + i], mut sc, eid)? { return Ok(false) }
+                        }
+                        Ok(true)
+                    }
+                    _ => Ok(false),
+                }
+            }
+            NodeData.PCtor(path, parts) => {
+                let nm = path[path.len() - 1]
+                if nm == "Some" {
+                    match v {
+                        Val.NoneV => return Ok(false),
+                        Val.SomeV(cid) => return self.match_pat(parts[0].pat, self.h.cells[cid].val, mut sc, eid),
+                        _ => return self.match_pat(parts[0].pat, v, mut sc, eid),
+                    }
+                }
+                if nm == "Ok" {
+                    match v {
+                        Val.ResOk(cid) => return self.match_pat(parts[0].pat, self.h.cells[cid].val, mut sc, eid),
+                        _ => return Ok(false),
+                    }
+                }
+                if nm == "Err" {
+                    match v {
+                        Val.ResErr(cid) => return self.match_pat(parts[0].pat, self.h.cells[cid].val, mut sc, eid),
+                        _ => return Ok(false),
+                    }
+                }
+                match v {
+                    Val.Obj(oid) => {
+                        let sid = self.h.objs[oid].struct_id
+                        if self.struct_names[sid] != nm { return Ok(false) }
+                        for i in 0..parts.len() {
+                            let pf = parts[i]
+                            let fidx = if pf.has_name {
+                                match self.struct_fields[sid].position(|x| x == pf.name) {
+                                    Some(k) => k,
+                                    None => return Ok(false),
+                                }
+                            } else { i }
+                            if !self.match_pat(pf.pat, self.h.objs[oid].fields[fidx], mut sc, eid)? { return Ok(false) }
+                        }
+                        Ok(true)
+                    }
+                    _ => Ok(false),
+                }
+            }
+            _ => Ok(false),
+        }
+    }
+
+    pub fn place_peek(self, pv: PlaceVal) -> Val {
+        match pv {
+            PlaceVal.Ref(rid) => self.h.ref_get(rid),
+            PlaceVal.ReadOnly(v) => v,
+            PlaceVal.Slice(lid, a, b) => {
+                // Should not normally be called on slice directly
+                let _ = (lid, a, b)
+                Val.Unit
+            }
+        }
+    }
+
+    pub fn static_path(self, node_id: int, sc: Scope) -> (bool, String, String) {
+        match self.ast().nodes[node_id].data {
+            NodeData.Field(base, member) => {
+                let target = match self.ast().nodes[base].data {
+                    NodeData.Inst(inner, _) => inner,
+                    _ => base,
+                }
+                match self.ast().nodes[target].data {
+                    NodeData.Name(raw_nm) => {
+                        if sc.find(raw_nm) is None && !self.const_map.contains(raw_nm) {
+                            let nm = if raw_nm == "Self" { self.cur_owner } else { raw_nm }
+                            let (is_s, _, _) = is_simd_name(nm)
+                            if is_builtin_type(nm) || is_builtin_module(nm) || self.struct_map.contains(nm) || is_s {
+                                return (true, nm, member)
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        (false, String.new(), String.new())
+    }
+
+    pub fn eval_place(mut self, id: int, mut sc: Scope, eid: int) -> PlaceVal ! EvalErr {
+        let node = self.ast().nodes[id]
+        match node.data {
+            NodeData.MutPlace(inner) => self.eval_place(inner, mut sc, eid),
+            NodeData.Name(nm) => {
+                if let Some(slot) = sc.find(nm) {
+                    let v = self.get_slot(eid, slot)
+                    match v {
+                        Val.Ref(rid) => return Ok(PlaceVal.Ref(rid)),
+                        _ => return Ok(PlaceVal.Ref(self.h.alloc_ref(RefTarget.Env(eid, slot)))),
+                    }
+                }
+                if self.const_map.contains(nm) {
+                    let cv = self.get_const(nm)?
+                    return Ok(PlaceVal.ReadOnly(cv))
+                }
+                Err(mistake(f"unknown name {nm}", node.line))
+            }
+            NodeData.Field(base, fname) => {
+                let (is_st, _, _) = self.static_path(id, sc)
+                if !is_st {
+                    let bpv = self.eval_place(base, mut sc, eid)?
+                    let bv = self.place_peek(bpv)
+                    match bv {
+                        Val.Obj(oid) => {
+                            let sid = self.h.objs[oid].struct_id
+                            let fidx = match self.struct_fields[sid].position(|x| x == fname) {
+                                Some(k) => k,
+                                None => return Err(mistake(f"{self.struct_names[sid]} has no field {fname}")),
+                            }
+                            match bpv {
+                                PlaceVal.Ref(rid) => {
+                                    let owned = self.h.ref_own(rid)
+                                    match owned {
+                                        Val.Obj(noid) => return Ok(PlaceVal.Ref(self.h.alloc_ref(RefTarget.Obj(noid, fidx)))),
+                                        _ => {}
+                                    }
+                                }
+                                _ => {}
+                            }
+                            return Ok(PlaceVal.Ref(self.h.alloc_ref(RefTarget.Obj(oid, fidx))))
+                        }
+                        Val.Tuple(tid) => {
+                            let idx = match int.parse(fname) {
+                                Ok(i) => i,
+                                Err(_) => return Err(mistake(f"tuple has no field {fname}")),
+                            }
+                            return Ok(PlaceVal.ReadOnly(self.h.tuples[tid].items[idx]))
+                        }
+                        Val.Ten(tid) if fname == "shape" => {
+                            mut ds = List<Val>()
+                            for d in self.h.tens[tid].dims { ds.push(Val.Int(d)) }
+                            return Ok(PlaceVal.ReadOnly(self.h.alloc_list(ds, true, "int", -1)))
+                        }
+                        Val.SoaV(sid_v) => {
+                            let sid = self.h.soas[sid_v].struct_id
+                            let fidx = match self.struct_fields[sid].position(|x| x == fname) {
+                                Some(k) => k,
+                                None => return Err(mistake(f"{self.struct_names[sid]} has no field {fname}")),
+                            }
+                            return Ok(PlaceVal.ReadOnly(Val.Lst(self.h.soas[sid_v].cols[fidx])))
+                        }
+                        _ => return Err(mistake(f"{kind_of(bv)} has no field {fname}")),
+                    }
+                }
+                let v = self.eval_expr(id, mut sc, eid, -1)?
+                Ok(PlaceVal.ReadOnly(v))
+            }
+            NodeData.Index(base, idxs) => {
+                let bpv = self.eval_place(base, mut sc, eid)?
+                if idxs.len() == 1 {
+                    match self.ast().nodes[idxs[0]].data {
+                        NodeData.Range(st, en, closed) => {
+                            let bv = self.place_peek(bpv)
+                            let size = length_of(self.h, bv)?
+                            let a = if st >= 0 { self.eval_bound(st, size, mut sc, eid)? } else { 0 }
+                            let b0 = if en >= 0 { self.eval_bound(en, size, mut sc, eid)? } else { size }
+                            let b = b0 + (if closed { 1 } else { 0 })
+                            if a < 0 || b < a || b > size {
+                                return Err(trap(f"part {a}..{b} of {size}"))
+                            }
+                            match bv {
+                                Val.Text(tid) => {
+                                    mut bs = List<u8>()
+                                    for i in a..b { bs.push(self.h.texts[tid].bytes[i]) }
+                                    return Ok(PlaceVal.ReadOnly(self.h.alloc_text(bs)))
+                                }
+                                Val.Lst(lid) => {
+                                    return Ok(PlaceVal.Slice(lid, a, b))
+                                }
+                                _ => return Err(mistake("part of a tensor is not supported here")),
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if idxs.len() > 1 {
+                    mut coords = List<int>()
+                    for x in idxs {
+                        coords.push(raw_int(self.eval_expr(x, mut sc, eid, -1)?))
+                    }
+                    let bv = match bpv {
+                        PlaceVal.Ref(rid) => self.h.ref_own(rid),
+                        PlaceVal.ReadOnly(v) => v,
+                        PlaceVal.Slice(_, _, _) => return Err(mistake("cannot index slice")),
+                    }
+                    match bv {
+                        Val.Ten(tid) => {
+                            let dims = self.h.tens[tid].dims
+                            mut at = 0
+                            for i in 0..coords.len() {
+                                let c = coords[i]
+                                if c < 0 || c >= dims[i] {
+                                    return Err(trap(f"index {c} of a dimension of {dims[i]}"))
+                                }
+                                at = at * dims[i] + c
+                            }
+                            return Ok(PlaceVal.Ref(self.h.alloc_ref(RefTarget.Ten(tid, at))))
+                        }
+                        _ => return Err(mistake("several indices for something that is no tensor")),
+                    }
+                }
+                let bv = self.place_peek(bpv)
+                match bv {
+                    Val.MapV(mid) => {
+                        let kv = self.eval_expr(idxs[0], mut sc, eid, self.h.maps[mid].k_ty)?
+                        let k = if self.h.maps[mid].k_ty >= 0 { self.coerce(kv, self.h.maps[mid].k_ty)? } else { kv }
+                        match bpv {
+                            PlaceVal.Ref(rid) => {
+                                let owned = self.h.ref_own(rid)
+                                match owned {
+                                    Val.MapV(nmid) => return Ok(PlaceVal.Ref(self.h.alloc_ref(RefTarget.MapEntry(nmid, k)))),
+                                    _ => {}
+                                }
+                            }
+                            _ => {}
+                        }
+                        return Ok(PlaceVal.Ref(self.h.alloc_ref(RefTarget.MapEntry(mid, k))))
+                    }
+                    Val.Lst(lid) => {
+                        let sz = self.h.lists[lid].items.len()
+                        let i = self.eval_bound(idxs[0], sz, mut sc, eid)?
+                        if i < 0 || i >= sz { return Err(trap(f"index {i} of {sz}")) }
+                        match bpv {
+                            PlaceVal.Ref(rid) => {
+                                let owned = self.h.ref_own(rid)
+                                match owned {
+                                    Val.Lst(nlid) => return Ok(PlaceVal.Ref(self.h.alloc_ref(RefTarget.Lst(nlid, i)))),
+                                    _ => {}
+                                }
+                            }
+                            _ => {}
+                        }
+                        return Ok(PlaceVal.Ref(self.h.alloc_ref(RefTarget.Lst(lid, i))))
+                    }
+                    Val.Ten(tid) => {
+                        let sz = self.h.tens[tid].dims[0]
+                        let i = self.eval_bound(idxs[0], sz, mut sc, eid)?
+                        if i < 0 || i >= sz { return Err(trap(f"index {i} of {sz}")) }
+                        if self.h.tens[tid].dims.len() > 1 {
+                            mut rest = List<int>()
+                            mut stride = 1
+                            for k in 1..self.h.tens[tid].dims.len() {
+                                rest.push(self.h.tens[tid].dims[k])
+                                stride *= self.h.tens[tid].dims[k]
+                            }
+                            mut slice = List<Val>()
+                            for k in (i * stride)..((i + 1) * stride) {
+                                slice.push(self.h.tens[tid].data[k])
+                            }
+                            return Ok(PlaceVal.ReadOnly(self.h.alloc_ten(rest, slice, self.h.tens[tid].elem_ty)))
+                        }
+                        return Ok(PlaceVal.Ref(self.h.alloc_ref(RefTarget.Ten(tid, i))))
+                    }
+                    Val.Simd(sid) => {
+                        let sk = self.h.simds[sid].kind
+                        let lanes = self.h.simds[sid].lanes
+                        let sz = lanes.len()
+                        let i = self.eval_bound(idxs[0], sz, mut sc, eid)?
+                        if i < 0 || i >= sz { return Err(trap(f"index {i} of {sz}")) }
+                        let v = if is_float_kind(sk) { real_val(sk, lane_bits_to_f64(sk, lanes[i])) } else { wrap_u64(sk, lanes[i]) }
+                        return Ok(PlaceVal.ReadOnly(v))
+                    }
+                    _ => Err(mistake(f"index into {kind_of(bv)}")),
+                }
+            }
+            NodeData.Call(callee, _) => {
+                match self.ast().nodes[callee].data {
+                    NodeData.Field(_, _) => {
+                        let v = self.eval_call(id, mut sc, eid, -1, true)?
+                        match v {
+                            Val.Ref(rid) => return Ok(PlaceVal.Ref(rid)),
+                            _ => return Ok(PlaceVal.Ref(self.h.alloc_ref(RefTarget.Temp(v)))),
+                        }
+                    }
+                    _ => {}
+                }
+                let v = self.eval_expr(id, mut sc, eid, -1)?
+                Ok(PlaceVal.Ref(self.h.alloc_ref(RefTarget.Temp(v))))
+            }
+            _ => {
+                let v = self.eval_expr(id, mut sc, eid, -1)?
+                Ok(PlaceVal.Ref(self.h.alloc_ref(RefTarget.Temp(v))))
+            }
+        }
+    }
+
+    fn eval_bound(mut self, id: int, size: int, mut sc: Scope, eid: int) -> int ! EvalErr {
+        match self.ast().nodes[id].data {
+            NodeData.FromEnd(inner) => {
+                let v = self.eval_expr(inner, mut sc, eid, -1)?
+                Ok(size - raw_int(v))
+            }
+            NodeData.IntLit(val, _) => Ok(int.wrapping(val)),
+            _ => {
+                let v = self.eval_expr(id, mut sc, eid, -1)?
+                let k = kind_of(v)
+                if !is_int_kind(k) { return Err(mistake(f"index with {k}")) }
+                Ok(raw_int(v))
+            }
+        }
+    }
+
+    pub fn eval_expr(mut self, id: int, mut sc: Scope, eid: int, want: int = -1) -> Val ! EvalErr {
+        let node = self.ast().nodes[id]
+        match node.data {
+            NodeData.IntLit(val, ovf) => {
+                if ovf { return Err(mistake("the constant does not fit", node.line)) }
+                let lv = Val.Lit(val, false)
+                if want >= 0 {
+                    match self.types[want] {
+                        TyKind.Num(k) => return convert(k, lv),
+                        _ => {}
+                    }
+                }
+                Ok(lv)
+            }
+            NodeData.FloatLit(val) => Ok(Val.LitF(val)),
+            NodeData.CharLit(cp) => Ok(Val.Char(cp, cp < 128)),
+            NodeData.StrLit(bs) => Ok(self.h.alloc_text(bs)),
+            NodeData.BytesLit(bs) => {
+                mut items = List<Val>()
+                for b in bs { items.push(Val.W(0, u64(b))) }
+                Ok(self.h.alloc_list(items, true, "u8", -1))
+            }
+            NodeData.BoolLit(b) => Ok(Val.Bool(b)),
+            NodeData.NoneLit => Ok(Val.NoneV),
+            NodeData.FText(parts) => {
+                mut out = List<u8>()
+                for p in parts {
+                    if p.is_expr {
+                        let v = self.eval_expr(p.expr, mut sc, eid, -1)?
+                        let s = fmt_spec_val(self.h, self.struct_names, self.struct_fields, v, p.form)?
+                        out.extend(s.bytes())
+                    } else {
+                        out.extend(p.bytes)
+                    }
+                }
+                Ok(self.h.alloc_text(out))
+            }
+            NodeData.Name(nm) => {
+                if sc.find(nm) is Some(_) || self.const_map.contains(nm) {
+                    let pv = self.eval_place(id, mut sc, eid)?
+                    let v = self.place_peek(pv)
+                    return Ok(self.h.share(v))
+                }
+                if let Some(fid) = self.fn_map.get(nm) {
+                    let cid = self.h.closures.len()
+                    self.h.closures.push(ClosureBuf(
+                        node_id: -1, owner: String.new(), env_id: -1, captured: List<(int, Val)>(),
+                        is_user_fn: true, fn_id: fid, is_builtin: false, builtin_name: String.new(),
+                    ))
+                    return Ok(Val.Fun(cid))
+                }
+                match nm {
+                    "PI" => return Ok(Val.LitF(PI)),
+                    "TAU" => return Ok(Val.LitF(TAU)),
+                    "E" => return Ok(Val.LitF(E)),
+                    _ => Err(mistake(f"unknown name {nm}", node.line)),
+                }
+            }
+            NodeData.Tuple(items) => {
+                mut out = List<Val>()
+                for i in 0..items.len() {
+                    let w = if want >= 0 {
+                        match self.types[want] {
+                            TyKind.Tuple(es) if i < es.len() => es[i],
+                            _ => -1,
+                        }
+                    } else { -1 }
+                    let v = self.eval_expr(items[i], mut sc, eid, w)?
+                    out.push(if w >= 0 { v } else { part_val(v) })
+                }
+                Ok(self.h.alloc_tuple(out))
+            }
+            NodeData.ListLit(items) => {
+                let elem_ty = if want >= 0 {
+                    match self.types[want] { TyKind.Run(e, _, _) => e, _ => -1 }
+                } else { -1 }
+                mut d = List<Val>()
+                for x in items { d.push(self.eval_expr(x, mut sc, eid, elem_ty)?) }
+                if elem_ty >= 0 {
+                    mut out = List<Val>()
+                    for x in d { out.push(self.coerce(x, elem_ty)?) }
+                    return Ok(self.h.alloc_list(out, true, self.ty_short_name(elem_ty), elem_ty))
+                }
+                mut kinds = Set<String>()
+                mut all_nf = true
+                for x in d {
+                    let kx = kind_of(x)
+                    kinds.insert(kx)
+                    if !is_float_kind(kx) && !is_int_kind(kx) { all_nf = false }
+                }
+                if kinds.len() > 1 && all_nf {
+                    mut k = String.new()
+                    if kinds.contains(String.from("f64")) { k = String.from("f64") }
+                    else if kinds.contains(String.from("f32")) { k = String.from("f32") }
+                    else if kinds.contains(String.from("litf")) { k = String.from("f64") }
+                    else {
+                        mut typed = List<String>()
+                        for kk in kinds {
+                            if kk != "lit" && kk != "litc" && kk != "litf" { typed.push(kk) }
+                        }
+                        k = if typed.len() == 1 { typed[0] } else { String.from("int") }
+                    }
+                    mut out = List<Val>()
+                    for x in d { out.push(convert(k, x)?) }
+                    d = out
+                }
+                mut final_d = List<Val>()
+                for x in d { final_d.push(part_val(x)) }
+                Ok(self.h.alloc_list(final_d))
+            }
+            NodeData.Repeat(val_n, cnt_n) => {
+                let elem_ty = if want >= 0 {
+                    match self.types[want] { TyKind.Run(e, _, _) => e, _ => -1 }
+                } else { -1 }
+                mut x = self.eval_expr(val_n, mut sc, eid, elem_ty)?
+                let m = raw_int(self.eval_expr(cnt_n, mut sc, eid, -1)?)
+                if m < 0 { return Err(trap(f"[x; {m}]")) }
+                x = if elem_ty >= 0 { self.coerce(x, elem_ty)? } else { part_val(x) }
+                self.h.share(x)
+                mut out = List<Val>()
+                for _ in 0..m { out.push(x) }
+                Ok(self.h.alloc_list(out, elem_ty >= 0, self.ty_short_name(elem_ty), elem_ty))
+            }
+            NodeData.Block(_, _) => self.eval_block(id, mut sc, eid, want),
+            NodeData.If(cond, then_b, else_e) => {
+                sc.push()
+                let c = self.eval_cond(cond, mut sc, eid)?
+                let out = if c {
+                    self.eval_block(then_b, mut sc, eid, want)
+                } else if else_e >= 0 {
+                    self.eval_expr(else_e, mut sc, eid, want)
+                } else {
+                    Ok(Val.Unit)
+                }
+                sc.pop()
+                out
+            }
+            NodeData.Match(val_n, arms) => {
+                let v = self.eval_expr(val_n, mut sc, eid, -1)?
+                for arm in arms {
+                    sc.push()
+                    let ok = self.match_pat(arm.pat, v, mut sc, eid)?
+                    let gok = if ok && arm.guard >= 0 { self.eval_cond(arm.guard, mut sc, eid)? } else { ok }
+                    if gok {
+                        let out = self.eval_expr(arm.body, mut sc, eid, want)
+                        sc.pop()
+                        return out
+                    }
+                    sc.pop()
+                }
+                Err(mistake(f"no arm for {kind_of(v)}"))
+            }
+            NodeData.Loop(_, _, _, _) => self.eval_loop(id, mut sc, eid),
+            NodeData.While(_, _, _, _, _, _) => self.eval_while(id, mut sc, eid),
+            NodeData.For(_, _, _, _, _, _, _, _) => self.eval_for(id, mut sc, eid),
+            NodeData.Closure(params, body) => {
+                mut used = Set<String>()
+                mut changed = Set<String>()
+                self.collect_names(body, mut used, mut changed)
+                mut bound = Set<String>()
+                for p in params { bound_below(self.ast(), p.pat, mut bound) }
+                bound_below(self.ast(), body, mut bound)
+                mut captured = List<(int, Val)>()
+                for nm in used {
+                    if !changed.contains(nm) && !bound.contains(nm) {
+                        if let Some(slot) = sc.find(nm) {
+                            let cur = self.get_slot(eid, slot)
+                            let snap = match cur {
+                                Val.Ref(rid) => {
+                                    let rv = self.h.ref_get(rid)
+                                    self.h.share(rv)
+                                    Val.Ref(self.h.alloc_ref(RefTarget.Temp(rv)))
+                                }
+                                _ => {
+                                    self.h.share(cur)
+                                    cur
+                                }
+                            }
+                            captured.push((slot, snap))
+                        }
+                    }
+                }
+                let sc_id = self.closure_scopes.len()
+                self.closure_scopes.push(sc.snapshot())
+                let _ = sc_id
+                let cid = self.h.closures.len()
+                self.h.closures.push(ClosureBuf(
+                    node_id: id, owner: self.cur_owner, env_id: eid, captured: captured,
+                    is_user_fn: false, fn_id: sc_id, is_builtin: false, builtin_name: String.new(),
+                ))
+                Ok(Val.Fun(cid))
+            }
+            NodeData.Spawn(body) => {
+                // Execute synchronously for non-deadlocking tasks (or note concurrency limit)
+                let _ = self.eval_expr(body, mut sc, eid, -1)?
+                Ok(Val.Unit)
+            }
+            NodeData.Scope(b) | NodeData.Region(b) | NodeData.Attempt(b) => self.eval_block(b, mut sc, eid, want),
+            NodeData.Unary(op, inner) => {
+                if op == "-" {
+                    let v = self.eval_expr(inner, mut sc, eid, want)?
+                    return self.negate_val(v)
+                }
+                let v = self.eval_expr(inner, mut sc, eid, -1)?
+                if op == "!" {
+                    match v {
+                        Val.Bool(b) => return Ok(Val.Bool(!b)),
+                        Val.Mask(mid) => {
+                            let ms = self.h.masks[mid]
+                            return Ok(self.h.alloc_mask(ms.map(|x| !x).collect()))
+                        }
+                        _ => return Err(mistake(f"! of {kind_of(v)}")),
+                    }
+                }
+                // '~'
+                match v {
+                    Val.Simd(sid) => {
+                        let k = self.h.simds[sid].kind
+                        let ls = self.h.simds[sid].lanes
+                        mut out = List<u64>()
+                        for x in ls { out.push(raw_u64(wrap_u64(k, x ^ MASK64))) }
+                        return Ok(self.h.alloc_simd(k, out))
+                    }
+                    _ => {
+                        let k = kind_of(v)
+                        return Ok(wrap_u64(k, raw_u64(v) ^ MASK64))
+                    }
+                }
+            }
+            NodeData.Binary(op, lhs, rhs) => {
+                let l_prod = is_product(self.ast(), lhs)
+                let r_prod = is_product(self.ast(), rhs)
+                if (op == "+" || op == "-") && (l_prod != r_prod) {
+                    let p = if l_prod { lhs } else { rhs }
+                    let o = if l_prod { rhs } else { lhs }
+                    let (pa, pb) = match self.ast().nodes[p].data {
+                        NodeData.Binary(_, x, y) => (x, y),
+                        _ => (-1, -1),
+                    }
+                    if l_prod {
+                        let a = self.eval_expr(pa, mut sc, eid, -1)?
+                        let b = self.eval_expr(pb, mut sc, eid, -1)?
+                        let c = self.eval_expr(o, mut sc, eid, -1)?
+                        return contract_val(mut self.h, op, a, b, c, true)
+                    } else {
+                        let c = self.eval_expr(o, mut sc, eid, -1)?
+                        let a = self.eval_expr(pa, mut sc, eid, -1)?
+                        let b = self.eval_expr(pb, mut sc, eid, -1)?
+                        return contract_val(mut self.h, op, a, b, c, false)
+                    }
+                }
+                let lv = self.eval_expr(lhs, mut sc, eid, -1)?
+                let rv = self.eval_expr(rhs, mut sc, eid, -1)?
+                binary_val(mut self.h, op, lv, rv)
+            }
+            NodeData.Compare(exprs, ops) => {
+                mut left = self.eval_expr(exprs[0], mut sc, eid, -1)?
+                if ops.len() == 1 {
+                    let right = self.eval_expr(exprs[1], mut sc, eid, -1)?
+                    return compare_val(mut self.h, ops[0], left, right)
+                }
+                for i in 0..ops.len() {
+                    let right = self.eval_expr(exprs[i + 1], mut sc, eid, -1)?
+                    let cv = compare_val(mut self.h, ops[i], left, right)?
+                    match cv {
+                        Val.Bool(true) => {}
+                        _ => return Ok(Val.Bool(false)),
+                    }
+                    left = right
+                }
+                Ok(Val.Bool(true))
+            }
+            NodeData.And(lhs, rhs) => {
+                if !self.eval_cond(lhs, mut sc, eid)? { return Ok(Val.Bool(false)) }
+                Ok(Val.Bool(self.eval_cond(rhs, mut sc, eid)?))
+            }
+            NodeData.Or(lhs, rhs) => {
+                if self.eval_cond(lhs, mut sc, eid)? { return Ok(Val.Bool(true)) }
+                Ok(Val.Bool(self.eval_cond(rhs, mut sc, eid)?))
+            }
+            NodeData.Is(ex, pat) => {
+                let v = self.eval_expr(ex, mut sc, eid, -1)?
+                sc.push()
+                let ok = self.match_pat(pat, v, mut sc, eid)
+                sc.pop()
+                match ok { Ok(b) => Ok(Val.Bool(b)), Err(e) => Err(e) }
+            }
+            NodeData.Else(lhs, rhs) => {
+                let v = self.eval_expr(lhs, mut sc, eid, -1)?
+                match v {
+                    Val.SomeV(cid) => Ok(self.h.cells[cid].val),
+                    Val.ResOk(cid) => Ok(self.h.cells[cid].val),
+                    Val.NoneV | Val.ResErr(_) => self.eval_expr(rhs, mut sc, eid, want),
+                    _ => Err(mistake(f"?? after {kind_of(v)}")),
+                }
+            }
+            NodeData.Forall(word, nm, src_n, body) => {
+                let sv = self.eval_expr(src_n, mut sc, eid, -1)?
+                let xs = self.seq_items(sv)?
+                sc.push()
+                let slot = sc.add(nm)
+                for x in xs {
+                    self.set_slot(eid, slot, x)
+                    let ok = self.eval_cond(body, mut sc, eid)?
+                    if word == "forall" && !ok { sc.pop(); return Ok(Val.Bool(false)) }
+                    if word == "exists" && ok { sc.pop(); return Ok(Val.Bool(true)) }
+                }
+                sc.pop()
+                Ok(Val.Bool(word == "forall"))
+            }
+            NodeData.Range(st, en, closed) => {
+                let a = raw_int(self.eval_expr(st, mut sc, eid, -1)?)
+                let b = raw_int(self.eval_expr(en, mut sc, eid, -1)?) + (if closed { 1 } else { 0 })
+                Ok(Val.Range(a, b, 1))
+            }
+            NodeData.Try(ex) => {
+                let v = self.eval_expr(ex, mut sc, eid, -1)?
+                match v {
+                    Val.ResOk(cid) => Ok(self.h.cells[cid].val),
+                    Val.ResErr(_) => Err(EvalErr.Leave(v)),
+                    Val.SomeV(cid) => Ok(self.h.cells[cid].val),
+                    Val.NoneV => Err(EvalErr.Leave(Val.NoneV)),
+                    _ => Err(mistake(f"? after {kind_of(v)}, which cannot fail")),
+                }
+            }
+            NodeData.Return(ex) => {
+                let v = if ex >= 0 { self.eval_expr(ex, mut sc, eid, -1)? } else { Val.Unit }
+                Err(EvalErr.Leave(v))
+            }
+            NodeData.Break(lbl, has_lbl) => Err(EvalErr.Jump(lbl, has_lbl, false)),
+            NodeData.Continue(lbl, has_lbl) => Err(EvalErr.Jump(lbl, has_lbl, true)),
+            NodeData.Field(_, _) => {
+                let (is_st, mod_nm, mem_nm) = self.static_path(id, sc)
+                if is_st {
+                    return self.get_member(mod_nm, mem_nm, node.line)
+                }
+                let pv = self.eval_place(id, mut sc, eid)?
+                let v = match pv {
+                    PlaceVal.Ref(rid) => self.h.ref_get(rid),
+                    PlaceVal.ReadOnly(rv) => rv,
+                    PlaceVal.Slice(_, _, _) => Val.Unit,
+                }
+                Ok(self.h.share(v))
+            }
+            NodeData.Index(_, _) => {
+                let pv = self.eval_place(id, mut sc, eid)?
+                let v = match pv {
+                    PlaceVal.Ref(rid) => self.h.ref_get(rid),
+                    PlaceVal.ReadOnly(rv) => rv,
+                    PlaceVal.Slice(lid, a, b) => {
+                        mut out = List<Val>()
+                        for i in a..b { out.push(self.h.lists[lid].items[i]) }
+                        self.h.share_all(out)
+                        let lbuf = self.h.lists[lid]
+                        self.h.alloc_list(out, lbuf.has_ty, lbuf.elem_ty, lbuf.elem_ty_id)
+                    }
+                }
+                Ok(self.h.share(v))
+            }
+            NodeData.MutPlace(inner) => {
+                let pv = self.eval_place(inner, mut sc, eid)?
+                match pv {
+                    PlaceVal.Ref(rid) => Ok(Val.Ref(rid)),
+                    PlaceVal.ReadOnly(rv) => Ok(Val.Ref(self.h.alloc_ref(RefTarget.Temp(rv)))),
+                    PlaceVal.Slice(_, _, _) => Err(mistake("mut of a slice")),
+                }
+            }
+            NodeData.Call(_, _) => {
+                let v = self.eval_call(id, mut sc, eid, want, false)?
+                match v {
+                    Val.Ref(rid) => Ok(self.h.share(self.h.ref_get(rid))),
+                    _ => Ok(v),
+                }
+            }
+            _ => Err(mistake("unsupported expression", node.line)),
+        }
+    }
+
+    fn negate_val(mut self, v: Val) -> Val ! EvalErr {
+        match v {
+            Val.Int(x) => {
+                if x == INT_MIN { return Err(trap(f"negation: {-f64(x)} does not fit in int")) }
+                Ok(Val.Int(-x))
+            }
+            Val.Simd(sid) => {
+                let k = self.h.simds[sid].kind
+                let ls = self.h.simds[sid].lanes
+                mut out = List<u64>()
+                for x in ls {
+                    if is_float_kind(k) { out.push(f64_to_lane_bits(k, -lane_bits_to_f64(k, x))) }
+                    else { out.push(0 -% x) }
+                }
+                Ok(self.h.alloc_simd(k, out))
+            }
+            _ => {
+                let k = kind_of(v)
+                if is_float_kind(k) { return Ok(real_val(k, -raw_f64(v))) }
+                if k == "u64" { return Err(mistake("minus of a u64")) }
+                let rk = if k == "lit" { "lit" } else { "int" }
+                fit_i128(rk, raw_i128(v).neg(), "negation")
+            }
+        }
+    }
+
+    fn get_member(self, mod_nm: str, mem_nm: str, line: int) -> Val ! EvalErr {
+        match (mod_nm, mem_nm) {
+            ("f64", "INFINITY") => Ok(Val.F64(f64.INFINITY)),
+            ("f32", "INFINITY") => Ok(Val.F32(f32.INFINITY)),
+            ("int", "MAX") => Ok(Val.Int(INT_MAX)),
+            ("int", "MIN") => Ok(Val.Int(INT_MIN)),
+            ("u32", "MAX") => Ok(Val.W(2, 0xffff_ffff)),
+            ("u64", "MAX") => Ok(Val.W(3, MASK64)),
+            _ => Err(mistake(f"unknown name {mod_nm}.{mem_nm}", line)),
+        }
+    }
+
+    fn collect_names(self, id: int, mut used: Set<String>, mut changed: Set<String>) {
+        if id < 0 { return }
+        match self.ast().nodes[id].data {
+            NodeData.Name(nm) => used.insert(nm),
+            NodeData.Assign(p, _, _) | NodeData.MutPlace(p) => self.mark_changed(p, mut changed),
+            NodeData.Call(callee, _) => {
+                match self.ast().nodes[callee].data {
+                    NodeData.Field(base, m) if is_change_method(m) => self.mark_changed(base, mut changed),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        for ch in children(self.ast(), id) {
+            self.collect_names(ch, mut used, mut changed)
+        }
+    }
+
+    fn mark_changed(self, place: int, mut changed: Set<String>) {
+        match self.ast().nodes[place].data {
+            NodeData.Tuple(ps) => { for p in ps { self.mark_changed(p, mut changed) } }
+            NodeData.Field(b, _) | NodeData.Index(b, _) => self.mark_changed(b, mut changed),
+            NodeData.Name(nm) => changed.insert(nm),
+            _ => {}
+        }
+    }
+}

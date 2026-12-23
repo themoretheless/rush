@@ -1,0 +1,428 @@
+//! damage.rush CHECK TOOL COUNT SEED DIRECTORY FILES...
+//! Damaged inputs: nothing may crash, hang or give invalid text.
+//! Kernels in RIR (*.rir) go through TOOL (tool_cuda, only the text): it says what is wrong or gives a text that CHECK
+//! (ptxi_check) takes. Texts of PTX (*.ptx) go to CHECK itself, which may say anything but must come to its end.
+
+fn is_word_ch(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+    b == '_' || b == '.' || b == '$' || b == '@'
+}
+
+fn is_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == 11 || b == 12
+}
+
+fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+fn is_word_bytes(tok: [u8]) -> bool {
+    if tok.is_empty() { return false }
+    for b in tok {
+        if !(is_word_ch(b) || b == '_') { return false }
+    }
+    true
+}
+
+fn is_all_digits(tok: [u8]) -> bool {
+    if tok.is_empty() { return false }
+    for b in tok {
+        if !is_digit(b) { return false }
+    }
+    true
+}
+
+fn is_reg_tok(tok: [u8]) -> bool {
+    if tok.len() < 2 || tok[0] != '%' { return false }
+    for i in 1..tok.len() {
+        if !is_word_ch(tok[i]) || tok[i] == '.' || tok[i] == '$' || tok[i] == '@' { return false }
+    }
+    true
+}
+
+fn tokenize_bytes(line: [u8]) -> List<List<u8>> {
+    mut out = List<List<u8>>()
+    mut i = 0
+    while i < line.len() {
+        let b = line[i]
+        if b == '%' || is_word_ch(b) {
+            mut j = i + 1
+            while j < line.len() && is_word_ch(line[j]) { j += 1 }
+            mut tok = List<u8>()
+            for k in i..j { tok.push(line[k]) }
+            out.push(tok)
+            i = j
+        } else if is_space(b) {
+            mut j = i + 1
+            while j < line.len() && is_space(line[j]) { j += 1 }
+            mut tok = List<u8>()
+            for k in i..j { tok.push(line[k]) }
+            out.push(tok)
+            i = j
+        } else {
+            out.push([b])
+            i += 1
+        }
+    }
+    out
+}
+
+fn join_tokens(toks: [List<u8>]) -> List<u8> {
+    mut out = List<u8>()
+    for t in toks {
+        for b in t { out.push(b) }
+    }
+    out
+}
+
+fn split_lines_bytes(data: [u8]) -> List<List<u8>> {
+    mut lines = List<List<u8>>()
+    mut cur = List<u8>()
+    for b in data {
+        if b == '\n' {
+            lines.push(cur)
+            cur = List<u8>()
+        } else {
+            cur.push(b)
+        }
+    }
+    lines.push(cur)
+    lines
+}
+
+fn join_lines_bytes(lines: [List<u8>]) -> List<u8> {
+    mut out = List<u8>()
+    for (idx, line) in lines.enumerate() {
+        if idx > 0 { out.push('\n') }
+        for b in line { out.push(b) }
+    }
+    out
+}
+
+fn replace_types(line: [u8], mut rng: Rng, types: [str]) -> List<u8> {
+    let type_names = [
+        "i32", "i64", "f32", "f64", "b32", "b64", "u32", "u64",
+        "s32", "s64", "u8", "i8", "u16", "i16", "f16", "bf16", "v",
+    ]
+    mut out = List<u8>()
+    mut i = 0
+    while i < line.len() {
+        if line[i] == '.' && i + 1 < line.len() && is_word_ch(line[i + 1]) {
+            mut j = i + 1
+            while j < line.len() && is_word_ch(line[j]) && line[j] != '.' { j += 1 }
+            mut name_bytes = List<u8>()
+            for k in (i + 1)..j { name_bytes.push(line[k]) }
+            let name = str.from_utf8_lossy(name_bytes)
+            mut matched = false
+            for tn in type_names {
+                if name == tn { matched = true; break }
+            }
+            out.push('.')
+            if matched && rng.f64() < 0.5 {
+                let rep = types[rng.range(0..types.len())]
+                for b in rep.bytes() { out.push(b) }
+            } else {
+                for b in name_bytes { out.push(b) }
+            }
+            i = j
+        } else {
+            out.push(line[i])
+            i += 1
+        }
+    }
+    out
+}
+
+fn str_to_bytes(s: str) -> List<u8> {
+    mut out = List<u8>()
+    for b in s.bytes() { out.push(b) }
+    out
+}
+
+fn damage_bytes(data: [u8], mut rng: Rng) -> List<u8> {
+    let numbers = [
+        "0", "1", "-1", "2", "3", "7", "8", "31", "32", "63", "64", "255", "256",
+        "4095", "65535", "65536", "2147483647", "2147483648", "-2147483648",
+        "4294967295", "9223372036854775807", "-9223372036854775808",
+        "18446744073709551615", "99999999999999999999",
+    ]
+    let types = [
+        "i32", "i64", "f32", "f64", "b32", "b64", "u32", "u64",
+        "s32", "s64", "u8", "i8", "u16", "i16", "f16", "bf16", "v", "pred",
+    ]
+    let rounds_choices = [1, 1, 1, 2, 3]
+    mut lines = split_lines_bytes(data)
+    mut pool = List<List<u8>>()
+    mut reg_pool = List<List<u8>>()
+    for l in lines {
+        for t in tokenize_bytes(l) {
+            if is_reg_tok(t) { reg_pool.push(t) }
+            pool.push(t)
+        }
+    }
+    if pool.is_empty() { pool.push(['x']) }
+    if reg_pool.is_empty() { reg_pool.push(['%', '0']) }
+
+    let times = rounds_choices[rng.range(0..rounds_choices.len())]
+    for _ in 0..times {
+        if lines.is_empty() { lines.push(List<u8>()) }
+        mut i = rng.range(0..lines.len())
+        if !lines[i].is_empty() && lines[i][0] == ';' && rng.f64() < 0.9 {
+            i = rng.range(0..lines.len())
+        }
+        let how = rng.range(0..13)
+        mut w = tokenize_bytes(lines[i])
+        if how == 0 {
+            let _ = lines.remove(i)
+        } else if how == 1 {
+            let copy = lines[rng.range(0..lines.len())]
+            lines.insert(i, copy)
+        } else if how == 2 {
+            let k = rng.range(0..lines.len())
+            let tmp = lines[i]
+            lines[i] = lines[k]
+            lines[k] = tmp
+        } else if how == 3 && !w.is_empty() {
+            let _ = w.remove(rng.range(0..w.len()))
+            lines[i] = join_tokens(w)
+        } else if how == 4 && !w.is_empty() {
+            let k = rng.range(0..w.len())
+            w[k] = pool[rng.range(0..pool.len())]
+            lines[i] = join_tokens(w)
+        } else if how == 5 || how == 6 {
+            mut at = List<int>()
+            for (k, tok) in w.enumerate() {
+                if is_all_digits(tok) { at.push(k) }
+            }
+            if !at.is_empty() {
+                let k = at[rng.range(0..at.len())]
+                w[k] = str_to_bytes(numbers[rng.range(0..numbers.len())])
+                lines[i] = join_tokens(w)
+            }
+        } else if how == 7 || how == 8 {
+            mut at = List<int>()
+            for (k, tok) in w.enumerate() {
+                if is_reg_tok(tok) { at.push(k) }
+            }
+            if !at.is_empty() {
+                let k = at[rng.range(0..at.len())]
+                w[k] = reg_pool[rng.range(0..reg_pool.len())]
+                lines[i] = join_tokens(w)
+            }
+        } else if how == 9 && !lines[i].is_empty() {
+            let k = rng.range(0..lines[i].len())
+            lines[i][k] = u8(rng.range(1..256))
+        } else if how == 10 {
+            let cut = rng.range(0..(lines[i].len() + 1))
+            mut head = List<u8>()
+            for idx in 0..cut { head.push(lines[i][idx]) }
+            mut new_lines = List<List<u8>>()
+            for idx in 0..i { new_lines.push(lines[idx]) }
+            new_lines.push(head)
+            lines = new_lines
+        } else {
+            lines[i] = replace_types(lines[i], mut rng, types)
+        }
+        if lines.is_empty() { lines.push(List<u8>()) }
+    }
+    join_lines_bytes(lines)
+}
+
+struct RunRes {
+    timed_out: bool,
+    status: int,
+    stdout: String,
+    stderr: String,
+}
+
+fn run_cmd(prog: str, args: [str], secs: int = 60) -> RunRes ! Error {
+    match proc.run(prog, args, timeout: Duration.from_secs(secs), check: false) {
+        Ok(r) => Ok(RunRes(timed_out: false, status: r.status, stdout: r.stdout, stderr: r.stderr))
+        Err(e) if e.kind is Timeout => Ok(RunRes(timed_out: true, status: -1, stdout: "", stderr: ""))
+        Err(e) => Err(e)
+    }
+}
+
+fn crashed(r: RunRes) -> bool {
+    if r.timed_out { return true }
+    if r.status != 0 && r.status != 1 && r.status != 2 { return true }
+    if r.stderr.contains("Sanitizer") || r.stderr.contains("runtime error") || r.stderr.contains("out of range") {
+        return true
+    }
+    false
+}
+
+fn count_substr(s: str, needle: str) -> int {
+    mut count = 0
+    mut pos = 0
+    while pos <= s.len() - needle.len() {
+        match s.slice(pos).find(needle) {
+            Some(off) => {
+                count += 1
+                pos += off + needle.len()
+            }
+            None => break
+        }
+    }
+    count
+}
+
+struct GroupRes {
+    bad: List<(String, String)>,
+    good: int,
+}
+
+fn process_group(ps: [String], check: str, tool: str, where_dir: str) -> GroupRes ! Error {
+    mut bad = List<(String, String)>()
+    mut good = 0
+    mut rir = List<String>()
+    mut ptx = List<String>()
+    for p in ps {
+        if p.ends_with(".rir") { rir.push(p) }
+        else if p.ends_with(".ptx") { ptx.push(p) }
+    }
+    if !ptx.is_empty() {
+        mut args = List<str>()
+        for p in ptx { args.push(p) }
+        let r = run_cmd(check, args)?
+        if crashed(r) {
+            mut found = false
+            for p in ptx {
+                let s = run_cmd(check, [p], 10)?
+                if crashed(s) {
+                    bad.push((p, "the validator crashes or hangs"))
+                    found = true
+                }
+            }
+            if !found {
+                bad.push((ptx[0], "the validator crashes with this one and those behind it"))
+            }
+        } else {
+            good += count_substr(r.stdout, ": valid")
+        }
+    }
+    if !rir.is_empty() {
+        let base = path.file_name(rir[0])
+        let stem = base[..base.len() - 4]
+        let n = int.parse(stem) ?? 0
+        let level = f"l{(n / 50) % 3}p2"
+        mut args: List<str> = ["x", level]
+        for p in rir { args.push(p) }
+        let r = run_cmd(tool, args)?
+        if crashed(r) {
+            mut found = false
+            for p in rir {
+                let s = run_cmd(tool, ["x", level, p], 10)?
+                if crashed(s) {
+                    bad.push((p, "the emitter crashes or hangs"))
+                    found = true
+                }
+            }
+            if !found {
+                bad.push((rir[0], "the emitter crashes with this one and those behind it"))
+            }
+        } else {
+            let t = path.join(where_dir, f"{base}.cases")
+            fs.write_text(t, "x\nBODY\n" + r.stdout)?
+            good += count_substr(r.stdout, "\n==! valid")
+            if r.stdout.contains("==! valid") {
+                let q = run_cmd(check, ["-cases", t])?
+                if q.timed_out || q.status != 0 {
+                    let msg = if q.timed_out {
+                        "no end"
+                    } else if q.stdout.len() > 300 {
+                        q.stdout.slice(0, 300)
+                    } else {
+                        q.stdout
+                    }
+                    bad.push((t, f"invalid text: {msg}"))
+                }
+            }
+        }
+    }
+    Ok(GroupRes(bad: bad, good: good))
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 6 {
+        eprint("usage: damage.rush CHECK TOOL COUNT SEED DIRECTORY FILES...")
+        exit(2)
+    }
+    let check = args[0]
+    let tool = args[1]
+    let count = int.parse(args[2])?
+    let seed = int.parse(args[3])?
+    let where_dir = args[4]
+    mut files = List<String>()
+    for i in 5..args.len() { files.push(args[i]) }
+
+    fs.create_dir(where_dir)?
+    mut raw_files = List<List<u8>>()
+    mut suffixes = List<String>()
+    for f in files {
+        let data = fs.read_bytes(f)?
+        mut copy = List<u8>()
+        for b in data { copy.push(b) }
+        raw_files.push(copy)
+        let name = path.file_name(f)
+        let ext = match name.rsplit_once(".") {
+            Some((_, e)) => f".{e}"
+            None => ""
+        }
+        suffixes.push(ext)
+    }
+
+    mut paths = List<String>()
+    for n in 0..count {
+        let idx = n % files.len()
+        mut rng = Rng(seed: seed *% 1000003 +% n)
+        let damaged = damage_bytes(raw_files[idx], mut rng)
+        let p = path.join(where_dir, f"{n}{suffixes[idx]}")
+        fs.write_bytes(p, damaged)?
+        paths.push(p)
+    }
+
+    mut groups = List<List<String>>()
+    mut i = 0
+    while i < paths.len() {
+        mut g = List<String>()
+        let hi = (i + 50).min(paths.len())
+        for j in i..hi { g.push(paths[j]) }
+        groups.push(g)
+        i = hi
+    }
+
+    // Run groups across 2 worker tasks
+    mut wrong = List<(String, String)>()
+    mut valid = 0
+    let mid = (groups.len() + 1) / 2
+    mut g1 = List<List<String>>()
+    mut g2 = List<List<String>>()
+    for k in 0..groups.len() {
+        if k < mid { g1.push(groups[k]) } else { g2.push(groups[k]) }
+    }
+    let t1 = spawn {
+        mut res = List<GroupRes>()
+        for g in g1 { res.push(process_group(g, check, tool, where_dir)?) }
+        Ok(res)
+    }
+    let t2 = spawn {
+        mut res = List<GroupRes>()
+        for g in g2 { res.push(process_group(g, check, tool, where_dir)?) }
+        Ok(res)
+    }
+    for r in t1.join()? {
+        valid += r.good
+        for w in r.bad { wrong.push(w) }
+    }
+    for r in t2.join()? {
+        valid += r.good
+        for w in r.bad { wrong.push(w) }
+    }
+    let shown = wrong.len().min(8)
+    for k in 0..shown {
+        let (p, what) = wrong[k]
+        print(f"{p}: {what}")
+    }
+    print(f"damaged inputs: {count}, {valid} valid texts among the results, {wrong.len()} wrong")
+    if !wrong.is_empty() { exit(1) }
+}

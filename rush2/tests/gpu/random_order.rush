@@ -1,0 +1,192 @@
+//! Random programs that mix launches with work of the processor on the same arrays:
+//! `rush` and `rush --no-gpu` have to print the same.
+//! usage: random_order.rush FOLDER FIRST NUMBER [RUSH]   (without RUSH the programs are only written)
+
+struct Gen {
+    rng: Rng,
+    funs: List<String>,
+    names: int = 0,
+}
+
+impl Gen {
+    fn fresh(mut self) -> String {
+        self.names += 1
+        f"v{self.names}"
+    }
+
+    fn pick(mut self, xs: [String]) -> String {
+        xs[self.rng.range(0..xs.len())]
+    }
+
+    fn pick_other(mut self, xs: [String], avoid: str) -> String {
+        mut cands = List<String>()
+        for x in xs {
+            if x != avoid { cands.push(x) }
+        }
+        cands[self.rng.range(0..cands.len())]
+    }
+
+    fn stmt(mut self, lists: [String], frame: [String], nums: [String], deep: int) -> List<String> {
+        let limit = if deep < 3 { 15 } else { 11 }
+        let k = self.rng.range(0..limit)
+        let a = self.pick(lists)
+        mut b = self.pick(lists)
+        let _ = self.pick(lists)
+        let n = self.pick(nums)
+        if k < 3 {
+            let mult = self.rng.range(1..6)
+            return [f"par(gpu: always) for i in 0..N {{ {a}[i] = {a}[i] * {mult} % 1000003 + i + {n} }}"]
+        }
+        if k == 3 {
+            if a == b { b = self.pick_other(lists, a) }
+            return [f"par(gpu: always) for i in 1..N - 1 {{ {a}[i] = ({b}[i - 1] + {b}[i + 1]) % 1000003 }}"]
+        }
+        if k == 4 {
+            let idx = self.rng.range(0..300)
+            let val = self.rng.range(-99..100)
+            return [f"{a}[{idx}] = {val} + {n}"]
+        }
+        if k == 5 {
+            let idx = self.rng.range(0..300)
+            return [f"{n} = ({n} + {a}[{idx}]) % 1000003"]
+        }
+        if k == 6 {
+            let v = self.fresh()
+            return [
+                f"mut {v} = 0",
+                f"par(gpu: always) for i in 0..N {{ {v} += {a}[i] % 97 }}",
+                f"{n} = ({n} + {v}) % 1000003",
+            ]
+        }
+        if k == 7 {
+            let idx = self.rng.range(0..300)
+            return [f"print(f\"{{{a}[{idx}]}} {{{n}}}\")"]
+        }
+        if k == 8 && !frame.is_empty() {
+            let f = self.pick(frame)
+            return [f"par(gpu: always) for i in 0..64 {{ {f}[i] = {f}[i] + {a}[i] % 11 }}"]
+        }
+        if k == 9 && !frame.is_empty() {
+            let f = self.pick(frame)
+            let i1 = self.rng.range(0..64)
+            let i2 = self.rng.range(0..64)
+            return [f"{f}[{i1}] = {n}", f"{n} = ({n} + {f}[{i2}]) % 1000003"]
+        }
+        if k == 10 && !self.funs.is_empty() {
+            let f = self.pick(self.funs)
+            if a == b { b = self.pick_other(lists, a) }
+            return [f"{n} = {f}(mut {a}, mut {b}, {n})"]
+        }
+        if k == 11 {
+            let d = self.rng.range(2..5)
+            mut out: List<String> = [f"if {n} % {d} == 0 {{"]
+            for l in self.block(lists, frame, nums, deep + 1) { out.push(l) }
+            out.push("} else {")
+            for l in self.block(lists, frame, nums, deep + 1) { out.push(l) }
+            out.push("}")
+            return out
+        }
+        if k == 12 {
+            let iters = self.rng.range(1..5)
+            mut out: List<String> = [f"for {self.fresh()} in 0..{iters} {{"]
+            for l in self.block(lists, frame, nums, deep + 1) { out.push(l) }
+            out.push("}")
+            return out
+        }
+        if k == 13 {
+            let v = self.fresh()
+            let f = self.fresh()
+            mut lists2 = List<String>()
+            for x in lists { lists2.push(x) }
+            lists2.push(v)
+            mut frame2 = List<String>()
+            for x in frame { frame2.push(x) }
+            frame2.push(f)
+            mut out: List<String> = [f"mut {v} = List<int>.from({a})", f"mut {f}: [int; 64] = [{n}; 64]"]
+            for l in self.block(lists2, frame2, nums, deep + 1) { out.push(l) }
+            let i1 = self.rng.range(0..300)
+            let i2 = self.rng.range(0..64)
+            out.push(f"{n} = ({n} + {v}[{i1}] + {f}[{i2}]) % 1000003")
+            return out
+        }
+        [f"{n} = ({n} * 7 + 3) % 1000003"]
+    }
+
+    fn block(mut self, lists: [String], frame: [String], nums: [String], deep: int) -> List<String> {
+        mut out = List<String>()
+        let count = self.rng.range(1..6)
+        for _ in 0..count {
+            for l in self.stmt(lists, frame, nums, deep) { out.push(l) }
+        }
+        out
+    }
+
+    fn program(mut self) -> String {
+        mut text = ["const N = 300"]
+        let nf = self.rng.range(1..5)
+        for i in 0..nf {
+            text.push(f"fn f{i}(mut p: [int], mut q: [int], x0: int) -> int {{")
+            text.push("mut x = x0")
+            for l in self.block(["p", "q"], [], ["x"], 1) { text.push(l) }
+            for l in self.block(["p", "q"], [], ["x"], 1) { text.push(l) }
+            text.push("x")
+            text.push("}")
+            self.funs.push(f"f{i}")
+        }
+        text.push("fn main() {")
+        text.push("mut a = List<int>.from((0..N).map(|i| i).collect())")
+        text.push("mut b = [1; N]")
+        text.push("mut c = [2; N]")
+        text.push("mut g: [int; 64] = [3; 64]")
+        text.push("mut (m, n) = (1, 2)")
+        for _ in 0..6 {
+            for l in self.block(["a", "b", "c"], ["g"], ["m", "n"], 0) { text.push(l) }
+        }
+        text.push("mut sum = 0")
+        text.push("for i in 0..N { sum = (sum * 31 + a[i] + b[i] * 3 + c[i] * 7) % 1000003 }")
+        text.push("print(f\"{sum} {m} {n} {g[5]}\")")
+        text.push("}")
+        text.join("\n") + "\n"
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 3 {
+        eprint("usage: random_order.rush FOLDER FIRST NUMBER [RUSH]")
+        exit(2)
+    }
+    let folder = args[0]
+    let first = int.parse(args[1])?
+    let number = int.parse(args[2])?
+    let has_rush = args.len() >= 4
+    let rush_bin = if has_rush { args[3] } else { "" }
+
+    fs.create_dir(folder)?
+    mut bad = 0
+    mut launched = 0
+    mut refused = 0
+    for seed in first..(first + number) {
+        let p = path.join(folder, f"order{seed}.rush")
+        mut gen = Gen(rng: Rng(seed: seed), funs: [])
+        fs.write_text(p, gen.program())?
+        if !has_rush { continue }
+        let r0 = proc.run(rush_bin, [p], timeout: Duration.from_secs(60), check: false)?
+        let r1 = proc.run(rush_bin, ["--no-gpu", p], timeout: Duration.from_secs(60), check: false)?
+        if r1.stderr.contains("error[") {
+            refused += 1
+            let first_line = r1.stderr.split('\n')[0]
+            print(f"{p} does not compile: {first_line}")
+            continue
+        }
+        if r0.stderr.contains("runs on the processor") { launched += 1 }
+        if r0.stdout != r1.stdout || r0.status != r1.status {
+            bad += 1
+            print(f"DIFFERENT {p}")
+        }
+    }
+    if has_rush {
+        print(f"{number} programs, {bad} different, {refused} refused, {launched} with a loop on the processor")
+    }
+    if bad > 0 || refused > 0 { exit(1) }
+}

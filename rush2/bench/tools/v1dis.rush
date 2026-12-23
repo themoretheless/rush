@@ -1,0 +1,106 @@
+//! Print the machine code of a v1 program, function by function.
+//!
+//!   tools/v1dis.rush v1/fib.r           every function
+//!   tools/v1dis.rush v1/fib.r calls     functions whose name contains the word
+
+fn find_bench_root() -> String {
+    let cwd = env.current_dir()
+    if fs.is_file(path.join(cwd, "implementations.json")) { return cwd }
+    if fs.is_file(path.join(cwd, "bench/implementations.json")) { return path.join(cwd, "bench") }
+    let p = path.parent(cwd)
+    if fs.is_file(path.join(p, "implementations.json")) { return p }
+    cwd
+}
+
+fn is_hex(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: v1dis.rush SOURCE [FILTER]")
+        exit(2)
+    }
+    let source = args[0]
+    let wanted = if args.len() >= 2 { args[1] } else { "" }
+    let root = find_bench_root()
+    let cfg = json.parse<Json>(fs.read_text(path.join(root, "implementations.json"))?)?
+    let v1_places = match cfg.get("vars") {
+        Some(vars_j) => match vars_j.get("v1") {
+            Some(a_j) => a_j.as_array() ?? []
+            None => []
+        }
+        None => []
+    }
+    mut v1_dir = ""
+    if let Some(ev) = env.get("BENCH_V1") {
+        v1_dir = ev
+    } else {
+        for p in v1_places {
+            let s = p.as_str() ?? ""
+            let mut_base = root
+            mut cur = mut_base
+            for seg in s.split('/') {
+                if seg == ".." { cur = path.parent(cur) }
+                else if !seg.is_empty() && seg != "." { cur = path.join(cur, seg) }
+            }
+            if fs.is_file(path.join(cur, "build/rush")) { v1_dir = cur; break }
+        }
+    }
+    let rush1 = path.join(v1_dir, "build/rush")
+    let listing = proc.run(rush1, ["--io", "--disasm", "--check", source])?.stdout
+    mut names = List<String>()
+    mut remarks = List<String>()
+    for line in listing.lines() {
+        if let Some(r) = line.strip_prefix("<") {
+            if let Some((n, _)) = r.split_once(">:") { names.push(n) }
+        } else if line.starts_with(";") {
+            remarks.push(line)
+        }
+    }
+    let asm_text = proc.run(rush1, ["--io", "--emit-asm", source])?.stdout
+    let tmp = path.join(fs.temp_dir()?, "rush_v1dis")
+    fs.create_dir(tmp)?
+    let asm_p = path.join(tmp, "a.s")
+    let obj_p = path.join(tmp, "a.o")
+    fs.write_text(asm_p, asm_text)?
+    let _ = proc.run("clang", ["-arch", "arm64", "-c", asm_p, "-o", obj_p])?
+    let code = proc.run("objdump", ["-dr", "--no-show-raw-insn", obj_p])?.stdout
+    fs.remove(tmp, all: true)?
+
+    let frame = "x29, x30, [sp, #-0x50]!"
+    mut funcs = List<List<String>>()
+    mut stack = List<int>()
+    for line in code.lines() {
+        if line.contains(frame) {
+            funcs.push(List<String>())
+            stack.push(funcs.len() - 1)
+        }
+        if !stack.is_empty() {
+            let t = line.trim_start()
+            let is_ins = match t.split_once(":") {
+                Some((a, _)) => !a.is_empty() && a.bytes().all(is_hex)
+                None => false
+            }
+            if is_ins {
+                let top = stack[stack.len() - 1]
+                funcs[top].push(line.replace("\t", "    "))
+                let words = line.split_whitespace().collect()
+                if words.len() >= 2 && words[words.len() - 1] == "ret" {
+                    stack.pop()
+                }
+            }
+        }
+    }
+    for i in 0..funcs.len() {
+        let name = if i < names.len() { names[i] } else { f"function {i}" }
+        if wanted.is_empty() || name.contains(wanted) {
+            print(f"<{name}> {funcs[i].len()} instructions")
+            for l in funcs[i] { print(l) }
+            print("")
+        }
+    }
+    for rem in remarks { print(rem) }
+
+}

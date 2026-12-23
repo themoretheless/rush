@@ -1,0 +1,53 @@
+//! corpus.rush [PASSES] [TOOL]: every file of tests/loops/rir before and after the passes
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/loops/rir")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let root = find_root()
+    let passes = if args.len() > 0 { args[0] } else { "lv" }
+    let tool = if args.len() > 1 { args[1] } else { path.join(root, "build/tool_loops.dbg") }
+    let out_dir = path.join(root, "build/corpus")
+    fs.create_dir(out_dir)?
+    let rir_dir = path.join(root, "tests/loops/rir")
+    mut entries = fs.read_dir(rir_dir)?
+    mut pairs = List<str>()
+    for e in entries {
+        if e.name.ends_with(".rir") {
+            let stem = path.stem(e.name)
+            pairs.push(e.path)
+            pairs.push(path.join(out_dir, f"{stem}.opt"))
+        }
+    }
+    mut tool_args = List<str>()
+    tool_args.push(passes)
+    for p in pairs { tool_args.push(p) }
+    let r1 = proc.run(tool, tool_args, check: false)?
+    print(r1.stdout, end: "")
+    eprint(r1.stderr, end: "")
+    if r1.status != 0 { exit(r1.status) }
+    mut eval_args = List<str>()
+    eval_args.push("-l3000000")
+    eval_args.push("-d")
+    eval_args.push("-q")
+    for p in pairs { eval_args.push(p) }
+    let r2 = proc.run(path.join(root, "build/eval"), eval_args, check: false)?
+    print(r2.stdout, end: "")
+    eprint(r2.stderr, end: "")
+    if r2.status != 0 { exit(r2.status) }
+}

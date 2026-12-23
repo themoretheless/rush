@@ -1,0 +1,59 @@
+//! chain_check.rush — runs the end-to-end training/GGUF/quantization/load/grammar chain in tests/std/llm/chain.rush.
+
+fn repo_root() -> str {
+    let here = env.current_dir()
+    if fs.is_file(path.join(here, "tools/onmodel.rush")) { return here }
+    mut p = here
+    for _ in 0..5 {
+        p = path.parent(p)
+        if fs.is_file(path.join(p, "tools/onmodel.rush")) { return p }
+    }
+    here
+}
+
+fn run_rush(text: str, name: str) -> (List<String>, bool) ! Error {
+    let env_run = env.get("RUSH_RUN") ?? ""
+    let onmodel = env_run.is_empty() || env_run.contains("onmodel")
+    let timeout_s = env.get("RUSH_TIME") ?? "300"
+    let dir = path.join(fs.temp_dir()?, f"rush_llm_{name}_{time.now().unix()}")
+    fs.create_dir(dir)?
+    let p = path.join(dir, f"{name}.rush")
+    fs.write_text(p, text)?
+    let tmpl = if env_run.is_empty() {
+        f"{path.join(repo_root(), \"build/rush\")} --allow fs.read --allow fs.write --allow proc --allow env {path.join(repo_root(), \"tools/onmodel.rush\")} run {{}} --time {timeout_s}"
+    } else {
+        String.from(env_run)
+    }
+    let full = tmpl.replace("{}", p)
+    let parts: List<str> = full.split_whitespace().collect()
+    mut args: List<str> = []
+    for a in parts[1..] { args.push(a) }
+    let r = proc.run(parts[0], args, dir: dir, check: false)?
+    let _ = fs.remove(dir, all: true)
+    if r.status != 0 {
+        return Err(Error(f"{p}: status {r.status}\n{r.stdout}{r.stderr}"))
+    }
+    mut lines: List<String> = []
+    for l in r.stdout.split('\n') {
+        if !l.is_empty() { lines.push(String.from(l)) }
+    }
+    (lines, onmodel)
+}
+
+fn main() ! Error {
+    let here = path.join(repo_root(), "tests/std/llm")
+    let env_run = env.get("RUSH_RUN") ?? ""
+    let onmodel = env_run.is_empty() || env_run.contains("onmodel")
+    let steps = if onmodel { 3 } else { 6 }
+    let src = fs.read_text(path.join(here, "chain.rush"))?.replace("STEPS", f"{steps}")
+    let (lines, _) = run_rush(src, "chain")?
+    assert lines.len() >= 4, f"expected 4 numbers, got {lines.len()}"
+    let first = f64.parse(lines[0])?
+    let last = f64.parse(lines[1])?
+    let away = f64.parse(lines[2])?
+    let right = f64.parse(lines[3])?
+    if away > 0.05 || !(last < first) || (!onmodel && last > 3.5) {
+        return Err(Error(f"loss {first} to {last}, file {away} away from training, {int(right)} of 25 answers right"))
+    }
+    print(f"chain: chain loss {first:.2} to {last:.2} in {steps} steps, the file within {away:.1e} of the training, {int(right)} of 25 additions right")
+}

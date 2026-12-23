@@ -1,0 +1,111 @@
+//! interp.rush [write]: reference interpreter of RIR, its corpus and the generator of random programs.
+//! RANDOM_FIRST and RANDOM_COUNT choose the random programs, which clang judges as well.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/interp")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn build_custom(root: str, out: str, files: [String]) -> bool ! Error {
+    let rush = path.join(root, "build/rush")
+    mut margs: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "custom", out, "--"]
+    for f in files { margs.push(f) }
+    let mr = proc.run(rush, margs, dir: root, check: false)?
+    if mr.status != 0 { eprint(mr.stdout + mr.stderr, end: "") }
+    Ok(mr.status == 0)
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let args = env.args()
+    let write_mode = !args.is_empty() && args[0] == "write"
+    let rush = path.join(root, "build/rush")
+
+    let mk_i = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "interp"], dir: root, check: false)?
+    if mk_i.status != 0 { eprint(mk_i.stdout + mk_i.stderr, end: ""); exit(1) }
+
+    let lib: List<String> = [
+        "compiler/base.r", "compiler/rir.r", "compiler/rirtext.r",
+        "compiler/cfg.r", "compiler/host1.r", "compiler/interp.r",
+    ]
+    mut api_fs = lib
+    api_fs.push("tests/interp/api.r")
+    mut blk_fs = lib
+    blk_fs.push("tests/interp/blank.r")
+    if !build_custom(root, "build/interp_api", api_fs)? { exit(1) }
+    if !build_custom(root, "build/interp_blank", blk_fs)? { exit(1) }
+
+    mut bad = 0
+    let api_out_p = path.join(root, "build/interp_api.out")
+    let api_want_p = path.join(root, "tests/interp/api.out")
+    for b in ["interp_api", "interp_api.dbg"] {
+        let r = proc.run(path.join(root, f"build/{b}"), ["tests/interp/api.rir", "tests/interp/other.rir"], dir: root, check: false)?
+        let got = r.stdout + r.stderr
+        fs.write_text(api_out_p, got)?
+        if write_mode { fs.write_text(api_want_p, got)? }
+        let want = if fs.exists(api_want_p) { fs.read_text(api_want_p)? } else { "" }
+        if got == want {
+            print(f"build/{b}: all right")
+        } else {
+            print(f"FAILED build/{b}")
+            bad += 1
+        }
+    }
+
+    for b in ["interp_blank", "interp_blank.dbg"] {
+        let r = proc.run(path.join(root, f"build/{b}"), ["tests/interp/blank.rir", "20"], dir: root, check: false)?
+        print(f"build/{b}: {r.stdout + r.stderr}", end: "")
+        if r.status != 0 { bad += 1 }
+    }
+
+    let run_rir = path.join(root, "tests/run_rir.rush")
+    let rr_allow: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", run_rir]
+    mut a1 = List<str>()
+    for x in rr_allow { a1.push(x) }
+    for x in ["build/interp", "build/interp --strict", "build/interp.dbg --strict"] { a1.push(x) }
+    let r1 = proc.run(rush, a1, dir: root, check: false)?
+    print(r1.stdout + r1.stderr, end: "")
+    if r1.status != 0 { bad += 1 }
+    mut a2 = List<str>()
+    for x in rr_allow { a2.push(x) }
+    for x in ["-d", "tests/rir_misuse", "build/interp --strict --steps 100000", "build/interp.dbg --strict --steps 100000"] { a2.push(x) }
+    let r2 = proc.run(rush, a2, dir: root, check: false)?
+    print(r2.stdout + r2.stderr, end: "")
+    if r2.status != 0 { bad += 1 }
+    mut a3 = List<str>()
+    for x in rr_allow { a3.push(x) }
+    for x in ["-d", "tests/rir_misuse", "-s", "strict", "-s", "steps", "build/interp"] { a3.push(x) }
+    let r3 = proc.run(rush, a3, dir: root, check: false)?
+    print(r3.stdout + r3.stderr, end: "")
+    if r3.status != 0 { bad += 1 }
+
+    let rf = env.get("RANDOM_FIRST") ?? "1"
+    let rc = env.get("RANDOM_COUNT") ?? "100"
+    let rf_allow: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/rirfuzz.rush"]
+    mut b1 = List<str>()
+    for x in rf_allow { b1.push(x) }
+    for x in [rf, rc, "--clang", "--tool", "build/interp.dbg --strict"] { b1.push(x) }
+    let f1 = proc.run(rush, b1, dir: root, check: false)?
+    print(f1.stdout + f1.stderr, end: "")
+    if f1.status != 0 { bad += 1 }
+    mut b2 = List<str>()
+    for x in rf_allow { b2.push(x) }
+    for x in [rf, rc, "--regions", "--clang", "--tool", "build/interp.dbg --strict"] { b2.push(x) }
+    let f2 = proc.run(rush, b2, dir: root, check: false)?
+    print(f2.stdout + f2.stderr, end: "")
+    if f2.status != 0 { bad += 1 }
+
+    if bad > 0 { exit(1) }
+}

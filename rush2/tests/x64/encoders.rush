@@ -1,0 +1,694 @@
+//! Every encoder of compiler/x64enc.r against clang: the same instructions as text and as bytes.
+//! usage: tests/x64/encoders.rush   (from the root of the repository; writes to build/)
+
+struct Case {
+    code: String,
+    text: String,
+}
+
+fn r64(i: int) -> str {
+    match i {
+        0 => "rax", 1 => "rcx", 2 => "rdx", 3 => "rbx", 4 => "rsp", 5 => "rbp", 6 => "rsi", 7 => "rdi",
+        8 => "r8", 9 => "r9", 10 => "r10", 11 => "r11", 12 => "r12", 13 => "r13", 14 => "r14", _ => "r15",
+    }
+}
+
+fn r32(i: int) -> str {
+    match i {
+        0 => "eax", 1 => "ecx", 2 => "edx", 3 => "ebx", 4 => "esp", 5 => "ebp", 6 => "esi", 7 => "edi",
+        8 => "r8d", 9 => "r9d", 10 => "r10d", 11 => "r11d", 12 => "r12d", 13 => "r13d", 14 => "r14d", _ => "r15d",
+    }
+}
+
+fn r16(i: int) -> str {
+    match i {
+        0 => "ax", 1 => "cx", 2 => "dx", 3 => "bx", 4 => "sp", 5 => "bp", 6 => "si", 7 => "di",
+        8 => "r8w", 9 => "r9w", 10 => "r10w", 11 => "r11w", 12 => "r12w", 13 => "r13w", 14 => "r14w", _ => "r15w",
+    }
+}
+
+fn r8(i: int) -> str {
+    match i {
+        0 => "al", 1 => "cl", 2 => "dl", 3 => "bl", 4 => "spl", 5 => "bpl", 6 => "sil", 7 => "dil",
+        8 => "r8b", 9 => "r9b", 10 => "r10b", 11 => "r11b", 12 => "r12b", 13 => "r13b", 14 => "r14b", _ => "r15b",
+    }
+}
+
+fn file_reg(f: str, i: int) -> String {
+    match f {
+        "q" => r64(i),
+        "d" => r32(i),
+        "w" => r16(i),
+        "b" => r8(i),
+        "x" => f"xmm{i}",
+        "y" => f"ymm{i}",
+        _ => "",
+    }
+}
+
+fn size_name(size: int) -> str {
+    match size {
+        1 => "byte", 2 => "word", 4 => "dword", 8 => "qword", 16 => "xmmword", _ => "ymmword",
+    }
+}
+
+fn pick(mut rng: Rng, high: int = -1) -> int {
+    if high < 0 { rng.range(0..16) } else { rng.range(0..8) + 8 * high }
+}
+
+fn num_s(x: int) -> String {
+    if x < 0 { f"0 - {-x}" } else { f"{x}" }
+}
+
+fn address(size: int, base: int, index: int, scale: int, disp: int, rip: int) -> (String, String) {
+    mut text = ""
+    if rip != 0 {
+        text = f"rip + {disp}"
+    } else {
+        mut parts = List<String>()
+        if base >= 0 { parts.push(r64(base)) }
+        if index >= 0 { parts.push(f"{1 << scale}*{r64(index)}") }
+        if disp != 0 || parts.is_empty() { parts.push(f"{disp}") }
+        text = parts.join(" + ")
+    }
+    let call = f"at(a, {num_s(base)}, {num_s(index)}, {scale}, {num_s(disp)}, {rip})"
+    (f"{size_name(size)} ptr [{text}]", call)
+}
+
+fn some_address(mut rng: Rng, size: int, turn: int) -> (String, String) {
+    if turn == 0 {
+        let b = pick(mut rng, 0)
+        let d = if rng.range(0..2) == 0 { 0 } else { 16 }
+        return address(size, b, -1, 0, d, 0)
+    }
+    if turn == 1 {
+        return address(size, pick(mut rng, 1), -1, 0, 300, 0)
+    }
+    if turn == 2 {
+        let idxs = [0, 1, 9, 12, 15]
+        return address(size, pick(mut rng, 1), idxs[rng.range(0..idxs.len())], rng.range(0..4), 24, 0)
+    }
+    address(size, -1, -1, 0, 0x40, 1)
+}
+
+fn fmt_tmpl(tmpl: str, r: str, v: str, m: str, i_val: int) -> String {
+    tmpl.replace("{r}", r).replace("{v}", v).replace("{m}", m).replace("{i}", f"{i_val}")
+}
+
+fn emit_form(
+    mut rng: Rng,
+    mut cases: List<Case>,
+    word: str,
+    tmpl: str,
+    rf: str = "",
+    vf: str = "",
+    mf: str = "",
+    size: int = 0,
+    fixed: [int] = [],
+    af: str = "",
+    commutes: bool = false,
+    regs: bool = true,
+) {
+    let has_fixed = !fixed.is_empty()
+    if regs && !mf.is_empty() {
+        for turn in 0..8 {
+            let kr = pick(mut rng, turn & 1)
+            let kv = if vf.is_empty() { 0 } else { pick(mut rng, (turn >> 1) & 1) }
+            let km = pick(mut rng, (turn >> 2) & 1)
+            let ka = pick(mut rng)
+            if commutes && km >= 8 && kv < 8 { continue }
+            let iv = if has_fixed { fixed[rng.range(0..fixed.len())] } else { 0 }
+            let rs = if rf.is_empty() { "" } else { file_reg(rf, kr) }
+            let vs = if vf.is_empty() { "" } else { file_reg(vf, kv) }
+            let ms = file_reg(mf, km)
+            let tail = if has_fixed {
+                f"; xe_number(o, w, {num_s(iv)})"
+            } else if !af.is_empty() {
+                f"; put(o, {ka} * 16)"
+            } else {
+                ""
+            }
+            cases.push(Case(
+                code: f"w = {word}; xe_rr(o, w, {kr}, {kv}, {km}){tail}",
+                text: fmt_tmpl(tmpl, rs, vs, ms, iv),
+            ))
+        }
+    }
+    if size > 0 {
+        for turn in 0..4 {
+            let kr = pick(mut rng, turn & 1)
+            let kv = if vf.is_empty() { 0 } else { pick(mut rng, turn & 1) }
+            let ka = pick(mut rng, turn & 1)
+            let iv = if has_fixed { fixed[rng.range(0..fixed.len())] } else { 0 }
+            let (where, call) = some_address(mut rng, size, turn)
+            let rs = if rf.is_empty() { "" } else { file_reg(rf, kr) }
+            let vs = if vf.is_empty() { "" } else { file_reg(vf, kv) }
+            let tail = if has_fixed {
+                f"; xe_number(o, w, {num_s(iv)})"
+            } else if !af.is_empty() {
+                f"; put(o, {ka} * 16)"
+            } else {
+                ""
+            }
+            cases.push(Case(
+                code: f"w = {word}; {call}; xe_rm(o, w, {kr}, {kv}, a){tail}",
+                text: fmt_tmpl(tmpl, rs, vs, where, iv),
+            ))
+        }
+    }
+}
+
+fn integers(mut rng: Rng, mut cases: List<Case>) {
+    let imm8 = [0, 1, 5, 127, -128, -1]
+    let imm32 = [128, 1000, -129, 0x7fffffff, -0x80000000]
+    let all_imm = [0, 1, 5, 127, -128, -1, 128, 1000, -129, 0x7fffffff, -0x80000000]
+    let cc = ["o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g"]
+    let ops = ["add", "or", "adc", "sbb", "and", "sub", "xor", "cmp"]
+    for sf in [0, 1] {
+        let g = if sf == 0 { "d" } else { "q" }
+        let size = 4 + 4 * sf
+        for (op, name) in ops.enumerate() {
+            emit_form(mut rng, mut cases, f"xw_alu({op}, {sf})", f"{name} {{r}}, {{m}}", rf: g, mf: g, size: size)
+            emit_form(mut rng, mut cases, f"xw_alu({op}, {sf}) - 2", f"{name} {{m}}, {{r}}", rf: g, size: size)
+            for x in all_imm {
+                for r in [0, pick(mut rng, 0), pick(mut rng, 1)] {
+                    cases.push(Case(
+                        code: f"xe_alu_imm(o, {op}, {sf}, {r}, {num_s(x)})",
+                        text: f"{name} {file_reg(g, r)}, {x}",
+                    ))
+                }
+                let (where, call) = some_address(mut rng, size, rng.range(0..3))
+                cases.push(Case(
+                    code: f"w = xw_alu_imm({op}, {sf}, {num_s(x)}); {call}; xe_rm(o, w, 0, 0, a); xe_number(o, w, {num_s(x)})",
+                    text: f"{name} {where}, {x}",
+                ))
+            }
+        }
+        emit_form(mut rng, mut cases, f"XW_TEST() + {sf} * XW_W()", "test {m}, {r}", rf: g, mf: g, size: size)
+        emit_form(mut rng, mut cases, f"XW_MOV() + {sf} * XW_W()", "mov {r}, {m}", rf: g, mf: g, size: size)
+        emit_form(mut rng, mut cases, f"XW_MOVS() + {sf} * XW_W()", "mov {m}, {r}", rf: g, mf: g, size: size)
+        emit_form(mut rng, mut cases, f"XW_ZX8() + {sf} * XW_W()", "movzx {r}, {m}", rf: g, mf: "b", size: 1)
+        emit_form(mut rng, mut cases, f"XW_ZX16() + {sf} * XW_W()", "movzx {r}, {m}", rf: g, mf: "w", size: 2)
+        emit_form(mut rng, mut cases, f"XW_SX8() + {sf} * XW_W()", "movsx {r}, {m}", rf: g, mf: "b", size: 1)
+        emit_form(mut rng, mut cases, f"XW_SX16() + {sf} * XW_W()", "movsx {r}, {m}", rf: g, mf: "w", size: 2)
+        emit_form(mut rng, mut cases, f"XW_IMUL() + {sf} * XW_W()", "imul {r}, {m}", rf: g, mf: g, size: size)
+        for (w, name) in [("POPCNT", "popcnt"), ("TZCNT", "tzcnt"), ("LZCNT", "lzcnt")] {
+            emit_form(mut rng, mut cases, f"XW_{w}() + {sf} * XW_W()", f"{name} {{r}}, {{m}}", rf: g, mf: g, size: size)
+        }
+        emit_form(mut rng, mut cases, f"XW_MOVBE() + {sf} * XW_W()", "movbe {r}, {m}", rf: g, size: size)
+        emit_form(mut rng, mut cases, f"XW_MOVBES() + {sf} * XW_W()", "movbe {m}, {r}", rf: g, size: size)
+        emit_form(mut rng, mut cases, f"XW_BT() + {sf} * XW_W()", "bt {m}, {r}", rf: g, mf: g)
+        for (c, ccn) in cc.enumerate() {
+            emit_form(mut rng, mut cases, f"XW_CMOV() + {c} + {sf} * XW_W()", f"cmov{ccn} {{r}}, {{m}}", rf: g, mf: g, size: size)
+        }
+        emit_form(mut rng, mut cases, f"XW_ANDN() + {sf} * XW_W()", "andn {r}, {v}, {m}", rf: g, vf: g, mf: g, size: size)
+        for w in ["BZHI", "SHLX", "SARX", "SHRX"] {
+            emit_form(mut rng, mut cases, f"XW_{w}() + {sf} * XW_W()", f"{w.to_lowercase()} {{r}}, {{m}}, {{v}}", rf: g, vf: g, mf: g, size: size)
+        }
+        emit_form(mut rng, mut cases, f"XW_MULX() + {sf} * XW_W()", "mulx {r}, {v}, {m}", rf: g, vf: g, mf: g, size: size)
+        emit_form(mut rng, mut cases, f"XW_RORX() + {sf} * XW_W()", "rorx {r}, {m}, {i}", rf: g, mf: g, size: size, fixed: [1, 7, 31])
+        for w in ["BLSR", "BLSI", "BLSMSK"] {
+            emit_form(mut rng, mut cases, f"XW_{w}() + {sf} * XW_W()", f"{w.to_lowercase()} {{v}}, {{m}}", vf: g, mf: g, size: size)
+        }
+        emit_form(mut rng, mut cases, f"XW_SHLD() + {sf} * XW_W()", "shld {m}, {r}, {i}", rf: g, mf: g, fixed: [1, 13, 31])
+        emit_form(mut rng, mut cases, f"XW_XADD() + {sf} * XW_W()", "xadd {m}, {r}", rf: g, size: size)
+        emit_form(mut rng, mut cases, f"XW_CMPXCHG() + {sf} * XW_W()", "cmpxchg {m}, {r}", rf: g, size: size)
+        emit_form(mut rng, mut cases, f"XW_XCHG() + {sf} * XW_W()", "xchg {m}, {r}", rf: g, size: size)
+        for (w, name) in [("NOT", "not"), ("NEG", "neg"), ("MUL", "mul"), ("IMULH", "imul"), ("DIV", "div"), ("IDIV", "idiv")] {
+            emit_form(mut rng, mut cases, f"XW_{w}() + {sf} * XW_W()", f"{name} {{m}}", mf: g, size: size)
+        }
+        for (op, name) in [(0, "rol"), (1, "ror"), (4, "shl"), (5, "shr"), (7, "sar")] {
+            emit_form(mut rng, mut cases, f"xw_shift_cl({op}, {sf})", f"{name} {{m}}, cl", mf: g, size: size)
+            for k in [1, 2, 31, 31 + 32 * sf] {
+                for r in [0, 5, 12] {
+                    cases.push(Case(code: f"xe_shift_imm(o, {op}, {sf}, {r}, {k})", text: f"{name} {file_reg(g, r)}, {k}"))
+                }
+                emit_form(mut rng, mut cases, f"xw_shift_imm({op}, {sf}, {k})", f"{name} {{m}}, {{i}}", size: size, fixed: [k])
+            }
+        }
+        let bfixed: List<int> = [0, 31, if sf != 0 { 63 } else { 17 }]
+        for (op, name) in [(4, "bt"), (5, "bts"), (6, "btr"), (7, "btc")] {
+            emit_form(mut rng, mut cases, f"xw_bit({op}, {sf})", f"{name} {{m}}, {{i}}", mf: g, size: size, fixed: bfixed)
+        }
+        for x in all_imm {
+            for r in [0, 3, 6, 9, 13] {
+                let code = if x < 0 || sf == 0 {
+                    f"xe_test_imm(o, 0, {r}, {num_s(x)})"
+                } else {
+                    f"xe_test_imm(o, 1, {r}, {x})"
+                }
+                let rn = if x >= 0 && x < 128 { r8(r) } else { r32(r) }
+                cases.push(Case(code: code, text: f"test {rn}, {x}"))
+            }
+            if x < 0 {
+                cases.push(Case(code: f"xe_test_imm(o, 1, 0, {num_s(x)})", text: f"test rax, {x}"))
+                cases.push(Case(code: f"xe_test_imm(o, 1, 11, {num_s(x)})", text: f"test r11, {x}"))
+            }
+            let d = pick(mut rng)
+            let n = pick(mut rng)
+            cases.push(Case(code: f"xe_imul_imm(o, {sf}, {d}, {n}, {num_s(x)})", text: f"imul {file_reg(g, d)}, {file_reg(g, n)}, {x}"))
+            let (where, call) = some_address(mut rng, size, rng.range(0..4))
+            cases.push(Case(
+                code: f"w = xw_imul_imm({sf}, {num_s(x)}); {call}; xe_rm(o, w, {d}, 0, a); xe_number(o, w, {num_s(x)})",
+                text: f"imul {file_reg(g, d)}, {where}, {x}",
+            ))
+            for (w, name) in [("MOV", "mov"), ("TEST", "test")] {
+                let (w2, c2) = some_address(mut rng, size, rng.range(0..4))
+                cases.push(Case(
+                    code: f"w = XW_{w}_IMM() + {sf} * XW_W(); {c2}; xe_rm(o, w, 0, 0, a); xe_number(o, w, {num_s(x)})",
+                    text: f"{name} {w2}, {x}",
+                ))
+            }
+        }
+        for r in 0..16 {
+            cases.push(Case(code: f"xe_bswap(o, {sf}, {r})", text: f"bswap {file_reg(g, r)}"))
+            cases.push(Case(code: f"xe_mov(o, {sf}, {r}, {15 - r})", text: f"mov {file_reg(g, r)}, {file_reg(g, 15 - r)}"))
+        }
+        cases.push(Case(code: f"xe_cqo(o, {sf})", text: if sf == 0 { "cdq" } else { "cqo" }))
+    }
+    emit_form(mut rng, mut cases, "XW_SX32()", "movsxd {r}, {m}", rf: "q", mf: "d", size: 4)
+    emit_form(mut rng, mut cases, "XW_CMPB()", "cmp {r}, {m}", rf: "b", size: 1)
+    emit_form(mut rng, mut cases, "XW_CMPB() - 2", "cmp {m}, {r}", rf: "b", size: 1)
+    emit_form(mut rng, mut cases, "XW_CMPW()", "cmp {r}, {m}", rf: "w", size: 2)
+    emit_form(mut rng, mut cases, "XW_TESTB()", "test {m}, {r}", rf: "b", mf: "b", size: 1)
+    emit_form(mut rng, mut cases, "XW_MOVSB()", "mov {m}, {r}", rf: "b", mf: "b", size: 1)
+    emit_form(mut rng, mut cases, "XW_MOVSW()", "mov {m}, {r}", rf: "w", mf: "w", size: 2)
+    emit_form(mut rng, mut cases, "XW_CMPB_IMM()", "cmp {m}, {i}", size: 1, fixed: imm8)
+    emit_form(mut rng, mut cases, "XW_CMPW_IMM()", "cmp {m}, {i}", size: 2, fixed: [1000, 300, -500])
+    emit_form(mut rng, mut cases, "XW_CMPW_IMM8()", "cmp {m}, {i}", size: 2, fixed: imm8)
+    emit_form(mut rng, mut cases, "XW_TESTB_IMM()", "test {m}, {i}", size: 1, fixed: imm8)
+    emit_form(mut rng, mut cases, "XW_MOVB_IMM()", "mov {m}, {i}", size: 1, fixed: imm8)
+    emit_form(mut rng, mut cases, "XW_MOVW_IMM()", "mov {m}, {i}", size: 2, fixed: [0, 1000, 32767])
+    emit_form(mut rng, mut cases, "XW_PREFETCH()", "prefetcht0 {m}", size: 1)
+    for (w, name) in [("PUSHM", "push"), ("POPM", "pop"), ("CALLM", "call"), ("JMPM", "jmp")] {
+        let mf = if w == "CALLM" || w == "JMPM" { "q" } else { "" }
+        emit_form(mut rng, mut cases, f"XW_{w}()", f"{name} {{m}}", mf: mf, size: 8)
+    }
+    for (c, ccn) in cc.enumerate() {
+        emit_form(mut rng, mut cases, f"xw_set({c})", f"set{ccn} {{m}}", mf: "b", size: 1)
+    }
+    for r in 0..16 {
+        cases.push(Case(code: f"xe_push(o, {r})", text: f"push {r64(r)}"))
+        cases.push(Case(code: f"xe_pop(o, {r})", text: f"pop {r64(r)}"))
+        if r != 0 && r != 15 {
+            cases.push(Case(code: f"xe_xchg(o, {r}, {15 - r})", text: f"xchg {r64(r)}, {r64(15 - r)}"))
+        }
+        if r == 0 || r == 5 || r == 10 {
+            for x in [0, 1, 0x7fffffff, 0x80000000, 0xffffffff] {
+                cases.push(Case(code: f"xe_mov_imm(o, {r}, {x})", text: f"mov {r32(r)}, {x}"))
+            }
+            for x in [-1, -0x80000000] {
+                cases.push(Case(code: f"xe_mov_imm(o, {r}, {num_s(x)})", text: f"mov {r64(r)}, {x}"))
+            }
+            for x in [0x100000000, 0x123456789ABCDEF, -0x80000001] {
+                cases.push(Case(code: f"xe_mov_imm(o, {r}, {num_s(x)})", text: f"movabs {r64(r)}, {x}"))
+            }
+        }
+    }
+    for x in [0, -1, 127, -128, 128, 100000] {
+        cases.push(Case(code: f"xe_push_imm(o, {num_s(x)})", text: f"push {x}"))
+    }
+    for name in ["ret", "ud2", "mfence", "vzeroupper"] {
+        cases.push(Case(code: f"xe_{name}(o)", text: name))
+    }
+    // addresses(8)
+    for base in 0..16 {
+        for disp in [0, 8, -128, 127, 128, -129, 1 << 20] {
+            let (w, c) = address(8, base, -1, 0, disp, 0)
+            let r = pick(mut rng)
+            cases.push(Case(code: f"w = XW_LEA() + XW_W(); {c}; xe_rm(o, w, {r}, 0, a)", text: f"lea {r64(r)}, {w[10..]}"))
+        }
+        mut cands = List<int>()
+        for i in 0..16 { if i != 4 { cands.push(i) } }
+        let idx = cands[rng.range(0..cands.len())]
+        let disps = [0, 64, 4096]
+        for scale in 0..4 {
+            let (w, c) = address(8, base, idx, scale, disps[rng.range(0..disps.len())], 0)
+            let r = pick(mut rng)
+            cases.push(Case(code: f"w = XW_LEA() + XW_W(); {c}; xe_rm(o, w, {r}, 0, a)", text: f"lea {r64(r)}, {w[10..]}"))
+        }
+    }
+    for idx in 0..16 {
+        if idx == 4 { continue }
+        let (w, c) = address(8, -1, idx, rng.range(1..4), 40, 0)
+        let r = pick(mut rng)
+        cases.push(Case(code: f"w = XW_LEA() + XW_W(); {c}; xe_rm(o, w, {r}, 0, a)", text: f"lea {r64(r)}, {w[10..]}"))
+    }
+    let (wa, ca) = address(8, -1, -1, 0, 0x1000, 0)
+    let ra = pick(mut rng)
+    cases.push(Case(code: f"w = XW_LEA() + XW_W(); {ca}; xe_rm(o, w, {ra}, 0, a)", text: f"lea {r64(ra)}, {wa[10..]}"))
+    let (wb, cb) = address(8, -1, -1, 0, 0x12345, 1)
+    let rb = pick(mut rng)
+    cases.push(Case(code: f"w = XW_LEA() + XW_W(); {cb}; xe_rm(o, w, {rb}, 0, a)", text: f"lea {r64(rb)}, {wb[10..]}"))
+    let _ = imm32
+}
+
+fn floats(mut rng: Rng, mut cases: List<Case>) {
+    let tys = [("ss", "ps", 4), ("sd", "pd", 8)]
+    for (ty, info) in tys.enumerate() {
+        let s = info.0
+        let p = info.1
+        let size = info.2
+        for w in ["SQRT", "ADD", "MUL", "SUB", "MIN", "DIV", "MAX"] {
+            let wl = w.to_lowercase()
+            emit_form(mut rng, mut cases, f"xw_fop(XF_{w}(), {ty})", f"v{wl}{s} {{r}}, {{v}}, {{m}}", rf: "x", vf: "x", mf: "x", size: size)
+            if w == "SQRT" {
+                for (l, f) in ["x", "y"].enumerate() {
+                    emit_form(mut rng, mut cases, f"xw_fvec1(XF_SQRT(), {ty}) + {l} * XW_L()", f"vsqrt{p} {{r}}, {{m}}", rf: f, mf: f, size: 16 << l)
+                }
+                continue
+            }
+            for (l, f) in ["x", "y"].enumerate() {
+                emit_form(mut rng, mut cases, f"xw_fvec(XF_{w}(), {ty}) + {l} * XW_L()", f"v{wl}{p} {{r}}, {{v}}, {{m}}", rf: f, vf: f, mf: f, size: 16 << l, commutes: w == "ADD" || w == "MUL")
+            }
+        }
+        for w in ["AND", "ANDN", "OR", "XOR"] {
+            let wl = w.to_lowercase()
+            for (l, f) in ["x", "y"].enumerate() {
+                emit_form(mut rng, mut cases, f"xw_fvec(XF_{w}(), {ty}) + {l} * XW_L()", f"v{wl}{p} {{r}}, {{v}}, {{m}}", rf: f, vf: f, mf: f, size: 16 << l, commutes: w != "ANDN")
+            }
+        }
+        emit_form(mut rng, mut cases, f"xw_fload({ty})", f"vmov{s} {{r}}, {{m}}", rf: "x", size: size)
+        emit_form(mut rng, mut cases, f"xw_fstore({ty})", f"vmov{s} {{m}}, {{r}}", rf: "x", size: size)
+        emit_form(mut rng, mut cases, f"xw_ucomi({ty})", f"vucomi{s} {{r}}, {{m}}", rf: "x", mf: "x", size: size)
+        emit_form(mut rng, mut cases, f"xw_round({ty})", f"vround{s} {{r}}, {{v}}, {{m}}, {{i}}", rf: "x", vf: "x", mf: "x", size: size, fixed: [8, 9, 10, 11])
+        emit_form(mut rng, mut cases, f"xw_cmpf({ty})", f"vcmp{s} {{r}}, {{v}}, {{m}}, {{i}}", rf: "x", vf: "x", mf: "x", size: size, fixed: [0, 1, 2, 3, 4, 13, 14])
+        for (l, f) in ["x", "y"].enumerate() {
+            emit_form(mut rng, mut cases, f"xw_roundv({ty}) + {l} * XW_L()", f"vround{p} {{r}}, {{m}}, {{i}}", rf: f, mf: f, size: 16 << l, fixed: [8, 9, 10, 11])
+            emit_form(mut rng, mut cases, f"xw_cmpfv({ty}) + {l} * XW_L()", f"vcmp{p} {{r}}, {{v}}, {{m}}, {{i}}", rf: f, vf: f, mf: f, size: 16 << l, fixed: [1, 2, 13, 14])
+            emit_form(mut rng, mut cases, f"xw_blendf({ty}) + {l} * XW_L()", f"vblendv{p} {{r}}, {{v}}, {{m}}, {{a}}", rf: f, vf: f, mf: f, size: 16 << l, af: f)
+            emit_form(mut rng, mut cases, f"xw_movmsk({ty}) + {l} * XW_L()", f"vmovmsk{p} {{r}}, {{m}}", rf: "d", mf: f)
+        }
+        for (op, name) in ["madd", "msub", "nmadd", "nmsub"].enumerate() {
+            for (k, order) in ["132", "213", "231"].enumerate() {
+                emit_form(mut rng, mut cases, f"xw_fma({k}, {op}, {ty}, 0)", f"vf{name}{order}{s} {{r}}, {{v}}, {{m}}", rf: "x", vf: "x", mf: "x", size: size)
+                for (l, f) in ["x", "y"].enumerate() {
+                    emit_form(mut rng, mut cases, f"xw_fma({k}, {op}, {ty}, 1) + {l} * XW_L()", f"vf{name}{order}{p} {{r}}, {{v}}, {{m}}", rf: f, vf: f, mf: f, size: 16 << l)
+                }
+            }
+        }
+        for (sf, g) in ["d", "q"].enumerate() {
+            emit_form(mut rng, mut cases, f"xw_cvtsi({ty}, {sf})", f"vcvtsi2{s} {{r}}, {{v}}, {{m}}", rf: "x", vf: "x", mf: g, size: 4 + 4 * sf)
+            emit_form(mut rng, mut cases, f"xw_cvtt({ty}, {sf})", f"vcvtt{s}2si {{r}}, {{m}}", rf: g, mf: "x", size: size)
+        }
+    }
+    emit_form(mut rng, mut cases, "XW_CVTSS2SD()", "vcvtss2sd {r}, {v}, {m}", rf: "x", vf: "x", mf: "x", size: 4)
+    emit_form(mut rng, mut cases, "XW_CVTSD2SS()", "vcvtsd2ss {r}, {v}, {m}", rf: "x", vf: "x", mf: "x", size: 8)
+    for (l, f) in ["x", "y"].enumerate() {
+        let lp = f" + {l} * XW_L()"
+        emit_form(mut rng, mut cases, f"XW_MOVAPS(){lp}", "vmovaps {r}, {m}", rf: f, mf: f, size: 16 << l)
+        emit_form(mut rng, mut cases, f"XW_MOVUPS(){lp}", "vmovups {r}, {m}", rf: f, mf: f, size: 16 << l)
+        emit_form(mut rng, mut cases, f"XW_MOVUPSS(){lp}", "vmovups {m}, {r}", rf: f, size: 16 << l)
+        emit_form(mut rng, mut cases, f"XW_CVTPH2PS(){lp}", "vcvtph2ps {r}, {m}", rf: f, mf: "x", size: 8 << l)
+        emit_form(mut rng, mut cases, f"XW_CVTPS2PH(){lp}", "vcvtps2ph {m}, {r}, {i}", rf: f, mf: "x", size: 8 << l, fixed: [0, 4])
+        emit_form(mut rng, mut cases, f"XW_CVTDQ2PS(){lp}", "vcvtdq2ps {r}, {m}", rf: f, mf: f, size: 16 << l)
+        emit_form(mut rng, mut cases, f"XW_CVTTPS2DQ(){lp}", "vcvttps2dq {r}, {m}", rf: f, mf: f, size: 16 << l)
+        emit_form(mut rng, mut cases, f"XW_CVTDQ2PD(){lp}", "vcvtdq2pd {r}, {m}", rf: f, mf: "x", size: 8 << l)
+        emit_form(mut rng, mut cases, f"XW_CVTPS2PD(){lp}", "vcvtps2pd {r}, {m}", rf: f, mf: "x", size: 8 << l)
+        emit_form(mut rng, mut cases, f"XW_CVTTPD2DQ(){lp}", "vcvttpd2dq {r}, {m}", rf: "x", mf: f, size: 16 << l)
+        emit_form(mut rng, mut cases, f"XW_CVTPD2PS(){lp}", "vcvtpd2ps {r}, {m}", rf: "x", mf: f, size: 16 << l)
+    }
+}
+
+fn between(mut rng: Rng, mut cases: List<Case>) {
+    for (sf, g) in ["d", "q"].enumerate() {
+        emit_form(mut rng, mut cases, f"xw_movd({sf})", f"vmov{g} {{r}}, {{m}}", rf: "x", mf: g)
+        emit_form(mut rng, mut cases, f"xw_movdr({sf})", f"vmov{g} {{m}}, {{r}}", rf: "x", mf: g)
+        emit_form(mut rng, mut cases, f"xw_pextrd({sf})", f"vpextr{g} {{m}}, {{r}}, {{i}}", rf: "x", mf: g, size: 4 + 4 * sf, fixed: [0, 1])
+        emit_form(mut rng, mut cases, f"xw_pinsrd({sf})", f"vpinsr{g} {{r}}, {{v}}, {{m}}, {{i}}", rf: "x", vf: "x", mf: g, size: 4 + 4 * sf, fixed: [0, 1])
+    }
+    emit_form(mut rng, mut cases, "XW_PEXTRB()", "vpextrb {m}, {r}, {i}", rf: "x", mf: "d", fixed: [0, 7, 15])
+    emit_form(mut rng, mut cases, "XW_PEXTRB()", "vpextrb {m}, {r}, {i}", rf: "x", size: 1, fixed: [0, 7, 15])
+    emit_form(mut rng, mut cases, "XW_PEXTRW()", "vpextrw {m}, {r}, {i}", rf: "x", size: 2, fixed: [0, 3, 7])
+    emit_form(mut rng, mut cases, "XW_PEXTRWR()", "vpextrw {r}, {m}, {i}", rf: "d", mf: "x", fixed: [0, 3, 7])
+    emit_form(mut rng, mut cases, "XW_PINSRB()", "vpinsrb {r}, {v}, {m}, {i}", rf: "x", vf: "x", mf: "d", size: 1, fixed: [0, 7, 15])
+    emit_form(mut rng, mut cases, "XW_PINSRW()", "vpinsrw {r}, {v}, {m}, {i}", rf: "x", vf: "x", mf: "d", size: 2, fixed: [0, 3, 7])
+    emit_form(mut rng, mut cases, "XW_INSERTPS()", "vinsertps {r}, {v}, {m}, {i}", rf: "x", vf: "x", mf: "x", size: 4, fixed: [0x10, 0x2c, 0x30])
+    for (l, f) in ["x", "y"].enumerate() {
+        emit_form(mut rng, mut cases, f"XW_PMOVMSKB() + {l} * XW_L()", "vpmovmskb {r}, {m}", rf: "d", mf: f)
+        emit_form(mut rng, mut cases, f"XW_PTEST() + {l} * XW_L()", "vptest {r}, {m}", rf: f, mf: f, size: 16 << l)
+    }
+}
+
+struct VecOp {
+    expr: String,
+    name: String,
+    comm: bool,
+}
+
+fn vectors(mut rng: Rng, mut cases: List<Case>) {
+    mut three: List<VecOp> = [
+        VecOp(expr: "XI_AND()", name: "pand", comm: true),
+        VecOp(expr: "XI_ANDN()", name: "pandn", comm: false),
+        VecOp(expr: "XI_OR()", name: "por", comm: true),
+        VecOp(expr: "XI_XOR()", name: "pxor", comm: true),
+        VecOp(expr: "XI_SHUFB()", name: "pshufb", comm: false),
+        VecOp(expr: "XI_MULD()", name: "pmulld", comm: false),
+        VecOp(expr: "XI_MULW()", name: "pmullw", comm: true),
+        VecOp(expr: "XI_MULUDQ()", name: "pmuludq", comm: true),
+        VecOp(expr: "XI_MADDWD()", name: "pmaddwd", comm: true),
+        VecOp(expr: "XI_MADDUBS()", name: "pmaddubsw", comm: false),
+        VecOp(expr: "XI_HADDD()", name: "phaddd", comm: false),
+        VecOp(expr: "XI_SADBW()", name: "psadbw", comm: true),
+        VecOp(expr: "XI_PACKSSWB()", name: "packsswb", comm: false),
+        VecOp(expr: "XI_PACKSSDW()", name: "packssdw", comm: false),
+        VecOp(expr: "XI_PACKUSWB()", name: "packuswb", comm: false),
+        VecOp(expr: "XI_PACKUSDW()", name: "packusdw", comm: false),
+    ]
+    let ints = [
+        ("paddb", "1FC", true), ("paddw", "1FD", true), ("paddd", "1FE", true), ("paddq", "1D4", true),
+        ("psubb", "1F8", false), ("psubw", "1F9", false), ("psubd", "1FA", false), ("psubq", "1FB", false),
+        ("paddsb", "1EC", true), ("paddsw", "1ED", true), ("paddusb", "1DC", true), ("paddusw", "1DD", true),
+        ("psubsb", "1E8", false), ("psubsw", "1E9", false), ("psubusb", "1D8", false), ("psubusw", "1D9", false),
+        ("pminsb", "238", false), ("pminsw", "1EA", true), ("pminsd", "239", false), ("pminub", "1DA", true),
+        ("pminuw", "23A", false), ("pminud", "23B", false), ("pmaxsb", "23C", false), ("pmaxsw", "1EE", true),
+        ("pmaxsd", "23D", false), ("pmaxub", "1DE", true), ("pmaxuw", "23E", false), ("pmaxud", "23F", false),
+        ("pcmpeqb", "174", true), ("pcmpeqw", "175", true), ("pcmpeqd", "176", true), ("pcmpeqq", "229", false),
+        ("pcmpgtb", "164", false), ("pcmpgtw", "165", false), ("pcmpgtd", "166", false), ("pcmpgtq", "237", false),
+        ("punpcklbw", "160", false), ("punpcklwd", "161", false), ("punpckldq", "162", false), ("punpcklqdq", "16C", false),
+        ("punpckhbw", "168", false), ("punpckhwd", "169", false), ("punpckhdq", "16A", false), ("punpckhqdq", "16D", false),
+        ("pavgb", "1E0", true), ("pavgw", "1E3", true), ("pmulhw", "1E5", true), ("pmulhuw", "1E4", true),
+        ("phaddw", "201", false), ("psignd", "20A", false),
+    ]
+    for (nm, hex, c) in ints {
+        let expr = if c { f"0x{hex} + 0x800000" } else { f"0x{hex}" }
+        three.push(VecOp(expr: expr, name: nm, comm: c))
+    }
+    for (l, f) in ["x", "y"].enumerate() {
+        let lp = f" + {l} * XW_L()"
+        let size = 16 << l
+        for vo in three {
+            emit_form(mut rng, mut cases, f"xw_int({vo.expr}){lp}", f"v{vo.name} {{r}}, {{v}}, {{m}}", rf: f, vf: f, mf: f, size: size, commutes: vo.comm)
+        }
+        for (opc, name) in [(0x21C, "pabsb"), (0x21D, "pabsw"), (0x21E, "pabsd")] {
+            emit_form(mut rng, mut cases, f"xw_int1({opc}){lp}", f"v{name} {{r}}, {{m}}", rf: f, mf: f, size: size)
+        }
+        let ext_ops = [
+            (0x220, "pmovsxbw", 8), (0x223, "pmovsxwd", 8), (0x225, "pmovsxdq", 8),
+            (0x230, "pmovzxbw", 8), (0x233, "pmovzxwd", 8), (0x235, "pmovzxdq", 8),
+            (0x221, "pmovsxbd", 4), (0x231, "pmovzxbd", 4),
+        ]
+        for (opc, name, part) in ext_ops {
+            emit_form(mut rng, mut cases, f"xw_int1({opc}){lp}", f"v{name} {{r}}, {{m}}", rf: f, mf: "x", size: part << l)
+        }
+        for (e, opc) in [("w", 0x171), ("d", 0x172), ("q", 0x173)] {
+            for (digit, name) in [(2, "psrl"), (4, "psra"), (6, "psll")] {
+                if e == "q" && name == "psra" { continue }
+                emit_form(mut rng, mut cases, f"xw_shift({opc}, {digit}){lp}", f"v{name}{e} {{v}}, {{m}}, {{i}}", vf: f, mf: f, fixed: [1, 7, 15])
+            }
+        }
+        for (digit, name) in [(3, "psrldq"), (7, "pslldq")] {
+            emit_form(mut rng, mut cases, f"xw_shift(0x173, {digit}){lp}", f"v{name} {{v}}, {{m}}, {{i}}", vf: f, mf: f, fixed: [1, 7, 15])
+        }
+        let sops = [
+            (0x1D1, "psrlw"), (0x1D2, "psrld"), (0x1D3, "psrlq"),
+            (0x1E1, "psraw"), (0x1E2, "psrad"),
+            (0x1F1, "psllw"), (0x1F2, "pslld"), (0x1F3, "psllq"),
+        ]
+        for (opc, name) in sops {
+            emit_form(mut rng, mut cases, f"xw_int({opc}){lp}", f"v{name} {{r}}, {{v}}, {{m}}", rf: f, vf: f, mf: "x", size: 16)
+        }
+        let vops = [(0x245, "psrlvd"), (0x246, "psravd"), (0x247, "psllvd"), (0x1245, "psrlvq"), (0x1247, "psllvq")]
+        for (opc, name) in vops {
+            emit_form(mut rng, mut cases, f"xw_int({opc}){lp}", f"v{name} {{r}}, {{v}}, {{m}}", rf: f, vf: f, mf: f, size: size)
+        }
+        for w in ["PSHUFD", "PSHUFLW", "PSHUFHW"] {
+            emit_form(mut rng, mut cases, f"XW_{w}(){lp}", f"v{w.to_lowercase()} {{r}}, {{m}}, {{i}}", rf: f, mf: f, size: size, fixed: [0, 0x1b, 0xee])
+        }
+        for w in ["PALIGNR", "SHUFPS", "SHUFPD", "BLENDPS", "BLENDPD", "BLENDW"] {
+            let name = if w == "BLENDW" { "pblendw" } else { w.to_lowercase() }
+            emit_form(mut rng, mut cases, f"XW_{w}(){lp}", f"v{name} {{r}}, {{v}}, {{m}}, {{i}}", rf: f, vf: f, mf: f, size: size, fixed: [1, 2, 3], commutes: w == "SHUFPD")
+        }
+        emit_form(mut rng, mut cases, f"XW_BLENDB(){lp}", "vpblendvb {r}, {v}, {m}, {a}", rf: f, vf: f, mf: f, size: size, af: f)
+        emit_form(mut rng, mut cases, f"XW_MOVSHDUP(){lp}", "vmovshdup {r}, {m}", rf: f, mf: f, size: size)
+        emit_form(mut rng, mut cases, f"XW_MOVDDUP(){lp}", "vmovddup {r}, {m}", rf: f, mf: f, size: if l != 0 { 32 } else { 8 })
+        emit_form(mut rng, mut cases, f"XW_BROADCASTSS(){lp}", "vbroadcastss {r}, {m}", rf: f, mf: "x", size: 4)
+        for (k, e) in ["b", "w", "d", "q"].enumerate() {
+            emit_form(mut rng, mut cases, f"xw_pbroadcast({k}){lp}", f"vpbroadcast{e} {{r}}, {{m}}", rf: f, mf: "x", size: 1 << k)
+        }
+    }
+    emit_form(mut rng, mut cases, "XW_MOVHLPS()", "vmovhlps {r}, {v}, {m}", rf: "x", vf: "x", mf: "x")
+    emit_form(mut rng, mut cases, "XW_MOVLHPS()", "vmovlhps {r}, {v}, {m}", rf: "x", vf: "x", mf: "x")
+    emit_form(mut rng, mut cases, "XW_BROADCASTSD()", "vbroadcastsd {r}, {m}", rf: "y", mf: "x", size: 8)
+    emit_form(mut rng, mut cases, "XW_BROADCASTF()", "vbroadcastf128 {r}, {m}", rf: "y", size: 16)
+    emit_form(mut rng, mut cases, "XW_EXTRACTF()", "vextractf128 {m}, {r}, {i}", rf: "y", mf: "x", size: 16, fixed: [1])
+    emit_form(mut rng, mut cases, "XW_EXTRACTI()", "vextracti128 {m}, {r}, {i}", rf: "y", mf: "x", size: 16, fixed: [1])
+    emit_form(mut rng, mut cases, "XW_INSERTF()", "vinsertf128 {r}, {v}, {m}, {i}", rf: "y", vf: "y", mf: "x", size: 16, fixed: [1])
+    emit_form(mut rng, mut cases, "XW_PERM2F()", "vperm2f128 {r}, {v}, {m}, {i}", rf: "y", vf: "y", mf: "y", size: 32, fixed: [1, 0x20, 0x31])
+    emit_form(mut rng, mut cases, "XW_PERMQ()", "vpermq {r}, {m}, {i}", rf: "y", mf: "y", size: 32, fixed: [0x4e, 0xd8])
+}
+
+fn parse_hex_int(s: str) -> int ! Error {
+    mut v = 0
+    for ch in s.bytes() {
+        let d = if ch >= '0' && ch <= '9' {
+            int(ch - '0')
+        } else if ch >= 'a' && ch <= 'f' {
+            int(ch - 'a') + 10
+        } else if ch >= 'A' && ch <= 'F' {
+            int(ch - 'A') + 10
+        } else {
+            return Err(Error(f"bad hex: {s}", Format))
+        }
+        v = (v << 4) | d
+    }
+    Ok(v)
+}
+
+fn hex_of(data: [u8]) -> String {
+    mut out = List<u8>()
+    let digits = "0123456789abcdef".bytes()
+    for b in data {
+        out.push(digits[int(b >> 4)])
+        out.push(digits[int(b & 15)])
+    }
+    str.from_utf8_lossy(out)
+}
+
+fn main() ! Error {
+    mut rng = Rng(seed: 7)
+    mut cases = List<Case>()
+    integers(mut rng, mut cases)
+    floats(mut rng, mut cases)
+    between(mut rng, mut cases)
+    vectors(mut rng, mut cases)
+
+    mut src: List<String> = [
+        "fn at(mut a: XMem, base: int, index: int, scale: int, disp: int, rip: int) {",
+        "    a.base = base", "    a.index = index", "    a.scale = scale", "    a.disp = disp", "    a.rip = rip",
+        "}",
+        "fn done(mut all: Bytes, mut o: Bytes) {",
+        "    put(all, o.n)",
+        "    mut i = 0",
+        "    while i < o.n {",
+        "        put(all, o.d[i])",
+        "        i += 1",
+        "    }",
+        "    o.n = 0",
+        "}",
+    ]
+    mut parts = 0
+    mut at = 0
+    while at < cases.len() {
+        src.push(f"fn part{parts}(mut all: Bytes, mut o: Bytes, mut a: XMem) {{")
+        src.push("    mut w = 0")
+        let end = (at + 60).min(cases.len())
+        for idx in at..end {
+            for stmt in cases[idx].code.split("; ") {
+                src.push(f"    {stmt}")
+            }
+            src.push("    done(all, o)")
+        }
+        src.push("    put(o, w)")
+        src.push("    o.n = 0")
+        src.push("}")
+        parts += 1
+        at += 60
+    }
+    src.push("fn main() -> int {")
+    src.push("    mut all = bytes_new(65536)")
+    src.push("    mut o = bytes_new(64)")
+    src.push("    mut a = xe_mem_new()")
+    for i in 0..parts { src.push(f"    part{i}(all, o, a)") }
+    src.push("    write_out(1, all)")
+    src.push("    return 0")
+    src.push("}")
+
+    fs.create_dir("build")?
+    fs.write_text("build/x64enc_test.r", src.join("\n") + "\n")?
+    mut asm: List<String> = [".intel_syntax noprefix"]
+    for c in cases { asm.push(c.text) }
+    fs.write_text("build/x64enc_test.s", asm.join("\n") + "\n")?
+
+    let cr = proc.run("clang", [
+        "-cc1as", "-triple", "x86_64-apple-macos10.15", "-target-cpu", "x86-64-v3",
+        "-filetype", "asm", "-show-encoding", "build/x64enc_test.s", "-o", "-",
+    ], check: false)?
+    if cr.status != 0 || !cr.stderr.is_empty() {
+        eprint(cr.stderr)
+        exit(1)
+    }
+    let rx = Regex.new("encoding: \\[([0-9a-fx,]*)\\]")?
+    mut want = List<List<u8>>()
+    for m in rx.find_all(cr.stdout) {
+        let inside = m.groups[0] ?? ""
+        mut bs = List<u8>()
+        for part in inside.split(',') {
+            let p = part.trim()
+            if p.is_empty() { continue }
+            let val = if p.starts_with("0x") {
+                parse_hex_int(p[2..])?
+            } else {
+                int.parse(p)?
+            }
+            bs.push(u8(val))
+        }
+        want.push(bs)
+    }
+    if want.len() != cases.len() {
+        eprint(f"{cases.len()} cases, {want.len()} from clang")
+        exit(1)
+    }
+
+    let br = proc.run("./build/rush", [
+        "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env",
+        "tools/make.rush", "custom", "build/x64enc_test", "--",
+        "compiler/base.r", "compiler/x64enc.r", "build/x64enc_test.r",
+    ], check: false)?
+    if br.status != 0 {
+        eprint(br.stdout + br.stderr)
+        return Err(Error("make.rush failed for build/x64enc_test", Status(br.status)))
+    }
+
+    mut bad = 0
+    for binary in ["build/x64enc_test", "build/x64enc_test.dbg"] {
+        let out_bin = "build/x64enc_test.bin"
+        let rr = proc.run("sh", ["-c", f"./{binary} </dev/null > {out_bin}"], check: false)?
+        if !rr.stderr.is_empty() {
+            eprint(rr.stderr)
+            exit(1)
+        }
+        let raw = fs.read_bytes(out_bin)?
+        mut have = List<List<u8>>()
+        mut i = 0
+        while i < raw.len() {
+            let ln = int(raw[i])
+            have.push(raw[i + 1..i + 1 + ln].copy())
+            i += 1 + ln
+        }
+        if have.len() != cases.len() {
+            eprint(f"{binary}: {cases.len()} cases, {have.len()} of ours")
+            exit(1)
+        }
+        for idx in 0..cases.len() {
+            if want[idx] != have[idx] {
+                bad += 1
+                if bad < 40 {
+                    print(f"{cases[idx].text:<50} clang {hex_of(want[idx])}  ours {hex_of(have[idx])}  {cases[idx].code}")
+                }
+            }
+        }
+    }
+    print(f"x64 encoders: {cases.len() * 2 - bad} passed, {bad} failed")
+    if bad != 0 { exit(1) }
+}

@@ -1,0 +1,237 @@
+//! programs.rush [--rush FILE | --with COMMAND] [NAME...]: runs tests/sys/run/*.rush and compares what they print with NAME.out.
+
+fn find_root() -> String {
+    let cwd = env.current_dir()
+    if fs.is_dir(path.join(cwd, "tests/sys/run")) { return cwd }
+    if fs.is_file(path.join(cwd, "programs.rush")) { return path.parent(path.parent(cwd)) }
+    cwd
+}
+
+fn split_shell(s: str) -> List<String> {
+    mut out: List<String> = []
+    mut cur: List<u8> = []
+    mut in_tok = false
+    mut quote: u8 = 0
+    let bs = s.bytes()
+    mut i = 0
+    while i < bs.len() {
+        let b = bs[i]
+        if quote != 0 {
+            if b == quote {
+                quote = 0
+            } else if b == '\\' && quote == '"' && i + 1 < bs.len() {
+                i += 1
+                cur.push(bs[i])
+            } else {
+                cur.push(b)
+            }
+        } else if b == ' ' || b == '\t' || b == '\n' {
+            if in_tok {
+                out.push(str.from_utf8_lossy(cur))
+                cur = []
+                in_tok = false
+            }
+        } else if b == '"' || b == '\'' {
+            quote = b
+            in_tok = true
+        } else if b == '\\' && i + 1 < bs.len() {
+            i += 1
+            cur.push(bs[i])
+            in_tok = true
+        } else {
+            cur.push(b)
+            in_tok = true
+        }
+        i += 1
+    }
+    if in_tok { out.push(str.from_utf8_lossy(cur)) }
+    out
+}
+
+fn unescape_input(s: str) -> String {
+    let bs = s.bytes()
+    mut out: List<u8> = []
+    mut i = 0
+    while i < bs.len() {
+        if bs[i] == '\\' && i + 1 < bs.len() {
+            let n = bs[i + 1]
+            if n == 'n' { out.push('\n'); i += 2; continue }
+            if n == 'r' { out.push('\r'); i += 2; continue }
+            if n == 't' { out.push('\t'); i += 2; continue }
+            if n == '\\' { out.push('\\'); i += 2; continue }
+            if n == '0' { out.push(0); i += 2; continue }
+        }
+        out.push(bs[i])
+        i += 1
+    }
+    str.from_utf8_lossy(out)
+}
+
+fn unified_diff_short(want: str, got: str) -> String {
+    let wlines = want.split("\n")
+    let glines = got.split("\n")
+    mut out: List<String> = ["--- expected", "+++ got"]
+    let n = wlines.len().max(glines.len())
+    mut shown = 0
+    for i in 0..n {
+        let wl = if i < wlines.len() { wlines[i] } else { "" }
+        let gl = if i < glines.len() { glines[i] } else { "" }
+        if wl != gl {
+            if i < wlines.len() { out.push(f"-{wl}") }
+            if i < glines.len() { out.push(f"+{gl}") }
+            shown += 1
+            if shown >= 18 { break }
+        }
+    }
+    out.join("\n") + "\n"
+}
+
+fn run_one(root_repo: str, rush_bin: str?, command: [String], file_path: str) -> String ! Error {
+    let full = fs.read_text(file_path)?
+    let head_txt = match full.split_once("\nfn ") {
+        Some((h, _)) => h
+        None => full
+    }
+    let rx = Regex.new(r"(?m)^// (rights|args|input|server)(?:: (.*))?$")?
+    let base_tmp = env.get("TMPDIR") ?? "/tmp"
+    let tmp_root = path.join(base_tmp, f"rush-sys-{time.now().unix()}")
+    let tmp_dir = path.join(tmp_root, "tmp")
+    let work_dir = path.join(tmp_root, "work")
+    fs.create_dir(tmp_dir)?
+    fs.create_dir(work_dir)?
+
+    mut args_str = ""
+    mut input_str = ""
+    mut rights: List<String> = []
+    mut has_server = false
+    for m in rx.find_all(head_txt) {
+        let k = m.groups[0] ?? ""
+        let v = m.groups[1] ?? ""
+        if k == "args" { args_str = if args_str.is_empty() { v } else { f"{args_str} {v}" } }
+        else if k == "input" { input_str += v }
+        else if k == "rights" { rights.push(v.replace("$ROOT", tmp_root)) }
+        else if k == "server" { has_server = true }
+    }
+    if has_server {
+        let _ = fs.remove(tmp_root, all: true)
+        return "server mode requires tests/sys/server (not present)\n"
+    }
+    let prog_args = split_shell(args_str)
+    let given = unescape_input(input_str)
+    let std_dir = path.join(root_repo, "std")
+
+    mut cmd: List<String> = []
+    for c in command { cmd.push(c) }
+    mut pass_path = true
+    if let Some(rb) = rush_bin {
+        if !rights.is_empty() {
+            cmd.push("--std")
+            cmd.push(std_dir)
+            for r in rights {
+                if r.starts_with("allow ") {
+                    cmd.push("--only-allow")
+                    cmd.push(r[6..])
+                }
+            }
+        } else {
+            mut bargs: List<String> = ["build"]
+            for i in 2..cmd.len() { bargs.push(cmd[i]) }
+            bargs.push("--std")
+            bargs.push(std_dir)
+            bargs.push("-o")
+            let prog = path.join(tmp_root, "program")
+            bargs.push(prog)
+            bargs.push(file_path)
+            let bp = proc.run(rb, bargs, timeout: Duration.from_secs(120), check: false)?
+            if bp.status != 0 {
+                let _ = fs.remove(tmp_root, all: true)
+                return normalize_out(bp.stdout + bp.stderr, tmp_root)
+            }
+            cmd = [prog]
+            pass_path = false
+        }
+    } else if !rights.is_empty() {
+        mut rlines: List<String> = [f"home {tmp_root}/home", f"root {tmp_root}/work", f"conf {tmp_root}/conf"]
+        for r in rights { rlines.push(r) }
+        cmd.push("--rights")
+        cmd.push(rlines.join("\n"))
+    }
+    mut run_args: List<String> = []
+    for i in 1..cmd.len() { run_args.push(cmd[i]) }
+    if pass_path { run_args.push(file_path) }
+    for a in prog_args { run_args.push(a) }
+    let res = proc.run(cmd[0], run_args, input: given, dir: work_dir, timeout: Duration.from_secs(120), check: false)
+    let _ = fs.remove(tmp_root, all: true)
+    let raw = match res {
+        Ok(o) => {
+            let st = if o.status == 0 { "" } else { f"status {o.status}\n" }
+            o.stdout + o.stderr + st
+        }
+        Err(e) => f"{e}\n"
+    }
+    normalize_out(raw, tmp_root)
+}
+
+fn normalize_out(raw: str, tmp_root: str) -> String {
+    let text = raw.replace(tmp_root, "$ROOT")
+    match Regex.new(r"\x22time\x22:\x22\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\x22") {
+        Ok(rx) => rx.replace_all(text, "\"time\":\"$TIME\"")
+        Err(_) => text
+    }
+}
+
+fn main() ! Error {
+    let root_repo = find_root()
+    let raw_args = env.args()
+    mut idx = 0
+    mut rush_bin: str? = None
+    mut command: List<String> = [path.join(root_repo, "build/rush"), "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(root_repo, "tests/sys/onmodel.rush")]
+    if idx + 1 < raw_args.len() && raw_args[idx] == "--with" {
+        command = split_shell(raw_args[idx + 1])
+        idx += 2
+    }
+    if idx + 1 < raw_args.len() && raw_args[idx] == "--rush" {
+        let abs = if path.is_absolute(raw_args[idx + 1]) { raw_args[idx + 1] } else { path.join(env.current_dir(), raw_args[idx + 1]) }
+        rush_bin = Some(abs)
+        command = [abs, "run"]
+        if let Some(how) = env.get("RUSH_HOW") {
+            for w in split_shell(how) { command.push(w) }
+        }
+        idx += 2
+    }
+    mut names: List<String> = []
+    if idx < raw_args.len() {
+        for i in idx..raw_args.len() { names.push(raw_args[i]) }
+    } else {
+        for e in fs.read_dir(path.join(root_repo, "tests/sys/run"))? {
+            if e.name.ends_with(".rush") {
+                names.push(e.name[..(e.name.len() - 5)])
+            }
+        }
+        names.sort()
+    }
+    let update = (env.get("UPDATE") ?? "").len() > 0
+    mut failed: List<String> = []
+    for n in names {
+        let p = path.join(root_repo, f"tests/sys/run/{n}.rush")
+        let out_p = path.join(root_repo, f"tests/sys/run/{n}.out")
+        let t0 = time.now()
+        let got = run_one(root_repo, rush_bin, command, p)?
+        if update {
+            fs.write_text(out_p, got)?
+            let dt = (time.now() - t0).as_secs()
+            print(f"{n:<12} written, {dt:.1} s")
+            continue
+        }
+        let want = if fs.exists(out_p) { fs.read_text(out_p)? } else { "" }
+        if want.trim().is_empty() || got != want {
+            failed.push(n)
+            print(f"{n}: {if want.trim().is_empty() { "nothing is expected" } else { "differs" }}")
+            print(unified_diff_short(want, got))
+        }
+    }
+    print(f"programs: {names.len()} ran, {failed.len()} failed")
+    if !failed.is_empty() || names.is_empty() {
+        return Err("programs failed")
+    }
+}

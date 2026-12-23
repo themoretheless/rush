@@ -173,6 +173,15 @@ fn lv_ins(mut c: A64, i: int, s: int, k: int, freq: int) {
         let group = 32 + (c.p.w[i] & 31)
         for t in irange(0, 4) { fix_add(c, group + t, s, if kind == MK_LOADN() { gap * 7 } else { gap * 6 }) }
     }
+    else if kind == MK_TBLN() {
+        for q in irange(c.p.x[i], c.p.x[i] + c.p.y[i]) {
+            lv_ref(c, c.l.src.d[q], s, gap)
+            hint_add(c, c.l.src.d[q], c.l.dst.d[q], freq)
+        }
+        let group = 32 + ((c.p.w[i] >> 5) & 31)
+        let k = ((c.p.w[i] >> 13) & 3) + 1
+        for t in irange(0, k) { fix_add(c, group + t, s, gap * 6) }
+    }
     else if kind == MK_SWITCH() {
         fix_add(c, 16, s, gap * 6)
         fix_add(c, 17, s, gap * 6)

@@ -1,0 +1,41 @@
+//! What loops add up: the answers of accum.r for tests/accum/cases.rush, one line for each loop and each sum[k].
+
+fn build_custom(out: str, files: [str]) ! Error {
+    mut args: List<str> = [
+        "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env",
+        "tools/make.rush", "custom", out, "--",
+    ]
+    for f in files { args.push(f) }
+    let r = proc.run("./build/rush", args, check: false)?
+    if r.status != 0 {
+        if !r.stdout.is_empty() { eprint(r.stdout) }
+        if !r.stderr.is_empty() { eprint(r.stderr) }
+        return Err(Error(f"make.rush failed for {out}", Status(r.status)))
+    }
+}
+
+fn main() ! Error {
+    let here = env.current_dir()
+    fs.create_dir(path.join(here, "build"))?
+    let c = "compiler"
+    build_custom("build/accumtest", [
+        f"{c}/base.r", f"{c}/ast.r", f"{c}/types.r", f"{c}/prog.r", f"{c}/tokens.r",
+        f"{c}/decfloat.r", f"{c}/lex.r", f"{c}/words.r", f"{c}/foreign.r", f"{c}/foreign_expr.r",
+        f"{c}/foreign_text.r", f"{c}/foreign_item.r", f"{c}/parse.r", f"{c}/parse_item.r",
+        f"{c}/parse_stmt.r", f"{c}/parse_expr.r", f"{c}/parse_type.r", f"{c}/json.r",
+        f"{c}/diag.r", f"{c}/format.r", f"{c}/format_expr.r", f"{c}/format_type.r",
+        f"{c}/format_item.r", f"{c}/treetext.r", f"{c}/scan.r", f"{c}/accum.r",
+        "tests/accum/accumtest.r",
+    ])?
+    let want = fs.read_text(path.join(here, "tests/accum/cases.out"))?
+    for b in ["accumtest", "accumtest.dbg"] {
+        let r = proc.run(f"./build/{b}", ["tests/accum/cases.rush"], check: false)?
+        if r.status != 0 {
+            return Err(Error(f"{b} exited with {r.status}: {r.stderr}", Status(r.status)))
+        }
+        if r.stdout != want {
+            return Err(Error(f"{b}: output differs from tests/accum/cases.out", Format))
+        }
+    }
+    print("accumulators: ok")
+}

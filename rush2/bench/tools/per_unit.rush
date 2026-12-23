@@ -1,0 +1,127 @@
+//! Cycles per unit of work, from files written by run.rush --json (or run.py --json).
+//!
+//!   tools/per_unit.rush results/v1-*.json
+
+fn unit_table() -> List<(str, str, int)> {
+    [
+        ("fib", "call", 126491971),
+        ("collatz", "start value", 700000),
+        ("gcd", "pair", 1200000),
+        ("mandelbrot", "iteration", 0),
+        ("nbody", "step", 3000000),
+        ("spectral_norm", "division", 2000 * 2000 * 4 * 7),
+        ("popcount", "word", 16384 * 25000),
+        ("sum_i64", "element", 10000 * 70000),
+        ("sum_f64", "element", 10000 * 12000),
+        ("dot_f64", "element", 10000 * 12000),
+        ("dot_f32", "element", 10000 * 15000),
+        ("saxpy", "element", 10000 * 100000),
+        ("prefix_sum", "element", 10000 * 25000),
+        ("stencil", "cell", 254 * 254 * 5000),
+        ("minmax", "element", 10000 * 35000),
+        ("histogram", "byte", 65536 * 2500),
+        ("filter_count", "element", 10000 * 40000),
+        ("particles", "particle", 2000 * 25000),
+        ("vec3_transform", "point", 4096 * 20000),
+        ("aos_sum", "record", 1500 * 180000),
+        ("ray_sphere", "test", 1300 * 1300 * 32),
+        ("binary_trees", "node", (32767 + 16383) / 2 * 300),
+        ("vec_growth", "value", 50000 * 600),
+        ("linked_list", "node", 10000 * 500),
+        ("small_strings", "string", 10000 * 220),
+        ("byte_count", "byte", 100000 * 5000),
+        ("word_count", "word", 50000 * 75),
+        ("parse_int", "number", 20000 * 350),
+        ("format_int", "number", 20000 * 500),
+        ("format_float", "number", 10000 * 30),
+        ("utf8_validate", "byte", 186358 * 700),
+        ("json_scan", "byte", 256414 * 400),
+        ("base64", "byte", 50000 * 2900),
+        ("sort_i64", "key", 4000000),
+        ("sort_f64", "key", 4000000),
+        ("hash_map", "operation", 190000 * 3 * 22),
+        ("binary_search", "query", 3500000),
+        ("matmul_f32", "product", 256 * 256 * 256 * 45),
+        ("matmul_f64", "product", 256 * 256 * 256 * 25),
+        ("matvec_f32", "product", 512 * 512 * 700),
+        ("softmax", "value", 4096 * 9000),
+        ("sha256", "byte", 65536 * 300),
+        ("par_sum", "element", 4000000 * 200),
+        ("par_map", "round", 1000000 * 70 * 8),
+        ("chan_ping", "round trip", 30000),
+        ("chan_stream", "message", 9000000),
+    ]
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.is_empty() {
+        eprint("usage: per_unit.rush JSON_FILE...")
+        exit(2)
+    }
+    let columns: [str] = ["rust", "rust best", "v1", "v1 best", "v1 lib", "v2", "v2 best", "v2 lib", "v2m", "v2m best"]
+    mut workloads = Map<String, Json>()
+    for file in args {
+        let doc = json.parse<Json>(fs.read_text(file)?)?
+        if let Some(ws) = doc.get("workloads") {
+            for (k, v) in ws.items() { workloads[k] = v }
+        }
+    }
+    mut least = Map<(String, String), int>()
+    mut seen_labels = Set<String>()
+    for (wname, wj) in workloads {
+        if let Some(progs) = wj.get("programs") {
+            for (label, pj) in progs.items() {
+                let sa_opt = match pj.get("samples") { Some(x) => x.as_array(), None => None }
+                if let Some(samples) = sa_opt {
+                    mut best = -1
+                    for s in samples {
+                        let cy_opt = match s.get("cycles") { Some(x) => x.as_int(), None => None }
+                        if let Some(cy) = cy_opt {
+                            if best < 0 || cy < best { best = cy }
+                        }
+                    }
+                    if best >= 0 {
+                        least[(wname, label)] = best
+                        seen_labels.insert(label)
+                    }
+                }
+            }
+        }
+    }
+    mut shown = List<str>()
+    for c in columns {
+        if seen_labels.contains(c) { shown.push(c) }
+    }
+    print(f"| workload | unit | {shown.join(" | ")} |")
+    mut sep = "| --- | --- "
+    for _ in shown { sep += "| --- " }
+    print(f"{sep}|")
+    for (name, unit, raw_count) in unit_table() {
+        let Some(wj) = workloads.get(name) else { continue }
+        let count = if raw_count != 0 {
+            raw_count
+        } else {
+            let cs = match wj.get("checksum") { Some(x) => x.as_str() ?? "1", None => "1" }
+            int.parse(cs) ?? 1
+        }
+        mut cells = List<String>()
+        for label in shown {
+            match least.get((name, label)) {
+                None => cells.push("")
+                Some(cy) => {
+                    let impl_name = match label.split_once(" ") { Some((a, _)) => a, None => label }
+                    let base = least.get(("empty", impl_name)) ?? 0
+                    let val = f64(cy - base) / f64(count)
+                    if val >= 100.0 {
+                        cells.push(f"{val:.0}")
+                    } else {
+                        cells.push(f"{val:.3}")
+                    }
+                }
+            }
+        }
+        print(f"| {name} | {unit} | {cells.join(" | ")} |")
+    }
+
+}

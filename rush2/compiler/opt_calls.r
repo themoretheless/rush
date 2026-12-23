@@ -222,7 +222,7 @@ fn tail_loop(mut m: Ir, mut o: Opt, f: int) -> bool {
         if v >= 0 { ints_push(o.cg.todo, v) }
         i += 1
     }
-    if o.cg.todo.n == 0 { return false }
+    if o.cg.todo.n == 0 { return acc_tail_loop(m, o, f) }
     gv_room(o, m)
     gv_open_slots(m, o)
     i = 0
@@ -237,6 +237,289 @@ fn tail_loop(mut m: Ir, mut o: Opt, f: int) -> bool {
     m.curfn = f
     loop_head(m, o, f)
     o.cg.uses.d[f] -= o.cg.todo.n
+    o.changed += 1
+    if is_alone(m, o, f) { o.cg.loops.d[f] = 0 }
+    return true
+}
+
+// ---- accumulator tail-recursion elimination --------------------------------------------------------
+fn acc_is_op(op: int) -> bool {
+    return op == O_ADD() || op == O_MUL() || op == O_OR() || op == O_XOR() || op == O_SADDT()
+}
+
+fn acc_nonneg(m: Ir, f: int, v: int, rty: int, depth: int) -> bool {
+    if depth > 8 || v < 0 { return false }
+    if is_constant(m, v) {
+        let x = m.ins.x[v]
+        return if rty == T_I32() { sx32(x) >= 0 } else { x >= 0 }
+    }
+    if called_fun(m, v) == f { return true }
+    if m.ins.op[v] == O_SADDT() {
+        return acc_nonneg(m, f, m.ins.a[v], rty, depth + 1) && acc_nonneg(m, f, m.ins.b[v], rty, depth + 1)
+    }
+    return false
+}
+
+fn acc_in_list(list: Ints, from: int, v: int) -> bool {
+    mut i = from
+    while i < list.n {
+        if list.d[i] == v { return true }
+        i += 1
+    }
+    return false
+}
+
+// Matches ret res in block b where res is an associative/commutative chain ending in a self-call to f.
+// Appends (other_val, trap_site, pos) to terms and matched op nodes to ops. Returns self-call row or -1.
+fn acc_match_block(m: Ir, o: Opt, f: int, b: int, want_op: int, rty: int, mut ops: Ints, mut terms: Ints) -> int {
+    let rt = m.blk.last[b]
+    if rt < 0 || m.ins.op[rt] != O_RET() { return 0 - 1 }
+    let res = m.pool.d[m.ins.a[rt]]
+    if !acc_is_op(m.ins.op[res]) || m.ins.blk[res] != b || m.ins.ty[res] != rty { return 0 - 1 }
+    let op = m.ins.op[res]
+    if want_op >= 0 && op != want_op { return 0 - 1 }
+    let op_from = ops.n
+    let term_from = terms.n
+    mut cur = res
+    mut call = 0 - 1
+    mut steps = 0
+    while steps < 8 {
+        if m.ins.op[cur] != op || m.ins.blk[cur] != b || m.ins.ty[cur] != rty { ops.n = op_from ; terms.n = term_from ; return 0 - 1 }
+        if o.uses.d[cur] != 1 { ops.n = op_from ; terms.n = term_from ; return 0 - 1 }
+        ints_push(ops, cur)
+        let a = m.ins.a[cur]
+        let c = m.ins.b[cur]
+        let ca = called_fun(m, a) == f && m.ins.blk[a] == b && o.uses.d[a] == 1
+        let cc = called_fun(m, c) == f && m.ins.blk[c] == b && o.uses.d[c] == 1
+        if ca || cc {
+            call = if cc { c } else { a }
+            let other = if cc { a } else { c }
+            ints_push(terms, other)
+            ints_push(terms, m.ins.x[cur])
+            ints_push(terms, m.ins.pos[cur])
+            break
+        }
+        let oa = m.ins.op[a] == op && m.ins.blk[a] == b && o.uses.d[a] == 1
+        let oc = m.ins.op[c] == op && m.ins.blk[c] == b && o.uses.d[c] == 1
+        if oa {
+            ints_push(terms, c)
+            ints_push(terms, m.ins.x[cur])
+            ints_push(terms, m.ins.pos[cur])
+            cur = a
+        } else if oc {
+            ints_push(terms, a)
+            ints_push(terms, m.ins.x[cur])
+            ints_push(terms, m.ins.pos[cur])
+            cur = c
+        } else {
+            ops.n = op_from
+            terms.n = term_from
+            return 0 - 1
+        }
+        steps += 1
+    }
+    if call < 0 { ops.n = op_from ; terms.n = term_from ; return 0 - 1 }
+    // Ensure nothing between call and ret has side effects or escapes the matched chain
+    mut w = m.ins.nx[call]
+    while w >= 0 && w != rt {
+        if !acc_in_list(ops, op_from, w) { ops.n = op_from ; terms.n = term_from ; return 0 - 1 }
+        w = m.ins.nx[w]
+    }
+    if w != rt { ops.n = op_from ; terms.n = term_from ; return 0 - 1 }
+    return call
+}
+
+fn acc_tail_loop(mut m: Ir, mut o: Opt, f: int) -> bool {
+    if o.cg.loops.d[f] == 0 || m.fun.nrets[f] != 1 { return false }
+    let rty = m.pool.d[m.fun.rets[f]]
+    if rty != T_I32() && rty != T_I64() { return false }
+    gv_room(o, m)
+    gv_open_slots(m, o)
+    mut i = 0
+    while i < o.g.order.n {
+        mut v = m.blk.first[o.g.order.d[i]]
+        while v >= 0 {
+            if m.ins.op[v] == O_SLOT() && o.gv.open.d[v] == 1 { return false }
+            v = m.ins.nx[v]
+        }
+        i += 1
+    }
+    count_uses(m, o)
+    mut calls = ints_new(8)
+    mut all_ops = ints_new(16)
+    mut all_terms = ints_new(48)
+    mut op_start = ints_new(8)
+    mut op_count = ints_new(8)
+    mut term_start = ints_new(8)
+    mut term_count = ints_new(8)
+    mut base_rets = ints_new(8)
+    mut acc_op = 0 - 1
+    mut any_site = 0
+    i = 0
+    while i < o.g.order.n {
+        let b = o.g.order.d[i]
+        let rt = m.blk.last[b]
+        if rt >= 0 && m.ins.op[rt] == O_RET() {
+            let os = all_ops.n
+            let ts = all_terms.n
+            let c = acc_match_block(m, o, f, b, acc_op, rty, all_ops, all_terms)
+            if c >= 0 {
+                if acc_op < 0 {
+                    acc_op = m.ins.op[all_ops.d[os]]
+                    any_site = m.ins.x[all_ops.d[os]]
+                }
+                ints_push(calls, c)
+                ints_push(op_start, os)
+                ints_push(op_count, all_ops.n - os)
+                ints_push(term_start, ts)
+                ints_push(term_count, all_terms.n - ts)
+            } else {
+                ints_push(base_rets, rt)
+            }
+        }
+        i += 1
+    }
+    if calls.n == 0 || base_rets.n == 0 { return false }
+    // For checked signed addition, reassociation is only exact when all results and terms are >= 0
+    if acc_op == O_SADDT() {
+        i = 0
+        while i < base_rets.n {
+            let rv = m.pool.d[m.ins.a[base_rets.d[i]]]
+            if !acc_nonneg(m, f, rv, rty, 0) { return false }
+            i += 1
+        }
+        i = 0
+        while i < all_terms.n {
+            if !acc_nonneg(m, f, all_terms.d[i], rty, 0) { return false }
+            i += 3
+        }
+    }
+    // Transform f into a loop with an accumulator phi
+    m.curfn = f
+    let entry = m.fun.first[f]
+    let id_val = if acc_op == O_MUL() { 1 } else { 0 }
+    mut mark = put_in(m, m.blk.first[entry], O_UNDEF(), T_I32(), 0 - 1, 0 - 1, 0, 0)
+    mut v = m.ins.nx[mark]
+    o.list.n = 0
+    while v >= 0 {
+        let next = m.ins.nx[v]
+        if is_rooted(m.ins.op[v]) || m.ins.op[v] == O_PARAM() {
+            ins_unlink(m, v)
+            ins_link_before(m, v, mark)
+            if m.ins.op[v] == O_PARAM() { ints_push(o.list, v) }
+        }
+        v = next
+    }
+    let acc_init = put_in(m, mark, O_CONST(), rty, 0 - 1, 0 - 1, id_val, 0)
+    let head = split_after(m, mark)
+    ins_remove(m, mark)
+    m.cur = entry
+    ir_jmp(m, head)
+    // Parameter phis
+    i = 0
+    while i < o.list.n {
+        let p = o.list.d[i]
+        let at = m.pool.n
+        ints_push(m.pool, entry)
+        ints_push(m.pool, p)
+        mut j = 0
+        while j < calls.n {
+            ints_push(m.pool, m.ins.blk[calls.d[j]])
+            ints_push(m.pool, use_at(m, calls.d[j], m.ins.x[p]))
+            j += 1
+        }
+        let phi = put_in(m, m.blk.first[head], O_PHI(), m.ins.ty[p], at, 1 + calls.n, 0, 0)
+        o.list.d[i] = phi
+        m.ins.fwd[p] = phi
+        i += 1
+    }
+    // Accumulator phi (placeholder values for tail edges, filled below)
+    let acc_at = m.pool.n
+    ints_push(m.pool, entry)
+    ints_push(m.pool, acc_init)
+    mut j = 0
+    while j < calls.n {
+        ints_push(m.pool, m.ins.blk[calls.d[j]])
+        ints_push(m.pool, acc_init)
+        j += 1
+    }
+    let acc_phi = put_in(m, m.blk.first[head], O_PHI(), rty, acc_at, 1 + calls.n, 0, 0)
+    // Rewrite base-case returns: ret op(acc_phi, rv)
+    i = 0
+    while i < base_rets.n {
+        let rt = base_rets.d[i]
+        let rv = m.pool.d[m.ins.a[rt]]
+        m.pos = m.ins.pos[rt]
+        let combined = put_in(m, rt, acc_op, rty, acc_phi, rv, any_site, 0)
+        m.pool.d[m.ins.a[rt]] = combined
+        i += 1
+    }
+    // Rewrite tail-call blocks: accumulate terms onto acc_phi and jump to head
+    i = 0
+    while i < calls.n {
+        let call = calls.d[i]
+        let b = m.ins.blk[call]
+        let rt = m.blk.last[b]
+        mut acc_cur = acc_phi
+        // Terms were collected from ret upwards; emit innermost first
+        mut k = term_count.d[i] - 3
+        while k >= 0 {
+            let tv = all_terms.d[term_start.d[i] + k]
+            let site = all_terms.d[term_start.d[i] + k + 1]
+            let pos = all_terms.d[term_start.d[i] + k + 2]
+            m.pos = pos
+            acc_cur = put_in(m, rt, acc_op, rty, acc_cur, tv, site, 0)
+            k -= 3
+        }
+        m.pool.d[acc_at + 2 * (1 + i) + 1] = acc_cur
+        // Remove old chain ops, call, and ret
+        mut q = 0
+        while q < op_count.d[i] {
+            ins_remove(m, all_ops.d[op_start.d[i] + q])
+            q += 1
+        }
+        ins_remove(m, call)
+        ins_remove(m, rt)
+        m.cur = b
+        ir_jmp(m, head)
+        i += 1
+    }
+    in_settle(m, o, f)
+    // Restore entry -> original parameter in param phis
+    i = 0
+    while i < o.list.n {
+        let phi = o.list.d[i]
+        mut p = m.blk.first[entry]
+        while m.ins.op[p] != O_PARAM() || m.ins.fwd[p] != phi { p = m.ins.nx[p] }
+        m.ins.fwd[p] = p
+        m.pool.d[m.ins.a[phi] + 1] = p
+        i += 1
+    }
+    // Peel a simple constant base-case check into entry so leaf calls skip acc_init and op(id, c)
+    if calls.n == 1 && base_rets.n == 1 && o.list.n == 1 {
+        let br = m.blk.last[head]
+        let rt = base_rets.d[0]
+        let bb = m.ins.blk[rt]
+        let cmp = if m.ins.op[br] == O_BR() { m.ins.a[br] } else { 0 - 1 }
+        if cmp >= 0 && m.ins.op[cmp] == O_ICMP() && m.ins.blk[cmp] == head && m.ins.b[br] == bb && is_constant(m, m.ins.b[cmp]) && m.ins.a[cmp] == o.list.d[0] {
+            let rv = m.ins.b[m.ins.pv[rt]]
+            if m.ins.op[m.ins.pv[rt]] == acc_op && is_constant(m, rv) && m.ins.nx[cmp] == br {
+                let p0 = m.pool.d[m.ins.a[o.list.d[0]] + 1]
+                let e_jmp = m.blk.last[entry]
+                let e_base = blk_new(m) ; blk_place_after(m, e_base, entry)
+                let e_cmp = put_in(m, e_jmp, O_ICMP(), T_I32(), p0, m.ins.b[cmp], 0, m.ins.k[cmp])
+                ins_remove(m, e_jmp)
+                m.cur = entry
+                ir_br(m, e_cmp, e_base, head)
+                m.cur = e_base
+                m.pos = m.ins.pos[rt]
+                let ra = m.pool.n
+                ints_push(m.pool, rv)
+                emit(m, O_RET(), T_NONE(), ra, 1, 0 - 1, 0, 0)
+            }
+        }
+    }
+    o.cg.uses.d[f] -= calls.n
     o.changed += 1
     if is_alone(m, o, f) { o.cg.loops.d[f] = 0 }
     return true

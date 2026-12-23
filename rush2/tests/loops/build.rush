@@ -1,0 +1,47 @@
+//! build.rush: builds the tool of the loop passes (build/tool_loops and .dbg) and the evaluator of the tests (build/eval)
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tools")) && fs.is_file(path.join(d, "tools/parts.sh")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let build_dir = path.join(root, "build")
+    fs.create_dir(build_dir)?
+    let eval_bin = path.join(build_dir, "eval")
+    let eval_c = path.join(root, "tests/loops/eval.c")
+    let need_eval = !fs.exists(eval_bin) || fs.metadata(eval_c)?.modified > fs.metadata(eval_bin)?.modified
+    if need_eval {
+        let r = proc.run("clang", ["-O2", "-Wall", "-o", eval_bin, eval_c], dir: root, check: false)?
+        if r.status != 0 {
+            eprint(r.stderr, end: "")
+            exit(r.status)
+        }
+    }
+    let rush1 = env.get("RUSH1") ?? path.join(path.parent(path.parent(root)), "seed")
+    let r = proc.run("sh", ["-c", ". tools/parts.sh && tools/build.sh build/tool_loops $BASE $IR $OPT $C/tool_loops.r"], dir: root, check: false)?
+    let _ = rush1
+    if r.status != 0 {
+        // Re-run with RUSH1 explicitly set via env
+        let r2 = proc.run("env", [f"RUSH1={rush1}", "sh", "-c", ". tools/parts.sh && tools/build.sh build/tool_loops $BASE $IR $OPT $C/tool_loops.r"], dir: root, check: false)?
+        print(r2.stdout, end: "")
+        eprint(r2.stderr, end: "")
+        if r2.status != 0 { exit(r2.status) }
+        return Ok(())
+    }
+    print(r.stdout, end: "")
+    eprint(r.stderr, end: "")
+}

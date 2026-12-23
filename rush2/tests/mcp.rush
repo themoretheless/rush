@@ -1,0 +1,197 @@
+//! mcp.rush [NAME...]: the server with its processes: parts against references, conversations,
+//! attacks, ended workers, times.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/mcp")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn c_glob(root: str, prefix: str, suffix: str = ".r", exclude: [str] = []) -> List<String> ! Error {
+    mut entries = fs.read_dir(path.join(root, "compiler"))?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut out = List<String>()
+    for e in entries {
+        if e.is_dir { continue }
+        if !e.name.starts_with(prefix) || !e.name.ends_with(suffix) { continue }
+        mut skip = false
+        for ex in exclude {
+            if e.name.contains(ex) { skip = true; break }
+        }
+        if !skip { out.push(f"compiler/{e.name}") }
+    }
+    Ok(out)
+}
+
+fn push_all(mut dst: List<String>, src: [String]) { for x in src { dst.push(x) } }
+
+fn build_custom(root: str, out: str, files: [String], extra: str = "") -> bool ! Error {
+    let rush = path.join(root, "build/rush")
+    mut margs: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "custom", out]
+    if !extra.is_empty() { margs.push("--extra"); margs.push(extra) }
+    margs.push("--")
+    for f in files { margs.push(f) }
+    let mr = proc.run(rush, margs, dir: root, check: false)?
+    if mr.status != 0 {
+        eprint(mr.stdout + mr.stderr, end: "")
+        print(f"mcp: {out} does not build")
+        return Ok(false)
+    }
+    Ok(true)
+}
+
+fn run_say(root: str, prog: str, args: [str]) -> bool ! Error {
+    let r = proc.run(prog, args, dir: root, check: false)?
+    if !r.stdout.is_empty() { print(r.stdout, end: "") }
+    if !r.stderr.is_empty() { eprint(r.stderr, end: "") }
+    if r.status != 0 {
+        print(f"mcp: failed: {prog} {args.join(" ")}")
+        return Ok(false)
+    }
+    Ok(true)
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    fs.create_dir(path.join(root, "build"))?
+    let all = ["parts", "talk", "cells", "work", "pages", "rights", "attack", "net", "forged", "limits", "memory", "places", "kill", "outer", "imports", "fuzz", "speed"]
+    let args = env.args()
+    mut want = Set<String>()
+    if args.is_empty() {
+        for a in all { want.insert(a) }
+    } else {
+        for a in args { want.insert(a) }
+    }
+
+    let c = "compiler"
+    let t = "tests/mcp"
+    mut bad = 0
+    if want.contains("parts") {
+        if !build_custom(root, "build/jsontest", [f"{c}/base.r", f"{c}/ast.r", f"{c}/json.r", f"{t}/jsontest.r"])? { bad += 1 }
+        if !build_custom(root, "build/schematest", [f"{c}/base.r", f"{c}/ast.r", f"{c}/json.r", f"{c}/schema.r", f"{t}/schematest.r"])? { bad += 1 }
+        if !build_custom(root, "build/rightstest", [f"{c}/base.r", f"{c}/ast.r", f"{c}/json.r", f"{c}/schema.r", f"{c}/rights.r", f"{t}/rightstest.r"])? { bad += 1 }
+        if !build_custom(root, "build/storetest", [f"{c}/base.r", f"{c}/ast.r", f"{c}/store.r", f"{t}/storetest.r"])? { bad += 1 }
+        if !build_custom(root, "build/proctest", [f"{c}/base.r", f"{c}/ast.r", f"{c}/host1.r", f"{c}/proc.r", f"{t}/proctest.r"])? { bad += 1 }
+        if !run_say(root, rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", f"{t}/json_check.rush", "build"])? { bad += 1 }
+        if !run_say(root, rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", f"{t}/schema_check.rush", "build", "agent/tools.json"])? { bad += 1 }
+        for b in ["build/rightstest", "build/rightstest.dbg"] {
+            if !run_say(root, rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", f"{t}/rights_check.rush", b])? { bad += 1 }
+        }
+        for b in ["build/storetest", "build/storetest.dbg", "build/proctest", "build/proctest.dbg"] {
+            let r = proc.run(path.join(root, b), [], dir: root, check: false)?
+            let txt = r.stdout + r.stderr
+            fs.write_text(path.join(root, "build/part.txt"), txt)?
+            mut not_ok = txt.is_empty()
+            for l in txt.split('\n') {
+                if !l.is_empty() && !l.starts_with("ok ") { not_ok = true; break }
+            }
+            if r.status != 0 || not_ok {
+                print(f"{b}: status {r.status}")
+                bad += 1
+            }
+        }
+    }
+
+    let made = bad
+    let allow: List<str> = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env"]
+    for target in ["runtime", "library", "snap", "front-copy"] {
+        mut ma = List<str>()
+        for a in allow { ma.push(a) }
+        ma.push("tools/make.rush")
+        ma.push(target)
+        _ = proc.run(rush, ma, dir: root, check: false)?
+    }
+    _ = proc.run("clang", ["-arch", "arm64", "-c", "tools/cell_arm64.S", "-o", "build/cell.o"], dir: root, check: false)?
+
+    mut extra = List<String>()
+    for e in fs.read_dir(path.join(root, "build/runtime"))? {
+        if !e.is_dir && e.name.ends_with(".o") { extra.push(f"build/runtime/{e.name}") }
+    }
+    extra.sort()
+    extra.push("build/inside.o")
+    extra.push("build/library.o")
+    extra.push("build/cell.o")
+
+    mut whole: List<String> = [
+        f"{c}/base.r", f"{c}/host1.r",
+        f"{c}/ast.r", f"{c}/types.r", f"{c}/prog.r", f"{c}/tokens.r", f"{c}/decfloat.r",
+        f"{c}/json.r", f"{c}/diag.r", f"{c}/format.r", f"{c}/format_expr.r", f"{c}/format_type.r",
+        f"{c}/format_item.r", f"{c}/lex.r", f"{c}/words.r", f"{c}/foreign.r", f"{c}/foreign_expr.r",
+        f"{c}/foreign_text.r", f"{c}/foreign_item.r", f"{c}/scan.r", f"{c}/parse.r", f"{c}/parse_type.r",
+        f"{c}/parse_expr.r", f"{c}/parse_stmt.r", f"{c}/parse_item.r",
+    ]
+    mut dci = List<String>()
+    dci.push(f"{c}/decl.r")
+    push_all(mut dci, c_glob(root, "decl_", ".r", ["decltest", "declfuzz"])?)
+    dci.push(f"{c}/infer.r")
+    push_all(mut dci, c_glob(root, "check", ".r", ["checktest", "decltest", "declfuzz"])?)
+    dci.sort()
+    push_all(mut whole, dci)
+    for x in [
+        f"{c}/accum.r", f"{c}/secret.r", f"{c}/record.r",
+        f"{c}/rir.r", f"{c}/rirtext.r", f"{c}/cfg.r",
+        f"{c}/mt.r", f"{c}/mtrir.r", f"{c}/flowset.r", f"{c}/flowrule.r", f"{c}/flowhome.r",
+        f"{c}/flowexcl.r", f"{c}/flow.r", f"{c}/flowsay.r", f"{c}/mttext.r", f"{c}/flowshow.r",
+    ] { whole.push(x) }
+    mut pv = List<String>()
+    push_all(mut pv, c_glob(root, "oblig", ".r", ["provetest"])?)
+    push_all(mut pv, c_glob(root, "prove", ".r", ["provetest"])?)
+    pv.sort()
+    push_all(mut whole, pv)
+    whole.push(f"{c}/cert.r")
+    whole.push(f"{c}/low.r")
+    whole.push(f"{c}/lay.r")
+    push_all(mut whole, c_glob(root, "low_")?)
+    push_all(mut whole, c_glob(root, "consts")?)
+    whole.push(f"{c}/lower.r")
+    push_all(mut whole, c_glob(root, "opt")?)
+    for x in [f"{c}/loops.r", f"{c}/loop_facts.r", f"{c}/vec_code.r", f"{c}/vec_loop.r", f"{c}/vec_lanes.r", f"{c}/vec_watch.r", f"{c}/obj.r"] { whole.push(x) }
+    push_all(mut whole, c_glob(root, "a64", ".r", ["a64load"])?)
+    for x in [f"{c}/image.r", f"{c}/macho.r", f"{c}/elf.r", f"{c}/elf_names.r", f"{c}/interp.r", f"{c}/back.r", f"{c}/snap.r", "build/snap_tables.r", f"{c}/job.r"] { whole.push(x) }
+    for x in [
+        f"{c}/proc.r", f"{c}/store.r", f"{c}/schema.r", f"{c}/rights.r", f"{c}/toml.r", f"{c}/gen.r",
+        f"{c}/rpc.r", f"{c}/pool.r", f"{c}/files.r", f"{c}/runs.r", f"{c}/answer.r", f"{c}/door.r",
+        f"{c}/help.r", f"{c}/import.r", f"{c}/edit.r", f"{c}/dev.r", f"{c}/config.r", f"{c}/home.r",
+        f"{c}/mcp.r", f"{c}/serve.r", f"{c}/known.r", f"{c}/service.r", f"{c}/whole.r", f"{c}/vars.r",
+        "build/front_copy.r", f"{c}/warm.r", f"{c}/proofs.r", f"{c}/measure.r", f"{c}/change.r",
+        f"{c}/play.r", f"{c}/playrun.r", f"{c}/worker.r", f"{c}/mcpmain.r",
+        f"{t}/probe.r", f"{c}/mcpalone.r",
+    ] { whole.push(x) }
+
+    if !build_custom(root, "build/mcptest", whole, extra.join(" "))? { bad += 1 }
+    if made != bad {
+        print(f"mcp: {bad} failures")
+        exit(1)
+    }
+    for p in all {
+        if p == "parts" || !want.contains(p) { continue }
+        let sp = f"{t}/{p}.rush"
+        if fs.is_file(path.join(root, sp)) {
+            if !run_say(root, rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "--allow", "net", "--allow", "listen", sp, "build/mcptest"])? { bad += 1 }
+        }
+    }
+    if bad == 0 {
+        mut shown = List<String>()
+        if args.is_empty() {
+            for a in all { shown.push(a) }
+        } else {
+            for a in args { shown.push(a) }
+        }
+        print(f"mcp: ok ({shown.join(" ")})")
+    } else {
+        print(f"mcp: {bad} failures")
+        exit(1)
+    }
+}

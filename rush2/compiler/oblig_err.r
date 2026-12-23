@@ -156,6 +156,87 @@ fn er_open(mut f: Front, mut o: Ob, n: int, k: int, g: int) {
     say(f, " ")
     er_words(f, o, n, k, g)
     er_facts(f, o, d, g, false)
+    if g >= 0 && g < o.go.at.n {
+        mut hint = bytes_new(128)
+        let hkind = er_hint(f, o, g, hint)
+        if hkind > 0 {
+            let at = f.ast.at.d[o.go.pos.d[g]]
+            why(f, d, at)
+            say(f, if hkind == 1 { "try: requires " } else { "try: invariant " })
+            put_slice(f.dg.text, hint.d, 0, hint.n)
+        }
+    }
+}
+
+// Push term t into keep if it is an X_VAR and not already present
+fn er_keep_var(o: Ob, mut keep: Ints, t: int) {
+    if t <= 0 || t >= o.p.t.k.n { return }
+    if o.p.t.k.d[t] != X_VAR() { return }
+    for i in irange(0, keep.n) { if keep.d[i] == t { return } }
+    ints_push(keep, t)
+}
+
+// Project the missing condition onto entry parameters (1 = requires) or loop head vars (2 = invariant). 0 = none.
+fn er_hint(mut f: Front, mut o: Ob, g: int, mut out: Bytes) -> int {
+    out.n = 0
+    if g < 0 || g >= o.go.at.n || o.sm.lean != 0 || o.x.top <= 0 { return 0 }
+    let gk = o.go.k.d[g]
+    if gk == GO_DEC() || gk == GO_WORD() || gk == GO_CALM() { return 0 }
+    if f.de.kind.d[o.x.top] != D_FN() { return 0 }
+    let part = er_part(o, g)
+    if part <= 0 || part >= o.p.t.k.n { return 0 }
+    let saved_here = o.p.fc.here
+    let saved_olds = o.sm.olds
+    let saved_on = o.p.ce.past.on
+    o.p.ce.past.on = false
+    mut keep = ints_new(16)
+    let np = info(f, o.x.top, I_NPAR())
+    for i in irange(0, np) {
+        if i < o.ent.n {
+            let v = o.ent.d[i]
+            if v > 0 && v < o.v.ty.n {
+                let sh = ob_shape(f, o, o.v.ty.d[v])
+                if sh == SH_INT() { er_keep_var(o, keep, ob_term(f, o, v)) }
+                else if sh == SH_RUN() { er_keep_var(o, keep, ob_len(f, o, v)) }
+            }
+        }
+    }
+    mut kind = 0
+    mut loop_id = 0 - 1
+    mut c = o.go.at.d[g]
+    while c > 0 {
+        if o.fc.f.d[c] < 0 { loop_id = 0 - 1 - o.fc.f.d[c] ; break }
+        c = o.fc.up.d[c]
+    }
+    if keep.n > 0 && loop_id < 0 {
+        ob_goto(o, o.go.at.d[g])
+        let h = pv_project(o.p, part, keep, 3000)
+        if h != 0 && h != f_true(o.p) && h != f_false(o.p) {
+            o.sm.olds = 0
+            let names = obs_names(f, o, false)
+            er_put(out, o, h, names)
+            if out.n > 0 && out.n <= 120 && er_plain(out) { kind = 1 } else { out.n = 0 }
+        }
+    }
+    if kind == 0 && loop_id > 0 && loop_id < o.p.fc.hd.vat.n {
+        let vat = o.p.fc.hd.vat.d[loop_id]
+        let vn = o.p.fc.hd.vn.d[loop_id]
+        for j in irange(0, vn) { er_keep_var(o, keep, o.p.fc.hd.vars.d[vat + j]) }
+        if keep.n > 0 {
+            ob_goto(o, o.go.at.d[g])
+            let h2 = pv_project(o.p, part, keep, 3000)
+            if h2 != 0 && h2 != f_true(o.p) && h2 != f_false(o.p) {
+                o.sm.olds = 0
+                let names2 = obs_names(f, o, false)
+                er_put(out, o, h2, names2)
+                if out.n > 0 && out.n <= 120 && er_plain(out) { kind = 2 } else { out.n = 0 }
+            }
+        }
+    }
+    o.p.ce.past.on = saved_on
+    o.sm.olds = saved_olds
+    o.p.fc.here = saved_here
+    return kind
 }
 
 // ---- what is known at the place of a goal -------------------------------------------------------------------------------------------------

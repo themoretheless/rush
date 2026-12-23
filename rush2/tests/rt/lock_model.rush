@@ -1,0 +1,356 @@
+//! Every order of steps of the lock in runtime/arm64/lock.S, for a few threads.
+//!
+//!   tests/rt/lock_model.rush               about a second
+//!   tests/rt/lock_model.rush wwrr 3wwr     w writes, r reads, f writes and fails, s resets;
+//!                                          3 = each of them three times
+
+const WRITER = 1 << 31
+const WRITERS = 1 << 30
+const READERS = 1 << 29
+const FAILED = 1 << 28
+const COUNT = (1 << 28) - 1
+const WORDS = 16
+
+struct Th {
+    kind: u8,
+    place: int,
+    a: int,
+    b: int,
+    rounds: int,
+}
+
+struct State {
+    threads: List<Th>,
+    lock: int,
+    notify: int,
+    phase: int,
+}
+
+// Place IDs (avoids string comparisons in the tight BFS loop)
+const P_DONE = 0
+const P_FAST = 1
+const P_INSIDE = 2
+const P_W_LOOP = 3
+const P_W_WAIT = 4
+const P_W_CHECK = 5
+const P_W_SLEEP = 6
+const P_W_ASLEEP = 7
+const P_W_WOKEN = 8
+const P_R_LOOP = 9
+const P_R_WAIT = 10
+const P_R_CHECK = 11
+const P_R_SLEEP = 12
+const P_R_ASLEEP = 13
+const P_R_WOKEN = 14
+const P_HAND = 15
+const P_HAND_READERS = 16
+const P_WAKE_READERS = 17
+const P_HAND_WRITER = 18
+const P_WAKE_WRITER = 19
+const P_FAIL_1 = 20
+const P_FAIL_2 = 21
+const P_FAIL_3 = 22
+const P_FAIL_4 = 23
+
+fn place_name(p: int) -> str {
+    match p {
+        P_DONE => "done"
+        P_FAST => "fast"
+        P_INSIDE => "inside"
+        P_W_LOOP => "w_loop"
+        P_W_WAIT => "w_wait"
+        P_W_CHECK => "w_check"
+        P_W_SLEEP => "w_sleep"
+        P_W_ASLEEP => "w_asleep"
+        P_W_WOKEN => "w_woken"
+        P_R_LOOP => "r_loop"
+        P_R_WAIT => "r_wait"
+        P_R_CHECK => "r_check"
+        P_R_SLEEP => "r_sleep"
+        P_R_ASLEEP => "r_asleep"
+        P_R_WOKEN => "r_woken"
+        P_HAND => "hand"
+        P_HAND_READERS => "hand_readers"
+        P_WAKE_READERS => "wake_readers"
+        P_HAND_WRITER => "hand_writer"
+        P_WAKE_WRITER => "wake_writer"
+        P_FAIL_1 => "fail_1"
+        P_FAIL_2 => "fail_2"
+        P_FAIL_3 => "fail_3"
+        P_FAIL_4 => "fail_4"
+        _ => "?"
+    }
+}
+
+fn held(lock: int) -> int { lock & (WRITER | COUNT) }
+
+fn state_key(s: State) -> List<int> {
+    mut k = List<int>()
+    k.push(s.lock)
+    k.push(s.notify)
+    k.push(s.phase)
+    for t in s.threads {
+        k.push(int(t.kind))
+        k.push(t.place)
+        k.push(t.a)
+        k.push(t.b)
+        k.push(t.rounds)
+    }
+    k
+}
+
+fn go_state(
+    threads: [Th], i: int, place: int, a: int, b: int,
+    lock: int, notify: int, phase: int, woken: [int],
+) -> State {
+    mut ts = threads.copy()
+    let t = ts[i]
+    let again = place == P_DONE && t.rounds > 1
+    let dec = if place == P_DONE { 1 } else { 0 }
+    ts[i] = Th(
+        kind: t.kind,
+        place: if again { P_FAST } else { place },
+        a: a, b: b, rounds: t.rounds - dec,
+    )
+    for k in woken {
+        let tk = ts[k]
+        ts[k] = Th(
+            kind: tk.kind,
+            place: if tk.place == P_W_ASLEEP { P_W_WOKEN } else { P_R_WOKEN },
+            a: tk.a, b: tk.b, rounds: tk.rounds,
+        )
+    }
+    State(threads: ts, lock: lock, notify: notify, phase: phase)
+}
+
+fn sleepers(threads: [Th], name: int) -> List<int> {
+    mut out = List<int>()
+    for (k, t) in threads.enumerate() {
+        if t.place == name { out.push(k) }
+    }
+    out
+}
+
+fn steps(s: State, i: int) -> List<State> {
+    let threads = s.threads
+    let lock = s.lock
+    let notify = s.notify
+    let phase = s.phase
+    let t = threads[i]
+    let kind = t.kind
+    let place = t.place
+    let a = t.a
+    let b = t.b
+    let reads = kind == 'r'
+    mut out = List<State>()
+    let none: List<int> = []
+
+    match place {
+        P_FAST => {
+            if reads {
+                if (lock & (WRITER | WRITERS | READERS | FAILED)) == 0 {
+                    out.push(go_state(threads, i, P_INSIDE, 0, 0, lock + 1, notify, phase, none))
+                } else {
+                    out.push(go_state(threads, i, P_R_LOOP, 0, 0, lock, notify, phase, none))
+                }
+            } else if lock == 0 {
+                out.push(go_state(threads, i, P_INSIDE, 0, 0, WRITER, notify, phase, none))
+            } else {
+                out.push(go_state(threads, i, P_W_LOOP, 0, 0, lock, notify, phase, none))
+            }
+        }
+        P_W_LOOP => {
+            if (lock & FAILED) != 0 && kind != 's' {
+                out.push(go_state(threads, i, P_DONE, 0, 0, lock, notify, phase, none))
+            } else if held(lock) == 0 {
+                out.push(go_state(threads, i, P_INSIDE, 0, 0, lock | WRITER | a, notify, phase, none))
+            } else if (lock & COUNT) != 0 && (lock & WRITERS) == 0 {
+                out.push(go_state(threads, i, P_W_LOOP, a, 0, lock | WRITERS, notify, phase, none))
+            } else {
+                out.push(go_state(threads, i, P_W_WAIT, a, 0, lock | WRITERS, notify, phase, none))
+            }
+        }
+        P_W_WAIT => out.push(go_state(threads, i, P_W_CHECK, a, notify, lock, notify, phase, none))
+        P_W_CHECK => {
+            if (lock & WRITERS) == 0 || held(lock) == 0 {
+                out.push(go_state(threads, i, P_W_LOOP, a, 0, lock, notify, phase, none))
+            } else {
+                out.push(go_state(threads, i, P_W_SLEEP, a, b, lock, notify, phase, none))
+            }
+        }
+        P_W_SLEEP => {
+            let np = if notify == b { P_W_ASLEEP } else { P_W_WOKEN }
+            out.push(go_state(threads, i, np, a, b, lock, notify, phase, none))
+        }
+        P_W_WOKEN => out.push(go_state(threads, i, P_W_LOOP, WRITERS, 0, lock, notify, phase, none))
+        P_R_LOOP => {
+            if (lock & FAILED) != 0 {
+                out.push(go_state(threads, i, P_DONE, 0, 0, lock, notify, phase, none))
+            } else if (lock & WRITER) == 0 && (a != 0 || (lock & (WRITERS | READERS)) == 0) {
+                out.push(go_state(threads, i, P_INSIDE, 0, 0, lock + 1, notify, phase, none))
+            } else {
+                out.push(go_state(threads, i, P_R_WAIT, a, 0, lock | READERS, notify, phase, none))
+            }
+        }
+        P_R_WAIT => out.push(go_state(threads, i, P_R_CHECK, a, phase, lock, notify, phase, none))
+        P_R_CHECK => {
+            if (lock & READERS) == 0 {
+                out.push(go_state(threads, i, P_R_LOOP, a, 0, lock, notify, phase, none))
+            } else {
+                out.push(go_state(threads, i, P_R_SLEEP, a, b, lock, notify, phase, none))
+            }
+        }
+        P_R_SLEEP => {
+            let np = if phase == b { P_R_ASLEEP } else { P_R_WOKEN }
+            out.push(go_state(threads, i, np, a, b, lock, notify, phase, none))
+        }
+        P_R_WOKEN => out.push(go_state(threads, i, P_R_LOOP, 1, 0, lock, notify, phase, none))
+        P_INSIDE => {
+            if reads {
+                let left = lock - 1
+                if (left & COUNT) == 0 && (left & (WRITERS | READERS)) != 0 {
+                    out.push(go_state(threads, i, P_HAND, 0, 0, left, notify, phase, none))
+                } else {
+                    out.push(go_state(threads, i, P_DONE, 0, 0, left, notify, phase, none))
+                }
+            } else if kind == 'f' {
+                out.push(go_state(threads, i, P_FAIL_1, 0, 0, FAILED, notify, phase, none))
+            } else {
+                let rest = lock & ~WRITER & ~FAILED
+                if rest != 0 {
+                    out.push(go_state(threads, i, P_HAND, 1, 0, rest, notify, phase, none))
+                } else {
+                    out.push(go_state(threads, i, P_DONE, 0, 0, rest, notify, phase, none))
+                }
+            }
+        }
+        P_HAND => {
+            if held(lock) != 0 || (lock & (WRITERS | READERS)) == 0 {
+                out.push(go_state(threads, i, P_DONE, 0, 0, lock, notify, phase, none))
+            } else if (lock & READERS) != 0 && (a != 0 || (lock & WRITERS) == 0) {
+                out.push(go_state(threads, i, P_HAND_READERS, 0, 0, lock & ~READERS, notify, phase, none))
+            } else {
+                out.push(go_state(threads, i, P_HAND_WRITER, 0, 0, (lock & ~WRITERS) | READERS, notify, phase, none))
+            }
+        }
+        P_HAND_READERS => out.push(go_state(threads, i, P_WAKE_READERS, 0, 0, lock, notify, (phase + 1) % WORDS, none))
+        P_WAKE_READERS => {
+            let asleep = sleepers(threads, P_R_ASLEEP)
+            if !asleep.is_empty() {
+                out.push(go_state(threads, i, P_DONE, 0, 0, lock, notify, phase, asleep))
+            } else {
+                out.push(go_state(threads, i, P_HAND, 0, 0, lock, notify, phase, none))
+            }
+        }
+        P_HAND_WRITER => out.push(go_state(threads, i, P_WAKE_WRITER, 0, 0, lock, (notify + 1) % WORDS, phase, none))
+        P_WAKE_WRITER => {
+            let asleep = sleepers(threads, P_W_ASLEEP)
+            if asleep.is_empty() {
+                out.push(go_state(threads, i, P_HAND, 1, 0, lock, notify, phase, none))
+            } else {
+                for k in asleep {
+                    out.push(go_state(threads, i, P_DONE, 0, 0, lock, notify, phase, [k]))
+                }
+            }
+        }
+        P_FAIL_1 => out.push(go_state(threads, i, P_FAIL_2, 0, 0, lock, (notify + 1) % WORDS, phase, none))
+        P_FAIL_2 => out.push(go_state(threads, i, P_FAIL_3, 0, 0, lock, notify, phase, sleepers(threads, P_W_ASLEEP)))
+        P_FAIL_3 => out.push(go_state(threads, i, P_FAIL_4, 0, 0, lock, notify, (phase + 1) % WORDS, none))
+        P_FAIL_4 => out.push(go_state(threads, i, P_DONE, 0, 0, lock, notify, phase, sleepers(threads, P_R_ASLEEP)))
+        _ => {}
+    }
+    out
+}
+
+fn check_kinds(kinds: str) -> bool {
+    let b = kinds.bytes()
+    mut rounds = 1
+    mut start = 0
+    if !b.is_empty() && b[0] >= '0' && b[0] <= '9' {
+        rounds = int(b[0] - '0')
+        start = 1
+    }
+    mut init = List<Th>()
+    for i in start..b.len() {
+        let ch = b[i]
+        if ch < '0' || ch > '9' {
+            init.push(Th(kind: ch, place: P_FAST, a: 0, b: 0, rounds: rounds))
+        }
+    }
+    let first = State(threads: init, lock: 0, notify: 0, phase: 0)
+    mut states = List<State>()
+    mut parents = List<int>()
+    mut seen = Map<List<int>, int>()
+    states.push(first)
+    parents.push(-1)
+    seen[state_key(first)] = 0
+    mut work: List<int> = [0]
+
+    while !work.is_empty() {
+        let idx = work.pop() ?? break
+        let st = states[idx]
+        mut inside_count = 0
+        mut non_reader = false
+        for t in st.threads {
+            if t.place == P_INSIDE {
+                inside_count += 1
+                if t.kind != 'r' { non_reader = true }
+            }
+        }
+        mut wrong = inside_count > 1 && non_reader
+        mut nexts = List<State>()
+        for i in 0..st.threads.len() {
+            for n in steps(st, i) { nexts.push(n) }
+        }
+        mut any_not_done = false
+        for t in st.threads {
+            if t.place != P_DONE { any_not_done = true; break }
+        }
+        let stuck = nexts.is_empty() && any_not_done
+        if nexts.is_empty() && !stuck && held(st.lock) != 0 { wrong = true }
+        if wrong || stuck {
+            print(if wrong { "two inside" } else { "nobody can go on" })
+            mut way = List<int>()
+            mut cur = idx
+            while cur >= 0 {
+                way.push(cur)
+                cur = parents[cur]
+            }
+            for wi in (0..way.len()).rev() {
+                let s = states[way[wi]]
+                mut parts = List<String>()
+                for t in s.threads {
+                    parts.push(f"{str.from_utf8_lossy([t.kind])}:{place_name(t.place)}({t.a:x},{t.b:x})")
+                }
+                print(f" {s.lock:08x} {s.notify} {s.phase}  {parts.join(" ")}")
+            }
+            return false
+        }
+        for n in nexts {
+            let k = state_key(n)
+            if !seen.contains(k) {
+                let ni = states.len()
+                seen[k] = ni
+                states.push(n)
+                parents.push(idx)
+                work.push(ni)
+            }
+        }
+    }
+    print(f"{kinds:<8} {states.len():>8} states, all well")
+    true
+}
+
+fn main() {
+    let args = env.args()
+    let list: List<str> = if args.is_empty() {
+        ["wwr", "wrr", "www", "fwr", "fsr", "fsw", "3wr", "3ww"]
+    } else {
+        args.map(|a| a).collect()
+    }
+    mut good = true
+    for k in list {
+        if !check_kinds(k) { good = false }
+    }
+    if !good { exit(1) }
+}

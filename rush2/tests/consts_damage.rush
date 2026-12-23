@@ -1,0 +1,192 @@
+//! consts_damage.rush COMPILER N SEED LIB... -- FILES: compiles damaged versions of the programs in FILES.
+//! The compiler may refuse them, but it must end by itself with status 0 or 1 in time.
+
+struct DamRng {
+    state: u64,
+}
+
+impl DamRng {
+    fn new(seed: int) -> DamRng {
+        mut s = u64.wrapping(seed) +% 0x9e3779b97f4a7c15
+        s = (s ^ (s >> 30)) *% 0xbf58476d1ce4e5b9
+        s = (s ^ (s >> 27)) *% 0x94d049bb133111eb
+        DamRng(state: s ^ (s >> 31))
+    }
+
+    fn next_u64(mut self) -> u64 {
+        self.state = self.state +% 0x9e3779b97f4a7c15
+        mut z = self.state
+        z = (z ^ (z >> 30)) *% 0xbf58476d1ce4e5b9
+        z = (z ^ (z >> 27)) *% 0x94d049bb133111eb
+        z ^ (z >> 31)
+    }
+
+    fn randrange(mut self, n: int) -> int {
+        if n <= 1 { return 0 }
+        int(self.next_u64() % u64(n))
+    }
+
+    fn pick(mut self, xs: [String]) -> String {
+        xs[self.randrange(xs.len())]
+    }
+}
+
+fn is_ws(s: str) -> bool {
+    if s.is_empty() { return true }
+    for b in s.bytes() {
+        if b != ' ' && b != '\t' && b != '\n' && b != '\r' { return false }
+    }
+    true
+}
+
+fn is_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for b in s.bytes() {
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+fn make_damaged(rng: DamRng, words: [List<String>], pool: [String], big: [str]) -> (String, DamRng) {
+    mut rng = rng
+    let pick_i = rng.randrange(words.len())
+    mut w = List<String>()
+    for tok in words[pick_i] { w.push(tok) }
+    let choices = [1, 1, 1, 2, 3]
+    let edits = choices[rng.randrange(choices.len())]
+    for _ in 0..edits {
+        if w.is_empty() { w.push("fn") }
+        let i = rng.randrange(w.len())
+        let k = rng.randrange(5)
+        if k == 0 {
+            _ = w.remove(i)
+        } else if k == 1 {
+            w[i] = rng.pick(pool)
+        } else if k == 2 {
+            w.insert(i, rng.pick(pool))
+        } else if k == 3 {
+            mut nums = List<int>()
+            for j in 0..w.len() {
+                if is_digits(w[j]) { nums.push(j) }
+            }
+            if !nums.is_empty() {
+                let idx = nums[rng.randrange(nums.len())]
+                w[idx] = big[rng.randrange(big.len())]
+            }
+        } else {
+            let j = rng.randrange(w.len())
+            let tmp = w[i]
+            w[i] = w[j]
+            w[j] = tmp
+        }
+        if w.is_empty() { w.push("fn") }
+    }
+    (w.join(""), rng)
+}
+
+fn run_one(cc: str, lib: [String], tmp: str, idx: int, text: str) -> (String, String) ! Error {
+    let p = path.join(tmp, f"d{idx}.rush")
+    fs.write_text(p, text)?
+    mut args = List<str>()
+    for l in lib { args.push(l) }
+    args.push(p)
+    match proc.run(cc, args, timeout: Duration.from_secs(60), check: false) {
+        Ok(r) => {
+            if r.status == 0 || r.status == 1 {
+                _ = fs.remove(p)
+                return Ok((if r.status == 0 { "taken" } else { "refused" }, p))
+            }
+            let out = r.stdout + r.stderr
+            mut line = ""
+            for l in out.split('\n') {
+                if l.contains("E0900") || l.contains("ERROR") || l.contains("runtime error") {
+                    line = if l.len() > 150 { l[..150] } else { l }
+                    break
+                }
+            }
+            Ok((f"status {r.status} {line}", p))
+        }
+        Err(_) => Ok(("late", p))
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 4 {
+        eprint("usage: consts_damage.rush COMPILER N SEED LIB... -- FILES")
+        exit(2)
+    }
+    let cc = args[0]
+    let n = int.parse(args[1])?
+    let seed = int.parse(args[2])?
+    mut cut = -1
+    for i in 3..args.len() {
+        if args[i] == "--" { cut = i; break }
+    }
+    if cut < 0 {
+        eprint("consts_damage.rush: missing -- separator")
+        exit(2)
+    }
+    mut lib = List<String>()
+    for i in 3..cut { lib.push(args[i]) }
+    mut files = List<String>()
+    for i in (cut + 1)..args.len() { files.push(args[i]) }
+
+    let tok_re = Regex.new("\\w+|\"[^\"\\n]*\"|[^\\w\\s]|\\s+")?
+    mut words = List<List<String>>()
+    mut pool = List<String>()
+    for f in files {
+        let text = fs.read_text(f)?
+        mut ws = List<String>()
+        for m in tok_re.find_all(text) {
+            ws.push(m.text)
+            if !is_ws(m.text) { pool.push(m.text) }
+        }
+        words.push(ws)
+    }
+    let big: [str] = ["0", "-1", "9223372036854775807", "-9223372036854775808", "255", "65536", "1000000000000"]
+    mut rng = DamRng.new(seed)
+    mut texts = List<String>()
+    for _ in 0..n {
+        let (t, next_rng) = make_damaged(rng, words, pool, big)
+        rng = next_rng
+        texts.push(t)
+    }
+    let tmp = fs.temp_dir()?
+    mut count = Map<String, int>()
+    mut sample = Map<String, String>()
+    mut pos = 0
+    while pos < n {
+        let end = (pos + 2).min(n)
+        mut tasks = List<Task<(String, String) ! Error>>()
+        for i in pos..end {
+            let c_bin = cc
+            let l_ref = lib
+            let tdir = tmp
+            let txt = texts[i]
+            tasks.push(spawn run_one(c_bin, l_ref, tdir, i, txt))
+        }
+        for t in tasks {
+            let (what, p) = t.join()?
+            if !count.contains(what) {
+                count[what] = 0
+                sample[what] = p
+            }
+            count[what] = (count.get(what) ?? 0) + 1
+        }
+        pos = end
+    }
+    mut keys = List<String>()
+    for (k, _) in count { keys.push(k) }
+    keys.sort()
+    mut bad = 0
+    for what in keys {
+        let k = count.get(what) ?? 0
+        let ok = what == "taken" || what == "refused"
+        let tail = if ok { "" } else { f"   {sample.get(what) ?? ""}" }
+        print(f"{k:>5} {what}{tail}")
+        if !ok { bad += k }
+    }
+    _ = fs.remove(tmp, all: true)
+    if bad > 0 { exit(1) }
+}

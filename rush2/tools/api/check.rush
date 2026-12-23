@@ -1,0 +1,4851 @@
+//! Checks tests/programs against the declarations in spec/api: every name, named argument, missing argument, `mut` mark and type.
+//! Parser for Rush 2, written from spec/01-syntax.md (sections 1.1 and 1.2).
+//! Where a program leaves the literal grammar, the parser records an event and goes on, so one run lists everything.
+//! Events: (line, key, text). Keys starting with G are places where the grammar of 1.2 has no rule for what was written.
+//! Uses flat arena storage (integer indices) so AST handles are 8 bytes and free of recursive value cycles.
+
+struct Event {
+    line: int
+    key: String
+    text: String
+}
+
+struct FPart {
+    is_expr: bool
+    text: String       // when !is_expr
+    expr_id: int       // index into Ast.exprs when is_expr
+    spec: String
+    echo: String
+    has_echo: bool
+}
+
+struct Tok {
+    k: String          // kw, name, op, int, float, str, bytes, char, fstr, eof
+    t: String
+    sv: String
+    iv: int
+    fv: f64
+    fparts: List<FPart>
+    line: int
+    col: int
+    nl: bool
+}
+
+// ---- Flat Arena AST ----
+
+struct TyArg {
+    k: int             // 0 = type (id), 1 = dims, 2 = int lit (iv)
+    id: int
+    dims: List<String>
+    iv: int
+}
+
+struct Ty {
+    k: String          // ty, opt, res, unit, run, tupt, mutt, dynt, fnt
+    line: int
+    name: String
+    args: List<TyArg>
+    a: int             // -1 if none
+    e: int             // -1 if none
+    items: List<int>
+    ret: int           // -1 if none
+    has_n: bool
+}
+
+struct Pat {
+    k: String          // pwild, pbind, ptuple, prun, prest, plit, prange, pctor, por
+    line: int
+    name: String
+    mut_flag: bool
+    path: List<String>
+    items: List<int>
+    citems: List<(String, int)>
+    rest: bool
+    lit: List<int>     // expr ids
+    incl: bool
+}
+
+struct Arg {
+    name: String       // "" positional, ".." spread, else named
+    val: int           // expr id
+}
+
+struct CondPart {
+    is_let: bool
+    pat: int           // -1 if !is_let
+    val: int           // expr id
+}
+
+struct MatchArm {
+    pat: int           // pat id
+    guard: int         // expr id or -1
+    body: int          // expr id
+    line: int
+}
+
+struct Expr {
+    k: String
+    line: int
+    op: String
+    sv: String
+    iv: int
+    fv: f64
+    bv: bool
+    name: String
+    fparts: List<FPart>
+    children: List<int>       // expr ids
+    args: List<Arg>
+    map_items: List<(int, int)>
+    ty: int                   // ty id or -1
+    targs: List<TyArg>
+    cond: List<CondPart>
+    arms: List<MatchArm>
+    stmts: List<int>          // stmt ids
+    has_val: bool             // block tail expr = children[0]
+    pat: int                  // pat id or -1
+    cparams: List<(int, int)> // (pat_id, ty_id or -1)
+    has_lo: bool
+    has_hi: bool
+    incl: bool
+    label: String
+    has_else: bool
+}
+
+struct Stmt {
+    k: String
+    line: int
+    mut_flag: bool
+    pat: int           // -1 if none
+    ty: int            // -1 if none
+    val: int           // expr id or -1
+    val2: int          // expr id or -1
+    op: String
+    body: int          // expr id or -1
+    els: int           // expr id or -1
+    cond: List<CondPart>
+    name: String
+    tindex: List<(String, int)>
+    label: String
+    par: bool
+}
+
+struct Param {
+    line: int
+    name: String
+    mut_flag: bool
+    ty: int            // -1 if none (self)
+    default: int       // -1 if none
+}
+
+struct Field {
+    line: int
+    name: String
+    ty: int
+    default: int       // -1 if none
+}
+
+struct GenParam {
+    name: String
+    bounds: List<int>  // ty ids
+}
+
+struct Item {
+    k: String          // fn, struct, enum, trait, impl, const, static, alias, test, bench, use
+    line: int
+    name: String
+    gens: List<GenParam>
+    gd: Map<String, int>
+    params: List<Param>
+    ret: int           // -1 if none
+    body: int          // -1 if none
+    fields: List<Field>
+    variants: List<(String, List<(String, int)>)>
+    fns: List<int>     // item ids
+    trait_ty: int      // -1 if none
+    impl_ty: int       // -1 if none
+    alias_ty: int      // -1 if none
+    val: int           // -1 if none
+}
+
+struct Ast {
+    tys: List<Ty>
+    pats: List<Pat>
+    exprs: List<Expr>
+    stmts: List<Stmt>
+    items: List<Item>
+}
+
+impl Ast {
+    fn new() -> Ast {
+        Ast(tys: [], pats: [], exprs: [], stmts: [], items: [])
+    }
+
+    fn add_ty(mut self, k: String, line: int) -> int {
+        let id = self.tys.len()
+        self.tys.push(Ty(k: k, line: line, name: "", args: [], a: -1, e: -1, items: [], ret: -1, has_n: false))
+        id
+    }
+
+    fn add_pat(mut self, k: String, line: int) -> int {
+        let id = self.pats.len()
+        self.pats.push(Pat(k: k, line: line, name: "", mut_flag: false, path: [], items: [], citems: [], rest: false, lit: [], incl: false))
+        id
+    }
+
+    fn add_expr(mut self, k: String, line: int) -> int {
+        let id = self.exprs.len()
+        self.exprs.push(Expr(
+            k: k, line: line, op: "", sv: "", iv: 0, fv: 0.0, bv: false, name: "",
+            fparts: [], children: [], args: [], map_items: [], ty: -1, targs: [],
+            cond: [], arms: [], stmts: [], has_val: false, pat: -1, cparams: [],
+            has_lo: false, has_hi: false, incl: false, label: "", has_else: false
+        ))
+        id
+    }
+
+    fn add_stmt(mut self, k: String, line: int) -> int {
+        let id = self.stmts.len()
+        self.stmts.push(Stmt(
+            k: k, line: line, mut_flag: false, pat: -1, ty: -1, val: -1, val2: -1,
+            op: "", body: -1, els: -1, cond: [], name: "", tindex: [], label: "", par: false
+        ))
+        id
+    }
+
+    fn add_item(mut self, k: String, line: int, name: String) -> int {
+        let id = self.items.len()
+        self.items.push(Item(
+            k: k, line: line, name: name, gens: [], gd: Map<String, int>(),
+            params: [], ret: -1, body: -1, fields: [], variants: [], fns: [],
+            trait_ty: -1, impl_ty: -1, alias_ty: -1, val: -1
+        ))
+        id
+    }
+}
+
+fn mk_tok(k: String, t: String, sv: String, line: int, col: int, nl: bool) -> Tok {
+    Tok(k: k, t: t, sv: sv, iv: 0, fv: 0.0, fparts: [], line: line, col: col, nl: nl)
+}
+
+// ---- character helpers ----
+
+fn is_alpha(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+fn is_alnum(c: u8) -> bool { is_alpha(c) || is_digit(c) }
+fn is_hex(c: u8) -> bool { is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+fn is_oct(c: u8) -> bool { c >= '0' && c <= '7' }
+fn is_bin(c: u8) -> bool { c == '0' || c == '1' }
+
+fn hex_val(c: u8) -> int {
+    if c >= '0' && c <= '9' { int(c - '0') }
+    else if c >= 'a' && c <= 'f' { int(c - 'a') + 10 }
+    else { int(c - 'A') + 10 }
+}
+
+fn push_utf8(mut out: List<u8>, cp: int) {
+    if cp < 0x80 {
+        out.push(u8(cp))
+    } else if cp < 0x800 {
+        out.push(u8(0xc0 | (cp >> 6)))
+        out.push(u8(0x80 | (cp & 0x3f)))
+    } else if cp < 0x10000 {
+        out.push(u8(0xe0 | (cp >> 12)))
+        out.push(u8(0x80 | ((cp >> 6) & 0x3f)))
+        out.push(u8(0x80 | (cp & 0x3f)))
+    } else {
+        out.push(u8(0xf0 | (cp >> 18)))
+        out.push(u8(0x80 | ((cp >> 12) & 0x3f)))
+        out.push(u8(0x80 | ((cp >> 6) & 0x3f)))
+        out.push(u8(0x80 | (cp & 0x3f)))
+    }
+}
+
+fn is_hard_kw(w: str) -> bool {
+    match w {
+        "fn" | "let" | "mut" | "const" | "static" | "struct" | "enum" | "trait" | "impl"
+        | "if" | "else" | "match" | "for" | "in" | "while" | "loop" | "break" | "continue"
+        | "return" | "true" | "false" | "None" | "self" | "Self" | "pub" | "as" | "is" | "defer" => true
+        _ => false
+    }
+}
+
+fn is_op3(s: str) -> bool {
+    match s {
+        "..=" | "<<=" | ">>=" | "===" | "!==" => true
+        _ => false
+    }
+}
+
+fn is_op2(s: str) -> bool {
+    match s {
+        "->" | "=>" | "==" | "!=" | "<=" | ">=" | "&&" | "||" | "??" | ".."
+        | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^="
+        | "<<" | ">>" | "+%" | "-%" | "*%" | "+|" | "-|" | "*|" | "::" => true
+        _ => false
+    }
+}
+
+fn is_op1(c: u8) -> bool {
+    match c {
+        '+' | '-' | '*' | '/' | '%' | '<' | '>' | '=' | '!' | '~'
+        | '&' | '|' | '^' | '.' | ',' | ':' | ';' | '?' | '@'
+        | '(' | ')' | '{' | '}' | '[' | ']' => true
+        _ => false
+    }
+}
+
+fn is_cont(t: str) -> bool {
+    match t {
+        "." | "?" | "else" | "&&" | "||" | "??" | "|" | "+" | "/" | "%"
+        | "==" | "!=" | "<" | ">" | "=" | "as" | "is" | "->"
+        | "requires" | "ensures" | "uses" | "invariant" | "decreases" | "where" => true
+        _ => false
+    }
+}
+
+fn is_clause(t: str) -> bool {
+    match t {
+        "where" | "uses" | "noalloc" | "notrap" | "total"
+        | "requires" | "ensures" | "decreases" => true
+        _ => false
+    }
+}
+
+fn is_assign_op(t: str) -> bool {
+    match t {
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" => true
+        _ => false
+    }
+}
+
+fn bin_level(t: str, level: int) -> bool {
+    match level {
+        0 => t == "||"
+        1 => t == "&&"
+        2 => t == "==" || t == "!=" || t == "<" || t == "<=" || t == ">" || t == ">=" || t == "is"
+        3 => t == ".." || t == "..="
+        4 => t == "??"
+        5 => t == "|"
+        6 => t == "^"
+        7 => t == "&"
+        8 => t == "<<" || t == ">>"
+        9 => t == "+" || t == "-" || t == "+%" || t == "-%" || t == "+|" || t == "-|"
+        10 => t == "*" || t == "/" || t == "%" || t == "*%" || t == "*|"
+        11 => t == "as"
+        _ => false
+    }
+}
+
+fn bytes_at(b: [u8], i: int, pat: str) -> bool {
+    let pb = pat.bytes()
+    if i + pb.len() > b.len() { return false }
+    for j in 0..pb.len() {
+        if b[i + j] != pb[j] { return false }
+    }
+    true
+}
+
+fn slice_str(b: [u8], a: int, z: int) -> String {
+    if z <= a { return "" }
+    str.from_utf8_lossy(b[a..z])
+}
+
+fn parse_int_base(s: str, base: int) -> int {
+    mut v = 0
+    for c in s.bytes() {
+        if c == '_' { continue }
+        v = v * base + hex_val(c)
+    }
+    v
+}
+
+// ---- Lexer ----
+
+fn lex_esc(b: [u8], i: int, line0: int, mut out: List<u8>) -> int ! Error {
+    if i >= b.len() { return Err(f"{line0}:0: unknown escape") }
+    let c = b[i]
+    match c {
+        'n' => { out.push('\n'); Ok(i + 1) }
+        't' => { out.push('\t'); Ok(i + 1) }
+        'r' => { out.push('\r'); Ok(i + 1) }
+        '0' => { out.push(0); Ok(i + 1) }
+        '\\' => { out.push('\\'); Ok(i + 1) }
+        '"' => { out.push('"'); Ok(i + 1) }
+        '\'' => { out.push('\''); Ok(i + 1) }
+        'x' => {
+            if i + 2 >= b.len() { return Err(f"{line0}:0: bad \\x escape") }
+            out.push(u8(hex_val(b[i + 1]) * 16 + hex_val(b[i + 2])))
+            Ok(i + 3)
+        }
+        'u' => {
+            mut j = i + 2
+            while j < b.len() && b[j] != '}' { j += 1 }
+            if j >= b.len() { return Err(f"{line0}:0: bad \\u escape") }
+            let cp = parse_int_base(slice_str(b, i + 2, j), 16)
+            push_utf8(mut out, cp)
+            Ok(j + 1)
+        }
+        _ => Err(f"{line0}:0: unknown escape \\{str.from_utf8_lossy([c])}")
+    }
+}
+
+fn lex_fstring(b: [u8], start_i: int, line: int, mut ev: List<Event>, mut ast: Ast, lib: bool) -> (List<FPart>, int) ! Error {
+    let n = b.len()
+    mut i = start_i
+    mut parts = List<FPart>()
+    mut buf = List<u8>()
+    loop {
+        if i >= n || b[i] == '\n' {
+            return Err(f"{line}:0: f-string without end")
+        }
+        let c = b[i]
+        if c == '"' { break }
+        if c == '\\' {
+            i = lex_esc(b, i + 1, line, mut buf)?
+            continue
+        }
+        if bytes_at(b, i, "{{") || bytes_at(b, i, "}}") {
+            buf.push(c)
+            i += 2
+            continue
+        }
+        if c == '{' {
+            if !buf.is_empty() {
+                parts.push(FPart(is_expr: false, text: str.from_utf8_lossy(buf), expr_id: -1, spec: "", echo: "", has_echo: false))
+                buf = List<u8>()
+            }
+            mut j = i + 1
+            mut depth = 0
+            mut colon = -1
+            mut nested = false
+            loop {
+                if j >= n { return Err(f"{line}:0: f-string without end") }
+                let d = b[j]
+                if d == '"' {
+                    nested = true
+                    j += 1
+                    while j < n && b[j] != '"' {
+                        j += if b[j] == '\\' { 2 } else { 1 }
+                    }
+                } else if d == '\'' && j + 2 < n && b[j + 2] == '\'' {
+                    j += 2
+                } else if d == '(' || d == '[' || d == '{' {
+                    depth += 1
+                } else if d == ')' || d == ']' {
+                    depth -= 1
+                } else if d == '}' {
+                    if depth == 0 { break }
+                    depth -= 1
+                } else if d == ':' && depth == 0 && colon < 0 {
+                    colon = j
+                }
+                j += 1
+            }
+            if nested {
+                ev.push(Event(line: line, key: "G-fquote", text: "quotes inside { } of an f-string: 1.1 does not say whether they nest"))
+            }
+            mut text = slice_str(b, i + 1, if colon >= 0 { colon } else { j })
+            let spec = if colon >= 0 { slice_str(b, colon + 1, j) } else { "" }
+            mut has_echo = false
+            mut echo_text = ""
+            if text.ends_with("=") && !text.ends_with("==") {
+                let tb = text.bytes()
+                let t2 = slice_str(tb, 0, tb.len() - 1)
+                has_echo = true
+                echo_text = t2
+                text = t2
+            }
+            let (inner_toks, ev2) = lex_all(text, ev, line, mut ast, lib)?
+            ev = ev2
+            mut p = Parser(toks: inner_toks, i: 0, head: 0, ev: ev, lib: lib, gd: Map<String, int>(), ast: ast)
+            let eid = p.expr()?
+            ev = p.ev
+            ast = p.ast
+            if p.cur().k != "eof" {
+                return Err(f"{line}:0: after the value in f-string: '{p.cur().t}'")
+            }
+            parts.push(FPart(is_expr: true, text: "", expr_id: eid, spec: spec, echo: echo_text, has_echo: has_echo))
+            i = j + 1
+            continue
+        }
+        buf.push(c)
+        i += 1
+    }
+    if !buf.is_empty() {
+        parts.push(FPart(is_expr: false, text: str.from_utf8_lossy(buf), expr_id: -1, spec: "", echo: "", has_echo: false))
+    }
+    Ok((parts, i + 1))
+}
+
+fn lex_all(src: str, ev: List<Event>, line0: int, mut ast: Ast, lib: bool) -> (List<Tok>, List<Event>) ! Error {
+    mut ev = ev
+    let b = src.bytes()
+    let n = b.len()
+    mut i = 0
+    mut line = line0
+    mut ls = 0
+    mut out = List<Tok>()
+    mut stack = List<u8>()
+    mut nl = true
+    while i < n {
+        let c = b[i]
+        if c == '\n' {
+            if stack.is_empty() || (stack[^1] != '(' && stack[^1] != '[') {
+                nl = true
+            }
+            i += 1
+            line += 1
+            ls = i
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\r' {
+            i += 1
+            continue
+        }
+        if bytes_at(b, i, "//") {
+            while i < n && b[i] != '\n' { i += 1 }
+            continue
+        }
+        if bytes_at(b, i, "/*") {
+            mut d = 1
+            i += 2
+            while d > 0 && i < n {
+                if bytes_at(b, i, "/*") {
+                    d += 1
+                    i += 2
+                } else if bytes_at(b, i, "*/") {
+                    d -= 1
+                    i += 2
+                } else {
+                    if b[i] == '\n' {
+                        line += 1
+                        ls = i + 1
+                    }
+                    i += 1
+                }
+            }
+            continue
+        }
+        let col = i - ls + 1
+        let start = i
+        if bytes_at(b, i, "f\"\"\"") || bytes_at(b, i, "\"\"\"") {
+            let isf = c == 'f'
+            let bs = i + (if isf { 4 } else { 3 })
+            mut j = bs
+            while j + 3 <= n && !bytes_at(b, j, "\"\"\"") { j += 1 }
+            if j + 3 > n { return Err(f"{line}:{col}: triple string without end") }
+            let body = slice_str(b, bs, j)
+            if isf {
+                mut parts = List<FPart>()
+                for ln in body.split("\n") {
+                    let esc_ln = ln.replace("\"", "\\\"") + "\""
+                    let (ps, _) = lex_fstring(esc_ln.bytes(), 0, line, mut ev, mut ast, lib)?
+                    for p in ps { parts.push(p) }
+                    parts.push(FPart(is_expr: false, text: "\n", expr_id: -1, spec: "", echo: "", has_echo: false))
+                }
+                mut tk = mk_tok("fstr", "f3", "", line, col, nl)
+                tk.fparts = parts
+                out.push(tk)
+            } else {
+                out.push(mk_tok("str", "s3", body, line, col, nl))
+            }
+            for ch in body.bytes() {
+                if ch == '\n' { line += 1 }
+            }
+            i = j + 3
+            nl = false
+            continue
+        }
+        if bytes_at(b, i, "f\"") {
+            let (parts, ni) = lex_fstring(b, i + 2, line, mut ev, mut ast, lib)?
+            mut tk = mk_tok("fstr", slice_str(b, start, ni), "", line, col, nl)
+            tk.fparts = parts
+            out.push(tk)
+            i = ni
+            nl = false
+            continue
+        }
+        if bytes_at(b, i, "b\"") || bytes_at(b, i, "r\"") {
+            let raw = c == 'r'
+            mut j = i + 2
+            mut buf = List<u8>()
+            while j < n && b[j] != '"' {
+                if b[j] == '\\' && !raw {
+                    j = lex_esc(b, j + 1, line, mut buf)?
+                } else {
+                    buf.push(b[j])
+                    j += 1
+                }
+            }
+            if j >= n { return Err(f"{line}:{col}: string without end") }
+            out.push(mk_tok(if c == 'b' { "bytes" } else { "str" }, slice_str(b, start, j + 1), str.from_utf8_lossy(buf), line, col, nl))
+            i = j + 1
+            nl = false
+            continue
+        }
+        if is_alpha(c) || c == '_' {
+            mut j = i
+            while j < n && (is_alnum(b[j]) || b[j] == '_') { j += 1 }
+            let w = slice_str(b, i, j)
+            out.push(mk_tok(if is_hard_kw(w) { "kw" } else { "name" }, w, w, line, col, nl))
+            i = j
+            nl = false
+            continue
+        }
+        if is_digit(c) {
+            let after_dot = !out.is_empty() && out[^1].t == "." && out[^1].k == "op"
+            if bytes_at(b, i, "0x") || bytes_at(b, i, "0X") {
+                mut j = i + 2
+                while j < n && (is_hex(b[j]) || b[j] == '_') { j += 1 }
+                let raw_t = slice_str(b, i, j)
+                mut tk = mk_tok("int", raw_t, raw_t, line, col, nl)
+                tk.iv = parse_int_base(slice_str(b, i + 2, j), 16)
+                out.push(tk)
+                i = j
+            } else if bytes_at(b, i, "0b") || bytes_at(b, i, "0B") {
+                mut j = i + 2
+                while j < n && (is_bin(b[j]) || b[j] == '_') { j += 1 }
+                let raw_t = slice_str(b, i, j)
+                mut tk = mk_tok("int", raw_t, raw_t, line, col, nl)
+                tk.iv = parse_int_base(slice_str(b, i + 2, j), 2)
+                out.push(tk)
+                i = j
+            } else if bytes_at(b, i, "0o") || bytes_at(b, i, "0O") {
+                mut j = i + 2
+                while j < n && (is_oct(b[j]) || b[j] == '_') { j += 1 }
+                let raw_t = slice_str(b, i, j)
+                mut tk = mk_tok("int", raw_t, raw_t, line, col, nl)
+                tk.iv = parse_int_base(slice_str(b, i + 2, j), 8)
+                out.push(tk)
+                i = j
+            } else if after_dot {
+                mut j = i
+                while j < n && is_digit(b[j]) { j += 1 }
+                let raw_t = slice_str(b, i, j)
+                mut tk = mk_tok("int", raw_t, raw_t, line, col, nl)
+                tk.iv = parse_int_base(raw_t, 10)
+                out.push(tk)
+                i = j
+            } else {
+                mut j = i
+                while j < n && (is_digit(b[j]) || b[j] == '_') { j += 1 }
+                mut is_flt = false
+                if j + 1 < n && b[j] == '.' && is_digit(b[j + 1]) {
+                    is_flt = true
+                    j += 1
+                    while j < n && (is_digit(b[j]) || b[j] == '_') { j += 1 }
+                }
+                if j < n && (b[j] == 'e' || b[j] == 'E') {
+                    mut k = j + 1
+                    if k < n && (b[k] == '+' || b[k] == '-') { k += 1 }
+                    if k < n && is_digit(b[k]) {
+                        is_flt = true
+                        while k < n && is_digit(b[k]) { k += 1 }
+                        j = k
+                    }
+                }
+                let raw_t = slice_str(b, i, j)
+                let clean = raw_t.replace("_", "")
+                if is_flt {
+                    mut tk = mk_tok("float", raw_t, raw_t, line, col, nl)
+                    tk.fv = f64.parse(clean) ?? 0.0
+                    out.push(tk)
+                } else {
+                    mut tk = mk_tok("int", raw_t, raw_t, line, col, nl)
+                    tk.iv = parse_int_base(clean, 10)
+                    out.push(tk)
+                }
+                i = j
+            }
+            nl = false
+            continue
+        }
+        if c == '"' {
+            mut j = i + 1
+            mut buf = List<u8>()
+            loop {
+                if j >= n || b[j] == '\n' {
+                    return Err(f"{line}:{col}: string without end")
+                }
+                if b[j] == '"' { break }
+                if b[j] == '\\' {
+                    j = lex_esc(b, j + 1, line, mut buf)?
+                } else {
+                    buf.push(b[j])
+                    j += 1
+                }
+            }
+            out.push(mk_tok("str", slice_str(b, start, j + 1), str.from_utf8_lossy(buf), line, col, nl))
+            i = j + 1
+            nl = false
+            continue
+        }
+        if c == '\'' {
+            mut buf = List<u8>()
+            mut j = i + 1
+            if j < n && b[j] == '\\' {
+                j = lex_esc(b, j + 1, line, mut buf)?
+            } else if j < n {
+                buf.push(b[j])
+                j += 1
+                while j < n && (b[j] & 0xc0) == 0x80 {
+                    buf.push(b[j])
+                    j += 1
+                }
+            }
+            if j >= n || b[j] != '\'' {
+                return Err(f"{line}:{col}: char literal without end")
+            }
+            out.push(mk_tok("char", slice_str(b, start, j + 1), str.from_utf8_lossy(buf), line, col, nl))
+            i = j + 1
+            nl = false
+            continue
+        }
+        mut matched = ""
+        if i + 3 <= n && is_op3(slice_str(b, i, i + 3)) {
+            matched = slice_str(b, i, i + 3)
+        } else if i + 2 <= n && is_op2(slice_str(b, i, i + 2)) {
+            matched = slice_str(b, i, i + 2)
+        } else if is_op1(c) {
+            matched = slice_str(b, i, i + 1)
+        } else {
+            return Err(f"{line}:{col}: unknown character '{str.from_utf8_lossy([c])}'")
+        }
+        if matched.len() == 1 {
+            let mc = matched.bytes()[0]
+            if mc == '(' || mc == '[' || mc == '{' {
+                stack.push(mc)
+            } else if mc == ')' || mc == ']' || mc == '}' {
+                if !stack.is_empty() { let _ = stack.pop() }
+            }
+        }
+        out.push(mk_tok("op", matched, matched, line, col, nl))
+        i += matched.len()
+        nl = false
+    }
+    out.push(mk_tok("eof", "<end>", "", line, 0, true))
+    Ok((out, ev))
+}
+
+// ---- Parser ----
+
+struct Parser {
+    toks: List<Tok>
+    i: int
+    head: int
+    ev: List<Event>
+    lib: bool
+    gd: Map<String, int>
+    ast: Ast
+}
+
+impl Parser {
+    fn cur(self) -> Tok { self.toks[self.i] }
+
+    fn peek(self, d: int = 1) -> Tok {
+        let idx = (self.i + d).min(self.toks.len() - 1)
+        self.toks[idx]
+    }
+
+    fn note(mut self, key: String, text: String, line: int = 0) {
+        let ln = if line > 0 { line } else { self.cur().line }
+        self.ev.push(Event(line: ln, key: key, text: text))
+    }
+
+    fn err(self, msg: str) -> Error {
+        let tk = self.cur()
+        Error(f"{tk.line}:{tk.col}: {msg}, found '{tk.t}'")
+    }
+
+    fn at(self, t: str) -> bool {
+        let tk = self.cur()
+        tk.t == t && (tk.k == "op" || tk.k == "kw" || tk.k == "name")
+    }
+
+    fn take(mut self, t: str) -> bool {
+        if self.at(t) {
+            self.i += 1
+            return true
+        }
+        false
+    }
+
+    fn need(mut self, t: str) ! Error {
+        if !self.take(t) {
+            let tk = self.cur()
+            if t == ">" && (tk.t == ">>" || tk.t == ">=" || tk.t == ">>=") {
+                let rest = tk.t[1..]
+                self.toks[self.i] = mk_tok("op", rest, rest, tk.line, tk.col + 1, false)
+                return Ok(())
+            }
+            return Err(self.err(f"expected '{t}'"))
+        }
+
+    }
+
+    fn name(mut self) -> String ! Error {
+        let tk = self.cur()
+        if tk.k != "name" { return Err(self.err("expected a name")) }
+        self.i += 1
+        Ok(tk.t)
+    }
+
+    fn file(mut self) -> (List<int>, List<int>) ! Error {
+        mut items = List<int>()
+        mut stmts = List<int>()
+        if self.cur().t == "uses" && self.cur().k == "name" && self.peek().k == "name" {
+            self.clauses()?
+            self.end_of_stmt()?
+        }
+        while self.cur().k != "eof" {
+            if self.take(";") { continue }
+            match self.item()? {
+                Some(it) => items.push(it)
+                None => {
+                    stmts.push(self.stmt()?)
+                    self.end_of_stmt()?
+                }
+            }
+        }
+        Ok((items, stmts))
+    }
+
+    fn item(mut self) -> int? ! Error {
+        let save = self.i
+        mut has_attr = false
+        while self.at("@") {
+            has_attr = true
+            self.i += 1
+            let _ = self.name()?
+            if self.at("(") && !self.cur().nl {
+                let _ = self.args()?
+            }
+        }
+        let pub_flag = self.take("pub")
+        let t = self.cur()
+        let nx = self.peek()
+        if (t.t == "prove" || t.t == "lemma") && nx.t == "fn" {
+            self.i += 1
+        }
+        if self.at("fn") { return Ok(Some(self.parse_fn(false)?)) }
+        let t2 = self.cur()
+        if t2.t == "struct" { return Ok(Some(self.parse_struct()?)) }
+        if t2.t == "enum" { return Ok(Some(self.parse_enum()?)) }
+        if t2.t == "trait" { return Ok(Some(self.parse_trait()?)) }
+        if t2.t == "impl" { return Ok(Some(self.parse_impl()?)) }
+        if t2.t == "const" || t2.t == "static" {
+            self.i += 1
+            let nm = self.name()?
+            let id = self.ast.add_item(t2.t, t2.line, nm)
+            if self.take(":") {
+                self.ast.items[id].ret = self.parse_type()?
+            }
+            if self.ast.items[id].ret >= 0 && !self.take("=") {
+                return Ok(Some(id))
+            }
+            if self.ast.items[id].ret < 0 { self.need("=")? }
+            self.ast.items[id].val = self.expr()?
+            return Ok(Some(id))
+        }
+        if t2.t == "type" && self.peek().k == "name" {
+            self.i += 1
+            let nm = self.name()?
+            let g = self.generics()?
+            self.need("=")?
+            let id = self.ast.add_item("alias", t2.line, nm)
+            self.ast.items[id].gens = g
+            self.ast.items[id].alias_ty = self.parse_type()?
+            return Ok(Some(id))
+        }
+        if (t2.t == "test" || t2.t == "bench") && self.peek().k == "str" {
+            let nm = self.peek().sv
+            self.i += 2
+            let id = self.ast.add_item(t2.t, t2.line, nm)
+            if self.take("for") {
+                while !self.at("{") {
+                    let p = self.param()?
+                    self.ast.items[id].params.push(p)
+                    if !self.take(",") { break }
+                }
+            }
+            self.ast.items[id].body = self.block()?
+            return Ok(Some(id))
+        }
+        if t2.t == "use" && self.peek().k == "name" {
+            self.i += 1
+            let _ = self.name()?
+            while self.take(".") {
+                if self.take("{") {
+                    while !self.take("}") {
+                        let _ = self.name()?
+                        let _ = self.take(",")
+                    }
+                    break
+                }
+                let _ = self.name()?
+            }
+            if self.take("as") { let _ = self.name()? }
+            return Ok(Some(self.ast.add_item("use", t2.line, "")))
+        }
+        self.i = save
+        if has_attr || pub_flag {
+            return Err(self.err("expected a declaration"))
+        }
+        Ok(None)
+    }
+
+    fn generics(mut self) -> List<GenParam> ! Error {
+        mut g = List<GenParam>()
+        self.gd = Map<String, int>()
+        if self.at("<") && !self.cur().nl {
+            self.i += 1
+            while !self.at(">") {
+                let nm = self.name()?
+                mut b = List<int>()
+                if self.take(":") {
+                    b.push(self.type_base()?)
+                    while self.take("+") {
+                        b.push(self.type_base()?)
+                    }
+                }
+                if self.take("=") {
+                    self.gd[nm] = self.parse_type()?
+                }
+                g.push(GenParam(name: nm, bounds: b))
+                if !self.take(",") { break }
+            }
+            self.need(">")?
+        }
+        Ok(g)
+    }
+
+    fn param(mut self) -> Param ! Error {
+        let t = self.cur()
+        let mut_flag = self.take("mut")
+        if self.take("self") {
+            return Ok(Param(line: t.line, name: "self", mut_flag: mut_flag, ty: -1, default: -1))
+        }
+        let nm = self.name()?
+        self.need(":")?
+        let ty = self.parse_type()?
+        mut def = -1
+        if self.take("=") { def = self.expr()? }
+        Ok(Param(line: t.line, name: nm, mut_flag: mut_flag, ty: ty, default: def))
+    }
+
+    fn parse_fn(mut self, in_trait: bool) -> int ! Error {
+        let t = self.cur()
+        self.need("fn")?
+        let nm = self.name()?
+        let g = self.generics()?
+        let gd = self.gd
+        self.need("(")?
+        mut ps = List<Param>()
+        while !self.at(")") {
+            ps.push(self.param()?)
+            if !self.take(",") { break }
+        }
+        self.need(")")?
+        mut ret = -1
+        if self.take("->") {
+            ret = self.parse_type()?
+        } else if self.take("!") {
+            let r = self.ast.add_ty("res", t.line)
+            self.ast.tys[r].a = self.ast.add_ty("unit", t.line)
+            if self.type_start() && !is_clause(self.cur().t) {
+                self.ast.tys[r].e = self.parse_type()?
+            }
+            ret = r
+        }
+        self.clauses()?
+        mut body = -1
+        if self.at("{") {
+            body = self.block()?
+        } else if !in_trait && !self.lib {
+            return Err(self.err("expected a body"))
+        }
+        let id = self.ast.add_item("fn", t.line, nm)
+        self.ast.items[id].gens = g
+        self.ast.items[id].gd = gd
+        self.ast.items[id].params = ps
+        self.ast.items[id].ret = ret
+        self.ast.items[id].body = body
+        Ok(id)
+    }
+
+    fn clauses(mut self) ! Error {
+        while is_clause(self.cur().t) && self.cur().k == "name" {
+            let t = self.cur()
+            self.i += 1
+            if t.t == "noalloc" || t.t == "notrap" || t.t == "total" {
+                continue
+            } else if t.t == "uses" {
+                let _ = self.expr()?
+                while self.take(",") { let _ = self.expr()? }
+            } else if t.t == "where" {
+                loop {
+                    let _ = self.parse_type()?
+                    self.need(":")?
+                    let _ = self.parse_type()?
+                    if !self.take(",") { break }
+                }
+            } else {
+                if self.cur().k == "name" && self.peek().t == ":" {
+                    self.i += 2
+                }
+                self.head += 1
+                let _ = self.expr()?
+                self.head -= 1
+            }
+        }
+
+    }
+
+    fn fields(mut self, close: str) -> (List<Field>, List<int>) ! Error {
+        mut fs = List<Field>()
+        mut fns = List<int>()
+        while !self.at(close) {
+            if self.at("fn") {
+                fns.push(self.parse_fn(false)?)
+                let _ = self.take(",")
+                continue
+            }
+            if self.at("invariant") {
+                self.i += 1
+                let _ = self.expr()?
+                let _ = self.take(",")
+                continue
+            }
+            let line = self.cur().line
+            let _ = self.take("pub")
+            let nm = self.name()?
+            self.need(":")?
+            let ty = self.parse_type()?
+            mut def = -1
+            if self.take("=") { def = self.expr()? }
+            fs.push(Field(line: line, name: nm, ty: ty, default: def))
+            if !self.take(",") && !self.cur().nl && !self.at(close) {
+                return Err(self.err("expected , or a line end between fields"))
+            }
+        }
+        self.need(close)?
+        Ok((fs, fns))
+    }
+
+    fn parse_struct(mut self) -> int ! Error {
+        let t = self.cur()
+        self.i += 1
+        let nm = self.name()?
+        let g = self.generics()?
+        let id = self.ast.add_item("struct", t.line, nm)
+        self.ast.items[id].gens = g
+        if self.lib && !self.at("(") && !self.at("{") {
+            return Ok(id)
+        }
+        if self.take("(") {
+            mut idx = 0
+            while !self.at(")") {
+                let ty = self.parse_type()?
+                self.ast.items[id].fields.push(Field(line: t.line, name: f"{idx}", ty: ty, default: -1))
+                idx += 1
+                if !self.take(",") { break }
+            }
+            self.need(")")?
+        } else {
+            self.need("{")?
+            let (fs, fns) = self.fields("}")?
+            self.ast.items[id].fields = fs
+            self.ast.items[id].fns = fns
+        }
+        Ok(id)
+    }
+
+    fn parse_enum(mut self) -> int ! Error {
+        let t = self.cur()
+        self.i += 1
+        let nm = self.name()?
+        let g = self.generics()?
+        if self.take(":") { let _ = self.parse_type()? }
+        self.need("{")?
+        let id = self.ast.add_item("enum", t.line, nm)
+        self.ast.items[id].gens = g
+        while !self.at("}") {
+            let vn = self.name()?
+            mut vfs = List<(String, int)>()
+            if self.take("(") {
+                while !self.at(")") {
+                    mut fnm = ""
+                    if self.cur().k == "name" && self.peek().t == ":" {
+                        fnm = self.name()?
+                        self.i += 1
+                    }
+                    let fty = self.parse_type()?
+                    vfs.push((fnm, fty))
+                    if !self.take(",") { break }
+                }
+                self.need(")")?
+            }
+            if self.take("=") { let _ = self.expr()? }
+            self.ast.items[id].variants.push((vn, vfs))
+            if !self.take(",") && !self.cur().nl && !self.at("}") {
+                return Err(self.err("expected , or a line end between variants"))
+            }
+        }
+        self.need("}")?
+        Ok(id)
+    }
+
+    fn parse_trait(mut self) -> int ! Error {
+        let t = self.cur()
+        self.i += 1
+        let nm = self.name()?
+        let g = self.generics()?
+        if self.take(":") { let _ = self.type_base()? }
+        self.need("{")?
+        let id = self.ast.add_item("trait", t.line, nm)
+        self.ast.items[id].gens = g
+        while !self.at("}") {
+            if self.at("type") || self.at("const") {
+                self.i += 1
+                let _ = self.name()?
+                if self.take(":") { let _ = self.parse_type()? }
+            } else {
+                let fid = self.parse_fn(true)?
+                self.ast.items[id].fns.push(fid)
+            }
+            let _ = self.take(";")
+        }
+        self.need("}")?
+        Ok(id)
+    }
+
+    fn parse_impl(mut self) -> int ! Error {
+        let t = self.cur()
+        self.i += 1
+        let g = self.generics()?
+        mut ty = self.parse_type()?
+        mut tr = -1
+        if self.take("for") {
+            tr = ty
+            ty = self.parse_type()?
+        }
+        if self.at("where") { self.clauses()? }
+        self.need("{")?
+        let id = self.ast.add_item("impl", t.line, "")
+        self.ast.items[id].gens = g
+        self.ast.items[id].trait_ty = tr
+        self.ast.items[id].impl_ty = ty
+        while !self.at("}") {
+            if self.at("type") || self.at("const") {
+                self.i += 1
+                let _ = self.name()?
+                if self.take(":") { let _ = self.parse_type()? }
+                self.need("=")?
+                let _ = self.expr()?
+            } else {
+                let fid = self.parse_fn(false)?
+                self.ast.items[id].fns.push(fid)
+            }
+            let _ = self.take(";")
+        }
+        self.need("}")?
+        Ok(id)
+    }
+
+    // ---- types ----
+
+    fn type_start(self) -> bool {
+        let tk = self.cur()
+        !tk.nl && (tk.k == "name" || self.at("[") || self.at("(") || self.at("fn") || self.at("mut") || self.at("Self"))
+    }
+
+    fn parse_type(mut self) -> int ! Error {
+        let line = self.cur().line
+        mut ty = self.type_base()?
+        while self.at("?") && !self.cur().nl {
+            self.i += 1
+            let o = self.ast.add_ty("opt", line)
+            self.ast.tys[o].a = ty
+            ty = o
+        }
+        if self.at("!") && !self.cur().nl {
+            self.i += 1
+            let r = self.ast.add_ty("res", line)
+            self.ast.tys[r].a = ty
+            if self.type_start() && !is_clause(self.cur().t) {
+                self.ast.tys[r].e = self.parse_type()?
+            }
+            ty = r
+        }
+        Ok(ty)
+    }
+
+    fn type_base(mut self) -> int ! Error {
+        let line = self.cur().line
+        if self.take("mut") {
+            let m = self.ast.add_ty("mutt", line)
+            self.ast.tys[m].a = self.type_base()?
+            return Ok(m)
+        }
+        if self.take("Self") {
+            let s = self.ast.add_ty("ty", line)
+            self.ast.tys[s].name = "Self"
+            return Ok(s)
+        }
+        if self.take("[") {
+            let r = self.ast.add_ty("run", line)
+            self.ast.tys[r].a = self.parse_type()?
+            if self.take(";") {
+                let _ = self.expr()?
+                self.ast.tys[r].has_n = true
+            }
+            self.need("]")?
+            return Ok(r)
+        }
+        if self.take("(") {
+            mut ts = List<int>()
+            while !self.at(")") {
+                ts.push(self.parse_type()?)
+                if !self.take(",") { break }
+            }
+            self.need(")")?
+            if ts.is_empty() { return Ok(self.ast.add_ty("unit", line)) }
+            let tup = self.ast.add_ty("tupt", line)
+            self.ast.tys[tup].items = ts
+            return Ok(tup)
+        }
+        if self.take("fn") {
+            self.need("(")?
+            mut ts = List<int>()
+            while !self.at(")") {
+                ts.push(self.parse_type()?)
+                if !self.take(",") { break }
+            }
+            self.need(")")?
+            let ft = self.ast.add_ty("fnt", line)
+            self.ast.tys[ft].items = ts
+            if self.take("->") { self.ast.tys[ft].ret = self.parse_type()? }
+            return Ok(ft)
+        }
+        if self.at("dyn") {
+            self.i += 1
+            let d = self.ast.add_ty("dynt", line)
+            self.ast.tys[d].a = self.type_base()?
+            return Ok(d)
+        }
+        mut nm = self.name()?
+        while self.at(".") && self.peek().k == "name" {
+            self.i += 1
+            nm = f"{nm}.{self.name()?}"
+        }
+        mut args = List<TyArg>()
+        if self.at("<") && !self.cur().nl {
+            self.i += 1
+            while !self.at(">") && !self.cur().t.starts_with(">") {
+                if self.cur().k == "int" {
+                    let e = self.expr()?
+                    args.push(TyArg(k: 2, id: -1, dims: [], iv: self.ast.exprs[e].iv))
+                } else if nm == "Tensor" && self.at("[") {
+                    self.i += 1
+                    mut dims = List<String>()
+                    while !self.at("]") {
+                        if self.at("_") {
+                            dims.push("_")
+                            self.i += 1
+                        } else {
+                            let d0 = self.expr()?
+                            let ek = self.ast.exprs[d0].k
+                            if ek == "int" { dims.push(f"{self.ast.exprs[d0].iv}") }
+                            else if ek == "name" { dims.push(self.ast.exprs[d0].sv) }
+                            else { dims.push("_") }
+                        }
+                        if !self.take(",") { break }
+                    }
+                    self.need("]")?
+                    args.push(TyArg(k: 1, id: -1, dims: dims, iv: 0))
+                } else {
+                    args.push(TyArg(k: 0, id: self.parse_type()?, dims: [], iv: 0))
+                }
+                if !self.take(",") { break }
+            }
+            self.need(">")?
+        }
+        let ty = self.ast.add_ty("ty", line)
+        self.ast.tys[ty].name = nm
+        self.ast.tys[ty].args = args
+        Ok(ty)
+    }
+
+    // ---- statements ----
+
+    fn block(mut self) -> int ! Error {
+        let line = self.cur().line
+        self.need("{")?
+        let h = self.head
+        self.head = 0
+        while (self.at("requires") || self.at("ensures") || self.at("decreases") || self.at("invariant"))
+            && self.peek().t != "." && self.peek().t != "=" && self.peek().t != "(" && self.peek().t != "[" {
+            self.clauses()?
+        }
+        mut st = List<int>()
+        while !self.at("}") {
+            if self.cur().k == "eof" { return Err(self.err("expected }")) }
+            if self.take(";") { continue }
+            st.push(self.stmt()?)
+            if !self.at("}") { self.end_of_stmt()? }
+        }
+        self.need("}")?
+        self.head = h
+        let b = self.ast.add_expr("block", line)
+        if !st.is_empty() && self.ast.stmts[st[^1]].k == "expr" {
+            let last = st.pop() ?? return Err(self.err("internal"))
+            self.ast.exprs[b].children.push(self.ast.stmts[last].val)
+            self.ast.exprs[b].has_val = true
+        }
+        self.ast.exprs[b].stmts = st
+        Ok(b)
+    }
+
+    fn end_of_stmt(mut self) ! Error {
+        if self.at(";") { self.i += 1; return Ok(()) }
+        if self.cur().nl || self.cur().k == "eof" || self.at("}") { return Ok(()) }
+        if self.i > 0 && self.toks[self.i - 1].t == "}" { return Ok(()) }
+        Err(self.err("expected the end of the statement"))
+    }
+
+    fn stmt(mut self) -> int ! Error {
+        let t = self.cur()
+        if self.at("let") || self.at("mut") {
+            if t.t == "let" && self.peek().k == "name" && self.peek(2).t == "[" {
+                self.i += 1
+                let nm = self.name()?
+                self.i += 1
+                mut ix = List<(String, int)>()
+                while !self.at("]") {
+                    let nmx = self.name()?
+                    mut r = -1
+                    if self.take("in") { r = self.expr()? }
+                    ix.push((nmx, r))
+                    if !self.take(",") { break }
+                }
+                self.need("]")?
+                self.need("=")?
+                let s = self.ast.add_stmt("tlet", t.line)
+                self.ast.stmts[s].name = nm
+                self.ast.stmts[s].tindex = ix
+                self.ast.stmts[s].val = self.expr()?
+                return Ok(s)
+            }
+            let is_mut = t.t == "mut"
+            self.i += 1
+            let p = self.pattern(false)?
+            let s = self.ast.add_stmt("let", t.line)
+            self.ast.stmts[s].mut_flag = is_mut
+            self.ast.stmts[s].pat = p
+            if self.take(":") { self.ast.stmts[s].ty = self.parse_type()? }
+            if self.take("=") {
+                self.ast.stmts[s].val = self.expr()?
+                if self.take("else") { self.ast.stmts[s].els = self.block()? }
+            }
+            return Ok(s)
+        }
+        if t.k == "name" && self.peek().t == ":" && (self.peek(2).t == "for" || self.peek(2).t == "while" || self.peek(2).t == "loop") {
+            let lab = t.t
+            self.i += 2
+            let s = self.stmt()?
+            self.ast.stmts[s].label = lab
+            return Ok(s)
+        }
+        if t.t == "par" && (self.peek().t == "for" || self.peek().t == "(" || self.peek().t == "let") {
+            self.i += 1
+            if self.at("(") { let _ = self.args()? }
+            let s = self.stmt()?
+            self.ast.stmts[s].par = true
+            return Ok(s)
+        }
+        if self.at("for") {
+            self.i += 1
+            let p = self.pattern(false)?
+            self.need("in")?
+            self.head += 1
+            let seq = self.expr()?
+            self.head -= 1
+            self.loop_clauses()?
+            let b = self.block()?
+            let s = self.ast.add_stmt("for", t.line)
+            self.ast.stmts[s].pat = p
+            self.ast.stmts[s].val = seq
+            self.ast.stmts[s].body = b
+            return Ok(s)
+        }
+        if self.at("while") {
+            self.i += 1
+            let c = self.cond()?
+            self.loop_clauses()?
+            let b = self.block()?
+            let s = self.ast.add_stmt("while", t.line)
+            self.ast.stmts[s].cond = c
+            self.ast.stmts[s].body = b
+            return Ok(s)
+        }
+        if self.at("break") || self.at("continue") || self.at("return") {
+            let e = self.jump()?
+            let s = self.ast.add_stmt(self.ast.exprs[e].k, self.ast.exprs[e].line)
+            self.ast.stmts[s].label = self.ast.exprs[e].label
+            if !self.ast.exprs[e].children.is_empty() {
+                self.ast.stmts[s].val = self.ast.exprs[e].children[0]
+            }
+            return Ok(s)
+        }
+        if self.at("defer") {
+            self.i += 1
+            let s = self.ast.add_stmt("defer", t.line)
+            self.ast.stmts[s].val = self.expr()?
+            return Ok(s)
+        }
+        if t.t == "assert" && self.peek().t != "=" && self.peek().t != "." && self.peek().t != "+=" {
+            self.i += 1
+            let s = self.ast.add_stmt("assert", t.line)
+            self.ast.stmts[s].val = self.expr()?
+            if self.take(",") { self.ast.stmts[s].val2 = self.expr()? }
+            if self.at("by") && self.peek().t == "exhaust" { self.i += 2 }
+            return Ok(s)
+        }
+        let e = self.expr()?
+        if is_assign_op(self.cur().t) && self.cur().k == "op" {
+            let op = self.cur().t
+            self.i += 1
+            let v = self.expr()?
+            let s = self.ast.add_stmt("assign", t.line)
+            self.ast.stmts[s].op = op
+            self.ast.stmts[s].val = e
+            self.ast.stmts[s].val2 = v
+            return Ok(s)
+        }
+        if self.ast.exprs[e].k == "loop" {
+            let s = self.ast.add_stmt("loop", self.ast.exprs[e].line)
+            self.ast.stmts[s].body = self.ast.exprs[e].children[0]
+            return Ok(s)
+        }
+        let s = self.ast.add_stmt("expr", t.line)
+        self.ast.stmts[s].val = e
+        Ok(s)
+    }
+
+    fn jump(mut self) -> int ! Error {
+        let t = self.cur()
+        self.i += 1
+        let e = self.ast.add_expr(t.t, t.line)
+        if t.t == "return" {
+            if !self.stop() { self.ast.exprs[e].children.push(self.expr()?) }
+            return Ok(e)
+        }
+        if !self.stop() {
+            if self.cur().k == "name" && (self.peek().nl || self.peek().t == "}" || self.peek().t == "," || self.peek().t == ")") {
+                self.ast.exprs[e].label = self.name()?
+            } else if t.t == "break" {
+                self.ast.exprs[e].children.push(self.expr()?)
+            }
+        }
+        Ok(e)
+    }
+
+    fn stop(self) -> bool {
+        self.cur().nl || self.cur().k == "eof"
+            || self.at("}") || self.at(")") || self.at("]") || self.at(",") || self.at(";") || self.at("else")
+    }
+
+    fn loop_clauses(mut self) ! Error {
+        while self.at("invariant") || self.at("decreases") {
+            self.i += 1
+            self.head += 1
+            if self.cur().k == "name" && self.peek().t == ":" { self.i += 2 }
+            let _ = self.expr()?
+            while self.take(",") { let _ = self.expr()? }
+            self.head -= 1
+        }
+
+    }
+
+    fn cond(mut self) -> List<CondPart> ! Error {
+        self.head += 1
+        mut parts = List<CondPart>()
+        loop {
+            if self.take("let") {
+                let p = self.pattern(false)?
+                self.need("=")?
+                let v = self.binary(2)?
+                parts.push(CondPart(is_let: true, pat: p, val: v))
+            } else {
+                let v = if self.has_let_after() { self.binary(2)? } else { self.expr()? }
+                parts.push(CondPart(is_let: false, pat: -1, val: v))
+            }
+            if !self.take("&&") { break }
+        }
+        self.head -= 1
+        Ok(parts)
+    }
+
+    fn has_let_after(self) -> bool {
+        mut d = 0
+        mut j = self.i
+        while j < self.toks.len() {
+            let tk = self.toks[j]
+            if tk.k == "eof" { return false }
+            if tk.k == "op" && (tk.t == "(" || tk.t == "[") { d += 1 }
+            else if tk.k == "op" && (tk.t == ")" || tk.t == "]") { d -= 1 }
+            else if tk.k == "op" && tk.t == "{" && d == 0 { return false }
+            else if tk.t == "&&" && d == 0 && j + 1 < self.toks.len() && self.toks[j + 1].t == "let" { return true }
+            j += 1
+        }
+        false
+    }
+
+    // ---- expressions ----
+
+    fn expr(mut self) -> int ! Error {
+        if self.at("|") || self.at("||") { return self.closure() }
+        self.binary(0)
+    }
+
+    fn closure(mut self) -> int ! Error {
+        let t = self.cur()
+        mut ps = List<(int, int)>()
+        if !self.take("||") {
+            self.need("|")?
+            while !self.at("|") {
+                let p = self.pattern(true)?
+                mut ty = -1
+                if self.take(":") { ty = self.parse_type()? }
+                ps.push((p, ty))
+                if !self.take(",") { break }
+            }
+            self.need("|")?
+        }
+        let body = if self.at("{") {
+            self.block()?
+        } else {
+            let lhs = self.expr()?
+            if is_assign_op(self.cur().t) && self.cur().k == "op" {
+                self.note("G-assign", "an assignment as the body of a closure: 1.2 allows expr or block", t.line)
+                let op = self.cur().t
+                self.i += 1
+                let rhs = self.expr()?
+                let s = self.ast.add_stmt("assign", t.line)
+                self.ast.stmts[s].op = op
+                self.ast.stmts[s].val = lhs
+                self.ast.stmts[s].val2 = rhs
+                let blk = self.ast.add_expr("block", t.line)
+                self.ast.exprs[blk].stmts.push(s)
+                blk
+            } else {
+                lhs
+            }
+        }
+        let e = self.ast.add_expr("closure", t.line)
+        self.ast.exprs[e].cparams = ps
+        self.ast.exprs[e].children.push(body)
+        Ok(e)
+    }
+
+    fn binop_here(self, level: int) -> bool {
+        let tk = self.cur()
+        if !bin_level(tk.t, level) || (tk.k != "op" && tk.k != "kw") { return false }
+        if tk.nl && !is_cont(tk.t) { return false }
+        true
+    }
+
+    fn binary(mut self, level: int) -> int ! Error {
+        if level == 12 { return self.prefix() }
+        if level == 3 {
+            if self.at("..") || self.at("..=") {
+                let tk = self.cur()
+                self.i += 1
+                let r = self.ast.add_expr("range", tk.line)
+                self.ast.exprs[r].incl = tk.t == "..="
+                if !self.stop() && !self.at("{") {
+                    self.ast.exprs[r].children.push(self.binary(4)?)
+                    self.ast.exprs[r].has_hi = true
+                }
+                return Ok(r)
+            }
+            let a = self.binary(4)?
+            if (self.at("..") || self.at("..=")) && !self.cur().nl {
+                let tk = self.cur()
+                self.i += 1
+                let r = self.ast.add_expr("range", tk.line)
+                self.ast.exprs[r].incl = tk.t == "..="
+                self.ast.exprs[r].children.push(a)
+                self.ast.exprs[r].has_lo = true
+                if !self.stop() && !self.at("{") {
+                    self.ast.exprs[r].children.push(self.binary(4)?)
+                    self.ast.exprs[r].has_hi = true
+                }
+                return Ok(r)
+            }
+            return Ok(a)
+        }
+        mut a = self.binary(level + 1)?
+        while self.binop_here(level) {
+            let tk = self.cur()
+            self.i += 1
+            if tk.t == "as" {
+                let e = self.ast.add_expr("as", tk.line)
+                self.ast.exprs[e].children.push(a)
+                self.ast.exprs[e].ty = self.parse_type()?
+                a = e
+                continue
+            }
+            if tk.t == "is" {
+                let e = self.ast.add_expr("is", tk.line)
+                self.ast.exprs[e].children.push(a)
+                self.ast.exprs[e].pat = self.pattern(false)?
+                a = e
+                continue
+            }
+            let b = self.operand_right(level + 1, tk.t)?
+            let e = self.ast.add_expr("bin", tk.line)
+            self.ast.exprs[e].op = tk.t
+            self.ast.exprs[e].children.push(a)
+            self.ast.exprs[e].children.push(b)
+            a = e
+        }
+        Ok(a)
+    }
+
+    fn operand_right(mut self, level: int, op: str) -> int ! Error {
+        if self.at("return") || self.at("break") || self.at("continue") {
+            let nm = self.cur().t
+            self.note("G-jump", f"`{nm}` as a value after `{op}`: 1.2 has it only as a statement")
+            return self.jump()
+        }
+        if self.at("|") && op != "|" { return self.closure() }
+        self.binary(level)
+    }
+
+    fn prefix(mut self) -> int ! Error {
+        let t = self.cur()
+        if self.at("-") || self.at("!") || self.at("~") {
+            self.i += 1
+            let e = self.ast.add_expr("un", t.line)
+            self.ast.exprs[e].op = t.t
+            self.ast.exprs[e].children.push(self.prefix()?)
+            return Ok(e)
+        }
+        if self.at("mut") {
+            self.i += 1
+            let e = self.ast.add_expr("mutp", t.line)
+            self.ast.exprs[e].children.push(self.prefix()?)
+            return Ok(e)
+        }
+        if self.at("^") && self.i > 0 {
+            let prev = self.toks[self.i - 1].t
+            if prev == "[" || prev == ".." || prev == "," {
+                self.i += 1
+                self.note("G-hat", "`^n` inside an index has no rule in 1.2", t.line)
+                let e = self.ast.add_expr("fromend", t.line)
+                self.ast.exprs[e].children.push(self.prefix()?)
+                return Ok(e)
+            }
+        }
+        let prim = self.primary()?
+        self.postfix(prim)
+    }
+
+    fn primary(mut self) -> int ! Error {
+        let t = self.cur()
+        if t.k == "int" || t.k == "float" || t.k == "str" || t.k == "char" || t.k == "bytes" || t.k == "fstr" {
+            self.i += 1
+            let e = self.ast.add_expr(t.k, t.line)
+            self.ast.exprs[e].sv = t.sv
+            self.ast.exprs[e].iv = t.iv
+            self.ast.exprs[e].fv = t.fv
+            self.ast.exprs[e].fparts = t.fparts
+            return Ok(e)
+        }
+        if self.at("true") || self.at("false") {
+            self.i += 1
+            let e = self.ast.add_expr("bool", t.line)
+            self.ast.exprs[e].bv = t.t == "true"
+            return Ok(e)
+        }
+        if self.take("None") { return Ok(self.ast.add_expr("none", t.line)) }
+        if self.take("self") {
+            let e = self.ast.add_expr("name", t.line)
+            self.ast.exprs[e].sv = "self"
+            return Ok(e)
+        }
+        if self.take("Self") {
+            let e = self.ast.add_expr("name", t.line)
+            self.ast.exprs[e].sv = "Self"
+            return Ok(e)
+        }
+        if self.at("(") {
+            self.i += 1
+            mut es = List<int>()
+            mut comma = false
+            while !self.at(")") {
+                es.push(self.expr()?)
+                comma = self.take(",")
+                if !comma { break }
+            }
+            self.need(")")?
+            if es.is_empty() { return Ok(self.ast.add_expr("unitv", t.line)) }
+            if es.len() == 1 && !comma {
+                let e = self.ast.add_expr("paren", t.line)
+                self.ast.exprs[e].children.push(es[0])
+                return Ok(e)
+            }
+            let e = self.ast.add_expr("tuple", t.line)
+            self.ast.exprs[e].children = es
+            return Ok(e)
+        }
+        if self.at("[") {
+            self.i += 1
+            if self.take("]") { return Ok(self.ast.add_expr("array", t.line)) }
+            let a = self.expr()?
+            if self.take(";") {
+                let n = self.expr()?
+                self.need("]")?
+                let e = self.ast.add_expr("repeat", t.line)
+                self.ast.exprs[e].children.push(a)
+                self.ast.exprs[e].children.push(n)
+                return Ok(e)
+            }
+            mut es = List<int>()
+            es.push(a)
+            while self.take(",") {
+                if self.at("]") { break }
+                es.push(self.expr()?)
+            }
+            self.need("]")?
+            let e = self.ast.add_expr("array", t.line)
+            self.ast.exprs[e].children = es
+            return Ok(e)
+        }
+        if self.at("{") && self.peek(2).t == ":" {
+            let pk = self.peek()
+            if pk.k == "str" || pk.k == "fstr" || pk.k == "int" || pk.k == "float" || pk.k == "char" || pk.t == "true" || pk.t == "false" {
+                self.i += 1
+                let e = self.ast.add_expr("map", t.line)
+                while !self.at("}") {
+                    let k = self.expr()?
+                    self.need(":")?
+                    let v = self.expr()?
+                    self.ast.exprs[e].map_items.push((k, v))
+                    if !self.take(",") && !self.cur().nl { break }
+                }
+                self.need("}")?
+                return Ok(e)
+            }
+        }
+        if self.at("{") { return self.block() }
+        if self.at("if") {
+            self.i += 1
+            let c = self.cond()?
+            let a = self.block()?
+            let e = self.ast.add_expr("if", t.line)
+            self.ast.exprs[e].cond = c
+            self.ast.exprs[e].children.push(a)
+            if self.take("else") {
+                self.ast.exprs[e].has_else = true
+                let b = if self.at("if") { self.primary()? } else { self.block()? }
+                self.ast.exprs[e].children.push(b)
+            }
+            return Ok(e)
+        }
+        if self.at("match") { return self.parse_match() }
+        if self.at("loop") {
+            self.i += 1
+            self.loop_clauses()?
+            let b = self.block()?
+            let e = self.ast.add_expr("loop", t.line)
+            self.ast.exprs[e].children.push(b)
+            return Ok(e)
+        }
+        if (t.t == "attempt" || t.t == "region" || t.t == "scope") && (self.peek().t == "{" || self.peek().t == "(") {
+            self.i += 1
+            if self.at("(") { let _ = self.args()? }
+            let b = self.block()?
+            let e = self.ast.add_expr(t.t, t.line)
+            self.ast.exprs[e].children.push(b)
+            return Ok(e)
+        }
+        if t.t == "spawn" && (self.peek().k == "name" || self.peek().k == "op") {
+            let pt = self.peek().t
+            if pt != "." && pt != "=" && pt != ")" && pt != "," {
+                self.i += 1
+                let e = self.ast.add_expr("spawn", t.line)
+                self.ast.exprs[e].children.push(self.expr()?)
+                return Ok(e)
+            }
+        }
+        if self.at("?") {
+            self.i += 1
+            if self.cur().k == "name" && !self.cur().nl { self.i += 1 }
+            return Ok(self.ast.add_expr("hole", t.line))
+        }
+        if self.at("return") || self.at("break") || self.at("continue") {
+            self.note("G-jump", f"`{t.t}` where a value is expected: 1.2 has it only as a statement")
+            return self.jump()
+        }
+        if t.k == "name" {
+            if (t.t == "forall" || t.t == "exists") && self.peek().k == "name" {
+                self.i += 1
+                let _ = self.name()?
+                self.need("in")?
+                let _ = self.expr()?
+                self.need(":")?
+                let _ = self.expr()?
+                return Ok(self.ast.add_expr("quant", t.line))
+            }
+            self.i += 1
+            let e = self.ast.add_expr("name", t.line)
+            self.ast.exprs[e].sv = t.t
+            return Ok(e)
+        }
+        Err(self.err("expected a value"))
+    }
+
+    fn parse_match(mut self) -> int ! Error {
+        let t = self.cur()
+        self.i += 1
+        self.head += 1
+        let val = self.expr()?
+        self.head -= 1
+        self.need("{")?
+        let h = self.head
+        self.head = 0
+        mut arms = List<MatchArm>()
+        while !self.at("}") {
+            let line = self.cur().line
+            let p = self.pattern(false)?
+            mut g = -1
+            if self.take("if") { g = self.expr()? }
+            self.need("=>")?
+            let body = if self.at("return") || self.at("break") || self.at("continue") {
+                self.note("G-jump", f"`{self.cur().t}` as the body of a match arm: 1.2 allows expr or block", line)
+                self.jump()?
+            } else if self.at("{") {
+                self.block()?
+            } else if self.at("for") || self.at("while") {
+                let s = self.stmt()?
+                let blk = self.ast.add_expr("block", line)
+                self.ast.exprs[blk].stmts.push(s)
+                blk
+            } else {
+                let lhs = self.expr()?
+                if is_assign_op(self.cur().t) && self.cur().k == "op" {
+                    self.note("G-assign", "an assignment as the body of a match arm: 1.2 allows expr or block", line)
+                    let op = self.cur().t
+                    self.i += 1
+                    let rhs = self.expr()?
+                    let s = self.ast.add_stmt("assign", line)
+                    self.ast.stmts[s].op = op
+                    self.ast.stmts[s].val = lhs
+                    self.ast.stmts[s].val2 = rhs
+                    let blk = self.ast.add_expr("block", line)
+                    self.ast.exprs[blk].stmts.push(s)
+                    blk
+                } else {
+                    lhs
+                }
+            }
+            arms.push(MatchArm(pat: p, guard: g, body: body, line: line))
+            if !self.take(",") && !self.cur().nl && !self.at("}") && (self.i == 0 || self.toks[self.i - 1].t != "}") {
+                return Err(self.err("expected , or a line end between arms"))
+            }
+        }
+        self.need("}")?
+        self.head = h
+        let e = self.ast.add_expr("match", t.line)
+        self.ast.exprs[e].children.push(val)
+        self.ast.exprs[e].arms = arms
+        Ok(e)
+    }
+
+    fn args(mut self) -> List<Arg> ! Error {
+        self.need("(")?
+        let h = self.head
+        self.head = 0
+        mut a = List<Arg>()
+        while !self.at(")") {
+            if self.take("..") {
+                a.push(Arg(name: "..", val: self.expr()?))
+            } else if self.cur().k == "name" && self.peek().t == ":" && self.peek().k == "op" {
+                let nm = self.name()?
+                self.i += 1
+                a.push(Arg(name: nm, val: self.expr()?))
+            } else {
+                a.push(Arg(name: "", val: self.expr()?))
+            }
+            if !self.take(",") { break }
+        }
+        self.need(")")?
+        self.head = h
+        Ok(a)
+    }
+
+    fn generic_call(mut self) -> List<TyArg>? {
+        let save_i = self.i
+        let save_toks = self.toks
+        let save_ev = self.ev.len()
+        match self.try_generic_call() {
+            Ok(Some(ts)) => Some(ts)
+            _ => {
+                self.i = save_i
+                self.toks = save_toks
+                while self.ev.len() > save_ev { let _ = self.ev.pop() }
+                None
+            }
+        }
+    }
+
+    fn try_generic_call(mut self) -> List<TyArg>? ! Error {
+        self.need("<")?
+        mut ts = List<TyArg>()
+        while !self.at(">") {
+            if self.at("[") {
+                let k0 = self.i
+                match self.parse_type() {
+                    Ok(ty) => ts.push(TyArg(k: 0, id: ty, dims: [], iv: 0))
+                    Err(_) => {
+                        self.i = k0 + 1
+                        mut dims = List<String>()
+                        while !self.at("]") {
+                            if self.take("_") {
+                                dims.push("_")
+                            } else {
+                                let d0 = self.expr()?
+                                let ek = self.ast.exprs[d0].k
+                                if ek == "int" { dims.push(f"{self.ast.exprs[d0].iv}") }
+                                else if ek == "name" { dims.push(self.ast.exprs[d0].sv) }
+                                else { dims.push("_") }
+                            }
+                            if !self.take(",") { break }
+                        }
+                        self.need("]")?
+                        ts.push(TyArg(k: 1, id: -1, dims: dims, iv: 0))
+                    }
+                }
+            } else {
+                ts.push(TyArg(k: 0, id: self.parse_type()?, dims: [], iv: 0))
+            }
+            if !self.take(",") { break }
+        }
+        self.need(">")?
+        if (self.at("(") || self.at(".")) && !self.cur().nl {
+            return Ok(Some(ts))
+        }
+        Ok(None)
+    }
+
+    fn is_upper_start(s: str) -> bool {
+        let b = s.bytes()
+        !b.is_empty() && b[0] >= 'A' && b[0] <= 'Z'
+    }
+
+    fn postfix(mut self, e0: int) -> int ! Error {
+        mut e = e0
+        loop {
+            let t = self.cur()
+            if self.at(".") {
+                self.i += 1
+                if self.cur().k == "int" {
+                    let ne = self.ast.add_expr("tupat", t.line)
+                    self.ast.exprs[ne].children.push(e)
+                    self.ast.exprs[ne].iv = self.cur().iv
+                    self.i += 1
+                    e = ne
+                } else if self.cur().k == "name" || self.cur().k == "kw" {
+                    let ne = self.ast.add_expr("field", t.line)
+                    self.ast.exprs[ne].children.push(e)
+                    self.ast.exprs[ne].name = self.cur().t
+                    self.i += 1
+                    e = ne
+                } else {
+                    return Err(self.err("expected a name after ."))
+                }
+                continue
+            }
+            if self.at("?") {
+                self.i += 1
+                let ne = self.ast.add_expr("try", t.line)
+                self.ast.exprs[ne].children.push(e)
+                e = ne
+                continue
+            }
+            if t.nl { return Ok(e) }
+            if self.at("(") {
+                let a = self.args()?
+                let ne = self.ast.add_expr("call", t.line)
+                self.ast.exprs[ne].children.push(e)
+                self.ast.exprs[ne].args = a
+                e = ne
+                continue
+            }
+            if self.at("[") {
+                self.i += 1
+                mut ix = List<int>()
+                while !self.at("]") {
+                    ix.push(self.expr()?)
+                    if !self.take(",") { break }
+                }
+                self.need("]")?
+                let ne = self.ast.add_expr("index", t.line)
+                self.ast.exprs[ne].children.push(e)
+                for x in ix { self.ast.exprs[ne].children.push(x) }
+                e = ne
+                continue
+            }
+            let ek = self.ast.exprs[e].k
+            if self.at("<") && (ek == "name" || ek == "field") {
+                if let Some(ts) = self.generic_call() {
+                    let ne = self.ast.add_expr("inst", t.line)
+                    self.ast.exprs[ne].children.push(e)
+                    self.ast.exprs[ne].targs = ts
+                    e = ne
+                    continue
+                }
+            }
+            if self.at("{") && (ek == "name" || ek == "field") {
+                let nm = if ek == "name" { self.ast.exprs[e].sv } else { self.ast.exprs[e].name }
+                if Parser.is_upper_start(nm) {
+                    let n1 = self.peek(1)
+                    let n2 = self.peek(2)
+                    let looks = n1.t == "}" || n1.t == ".." || (n1.k == "name" && (n2.t == ":" || n2.t == "," || n2.t == "}"))
+                    if self.head > 0 {
+                        let extra = if looks { "it even looks like one" } else { "the next token decides" }
+                        self.note("H-brace", f"`{nm} {{` in the head of a condition: with the foreign form `S {{ a: 1 }}` accepted, the brace could open a structure ({extra})")
+                        return Ok(e)
+                    }
+                    if looks {
+                        self.note("A-struct", "`S { a: 1 }` rewritten to `S(a: 1)`")
+                        self.i += 1
+                        mut a = List<Arg>()
+                        while !self.at("}") {
+                            if self.take("..") {
+                                a.push(Arg(name: "..", val: self.expr()?))
+                            } else {
+                                let k = self.name()?
+                                let v = if self.take(":") {
+                                    self.expr()?
+                                } else {
+                                    let ne = self.ast.add_expr("name", t.line)
+                                    self.ast.exprs[ne].sv = k
+                                    ne
+                                }
+                                a.push(Arg(name: k, val: v))
+                            }
+                            if !self.take(",") { break }
+                        }
+                        self.need("}")?
+                        let ne = self.ast.add_expr("call", t.line)
+                        self.ast.exprs[ne].children.push(e)
+                        self.ast.exprs[ne].args = a
+                        e = ne
+                        continue
+                    }
+                }
+            }
+            return Ok(e)
+        }
+    }
+
+    // ---- patterns ----
+
+    fn pattern(mut self, noalt: bool) -> int ! Error {
+        mut a = List<int>()
+        a.push(self.pattern1()?)
+        while !noalt && self.at("|") {
+            self.i += 1
+            a.push(self.pattern1()?)
+        }
+        if a.len() == 1 { return Ok(a[0]) }
+        let p = self.ast.add_pat("por", self.ast.pats[a[0]].line)
+        self.ast.pats[p].items = a
+        Ok(p)
+    }
+
+    fn pattern1(mut self) -> int ! Error {
+        let t = self.cur()
+        if self.at("_") {
+            self.i += 1
+            return Ok(self.ast.add_pat("pwild", t.line))
+        }
+        if self.at("mut") {
+            self.i += 1
+            let p = self.ast.add_pat("pbind", t.line)
+            self.ast.pats[p].name = self.name()?
+            self.ast.pats[p].mut_flag = true
+            return Ok(p)
+        }
+        if self.at("(") {
+            self.i += 1
+            mut ps = List<int>()
+            while !self.at(")") {
+                ps.push(self.pattern(false)?)
+                if !self.take(",") { break }
+            }
+            self.need(")")?
+            let p = self.ast.add_pat("ptuple", t.line)
+            self.ast.pats[p].items = ps
+            return Ok(p)
+        }
+        if self.at("[") {
+            self.i += 1
+            mut ps = List<int>()
+            while !self.at("]") {
+                if self.take("..") {
+                    let pr = self.ast.add_pat("prest", t.line)
+                    if self.cur().k == "name" { self.ast.pats[pr].name = self.name()? }
+                    ps.push(pr)
+                } else {
+                    ps.push(self.pattern(false)?)
+                }
+                if !self.take(",") { break }
+            }
+            self.need("]")?
+            let p = self.ast.add_pat("prun", t.line)
+            self.ast.pats[p].items = ps
+            return Ok(p)
+        }
+        if t.k == "int" || t.k == "float" || t.k == "char" || t.k == "str"
+            || self.at("-") || self.at("true") || self.at("false") || self.at("None") {
+            if self.at("-") {
+                self.note("G-neg", "a negative number in a pattern: `literal` has no sign in 1.1", t.line)
+            }
+            let v = self.prefix_lit()?
+            if self.at("..") || self.at("..=") {
+                let incl = self.cur().t == "..="
+                self.i += 1
+                let hi = self.prefix_lit()?
+                let p = self.ast.add_pat("prange", t.line)
+                self.ast.pats[p].lit.push(v)
+                self.ast.pats[p].lit.push(hi)
+                self.ast.pats[p].incl = incl
+                return Ok(p)
+            }
+            let p = self.ast.add_pat("plit", t.line)
+            self.ast.pats[p].lit.push(v)
+            return Ok(p)
+        }
+        if t.k == "name" || self.at("Self") {
+            self.i += 1
+            mut path = List<String>()
+            path.push(t.t)
+            while (self.at(".") || self.at("::")) && self.peek().k == "name" {
+                self.i += 1
+                path.push(self.name()?)
+            }
+            if self.at("(") && !self.cur().nl {
+                self.i += 1
+                mut ps = List<(String, int)>()
+                mut rest = false
+                while !self.at(")") {
+                    if self.take("..") { rest = true; break }
+                    mut fnm = ""
+                    if self.cur().k == "name" && self.peek().t == ":" {
+                        fnm = self.name()?
+                        self.i += 1
+                    }
+                    ps.push((fnm, self.pattern(false)?))
+                    if !self.take(",") { break }
+                }
+                self.need(")")?
+                let p = self.ast.add_pat("pctor", t.line)
+                self.ast.pats[p].path = path
+                self.ast.pats[p].citems = ps
+                self.ast.pats[p].rest = rest
+                return Ok(p)
+            }
+            if path.len() > 1 {
+                let p = self.ast.add_pat("pctor", t.line)
+                self.ast.pats[p].path = path
+                return Ok(p)
+            }
+            if self.take("@") {
+                let sub = self.pattern(false)?
+                let p = self.ast.add_pat("pbind", t.line)
+                self.ast.pats[p].name = t.t
+                self.ast.pats[p].items.push(sub)
+                return Ok(p)
+            }
+            let p = self.ast.add_pat("pbind", t.line)
+            self.ast.pats[p].name = t.t
+            return Ok(p)
+        }
+        Err(self.err("expected a pattern"))
+    }
+
+    fn prefix_lit(mut self) -> int ! Error {
+        let t = self.cur()
+        let neg = self.take("-")
+        let t2 = self.cur()
+        self.i += 1
+        let n = if t2.k == "int" || t2.k == "float" || t2.k == "char" || t2.k == "str" {
+            let e = self.ast.add_expr(t2.k, t.line)
+            self.ast.exprs[e].sv = t2.sv
+            self.ast.exprs[e].iv = t2.iv
+            self.ast.exprs[e].fv = t2.fv
+            e
+        } else if t2.t == "true" || t2.t == "false" {
+            let e = self.ast.add_expr("bool", t.line)
+            self.ast.exprs[e].bv = t2.t == "true"
+            e
+        } else if t2.t == "None" {
+            self.ast.add_expr("none", t.line)
+        } else {
+            self.i -= 1
+            return Err(self.err("expected a constant"))
+        }
+        if neg {
+            let u = self.ast.add_expr("un", t.line)
+            self.ast.exprs[u].op = "-"
+            self.ast.exprs[u].children.push(n)
+            return Ok(u)
+        }
+        Ok(n)
+    }
+}
+
+fn parse_into(src: str, line0: int, lib: bool, mut ast: Ast) -> (List<int>, List<int>, List<Event>) ! Error {
+    let (toks, ev) = lex_all(src, [], line0, mut ast, lib)?
+    mut p = Parser(toks: toks, i: 0, head: 0, ev: ev, lib: lib, gd: Map<String, int>(), ast: ast)
+    let (items, stmts) = p.file()?
+    ast = p.ast
+    Ok((items, stmts, p.ev))
+}
+
+
+// ---- Type Inference & API Checker ----
+
+fn is_num_ty(s: str) -> bool {
+    match s {
+        "int" | "u64" | "u32" | "u16" | "u8" | "i32" | "i16" | "i8" | "f64" | "f32" | "f16" | "bf16" => true
+        _ => false
+    }
+}
+
+fn is_fl_ty(s: str) -> bool {
+    match s {
+        "f64" | "f32" | "f16" | "bf16" => true
+        _ => false
+    }
+}
+
+fn is_prim_ty(s: str) -> bool {
+    is_num_ty(s) || s == "bool" || s == "char" || s == "str" || s == "never"
+}
+
+fn is_builtin_ty(s: str) -> bool {
+    match s {
+        "Total" | "Mean" | "List" | "Map" | "Set" | "Pool" | "Handle" | "String" | "Json"
+        | "Range" | "Chain" | "Tensor" | "Secret" | "Option" | "Result" | "Iter" | "Num"
+        | "Speaker" | "Duration" | "Rng" | "SortedMap" | "SortedSet" | "Deque" | "MinHeap"
+        | "MaxHeap" | "simd" => true
+        _ => false
+    }
+}
+
+fn is_upper_first(s: str) -> bool {
+    let b = s.bytes()
+    !b.is_empty() && b[0] >= 'A' && b[0] <= 'Z'
+}
+
+fn is_lower_first(s: str) -> bool {
+    let b = s.bytes()
+    !b.is_empty() && b[0] >= 'a' && b[0] <= 'z'
+}
+
+fn is_digits(s: str) -> bool {
+    let b = s.bytes()
+    if b.is_empty() { return false }
+    for c in b {
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+fn base_name(p: str) -> String {
+    match p.rsplit_once("/") {
+        Some((_, n)) => n
+        None => p
+    }
+}
+
+fn rpart_dot(s: str) -> (String, String) {
+    match s.rsplit_once(".") {
+        Some((a, b)) => (a, b)
+        None => ("", s)
+    }
+}
+
+fn class_members(cls: str) -> List<str> {
+    match cls {
+        "Num" => ["bf16", "f16", "f32", "f64", "i16", "i32", "i8", "int", "u16", "u32", "u64", "u8"]
+        "Int" => ["i16", "i32", "i8", "int", "u16", "u32", "u64", "u8"]
+        "Float" => ["bf16", "f16", "f32", "f64"]
+        _ => []
+    }
+}
+
+// Flat-arena inferred type node.
+struct TyInf {
+    k: String          // var, any, none, unit, lit, n, opt, res, run, tup, fn, dims, type, typeargs
+    id: int            // var id in Checker.binds
+    name: String       // n / lit / type / typeargs
+    args: List<int>    // TyInf ids
+    err_ty: int        // res error type id, or -1 (defaults to Error)
+    ret_ty: int        // fn return type id
+    dims: List<String>
+    targs: List<TyArg>
+}
+
+struct FnDecl {
+    mod_name: String
+    owner: String      // "" if module/free fn
+    ast_id: int
+    item_id: int
+    gens: List<GenParam>
+    selft: int         // AST ty id in ast_id, or -1
+    trait_name: String // "" if none
+    cls: String        // "" if none (e.g. "Int" / "Num" / "Float")
+    fn_id: String      // Owner.name or mod.name or name
+}
+
+struct TypeDecl {
+    mod_name: String
+    ast_id: int
+    item_id: int
+}
+
+struct VariantDecl {
+    enum_name: String
+    vname: String
+    ast_id: int
+    item_id: int
+    vidx: int
+    prog: bool
+}
+
+struct AliasDecl {
+    ast_id: int
+    item_id: int
+}
+
+struct ConstDecl {
+    mod_name: String
+    ast_id: int
+    item_id: int
+}
+
+struct AliasDataDump {
+    types: List<String>
+    own: Map<String, Map<String, List<String>>>
+}
+
+struct EnvFrame {
+    vars: Map<String, int>
+}
+
+struct Checker {
+    asts: List<Ast>
+    pool: List<TyInf>
+    binds: List<int>
+
+    types: Map<String, TypeDecl>
+    fns: Map<String, FnDecl>           // key: f"{mod}\0{name}"
+    methods: Map<String, List<FnDecl>> // key: owner
+    variants: Map<String, List<VariantDecl>>
+    consts: Map<String, ConstDecl>
+    aliases: Map<String, AliasDecl>
+    layers: Map<String, int>
+    order: List<String>
+    traits: Map<String, TypeDecl>
+
+    // aliases.txt
+    other: Map<String, List<String>>   // key: f"{owner}\0{alias}" -> [real]
+    param_alias: Set<String>           // key: f"{owner}\0{fn}\0{param}\0{alias}"
+    other_type: Map<String, String>    // alias -> real
+
+    // diagnostics & stats
+    problems: List<String>
+    stats: Map<String, int>
+    stat_order: List<String>
+    used: Map<String, int>
+    own: bool
+
+    // per-function checking state
+    cur_file: String
+    cur_ret: int
+    muts: Set<String>
+    cur_gens: Map<String, int>
+}
+
+impl Checker {
+    fn new(own: bool) -> Checker {
+        Checker(
+            asts: [], pool: [], binds: [],
+            types: Map<String, TypeDecl>(),
+            fns: Map<String, FnDecl>(),
+            methods: Map<String, List<FnDecl>>(),
+            variants: Map<String, List<VariantDecl>>(),
+            consts: Map<String, ConstDecl>(),
+            aliases: Map<String, AliasDecl>(),
+            layers: Map<String, int>(),
+            order: [],
+            traits: Map<String, TypeDecl>(),
+            other: Map<String, List<String>>(),
+            param_alias: Set<String>(),
+            other_type: Map<String, String>(),
+            problems: [],
+            stats: Map<String, int>(),
+            stat_order: [],
+            used: Map<String, int>(),
+            own: own,
+            cur_file: "",
+            cur_ret: 0,
+            muts: Set<String>(),
+            cur_gens: Map<String, int>()
+        )
+    }
+
+    fn stat(mut self, key: String, delta: int = 1) {
+        if !self.stats.contains(key) {
+            self.stat_order.push(key)
+            self.stats[key] = 0
+        }
+        self.stats[key] = self.stats[key] + delta
+    }
+
+    fn use_id(mut self, key: String) {
+        self.used.entry(key, 0) += 1
+    }
+
+    fn bad(mut self, line: int, msg: str) {
+        self.problems.push(f"{self.cur_file}:{line}: {msg}")
+    }
+
+    fn mk(mut self, k: String, name: String = "") -> int {
+        let id = self.pool.len()
+        self.pool.push(TyInf(k: k, id: -1, name: name, args: [], err_ty: -1, ret_ty: -1, dims: [], targs: []))
+        id
+    }
+
+    fn mk_var(mut self) -> int {
+        let vid = self.binds.len()
+        self.binds.push(-1)
+        let id = self.pool.len()
+        self.pool.push(TyInf(k: "var", id: vid, name: "", args: [], err_ty: -1, ret_ty: -1, dims: [], targs: []))
+        id
+    }
+
+    fn mk_n(mut self, name: str, args: [int] = []) -> int {
+        let id = self.pool.len()
+        mut a = List<int>()
+        for x in args { a.push(x) }
+        self.pool.push(TyInf(k: "n", id: -1, name: name, args: a, err_ty: -1, ret_ty: -1, dims: [], targs: []))
+        id
+    }
+
+    fn mk_lit(mut self, kind: str) -> int { self.mk("lit", kind) }
+    fn mk_any(mut self) -> int { self.mk("any") }
+    fn mk_none(mut self) -> int { self.mk("none") }
+    fn mk_unit(mut self) -> int { self.mk("unit") }
+    fn mk_never(mut self) -> int { self.mk_n("never") }
+    fn mk_int(mut self) -> int { self.mk_n("int") }
+    fn mk_f64(mut self) -> int { self.mk_n("f64") }
+    fn mk_f32(mut self) -> int { self.mk_n("f32") }
+    fn mk_bool(mut self) -> int { self.mk_n("bool") }
+    fn mk_str(mut self) -> int { self.mk_n("str") }
+    fn mk_string(mut self) -> int { self.mk_n("String") }
+
+    fn mk_opt(mut self, inner: int) -> int {
+        let id = self.mk("opt")
+        self.pool[id].args.push(inner)
+        id
+    }
+
+    fn mk_res(mut self, ok_ty: int, err_ty: int = -1) -> int {
+        let id = self.mk("res")
+        self.pool[id].args.push(ok_ty)
+        self.pool[id].err_ty = err_ty
+        id
+    }
+
+    fn mk_run(mut self, elem: int) -> int {
+        let id = self.mk("run")
+        self.pool[id].args.push(elem)
+        id
+    }
+
+    fn mk_tup(mut self, items: [int]) -> int {
+        let id = self.mk("tup")
+        for x in items { self.pool[id].args.push(x) }
+        id
+    }
+
+    fn mk_fn(mut self, params: [int], ret_ty: int) -> int {
+        let id = self.mk("fn")
+        for x in params { self.pool[id].args.push(x) }
+        self.pool[id].ret_ty = ret_ty
+        id
+    }
+
+    fn mk_dims(mut self, dims: [String]) -> int {
+        let id = self.mk("dims")
+        for d in dims { self.pool[id].dims.push(d) }
+        id
+    }
+
+    fn err_of(mut self, tid: int) -> int {
+        let r = self.rs(tid)
+        if self.pool[r].k == "res" && self.pool[r].err_ty >= 0 {
+            return self.pool[r].err_ty
+        }
+        self.mk_n("Error")
+    }
+
+    fn rs(mut self, tid: int) -> int {
+        mut cur = tid
+        mut guard = 0
+        while guard < 100 {
+            guard += 1
+            let tk = self.pool[cur].k
+            if tk == "var" {
+                let vid = self.pool[cur].id
+                if self.binds[vid] >= 0 {
+                    cur = self.binds[vid]
+                    continue
+                }
+                return cur
+            }
+            if tk == "n" && (self.pool[cur].name == "Total" || self.pool[cur].name == "Mean") && !self.pool[cur].args.is_empty() {
+                let is_mean = self.pool[cur].name == "Mean"
+                let a0 = self.pool[cur].args[0]
+                mut a = self.rs(a0)
+                if self.pool[a].k == "lit" {
+                    a = if self.pool[a].name == "int" { self.mk_int() } else { self.mk_f64() }
+                }
+                if self.pool[a].k == "n" && self.pool[a].name != "Total" && self.pool[a].name != "Mean" {
+                    let nm = self.pool[a].name
+                    if nm == "f16" || nm == "bf16" { return self.mk_f32() }
+                    if is_num_ty(nm) && !is_fl_ty(nm) {
+                        if is_mean { return self.mk_f64() }
+                        if nm == "u64" { return a }
+                        return self.mk_int()
+                    }
+                }
+                if self.pool[a].k != "var" { return a }
+            }
+            return cur
+        }
+        cur
+    }
+
+    fn show(mut self, tid: int) -> String {
+        let t = self.rs(tid)
+        let node = self.pool[t]
+        match node.k {
+            "n" => {
+                if node.args.is_empty() { return node.name }
+                mut ps = List<String>()
+                for a in node.args { ps.push(self.show(a)) }
+                f"{node.name}<{ps.join(\", \")}>"
+            }
+            "opt" => f"{self.show(node.args[0])}?"
+            "res" => {
+                let ok_s = self.show(node.args[0])
+                let et = self.err_of(t)
+                f"{ok_s} ! {self.show(et)}"
+            }
+            "run" => f"[{self.show(node.args[0])}]"
+            "tup" => {
+                mut ps = List<String>()
+                for a in node.args { ps.push(self.show(a)) }
+                f"({ps.join(\", \")})"
+            }
+            "fn" => {
+                mut ps = List<String>()
+                for a in node.args { ps.push(self.show(a)) }
+                f"fn({ps.join(\", \")}) -> {self.show(node.ret_ty)}"
+            }
+            "dims" => f"[{node.dims.join(\", \")}]"
+            "lit" => f"constant {node.name}"
+            _ => node.k
+        }
+    }
+
+    fn settle(mut self, tid: int) -> int {
+        let t = self.rs(tid)
+        if self.pool[t].k == "lit" {
+            return match self.pool[t].name {
+                "int" => self.mk_int()
+                "float" => self.mk_f64()
+                "char" => self.mk_n("char")
+                "str" => self.mk_str()
+                "fstr" => self.mk_string()
+                _ => t
+            }
+        }
+        t
+    }
+
+    fn is_never(mut self, tid: int) -> bool {
+        let t = self.rs(tid)
+        self.pool[t].k == "n" && self.pool[t].name == "never"
+    }
+
+    fn is_unit(mut self, tid: int) -> bool {
+        let t = self.rs(tid)
+        self.pool[t].k == "unit"
+    }
+
+    fn is_template(mut self, tid: int) -> bool {
+        let t = self.rs(tid)
+        self.pool[t].k == "n" && self.pool[t].name == "Template"
+    }
+
+    fn same(mut self, x0: int, y0: int) -> bool {
+        let x = self.rs(x0)
+        let y = self.rs(y0)
+        let xn = self.pool[x]
+        let yn = self.pool[y]
+        if xn.k == "lit" && yn.k == "n" { return self.fits(x, y) }
+        if xn.k == "n" && yn.k == "n" && is_prim_ty(xn.name) && is_prim_ty(yn.name) {
+            return xn.name == yn.name || ((xn.name == "str" || xn.name == "String") && (yn.name == "str" || yn.name == "String"))
+        }
+        self.fits(x, y)
+    }
+
+    fn fits(mut self, a0: int, w0: int) -> bool {
+        let a = self.rs(a0)
+        let w = self.rs(w0)
+        let an = self.pool[a]
+        let wn = self.pool[w]
+        if an.k == "var" && wn.k == "var" && an.id == wn.id { return true }
+        if wn.k == "var" {
+            self.binds[wn.id] = a
+            return true
+        }
+        if an.k == "var" {
+            self.binds[an.id] = w
+            return true
+        }
+        if an.k == "any" || wn.k == "any" || (an.k == "n" && an.name == "never") { return true }
+        if wn.k == "opt" {
+            if an.k == "none" { return true }
+            return if an.k == "opt" { self.fits(an.args[0], wn.args[0]) } else { self.fits(a, wn.args[0]) }
+        }
+        if wn.k == "res" {
+            return if an.k == "res" { self.fits(an.args[0], wn.args[0]) } else { self.fits(a, wn.args[0]) }
+        }
+        if an.k == "none" { return false }
+        if wn.k == "unit" { return true }
+        if wn.k == "fn" && wn.args.is_empty() && an.k == "lit" && (an.name == "str" || an.name == "fstr") && self.is_template(wn.ret_ty) {
+            return true
+        }
+        if wn.k == "lit" {
+            if a == w { return true }
+            if an.k == "lit" {
+                let is_num_pair = (an.name == "int" || an.name == "float") && (wn.name == "int" || wn.name == "float")
+                let is_str_pair = (an.name == "str" || an.name == "fstr") && (wn.name == "str" || wn.name == "fstr")
+                return is_num_pair || is_str_pair
+            }
+            return false
+        }
+        if wn.k == "n" {
+            let wname = wn.name
+            if an.k == "lit" {
+                if an.name == "int" { return is_num_ty(wname) }
+                if an.name == "float" { return is_fl_ty(wname) }
+                if an.name == "char" { return wname == "char" || wname == "u8" || wname == "str" || wname == "String" }
+                if an.name == "str" || an.name == "fstr" { return wname == "str" || wname == "String" || wname == "Template" }
+            }
+            if is_num_ty(wname) && an.k == "n" && is_num_ty(an.name) {
+                return if is_fl_ty(wname) { true } else { !is_fl_ty(an.name) }
+            }
+            if (wname == "str" || wname == "String") && an.k == "n" && (an.name == "str" || an.name == "String" || an.name == "char") {
+                return true
+            }
+            if wname == "str" && an.k == "n" && an.name == "Entry" && !self.own {
+                self.stat("Entry as its path")
+                return true
+            }
+            if wname == "List" && !wn.args.is_empty() {
+                if an.k == "run" { return self.same(an.args[0], wn.args[0]) }
+                if an.k == "n" && (an.name == "Chain" || an.name == "List") { return self.same(an.args[0], wn.args[0]) }
+                if (an.k == "n" && (an.name == "str" || an.name == "String")) || (an.k == "lit" && (an.name == "str" || an.name == "fstr")) {
+                    let u8t = self.mk_n("u8")
+                    return self.same(u8t, wn.args[0])
+                }
+                return false
+            }
+            if an.k == "n" && an.name == wname {
+                let lim = an.args.len().min(wn.args.len())
+                for i in 0..lim {
+                    if !self.same(an.args[i], wn.args[i]) { return false }
+                }
+                return true
+            }
+            if self.traits.contains(wname) && an.k == "n" {
+                if let Some(ms) = self.methods.get(an.name) {
+                    for m in ms {
+                        if m.trait_name == wname { return true }
+                    }
+                }
+            }
+            return false
+        }
+        if wn.k == "run" {
+            if an.k == "run" { return self.same(an.args[0], wn.args[0]) }
+            if an.k == "n" && (an.name == "List" || an.name == "Chain") { return self.same(an.args[0], wn.args[0]) }
+            if (an.k == "n" && (an.name == "str" || an.name == "String")) || (an.k == "lit" && (an.name == "str" || an.name == "fstr")) {
+                let u8t = self.mk_n("u8")
+                return self.same(u8t, wn.args[0])
+            }
+            if an.k == "n" && an.name == "Tensor" { return false }
+            return false
+        }
+        if wn.k == "tup" {
+            if an.k != "tup" || an.args.len() != wn.args.len() { return false }
+            for i in 0..an.args.len() {
+                if !self.fits(an.args[i], wn.args[i]) { return false }
+            }
+            return true
+        }
+        if wn.k == "fn" {
+            return an.k == "fn" && an.args.len() == wn.args.len()
+        }
+        if wn.k == "dims" {
+            if an.k != "dims" || an.dims.len() != wn.dims.len() { return false }
+            for i in 0..an.dims.len() {
+                let dx = an.dims[i]
+                let dy = wn.dims[i]
+                if dx != dy && dx != "_" && dy != "_" && is_digits(dx) && is_digits(dy) {
+                    return false
+                }
+            }
+            return true
+        }
+        an.k == wn.k
+    }
+
+    fn try_bind(mut self, r0: int, exp0: int) {
+        let r = self.rs(r0)
+        let exp = self.rs(exp0)
+        let rk = self.pool[r].k
+        let ek = self.pool[exp].k
+        if rk == "res" {
+            let next_e = if ek == "res" { self.pool[exp].args[0] } else { exp }
+            self.try_bind(self.pool[r].args[0], next_e)
+        } else if rk == "opt" && ek == "opt" {
+            self.try_bind(self.pool[r].args[0], self.pool[exp].args[0])
+        }
+    }
+
+    fn load_others(mut self, api_dir: str) ! Error {
+        let p = path.join(api_dir, "aliases.txt")
+        if !fs.is_file(p) { return Ok(()) }
+        let pat = re("^(?:([^#:(]+)\\.)?(\\w+)(?:\\((\\w+)\\))?: (.*)")
+        let text = fs.read_text(p)?
+        for l in text.split("\n") {
+            if l.starts_with("#") { continue }
+            if let Some(m) = pat.find(l) {
+                let owner = m.groups[0] ?? ""
+                let name = m.groups[1] ?? ""
+                let param = m.groups[2] ?? ""
+                let rest = m.groups[3] ?? ""
+                for a in rest.split_whitespace() {
+                    if !param.is_empty() {
+                        self.param_alias.insert(f"{owner}\0{name}\0{param}\0{a}")
+                    } else if !owner.is_empty() {
+                        let key = f"{owner}\0{a}"
+                        if !self.other.contains(key) { self.other[key] = [] }
+                        self.other[key].push(name)
+                    } else {
+                        self.other_type[a] = name
+                    }
+                }
+            }
+        }
+
+    }
+
+    fn check_other(mut self, owners: [String], name: str, line: int) -> String {
+        for o in owners {
+            let key = f"{o}\0{name}"
+            if let Some(reals) = self.other.get(key) {
+                if !reals.is_empty() {
+                    let real = reals[0]
+                    if self.own { self.bad(line, f"{o}.{name} is another name of {real}") }
+                    self.stat("other names")
+                    return real
+                }
+            }
+        }
+        ""
+    }
+
+    fn spelled(mut self, ast_id: int, eid: int, t0: int) -> bool {
+        let t = self.rs(t0)
+        let e = self.asts[ast_id].exprs[eid]
+        if e.k != "str" || self.pool[t].k != "n" { return false }
+        let tn = self.pool[t].name
+        if let Some(td) = self.types.get(tn) {
+            let item = self.asts[td.ast_id].items[td.item_id]
+            if item.k == "enum" {
+                let low = e.sv.to_lowercase()
+                for (vn, _) in item.variants {
+                    if low == vn.to_lowercase() { return true }
+                }
+            }
+        }
+        false
+    }
+
+    fn tyname(self, ast_id: int, ty_id: int) -> String {
+        if ty_id < 0 { return "" }
+        let t = self.asts[ast_id].tys[ty_id]
+        match t.k {
+            "ty" => t.name
+            "run" => "[]"
+            "opt" => "Option"
+            "res" => "Result"
+            _ => t.k
+        }
+    }
+
+    fn show0(self, ast_id: int, ty_id: int) -> String {
+        if ty_id < 0 { return "" }
+        let t = self.asts[ast_id].tys[ty_id]
+        if t.k == "ty" {
+            mut out = t.name
+            for a in t.args {
+                if a.k == 0 { out += f"<{self.show0(ast_id, a.id)}>" }
+                else if a.k == 1 { out += f"<[{a.dims.join(\", \")}]>" }
+                else { out += f"<{a.iv}>" }
+            }
+            return out
+        }
+        if t.a >= 0 { return f"{t.k}{self.show0(ast_id, t.a)}" }
+        t.k
+    }
+
+    fn check_order(mut self, where_name: str, ast_id: int, item_id: int) {
+        let f = self.asts[ast_id].items[item_id]
+        mut seen_def = false
+        mut names = Set<String>()
+        for p in f.params {
+            if p.name != "self" {
+                if p.default >= 0 {
+                    seen_def = true
+                } else if seen_def && p.ty >= 0 && self.asts[ast_id].tys[p.ty].k != "fnt" {
+                    self.problems.push(f"{where_name}: {f.name}: {p.name} has no default but stands after one that has")
+                }
+            }
+            if names.contains(p.name) {
+                self.problems.push(f"{where_name}: {f.name}: parameter twice")
+            }
+            names.insert(p.name)
+        }
+    }
+
+    fn load_file(mut self, fpath: str, prog: bool) -> List<(int, int)> ! Error {
+        let src = fs.read_text(fpath)?
+        let where_name = base_name(fpath)
+        let mod_re = re("^// module (\\w+)( additions)?: layer (\\d)")
+        mut chunks = List<(String, int, String)>()
+        if prog {
+            chunks.push(("", 0, src))
+        } else {
+            mut cur = ""
+            mut start = 0
+            mut buf = List<String>()
+            mut i = 0
+            for l in src.split("\n") {
+                if let Some(m) = mod_re.find(l) {
+                    chunks.push((cur, start, buf.join("\n")))
+                    let is_add = match m.groups[1] { Some(s) => !s.is_empty(), None => false }
+                    cur = if is_add { "core" } else { m.groups[0] ?? "" }
+                    start = i
+                    buf = []
+                    let lyr = int.parse(m.groups[2] ?? "0") ?? 0
+                    if !self.layers.contains(cur) { self.layers[cur] = lyr }
+                    self.order.push(cur)
+                }
+                buf.push(l)
+                i += 1
+            }
+            chunks.push((cur, start, buf.join("\n")))
+        }
+        mut out = List<(int, int)>()
+        for (mod_name, off, text) in chunks {
+            mut ast = Ast.new()
+            match parse_into(text, off + 1, !prog, mut ast) {
+                Ok((items, _, ev)) => {
+                    let ast_id = self.asts.len()
+                    self.asts.push(ast)
+                    if prog {
+                        for e in ev {
+                            match e.key {
+                                "G-jump" | "G-assign" | "G-fquote" | "G-neg" | "G-hat" | "H-brace" => {}
+                                _ => self.problems.push(f"{where_name}:{e.line}: {e.key} {e.text}")
+                            }
+                        }
+                    }
+                    self.declare(mod_name, ast_id, items, prog, where_name)
+                    for iid in items { out.push((ast_id, iid)) }
+                }
+                Err(e) => {
+                    self.problems.push(f"{where_name}: SYNTAX {e}")
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn declare(mut self, mod_name: String, ast_id: int, items: [int], prog: bool, where_name: str) {
+        for iid in items {
+            let it = self.asts[ast_id].items[iid]
+            if it.k == "struct" || it.k == "enum" {
+                if self.types.contains(it.name) && !prog {
+                    let prev_mod = self.types[it.name].mod_name
+                    self.problems.push(f"{where_name}: type {it.name} is declared twice ({prev_mod} and {mod_name})")
+                }
+                self.types[it.name] = TypeDecl(mod_name: mod_name, ast_id: ast_id, item_id: iid)
+                if it.k == "enum" {
+                    for vidx in 0..it.variants.len() {
+                        let (vn, _) = it.variants[vidx]
+                        if !self.variants.contains(vn) { self.variants[vn] = [] }
+                        self.variants[vn].push(VariantDecl(enum_name: it.name, vname: vn, ast_id: ast_id, item_id: iid, vidx: vidx, prog: prog))
+                    }
+                } else {
+                    mut seen = Set<String>()
+                    for f in it.fields {
+                        if seen.contains(f.name) {
+                            self.problems.push(f"{where_name}: field {it.name}.{f.name} twice")
+                        }
+                        seen.insert(f.name)
+                    }
+                }
+            } else if it.k == "alias" {
+                self.aliases[it.name] = AliasDecl(ast_id: ast_id, item_id: iid)
+                self.types[it.name] = TypeDecl(mod_name: mod_name, ast_id: ast_id, item_id: iid)
+            } else if it.k == "const" || it.k == "static" {
+                self.consts[it.name] = ConstDecl(mod_name: mod_name, ast_id: ast_id, item_id: iid)
+            } else if it.k == "fn" {
+                let key = f"{mod_name}\0{it.name}"
+                if self.fns.contains(key) {
+                    self.problems.push(f"{where_name}: function {mod_name}.{it.name} twice")
+                }
+                let fid = if !mod_name.is_empty() { f"{mod_name}.{it.name}" } else { it.name }
+                self.fns[key] = FnDecl(
+                    mod_name: mod_name, owner: "", ast_id: ast_id, item_id: iid,
+                    gens: it.gens, selft: -1, trait_name: "", cls: "", fn_id: fid
+                )
+                self.check_order(where_name, ast_id, iid)
+            } else if it.k == "trait" {
+                let td = TypeDecl(mod_name: mod_name, ast_id: ast_id, item_id: iid)
+                self.types[it.name] = td
+                self.traits[it.name] = td
+                if !self.methods.contains(it.name) { self.methods[it.name] = [] }
+                for fid in it.fns {
+                    let fitem = self.asts[ast_id].items[fid]
+                    mut gs = List<GenParam>()
+                    for g in it.gens { gs.push(g) }
+                    for g in fitem.gens { gs.push(g) }
+                    self.methods[it.name].push(FnDecl(
+                        mod_name: mod_name, owner: it.name, ast_id: ast_id, item_id: fid,
+                        gens: gs, selft: -1, trait_name: "", cls: "", fn_id: f"{it.name}.{fitem.name}"
+                    ))
+                }
+            } else if it.k == "impl" {
+                let owner = self.tyname(ast_id, it.impl_ty)
+                mut gen_bound = ""
+                for gp in it.gens {
+                    if gp.name == owner && !gp.bounds.is_empty() {
+                        gen_bound = self.asts[ast_id].tys[gp.bounds[0]].name
+                    }
+                }
+                if !gen_bound.is_empty() {
+                    for ty_name in class_members(gen_bound) {
+                        if !self.methods.contains(ty_name) { self.methods[ty_name] = [] }
+                        for fid in it.fns {
+                            let fitem = self.asts[ast_id].items[fid]
+                            let st_id = self.asts[ast_id].add_ty("ty", it.line)
+                            self.asts[ast_id].tys[st_id].name = ty_name
+                            self.methods[ty_name].push(FnDecl(
+                                mod_name: mod_name, owner: ty_name, ast_id: ast_id, item_id: fid,
+                                gens: fitem.gens, selft: st_id, trait_name: "", cls: owner,
+                                fn_id: f"{ty_name}.{fitem.name}"
+                            ))
+                        }
+                    }
+                    continue
+                }
+                let tr_name = if it.trait_ty >= 0 { self.tyname(ast_id, it.trait_ty) } else { "" }
+                if !self.methods.contains(owner) { self.methods[owner] = [] }
+                for fid in it.fns {
+                    let fitem = self.asts[ast_id].items[fid]
+                    if it.trait_ty < 0 {
+                        if let Some(st) = self.types.get(owner) {
+                            let st_item = self.asts[st.ast_id].items[st.item_id]
+                            if st_item.k == "struct" {
+                                for f in st_item.fields {
+                                    if f.name == fitem.name {
+                                        self.problems.push(f"{where_name}: {owner}.{fitem.name} is a field and a method")
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                        let new_s0 = self.show0(ast_id, it.impl_ty)
+                        for o in self.methods[owner] {
+                            let oitem = self.asts[o.ast_id].items[o.item_id]
+                            if oitem.name == fitem.name && o.selft >= 0 && self.show0(o.ast_id, o.selft) == new_s0 {
+                                self.problems.push(f"{where_name}: method {owner}.{fitem.name} twice")
+                            }
+                        }
+                    }
+                    mut gs = List<GenParam>()
+                    for g in it.gens { gs.push(g) }
+                    for g in fitem.gens { gs.push(g) }
+                    self.methods[owner].push(FnDecl(
+                        mod_name: mod_name, owner: owner, ast_id: ast_id, item_id: fid,
+                        gens: gs, selft: it.impl_ty, trait_name: tr_name, cls: "",
+                        fn_id: f"{owner}.{fitem.name}"
+                    ))
+                    self.check_order(where_name, ast_id, fid)
+                }
+            }
+        }
+    }
+
+    fn conv(mut self, ast_id: int, ty_id: int, env: Map<String, int>, selft: int = -1) -> int {
+        if ty_id < 0 { return self.mk_unit() }
+        let t = self.asts[ast_id].tys[ty_id]
+        match t.k {
+            "ty" => {
+                mut nm = t.name
+                if nm == "Self" {
+                    return if selft >= 0 { selft } else { self.mk_any() }
+                }
+                if nm.contains(".") {
+                    let (_, tail) = rpart_dot(nm)
+                    if self.types.contains(tail) { nm = tail }
+                }
+                if let Some(ev) = env.get(nm) { return ev }
+                if nm == "Shape" && !t.args.is_empty() {
+                    return self.mk_run(self.mk_int())
+                }
+                if nm == "Tensor" {
+                    let e = if !t.args.is_empty() && t.args[0].k == 0 {
+                        self.conv(ast_id, t.args[0].id, env, selft)
+                    } else { self.mk_any() }
+                    if t.args.len() > 1 {
+                        let d = t.args[1]
+                        if d.k == 1 {
+                            return self.mk_n("Tensor", [e, self.mk_dims(d.dims)])
+                        }
+                        if d.k == 0 {
+                            let dnm = self.asts[ast_id].tys[d.id].name
+                            if let Some(dv) = env.get(dnm) {
+                                return self.mk_n("Tensor", [e, dv])
+                            }
+                        }
+                    }
+                    return self.mk_n("Tensor", [e, self.mk_var()])
+                }
+                if self.other_type.contains(nm) && !self.types.contains(nm) {
+                    nm = self.other_type[nm]
+                }
+                if let Some(al) = self.aliases.get(nm) {
+                    let aitem = self.asts[al.ast_id].items[al.item_id]
+                    mut e2 = Map<String, int>()
+                    let lim = aitem.gens.len().min(t.args.len())
+                    for i in 0..lim {
+                        if t.args[i].k == 0 {
+                            e2[aitem.gens[i].name] = self.conv(ast_id, t.args[i].id, env, selft)
+                        }
+                    }
+                    for gp in aitem.gens {
+                        if !e2.contains(gp.name) { e2[gp.name] = self.mk_var() }
+                    }
+                    return self.conv(al.ast_id, aitem.alias_ty, e2, selft)
+                }
+                if !self.types.contains(nm) && !is_prim_ty(nm) && !is_builtin_ty(nm) && is_upper_first(nm) {
+                    self.problems.push(f"line {t.line}: type {nm} is declared nowhere")
+                }
+                mut cargs = List<int>()
+                for a in t.args {
+                    if a.k == 0 { cargs.push(self.conv(ast_id, a.id, env, selft)) }
+                }
+                self.mk_n(nm, cargs)
+            }
+            "opt" => self.mk_opt(self.conv(ast_id, t.a, env, selft))
+            "res" => {
+                let ok_t = self.conv(ast_id, t.a, env, selft)
+                if t.e >= 0 { self.mk_res(ok_t, self.conv(ast_id, t.e, env, selft)) }
+                else { self.mk_res(ok_t) }
+            }
+            "unit" => self.mk_unit()
+            "run" => self.mk_run(self.conv(ast_id, t.a, env, selft))
+            "tupt" => {
+                mut items = List<int>()
+                for x in t.items { items.push(self.conv(ast_id, x, env, selft)) }
+                self.mk_tup(items)
+            }
+            "mutt" | "dynt" => self.conv(ast_id, t.a, env, selft)
+            "fnt" => {
+                mut ps = List<int>()
+                for x in t.items { ps.push(self.conv(ast_id, x, env, selft)) }
+                self.mk_fn(ps, self.conv(ast_id, t.ret, env, selft))
+            }
+            _ => self.mk_any()
+        }
+    }
+
+    fn look(self, name: str, env: [EnvFrame]) -> int {
+        mut i = env.len() - 1
+        while i >= 0 {
+            if let Some(v) = env[i].vars.get(name) { return v }
+            i -= 1
+        }
+        -1
+    }
+
+    fn check_items(mut self, items: [(int, int)]) {
+        for (ast_id, iid) in items {
+            let it = self.asts[ast_id].items[iid]
+            if it.k == "fn" {
+                self.check_fn(ast_id, iid, -1, Map<String, int>())
+            } else if it.k == "impl" {
+                mut g = Map<String, int>()
+                for gp in it.gens { g[gp.name] = self.mk_n(gp.name) }
+                let st = self.conv(ast_id, it.impl_ty, g)
+                for gp in it.gens {
+                    if is_lower_first(gp.name) { g[gp.name] = self.mk_dims(["_"]) }
+                }
+                for fid in it.fns {
+                    self.check_fn(ast_id, fid, st, g)
+                }
+            } else if it.k == "test" {
+                mut frame = EnvFrame(vars: Map<String, int>())
+                for p in it.params {
+                    frame.vars[p.name] = self.conv(ast_id, p.ty, Map<String, int>())
+                }
+                self.cur_ret = self.mk_res(self.mk_unit())
+                self.muts = Set<String>()
+                let _ = self.check_block(ast_id, it.body, [frame], -1)
+            } else if it.k == "struct" {
+                mut g = Map<String, int>()
+                for gp in it.gens { g[gp.name] = self.mk_n(gp.name) }
+                for f in it.fields {
+                    let t = self.conv(ast_id, f.ty, g)
+                    if f.default >= 0 {
+                        let _ = self.want(ast_id, f.default, t, [EnvFrame(vars: Map<String, int>())], f"default of {f.name}")
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_fn(mut self, ast_id: int, iid: int, st: int, g0: Map<String, int>) {
+        let f = self.asts[ast_id].items[iid]
+        mut g = g0
+        for gp in f.gens {
+            let bn = if !gp.bounds.is_empty() { self.asts[ast_id].tys[gp.bounds[0]].name } else { gp.name }
+            g[gp.name] = self.mk_n(bn)
+        }
+        mut frame = EnvFrame(vars: Map<String, int>())
+        for (gn, _) in g {
+            if is_lower_first(gn) { frame.vars[gn] = self.mk_int() }
+        }
+        self.muts = Set<String>()
+        self.cur_gens = g
+        for p in f.params {
+            let pty = if p.name == "self" { st } else { self.conv(ast_id, p.ty, g, st) }
+            frame.vars[p.name] = pty
+            if p.mut_flag { self.muts.insert(p.name) }
+            if p.default >= 0 {
+                let _ = self.want(ast_id, p.default, pty, [EnvFrame(vars: Map<String, int>())], f"default of {p.name}")
+            }
+        }
+        self.cur_ret = self.conv(ast_id, f.ret, g, st)
+        let t = self.check_block(ast_id, f.body, [frame], self.cur_ret)
+        if f.ret >= 0 {
+            let rr = self.rs(self.cur_ret)
+            let is_res_unit = self.pool[rr].k == "res" && self.is_unit(self.pool[rr].args[0])
+            if !is_res_unit && !self.is_unit(rr) && !self.fits(t, self.cur_ret) {
+                self.bad(f.line, f"{f.name} gives {self.show(t)}, declared is {self.show(self.cur_ret)}")
+            }
+        }
+    }
+
+    fn want(mut self, ast_id: int, eid: int, t: int, env: [EnvFrame], what: str) -> int {
+        let a = self.ex(ast_id, eid, env, t)
+        if !self.fits(a, t) {
+            let line = self.asts[ast_id].exprs[eid].line
+            self.bad(line, f"{what}: {self.show(a)} where {self.show(t)} is wanted")
+        }
+        a
+    }
+
+    fn check_block(mut self, ast_id: int, eid: int, env0: [EnvFrame], exp: int) -> int {
+        mut env = env0
+        env.push(EnvFrame(vars: Map<String, int>()))
+        let b = self.asts[ast_id].exprs[eid]
+        for sid in b.stmts {
+            self.check_stmt(ast_id, sid, mut env)
+        }
+        if b.has_val && !b.children.is_empty() {
+            return self.ex(ast_id, b.children[0], env, exp)
+        }
+        if !b.stmts.is_empty() {
+            let last_k = self.asts[ast_id].stmts[b.stmts[^1]].k
+            if last_k == "return" || last_k == "break" || last_k == "continue" || last_k == "loop" {
+                return self.mk_never()
+            }
+        }
+        self.mk_unit()
+    }
+
+    fn check_stmt(mut self, ast_id: int, sid: int, mut env: List<EnvFrame>) {
+        let x = self.asts[ast_id].stmts[sid]
+        match x.k {
+            "let" => {
+                let t = if x.ty >= 0 { self.conv(ast_id, x.ty, self.cur_gens) } else { -1 }
+                mut v = if x.val < 0 {
+                    if t >= 0 { t } else { self.mk_var() }
+                } else {
+                    let ev = self.ex(ast_id, x.val, env, t)
+                    if t >= 0 && !self.fits(ev, t) {
+                        self.bad(x.line, f"{self.show(ev)} where {self.show(t)} is wanted")
+                    }
+                    if t >= 0 { t } else { ev }
+                }
+                if x.els >= 0 { let _ = self.check_block(ast_id, x.els, env, -1) }
+                if x.mut_flag {
+                    v = self.rs(v)
+                    if self.pool[v].k == "lit" && (self.pool[v].name == "str" || self.pool[v].name == "fstr") {
+                        v = self.mk_string()
+                    }
+                    if self.pool[v].k == "run" {
+                        v = self.mk_n("List", [self.pool[v].args[0]])
+                    }
+                }
+                v = self.settle(v)
+                self.check_pat(ast_id, x.pat, v, mut env, x.mut_flag)
+            }
+            "tlet" => {
+                mut e2 = EnvFrame(vars: Map<String, int>())
+                for (ixn, r) in x.tindex {
+                    e2.vars[ixn] = self.mk_int()
+                    if r >= 0 { let _ = self.ex(ast_id, r, env, -1) }
+                }
+                mut env2 = env
+                env2.push(e2)
+                let t = self.settle(self.ex(ast_id, x.val, env2, -1))
+                let elem = if self.pool[t].k == "n" && self.pool[t].name != "f64" { t } else { self.mk_f32() }
+                mut ds = List<String>()
+                for _ in x.tindex { ds.push("_") }
+                env[^1].vars[x.name] = self.mk_n("Tensor", [elem, self.mk_dims(ds)])
+            }
+            "assign" => {
+                mut root = x.val
+                loop {
+                    let rk = self.asts[ast_id].exprs[root].k
+                    if rk == "field" || rk == "index" || rk == "tupat" || rk == "call" || rk == "paren" {
+                        root = self.asts[ast_id].exprs[root].children[0]
+                    } else {
+                        break
+                    }
+                }
+                let rnode = self.asts[ast_id].exprs[root]
+                if rnode.k == "name" && self.look(rnode.sv, env) >= 0 && !self.muts.contains(rnode.sv) {
+                    self.bad(x.line, f"{rnode.sv} is changed but not mut")
+                }
+                let p = self.ex(ast_id, x.val, env, -1)
+                let v = self.ex(ast_id, x.val2, env, p)
+                if x.op == "=" && !self.fits(v, p) {
+                    self.bad(x.line, f"{self.show(v)} is stored in {self.show(p)}")
+                }
+                if x.op == "+=" || x.op == "-=" || x.op == "*=" {
+                    let pr = self.rs(p)
+                    let is_vec = self.pool[pr].k == "n" && (self.pool[pr].name == "Vec3" || self.pool[pr].name == "Tensor")
+                    if !self.fits(v, p) && !is_vec {
+                        self.bad(x.line, f"{x.op} with {self.show(p)} and {self.show(v)}")
+                    }
+                }
+            }
+            "for" => {
+                let seq_ty = self.ex(ast_id, x.val, env, -1)
+                let elem = self.elem_of(seq_ty, x.line)
+                mut e2 = [EnvFrame(vars: Map<String, int>())]
+                let is_mutp = self.asts[ast_id].exprs[x.val].k == "mutp"
+                self.check_pat(ast_id, x.pat, elem, mut e2, is_mutp)
+                mut env2 = env
+                env2.push(e2[0])
+                let _ = self.check_block(ast_id, x.body, env2, -1)
+            }
+            "while" => {
+                mut e2 = EnvFrame(vars: Map<String, int>())
+                mut env2 = env
+                env2.push(e2)
+                self.check_cond(ast_id, x.cond, mut env2)
+                let _ = self.check_block(ast_id, x.body, env2, -1)
+            }
+            "loop" => {
+                let _ = self.check_block(ast_id, x.body, env, -1)
+            }
+            "return" => {
+                if x.val >= 0 {
+                    let v = self.ex(ast_id, x.val, env, self.cur_ret)
+                    if !self.fits(v, self.cur_ret) {
+                        self.bad(x.line, f"return {self.show(v)} where {self.show(self.cur_ret)} is wanted")
+                    }
+                }
+            }
+            "break" | "continue" => {}
+            "assert" => {
+                let bt = self.mk_bool()
+                let t = self.ex(ast_id, x.val, env, bt)
+                if !self.fits(t, bt) {
+                    self.bad(x.line, f"assert of {self.show(t)}")
+                }
+            }
+            "defer" => {
+                let _ = self.ex(ast_id, x.val, env, -1)
+            }
+            "expr" => {
+                let t = self.rs(self.ex(ast_id, x.val, env, -1))
+                if self.pool[t].k == "res" {
+                    self.bad(x.line, "a result that nobody looks at")
+                }
+            }
+            _ => self.bad(x.line, f"statement {x.k}")
+        }
+    }
+
+    fn check_cond(mut self, ast_id: int, parts: [CondPart], mut env: List<EnvFrame>) {
+        let bt = self.mk_bool()
+        for cp in parts {
+            if cp.is_let {
+                let vt = self.ex(ast_id, cp.val, env, -1)
+                self.check_pat(ast_id, cp.pat, vt, mut env, false)
+            } else {
+                let t = self.ex(ast_id, cp.val, env, bt)
+                if !self.fits(t, bt) {
+                    let line = self.asts[ast_id].exprs[cp.val].line
+                    self.bad(line, f"condition is {self.show(t)}")
+                }
+            }
+        }
+    }
+
+    fn elem_of(mut self, t0: int, line: int) -> int {
+        let t = self.settle(t0)
+        let node = self.pool[t]
+        if node.k == "run" { return node.args[0] }
+        if node.k == "tup" {
+            mut es = List<int>()
+            for x in node.args { es.push(self.elem_of(x, line)) }
+            return self.mk_tup(es)
+        }
+        if node.k == "n" {
+            if node.name == "List" || node.name == "Chain" || node.name == "Set" { return node.args[0] }
+            if node.name == "Range" { return self.mk_int() }
+            if node.name == "Map" { return self.mk_tup(node.args) }
+            if node.name == "Lines" { return self.mk_str() }
+        }
+        if node.k == "any" || node.k == "var" { return self.mk_any() }
+        self.bad(line, f"for over {self.show(t)}")
+        self.mk_any()
+    }
+
+    fn check_pat(mut self, ast_id: int, pid: int, t0: int, mut env: List<EnvFrame>, mut_flag: bool) {
+        let t = self.rs(t0)
+        let p = self.asts[ast_id].pats[pid]
+        match p.k {
+            "pwild" => {}
+            "por" => {
+                for item_p in p.items {
+                    self.check_pat(ast_id, item_p, t, mut env, mut_flag)
+                }
+            }
+            "pbind" => {
+                if let Some(vs) = self.variants.get(p.name) {
+                    if is_upper_first(p.name) {
+                        let base = if self.pool[t].k == "opt" || self.pool[t].k == "res" {
+                            self.rs(self.pool[t].args[0])
+                        } else { t }
+                        if self.pool[base].k == "n" {
+                            let bname = self.pool[base].name
+                            mut found = false
+                            for v in vs {
+                                if v.enum_name == bname { found = true; break }
+                            }
+                            if !found { self.bad(p.line, f"{p.name} is no variant of {self.show(base)}") }
+                        }
+                        return
+                    }
+                }
+                env[^1].vars[p.name] = self.settle(t)
+                if mut_flag || p.mut_flag {
+                    self.muts.insert(p.name)
+                } else {
+                    let _ = self.muts.remove(p.name)
+                }
+            }
+            "plit" => {
+                let lit_e = p.lit[0]
+                if self.asts[ast_id].exprs[lit_e].k == "none" { return }
+                let a = self.ex(ast_id, lit_e, env, t)
+                if !self.fits(a, t) && !self.spelled(ast_id, lit_e, t) {
+                    self.bad(p.line, f"pattern {self.show(a)} for {self.show(t)}")
+                }
+            }
+            "ptuple" => {
+                let tn = self.pool[t]
+                if tn.k == "tup" {
+                    if tn.args.len() != p.items.len() {
+                        self.bad(p.line, f"{p.items.len()} names for {self.show(t)}")
+                    }
+                    let lim = p.items.len().min(tn.args.len())
+                    for i in 0..lim {
+                        self.check_pat(ast_id, p.items[i], tn.args[i], mut env, mut_flag)
+                    }
+                } else if tn.k == "any" {
+                    for i in 0..p.items.len() {
+                        let any_t = self.mk_any()
+                        self.check_pat(ast_id, p.items[i], any_t, mut env, mut_flag)
+                    }
+                } else {
+                    self.bad(p.line, f"tuple pattern for {self.show(t)}")
+                }
+            }
+            "prun" => {
+                let el = self.elem_of(t, p.line)
+                for a in p.items {
+                    if self.asts[ast_id].pats[a].k != "prest" {
+                        self.check_pat(ast_id, a, el, mut env, mut_flag)
+                    }
+                }
+            }
+            "pctor" => {
+                let c = p.path[^1]
+                let tn = self.pool[t]
+                if c == "Some" {
+                    mut inner = self.mk_any()
+                    if tn.k != "opt" && tn.k != "any" {
+                        self.bad(p.line, f"Some(…) for {self.show(t)}")
+                    } else if tn.k == "opt" {
+                        inner = tn.args[0]
+                    }
+                    if !p.citems.is_empty() {
+                        self.check_pat(ast_id, p.citems[0].1, inner, mut env, mut_flag)
+                    }
+                    return
+                }
+                if c == "Ok" || c == "Err" {
+                    if tn.k != "res" && tn.k != "any" {
+                        self.bad(p.line, f"{c}(…) for {self.show(t)}")
+                    }
+                    let sub_t = if c == "Ok" {
+                        if tn.k == "res" { tn.args[0] } else { self.mk_any() }
+                    } else {
+                        self.err_of(t)
+                    }
+                    if !p.citems.is_empty() {
+                        self.check_pat(ast_id, p.citems[0].1, sub_t, mut env, mut_flag)
+                    }
+                    return
+                }
+                mut matched = List<VariantDecl>()
+                if let Some(vs) = self.variants.get(c) {
+                    for v in vs {
+                        if tn.k != "n" || v.enum_name == tn.name {
+                            matched.push(v)
+                        }
+                    }
+                }
+                if matched.is_empty() {
+                    self.bad(p.line, f"{c} is no variant of {self.show(t)}")
+                    for (_, ap) in p.citems {
+                        let any_t = self.mk_any()
+                        self.check_pat(ast_id, ap, any_t, mut env, mut_flag)
+                    }
+                    return
+                }
+                let vd = matched[0]
+                let fs = self.asts[vd.ast_id].items[vd.item_id].variants[vd.vidx].1
+                if fs.len() != p.citems.len() && !p.rest {
+                    self.bad(p.line, f"{c} has {fs.len()} parts, the pattern {p.citems.len()}")
+                }
+                let lim = fs.len().min(p.citems.len())
+                for i in 0..lim {
+                    let ft = self.conv(vd.ast_id, fs[i].1, Map<String, int>())
+                    self.check_pat(ast_id, p.citems[i].1, ft, mut env, mut_flag)
+                }
+            }
+            _ => self.bad(p.line, f"pattern {p.k}")
+        }
+    }
+
+    // ---- calls ----
+
+    fn do_call(mut self, ast_id: int, f: FnDecl, args: [Arg], env: [EnvFrame], line: int, selft: int, targs: [TyArg], has_targs: bool, exp: int) -> int {
+        let gens = self.cur_gens
+        let node = self.asts[f.ast_id].items[f.item_id]
+        mut g = Map<String, int>()
+        for gp in f.gens { g[gp.name] = self.mk_var() }
+        if !f.cls.is_empty() { g[f.cls] = self.mk_n(f.owner) }
+        if has_targs {
+            let use_node_gens = !node.gens.is_empty()
+            let own_gens = if use_node_gens { node.gens } else { f.gens }
+            let lim = own_gens.len().min(targs.len())
+            for i in 0..lim {
+                let ta = targs[i]
+                g[own_gens[i].name] = if ta.k == 0 {
+                    self.conv(ast_id, ta.id, gens)
+                } else if ta.k == 1 {
+                    self.mk_dims(ta.dims)
+                } else {
+                    self.mk_int()
+                }
+            }
+        }
+        mut st = -1
+        if f.selft >= 0 {
+            st = self.conv(f.ast_id, f.selft, g)
+            if selft >= 0 && !self.fits(selft, st) { return -1 }
+        } else if self.traits.contains(f.owner) {
+            st = selft
+        }
+        mut ps = List<Param>()
+        for p in node.params {
+            if p.name != "self" { ps.push(p) }
+        }
+        let r = self.conv(f.ast_id, node.ret, g, st)
+        if exp >= 0 {
+            let rr = self.rs(r)
+            let er = self.rs(exp)
+            if self.pool[rr].k != "var" && self.pool[er].k != "var" && self.pool[er].k != "any" {
+                self.try_bind(r, exp)
+            }
+        }
+        mut got = Map<String, (Param, int)>()
+        mut got_order = List<String>()
+        mut pos = 0
+        for arg in args {
+            mut nm = arg.name
+            if nm.is_empty() {
+                if pos >= ps.len() {
+                    self.bad(line, f"{f.fn_id}: too many arguments")
+                    break
+                }
+                nm = ps[pos].name
+                pos += 1
+            }
+            mut found_idx = -1
+            for pi in 0..ps.len() {
+                if ps[pi].name == nm { found_idx = pi; break }
+            }
+            if found_idx < 0 {
+                let (owner_part, _) = rpart_dot(f.fn_id)
+                for pi in 0..ps.len() {
+                    let ak = f"{owner_part}\0{node.name}\0{ps[pi].name}\0{nm}"
+                    if self.param_alias.contains(ak) {
+                        found_idx = pi
+                        nm = ps[pi].name
+                        self.stat("other names")
+                        break
+                    }
+                }
+            }
+            if found_idx < 0 {
+                self.bad(line, f"{f.fn_id} has no parameter {nm}")
+                let _ = self.ex(ast_id, arg.val, env, -1)
+                continue
+            }
+            if got.contains(nm) {
+                self.bad(line, f"{f.fn_id}: {nm} twice")
+            } else {
+                got_order.push(nm)
+            }
+            got[nm] = (ps[found_idx], arg.val)
+        }
+        for p in ps {
+            if !got.contains(p.name) && p.default < 0 {
+                self.bad(line, f"{f.fn_id}: {p.name} is missing")
+            }
+        }
+        // Check non-closures first, closures last
+        for pass in 0..2 {
+            for gn in got_order {
+                let (p, a_eid) = got[gn]
+                let is_cl = self.asts[ast_id].exprs[a_eid].k == "closure"
+                if (pass == 0 && is_cl) || (pass == 1 && !is_cl) { continue }
+                let a_node = self.asts[ast_id].exprs[a_eid]
+                let ism = a_node.k == "mutp"
+                if ism != p.mut_flag {
+                    let msg = if p.mut_flag { "needs `mut`" } else { "is not mut" }
+                    self.bad(line, f"{f.fn_id}: {p.name} {msg}")
+                }
+                if ism {
+                    mut root = a_node.children[0]
+                    loop {
+                        let rk = self.asts[ast_id].exprs[root].k
+                        if rk == "field" || rk == "index" { root = self.asts[ast_id].exprs[root].children[0] }
+                        else { break }
+                    }
+                    let rn = self.asts[ast_id].exprs[root]
+                    if rn.k == "name" && !self.muts.contains(rn.sv) && self.look(rn.sv, env) >= 0 {
+                        self.bad(line, f"mut {rn.sv}: it is not a mut variable")
+                    }
+                }
+                let pt = self.conv(f.ast_id, p.ty, g, st)
+                let inner_eid = if ism { a_node.children[0] } else { a_eid }
+                let v = self.ex(ast_id, inner_eid, env, pt)
+                if !self.fits(v, pt) {
+                    self.bad(line, f"{f.fn_id}, {p.name}: {self.show(v)} where {self.show(pt)} is wanted")
+                } else {
+                    let vr = self.rs(v)
+                    if self.pool[vr].k == "any" || self.pool[vr].k == "var" {
+                        self.stat("arguments of unknown type")
+                    } else {
+                        self.stat("arguments checked")
+                    }
+                }
+            }
+        }
+        for (dn, dt) in node.gd {
+            if let Some(gv) = g.get(dn) {
+                let gr = self.rs(gv)
+                if self.pool[gr].k == "var" {
+                    let dconv = self.conv(f.ast_id, dt, g)
+                    let _ = self.fits(dconv, gv)
+                }
+            }
+        }
+        self.use_id(f.fn_id)
+        self.stat("calls resolved")
+        r
+    }
+
+    fn views(mut self, t0: int) -> List<int> {
+        let t = self.settle(t0)
+        mut out = List<int>()
+        out.push(t)
+        let tn = self.pool[t]
+        if tn.k == "n" {
+            if tn.name == "String" { out.push(self.mk_str()) }
+            if tn.name == "List" || tn.name == "Chain" { out.push(self.mk_run(tn.args[0])) }
+            if tn.name == "Range" { out.push(self.mk_n("Chain", [self.mk_int()])) }
+            match tn.name {
+                "u32" | "u8" | "u16" | "i32" | "i16" | "i8" => out.push(self.mk_int())
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn call_opt(mut self, ast_id: int, f: FnDecl, v: int, args: [Arg], env: [EnvFrame], line: int) -> int {
+        let elem = self.pool[v].args[0]
+        let node = self.asts[f.ast_id].items[f.item_id]
+        mut g = Map<String, int>()
+        g["T"] = elem
+        g["U"] = self.mk_var()
+        g["E"] = self.mk_n("Error")
+        mut ps = List<Param>()
+        for p in node.params {
+            if p.name != "self" { ps.push(p) }
+        }
+        let lim = args.len().min(ps.len())
+        for i in 0..lim {
+            let pt = self.conv(f.ast_id, ps[i].ty, g)
+            let _ = self.want(ast_id, args[i].val, pt, env, f"{f.fn_id}, {ps[i].name}")
+        }
+        if args.len() != ps.len() {
+            self.bad(line, f"{f.fn_id}: {args.len()} arguments instead of {ps.len()}")
+        }
+        self.use_id(f.fn_id)
+        self.stat("calls resolved")
+        self.conv(f.ast_id, node.ret, g)
+    }
+
+    fn do_method(mut self, ast_id: int, t0: int, name: str, args: [Arg], env: [EnvFrame], line: int, targs: [TyArg], has_targs: bool, exp: int, recv_eid: int) -> int {
+        let t = self.settle(t0)
+        let tk = self.pool[t].k
+        if tk == "any" || tk == "var" {
+            self.stat("calls on an unknown type")
+            for arg in args {
+                let ae = self.asts[ast_id].exprs[arg.val]
+                let _ = self.ex(ast_id, if ae.k == "mutp" { ae.children[0] } else { arg.val }, env, -1)
+            }
+            return self.mk_any()
+        }
+        let vs = self.views(t)
+        for v in vs {
+            let vn = self.pool[v]
+            let key = match vn.k {
+                "n" => vn.name
+                "run" => "[]"
+                "opt" => "Option"
+                "res" => "Result"
+                _ => vn.k
+            }
+            mut keys = List<String>()
+            if vn.k == "n" && vn.name == "Tensor" {
+                keys.push("Tensor")
+                keys.push("Image")
+            } else if vn.k == "run" {
+                keys.push("[]")
+                keys.push("List")
+            } else {
+                keys.push(key)
+            }
+            for kx in keys {
+                if let Some(ms) = self.methods.get(kx) {
+                    for f in ms {
+                        let fnode = self.asts[f.ast_id].items[f.item_id]
+                        if fnode.name != name { continue }
+                        mut has_self = false
+                        mut self_mut = false
+                        for p in fnode.params {
+                            if p.name == "self" {
+                                has_self = true
+                                self_mut = p.mut_flag
+                                break
+                            }
+                        }
+                        if !has_self { continue }
+                        if key == "Option" || key == "Result" {
+                            return self.call_opt(ast_id, f, v, args, env, line)
+                        }
+                        if kx == "List" && vn.k == "run" { continue }
+                        let before = self.problems.len()
+                        let r = self.do_call(ast_id, f, args, env, line, v, targs, has_targs, exp)
+                        if r < 0 {
+                            while self.problems.len() > before { let _ = self.problems.pop() }
+                            continue
+                        }
+                        if self_mut && recv_eid >= 0 {
+                            mut root = recv_eid
+                            loop {
+                                let rk = self.asts[ast_id].exprs[root].k
+                                if rk == "field" || rk == "index" || rk == "tupat" {
+                                    root = self.asts[ast_id].exprs[root].children[0]
+                                } else { break }
+                            }
+                            let rn = self.asts[ast_id].exprs[root]
+                            if rn.k == "name" && self.look(rn.sv, env) >= 0 && !self.muts.contains(rn.sv) {
+                                self.bad(line, f"{name} changes {rn.sv}, which is not mut")
+                            }
+                            if rn.k == "call" {
+                                let cf = self.asts[ast_id].exprs[rn.children[0]]
+                                if !(cf.k == "field" && cf.name == "entry") {
+                                    self.bad(line, f"{name} changes a value that nobody keeps")
+                                }
+                            }
+                        }
+                        return r
+                    }
+                }
+            }
+        }
+        // Tensor elementwise methods
+        let tn = self.pool[t]
+        if tn.k == "n" && tn.name == "Tensor" {
+            let e0 = self.rs(tn.args[0])
+            if self.pool[e0].k == "n" {
+                if let Some(ms) = self.methods.get(self.pool[e0].name) {
+                    for f in ms {
+                        let fnode = self.asts[f.ast_id].items[f.item_id]
+                        if fnode.name != name { continue }
+                        mut all_num = true
+                        for p in fnode.params {
+                            if p.name != "self" && p.ty >= 0 && !is_num_ty(self.tyname(f.ast_id, p.ty)) {
+                                all_num = false
+                                break
+                            }
+                        }
+                        if all_num {
+                            let r = self.do_call(ast_id, f, args, env, line, tn.args[0], targs, has_targs, -1)
+                            if r >= 0 {
+                                let rr = self.rs(r)
+                                if self.pool[rr].k == "n" && self.pool[rr].name == self.pool[e0].name {
+                                    return t
+                                }
+                                return self.mk_n("Tensor", [r, tn.args[1]])
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        mut ows = List<String>()
+        for v in vs {
+            let vn = self.pool[v]
+            let o = match vn.k {
+                "n" => vn.name
+                "run" => "[]"
+                "opt" => "Option"
+                "res" => "Result"
+                _ => ""
+            }
+            ows.push(o)
+        }
+        for v in vs {
+            if self.pool[v].k == "run" {
+                ows.push(f"[{self.show(self.pool[v].args[0])}]")
+            }
+        }
+        if !ows.is_empty() && is_num_ty(ows[0]) {
+            ows.push("Num")
+            ows.push(if !is_fl_ty(ows[0]) { "Int" } else { "Float" })
+        }
+        if ows.contains("Range") { ows.push("Chain") }
+        if ows.contains("Tensor") { ows.push("Image") }
+        let real = self.check_other(ows, name, line)
+        if !real.is_empty() && real != name {
+            return self.do_method(ast_id, t, real, args, env, line, targs, has_targs, exp, recv_eid)
+        }
+        self.bad(line, f"{self.show(t)} has no method {name}")
+        for arg in args {
+            let ae = self.asts[ast_id].exprs[arg.val]
+            let _ = self.ex(ast_id, if ae.k == "mutp" { ae.children[0] } else { arg.val }, env, -1)
+        }
+        self.mk_any()
+    }
+
+    fn do_ctor(mut self, ast_id: int, name: str, args: [Arg], env: [EnvFrame], line: int, targs: [TyArg]) -> int {
+        let td = self.types[name]
+        let st = self.asts[td.ast_id].items[td.item_id]
+        if st.k != "struct" {
+            self.bad(line, f"{name}(…) is no structure")
+            return self.mk_any()
+        }
+        mut g = Map<String, int>()
+        for gp in st.gens { g[gp.name] = self.mk_var() }
+        let lim = st.gens.len().min(targs.len())
+        for i in 0..lim {
+            if targs[i].k == 0 {
+                g[st.gens[i].name] = self.conv(ast_id, targs[i].id, self.cur_gens)
+            }
+        }
+        mut got = Set<String>()
+        mut pos = 0
+        mut has_copy = false
+        for arg in args {
+            if arg.name == ".." {
+                has_copy = true
+                let _ = self.ex(ast_id, arg.val, env, -1)
+                continue
+            }
+            mut nm = arg.name
+            if nm.is_empty() {
+                if pos >= st.fields.len() {
+                    self.bad(line, f"{name}: too many parts")
+                    break
+                }
+                nm = st.fields[pos].name
+                pos += 1
+            }
+            mut fidx = -1
+            for fi in 0..st.fields.len() {
+                if st.fields[fi].name == nm { fidx = fi; break }
+            }
+            if fidx < 0 && self.other.contains(f"{name}\0{nm}") {
+                let real = self.check_other([name], nm, line)
+                if !real.is_empty() {
+                    nm = real
+                    for fi in 0..st.fields.len() {
+                        if st.fields[fi].name == nm { fidx = fi; break }
+                    }
+                }
+            }
+            if fidx < 0 {
+                self.bad(line, f"{name} has no part {nm}")
+                continue
+            }
+            got.insert(nm)
+            let t = self.conv(td.ast_id, st.fields[fidx].ty, g)
+            let v = self.ex(ast_id, arg.val, env, t)
+            if !self.fits(v, t) {
+                self.bad(line, f"{name}.{nm}: {self.show(v)} where {self.show(t)} is wanted")
+            } else {
+                self.stat("arguments checked")
+            }
+        }
+        mut miss = List<String>()
+        for f in st.fields {
+            if f.default < 0 && !got.contains(f.name) { miss.push(f.name) }
+        }
+        if !miss.is_empty() && !has_copy {
+            self.bad(line, f"{name}: {miss.join(\", \")} missing")
+        }
+        if !td.mod_name.is_empty() { self.use_id(name) }
+        self.stat("calls resolved")
+        mut res_args = List<int>()
+        for gp in st.gens { res_args.push(g[gp.name]) }
+        self.mk_n(name, res_args)
+    }
+
+    fn do_variant(mut self, ast_id: int, c: str, args: [Arg], has_args: bool, env: [EnvFrame], line: int, exp0: int) -> int {
+        mut exp = if exp0 >= 0 { self.rs(exp0) } else { self.mk_any() }
+        while self.pool[exp].k == "opt" || self.pool[exp].k == "res" {
+            exp = self.rs(self.pool[exp].args[0])
+        }
+        let vs = match self.variants.get(c) {
+            Some(xs) => xs
+            None => []
+        }
+        mut own_vs = List<VariantDecl>()
+        for v in vs { if v.prog { own_vs.push(v) } }
+        let base_vs = if !own_vs.is_empty() { own_vs } else { vs }
+        mut pick = List<VariantDecl>()
+        if self.pool[exp].k == "n" {
+            for v in vs {
+                if v.enum_name == self.pool[exp].name { pick.push(v) }
+            }
+        }
+        if pick.is_empty() && base_vs.len() == 1 {
+            pick.push(base_vs[0])
+        }
+        if pick.is_empty() {
+            mut names = List<String>()
+            for v in vs { names.push(f"'{v.enum_name}'") }
+            self.bad(line, f"{c}: which of [{names.join(\", \")}]?")
+            return self.mk_any()
+        }
+        let vd = pick[0]
+        let fs = self.asts[vd.ast_id].items[vd.item_id].variants[vd.vidx].1
+        if has_args {
+            if args.len() != fs.len() {
+                self.bad(line, f"{c} has {fs.len()} parts, {args.len()} given")
+            }
+            for i in 0..args.len() {
+                let an = args[i].name
+                mut fty = -1
+                if !an.is_empty() {
+                    for (fnm, ft) in fs {
+                        if fnm == an { fty = ft; break }
+                    }
+                } else if i < fs.len() {
+                    fty = fs[i].1
+                }
+                if fty < 0 {
+                    self.bad(line, f"{c} has no part {an}")
+                    continue
+                }
+                let conv_t = self.conv(vd.ast_id, fty, Map<String, int>())
+                let lbl = if !an.is_empty() { an } else { f"{i + 1}" }
+                let _ = self.want(ast_id, args[i].val, conv_t, env, f"{c}, {lbl}")
+            }
+        }
+        self.mk_n(vd.enum_name)
+    }
+
+    fn ex(mut self, ast_id: int, eid: int, env: [EnvFrame], exp: int) -> int {
+        let e = self.asts[ast_id].exprs[eid]
+        match e.k {
+            "int" => self.mk_lit("int")
+            "float" => self.mk_lit("float")
+            "char" => self.mk_lit("char")
+            "str" => self.mk_lit("str")
+            "bytes" => self.mk_run(self.mk_n("u8"))
+            "bool" => self.mk_bool()
+            "none" => self.mk_none()
+            "unitv" => self.mk_unit()
+            "fstr" => {
+                for fp in e.fparts {
+                    if fp.is_expr { let _ = self.ex(ast_id, fp.expr_id, env, -1) }
+                }
+                self.mk_lit("fstr")
+            }
+            "paren" | "mutp" => self.ex(ast_id, e.children[0], env, exp)
+            "name" => {
+                let lv = self.look(e.sv, env)
+                if lv >= 0 { return lv }
+                let fkey = f"\0{e.sv}"
+                if let Some(fd) = self.fns.get(fkey) {
+                    let fnode = self.asts[fd.ast_id].items[fd.item_id]
+                    mut ps = List<int>()
+                    for p in fnode.params { ps.push(self.conv(fd.ast_id, p.ty, Map<String, int>())) }
+                    return self.mk_fn(ps, self.conv(fd.ast_id, fnode.ret, Map<String, int>()))
+                }
+                if let Some(cd) = self.consts.get(e.sv) {
+                    let citem = self.asts[cd.ast_id].items[cd.item_id]
+                    let is_flt = citem.val >= 0 && self.asts[cd.ast_id].exprs[citem.val].k == "float"
+                    return self.mk_lit(if is_flt { "float" } else { "int" })
+                }
+                if self.variants.contains(e.sv) {
+                    return self.do_variant(ast_id, e.sv, [], false, env, e.line, exp)
+                }
+                if self.types.contains(e.sv) {
+                    return self.mk("type", e.sv)
+                }
+                if e.sv == "DEG" && !self.own {
+                    return self.mk_lit("float")
+                }
+                self.bad(e.line, f"unknown name {e.sv}")
+                self.mk_any()
+            }
+            "un" => {
+                let t = self.ex(ast_id, e.children[0], env, exp)
+                if e.op == "!" { self.mk_bool() } else { t }
+            }
+            "bin" => self.check_binop(ast_id, eid, env, exp)
+            "is" => {
+                let _ = self.ex(ast_id, e.children[0], env, -1)
+                self.mk_bool()
+            }
+            "as" => {
+                let _ = self.ex(ast_id, e.children[0], env, -1)
+                self.conv(ast_id, e.ty, Map<String, int>())
+            }
+            "range" => {
+                let it = self.mk_int()
+                for c in e.children {
+                    let _ = self.want(ast_id, c, it, env, "end of a range")
+                }
+                self.mk_n("Range")
+            }
+            "tuple" => {
+                mut w = if exp >= 0 { self.rs(exp) } else { self.mk_any() }
+                while self.pool[w].k == "opt" || self.pool[w].k == "res" {
+                    w = self.rs(self.pool[w].args[0])
+                }
+                mut ts = List<int>()
+                for i in 0..e.children.len() {
+                    let te = if self.pool[w].k == "tup" && i < self.pool[w].args.len() { self.pool[w].args[i] } else { -1 }
+                    ts.push(self.ex(ast_id, e.children[i], env, te))
+                }
+                self.mk_tup(ts)
+            }
+            "array" => {
+                mut w = if exp >= 0 { self.rs(exp) } else { self.mk_any() }
+                while self.pool[w].k == "opt" || self.pool[w].k == "res" {
+                    w = self.rs(self.pool[w].args[0])
+                }
+                mut el = -1
+                if self.pool[w].k == "run" { el = self.pool[w].args[0] }
+                else if self.pool[w].k == "n" && self.pool[w].name == "List" { el = self.pool[w].args[0] }
+                mut ts = List<int>()
+                for c in e.children {
+                    ts.push(self.ex(ast_id, c, env, el))
+                }
+                if ts.is_empty() {
+                    return self.mk_run(if el >= 0 { el } else { self.mk_var() })
+                }
+                mut t = ts[0]
+                for i in 1..ts.len() {
+                    let x = ts[i]
+                    let tr = self.rs(t)
+                    let xr = self.rs(x)
+                    if self.pool[tr].k == "lit" && self.pool[tr].name == "int" && self.pool[xr].k == "lit" && self.pool[xr].name == "float" {
+                        t = x
+                    } else if self.pool[tr].k == "lit" && self.pool[xr].k == "n" {
+                        t = x
+                    } else if !self.fits(x, t) {
+                        self.bad(e.line, f"list of {self.show(t)} and {self.show(x)}")
+                    }
+                }
+                if el < 0 { return self.mk_run(self.settle(t)) }
+                mut all_fit = true
+                for x in ts {
+                    if !self.fits(x, el) { all_fit = false; break }
+                }
+                self.mk_run(if all_fit { el } else { t })
+            }
+            "map" => {
+                mut w = if exp >= 0 { self.rs(exp) } else { self.mk_any() }
+                while self.pool[w].k == "opt" || self.pool[w].k == "res" {
+                    w = self.rs(self.pool[w].args[0])
+                }
+                if self.pool[w].k == "n" && (self.pool[w].name == "Map" || self.pool[w].name == "SortedMap") && self.pool[w].args.len() == 2 {
+                    for (ak, av) in e.map_items {
+                        let _ = self.want(ast_id, ak, self.pool[w].args[0], env, "key")
+                        let _ = self.want(ast_id, av, self.pool[w].args[1], env, "value")
+                    }
+                    return w
+                }
+                mut k0 = -1
+                mut v0 = -1
+                mut same_v = true
+                for (ak, av) in e.map_items {
+                    let kt = self.settle(self.ex(ast_id, ak, env, -1))
+                    let vt = self.settle(self.ex(ast_id, av, env, -1))
+                    if k0 < 0 { k0 = kt; v0 = vt }
+                    else if !self.fits(vt, v0) { same_v = false }
+                }
+                let is_json = self.pool[w].k == "n" && self.pool[w].name == "Json"
+                if is_json || !same_v || k0 < 0 { self.mk_n("Json") } else { self.mk_n("Map", [k0, v0]) }
+            }
+            "repeat" => self.mk_run(self.settle(self.ex(ast_id, e.children[0], env, -1)))
+            "block" => self.check_block(ast_id, eid, env, exp)
+            "if" => {
+                mut e2 = env
+                e2.push(EnvFrame(vars: Map<String, int>()))
+                self.check_cond(ast_id, e.cond, mut e2)
+                let a = self.check_block(ast_id, e.children[0], e2, exp)
+                if !e.has_else { return self.mk_unit() }
+                let b = self.ex(ast_id, e.children[1], env, exp)
+                self.join(a, b, e.line, exp)
+            }
+            "match" => {
+                let t = self.ex(ast_id, e.children[0], env, -1)
+                mut r = -1
+                for arm in e.arms {
+                    mut e2 = [EnvFrame(vars: Map<String, int>())]
+                    self.check_pat(ast_id, arm.pat, t, mut e2, false)
+                    mut env_arm = env
+                    env_arm.push(e2[0])
+                    if arm.guard >= 0 {
+                        let bt = self.mk_bool()
+                        let _ = self.want(ast_id, arm.guard, bt, env_arm, "condition of an arm")
+                    }
+                    let x = self.jumpx(ast_id, arm.body, env_arm, exp)
+                    r = if r < 0 { x } else { self.join(r, x, arm.line, exp) }
+                }
+                if r >= 0 { r } else { self.mk_unit() }
+            }
+            "return" | "break" | "continue" => {
+                let s = self.asts[ast_id].add_stmt(e.k, e.line)
+                if !e.children.is_empty() { self.asts[ast_id].stmts[s].val = e.children[0] }
+                mut e2 = env
+                self.check_stmt(ast_id, s, mut e2)
+                self.mk_never()
+            }
+            "loop" => {
+                let _ = self.check_block(ast_id, e.children[0], env, -1)
+                self.mk_never()
+            }
+            "try" => {
+                let want_e = if exp >= 0 { self.mk_res(exp) } else { -1 }
+                let t = self.rs(self.ex(ast_id, e.children[0], env, want_e))
+                let tk = self.pool[t].k
+                if tk == "opt" || tk == "res" { return self.pool[t].args[0] }
+                if tk == "any" || tk == "var" { return self.mk_any() }
+                if !self.own {
+                    self.stat("repaired `?`")
+                    return t
+                }
+                self.bad(e.line, f"? after {self.show(t)}")
+                t
+            }
+            "closure" => {
+                let w = if exp >= 0 { self.rs(exp) } else { self.mk_any() }
+                let is_fn = self.pool[w].k == "fn"
+                if is_fn && self.pool[w].args.len() != e.cparams.len() {
+                    self.bad(e.line, f"closure with {e.cparams.len()} parameters where {self.show(w)} is wanted")
+                }
+                mut e2 = [EnvFrame(vars: Map<String, int>())]
+                for i in 0..e.cparams.len() {
+                    let (pp, pty) = e.cparams[i]
+                    let t_param = if pty >= 0 {
+                        self.conv(ast_id, pty, Map<String, int>())
+                    } else if is_fn && i < self.pool[w].args.len() {
+                        self.pool[w].args[i]
+                    } else {
+                        self.mk_any()
+                    }
+                    self.check_pat(ast_id, pp, t_param, mut e2, false)
+                }
+                mut env_cl = env
+                env_cl.push(e2[0])
+                let keep_ret = self.cur_ret
+                self.cur_ret = if is_fn { self.pool[w].ret_ty } else { self.mk_any() }
+                let want_r = if is_fn { self.pool[w].ret_ty } else { -1 }
+                let r = self.jumpx(ast_id, e.children[0], env_cl, want_r)
+                self.cur_ret = keep_ret
+                if is_fn {
+                    if !self.is_unit(self.pool[w].ret_ty) && !self.fits(r, self.pool[w].ret_ty) {
+                        self.bad(e.line, f"closure gives {self.show(r)} where {self.show(self.pool[w].ret_ty)} is wanted")
+                    }
+                    return w
+                }
+                mut ap = List<int>()
+                for _ in e.cparams { ap.push(self.mk_any()) }
+                self.mk_fn(ap, r)
+            }
+            "index" => self.check_index(ast_id, eid, env)
+            "spawn" => self.mk_n("Task", [self.ex(ast_id, e.children[0], env, -1)])
+            "fromend" => {
+                let it = self.mk_int()
+                let _ = self.want(ast_id, e.children[0], it, env, "position from the end")
+                self.mk_int()
+            }
+            "tupat" => {
+                let t = self.rs(self.ex(ast_id, e.children[0], env, -1))
+                if self.pool[t].k == "tup" && e.iv < self.pool[t].args.len() {
+                    self.pool[t].args[e.iv]
+                } else {
+                    self.mk_any()
+                }
+            }
+            "field" => self.check_field(ast_id, eid, env)
+            "call" => self.check_callx(ast_id, eid, env, exp)
+            _ => {
+                self.bad(e.line, f"expression {e.k}")
+                self.mk_any()
+            }
+        }
+    }
+
+    fn jumpx(mut self, ast_id: int, eid: int, env: [EnvFrame], exp: int) -> int {
+        let ek = self.asts[ast_id].exprs[eid].k
+        if ek == "return" || ek == "break" || ek == "continue" {
+            let s = self.asts[ast_id].add_stmt(ek, self.asts[ast_id].exprs[eid].line)
+            if !self.asts[ast_id].exprs[eid].children.is_empty() {
+                self.asts[ast_id].stmts[s].val = self.asts[ast_id].exprs[eid].children[0]
+            }
+            mut e2 = env
+            self.check_stmt(ast_id, s, mut e2)
+            return self.mk_never()
+        }
+        self.ex(ast_id, eid, env, exp)
+    }
+
+    fn join(mut self, a: int, b: int, line: int, exp: int) -> int {
+        let x = self.rs(a)
+        let y = self.rs(b)
+        if self.is_never(x) { return b }
+        if self.is_never(y) { return a }
+        if self.is_unit(x) || self.is_unit(y) { return self.mk_unit() }
+        if self.pool[x].k == "none" && self.pool[y].k != "none" {
+            return if self.pool[y].k == "opt" { b } else { self.mk_opt(b) }
+        }
+        if self.pool[y].k == "none" && self.pool[x].k != "none" {
+            return if self.pool[x].k == "opt" { a } else { self.mk_opt(a) }
+        }
+        if self.fits(b, a) { return a }
+        if self.fits(a, b) { return b }
+        if exp < 0 || !(self.fits(a, exp) && self.fits(b, exp)) {
+            self.bad(line, f"the branches give {self.show(a)} and {self.show(b)}")
+        }
+        if exp >= 0 { exp } else { a }
+    }
+
+    fn check_index(mut self, ast_id: int, eid: int, env: [EnvFrame]) -> int {
+        let e = self.asts[ast_id].exprs[eid]
+        let t = self.settle(self.ex(ast_id, e.children[0], env, -1))
+        mut ix = List<int>()
+        for i in 1..e.children.len() {
+            ix.push(self.ex(ast_id, e.children[i], env, -1))
+        }
+        let tn = self.pool[t]
+        if tn.k == "n" && tn.name == "Tensor" {
+            let d = self.rs(tn.args[1])
+            if self.pool[d].k == "dims" {
+                let dlen = self.pool[d].dims.len()
+                if ix.len() == dlen { return tn.args[0] }
+                if ix.len() > dlen { self.bad(e.line, f"{ix.len()} indices for {self.show(t)}") }
+                if ix.len() == 1 {
+                    let ix0 = self.rs(ix[0])
+                    if self.pool[ix0].k == "n" && self.pool[ix0].name == "Range" { return t }
+                    mut rest = List<String>()
+                    for i in 1..dlen { rest.push(self.pool[d].dims[i]) }
+                    return self.mk_n("Tensor", [tn.args[0], self.mk_dims(rest)])
+                }
+            }
+            return self.mk_any()
+        }
+        if tn.k == "run" || (tn.k == "n" && (tn.name == "List" || tn.name == "Chain")) {
+            let el = tn.args[0]
+            let ix0 = self.settle(ix[0])
+            if self.pool[ix0].k == "n" && self.pool[ix0].name == "Range" { return self.mk_run(el) }
+            return el
+        }
+        if tn.k == "n" && (tn.name == "str" || tn.name == "String") { return self.mk_str() }
+        if tn.k == "n" && tn.name == "Map" { return tn.args[1] }
+        if tn.k == "n" && tn.name == "Pool" {
+            let h = self.mk_n("Handle", [tn.args[0]])
+            if !self.fits(ix[0], h) {
+                self.bad(e.line, f"{self.show(t)} with {self.show(ix[0])}")
+            }
+            return tn.args[0]
+        }
+        if tn.k == "n" && tn.name == "Scene" {
+            let h = self.mk_n("Handle", [self.mk_n("Node")])
+            if !self.fits(ix[0], h) {
+                self.bad(e.line, f"Scene with {self.show(ix[0])}")
+            }
+            return self.mk_n("Node")
+        }
+        if tn.k == "n" && tn.name == "Json" { return self.mk_opt(t) }
+        if tn.k == "any" || tn.k == "var" { return self.mk_any() }
+        self.bad(e.line, f"index on {self.show(t)}")
+        self.mk_any()
+    }
+
+    fn is_free_name(self, ast_id: int, eid: int, env: [EnvFrame]) -> bool {
+        let e = self.asts[ast_id].exprs[eid]
+        e.k == "name" && self.look(e.sv, env) < 0
+    }
+
+    fn check_field(mut self, ast_id: int, eid: int, env: [EnvFrame]) -> int {
+        let e = self.asts[ast_id].exprs[eid]
+        let base_eid = e.children[0]
+        if self.is_free_name(ast_id, base_eid, env) {
+            let n = self.asts[ast_id].exprs[base_eid].sv
+            if self.types.contains(n) || is_prim_ty(n) {
+                if let Some(td) = self.types.get(n) {
+                    let item = self.asts[td.ast_id].items[td.item_id]
+                    if item.k == "enum" {
+                        for (vn, _) in item.variants {
+                            if vn == e.name { return self.mk_n(n) }
+                        }
+                    }
+                }
+                if e.name.to_uppercase() == e.name && !e.name.is_empty() {
+                    return self.mk_n(n)
+                }
+            }
+            if n == "mcp" { return self.mk_any() }
+        }
+        let bnode = self.asts[ast_id].exprs[base_eid]
+        if bnode.k == "field" && self.is_free_name(ast_id, bnode.children[0], env) && self.asts[ast_id].exprs[bnode.children[0]].sv == "mcp" {
+            return self.mk_any()
+        }
+        let t = self.settle(self.ex(ast_id, base_eid, env, -1))
+        let tn = self.pool[t]
+        if tn.k == "n" {
+            if tn.name == "Tensor" && e.name == "shape" { return self.mk_run(self.mk_int()) }
+            if let Some(td) = self.types.get(tn.name) {
+                let st = self.asts[td.ast_id].items[td.item_id]
+                if st.k == "struct" {
+                    mut g = Map<String, int>()
+                    let lim = st.gens.len().min(tn.args.len())
+                    for i in 0..lim { g[st.gens[i].name] = tn.args[i] }
+                    for f in st.fields {
+                        if f.name == e.name {
+                            self.stat("fields checked")
+                            return self.conv(td.ast_id, f.ty, g)
+                        }
+                    }
+                }
+            }
+        }
+        if tn.k == "any" || tn.k == "var" { return self.mk_any() }
+        if tn.k == "n" {
+            if let Some(ms) = self.methods.get(tn.name) {
+                for m in ms {
+                    let mnode = self.asts[m.ast_id].items[m.item_id]
+                    if mnode.name == e.name && mnode.params.len() == 1 {
+                        self.stat("calls without ()")
+                        return self.do_method(ast_id, t, e.name, [], env, e.line, [], false, -1, base_eid)
+                    }
+                }
+            }
+        }
+        self.bad(e.line, f"{self.show(t)} has no field {e.name}")
+        self.mk_any()
+    }
+
+    fn check_callx(mut self, ast_id: int, eid: int, env: [EnvFrame], exp: int) -> int {
+        let e = self.asts[ast_id].exprs[eid]
+        mut f_eid = e.children[0]
+        mut targs = List<TyArg>()
+        mut has_targs = false
+        if self.asts[ast_id].exprs[f_eid].k == "inst" {
+            targs = self.asts[ast_id].exprs[f_eid].targs
+            has_targs = true
+            f_eid = self.asts[ast_id].exprs[f_eid].children[0]
+        }
+        let fn_expr = self.asts[ast_id].exprs[f_eid]
+        if fn_expr.k == "name" && (fn_expr.sv == "self" || self.look(fn_expr.sv, env) >= 0) {
+            let lv = self.look(fn_expr.sv, env)
+            let t = if lv >= 0 { self.rs(lv) } else { self.mk_any() }
+            if self.pool[t].k == "fn" {
+                let lim = e.args.len().min(self.pool[t].args.len())
+                for i in 0..lim {
+                    let ae = self.asts[ast_id].exprs[e.args[i].val]
+                    let inner = if ae.k == "mutp" { ae.children[0] } else { e.args[i].val }
+                    let _ = self.want(ast_id, inner, self.pool[t].args[i], env, f"argument of {fn_expr.sv}")
+                }
+                return self.pool[t].ret_ty
+            }
+            self.bad(e.line, f"{fn_expr.sv} is called but is {self.show(t)}")
+            return self.mk_any()
+        }
+        if fn_expr.k == "name" {
+            let n = fn_expr.sv
+            if n == "Some" || n == "Ok" || n == "Err" {
+                let w = if exp >= 0 { self.rs(exp) } else { self.mk_any() }
+                let want_x = if (self.pool[w].k == "opt" || self.pool[w].k == "res") && n != "Err" { self.pool[w].args[0] } else { -1 }
+                let x = self.ex(ast_id, e.args[0].val, env, want_x)
+                return match n {
+                    "Some" => self.mk_opt(x)
+                    "Ok" => self.mk_res(x)
+                    _ => self.mk_res(self.mk_never())
+                }
+            }
+            if is_prim_ty(n) || n == "String" {
+                for arg in e.args { let _ = self.ex(ast_id, arg.val, env, -1) }
+                return self.mk_n(n)
+            }
+            if let Some(fd) = self.fns.get(f"\0{n}") {
+                return self.do_call(ast_id, fd, e.args, env, e.line, -1, targs, has_targs, exp)
+            }
+            match n {
+                "List" | "Map" | "Set" | "Pool" | "SortedMap" | "SortedSet" | "Deque" | "MinHeap" | "MaxHeap" => {
+                    let k = if n == "Map" || n == "SortedMap" { 2 } else { 1 }
+                    mut ts = List<int>()
+                    if has_targs {
+                        for ta in targs {
+                            if ta.k == 0 { ts.push(self.conv(ast_id, ta.id, self.cur_gens)) }
+                        }
+                    } else {
+                        for _ in 0..k { ts.push(self.mk_var()) }
+                    }
+                    return self.mk_n(n, ts)
+                }
+                _ => {}
+            }
+            mut w = if exp >= 0 { self.rs(exp) } else { self.mk_any() }
+            while self.pool[w].k == "opt" || self.pool[w].k == "res" {
+                w = self.rs(self.pool[w].args[0])
+            }
+            mut is_var_match = false
+            if self.variants.contains(n) && self.pool[w].k == "n" {
+                for v in self.variants[n] {
+                    if v.enum_name == self.pool[w].name { is_var_match = true; break }
+                }
+            }
+            if self.types.contains(n) && !is_var_match {
+                return self.do_ctor(ast_id, n, e.args, env, e.line, targs)
+            }
+            if self.variants.contains(n) {
+                return self.do_variant(ast_id, n, e.args, true, env, e.line, exp)
+            }
+            for m in ["core", "geom", "tools", "regex"] {
+                if let Some(fd) = self.fns.get(f"{m}\0{n}") {
+                    return self.do_call(ast_id, fd, e.args, env, e.line, -1, targs, has_targs, exp)
+                }
+            }
+            self.bad(e.line, f"unknown function {n}")
+            return self.mk_any()
+        }
+        if fn_expr.k == "field" {
+            mut base_eid = fn_expr.children[0]
+            mut bt = List<TyArg>()
+            mut has_bt = false
+            if self.asts[ast_id].exprs[base_eid].k == "inst" {
+                bt = self.asts[ast_id].exprs[base_eid].targs
+                has_bt = true
+                base_eid = self.asts[ast_id].exprs[base_eid].children[0]
+            }
+            let bnode = self.asts[ast_id].exprs[base_eid]
+            if bnode.k == "name" && self.look(bnode.sv, env) < 0 {
+                let n = bnode.sv
+                if n == "mcp" {
+                    if let Some(fd) = self.fns.get(f"mcp\0{fn_expr.name}") {
+                        return self.do_call(ast_id, fd, e.args, env, e.line, -1, targs, has_targs, exp)
+                    }
+                }
+                if let Some(fd) = self.fns.get(f"{n}\0{fn_expr.name}") {
+                    return self.do_call(ast_id, fd, e.args, env, e.line, -1, targs, has_targs, exp)
+                }
+                if self.types.contains(n) || is_prim_ty(n) || is_builtin_ty(n) {
+                    if let Some(td) = self.types.get(n) {
+                        let item = self.asts[td.ast_id].items[td.item_id]
+                        if item.k == "enum" {
+                            for (vn, _) in item.variants {
+                                if vn == fn_expr.name {
+                                    let target_e = self.mk_n(n)
+                                    return self.do_variant(ast_id, fn_expr.name, e.args, true, env, e.line, target_e)
+                                }
+                            }
+                        }
+                    }
+                    mut keys = List<String>()
+                    keys.push(n)
+                    if self.aliases.contains(n) { keys.push("Tensor") }
+                    for key in keys {
+                        if let Some(ms) = self.methods.get(key) {
+                            for m in ms {
+                                let mnode = self.asts[m.ast_id].items[m.item_id]
+                                if mnode.name != fn_expr.name { continue }
+                                mut has_self = false
+                                for p in mnode.params { if p.name == "self" { has_self = true; break } }
+                                if has_self { continue }
+                                mut want_st = -1
+                                if has_bt {
+                                    let tmp_ty = self.asts[ast_id].add_ty("ty", 0)
+                                    self.asts[ast_id].tys[tmp_ty].name = n
+                                    self.asts[ast_id].tys[tmp_ty].args = bt
+                                    want_st = self.conv(ast_id, tmp_ty, self.cur_gens)
+                                }
+                                let r = self.do_call(ast_id, m, e.args, env, e.line, want_st, targs, has_targs, exp)
+                                if r >= 0 { return r }
+                            }
+                        }
+                    }
+                    self.bad(e.line, f"{n} has no function {fn_expr.name}")
+                    return self.mk_any()
+                }
+                if self.layers.contains(n) {
+                    if self.types.contains(fn_expr.name) {
+                        return self.do_ctor(ast_id, fn_expr.name, e.args, env, e.line, targs)
+                    }
+                    let real = self.check_other([n], fn_expr.name, e.line)
+                    if !real.is_empty() {
+                        if let Some(fd) = self.fns.get(f"{n}\0{real}") {
+                            return self.do_call(ast_id, fd, e.args, env, e.line, -1, targs, has_targs, exp)
+                        }
+                    }
+                    self.bad(e.line, f"module {n} has no function {fn_expr.name}")
+                    return self.mk_any()
+                }
+                mut matching_mods = List<String>()
+                for (fk, _) in self.fns {
+                    if let Some((fm, fx)) = fk.split_once("\0") {
+                        if !fm.is_empty() && fx == fn_expr.name {
+                            matching_mods.push(fm)
+                        }
+                    }
+                }
+                if matching_mods.len() == 1 {
+                    self.stat("other names")
+                    let fd = self.fns[f"{matching_mods[0]}\0{fn_expr.name}"]
+                    return self.do_call(ast_id, fd, e.args, env, e.line, -1, targs, has_targs, exp)
+                }
+                self.bad(e.line, f"unknown name {n}")
+                return self.mk_any()
+            }
+            if bnode.k == "field" && self.asts[ast_id].exprs[bnode.children[0]].k == "name" && self.asts[ast_id].exprs[bnode.children[0]].sv == "mcp" {
+                for arg in e.args { let _ = self.ex(ast_id, arg.val, env, -1) }
+                self.stat("calls of configured servers")
+                return self.mk_res(self.mk_any())
+            }
+            let recv_t = self.ex(ast_id, fn_expr.children[0], env, -1)
+            return self.do_method(ast_id, recv_t, fn_expr.name, e.args, env, e.line, targs, has_targs, exp, fn_expr.children[0])
+        }
+        if fn_expr.k == "index" {
+            let arr_e = self.asts[ast_id].exprs[fn_expr.children[0]]
+            if arr_e.k == "name" {
+                match arr_e.sv {
+                    "sum" | "min" | "max" | "mean" | "softmax" | "argmax" | "product" => {
+                        mut idx_frame = EnvFrame(vars: Map<String, int>())
+                        for i in 1..fn_expr.children.len() {
+                            let xe = self.asts[ast_id].exprs[fn_expr.children[i]]
+                            if xe.k == "name" { idx_frame.vars[xe.sv] = self.mk_int() }
+                        }
+                        mut env2 = env
+                        env2.push(idx_frame)
+                        return self.ex(ast_id, e.args[0].val, env2, exp)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.bad(e.line, f"call of {fn_expr.k}")
+        self.mk_any()
+    }
+
+    fn check_binop(mut self, ast_id: int, eid: int, env: [EnvFrame], exp: int) -> int {
+        let e = self.asts[ast_id].exprs[eid]
+        let op = e.op
+        let ea = e.children[0]
+        let eb = e.children[1]
+        if op == "??" {
+            let want_a = if exp >= 0 { self.mk_opt(exp) } else { -1 }
+            let a = self.rs(self.ex(ast_id, ea, env, want_a))
+            let b = self.jumpx(ast_id, eb, env, exp)
+            let ak = self.pool[a].k
+            if ak == "opt" || ak == "res" {
+                if !self.is_never(b) && !self.fits(b, self.pool[a].args[0]) {
+                    self.bad(e.line, f"{self.show(a)} ?? {self.show(b)}")
+                }
+                return self.pool[a].args[0]
+            }
+            if ak != "any" && ak != "var" {
+                self.bad(e.line, f"?? after {self.show(a)}")
+            }
+            return self.mk_any()
+        }
+        if op == "&&" || op == "||" {
+            let bt = self.mk_bool()
+            let _ = self.want(ast_id, ea, bt, env, op)
+            let _ = self.want(ast_id, eb, bt, env, op)
+            return bt
+        }
+        let is_cmp = op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">="
+        let a = self.ex(ast_id, ea, env, if is_cmp { -1 } else { exp })
+        let b = self.ex(ast_id, eb, env, if is_cmp { a } else { exp })
+        let x = self.rs(a)
+        let y = self.rs(b)
+        if is_cmp {
+            if !(self.fits(b, a) || self.fits(a, b) || self.spelled(ast_id, ea, b) || self.spelled(ast_id, eb, a)) {
+                self.bad(e.line, f"{self.show(a)} {op} {self.show(b)}")
+            }
+            return self.mk_bool()
+        }
+        let xk = self.pool[x].k
+        let yk = self.pool[y].k
+        if xk == "any" || yk == "any" || xk == "var" || yk == "var" { return self.mk_any() }
+        if xk == "lit" && yk == "lit" {
+            return if self.pool[x].name == "float" || self.pool[y].name == "float" { self.mk_lit("float") } else { x }
+        }
+        let sx = self.settle(x)
+        let sy = self.settle(y)
+        let xn = self.pool[sx]
+        let yn = self.pool[sy]
+        for v in ["Tensor", "Vec3", "Vec2", "Color"] {
+            if (xn.k == "n" && xn.name == v) || (yn.k == "n" && yn.name == v) {
+                let x_is_v = xn.k == "n" && xn.name == v
+                let other = if x_is_v { yn } else { xn }
+                let me = if x_is_v { sx } else { sy }
+                if !(other.k == "n" && (is_num_ty(other.name) || other.name == v)) {
+                    self.bad(e.line, f"{self.show(a)} {op} {self.show(b)}")
+                }
+                return me
+            }
+        }
+        if xn.k == "n" && yn.k == "n" {
+            if (xn.name == "str" || xn.name == "String") && (yn.name == "str" || yn.name == "String") && op == "+" {
+                return self.mk_string()
+            }
+            if is_num_ty(xn.name) && is_num_ty(yn.name) {
+                if xk == "lit" && yk == "n" {
+                    return if self.pool[x].name == "float" && !is_fl_ty(yn.name) { self.mk_f64() } else { sy }
+                }
+                if yk == "lit" && xk == "n" {
+                    match xn.name {
+                        "u8" | "u16" | "u32" | "i8" | "i16" | "i32" => return self.mk_int()
+                        _ => {}
+                    }
+                    return if is_fl_ty(xn.name) || self.pool[y].name == "int" { sx } else { self.mk_f64() }
+                }
+                if xn.name == "f64" || yn.name == "f64" { return self.mk_f64() }
+                if is_fl_ty(xn.name) || is_fl_ty(yn.name) { return self.mk_f32() }
+                return self.mk_int()
+            }
+        }
+        self.bad(e.line, f"{self.show(a)} {op} {self.show(b)}")
+        self.mk_any()
+    }
+}
+
+fn find_root() -> String {
+    mut d = env.current_dir()
+    for _ in 0..6 {
+        if fs.is_file(path.join(d, "spec/api/aliases.txt")) { return d }
+        let p = path.parent(d)
+        if p == d { break }
+        d = p
+    }
+    env.current_dir()
+}
+
+fn main() ! Error {
+    let args = env.args()
+    mut root_override = ""
+    mut dump_aliases = false
+    mut dump_used = false
+    mut show_u = false
+    mut i = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--root" && i + 1 < args.len() {
+            root_override = args[i + 1]
+            i += 2
+            continue
+        }
+        if a == "--dump-aliases-data" { dump_aliases = true }
+        else if a == "--dump-used" { dump_used = true }
+        else if a == "-u" { show_u = true }
+        i += 1
+    }
+    let env_root = env.get("RUSH_API_ROOT") ?? ""
+    let root = if !root_override.is_empty() { root_override } else if !env_root.is_empty() { env_root } else { find_root() }
+    let own = root_override.is_empty() && env_root.is_empty()
+    let api_dir = path.join(root, "spec/api")
+    let prog_dir = path.join(root, "tests/programs")
+
+    mut chk = Checker.new(own)
+    chk.load_others(api_dir)?
+
+    mut api_files = List<String>()
+    for e in fs.read_dir(api_dir)? {
+        if e.name.ends_with(".rush") { api_files.push(e.name) }
+    }
+    api_files.sort()
+
+    mut lib = List<(int, int)>()
+    for f in api_files {
+        let items = chk.load_file(path.join(api_dir, f), false)?
+        for it in items { lib.push(it) }
+    }
+
+    if dump_aliases {
+        mut own_map = Map<String, Map<String, List<String>>>()
+        for (fk, f) in chk.fns {
+            if let Some((m, n)) = fk.split_once("\0") {
+                if !m.is_empty() {
+                    if !own_map.contains(m) { own_map[m] = Map<String, List<String>>() }
+                    let fnode = chk.asts[f.ast_id].items[f.item_id]
+                    mut ps = List<String>()
+                    for p in fnode.params { ps.push(p.name) }
+                    own_map[m][n] = ps
+                }
+            }
+        }
+        for (o, fs) in chk.methods {
+            if !own_map.contains(o) { own_map[o] = Map<String, List<String>>() }
+            for f in fs {
+                let fnode = chk.asts[f.ast_id].items[f.item_id]
+                mut ps = List<String>()
+                for p in fnode.params { ps.push(p.name) }
+                own_map[o][fnode.name] = ps
+            }
+        }
+        mut type_list = List<String>()
+        for (tn, td) in chk.types {
+            type_list.push(tn)
+            let titem = chk.asts[td.ast_id].items[td.item_id]
+            if titem.k == "struct" {
+                if !own_map.contains(tn) { own_map[tn] = Map<String, List<String>>() }
+                for fl in titem.fields {
+                    if !own_map[tn].contains(fl.name) {
+                        own_map[tn][fl.name] = []
+                    }
+                }
+            }
+        }
+        print(json.stringify(AliasDataDump(types: type_list, own: own_map)))
+        return Ok(())
+    }
+
+    // Check all library declarations
+    chk.cur_ret = chk.mk_any()
+    chk.muts = Set<String>()
+    mut n_fns = 0
+    for (ast_id, iid) in lib {
+        let it = chk.asts[ast_id].items[iid]
+        mut outer = Map<String, int>()
+        for gp in it.gens { outer[gp.name] = chk.mk_n(gp.name) }
+        let st = if it.k == "impl" { chk.conv(ast_id, it.impl_ty, outer) } else { -1 }
+        if it.k == "fn" {
+            n_fns += 1
+            let f = it
+            mut g = outer
+            for gp in f.gens { g[gp.name] = chk.mk_n(gp.name) }
+            chk.cur_file = f"map ({f.name})"
+            for p in f.params {
+                if p.name == "self" { continue }
+                let t = chk.conv(ast_id, p.ty, g, st)
+                if p.default >= 0 { let _ = chk.want(ast_id, p.default, t, [EnvFrame(vars: Map<String, int>())], f"default of {p.name}") }
+            }
+            let _ = chk.conv(ast_id, f.ret, g, st)
+        } else if it.k == "impl" || it.k == "trait" {
+            for fid in it.fns {
+                n_fns += 1
+                let f = chk.asts[ast_id].items[fid]
+                mut g = outer
+                for gp in f.gens { g[gp.name] = chk.mk_n(gp.name) }
+                let prefix = if it.k == "impl" { f"{chk.tyname(ast_id, it.impl_ty)}." } else { "" }
+                chk.cur_file = f"map ({prefix}{f.name})"
+                for p in f.params {
+                    if p.name == "self" { continue }
+                    let t = chk.conv(ast_id, p.ty, g, st)
+                    if p.default >= 0 { let _ = chk.want(ast_id, p.default, t, [EnvFrame(vars: Map<String, int>())], f"default of {p.name}") }
+                }
+                let _ = chk.conv(ast_id, f.ret, g, st)
+            }
+        } else if it.k == "struct" {
+            chk.cur_file = f"map ({it.name})"
+            for f in it.fields {
+                let t = chk.conv(ast_id, f.ty, outer)
+                if f.default >= 0 { let _ = chk.want(ast_id, f.default, t, [EnvFrame(vars: Map<String, int>())], f"default of {f.name}") }
+            }
+        } else if it.k == "enum" {
+            for (_, ps) in it.variants {
+                for (_, t) in ps { let _ = chk.conv(ast_id, t, outer) }
+            }
+        }
+    }
+
+    mut n_types = 0
+    for (_, td) in chk.types {
+        let tk = chk.asts[td.ast_id].items[td.item_id].k
+        if tk == "struct" || tk == "enum" || tk == "trait" || tk == "alias" { n_types += 1 }
+    }
+    mut uniq_mods = Set<String>()
+    for m in chk.order { uniq_mods.insert(m) }
+    let n_mods = uniq_mods.len() - 1
+
+    chk.used = Map<String, int>()
+    chk.stats = Map<String, int>()
+    chk.stat_order = []
+
+    // Snapshot base world state before checking programs
+    let base_types = chk.types
+    let base_fns = chk.fns
+    let base_methods = chk.methods
+    let base_variants = chk.variants
+    let base_consts = chk.consts
+    let base_aliases = chk.aliases
+    let base_traits = chk.traits
+
+    mut prog_files = List<String>()
+    for e in fs.read_dir(prog_dir)? {
+        if e.name.ends_with(".rush") { prog_files.push(e.name) }
+    }
+    prog_files.sort()
+
+    mut per = Map<String, List<String>>()
+    for f in prog_files {
+        chk.types = base_types
+        chk.fns = base_fns
+        chk.methods = base_methods
+        chk.variants = base_variants
+        chk.consts = base_consts
+        chk.aliases = base_aliases
+        chk.traits = base_traits
+        let before = chk.used
+        let items = chk.load_file(path.join(prog_dir, f), true)?
+        chk.cur_file = f
+        chk.check_items(items)
+        mut diff_keys = List<String>()
+        for (k, v) in chk.used {
+            let old_v = before.get(k) ?? 0
+            if v > old_v { diff_keys.push(k) }
+        }
+        diff_keys.sort()
+        per[f] = diff_keys
+    }
+
+    if dump_used {
+        print(json.stringify(per))
+        return Ok(())
+    }
+
+    print(f"map: {n_fns} functions, {n_types} types, {n_mods} modules")
+    mut st_parts = List<String>()
+    for sk in chk.stat_order {
+        st_parts.push(f"{chk.stats[sk]} {sk}")
+    }
+    print(f"programs: {prog_files.len()} | {st_parts.join(\", \")}")
+
+    mut seen = List<String>()
+    mut seen_set = Set<String>()
+    for p in chk.problems {
+        if !seen_set.contains(p) {
+            seen_set.insert(p)
+            seen.push(p)
+        }
+    }
+    print(f"{seen.len()} problems")
+    for p in seen { print(f"  {p}") }
+    if show_u {
+        for f in prog_files {
+            print(f"{f} {per[f].join(\" \")}")
+        }
+    }
+    if !chk.problems.is_empty() { exit(1) }
+}

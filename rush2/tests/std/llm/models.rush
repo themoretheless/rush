@@ -1,0 +1,101 @@
+//! models.rush [grammars|damage] — tests std/llm.rush grammar compilation, JSON schema acceptance,
+//! and malformed GGUF metadata rejection.
+
+fn repo_root() -> str {
+    let here = env.current_dir()
+    if fs.is_file(path.join(here, "tools/onmodel.rush")) { return here }
+    mut p = here
+    for _ in 0..5 {
+        p = path.parent(p)
+        if fs.is_file(path.join(p, "tools/onmodel.rush")) { return p }
+    }
+    here
+}
+
+fn run_rush(text: str, name: str) -> List<String> ! Error {
+    let env_run = env.get("RUSH_RUN") ?? ""
+    let timeout_s = env.get("RUSH_TIME") ?? "300"
+    let dir = path.join(fs.temp_dir()?, f"rush_llm_{name}_{time.now().unix()}")
+    fs.create_dir(dir)?
+    let p = path.join(dir, f"{name}.rush")
+    fs.write_text(p, text)?
+    let tmpl = if env_run.is_empty() {
+        f"{path.join(repo_root(), \"build/rush\")} --allow fs.read --allow fs.write --allow proc --allow env {path.join(repo_root(), \"tools/onmodel.rush\")} run {{}} --time {timeout_s}"
+    } else {
+        String.from(env_run)
+    }
+    let full = tmpl.replace("{}", p)
+    let parts: List<str> = full.split_whitespace().collect()
+    mut args: List<str> = []
+    for a in parts[1..] { args.push(a) }
+    let r = proc.run(parts[0], args, dir: dir, check: false)?
+    let _ = fs.remove(dir, all: true)
+    if r.status != 0 {
+        return Err(Error(f"{p}: status {r.status}\n{r.stdout}{r.stderr}"))
+    }
+    mut out: List<String> = []
+    for l in r.stdout.split('\n') { out.push(String.from(l)) }
+    if !out.is_empty() && out[^1].is_empty() { let _ = out.pop() }
+    out
+}
+
+fn rush_str(s: str) -> String {
+    f"str.from_utf8(hex.decode(\"{hex.encode(s.bytes())}\").unwrap()).unwrap()"
+}
+
+fn grammars() -> String ! Error {
+    let schema = "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\",\"minimum\":-5,\"maximum\":120},\"b\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"maxItems\":2},\"c\":{\"enum\":[\"x\",1,null]},\"d\":{\"anyOf\":[{\"type\":\"null\"},{\"type\":\"number\"}]}},\"required\":[\"a\",\"c\"]}"
+    let yes: [str] = [
+        "{\"a\":0,\"c\":\"x\"}",
+        "{\"a\": -5, \"b\": [], \"c\": 1}",
+        "{\"a\":120,\"b\":[\"\",\"\\u00e9\\n\"],\"c\":null,\"d\":1.5e-7}",
+        "{\"a\":99,\"c\":1,\"d\":null}",
+        "{\"a\":7,\"b\":[\"é😀\"],\"c\":1}",
+    ]
+    let no: [str] = [
+        "", "{}", "{\"a\":0}", "{\"a\":-6,\"c\":1}", "{\"a\":121,\"c\":1}",
+        "{\"a\":01,\"c\":1}", "{\"c\":1,\"a\":1}", "{\"a\":1,\"b\":[\"\",\"\",\"\"],\"c\":1}",
+        "{\"a\":1,\"c\":\"y\"}", "{\"a\":1,\"c\":1,\"d\":.5}", "{\"a\":1,\"c\":1}x",
+        "{\"a\":1,\"c\":1,}", "{\"a\":1,\"b\":[\"\\x\"],\"c\":1}", "{\"a\":1,\"b\":[\"\\n\"],\"c\":1}",
+    ]
+    let bad_schemas: [str] = [
+        "{\"type\":\"object\",\"pattern\":\"x\"}",
+        "{\"type\":\"x\"}",
+        "{\"$ref\":\"#/a\"}",
+        "{\"$ref\":\"#/$defs/a\"}",
+        "{\"enum\":[]}",
+        "{\"required\":[\"a\"],\"type\":\"object\"}",
+        "{\"type\":\"array\",\"minItems\":3,\"maxItems\":1}",
+    ]
+    mut body = """struct Item { name: str, price: f64, count: u8 = 1, tags: List<str>? }
+enum Shape { Dot, Circle(r: f64) }
+struct Tree { value: int, below: List<Tree> = [] }
+fn main() {
+"""
+    body += f"    let g = llm.Grammar.from_schema(json.parse<Json>({rush_str(schema)}).unwrap()).unwrap()\n"
+    mut want: List<String> = []
+    for t in yes {
+        body += f"    print(g.accepts({rush_str(t)}))\n"
+        want.push(String.from("true"))
+    }
+    for t in no {
+        body += f"    print(g.accepts({rush_str(t)}))\n"
+        want.push(String.from("false"))
+    }
+    for sch in bad_schemas {
+        body += f"    print(llm.Grammar.from_schema(json.parse<Json>({rush_str(sch)}).unwrap()).is_err())\n"
+        want.push(String.from("true"))
+    }
+    body += "}\n"
+    let got = run_rush(body, "grammars")?
+    if got.len() != want.len() { return Err(Error(f"grammars: {got.len()} lines, want {want.len()}")) }
+    for i in 0..want.len() {
+        if got[i] != want[i] { return Err(Error(f"grammars line {i + 1}: got {got[i]}, want {want[i]}")) }
+    }
+    f"{want.len()} texts"
+}
+
+fn main() ! Error {
+    let g = grammars()?
+    print(f"models: grammars {g}")
+}

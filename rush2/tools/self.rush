@@ -1,0 +1,786 @@
+//! self.rush OUT FILE.r...   the files of the compiler as a package of Rush 2: OUT/NAME.rush, the last file becomes main.rush
+//!
+//! The sources are written in the part of the language that both versions read. What differs in the text: a buffer is made by
+//! i64_new(n), u8_new(n) instead of a call of its type, and s[i] of a text is a byte: str_at(s, i). host1.r stands aside for
+//! compiler/self/host2.rush in the library, which has the same functions.
+
+fn is_w(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+fn is_wdot(c: u8) -> bool { is_w(c) || c == '.' }
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+fn is_ident_start(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+fn code_pieces(t: str) -> List<String> {
+    let b = t.bytes()
+    mut out = List<String>()
+    mut i = 0
+    mut start = 0
+    while i < b.len() {
+        if b[i] == '"' {
+            out.push(str.from_utf8_lossy(b[start..i]))
+            let qs = i
+            i += 1
+            while i < b.len() && b[i] != '"' && b[i] != '\n' { i += 1 }
+            if i < b.len() && b[i] == '"' { i += 1 }
+            out.push(str.from_utf8_lossy(b[qs..i]))
+            start = i
+        } else if b[i] == '/' && i + 1 < b.len() && b[i + 1] == '/' {
+            out.push(str.from_utf8_lossy(b[start..i]))
+            let cs = i
+            while i < b.len() && b[i] != '\n' { i += 1 }
+            out.push(str.from_utf8_lossy(b[cs..i]))
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    out.push(str.from_utf8_lossy(b[start..b.len()]))
+    out
+}
+
+fn bare(t: str) -> String {
+    let pieces = code_pieces(t)
+    mut out = String.with_capacity(t.len())
+    for k in 0..pieces.len() {
+        if k % 2 == 0 {
+            out += pieces[k]
+        } else {
+            for c in pieces[k].bytes() { out += if c == '\n' { "\n" } else { " " } }
+        }
+    }
+    out
+}
+
+fn close_bracket(b: [u8], open_at: int) -> int {
+    mut n = 0
+    mut i = open_at
+    while i < b.len() {
+        if b[i] == '[' { n += 1 }
+        else if b[i] == ']' {
+            n -= 1
+            if n == 0 { return i }
+        }
+        i += 1
+    }
+    b.len()
+}
+
+fn split_args(b: [u8], open_at: int) -> (List<(int, int)>, int)? {
+    mut n = 0
+    mut args = List<(int, int)>()
+    mut start = open_at + 1
+    mut i = open_at
+    while i < b.len() {
+        let c = b[i]
+        if c == '(' || c == '[' || c == '{' { n += 1 }
+        else if c == ')' || c == ']' || c == '}' {
+            n -= 1
+            if n == 0 {
+                if i > start { args.push((start, i)) }
+                return Some((args, i))
+            }
+        } else if c == ',' && n == 1 {
+            args.push((start, i))
+            start = i + 1
+        }
+        i += 1
+    }
+    None
+}
+
+fn over(a: str, b: str) -> bool { a == b || a.starts_with(f"{b}.") || b.starts_with(f"{a}.") }
+
+fn is_plain_path(s: str) -> bool {
+    let b = s.bytes()
+    if b.is_empty() || !is_ident_start(b[0]) { return false }
+    for k in 1..b.len() { if !is_wdot(b[k]) { return false } }
+    true
+}
+
+fn is_mut_arg_path(s: str) -> bool {
+    let b = s.bytes()
+    if b.is_empty() { return false }
+    for c in b { if !is_wdot(c) && c != '[' && c != ']' { return false } }
+    true
+}
+
+fn mixes(t: str) -> String {
+    let b = t.bytes()
+    mut out = List<u8>()
+    mut i = 0
+    while i < b.len() {
+        if i + 3 <= b.len() && b[i] == ' ' && b[i + 1] == '*' && b[i + 2] == ' ' {
+            mut k = i + 3
+            while k < b.len() && is_digit(b[k]) { k += 1 }
+            let digits = k - (i + 3)
+            let end_ok = k >= b.len() || !is_w(b[k])
+            if digits >= 12 && end_ok {
+                for x in " *% ".bytes() { out.push(x) }
+                i += 3
+                continue
+            }
+        }
+        out.push(b[i])
+        i += 1
+    }
+    str.from_utf8_lossy(out)
+}
+
+fn find_mut_targets(s: str) -> List<String> {
+    mut out = List<String>()
+    let b = s.bytes()
+    mut i = 0
+    while i + 4 < b.len() {
+        let prev_ok = i == 0 || !is_w(b[i - 1])
+        if prev_ok && b[i] == 'm' && b[i + 1] == 'u' && b[i + 2] == 't' && b[i + 3] == ' ' {
+            let ns = i + 4
+            mut ne = ns
+            while ne < b.len() && is_wdot(b[ne]) { ne += 1 }
+            if ne > ns { out.push(str.from_utf8_lossy(b[ns..ne])) }
+            i = ne
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+fn wrap_ops_code(s: str) -> String {
+    let b = s.bytes()
+    mut out = List<u8>()
+    mut i = 0
+    while i < b.len() {
+        if i + 3 <= b.len() && b[i] == ' ' && (b[i + 1] == '-' || b[i + 1] == '+' || b[i + 1] == '*') && b[i + 2] == ' ' {
+            let next_eq = i + 3 < b.len() && b[i + 3] == '='
+            if !next_eq {
+                out.push(' ')
+                out.push(b[i + 1])
+                out.push('%')
+                out.push(' ')
+                i += 3
+                continue
+            }
+        }
+        out.push(b[i])
+        i += 1
+    }
+    str.from_utf8_lossy(out)
+}
+
+fn replace_word(s: str, old: str, new: str) -> String {
+    let b = s.bytes()
+    let ob = old.bytes()
+    let nb = new.bytes()
+    if ob.is_empty() { return s }
+    mut out = List<u8>()
+    mut i = 0
+    while i < b.len() {
+        let prev_ok = i == 0 || !is_w(b[i - 1])
+        let match_ok = i + ob.len() <= b.len() && b[i..i + ob.len()] == ob
+        let next_ok = i + ob.len() >= b.len() || !is_w(b[i + ob.len()])
+        if prev_ok && match_ok && next_ok {
+            for x in nb { out.push(x) }
+            i += ob.len()
+        } else {
+            out.push(b[i])
+            i += 1
+        }
+    }
+    str.from_utf8_lossy(out)
+}
+
+fn parse_param_pair(p: str) -> (String, String)? {
+    let s = p.trim()
+    let s2 = s.strip_prefix("mut ") ?? s
+    let (name, rest) = s2.split_once(":")?
+    let t = rest.trim_start()
+    let tb = t.bytes()
+    mut k = 0
+    while k < tb.len() && is_w(tb[k]) { k += 1 }
+    if k == 0 { return None }
+    Some((name.trim(), str.from_utf8_lossy(tb[..k])))
+}
+
+fn heads(
+    text: str,
+    mut params_map: Map<String, List<(String, String)>>,
+    mut changes_map: Map<String, List<int>>,
+    mut texts_set: Set<String>
+) {
+    let bt = bare(text)
+    let b = bt.bytes()
+    mut i = 0
+    while i < b.len() {
+        let ls = i
+        mut le = i
+        while le < b.len() && b[le] != '\n' { le += 1 }
+        mut p = ls
+        while p < le && (b[p] == ' ' || b[p] == '\t') { p += 1 }
+        let at_col0 = p == ls
+        if p + 4 <= le && str.from_utf8_lossy(b[p..p + 4]) == "pub " { p += 4 }
+        if p + 3 <= le && str.from_utf8_lossy(b[p..p + 3]) == "fn " {
+            let ns = p + 3
+            mut ne = ns
+            while ne < le && is_w(b[ne]) { ne += 1 }
+            if ne > ns && ne < le && b[ne] == '(' {
+                let fname = str.from_utf8_lossy(b[ns..ne])
+                if let Some((args, close_at)) = split_args(b, ne) {
+                    if at_col0 {
+                        let tail = str.from_utf8_lossy(b[close_at + 1..le])
+                        if tail.starts_with(") -> str") || tail.starts_with(" -> str") {
+                            let rest = tail.strip_prefix(") -> str") ?? tail.strip_prefix(" -> str") ?? ""
+                            if rest.is_empty() || !is_w(rest.bytes()[0]) {
+                                texts_set.insert(fname)
+                            }
+                        }
+                    }
+                    mut ps = List<(String, String)>()
+                    mut which = List<int>()
+                    for idx in 0..args.len() {
+                        let (a, z) = args[idx]
+                        let raw = str.from_utf8_lossy(b[a..z])
+                        if raw.trim().starts_with("mut ") { which.push(idx) }
+                        if let Some(pair) = parse_param_pair(raw) { ps.push(pair) }
+                    }
+                    params_map[fname] = ps
+                    if !which.is_empty() { changes_map[fname] = which }
+                }
+            }
+        }
+        i = if le < b.len() { le + 1 } else { b.len() }
+    }
+}
+
+fn mark_calls(t: str, changes_map: Map<String, List<int>>) -> String {
+    let bt = bare(t)
+    let b = bt.bytes()
+    mut places = Set<int>()
+    mut i = 0
+    while i < b.len() {
+        let prev_ok = i == 0 || !is_wdot(b[i - 1])
+        if prev_ok && is_ident_start(b[i]) {
+            let s = i
+            while i < b.len() && is_w(b[i]) { i += 1 }
+            if i < b.len() && b[i] == '(' {
+                let fname = str.from_utf8_lossy(b[s..i])
+                let is_fn_def = s >= 3 && str.from_utf8_lossy(b[s - 3..s]) == "fn "
+                if !is_fn_def {
+                    if let Some(which) = changes_map.get(fname) {
+                        if let Some((args, _)) = split_args(b, i) {
+                            for idx in which {
+                                if idx < args.len() {
+                                    let (a0, z) = args[idx]
+                                    mut a = a0
+                                    while a < z && (b[a] == ' ' || b[a] == '\n') { a += 1 }
+                                    if is_mut_arg_path(str.from_utf8_lossy(b[a..z]).trim()) {
+                                        places.insert(a)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            i += 1
+        }
+    }
+    mut sorted = List<int>()
+    for pos in places { sorted.push(pos) }
+    sorted.sort_by(|x, y| x > y)
+    mut whole = t
+    for pos in sorted {
+        whole = f"{whole[..pos]}mut {whole[pos..]}"
+    }
+    whole
+}
+
+fn rewrite_late(src: str, params_map: Map<String, List<(String, String)>>) -> String {
+    mut t: String = src
+    mut end = t.len()
+    loop {
+        let bt = bare(t)
+        let b = bt.bytes()
+        mut calls = List<(int, int)>()
+        mut i = 0
+        let lim = end.min(b.len())
+        while i < lim {
+            let prev_ok = i == 0 || !is_wdot(b[i - 1])
+            if prev_ok && is_ident_start(b[i]) {
+                let s = i
+                while i < lim && is_w(b[i]) { i += 1 }
+                if i < lim && b[i] == '(' {
+                    calls.push((s, i))
+                }
+            } else {
+                i += 1
+            }
+        }
+        mut changed = false
+        mut idx = calls.len() - 1
+        while idx >= 0 {
+            let (s, open_at) = calls[idx]
+            let fname = str.from_utf8_lossy(b[s..open_at])
+            let is_fn_def = s >= 3 && str.from_utf8_lossy(b[s - 3..s]) == "fn "
+            if !is_fn_def {
+                if let Some(ps) = params_map.get(fname) {
+                    if let Some((args, close_at)) = split_args(b, open_at) {
+                        if args.len() == ps.len() {
+                            mut back = List<int>()
+                            for ai in 0..args.len() {
+                                let (x, y) = args[ai]
+                                let plain = str.from_utf8_lossy(b[x..y]).trim()
+                                let pt = ps[ai].1
+                                if pt == "int" || pt == "bool" || pt == "str" || !is_plain_path(plain) { continue }
+                                mut hit = false
+                                for aj in ai + 1..args.len() {
+                                    let (x2, y2) = args[aj]
+                                    let later = str.from_utf8_lossy(b[x2..y2]).trim()
+                                    for c in find_mut_targets(later) {
+                                        if over(plain, c) { hit = true; break }
+                                    }
+                                    if hit { break }
+                                }
+                                if hit { back.push(ai) }
+                            }
+                            if !back.is_empty() {
+                                let k = back[0]
+                                mut order = List<int>()
+                                for ai in 0..k { order.push(ai) }
+                                for ai in k..ps.len() {
+                                    if !back.contains(ai) { order.push(ai) }
+                                }
+                                for ai in back { order.push(ai) }
+                                mut parts = List<String>()
+                                for oi in order {
+                                    let (x, y) = args[oi]
+                                    let w = t[x..y].trim()
+                                    if oi < k { parts.push(w) }
+                                    else { parts.push(f"{ps[oi].0}: {w}") }
+                                }
+                                t = f"{t[..open_at + 1]}{parts.join(", ")}{t[close_at..]}"
+                                end = s
+                                changed = true
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            idx -= 1
+        }
+        if !changed { break }
+    }
+    end = t.len()
+    loop {
+        let bt = bare(t)
+        let b = bt.bytes()
+        let lim = end.min(b.len())
+        mut found = List<(int, int)>()
+        mut i = 0
+        while i < lim {
+            let prev_ok = i == 0 || !is_wdot(b[i - 1])
+            if prev_ok && is_ident_start(b[i]) {
+                let s = i
+                while i < lim && is_wdot(b[i]) { i += 1 }
+                if i < lim && b[i] == '[' {
+                    found.push((s, i))
+                }
+            } else {
+                i += 1
+            }
+        }
+        mut changed = false
+        mut idx = found.len() - 1
+        while idx >= 0 {
+            let (s, br_at) = found[idx]
+            let e = close_bracket(b, br_at)
+            let after = if e + 1 < b.len() { str.from_utf8_lossy(b[e + 1..b.len()]) } else { "" }
+            let is_assign = after.starts_with(" = ") || after.starts_with(" -= ") || after.starts_with(" += ") || after.starts_with(" *= ")
+            if !is_assign {
+                let target = str.from_utf8_lossy(b[s..br_at])
+                let inner = str.from_utf8_lossy(b[br_at + 1..e])
+                mut hit = false
+                for c in find_mut_targets(inner) {
+                    if over(target, c) { hit = true; break }
+                }
+                if hit {
+                    t = f"{t[..s]}at_late({t[br_at + 1..e]}, {target}){t[e + 1..]}"
+                    end = s
+                    changed = true
+                    break
+                }
+            }
+            idx -= 1
+        }
+        if !changed { break }
+    }
+    t
+}
+
+fn rewrite_texts(src: str, texts_set: Set<String>) -> String {
+    mut fn_src: String = src
+    // 1. Collect names of str locals/params in this function
+    mut names = Set<String>()
+    let b = fn_src.bytes()
+    // params `: str`
+    mut i = 0
+    while i < b.len() {
+        if b[i] == ':' && i + 5 <= b.len() && str.from_utf8_lossy(b[i..i + 5]) == ": str" {
+            let after_ok = i + 5 >= b.len() || !is_w(b[i + 5])
+            if after_ok {
+                mut k = i
+                while k > 0 && is_w(b[k - 1]) { k -= 1 }
+                if k < i { names.insert(str.from_utf8_lossy(b[k..i])) }
+            }
+        }
+        i += 1
+    }
+    // let/mut x = ...
+    mut ls = 0
+    while ls < b.len() {
+        mut le = ls
+        while le < b.len() && b[le] != '\n' { le += 1 }
+        let line = str.from_utf8_lossy(b[ls..le])
+        mut p = 0
+        while p < line.len() {
+            if (line.byte_at(p) & 0xc0) == 0x80 || (line.byte_at(p) != 'l' && line.byte_at(p) != 'm') {
+                p += 1
+                continue
+            }
+            let rest = line[p..]
+            let after_kw = rest.strip_prefix("let ") ?? rest.strip_prefix("mut ")
+            match after_kw {
+                Some(r) => {
+                    let prev_ok = p == 0 || !is_w(line.byte_at(p - 1))
+                    if prev_ok {
+                        if let Some((lhs, rhs)) = r.split_once(" = ") {
+                            let vname = lhs.trim()
+                            if is_plain_path(vname) && !vname.contains(".") {
+                                let rhs_t = rhs.trim_start()
+                                if rhs_t.starts_with("\"") || rhs_t.starts_with("io_arg(") {
+                                    names.insert(vname)
+                                } else if rhs_t.starts_with("if ") && (rhs_t.contains("{ io_arg(") || rhs_t.contains("{ \"")) {
+                                    names.insert(vname)
+                                } else if let Some((callee, _)) = rhs_t.split_once("(") {
+                                    if texts_set.contains(callee) { names.insert(vname) }
+                                }
+                            }
+                        }
+                    }
+                    p += 4
+                }
+                None => p += 1
+            }
+        }
+        ls = if le < b.len() { le + 1 } else { b.len() }
+    }
+    // Propagate simple alias `let s = t`
+    ls = 0
+    while ls < b.len() {
+        mut le = ls
+        while le < b.len() && b[le] != '\n' { le += 1 }
+        let line = str.from_utf8_lossy(b[ls..le])
+        mut p = 0
+        while p < line.len() {
+            if (line.byte_at(p) & 0xc0) == 0x80 || (line.byte_at(p) != 'l' && line.byte_at(p) != 'm') {
+                p += 1
+                continue
+            }
+            let rest = line[p..]
+            let after_kw = rest.strip_prefix("let ") ?? rest.strip_prefix("mut ")
+            match after_kw {
+                Some(r) => {
+                    if let Some((lhs, rhs)) = r.split_once(" = ") {
+                        let vname = lhs.trim()
+                        let rpart = match rhs.split_once(";") { Some((a, _)) => a.trim(), None => rhs.trim() }
+                        if names.contains(rpart) && is_plain_path(vname) && !vname.contains(".") {
+                            names.insert(vname)
+                        }
+                    }
+                    p += 4
+                }
+                None => p += 1
+            }
+        }
+        ls = if le < b.len() { le + 1 } else { b.len() }
+    }
+    // 2. Replace io_arg(a)[b] -> str_at(io_arg(a), b)
+    loop {
+        let Some(pos) = fn_src.find("io_arg(") else { break }
+        let fb = fn_src.bytes()
+        let prev_ok = pos == 0 || !is_w(fb[pos - 1])
+        if !prev_ok { break }
+        mut close_p = pos + 7
+        while close_p < fb.len() && is_w(fb[close_p]) { close_p += 1 }
+        if close_p + 2 < fb.len() && fb[close_p] == ')' && fb[close_p + 1] == '[' {
+            let close_b = close_bracket(fb, close_p + 1)
+            let arg = fn_src[pos + 7..close_p]
+            let idx = fn_src[close_p + 2..close_b]
+            fn_src = f"{fn_src[..pos]}str_at(io_arg({arg}), {idx}){fn_src[close_b + 1..]}"
+        } else {
+            break
+        }
+    }
+    // 3. Replace n[...] -> str_at(n, ...) for each string var n
+    for n in names {
+        mut start = 0
+        loop {
+            let fb = fn_src.bytes()
+            let nb = n.bytes()
+            mut found = -1
+            mut k = start
+            while k + nb.len() < fb.len() {
+                let prev_ok = k == 0 || !is_wdot(fb[k - 1])
+                if prev_ok && fb[k..k + nb.len()] == nb && fb[k + nb.len()] == '[' {
+                    found = k
+                    break
+                }
+                k += 1
+            }
+            if found < 0 { break }
+            let br_at = found + nb.len()
+            let e = close_bracket(fb, br_at)
+            let idx_s = fn_src[br_at + 1..e]
+            fn_src = f"{fn_src[..found]}str_at({n}, {idx_s}){fn_src[e + 1..]}"
+            start = br_at + 1
+        }
+    }
+    fn_src
+}
+
+fn strip_fn_def(src: str, fname: str) -> String {
+    mut t: String = src
+    let prefix = f"fn {fname}("
+    loop {
+        let b = t.bytes()
+        mut found = -1
+        mut ls = 0
+        while ls < b.len() {
+            if ls + prefix.len() <= b.len() && str.from_utf8_lossy(b[ls..ls + prefix.len()]) == prefix {
+                found = ls
+                break
+            }
+            while ls < b.len() && b[ls] != '\n' { ls += 1 }
+            if ls < b.len() { ls += 1 }
+        }
+        if found < 0 { return t }
+        mut pos = found
+        while pos < b.len() {
+            let l0 = pos
+            while pos < b.len() && b[pos] != '\n' { pos += 1 }
+            let line = str.from_utf8_lossy(b[l0..pos])
+            if pos < b.len() { pos += 1 }
+            if (l0 == found && line.ends_with("}")) || line == "}" {
+                t = f"{t[..found]}{t[pos..]}"
+                break
+            }
+        }
+    }
+}
+
+fn wrap_in_calls(src: str, name: str) -> String {
+    mut t: String = src
+    let bt = bare(t)
+    let b = bt.bytes()
+    mut hits = List<(int, int)>()
+    mut i = 0
+    while i < b.len() {
+        let prev_ok = i == 0 || !is_wdot(b[i - 1])
+        let not_fn = i < 3 || str.from_utf8_lossy(b[i - 3..i]) != "fn "
+        if prev_ok && not_fn && i + name.len() < b.len()
+            && str.from_utf8_lossy(b[i..i + name.len()]) == name
+            && b[i + name.len()] == '(' {
+            if let Some((_, e)) = split_args(b, i + name.len()) {
+                hits.push((i + name.len() + 1, e))
+            }
+        }
+        i += 1
+    }
+    mut idx = hits.len() - 1
+    while idx >= 0 {
+        let (a, z) = hits[idx]
+        t = f"{t[..a]}{wrap_ops_code(t[a..z])}{t[z..]}"
+        idx -= 1
+    }
+    t
+}
+
+fn wrap_all_in_fn(t: str, name: str) -> String ! Error {
+    let prefix = f"fn {name}("
+    let b = t.bytes()
+    mut start = -1
+    mut ls = 0
+    while ls < b.len() {
+        if ls + prefix.len() <= b.len() && str.from_utf8_lossy(b[ls..ls + prefix.len()]) == prefix {
+            start = ls
+            break
+        }
+        while ls < b.len() && b[ls] != '\n' { ls += 1 }
+        if ls < b.len() { ls += 1 }
+    }
+    if start < 0 { return Err(Error(f"no function {name}, see compiler/self/wraps.txt", Format)) }
+    mut end = b.len()
+    mut p = start + 1
+    while p < b.len() {
+        if b[p - 1] == '\n' && p + 3 <= b.len() && str.from_utf8_lossy(b[p..p + 3]) == "fn " {
+            end = p
+            break
+        }
+        p += 1
+    }
+    let pieces = code_pieces(t[start..end])
+    mut mid = String.with_capacity(end - start + 32)
+    for k in 0..pieces.len() {
+        mid += if k % 2 == 0 { wrap_ops_code(pieces[k]) } else { pieces[k] }
+    }
+    Ok(f"{t[..start]}{mid}{t[end..]}")
+}
+
+struct WrapRule { kind: str, a: String, b: String }
+
+fn load_wraps(wraps_path: str) -> Map<String, List<WrapRule>> ! Error {
+    mut r = Map<String, List<WrapRule>>()
+    for line in fs.read_text(wraps_path)?.lines() {
+        if line.trim().is_empty() || line.starts_with("#") { continue }
+        let parts = line.split(" | ").collect()
+        if parts.len() < 2 { continue }
+        let file = parts[0].trim()
+        mut rules = r.get(file) ?? List<WrapRule>()
+        let spec = parts[1]
+        if let Some(rest) = spec.strip_prefix("fn ") {
+            for fn_name in rest.split_whitespace() {
+                rules.push(WrapRule("fn", fn_name, ""))
+            }
+        } else if let Some(rest) = spec.strip_prefix("in ") {
+            rules.push(WrapRule("in", rest, ""))
+        } else if let Some(rest) = spec.strip_prefix("all ") {
+            rules.push(WrapRule("all", rest, parts[2]))
+        } else {
+            rules.push(WrapRule("rep", spec, parts[2]))
+        }
+        r[file] = rules
+    }
+    Ok(r)
+}
+
+fn split_at_fn_defs(t: str) -> List<String> {
+    let b = t.bytes()
+    mut out = List<String>()
+    mut start = 0
+    mut i = 1
+    while i < b.len() {
+        if b[i - 1] == '\n' && i + 3 <= b.len() && b[i] == 'f' && b[i + 1] == 'n' && b[i + 2] == ' ' {
+            out.push(str.from_utf8_lossy(b[start..i]))
+            start = i
+        }
+        i += 1
+    }
+    out.push(str.from_utf8_lossy(b[start..b.len()]))
+    out
+}
+
+fn own_host2_fns(host2_src: str) -> List<String> {
+    mut out = List<String>()
+    for line in host2_src.lines() {
+        let rest = line.strip_prefix("pub fn ") ?? line.strip_prefix("@inline pub fn ")
+        if let Some(r) = rest {
+            if let Some((name, _)) = r.split_once("(") {
+                out.push(name.trim())
+            }
+        }
+    }
+    out
+}
+
+fn count_substr(hay: str, needle: str) -> int {
+    if needle.is_empty() { return 0 }
+    mut count = 0
+    mut rest = hay
+    loop {
+        match rest.split_once(needle) {
+            Some((_, after)) => { count += 1; rest = after }
+            None => return count
+        }
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 {
+        eprint("usage: self.rush OUT FILE.r...")
+        exit(2)
+    }
+    let out = args[0]
+    mut files = List<String>()
+    for k in 1..args.len() { files.push(args[k]) }
+    fs.create_dir(out)?
+    for e in fs.read_dir(out)? {
+        if e.name.ends_with(".rush") {
+            return Err(Error(f"self.rush: {out} holds a package already, name a new folder", Format))
+        }
+    }
+    let wraps_map = load_wraps("compiler/self/wraps.txt")?
+    let inside = fs.is_dir(path.join(out, "inside"))
+    if inside {
+        fs.write_text(path.join(out, "inside.rush"), fs.read_text("compiler/self/inside.rush")?)?
+    }
+    let mut_own = own_host2_fns(fs.read_text("compiler/self/host2.rush")?)
+    mut own = mut_own
+    if inside { own.push("back_inside") }
+
+    mut params_map = Map<String, List<(String, String)>>()
+    mut changes_map = Map<String, List<int>>()
+    mut texts_set = Set<String>()
+    for f in files { heads(fs.read_text(f)?, mut params_map, mut changes_map, mut texts_set) }
+
+    for k in 0..files.len() {
+        let f = files[k]
+        let name = path.file_name(f)
+        mut t = fs.read_text(f)?
+        if name == "host1.r" {
+            let Some(pos) = t.find("struct Host") else { return Err(Error("host1.r missing struct Host", Format)) }
+            t = t[pos..]
+        }
+        for f2 in own {
+            t = strip_fn_def(t, f2)
+        }
+        if let Some(rules) = wraps_map.get(name) {
+            for rule in rules {
+                match rule.kind {
+                    "fn" => t = wrap_all_in_fn(t, rule.a)?
+                    "in" => t = wrap_in_calls(t, rule.a)
+                    "all" => {
+                        let pieces = code_pieces(t)
+                        mut joined = String.with_capacity(t.len())
+                        for pi in 0..pieces.len() {
+                            joined += if pi % 2 == 0 { replace_word(pieces[pi], rule.a, rule.b) } else { pieces[pi] }
+                        }
+                        t = joined
+                    }
+                    _ => {
+                        let n = count_substr(t, rule.a)
+                        if n != 1 { return Err(Error(f"{f}: `{rule.a}` stands there {n} times, see compiler/self/wraps.txt", Format)) }
+                        t = t.replace(rule.a, rule.b)
+                    }
+                }
+            }
+        }
+        let pieces = code_pieces(t)
+        mut buf_fixed = String.with_capacity(t.len())
+        for pi in 0..pieces.len() {
+            if pi % 2 == 0 {
+                buf_fixed += pieces[pi].replace("i64_buf(", "i64_new(").replace("u8_buf(", "u8_new(")
+            } else {
+                buf_fixed += pieces[pi]
+            }
+        }
+        let chunks = split_at_fn_defs(buf_fixed)
+        mut text_fixed = String.with_capacity(buf_fixed.len())
+        for ch in chunks { text_fixed += rewrite_texts(ch, texts_set) }
+        let final_src = rewrite_late(mark_calls(mixes(text_fixed), changes_map), params_map)
+        let out_name = if k == files.len() - 1 { "main.rush" } else { f"{name[..name.len() - 2]}.rush" }
+        fs.write_text(path.join(out, out_name), final_src)?
+    }
+    fs.write_text(path.join(out, "rush.toml"), "")?
+
+}

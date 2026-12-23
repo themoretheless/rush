@@ -1,0 +1,297 @@
+//! clauses.rush [NAME...]: clauses that are not proved are tested where they stand: programs that print
+//! what `//> N` says and end at the line with `//! fails`, or with 0. Both builds of rushc, modes "", -b, -c, -p, -P,
+//! in the interpreter and as machine code.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/clauses")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn c_glob(root: str, prefix: str, suffix: str = ".r", exclude: [str] = []) -> List<String> ! Error {
+    mut entries = fs.read_dir(path.join(root, "compiler"))?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut out = List<String>()
+    for e in entries {
+        if e.is_dir { continue }
+        if !e.name.starts_with(prefix) || !e.name.ends_with(suffix) { continue }
+        mut skip = false
+        for ex in exclude {
+            if e.name.contains(ex) { skip = true; break }
+        }
+        if !skip { out.push(f"compiler/{e.name}") }
+    }
+    Ok(out)
+}
+
+fn push_all(mut dst: List<String>, src: [String]) { for x in src { dst.push(x) } }
+
+fn rushc_files(root: str) -> List<String> ! Error {
+    mut f: List<String> = [
+        "compiler/base.r", "compiler/host1.r", "compiler/ast.r", "compiler/types.r", "compiler/prog.r",
+        "compiler/tokens.r", "compiler/decfloat.r", "compiler/json.r", "compiler/diag.r",
+        "compiler/format.r", "compiler/format_expr.r", "compiler/format_type.r", "compiler/format_item.r",
+        "compiler/lex.r", "compiler/words.r", "compiler/foreign.r", "compiler/foreign_expr.r",
+        "compiler/foreign_text.r", "compiler/foreign_item.r", "compiler/scan.r",
+        "compiler/parse.r", "compiler/parse_type.r", "compiler/parse_expr.r",
+        "compiler/parse_stmt.r", "compiler/parse_item.r",
+    ]
+    mut dci = List<String>()
+    dci.push("compiler/decl.r")
+    push_all(mut dci, c_glob(root, "decl_", ".r", ["decltest", "declfuzz"])?)
+    dci.push("compiler/infer.r")
+    push_all(mut dci, c_glob(root, "check", ".r", ["checktest", "decltest", "declfuzz"])?)
+    dci.sort()
+    push_all(mut f, dci)
+    for x in [
+        "compiler/accum.r", "compiler/secret.r", "compiler/record.r",
+        "compiler/rir.r", "compiler/rirtext.r", "compiler/cfg.r", "compiler/opt_fold.r",
+        "compiler/mt.r", "compiler/mtrir.r", "compiler/flowset.r", "compiler/flowrule.r",
+        "compiler/flowhome.r", "compiler/flowexcl.r", "compiler/flow.r", "compiler/flowsay.r",
+        "compiler/mttext.r", "compiler/flowshow.r",
+    ] { f.push(x) }
+    mut pv = List<String>()
+    push_all(mut pv, c_glob(root, "oblig", ".r", ["provetest"])?)
+    push_all(mut pv, c_glob(root, "prove", ".r", ["provetest"])?)
+    pv.sort()
+    push_all(mut f, pv)
+    f.push("compiler/cert.r")
+    f.push("compiler/low.r")
+    f.push("compiler/lay.r")
+    push_all(mut f, c_glob(root, "low_")?)
+    push_all(mut f, c_glob(root, "consts")?)
+    f.push("compiler/lower.r")
+    f.push("compiler/interp.r")
+    f.push("compiler/rushc.r")
+    Ok(f)
+}
+
+fn is_newer_than(root: str, target: str) -> bool ! Error {
+    let bin = path.join(root, target)
+    let dbg = bin + ".dbg"
+    if !fs.is_file(bin) || !fs.is_file(dbg) { return true }
+    let mt = fs.metadata(bin)?.modified
+    for dir in ["compiler", "runtime"] {
+        let d = path.join(root, dir)
+        if !fs.is_dir(d) { continue }
+        for e in fs.walk(d, skip: [])? {
+            if !e.is_dir && (e.name.ends_with(".r") || e.name.ends_with(".S")) {
+                if fs.metadata(e.path)?.modified > mt { return true }
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn copy_tree(src: str, dst: str) ! Error {
+    fs.create_dir(dst)?
+    for e in fs.read_dir(src)? {
+        let d = path.join(dst, e.name)
+        if e.is_dir { copy_tree(e.path, d)? } else { fs.copy(e.path, d)? }
+    }
+}
+
+fn collect_rush(dir: str, prefix: str) -> List<String> ! Error {
+    mut out = List<String>()
+    for e in fs.walk(dir, skip: [])? {
+        if !e.is_dir && e.name.ends_with(".rush") {
+            out.push(e.path.strip_prefix(prefix) ?? e.path)
+        }
+    }
+    out.sort()
+    Ok(out)
+}
+
+fn only_e0604(err: str) -> bool {
+    mut has = false
+    for l in err.split('\n') {
+        if l.starts_with("error") {
+            if l.starts_with("error[E0604]") { has = true } else { return false }
+        }
+    }
+    has
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
+    fs.create_dir(path.join(root, "build"))?
+
+    if is_newer_than(root, "build/rushc")? {
+        let files = rushc_files(root)?
+        mut margs: List<str> = [f"RUSH_MEMORY_MB={mem}", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "custom", "build/rushc", "--"]
+        for f in files { margs.push(f) }
+        let mr = proc.run("env", margs, dir: root, check: false)?
+        fs.write_text(path.join(root, "build/rushc.log"), mr.stdout + mr.stderr)?
+        if mr.status != 0 {
+            print("clauses: rushc cannot be built")
+            exit(1)
+        }
+    }
+    if is_newer_than(root, "build/tool_rir")? {
+        let tr = proc.run("env", [f"RUSH_MEMORY_MB={mem}", rush, "--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tests/image/rir_run.rush", "NONE"], dir: root, check: false)?
+        fs.write_text(path.join(root, "build/tool_rir.log"), tr.stdout + tr.stderr)?
+    }
+    let tool_rir = path.join(root, "build/tool_rir")
+    let machine = fs.is_file(tool_rir)
+    mut interp = env.get("INTERP") ?? ""
+    if interp.is_empty() {
+        if is_newer_than(root, "build/interp")? {
+            let mr = proc.run(rush, ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/make.rush", "interp"], dir: root, check: false)?
+            fs.write_text(path.join(root, "build/interp.log"), mr.stdout + mr.stderr)?
+            if mr.status != 0 { print("clauses: no interpreter"); exit(1) }
+        }
+        interp = path.join(root, "build/interp")
+    }
+
+    let tmp = fs.temp_dir()?
+    let std_dir = path.join(tmp, "std")
+    fs.create_dir(std_dir)?
+    copy_tree(path.join(root, "std/core"), path.join(std_dir, "core"))?
+    copy_tree(path.join(root, "tests/lower/lib/std/lab"), path.join(std_dir, "lab"))?
+    let t_prefix = if tmp.ends_with("/") { tmp } else { tmp + "/" }
+    let lib = collect_rush(std_dir, t_prefix)?
+
+    mut names = List<String>()
+    let args = env.args()
+    if !args.is_empty() {
+        for a in args { names.push(a) }
+    } else {
+        for e in fs.read_dir(path.join(root, "tests/clauses"))? {
+            if !e.is_dir && e.name.ends_with(".rush") {
+                names.push(e.name[..e.name.len() - 5])
+            }
+        }
+        names.sort()
+    }
+
+    let re_not = Regex.new("^//! not with ([^:]*):")?
+    mut ok = 0
+    mut bad = 0
+    mut ran = 0
+    mut left = 0
+    for name in names {
+        let p = path.join(root, f"tests/clauses/{name}.rush")
+        let src = fs.read_text(p)?
+        mut want_lines = List<String>()
+        mut fail_line = 0
+        mut not_mode = ""
+        let slines = src.split('\n')
+        for i in 0..slines.len() {
+            let l = slines[i]
+            if i == 0 {
+                match re_not.find(l) {
+                    Some(m) => {
+                        match m.groups[0] { Some(g) => { not_mode = g }, None => {} }
+                    }
+                    None => {}
+                }
+            }
+            match l.find("//>") {
+                Some(idx) => { want_lines.push(l[idx + 3..].trim_start()) }
+                None => {}
+            }
+            if l.contains("//! fails") && fail_line == 0 { fail_line = i + 1 }
+        }
+        let want = if want_lines.is_empty() { "" } else { want_lines.join("\n") + "\n" }
+        mut good = true
+        for how in ["", "-b", "-c", "-p", "-P"] {
+            if !not_mode.is_empty() && how == not_mode { left += 1; continue }
+            mut told = false
+            mut rir_a = ""
+            mut rir_b = ""
+            mut err_a = ""
+            mut err_b = ""
+            mut broken = false
+            for b in ["rushc", "rushc.dbg"] {
+                mut cargs: List<str> = [f"RUSH_MEMORY_MB={mem}", path.join(root, f"build/{b}")]
+                if !how.is_empty() { cargs.push(how) }
+                for l in lib { cargs.push(l) }
+                cargs.push(p)
+                let r = proc.run("env", cargs, dir: tmp, check: false)?
+                if r.status != 0 {
+                    if fail_line > 0 && only_e0604(r.stderr) {
+                        told = true
+                    } else {
+                        print(f"FAILED {name}: {b} {how}")
+                        good = false
+                        broken = true
+                        break
+                    }
+                }
+                if b == "rushc" { rir_a = r.stdout; err_a = r.stderr } else { rir_b = r.stdout; err_b = r.stderr }
+            }
+            if broken { break }
+            if told {
+                if err_a != err_b { print(f"FAILED {name}: the builds say different things {how}"); good = false }
+                ran += 1
+                continue
+            }
+            if rir_a != rir_b {
+                print(f"FAILED {name}: the builds write different RIR {how}")
+                good = false
+                break
+            }
+            let rir_p = path.join(tmp, "rushc.rir")
+            fs.write_text(rir_p, rir_a)?
+            let ir = match proc.run(interp, ["run", rir_p, "--strict"], dir: tmp, timeout: Duration.from_secs(30), check: false) {
+                Ok(r) => r.stdout + r.stderr
+                Err(_) => "timeout\n"
+            }
+            ran += 1
+            let ilines = ir.trim_end().split('\n')
+            let last = if ilines.is_empty() { "" } else { ilines[^1] }
+            mut body = ""
+            if ilines.len() > 1 {
+                mut bl = List<String>()
+                for i in 0..(ilines.len() - 1) { bl.push(ilines[i]) }
+                body = bl.join("\n") + "\n"
+            }
+            if fail_line == 0 {
+                if last != "= 0" { print(f"FAILED {name} {how}: ends with {last}"); good = false }
+            } else {
+                let site = if last.starts_with("trap site ") { last[10..] } else { "none" }
+                let re_site = Regex.new(f"^; site {site} [0-9]* .*\\.rush:([0-9]+):")?
+                mut at = "none"
+                mut was_proved = false
+                for rl in rir_a.split('\n') {
+                    if rl == f"; proved {site}" { was_proved = true }
+                    match re_site.find(rl) {
+                        Some(m) => { match m.groups[0] { Some(g) => { at = g }, None => {} } }
+                        None => {}
+                    }
+                }
+                if was_proved { print(f"FAILED {name}: a check fails that was PROVED: {last}"); good = false }
+                if at != f"{fail_line}" { print(f"FAILED {name} {how}: stops at line {at} instead of {fail_line}: {last}"); good = false }
+            }
+            if body != want { print(f"FAILED {name} {how}: other lines"); good = false }
+            if machine {
+                let mr = match proc.run(tool_rir, ["run", rir_p], dir: tmp, timeout: Duration.from_secs(30), check: false) {
+                    Ok(r) => (r.status, r.stdout)
+                    Err(_) => (142, "".to_string())
+                }
+                let (mst, mout) = mr
+                if mout != want { print(f"FAILED {name} {how}: the machine code prints something else"); good = false }
+                let want_st = if fail_line == 0 { 0 } else { 101 }
+                if mst != want_st { print(f"FAILED {name} {how}: the machine code ends with {mst}"); good = false }
+            }
+        }
+        if good { ok += 1 } else { bad += 1 }
+    }
+    _ = fs.remove(tmp, all: true)
+    let mnote = if machine { "" } else { ", no machine code" }
+    print(f"clauses: {ok} passed, {bad} failed, {ran} runs, {left} left out{mnote}")
+    if bad > 0 { exit(1) }
+}

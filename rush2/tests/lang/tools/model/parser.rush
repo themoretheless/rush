@@ -1,0 +1,1766 @@
+//! The canonical grammar of Rush 2, from spec/01-syntax.md section 1.2.
+//! Part of the reference model package (port of parser.py).
+
+const PAR_ASSIGN = ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "+%=", "-%=", "*%=", "+|=", "-|=", "*|="]
+const PAR_CMP = ["==", "!=", "<", "<=", ">", ">="]
+const PAR_CLAUSES = ["where", "uses", "noalloc", "notrap", "total", "requires", "ensures", "decreases"]
+const PAR_MIDDLE = [
+    "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "+%=", "-%=", "*%=", "+|=", "-|=", "*|=",
+    "==", "!=", "<", "<=", ">", ">=", ".", "??", "&&", "||", "+", "/", "%", "+%", "-%", "*%", "+|", "-|", "*|",
+    "<<", ">>", "^", "..", "..=", "->", "=>",
+]
+
+struct MAttr {
+    name: String,
+    args: List<MArg>,
+    line: int,
+}
+
+struct MArg {
+    name: String?,
+    e: MExpr,
+    spread: bool,
+    line: int,
+    col: int,
+}
+
+struct MTy {
+    kind: String, // name, opt, res, tup, run, arr, mut, dyn, fn, num, dims
+    path: List<String> = [],
+    args: List<MTy> = [],
+    el: List<MTy> = [],
+    num_v: int = 0,
+    is_dyn: bool = false,
+    line: int = 0,
+    col: int = 0,
+}
+
+struct MGen {
+    name: String,
+    bounds: List<MTy>,
+    is_int: bool,
+    default_ty: MTy?,
+    line: int,
+}
+
+struct MParam {
+    name: String,
+    ty: MTy,
+    default_e: MExpr?,
+    is_mut: bool,
+    line: int,
+    doc: String?,
+}
+
+struct MFieldDef {
+    name: String?,
+    ty: MTy,
+    default_e: MExpr?,
+    attrs: List<MAttr>,
+    line: int,
+    doc: String?,
+}
+
+struct MVariantDef {
+    name: String,
+    fields: List<MFieldDef>,
+    num_e: MExpr?,
+    attrs: List<MAttr>,
+    line: int,
+    doc: String?,
+}
+
+struct MClause {
+    kind: String, // where, uses, requires, ensures, decreases, invariant
+    label: String?,
+    es: List<MExpr>,
+    line: int,
+}
+
+struct MPat {
+    kind: String, // wild, name, lit, range, tup, run, ctor, or
+    name: String = "",
+    is_mut: bool = false,
+    path: List<String> = [],
+    items: List<MPat> = [],
+    field_names: List<String> = [],
+    back: List<MPat> = [],
+    dots: bool = false,
+    rest: String? = None,
+    lit_e: List<MExpr> = [],
+    range_b: List<MExpr> = [],
+    incl: bool = false,
+    sub: List<MPat> = [],
+    line: int = 0,
+    col: int = 0,
+}
+
+struct MArm {
+    pat: MPat,
+    guard: MExpr?,
+    body: MExpr,
+    line: int,
+}
+
+struct MFExprPart {
+    is_expr: bool,
+    text: String,
+    expr: List<MExpr>,
+    echo: bool,
+    fmt: String?,
+}
+
+struct MExpr {
+    kind: String,
+    line: int = 0,
+    col: int = 0,
+    s: String = "",
+    int_v: int = 0,
+    flt_v: f64 = 0.0,
+    bool_v: bool = false,
+    bytes_v: List<u8> = [],
+    op: String = "",
+    kids: List<MExpr> = [],
+    args: List<MArg> = [],
+    names: List<String> = [],
+    ops: List<String> = [],
+    pats: List<MPat> = [],
+    arms: List<MArm> = [],
+    stmts: List<MStmt> = [],
+    tys: List<MTy> = [],
+    fparts: List<MFExprPart> = [],
+    incl: bool = false,
+    is_all: bool = false,
+    label: String? = None,
+    pairs: List<(MExpr, MExpr)> = [],
+}
+
+struct MStmt {
+    kind: String, // let, assign, do, for, while, loop, assert, tlet, fn, return, break, continue
+    line: int = 0,
+    col: int = 0,
+    pat: MPat? = None,
+    ty: MTy? = None,
+    e: MExpr? = None,
+    place: MExpr? = None,
+    op: String = "",
+    els: MExpr? = None,
+    is_mut: bool = false,
+    body: MExpr? = None,
+    label: String? = None,
+    is_par: bool = false,
+    is_strict: bool = false,
+    msg: MExpr? = None,
+    clauses: List<MClause> = [],
+    name: String = "",
+    idx_names: List<String> = [],
+    idx_ranges: List<MExpr?> = [],
+    fn_def: List<MFnDef> = [],
+}
+
+struct MFnDef {
+    name: String,
+    gens: List<MGen>,
+    params: List<MParam>,
+    slf: String?, // None, "read", "mut"
+    ret: MTy?,
+    clauses: List<MClause>,
+    body: MExpr?,
+    flags: List<String>,
+    attrs: List<MAttr>,
+    line: int,
+    col: int,
+    doc: String?,
+}
+
+struct MStructDef {
+    name: String,
+    gens: List<MGen>,
+    fields: List<MFieldDef>,
+    is_tuple: bool,
+    invs: List<MClause>,
+    fns: List<MFnDef>,
+    attrs: List<MAttr>,
+    line: int,
+    doc: String?,
+}
+
+struct MEnumDef {
+    name: String,
+    gens: List<MGen>,
+    variants: List<MVariantDef>,
+    fns: List<MFnDef>,
+    attrs: List<MAttr>,
+    line: int,
+    doc: String?,
+}
+
+struct MTraitDef {
+    name: String,
+    gens: List<MGen>,
+    parents: List<MTy>,
+    fns: List<MFnDef>,
+    line: int,
+    doc: String?,
+}
+
+struct MImplDef {
+    gens: List<MGen>,
+    trait_ty: MTy?,
+    target_ty: MTy,
+    fns: List<MFnDef>,
+    consts: List<MConstDef>,
+    line: int,
+}
+
+struct MConstDef {
+    name: String,
+    ty: MTy?,
+    value: MExpr,
+    is_static: bool,
+    attrs: List<MAttr>,
+    line: int,
+    doc: String?,
+}
+
+struct MTestDef {
+    kind: String, // test, bench
+    name: String,
+    params: List<MParam>,
+    clauses: List<MClause>,
+    body: MExpr,
+    line: int,
+}
+
+enum MItem {
+    IFn(d: MFnDef),
+    IStruct(d: MStructDef),
+    IEnum(d: MEnumDef),
+    ITrait(d: MTraitDef),
+    IImpl(d: MImplDef),
+    IConst(d: MConstDef),
+    IAlias(name: String, ty: MTy, line: int),
+    ITest(d: MTestDef),
+    IUse(path: List<String>, alias: String?, line: int),
+}
+
+struct MFile {
+    items: List<MItem>,
+    stmts: List<MStmt>,
+    asks: List<(int, String)>,
+}
+
+fn par_in_list(xs: [str], s: str) -> bool {
+    for x in xs { if x == s { return true } }
+    false
+}
+
+fn par_prec_level(op: str) -> int {
+    match op {
+        "??" => 0
+        "|" => 1
+        "^" => 2
+        "&" => 3
+        "<<" | ">>" => 4
+        "+" | "-" | "+%" | "-%" | "+|" | "-|" => 5
+        "*" | "/" | "%" | "*%" | "*|" => 6
+        _ => -1
+    }
+}
+
+struct Parser {
+    toks: List<Tok>,
+    i: int = 0,
+    head: bool = false,
+    asks: List<(int, String)> = [],
+}
+
+impl Parser {
+    fn new(toks: List<Tok>) -> Parser {
+        Parser(toks: toks, i: 0, head: false, asks: [])
+    }
+
+    fn tok(self) -> Tok {
+        if self.i < self.toks.len() { self.toks[self.i] }
+        else { self.toks[^1] }
+    }
+
+    fn peek(self, n: int = 1) -> Tok {
+        let j = (self.i + n).min(self.toks.len() - 1)
+        self.toks[j]
+    }
+
+    fn is_op(self, v: str) -> bool {
+        let t = self.tok()
+        t.k == "op" && t.v == v
+    }
+
+    fn is_kw(self, v: str) -> bool {
+        let t = self.tok()
+        t.k == "kw" && t.v == v
+    }
+
+    fn is_word(self, v: str) -> bool {
+        let t = self.tok()
+        t.k == "name" && t.v == v
+    }
+
+    fn advance(mut self) -> Tok {
+        let t = self.tok()
+        if t.k != "end" { self.i += 1 }
+        t
+    }
+
+    fn fail(self, msg: str) -> ModelErr {
+        let t = self.tok()
+        Reject("E01", t.line, t.col, msg)
+    }
+
+    fn eat(mut self, v: str) -> bool {
+        let t = self.tok()
+        if (t.k == "op" || t.k == "kw") && t.v == v {
+            let _ = self.advance()
+            return true
+        }
+        false
+    }
+
+    fn eatw(mut self, v: str) -> bool {
+        if self.is_word(v) {
+            let _ = self.advance()
+            return true
+        }
+        false
+    }
+
+    fn need(mut self, v: str) -> Tok ! ModelErr {
+        let t = self.tok()
+        if (t.k == "op" || t.k == "kw") && t.v == v {
+            return Ok(self.advance())
+        }
+        Err(self.fail(f"'{v}' expected, found '{t.v}'"))
+    }
+
+    fn read_name(mut self) -> String ! ModelErr {
+        let t = self.tok()
+        if t.k != "name" {
+            return Err(self.fail(f"a name is expected, found '{t.v}'"))
+        }
+        let _ = self.advance()
+        Ok(t.v)
+    }
+
+    fn label_of(mut self) -> String? {
+        let t = self.tok()
+        let u = self.peek()
+        if (t.k == "name" || t.k == "kw") && u.k == "op" && u.v == ":" {
+            let _ = self.advance()
+            let _ = self.advance()
+            return Some(t.v)
+        }
+        None
+    }
+
+    fn gt(mut self) ! ModelErr {
+        let t = self.tok()
+        if t.k == "op" && (t.v == ">" || t.v == ">>" || t.v == ">=" || t.v == ">>=") {
+            if t.v == ">" {
+                let _ = self.advance()
+            } else {
+                self.toks[self.i].v = t.v.slice(1)
+                self.toks[self.i].col = t.col + 1
+            }
+            return Ok(())
+        }
+        Err(self.fail("'>' expected"))
+    }
+
+    fn end_stmt(mut self) ! ModelErr {
+        if self.is_op(";") {
+            while self.is_op(";") { let _ = self.advance() }
+            return Ok(())
+        }
+        let t = self.tok()
+        if t.k == "end" || self.is_op("}") || t.nl {
+            return Ok(())
+        }
+        Err(self.fail(f"the statement should end here, found '{t.v}'"))
+    }
+
+    fn is_item(self) -> bool {
+        let t = self.tok()
+        let u = self.peek()
+        if t.k == "op" && t.v == "@" { return true }
+        if t.k == "kw" && par_in_list(["fn", "struct", "enum", "trait", "impl", "const", "static", "pub"], t.v) {
+            return true
+        }
+        if t.k == "name" {
+            if (t.v == "test" || t.v == "bench") && u.k == "str" { return true }
+            if t.v == "type" && u.k == "name" { return true }
+            if t.v == "use" && u.k == "name" && !u.nl { return true }
+            if par_in_list(["lemma", "prove", "extern", "trusted"], t.v) && u.k == "kw" && u.v == "fn" { return true }
+        }
+        false
+    }
+
+    fn read_attrs(mut self) -> List<MAttr> ! ModelErr {
+        mut out = List<MAttr>()
+        while self.is_op("@") {
+            let a = self.advance()
+            let nm = self.read_name()?
+            mut args = List<MArg>()
+            if self.is_op("(") && !self.tok().sp {
+                args = self.read_args()?
+            }
+            out.push(MAttr(name: nm, args: args, line: a.line))
+        }
+        Ok(out)
+    }
+
+    fn parse_file(mut self) -> MFile ! ModelErr {
+        mut items = List<MItem>()
+        mut stmts = List<MStmt>()
+        if self.eatw("uses") {
+            while !self.tok().nl && self.tok().k != "end" {
+                let _ = self.advance()
+            }
+        }
+        while self.tok().k != "end" {
+            if self.is_op(";") {
+                let _ = self.advance()
+                continue
+            }
+            if self.is_item() {
+                items.push(self.read_item("")?)
+            } else {
+                stmts.push(self.read_stmt()?)
+                self.end_stmt()?
+            }
+        }
+        Ok(MFile(items: items, stmts: stmts, asks: self.asks))
+    }
+
+    fn read_item(mut self, inside: str) -> MItem ! ModelErr {
+        let doc = self.tok().doc
+        let attrs = self.read_attrs()?
+        mut flags = List<String>()
+        if self.eat("pub") { flags.push("pub") }
+        while self.is_word("lemma") || self.is_word("prove") || self.is_word("extern") || self.is_word("trusted") {
+            flags.push(self.advance().v)
+        }
+        let t = self.tok()
+        if self.is_kw("fn") {
+            return Ok(IFn(self.read_fn(attrs, flags, inside, doc)?))
+        }
+        if self.is_kw("struct") {
+            return Ok(IStruct(self.read_struct(attrs, doc)?))
+        }
+        if self.is_kw("enum") {
+            return Ok(IEnum(self.read_enum(attrs, doc)?))
+        }
+        if self.is_kw("trait") {
+            return Ok(ITrait(self.read_trait(doc)?))
+        }
+        if self.is_kw("impl") {
+            return Ok(IImpl(self.read_impl()?))
+        }
+        if self.is_kw("const") || self.is_kw("static") {
+            let kt = self.advance()
+            let nm = self.read_name()?
+            let ty = if self.eat(":") { Some(self.read_type(false)?) } else { None }
+            let _ = self.need("=")
+            let e = self.read_expr()?
+            self.end_stmt()?
+            return Ok(IConst(MConstDef(name: nm, ty: ty, value: e, is_static: kt.v == "static", attrs: attrs, line: kt.line, doc: doc)))
+        }
+        if self.eatw("type") {
+            let nm = self.read_name()?
+            let _ = self.read_generics()?
+            let _ = self.need("=")
+            let ty = self.read_type(false)?
+            self.end_stmt()?
+            return Ok(IAlias(nm, ty, t.line))
+        }
+        if self.is_word("test") || self.is_word("bench") {
+            let kt = self.advance()
+            let nm = self.advance().v
+            mut ps = List<MParam>()
+            if self.eat("for") {
+                loop {
+                    let pt = self.tok()
+                    let pn = self.read_name()?
+                    let _ = self.need(":")
+                    ps.push(MParam(name: pn, ty: self.read_type(false)?, default_e: None, is_mut: false, line: pt.line, doc: None))
+                    if !self.eat(",") { break }
+                }
+            }
+            let (cls, _) = self.read_clauses(flags)?
+            let body = self.read_block()?
+            return Ok(ITest(MTestDef(kind: kt.v, name: nm, params: ps, clauses: cls, body: body, line: kt.line)))
+        }
+        if self.eatw("use") {
+            mut p = [self.read_name()?]
+            while self.eat(".") {
+                if self.eat("{") {
+                    while !self.is_op("}") && self.tok().k != "end" {
+                        let _ = self.read_name()?
+                        if !self.eat(",") { break }
+                    }
+                    let _ = self.need("}")?
+                    self.end_stmt()?
+                    return Ok(IUse(p, None, t.line))
+                }
+                p.push(self.read_name()?)
+            }
+            let al = if self.eat("as") { Some(self.read_name()?) } else { None }
+            self.end_stmt()?
+            return Ok(IUse(p, al, t.line))
+        }
+        Err(self.fail("a declaration is expected"))
+    }
+
+    fn read_generics(mut self) -> List<MGen> ! ModelErr {
+        mut g = List<MGen>()
+        if self.eat("<") {
+            while !self.is_op(">") && !self.is_op(">>") && !self.is_op(">=") && self.tok().k != "end" {
+                let t = self.tok()
+                let nm = self.read_name()?
+                mut bs = List<MTy>()
+                if self.eat(":") {
+                    bs.push(self.read_base_ty()?)
+                    while self.eat("+") { bs.push(self.read_base_ty()?) }
+                }
+                let def = if self.eat("=") { Some(self.read_type(false)?) } else { None }
+                let first_ch = nm.chars().nth(0) ?? 'T'
+                g.push(MGen(name: nm, bounds: bs, is_int: first_ch.is_lowercase(), default_ty: def, line: t.line))
+                if !self.eat(",") { break }
+            }
+            self.gt()?
+        }
+        Ok(g)
+    }
+
+    fn read_fn(mut self, attrs: List<MAttr>, flags_in: List<String>, inside: str, doc: String?) -> MFnDef ! ModelErr {
+        let t = self.need("fn")?
+        let nm = if self.tok().k == "kw" { self.advance().v } else { self.read_name()? }
+        let gens = self.read_generics()?
+        let _ = self.need("(")?
+        mut ps = List<MParam>()
+        mut slf: String? = None
+        while !self.is_op(")") && self.tok().k != "end" {
+            let p = self.tok()
+            let _ = self.read_attrs()?
+            let is_mut = self.eat("mut")
+            if self.eat("self") {
+                slf = Some(if is_mut { "mut" } else { "read" })
+            } else {
+                let pn = self.read_name()?
+                let _ = self.need(":")?
+                let ty = self.read_type(false)?
+                let def = if self.eat("=") { Some(self.read_expr()?) } else { None }
+                ps.push(MParam(name: pn, ty: ty, default_e: def, is_mut: is_mut, line: p.line, doc: p.doc))
+            }
+            if !self.eat(",") { break }
+        }
+        let _ = self.need(")")?
+        mut ret: MTy? = None
+        if self.eat("->") {
+            ret = Some(self.read_type(true)?)
+        }
+        if self.is_op("!") {
+            let bt = self.advance()
+            mut err_ty = MTy(kind: "name", path: ["Error"], line: bt.line, col: bt.col)
+            if !self.is_op("{") && !self.tok().nl && !(self.tok().k == "name" && par_in_list(PAR_CLAUSES, self.tok().v)) {
+                err_ty = self.read_type(false)?
+            }
+            let ok_ty = match ret {
+                Some(rt) => rt
+                None => MTy(kind: "tup", el: [], line: bt.line, col: bt.col)
+            }
+            ret = Some(MTy(kind: "res", el: [ok_ty, err_ty], line: bt.line, col: bt.col))
+        }
+        let (cls, flags) = self.read_clauses(flags_in)?
+        mut body: MExpr? = None
+        if self.is_op("{") {
+            body = Some(self.read_block()?)
+        } else if inside == "trait" || flags.contains("extern") {
+            self.end_stmt()?
+        } else {
+            return Err(self.fail("a function needs a body"))
+        }
+        Ok(MFnDef(name: nm, gens: gens, params: ps, slf: slf, ret: ret, clauses: cls, body: body, flags: flags, attrs: attrs, line: t.line, col: t.col, doc: doc))
+    }
+
+    fn read_clauses(mut self, flags_in: List<String>) -> (List<MClause>, List<String>) ! ModelErr {
+        mut cl = List<MClause>()
+        mut flags = flags_in
+        loop {
+            let c = self.tok()
+            if self.is_word("noalloc") || self.is_word("notrap") || self.is_word("total") {
+                flags.push(self.advance().v)
+            } else if self.eatw("where") {
+                loop {
+                    let _ = self.read_type(false)?
+                    let _ = self.need(":")?
+                    let _ = self.read_base_ty()?
+                    while self.eat("+") { let _ = self.read_base_ty()? }
+                    if !self.eat(",") || self.is_op("{") { break }
+                }
+            } else if self.eatw("uses") {
+                loop {
+                    let _ = self.advance()
+                    while self.eat(".") { let _ = self.advance() }
+                    if self.is_op("(") { let _ = self.read_args()? }
+                    if !self.eat(",") { break }
+                }
+            } else if self.is_word("requires") || self.is_word("ensures") {
+                let kt = self.advance()
+                mut lbl: String? = None
+                if self.tok().k == "name" && self.peek().k == "op" && self.peek().v == ":" && self.tok().v != "forall" && self.tok().v != "exists" {
+                    lbl = Some(self.advance().v)
+                    let _ = self.advance()
+                }
+                cl.push(MClause(kind: kt.v, label: lbl, es: [self.read_expr()?], line: c.line))
+            } else if self.eatw("decreases") {
+                mut es = [self.read_expr()?]
+                while self.eat(",") { es.push(self.read_expr()?) }
+                cl.push(MClause(kind: "decreases", label: None, es: es, line: c.line))
+            } else {
+                return Ok((cl, flags))
+            }
+        }
+    }
+
+    fn read_fields_paren(mut self) -> List<MFieldDef> ! ModelErr {
+        mut fs = List<MFieldDef>()
+        let _ = self.need("(")?
+        while !self.is_op(")") && self.tok().k != "end" {
+            let t = self.tok()
+            let nm = self.label_of()
+            let ty = self.read_type(false)?
+            fs.push(MFieldDef(name: nm, ty: ty, default_e: None, attrs: [], line: t.line, doc: t.doc))
+            if !self.eat(",") {
+                if !self.is_op(")") && !self.tok().nla {
+                    return Err(self.fail("',' or ')' expected"))
+                }
+            }
+        }
+        let _ = self.need(")")?
+        Ok(fs)
+    }
+
+    fn read_struct(mut self, attrs: List<MAttr>, doc: String?) -> MStructDef ! ModelErr {
+        let t = self.advance()
+        let nm = self.read_name()?
+        let gens = self.read_generics()?
+        if self.is_op("(") {
+            let fs = self.read_fields_paren()?
+            self.end_stmt()?
+            return Ok(MStructDef(name: nm, gens: gens, fields: fs, is_tuple: true, invs: [], fns: [], attrs: attrs, line: t.line, doc: doc))
+        }
+        let _ = self.need("{")?
+        mut fs = List<MFieldDef>()
+        mut invs = List<MClause>()
+        mut fns = List<MFnDef>()
+        while !self.is_op("}") && self.tok().k != "end" {
+            if self.eat(",") || self.eat(";") { continue }
+            let c = self.tok()
+            if self.is_word("invariant") && !(self.peek().k == "op" && self.peek().v == ":") {
+                let _ = self.advance()
+                mut lbl: String? = None
+                if self.tok().k == "name" && self.peek().k == "op" && self.peek().v == ":" {
+                    lbl = Some(self.advance().v)
+                    let _ = self.advance()
+                }
+                invs.push(MClause(kind: "invariant", label: lbl, es: [self.read_expr()?], line: c.line))
+            } else if self.is_item() && !self.is_op("@") && !(self.is_kw("pub") && self.peek().k == "name") {
+                match self.read_item("struct")? {
+                    IFn(fd) => fns.push(fd)
+                    _ => {}
+                }
+            } else {
+                let fattrs = self.read_attrs()?
+                let _ = self.eat("pub")
+                let fnm = self.label_of()
+                let name_final = match fnm {
+                    Some(x) => x
+                    None => {
+                        let x = self.read_name()?
+                        let _ = self.need(":")?
+                        x
+                    }
+                }
+                let ty = self.read_type(false)?
+                let def = if self.eat("=") { Some(self.read_expr()?) } else { None }
+                fs.push(MFieldDef(name: Some(name_final), ty: ty, default_e: def, attrs: fattrs, line: c.line, doc: c.doc))
+            }
+            if !(self.is_op(",") || self.is_op(";") || self.is_op("}") || self.tok().nl) {
+                return Err(self.fail("',' or a line end expected after a field"))
+            }
+        }
+        let _ = self.need("}")?
+        Ok(MStructDef(name: nm, gens: gens, fields: fs, is_tuple: false, invs: invs, fns: fns, attrs: attrs, line: t.line, doc: doc))
+    }
+
+    fn read_enum(mut self, attrs: List<MAttr>, doc: String?) -> MEnumDef ! ModelErr {
+        let t = self.advance()
+        let nm = self.read_name()?
+        let gens = self.read_generics()?
+        if self.eat(":") { let _ = self.read_type(false)? }
+        let _ = self.need("{")?
+        mut vs = List<MVariantDef>()
+        mut fns = List<MFnDef>()
+        while !self.is_op("}") && self.tok().k != "end" {
+            if self.eat(",") || self.eat(";") { continue }
+            let c = self.tok()
+            let vattrs = self.read_attrs()?
+            if self.is_item() {
+                match self.read_item("enum")? {
+                    IFn(fd) => fns.push(fd)
+                    _ => {}
+                }
+                self.asks.push((c.line, "a function inside of an enum body"))
+                continue
+            }
+            let vn = self.read_name()?
+            let fs = if self.is_op("(") { self.read_fields_paren()? } else { [] }
+            let num_e = if self.eat("=") { Some(self.read_expr()?) } else { None }
+            vs.push(MVariantDef(name: vn, fields: fs, num_e: num_e, attrs: vattrs, line: c.line, doc: c.doc))
+            if !(self.is_op(",") || self.is_op(";") || self.is_op("}") || self.tok().nl) {
+                return Err(self.fail("',' or a line end expected after a variant"))
+            }
+        }
+        let _ = self.need("}")?
+        Ok(MEnumDef(name: nm, gens: gens, variants: vs, fns: fns, attrs: attrs, line: t.line, doc: doc))
+    }
+
+    fn read_trait(mut self, doc: String?) -> MTraitDef ! ModelErr {
+        let t = self.advance()
+        let nm = self.read_name()?
+        let gens = self.read_generics()?
+        mut parents = List<MTy>()
+        if self.eat(":") {
+            parents.push(self.read_base_ty()?)
+            while self.eat("+") { parents.push(self.read_base_ty()?) }
+        }
+        let _ = self.need("{")?
+        mut fns = List<MFnDef>()
+        while !self.is_op("}") && self.tok().k != "end" {
+            if self.eat(",") || self.eat(";") { continue }
+            if self.eatw("type") {
+                let _ = self.read_name()?
+                if self.eat(":") { let _ = self.read_base_ty()? }
+                self.end_stmt()?
+            } else if self.eat("const") {
+                let _ = self.read_name()?
+                let _ = self.need(":")?
+                let _ = self.read_type(false)?
+                if self.eat("=") { let _ = self.read_expr()? }
+                self.end_stmt()?
+            } else {
+                match self.read_item("trait")? {
+                    IFn(fd) => fns.push(fd)
+                    _ => return Err(self.fail("a trait holds functions, types and constants"))
+                }
+            }
+        }
+        let _ = self.need("}")?
+        Ok(MTraitDef(name: nm, gens: gens, parents: parents, fns: fns, line: t.line, doc: doc))
+    }
+
+    fn read_impl(mut self) -> MImplDef ! ModelErr {
+        let t = self.advance()
+        let gens = self.read_generics()?
+        let a = self.read_type(false)?
+        mut trait_ty: MTy? = None
+        mut target_ty = a
+        if self.eat("for") {
+            trait_ty = Some(a)
+            target_ty = self.read_type(false)?
+        }
+        if self.eatw("where") {
+            loop {
+                let _ = self.read_type(false)?
+                let _ = self.need(":")?
+                let _ = self.read_base_ty()?
+                while self.eat("+") { let _ = self.read_base_ty()? }
+                if !self.eat(",") || self.is_op("{") { break }
+            }
+        }
+        let _ = self.need("{")?
+        mut fns = List<MFnDef>()
+        mut consts = List<MConstDef>()
+        while !self.is_op("}") && self.tok().k != "end" {
+            if self.eat(",") || self.eat(";") { continue }
+            if self.eatw("type") {
+                let _ = self.read_name()?
+                let _ = self.need("=")?
+                let _ = self.read_type(false)?
+                self.end_stmt()?
+            } else {
+                match self.read_item("impl")? {
+                    IFn(fd) => fns.push(fd)
+                    IConst(cd) => consts.push(cd)
+                    _ => return Err(self.fail("an impl holds functions, types and constants"))
+                }
+            }
+        }
+        let _ = self.need("}")?
+        Ok(MImplDef(gens: gens, trait_ty: trait_ty, target_ty: target_ty, fns: fns, consts: consts, line: t.line))
+    }
+
+    fn read_type(mut self, nores: bool) -> MTy ! ModelErr {
+        let t = self.tok()
+        mut b = self.read_base_ty()?
+        while !self.tok().nl && (self.is_op("?") || self.is_op("??")) {
+            let tk = self.advance()
+            if tk.v == "??" {
+                b = MTy(kind: "opt", el: [MTy(kind: "opt", el: [b], line: t.line, col: t.col)], line: t.line, col: t.col)
+            } else {
+                b = MTy(kind: "opt", el: [b], line: t.line, col: t.col)
+            }
+        }
+        if !nores && self.is_op("!") {
+            let _ = self.advance()
+            mut err_ty = MTy(kind: "name", path: ["Error"], line: t.line, col: t.col)
+            let nx = self.tok()
+            if !nx.nl && ((nx.k == "name" || nx.k == "kw" || self.is_op("(") || self.is_op("[")) && !(nx.k == "kw" && nx.v != "Self" && nx.v != "fn" && nx.v != "mut")) {
+                err_ty = self.read_type(false)?
+            }
+            b = MTy(kind: "res", el: [b, err_ty], line: t.line, col: t.col)
+        }
+        Ok(b)
+    }
+
+    fn read_base_ty(mut self) -> MTy ! ModelErr {
+        let t = self.tok()
+        if self.eat("(") {
+            mut items = List<MTy>()
+            while !self.is_op(")") && self.tok().k != "end" {
+                items.push(self.read_type(false)?)
+                if !self.eat(",") { break }
+            }
+            let _ = self.need(")")?
+            if items.len() == 1 { return Ok(items[0]) }
+            return Ok(MTy(kind: "tup", el: items, line: t.line, col: t.col))
+        }
+        if self.eat("[") {
+            let el = self.read_type(false)?
+            if self.eat(";") {
+                let _ = self.read_expr()?
+                let _ = self.need("]")?
+                return Ok(MTy(kind: "arr", el: [el], line: t.line, col: t.col))
+            }
+            let _ = self.need("]")?
+            return Ok(MTy(kind: "run", el: [el], line: t.line, col: t.col))
+        }
+        if self.eat("mut") {
+            return Ok(MTy(kind: "mut", el: [self.read_base_ty()?], line: t.line, col: t.col))
+        }
+        if self.eat("Self") {
+            mut p: List<String> = ["Self"]
+            while self.is_op(".") && self.peek().k == "name" {
+                let _ = self.advance()
+                p.push(self.read_name()?)
+            }
+            return Ok(MTy(kind: "name", path: p, line: t.line, col: t.col))
+        }
+        if self.is_kw("fn") { return self.read_fntype(false) }
+        if self.eatw("dyn") {
+            if self.is_kw("fn") { return self.read_fntype(true) }
+            return Ok(MTy(kind: "dyn", el: [self.read_base_ty()?], is_dyn: true, line: t.line, col: t.col))
+        }
+        mut p = [self.read_name()?]
+        while self.is_op(".") && self.peek().k == "name" {
+            let _ = self.advance()
+            p.push(self.read_name()?)
+        }
+        mut args = List<MTy>()
+        if self.is_op("<") && !self.tok().sp {
+            let _ = self.advance()
+            while !self.is_op(">") && !self.is_op(">>") && !self.is_op(">=") && self.tok().k != "end" {
+                if self.is_op("[") && (p[^1] == "Tensor" || self.dims_ahead()) {
+                    args.push(self.read_dims()?)
+                } else if self.is_word("_") && ((p[^1] == "Tensor" && !args.is_empty()) || self.peek().v == ">") {
+                    let _ = self.advance()
+                    args.push(MTy(kind: "dims", line: self.tok().line))
+                } else if self.tok().k == "int" {
+                    let nt = self.advance()
+                    args.push(MTy(kind: "num", num_v: nt.int_v, line: nt.line))
+                } else {
+                    args.push(self.read_type(false)?)
+                }
+                if !self.eat(",") { break }
+            }
+            self.gt()?
+        }
+        Ok(MTy(kind: "name", path: p, args: args, line: t.line, col: t.col))
+    }
+
+    fn read_dims(mut self) -> MTy ! ModelErr {
+        let dt = self.advance()
+        while !self.is_op("]") && self.tok().k != "end" {
+            if self.is_word("_") { let _ = self.advance() }
+            else { let _ = self.read_expr()? }
+            if !self.eat(",") { break }
+        }
+        let _ = self.need("]")?
+        Ok(MTy(kind: "dims", line: dt.line))
+    }
+
+    fn dims_ahead(self) -> bool {
+        let a = self.peek(1)
+        let b = self.peek(2)
+        a.k == "int" || a.v == "_" || b.v == ","
+    }
+
+    fn read_fntype(mut self, is_dyn: bool) -> MTy ! ModelErr {
+        let t = self.need("fn")?
+        let _ = self.need("(")?
+        mut ps = List<MTy>()
+        while !self.is_op(")") && self.tok().k != "end" {
+            ps.push(self.read_type(false)?)
+            if !self.eat(",") { break }
+        }
+        let _ = self.need(")")?
+        mut el = List<MTy>()
+        if self.eat("->") { el.push(self.read_type(false)?) }
+        else if self.eat("!") {
+            if !self.tok().nl { let _ = self.read_type(false)? }
+        }
+        Ok(MTy(kind: "fn", args: ps, el: el, is_dyn: is_dyn, line: t.line, col: t.col))
+    }
+
+    fn read_block(mut self) -> MExpr ! ModelErr {
+        let old = self.head
+        self.head = false
+        let r = self.read_block_inner()
+        self.head = old
+        r
+    }
+
+    fn read_block_inner(mut self) -> MExpr ! ModelErr {
+        let t = self.need("{")?
+        mut stmts = List<MStmt>()
+        while !self.is_op("}") {
+            if self.tok().k == "end" {
+                return Err(Reject("E01", t.line, t.col, "'}' is missing"))
+            }
+            if self.is_op(";") {
+                let _ = self.advance()
+                continue
+            }
+            if self.is_kw("fn") {
+                let fd = self.read_fn([], [], "", None)?
+                stmts.push(MStmt(kind: "fn", line: fd.line, col: fd.col, fn_def: [fd]))
+                self.end_stmt()?
+                continue
+            }
+            stmts.push(self.read_stmt()?)
+            self.end_stmt()?
+        }
+        let _ = self.need("}")?
+        Ok(MExpr(kind: "block", line: t.line, col: t.col, stmts: stmts))
+    }
+
+    fn read_loop_clauses(mut self) -> List<MClause> ! ModelErr {
+        mut out = List<MClause>()
+        loop {
+            let c = self.tok()
+            if self.eatw("invariant") {
+                mut lbl: String? = None
+                if self.tok().k == "name" && self.peek().k == "op" && self.peek().v == ":" {
+                    lbl = Some(self.advance().v)
+                    let _ = self.advance()
+                }
+                out.push(MClause(kind: "invariant", label: lbl, es: [self.read_expr()?], line: c.line))
+            } else if self.eatw("decreases") {
+                mut es = [self.read_expr()?]
+                while self.eat(",") { es.push(self.read_expr()?) }
+                out.push(MClause(kind: "decreases", label: None, es: es, line: c.line))
+            } else {
+                return Ok(out)
+            }
+        }
+    }
+
+    fn par_follows(self) -> bool {
+        mut j = self.i + 1
+        if j < self.toks.len() && self.toks[j].k == "op" && self.toks[j].v == "(" {
+            mut d = 0
+            while j < self.toks.len() && self.toks[j].k != "end" {
+                let v = self.toks[j].v
+                if v == "(" || v == "[" || v == "{" { d += 1 }
+                else if v == ")" || v == "]" || v == "}" {
+                    d -= 1
+                    if d == 0 { j += 1; break }
+                }
+                j += 1
+            }
+        }
+        if j >= self.toks.len() { return false }
+        self.toks[j].k == "kw" && (self.toks[j].v == "for" || self.toks[j].v == "let")
+    }
+
+    fn read_stmt(mut self) -> MStmt ! ModelErr {
+        let t = self.tok()
+        if self.is_kw("let") || self.is_kw("mut") {
+            return self.read_let()
+        }
+        if self.is_word("par") && self.par_follows() {
+            let _ = self.advance()
+            if self.is_op("(") { let _ = self.read_args()? }
+            mut s = if self.is_kw("let") { self.read_let()? } else { self.read_for()? }
+            s.is_par = true
+            return Ok(s)
+        }
+        if self.is_word("strict") && self.peek().k == "kw" && self.peek().v == "for" {
+            let _ = self.advance()
+            mut s = self.read_for()?
+            s.is_strict = true
+            return Ok(s)
+        }
+        if t.k == "name" && self.peek().k == "op" && self.peek().v == ":" {
+            let p2 = self.peek(2)
+            if (p2.k == "kw" && (p2.v == "for" || p2.v == "while" || p2.v == "loop")) || (p2.k == "name" && p2.v == "strict") {
+                let lbl = self.read_name()?
+                let _ = self.advance()
+                mut s = self.read_stmt()?
+                s.label = Some(lbl)
+                return Ok(s)
+            }
+        }
+        if self.is_kw("for") { return self.read_for() }
+        if self.is_kw("while") {
+            let _ = self.advance()
+            let c = self.in_head_cond()?
+            let cls = self.read_loop_clauses()?
+            let body = self.read_block()?
+            return Ok(MStmt(kind: "while", line: t.line, col: t.col, e: Some(c), body: Some(body), clauses: cls))
+        }
+        if self.is_kw("loop") {
+            let _ = self.advance()
+            let cls = self.read_loop_clauses()?
+            let body = self.read_block()?
+            return Ok(MStmt(kind: "loop", line: t.line, col: t.col, body: Some(body), clauses: cls))
+        }
+        if self.is_word("assert") && !par_in_list(["=", ".", ")", ",", "}"], self.peek().v) {
+            let _ = self.advance()
+            let c = self.read_expr()?
+            if self.eatw("by") { let _ = self.read_name()? }
+            let msg = if self.eat(",") { Some(self.read_expr()?) } else { None }
+            return Ok(MStmt(kind: "assert", line: t.line, col: t.col, e: Some(c), msg: msg))
+        }
+        let e = self.read_expr()?
+        if self.tok().k == "op" && par_in_list(PAR_ASSIGN, self.tok().v) {
+            let o = self.advance()
+            let v = self.read_expr()?
+            return Ok(MStmt(kind: "assign", line: t.line, col: t.col, place: Some(e), op: o.v, e: Some(v)))
+        }
+        if e.kind == "return" || e.kind == "break" || e.kind == "continue" {
+            return Ok(MStmt(kind: e.kind, line: e.line, col: e.col, e: Some(e)))
+        }
+        Ok(MStmt(kind: "do", line: t.line, col: t.col, e: Some(e)))
+    }
+
+    fn read_let(mut self) -> MStmt ! ModelErr {
+        let t = self.advance()
+        if t.v == "let" && self.tok().k == "name" && self.peek().k == "op" && self.peek().v == "[" && !self.peek().nl {
+            let nm = self.read_name()?
+            let _ = self.advance()
+            mut names = List<String>()
+            mut ranges = List<MExpr?>()
+            while !self.is_op("]") && self.tok().k != "end" {
+                names.push(self.read_name()?)
+                if self.eat("in") { ranges.push(Some(self.read_expr()?)) }
+                else { ranges.push(None) }
+                if !self.eat(",") { break }
+            }
+            let _ = self.need("]")?
+            let _ = self.need("=")?
+            let val = self.read_expr()?
+            return Ok(MStmt(kind: "tlet", line: t.line, col: t.col, name: nm, idx_names: names, idx_ranges: ranges, e: Some(val)))
+        }
+        mut p = self.read_pattern()?
+        if t.v == "mut" { p = par_all_mut(mut p) }
+        let ty = if self.eat(":") { Some(self.read_type(false)?) } else { None }
+        mut val: MExpr? = None
+        mut els: MExpr? = None
+        if self.eat("=") {
+            val = Some(self.read_expr()?)
+            if self.eat("else") { els = Some(self.read_block()?) }
+        }
+        Ok(MStmt(kind: "let", line: t.line, col: t.col, pat: Some(p), ty: ty, e: val, els: els, is_mut: t.v == "mut"))
+    }
+
+    fn read_for(mut self) -> MStmt ! ModelErr {
+        let t = self.need("for")?
+        let p = self.read_pattern()?
+        let _ = self.need("in")?
+        let old = self.head
+        self.head = true
+        let seq = self.read_expr()?
+        self.head = old
+        let cls = self.read_loop_clauses()?
+        let body = self.read_block()?
+        Ok(MStmt(kind: "for", line: t.line, col: t.col, pat: Some(p), e: Some(seq), body: Some(body), clauses: cls))
+    }
+
+    fn in_head_cond(mut self) -> MExpr ! ModelErr {
+        let old = self.head
+        self.head = true
+        let r = self.read_cond()
+        self.head = old
+        r
+    }
+
+    fn read_cond(mut self) -> MExpr ! ModelErr {
+        let t = self.tok()
+        mut parts = [self.read_condpart()?]
+        while self.eat("&&") {
+            parts.push(self.read_condpart()?)
+        }
+        if parts.len() == 1 && parts[0].kind != "letcond" {
+            return Ok(parts[0])
+        }
+        Ok(MExpr(kind: "cond", line: t.line, col: t.col, kids: parts))
+    }
+
+    fn read_condpart(mut self) -> MExpr ! ModelErr {
+        let t = self.tok()
+        if self.eat("let") {
+            let p = self.read_pattern_alt()?
+            let _ = self.need("=")?
+            let v = self.read_cmp()?
+            return Ok(MExpr(kind: "letcond", line: t.line, col: t.col, pats: [p], kids: [v]))
+        }
+        self.read_or(true)
+    }
+
+    fn goes_on(self) -> bool {
+        let t = self.tok()
+        if !t.nl { return true }
+        if t.k == "op" {
+            if par_in_list(PAR_MIDDLE, t.v) { return true }
+            if par_in_list(["-", "*", "&", "|"], t.v) && self.peek().sp { return true }
+            return false
+        }
+        t.k == "kw" && (t.v == "else" || t.v == "as" || t.v == "is")
+    }
+
+    fn read_expr(mut self) -> MExpr ! ModelErr {
+        if self.is_op("|") || self.is_op("||") {
+            return self.read_closure()
+        }
+        self.read_or(false)
+    }
+
+    fn read_or(mut self, incond: bool) -> MExpr ! ModelErr {
+        mut a = self.read_and(incond)?
+        while self.is_op("||") && self.goes_on() {
+            let o = self.advance()
+            let b = self.read_and(incond)?
+            a = MExpr(kind: "bin", line: o.line, col: o.col, op: "||", kids: [a, b])
+        }
+        Ok(a)
+    }
+
+    fn read_and(mut self, incond: bool) -> MExpr ! ModelErr {
+        mut a = self.read_cmp()?
+        while self.is_op("&&") && self.goes_on() {
+            if incond && self.peek().k == "kw" && self.peek().v == "let" { break }
+            let o = self.advance()
+            let b = self.read_cmp()?
+            a = MExpr(kind: "bin", line: o.line, col: o.col, op: "&&", kids: [a, b])
+        }
+        Ok(a)
+    }
+
+    fn read_cmp(mut self) -> MExpr ! ModelErr {
+        let first = self.read_rng()?
+        mut ops = List<String>()
+        mut items = [first]
+        while self.goes_on() {
+            let t = self.tok()
+            if t.k == "op" && par_in_list(PAR_CMP, t.v) {
+                let o = self.advance()
+                ops.push(o.v)
+                items.push(self.read_rng()?)
+            } else if self.is_kw("is") {
+                let o = self.advance()
+                let p = self.read_pattern_alt()?
+                let last = items.pop() ?? first
+                items.push(MExpr(kind: "is", line: o.line, col: o.col, kids: [last], pats: [p]))
+            } else {
+                break
+            }
+        }
+        if ops.is_empty() { return Ok(items[0]) }
+        if ops.len() == 1 {
+            return Ok(MExpr(kind: "bin", line: items[0].line, col: items[0].col, op: ops[0], kids: [items[0], items[1]]))
+        }
+        Ok(MExpr(kind: "chain", line: items[0].line, col: items[0].col, kids: items, ops: ops))
+    }
+
+    fn read_rng(mut self) -> MExpr ! ModelErr {
+        if self.is_op("..") || self.is_op("..=") {
+            let o = self.advance()
+            let b = self.read_bin(0)?
+            return Ok(MExpr(kind: "range", line: o.line, col: o.col, kids: [b], incl: o.v == "..=", bool_v: false))
+        }
+        let a = self.read_bin(0)?
+        if self.is_op("..") || self.is_op("..=") {
+            let o = self.advance()
+            let nx = self.tok()
+            if self.is_op("]") || self.is_op(")") || self.is_op(",") || self.is_op("{") || self.is_op("}") || nx.nl || nx.k == "end" {
+                return Ok(MExpr(kind: "range", line: o.line, col: o.col, kids: [a], incl: o.v == "..=", bool_v: true))
+            }
+            let b = self.read_bin(0)?
+            return Ok(MExpr(kind: "range", line: o.line, col: o.col, kids: [a, b], incl: o.v == "..="))
+        }
+        Ok(a)
+    }
+
+    fn read_bin(mut self, min_prec: int) -> MExpr ! ModelErr {
+        mut a = self.read_as()?
+        loop {
+            let t = self.tok()
+            if t.k != "op" || !self.goes_on() { break }
+            let prec = par_prec_level(t.v)
+            if prec < min_prec { break }
+            let o = self.advance()
+            let b = self.read_bin(prec + 1)?
+            a = MExpr(kind: "bin", line: o.line, col: o.col, op: o.v, kids: [a, b])
+        }
+        Ok(a)
+    }
+
+    fn read_as(mut self) -> MExpr ! ModelErr {
+        mut a = self.read_prefix()?
+        while self.is_kw("as") && self.goes_on() {
+            let o = self.advance()
+            let ty = self.read_type(false)?
+            a = MExpr(kind: "as", line: o.line, col: o.col, kids: [a], tys: [ty])
+        }
+        Ok(a)
+    }
+
+    fn read_prefix(mut self) -> MExpr ! ModelErr {
+        let t = self.tok()
+        if self.is_op("-") || self.is_op("!") || self.is_op("~") {
+            let _ = self.advance()
+            return Ok(MExpr(kind: "un", line: t.line, col: t.col, op: t.v, kids: [self.read_prefix()?]))
+        }
+        if self.eat("mut") {
+            return Ok(MExpr(kind: "mut", line: t.line, col: t.col, kids: [self.read_prefix()?]))
+        }
+        mut p = self.read_primary()?
+        self.read_postfix(mut p)
+    }
+
+    fn read_args(mut self) -> List<MArg> ! ModelErr {
+        let old = self.head
+        self.head = false
+        let r = self.read_args_inner()
+        self.head = old
+        r
+    }
+
+    fn read_args_inner(mut self) -> List<MArg> ! ModelErr {
+        mut out = List<MArg>()
+        let _ = self.need("(")?
+        while !self.is_op(")") && self.tok().k != "end" {
+            let t = self.tok()
+            if self.eat("..") {
+                out.push(MArg(name: None, e: self.read_expr()?, spread: true, line: t.line, col: t.col))
+            } else {
+                let nm = self.label_of()
+                let e = self.read_expr()?
+                if self.tok().k == "op" && par_in_list(PAR_ASSIGN, self.tok().v) {
+                    return Err(self.fail("an assignment is a statement, not a value"))
+                }
+                out.push(MArg(name: nm, e: e, spread: false, line: t.line, col: t.col))
+            }
+            if !self.eat(",") {
+                if !self.is_op(")") && !self.tok().nla {
+                    return Err(self.fail("',' or ')' expected"))
+                }
+            }
+        }
+        let _ = self.need(")")?
+        Ok(out)
+    }
+
+    fn try_types(mut self) -> List<MTy>? {
+        let save_i = self.i
+        let saved_toks = self.toks
+        if !self.eat("<") { return None }
+        mut ts = List<MTy>()
+        loop {
+            if self.is_op(">") || self.is_op(">>") || self.is_op(">=") || self.tok().k == "end" { break }
+            if self.tok().k == "int" {
+                let nt = self.advance()
+                ts.push(MTy(kind: "num", num_v: nt.int_v, line: nt.line))
+            } else {
+                match self.read_type(false) {
+                    Ok(ty) => ts.push(ty)
+                    Err(_) => {
+                        self.i = save_i
+                        self.toks = saved_toks
+                        return None
+                    }
+                }
+            }
+            if !self.eat(",") { break }
+        }
+        if self.gt().is_err() || !(self.is_op("(") || self.is_op(".")) || self.tok().nl {
+            self.i = save_i
+            self.toks = saved_toks
+            return None
+        }
+        Some(ts)
+    }
+
+    fn read_postfix(mut self, mut e: MExpr) -> MExpr ! ModelErr {
+        loop {
+            let t = self.tok()
+            if self.eat(".") {
+                if self.tok().k == "int" {
+                    let nt = self.advance()
+                    e = MExpr(kind: "tupat", line: t.line, col: t.col, int_v: nt.int_v, kids: [e])
+                } else if self.tok().k == "name" || self.tok().k == "kw" {
+                    let nt = self.advance()
+                    e = MExpr(kind: "field", line: nt.line, col: nt.col, s: nt.v, kids: [e])
+                } else {
+                    return Err(self.fail("a name is expected behind the point"))
+                }
+            } else if self.is_op("?") && !t.nl {
+                let _ = self.advance()
+                e = MExpr(kind: "try", line: t.line, col: t.col, kids: [e])
+            } else if t.nl {
+                return Ok(e)
+            } else if self.is_op("(") {
+                let args = self.read_args()?
+                e = MExpr(kind: "call", line: t.line, col: t.col, kids: [e], args: args)
+            } else if self.is_op("[") {
+                let _ = self.advance()
+                let old = self.head
+                self.head = false
+                mut idxs = List<MExpr>()
+                while !self.is_op("]") && self.tok().k != "end" {
+                    let c = self.tok()
+                    if c.k == "name" && self.peek().k == "kw" && self.peek().v == "in" {
+                        let nm = self.read_name()?
+                        let _ = self.advance()
+                        let r = self.read_expr()?
+                        idxs.push(MExpr(kind: "tidx", line: c.line, col: c.col, s: nm, kids: [r]))
+                    } else if self.is_op("^") {
+                        let _ = self.advance()
+                        let x = MExpr(kind: "fromend", line: c.line, col: c.col, kids: [self.read_bin(5)?])
+                        if self.is_op("..") || self.is_op("..=") {
+                            let o = self.advance()
+                            if self.is_op("]") || self.is_op(",") {
+                                idxs.push(MExpr(kind: "range", line: o.line, col: o.col, kids: [x], incl: o.v == "..=", bool_v: true))
+                            } else {
+                                let b = if self.is_op("^") {
+                                    let ct = self.advance()
+                                    MExpr(kind: "fromend", line: ct.line, col: ct.col, kids: [self.read_bin(5)?])
+                                } else { self.read_bin(0)? }
+                                idxs.push(MExpr(kind: "range", line: o.line, col: o.col, kids: [x, b], incl: o.v == "..="))
+                            }
+                        } else {
+                            idxs.push(x)
+                        }
+                    } else if self.is_op("..") || self.is_op("..=") {
+                        let o = self.advance()
+                        if self.is_op("]") || self.is_op(",") {
+                            idxs.push(MExpr(kind: "range", line: o.line, col: o.col, kids: [], incl: o.v == "..="))
+                        } else {
+                            let b = if self.is_op("^") {
+                                let ct = self.advance()
+                                MExpr(kind: "fromend", line: ct.line, col: ct.col, kids: [self.read_bin(5)?])
+                            } else { self.read_bin(0)? }
+                            idxs.push(MExpr(kind: "range", line: o.line, col: o.col, kids: [b], incl: o.v == "..=", bool_v: false))
+                        }
+                    } else {
+                        let a = self.read_bin(0)?
+                        if self.is_op("..") || self.is_op("..=") {
+                            let o = self.advance()
+                            if self.is_op("]") || self.is_op(",") {
+                                idxs.push(MExpr(kind: "range", line: o.line, col: o.col, kids: [a], incl: o.v == "..=", bool_v: true))
+                            } else {
+                                let b = if self.is_op("^") {
+                                    let ct = self.advance()
+                                    MExpr(kind: "fromend", line: ct.line, col: ct.col, kids: [self.read_bin(5)?])
+                                } else { self.read_bin(0)? }
+                                idxs.push(MExpr(kind: "range", line: o.line, col: o.col, kids: [a, b], incl: o.v == "..="))
+                            }
+                        } else {
+                            idxs.push(a)
+                        }
+                    }
+                    if !self.eat(",") { break }
+                }
+                self.head = old
+                let _ = self.need("]")?
+                mut all_kids = [e]
+                for ix in idxs { all_kids.push(ix) }
+                e = MExpr(kind: "index", line: t.line, col: t.col, kids: all_kids)
+            } else if self.is_op("<") && !t.sp && (e.kind == "name" || e.kind == "field") {
+                match self.try_types() {
+                    Some(ts) => {
+                        e = MExpr(kind: "inst", line: t.line, col: t.col, kids: [e], tys: ts)
+                    }
+                    None => return Ok(e)
+                }
+            } else {
+                return Ok(e)
+            }
+        }
+    }
+
+    fn read_closure(mut self) -> MExpr ! ModelErr {
+        let t = self.advance()
+        mut ps = List<MPat>()
+        if t.v == "|" {
+            while !self.is_op("|") && self.tok().k != "end" {
+                ps.push(self.read_pattern()?)
+                if self.eat(":") { let _ = self.read_type(false)? }
+                if !self.eat(",") { break }
+            }
+            let _ = self.need("|")?
+        }
+        if self.eat("->") {
+            let _ = self.read_type(false)?
+            return Ok(MExpr(kind: "closure", line: t.line, col: t.col, pats: ps, kids: [self.read_block()?]))
+        }
+        let body = if self.is_op("{") && !self.map_follows() { self.read_block()? }
+        else { self.read_expr()? }
+        Ok(MExpr(kind: "closure", line: t.line, col: t.col, pats: ps, kids: [body]))
+    }
+
+    fn map_follows(self) -> bool {
+        mut u = self.peek(1)
+        mut w = self.peek(2)
+        if u.k == "op" && u.v == "-" {
+            u = w
+            w = self.peek(3)
+        }
+        let key_ok = par_in_list(["int", "float", "char", "str", "bytes", "fstr"], u.k) || (u.k == "kw" && (u.v == "true" || u.v == "false"))
+        key_ok && w.k == "op" && w.v == ":"
+    }
+
+    fn read_primary(mut self) -> MExpr ! ModelErr {
+        let t = self.tok()
+        if t.k == "int" { let _ = self.advance(); return Ok(MExpr(kind: "int", line: t.line, col: t.col, int_v: t.int_v)) }
+        if t.k == "float" { let _ = self.advance(); return Ok(MExpr(kind: "float", line: t.line, col: t.col, flt_v: t.flt_v)) }
+        if t.k == "char" { let _ = self.advance(); return Ok(MExpr(kind: "char", line: t.line, col: t.col, int_v: t.char_v)) }
+        if t.k == "str" { let _ = self.advance(); return Ok(MExpr(kind: "str", line: t.line, col: t.col, s: t.v)) }
+        if t.k == "bytes" { let _ = self.advance(); return Ok(MExpr(kind: "bytes", line: t.line, col: t.col, bytes_v: t.bytes_v)) }
+        if t.k == "fstr" {
+            let _ = self.advance()
+            mut parts = List<MFExprPart>()
+            for p in t.fparts {
+                if !p.is_expr {
+                    parts.push(MFExprPart(is_expr: false, text: p.text, expr: [], echo: false, fmt: None))
+                } else {
+                    let sub_toks = model_lex(p.text, p.line, p.col)?
+                    mut sub_p = Parser.new(sub_toks)
+                    let e = sub_p.read_expr()?
+                    if sub_p.tok().k != "end" {
+                        return Err(sub_p.fail("the expression inside of the text should end here"))
+                    }
+                    parts.push(MFExprPart(is_expr: true, text: p.text.trim(), expr: [e], echo: p.echo, fmt: p.fmt))
+                }
+            }
+            return Ok(MExpr(kind: "fstr", line: t.line, col: t.col, fparts: parts))
+        }
+        if t.k == "kw" {
+            if t.v == "true" || t.v == "false" {
+                let _ = self.advance()
+                return Ok(MExpr(kind: "bool", line: t.line, col: t.col, bool_v: t.v == "true"))
+            }
+            if t.v == "self" || t.v == "Self" {
+                let _ = self.advance()
+                return Ok(MExpr(kind: "name", line: t.line, col: t.col, s: t.v))
+            }
+            if t.v == "if" { return self.read_if() }
+            if t.v == "match" { return self.read_match() }
+            if t.v == "loop" {
+                let _ = self.advance()
+                let _ = self.read_loop_clauses()?
+                return Ok(MExpr(kind: "loop", line: t.line, col: t.col, kids: [self.read_block()?]))
+            }
+            if t.v == "return" || t.v == "break" || t.v == "continue" {
+                let _ = self.advance()
+                let nx = self.tok()
+                let stop_val = nx.nl || nx.k == "end" || self.is_op("}") || self.is_op(")") || self.is_op("]") || self.is_op(",") || self.is_op(";") || self.is_kw("else")
+                mut kids = List<MExpr>()
+                if t.v != "continue" && !stop_val {
+                    kids.push(self.read_expr()?)
+                }
+                return Ok(MExpr(kind: t.v, line: t.line, col: t.col, kids: kids))
+            }
+            return Err(self.fail(f"'{t.v}' does not begin an expression"))
+        }
+        if t.k == "name" && t.v == "None" {
+            let _ = self.advance()
+            return Ok(MExpr(kind: "none", line: t.line, col: t.col))
+        }
+        if t.k == "name" {
+            let u = self.peek()
+            let br = u.k == "op" && u.v == "{"
+            if (t.v == "attempt" || t.v == "region") && br {
+                let _ = self.advance()
+                return Ok(MExpr(kind: t.v, line: t.line, col: t.col, kids: [self.read_block()?]))
+            }
+            if t.v == "scope" && br {
+                let _ = self.advance()
+                return Ok(MExpr(kind: "scope", line: t.line, col: t.col, kids: [self.read_block()?]))
+            }
+            if t.v == "spawn" && !u.nl {
+                let _ = self.advance()
+                return Ok(MExpr(kind: "spawn", line: t.line, col: t.col, kids: [self.read_expr()?]))
+            }
+            let _ = self.advance()
+            return Ok(MExpr(kind: "name", line: t.line, col: t.col, s: t.v))
+        }
+        if self.eat("(") {
+            let old = self.head
+            self.head = false
+            mut items = List<MExpr>()
+            while !self.is_op(")") && self.tok().k != "end" {
+                items.push(self.read_expr()?)
+                if !self.eat(",") { break }
+            }
+            self.head = old
+            let _ = self.need(")")?
+            if items.is_empty() { return Ok(MExpr(kind: "unit", line: t.line, col: t.col)) }
+            if items.len() == 1 { return Ok(items[0]) }
+            return Ok(MExpr(kind: "tuple", line: t.line, col: t.col, kids: items))
+        }
+        if self.eat("[") {
+            let old = self.head
+            self.head = false
+            mut items = List<MExpr>()
+            while !self.is_op("]") && self.tok().k != "end" {
+                items.push(self.read_expr()?)
+                if items.len() == 1 && self.eat(";") {
+                    let n = self.read_expr()?
+                    self.head = old
+                    let _ = self.need("]")?
+                    return Ok(MExpr(kind: "repeat", line: t.line, col: t.col, kids: [items[0], n]))
+                }
+                if !self.eat(",") {
+                    if !self.is_op("]") && !self.tok().nla {
+                        return Err(self.fail("',' or ']' expected"))
+                    }
+                }
+            }
+            self.head = old
+            let _ = self.need("]")?
+            return Ok(MExpr(kind: "list", line: t.line, col: t.col, kids: items))
+        }
+        if self.is_op("{") && self.head {
+            return Err(self.fail("in the head of if, while, for and match a { opens the body"))
+        }
+        if self.is_op("{") {
+            if self.map_follows() { return self.read_map_lit() }
+            return self.read_block()
+        }
+        if self.is_op("|") || self.is_op("||") {
+            return self.read_closure()
+        }
+        Err(self.fail(f"an expression is expected, found '{t.v}'"))
+    }
+
+    fn read_map_lit(mut self) -> MExpr ! ModelErr {
+        let t = self.need("{")?
+        mut ps = List<(MExpr, MExpr)>()
+        while !self.is_op("}") && self.tok().k != "end" {
+            let k = self.read_expr()?
+            let _ = self.need(":")?
+            let v = self.read_expr()?
+            ps.push((k, v))
+            if !self.eat(",") {
+                if !self.is_op("}") && !self.tok().nl {
+                    return Err(self.fail("',' or '}' expected"))
+                }
+            }
+        }
+        let _ = self.need("}")?
+        Ok(MExpr(kind: "map", line: t.line, col: t.col, pairs: ps))
+    }
+
+    fn read_if(mut self) -> MExpr ! ModelErr {
+        let t = self.need("if")?
+        let is_const = self.eat("const")
+        let c = self.in_head_cond()?
+        let a = self.read_block()?
+        mut kids = [c, a]
+        if self.eat("else") {
+            let b = if self.is_kw("if") { self.read_if()? } else { self.read_block()? }
+            kids.push(b)
+        }
+        Ok(MExpr(kind: "if", line: t.line, col: t.col, kids: kids, bool_v: is_const))
+    }
+
+    fn read_match(mut self) -> MExpr ! ModelErr {
+        let t = self.need("match")?
+        let old = self.head
+        self.head = true
+        let e = self.read_expr()?
+        self.head = old
+        let _ = self.need("{")?
+        mut arms = List<MArm>()
+        while !self.is_op("}") && self.tok().k != "end" {
+            if self.eat(",") || self.eat(";") { continue }
+            let ct = self.tok()
+            let p = self.read_pattern_alt()?
+            let guard = if self.eat("if") { Some(self.read_expr()?) } else { None }
+            let _ = self.need("=>")?
+            let body = if self.is_op("{") && !self.map_follows() { self.read_block()? } else { self.read_expr()? }
+            arms.push(MArm(pat: p, guard: guard, body: body, line: ct.line))
+            if !(self.is_op(",") || self.is_op("}") || self.is_op(";") || self.tok().nl || body.kind == "block") {
+                return Err(self.fail("',' or a line end expected after an arm"))
+            }
+        }
+        let _ = self.need("}")?
+        Ok(MExpr(kind: "match", line: t.line, col: t.col, kids: [e], arms: arms))
+    }
+
+    fn read_pattern_alt(mut self) -> MPat ! ModelErr {
+        let t = self.tok()
+        mut ps = [self.read_pattern()?]
+        while self.eat("|") {
+            ps.push(self.read_pattern()?)
+        }
+        if ps.len() == 1 { return Ok(ps[0]) }
+        Ok(MPat(kind: "or", items: ps, line: t.line, col: t.col))
+    }
+
+    fn read_plit(mut self) -> MExpr? ! ModelErr {
+        let t = self.tok()
+        if self.eat("-") {
+            let nt = self.tok()
+            if nt.k == "int" {
+                let _ = self.advance()
+                return Ok(Some(MExpr(kind: "int", line: t.line, col: t.col, int_v: -nt.int_v)))
+            }
+            if nt.k == "float" {
+                let _ = self.advance()
+                return Ok(Some(MExpr(kind: "float", line: t.line, col: t.col, flt_v: -nt.flt_v)))
+            }
+            return Err(self.fail("a number is expected behind the minus"))
+        }
+        if t.k == "int" { let _ = self.advance(); return Ok(Some(MExpr(kind: "int", line: t.line, col: t.col, int_v: t.int_v))) }
+        if t.k == "float" { let _ = self.advance(); return Ok(Some(MExpr(kind: "float", line: t.line, col: t.col, flt_v: t.flt_v))) }
+        if t.k == "char" { let _ = self.advance(); return Ok(Some(MExpr(kind: "char", line: t.line, col: t.col, int_v: t.char_v))) }
+        if t.k == "str" { let _ = self.advance(); return Ok(Some(MExpr(kind: "str", line: t.line, col: t.col, s: t.v))) }
+        if t.k == "kw" && (t.v == "true" || t.v == "false") {
+            let _ = self.advance()
+            return Ok(Some(MExpr(kind: "bool", line: t.line, col: t.col, bool_v: t.v == "true")))
+        }
+        if self.eatw("None") { return Ok(Some(MExpr(kind: "none", line: t.line, col: t.col))) }
+        Ok(None)
+    }
+
+    fn read_pattern(mut self) -> MPat ! ModelErr {
+        let t = self.tok()
+        if self.is_op("..") || self.is_op("..=") {
+            let o = self.advance()
+            let Some(h) = self.read_plit()? else { return Err(self.fail(f"a number is expected behind {o.v}")) }
+            return Ok(MPat(kind: "range", range_b: [h], incl: o.v == "..=", line: t.line, col: t.col))
+        }
+        if let Some(lit) = self.read_plit()? {
+            if self.is_op("..") || self.is_op("..=") {
+                let o = self.advance()
+                let h = self.read_plit()?
+                let rb = match h { Some(x) => [x], None => [] }
+                return Ok(MPat(kind: "range", lit_e: [lit], range_b: rb, incl: o.v == "..=", line: t.line, col: t.col))
+            }
+            return Ok(MPat(kind: "lit", lit_e: [lit], line: t.line, col: t.col))
+        }
+        if self.eat("mut") {
+            let nm = self.read_name()?
+            return Ok(MPat(kind: "name", name: nm, is_mut: true, line: t.line, col: t.col))
+        }
+        if self.eat("(") {
+            mut items = List<MPat>()
+            while !self.is_op(")") && self.tok().k != "end" {
+                items.push(self.read_pattern_alt()?)
+                if !self.eat(",") { break }
+            }
+            let _ = self.need(")")?
+            if items.len() == 1 { return Ok(items[0]) }
+            return Ok(MPat(kind: "tup", items: items, line: t.line, col: t.col))
+        }
+        if self.eat("[") {
+            mut front = List<MPat>()
+            mut back = List<MPat>()
+            mut dots = false
+            mut rest: String? = None
+            while !self.is_op("]") && self.tok().k != "end" {
+                if self.eat("..") {
+                    dots = true
+                    if self.tok().k == "name" { rest = Some(self.advance().v) }
+                } else {
+                    let item = self.read_pattern_alt()?
+                    if dots { back.push(item) } else { front.push(item) }
+                }
+                if !self.eat(",") { break }
+            }
+            let _ = self.need("]")?
+            return Ok(MPat(kind: "run", items: front, back: back, dots: dots, rest: rest, line: t.line, col: t.col))
+        }
+        if self.eatw("_") {
+            return Ok(MPat(kind: "wild", line: t.line, col: t.col))
+        }
+        mut p: List<String> = if self.eat("Self") { [String.from("Self")] } else { [self.read_name()?] }
+        while self.is_op(".") && self.peek().k == "name" {
+            let _ = self.advance()
+            p.push(self.read_name()?)
+        }
+        if self.is_op("(") && !self.tok().nl {
+            let _ = self.advance()
+            mut items = List<MPat>()
+            mut fnames = List<String>()
+            mut dots = false
+            while !self.is_op(")") && self.tok().k != "end" {
+                if self.is_op("..") && (self.peek().v == ")" || self.peek().v == ",") {
+                    let _ = self.advance()
+                    dots = true
+                } else {
+                    let fnm = self.label_of() ?? ""
+                    fnames.push(fnm)
+                    items.push(self.read_pattern_alt()?)
+                }
+                if !self.eat(",") { break }
+            }
+            let _ = self.need(")")?
+            return Ok(MPat(kind: "ctor", path: p, items: items, field_names: fnames, dots: dots, line: t.line, col: t.col))
+        }
+        if p.len() > 1 {
+            return Ok(MPat(kind: "ctor", path: p, line: t.line, col: t.col))
+        }
+        if self.eat("@") {
+            let sub = self.read_pattern()?
+            return Ok(MPat(kind: "name", name: p[0], sub: [sub], line: t.line, col: t.col))
+        }
+        Ok(MPat(kind: "name", name: p[0], line: t.line, col: t.col))
+    }
+}
+
+fn par_all_mut(mut p: MPat) -> MPat {
+    if p.kind == "name" { p.is_mut = true }
+    for i in 0..p.items.len() { p.items[i] = par_all_mut(mut p.items[i]) }
+    for i in 0..p.back.len() { p.back[i] = par_all_mut(mut p.back[i]) }
+    p
+}
+
+fn model_parse(text: str) -> MFile ! ModelErr {
+    lex_clean(text)?
+    let toks = model_lex(text, 1, 1)?
+    mut p = Parser.new(toks)
+    p.parse_file()
+}

@@ -1,0 +1,89 @@
+//! tables.rush [EVERY]: the compiler begins behind the library with tables that lie inside of it
+//! (compiler/snap.r). With them and with --no-tables it has to write the same RIR and the same messages,
+//! for every program below tests/ and bench/.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/lang")) && fs.is_file(path.join(d, "build/rush")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn list_rush_direct(dir: str) -> List<String> ! Error {
+    mut out = List<String>()
+    if !fs.is_dir(dir) { return Ok(out) }
+    for e in fs.read_dir(dir)? {
+        if !e.is_dir && e.name.ends_with(".rush") { out.push(e.path) }
+    }
+    out.sort()
+    Ok(out)
+}
+
+fn list_rush_subdirs(dir: str) -> List<String> ! Error {
+    mut out = List<String>()
+    if !fs.is_dir(dir) { return Ok(out) }
+    mut subs = List<String>()
+    for e in fs.read_dir(dir)? {
+        if e.is_dir { subs.push(e.path) }
+    }
+    subs.sort()
+    for sd in subs {
+        for p in list_rush_direct(sd)? { out.push(p) }
+    }
+    Ok(out)
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rush = path.join(root, "build/rush")
+    let args = env.args()
+    let every = if args.is_empty() { 1 } else { int.parse(args[0]) ?? 1 }
+    let tmp = fs.temp_dir()?
+    let probe = path.join(tmp, "a.rush")
+    fs.write_text(probe, "fn main() {}\n")?
+    let tr = proc.run(rush, ["--time", "check", probe], dir: root, check: false)?
+    mut has_tables = false
+    for l in (tr.stdout + tr.stderr).split('\n') {
+        if l.starts_with("tables") { has_tables = true; break }
+    }
+    _ = fs.remove(tmp, all: true)
+    if !has_tables {
+        print("tables: FAILED, build/rush has no tables")
+        exit(1)
+    }
+
+    mut files = List<String>()
+    for p in list_rush_subdirs(path.join(root, "tests/lang"))? { files.push(p) }
+    for p in list_rush_direct(path.join(root, "tests/models"))? { files.push(p) }
+    for p in list_rush_direct(path.join(root, "tests/core"))? { files.push(p) }
+    for p in list_rush_direct(path.join(root, "tests/lower/run"))? { files.push(p) }
+    for p in list_rush_direct(path.join(root, "bench/v2"))? { files.push(p) }
+
+    mut n = 0
+    mut bad = 0
+    mut k = 0
+    for f in files {
+        k += 1
+        if k % every != 0 { continue }
+        let r1 = proc.run(rush, ["ir", f], dir: root, check: false)?
+        let r2 = proc.run(rush, ["--no-tables", "ir", f], dir: root, check: false)?
+        n += 1
+        if r1.status != r2.status || r1.stdout != r2.stdout || r1.stderr != r2.stderr {
+            bad += 1
+            print(f"FAILED {f}")
+            if bad > 20 { break }
+        }
+    }
+    print(f"tables: {n - bad} passed, {bad} failed")
+    if bad > 0 || n == 0 { exit(1) }
+}

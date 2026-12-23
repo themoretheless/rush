@@ -1,0 +1,217 @@
+//! modes.rush [-j N] [-t SECONDS] [-o FILE] FILE_OR_FOLDER ...
+//! The same programs as machine code with copies everywhere and with the answers of the memory analysis: same status, output and messages?
+
+struct RunRes {
+    status: int,
+    timed_out: bool,
+    stdout: String,
+    stderr: String,
+}
+
+struct CheckRes {
+    path: str,
+    kind: str,
+    what: String,
+}
+
+fn collect_programs(args: [str]) -> List<str> ! Error {
+    mut out = List<str>()
+    for a in args {
+        let abs = if a.starts_with("/") { a.to_string() } else { path.join(env.current_dir(), a) }
+        if fs.is_file(abs) {
+            out.push(a.to_string())
+        } else if fs.is_dir(abs) {
+            mut walk = fs.walk(abs, skip: [])?
+            for e in walk {
+                if e.name.ends_with(".rush") {
+                    out.push(e.path)
+                }
+            }
+        }
+    }
+    out
+}
+
+fn allowed_flags(p: str) -> List<str> ! Error {
+    let text = fs.read_text(p)?
+    let pat = re("^//! allow: (.*)")
+    mut r = List<str>()
+    for l in text.lines() {
+        if let Some(m) = pat.find(l) {
+            if let Some(g) = m.groups[0] {
+                r.push("--allow")
+                r.push(g.trim())
+            }
+        }
+    }
+    r
+}
+
+fn clean_text(s: str, tmp: str) -> String {
+    let t1 = s.replace(tmp, "DIR")
+    let t2 = re("\\d+(\\.\\d+)? ?(ns|us|ms|s)\\b").replace_all(t1, "TIME")
+    re("0x[0-9a-f]+").replace_all(t2, "ADDR")
+}
+
+fn run_one(rush: str, p: str, mode: str, limit: int) -> RunRes ! Error {
+    let abs_p = if p.starts_with("/") { p.to_string() } else { path.join(env.current_dir(), p) }
+    let text = fs.read_text(abs_p)?
+    let cmd = if text.contains("//! mode: test") { "test" } else { "run" }
+    let tmp = fs.temp_dir()?
+    let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
+    let allows = allowed_flags(abs_p)?
+    mut argv = List<str>()
+    argv.push("NO_COLOR=1")
+    argv.push("TERM=dumb")
+    argv.push("LC_ALL=C.UTF-8")
+    argv.push(f"RUSH_MEMORY_MB={mem}")
+    argv.push(f"TMPDIR={tmp}")
+    argv.push(rush)
+    argv.push(cmd)
+    argv.push(mode)
+    for a in allows { argv.push(a) }
+    argv.push(abs_p)
+    match proc.run("env", argv, dir: tmp, timeout: Duration.from_secs(limit), check: false) {
+        Ok(r) => RunRes(
+            status: r.status,
+            timed_out: false,
+            stdout: clean_text(r.stdout, tmp),
+            stderr: clean_text(r.stderr, tmp),
+        ),
+        Err(e) => {
+            if e.text.contains("did not end within") {
+                RunRes(status: -1, timed_out: true, stdout: String(), stderr: String())
+            } else {
+                Err(e)
+            }
+        },
+    }
+}
+
+fn eq_res(a: RunRes, b: RunRes) -> bool {
+    a.timed_out == b.timed_out && a.status == b.status && a.stdout == b.stdout && a.stderr == b.stderr
+}
+
+fn first_diff(label: str, a: str, b: str) -> String {
+    mut xs = List<str>()
+    mut ys = List<str>()
+    for l in a.split('\n') { xs.push(l) }
+    for l in b.split('\n') { ys.push(l) }
+    let n = xs.len().max(ys.len())
+    for k in 0..n {
+        let u = if k < xs.len() { xs[k] } else { "<end>" }
+        let v = if k < ys.len() { ys[k] } else { "<end>" }
+        if u != v {
+            let uu = if u.len() > 110 { u[..110] } else { u }
+            let vv = if v.len() > 110 { v[..110] } else { v }
+            return f"\n    {label} line {k + 1}: {uu:?}\n      with -m: {vv:?}"
+        }
+    }
+    String()
+}
+
+fn check_both(rush: str, p: str, limit: int) -> CheckRes ! Error {
+    let a = run_one(rush, p, "--copies", limit)?
+    let b = run_one(rush, p, "-m", limit)?
+    if eq_res(a, b) {
+        let ref_re = re("error\\[(E040[12])\\][^\\n]*\\n[^\\n]*")
+        if let Some(m) = ref_re.find(a.stderr) {
+            let src = fs.read_text(p)?
+            let expected_re = re("^// ?!? ?.*E040")
+            mut mentioned = false
+            for l in src.lines() {
+                if expected_re.is_match(l) { mentioned = true; break }
+            }
+            if !mentioned {
+                return CheckRes(path: p, kind: "REFUSED", what: m.text.to_string())
+            }
+        }
+        let kind = if a.stderr.contains("error[") { "refused" } else { "same" }
+        return CheckRes(path: p, kind: kind, what: String())
+    }
+    let a2 = run_one(rush, p, "--copies", limit)?
+    let b2 = run_one(rush, p, "-m", limit)?
+    if eq_res(a2, b2) || !eq_res(a, a2) || !eq_res(b, b2) {
+        return CheckRes(path: p, kind: "unsteady", what: String())
+    }
+    let sa = if a.timed_out { "time" } else { f"{a.status}" }
+    let sb = if b.timed_out { "time" } else { f"{b.status}" }
+    mut what = f"status {sa} / {sb}"
+    what += first_diff("output", a.stdout, b.stdout)
+    what += first_diff("messages", a.stderr, b.stderr)
+    let kind = if a.timed_out || (a.stderr.contains("memory") && !b.stderr.contains("memory")) {
+        "out of memory or time with copies only"
+    } else {
+        "DIFFER"
+    }
+    CheckRes(path: p, kind: kind, what: what)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    mut jobs = 2
+    mut limit = 60
+    mut out_path: str? = None
+    mut paths = List<str>()
+    mut i = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "-j" && i + 1 < args.len() {
+            jobs = int.parse(args[i + 1])?
+            i += 2
+        } else if a == "-t" && i + 1 < args.len() {
+            limit = int.parse(args[i + 1])?
+            i += 2
+        } else if a == "-o" && i + 1 < args.len() {
+            out_path = Some(args[i + 1])
+            i += 2
+        } else {
+            paths.push(a)
+            i += 1
+        }
+    }
+    let rush_env = env.get("RUSH") ?? "build/rush"
+    let rush = if rush_env.starts_with("/") { rush_env.to_string() } else { path.join(env.current_dir(), rush_env) }
+    let progs = collect_programs(paths)?
+    mut count = Map<str, int>()
+    mut out_buf = String()
+    mut idx = 0
+    while idx < progs.len() {
+        mut batch = List<Task<CheckRes ! Error>>()
+        let end = (idx + jobs).min(progs.len())
+        for k in idx..end {
+            let r = rush
+            let p = progs[k]
+            let lim = limit
+            batch.push(spawn check_both(r, p, lim))
+        }
+        mut results = List<CheckRes>()
+        while let Some(t) = batch.pop() {
+            results.push(t.join()?)
+        }
+        results.reverse()
+        for res in results {
+            count.entry(res.kind, 0) += 1
+            if res.kind != "same" && res.kind != "refused" {
+                let line = f"{res.kind} {res.path} {res.what}"
+                print(line)
+                out_buf += f"{line}\n"
+            }
+        }
+        idx = end
+    }
+    mut summary_parts = List<str>()
+    let keys = count.keys().sorted()
+    for k in keys {
+        summary_parts.push(f"{count[k]} {k}")
+    }
+    let summary = f"modes: {summary_parts.join(", ")}"
+    print(summary)
+    out_buf += f"{summary}\n"
+    if let Some(op) = out_path {
+        fs.write_text(op, out_buf)?
+    }
+    if (count.get("DIFFER") ?? 0) > 0 || (count.get("REFUSED") ?? 0) > 0 {
+        exit(1)
+    }
+}

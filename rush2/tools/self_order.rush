@@ -1,0 +1,234 @@
+//! self_order.rush FILE.r...   places that mean something else in Rush 2 because an argument is a value there:
+//!   f(g, h(g))   where h changes g: Rush 1 gives f the g that h has left, Rush 2 the one from before (spec 1.5)
+//!   g.t.d[h(g)]  the same with the table that is indexed
+//! Prints file:line: text; the exit status is their number, at most 100.
+
+fn is_w(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+fn is_wdot(c: u8) -> bool { is_w(c) || c == '.' }
+fn is_ident_start(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+fn bare(t: str) -> String {
+    let b = t.bytes()
+    mut out = List<u8>()
+    mut i = 0
+    while i < b.len() {
+        if b[i] == '"' {
+            out.push(' ')
+            i += 1
+            while i < b.len() && b[i] != '"' && b[i] != '\n' { out.push(' '); i += 1 }
+            if i < b.len() && b[i] == '"' { out.push(' '); i += 1 }
+        } else if b[i] == '/' && i + 1 < b.len() && b[i + 1] == '/' {
+            while i < b.len() && b[i] != '\n' { out.push(' '); i += 1 }
+        } else {
+            out.push(b[i])
+            i += 1
+        }
+    }
+    str.from_utf8_lossy(out)
+}
+
+fn split_args(b: [u8], open_at: int) -> (List<(int, int)>, int)? {
+    mut n = 0
+    mut args = List<(int, int)>()
+    mut start = open_at + 1
+    mut i = open_at
+    while i < b.len() {
+        let c = b[i]
+        if c == '(' || c == '[' || c == '{' { n += 1 }
+        else if c == ')' || c == ']' || c == '}' {
+            n -= 1
+            if n == 0 {
+                if i > start { args.push((start, i)) }
+                return Some((args, i))
+            }
+        } else if c == ',' && n == 1 {
+            args.push((start, i))
+            start = i + 1
+        }
+        i += 1
+    }
+    None
+}
+
+fn collect_changes(text: str, mut changes: Map<String, List<int>>) {
+    let bt = bare(text)
+    let b = bt.bytes()
+    mut i = 0
+    while i < b.len() {
+        let ls = i
+        mut le = i
+        while le < b.len() && b[le] != '\n' { le += 1 }
+        mut p = ls
+        while p < le && (b[p] == ' ' || b[p] == '\t') { p += 1 }
+        if p + 4 <= le && str.from_utf8_lossy(b[p..p + 4]) == "pub " { p += 4 }
+        if p + 3 <= le && str.from_utf8_lossy(b[p..p + 3]) == "fn " {
+            let ns = p + 3
+            mut ne = ns
+            while ne < le && is_w(b[ne]) { ne += 1 }
+            if ne > ns && ne < le && b[ne] == '(' {
+                let fname = str.from_utf8_lossy(b[ns..ne])
+                if let Some((args, _)) = split_args(b, ne) {
+                    mut which = List<int>()
+                    for idx in 0..args.len() {
+                        let (a, z) = args[idx]
+                        if str.from_utf8_lossy(b[a..z]).trim().starts_with("mut ") {
+                            which.push(idx)
+                        }
+                    }
+                    if !which.is_empty() { changes[fname] = which }
+                }
+            }
+        }
+        i = if le < b.len() { le + 1 } else { b.len() }
+    }
+}
+
+fn changed_roots(t: str, changes: Map<String, List<int>>) -> Set<String> {
+    mut r = Set<String>()
+    let b = t.bytes()
+    mut i = 0
+    while i < b.len() {
+        let prev_ok = i == 0 || !is_wdot(b[i - 1])
+        if prev_ok && is_ident_start(b[i]) {
+            let s = i
+            while i < b.len() && is_w(b[i]) { i += 1 }
+            if i < b.len() && b[i] == '(' {
+                let name = str.from_utf8_lossy(b[s..i])
+                if let Some(which) = changes.get(name) {
+                    if let Some((args, _)) = split_args(b, i) {
+                        for idx in which {
+                            if idx < args.len() {
+                                let (a, z) = args[idx]
+                                let arg = str.from_utf8_lossy(b[a..z]).trim_start()
+                                let ab = arg.bytes()
+                                mut k = 0
+                                while k < ab.len() && is_wdot(ab[k]) { k += 1 }
+                                if k > 0 { r.insert(str.from_utf8_lossy(ab[..k])) }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            i += 1
+        }
+    }
+    r
+}
+
+fn over(a: str, b: str) -> bool { a == b || a.starts_with(f"{b}.") || b.starts_with(f"{a}.") }
+
+fn is_plain_path(s: str) -> bool {
+    let b = s.bytes()
+    if b.is_empty() || !is_ident_start(b[0]) { return false }
+    for k in 1..b.len() {
+        if !is_wdot(b[k]) { return false }
+    }
+    true
+}
+
+fn line_at(b: [u8], pos: int) -> int {
+    mut n = 0
+    for k in 0..pos.min(b.len()) { if b[k] == '\n' { n += 1 } }
+    n
+}
+
+fn close_bracket(b: [u8], open_at: int) -> int {
+    mut n = 0
+    mut i = open_at
+    while i < b.len() {
+        if b[i] == '[' { n += 1 }
+        else if b[i] == ']' {
+            n -= 1
+            if n == 0 { return i }
+        }
+        i += 1
+    }
+    b.len() - 1
+}
+
+fn main() ! Error {
+    let files = env.args()
+    mut changes = Map<String, List<int>>()
+    for f in files { collect_changes(fs.read_text(f)?, mut changes) }
+    mut bad = 0
+    for f in files {
+        let whole = fs.read_text(f)?
+        let lines = whole.lines().collect()
+        let t = bare(whole)
+        let b = t.bytes()
+        mut i = 0
+        while i < b.len() {
+            let prev_ok = i == 0 || !is_wdot(b[i - 1])
+            if prev_ok && is_ident_start(b[i]) {
+                let s = i
+                while i < b.len() && is_w(b[i]) { i += 1 }
+                if i < b.len() && b[i] == '(' {
+                    let name = str.from_utf8_lossy(b[s..i])
+                    let is_fn_def = s >= 3 && str.from_utf8_lossy(b[s - 3..s]) == "fn "
+                    if !is_fn_def && name != "if" && name != "while" && name != "return" {
+                        if let Some((args_pos, _)) = split_args(b, i) {
+                            mut args = List<String>()
+                            for (a, z) in args_pos { args.push(str.from_utf8_lossy(b[a..z]).trim()) }
+                            let mut_idxs = changes.get(name)
+                            mut hit = false
+                            for idx in 0..args.len() {
+                                if hit { break }
+                                let is_mut_param = match mut_idxs { Some(xs) => xs.contains(idx), None => false }
+                                let a = args[idx]
+                                if is_mut_param || !is_plain_path(a) { continue }
+                                for j in idx + 1..args.len() {
+                                    let roots = changed_roots(args[j], changes)
+                                    mut overlap = false
+                                    for c in roots { if over(a, c) { overlap = true; break } }
+                                    if overlap {
+                                        let ln = line_at(b, s)
+                                        let text_line = lines[ln].trim()
+                                        let shown = if text_line.len() > 190 { text_line[..190] } else { text_line }
+                                        print(f"{f}:{ln + 1}: {shown}")
+                                        bad += 1
+                                        hit = true
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    i += 1
+                    continue
+                }
+            } else {
+                i += 1
+            }
+        }
+        // Check obj.field[expr] where expr mutates obj
+        mut p = 0
+        while p < b.len() {
+            if is_ident_start(b[p]) && (p == 0 || !is_wdot(b[p - 1])) {
+                let s = p
+                while p < b.len() && is_wdot(b[p]) { p += 1 }
+                if p < b.len() && b[p] == '[' {
+                    let full = str.from_utf8_lossy(b[s..p])
+                    if let Some((obj, _)) = full.rsplit_once(".") {
+                        let e = close_bracket(b, p)
+                        let inner = str.from_utf8_lossy(b[p + 1..e])
+                        let roots = changed_roots(inner, changes)
+                        mut overlap = false
+                        for c in roots { if over(obj, c) { overlap = true; break } }
+                        if overlap {
+                            let ln = line_at(b, s)
+                            let text_line = lines[ln].trim()
+                            let shown = if text_line.len() > 190 { text_line[..190] } else { text_line }
+                            print(f"{f}:{ln + 1}: [] {shown}")
+                            bad += 1
+                        }
+                    }
+                }
+            } else {
+                p += 1
+            }
+        }
+    }
+    print(f"{bad} places")
+    exit(bad.min(100))
+}

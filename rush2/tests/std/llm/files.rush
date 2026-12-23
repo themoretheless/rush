@@ -1,0 +1,227 @@
+//! files.rush [reading|damage] — tests std/gguf.rush and std/safetensors.rush by writing raw GGUF/safetensors
+//! files from the format specifications, reading them back, verifying round-trip equality, and fuzzing cut/flipped bytes.
+
+fn repo_root() -> str {
+    let here = env.current_dir()
+    if fs.is_file(path.join(here, "tools/onmodel.rush")) { return here }
+    mut p = here
+    for _ in 0..5 {
+        p = path.parent(p)
+        if fs.is_file(path.join(p, "tools/onmodel.rush")) { return p }
+    }
+    here
+}
+
+fn is_onmodel() -> bool {
+    let env_run = env.get("RUSH_RUN") ?? ""
+    env_run.is_empty() || env_run.contains("onmodel")
+}
+
+fn run_rush(text: str, name: str) -> List<String> ! Error {
+    let env_run = env.get("RUSH_RUN") ?? ""
+    let timeout_s = env.get("RUSH_TIME") ?? "300"
+    let dir = path.join(fs.temp_dir()?, f"rush_llm_{name}_{time.now().unix()}")
+    fs.create_dir(dir)?
+    let p = path.join(dir, f"{name}.rush")
+    fs.write_text(p, text)?
+    let tmpl = if env_run.is_empty() {
+        f"{path.join(repo_root(), \"build/rush\")} --allow fs.read --allow fs.write --allow proc --allow env {path.join(repo_root(), \"tools/onmodel.rush\")} run {{}} --time {timeout_s}"
+    } else {
+        String.from(env_run)
+    }
+    let full = tmpl.replace("{}", p)
+    let parts: List<str> = full.split_whitespace().collect()
+    mut args: List<str> = []
+    for a in parts[1..] { args.push(a) }
+    let r = proc.run(parts[0], args, dir: dir, check: false)?
+    let _ = fs.remove(dir, all: true)
+    if r.status != 0 {
+        return Err(Error(f"{p}: status {r.status}\n{r.stdout}{r.stderr}"))
+    }
+    mut out: List<String> = []
+    for l in r.stdout.split('\n') { out.push(String.from(l)) }
+    if !out.is_empty() && out[^1].is_empty() { let _ = out.pop() }
+    out
+}
+
+fn gguf_str(s: str) -> List<u8> {
+    let bs = s.bytes()
+    mut out: List<u8> = []
+    out.push_le(u64(bs.len()))
+    out.extend(bs)
+    out
+}
+
+fn gguf_head(nt: u64, nv: u64) -> List<u8> {
+    mut out: List<u8> = List.from("GGUF".bytes())
+    out.push_le(u32(3))
+    out.push_le(nt)
+    out.push_le(nv)
+    out
+}
+
+fn gguf_tinfo(name: str, shape: [int], kind: u32, off: u64) -> List<u8> {
+    mut out = gguf_str(name)
+    out.push_le(u32(shape.len()))
+    for d in shape { out.push_le(u64(d)) }
+    out.push_le(kind)
+    out.push_le(off)
+    out
+}
+
+fn bytes_expr(b: [u8]) -> String {
+    f"hex.decode(\"{hex.encode(b)}\").unwrap()"
+}
+
+fn pad_to(mut out: List<u8>, step: int) -> List<u8> {
+    while out.len() % step != 0 { out.push(0) }
+    out
+}
+
+fn make_sample_gguf() -> (List<u8>, List<(String, String, String, List<u8>)>) {
+    mut out = gguf_head(6, 12)
+    // metadata entries
+    out.extend(gguf_str("general.architecture")); out.push_le(u32(8)); out.extend(gguf_str("llama"))
+    out.extend(gguf_str("general.alignment")); out.push_le(u32(4)); out.push_le(u32(32))
+    out.extend(gguf_str("u8")); out.push_le(u32(0)); out.push(200)
+    out.extend(gguf_str("i8")); out.push_le(u32(1)); out.push_le(i8(-100))
+    out.extend(gguf_str("u16")); out.push_le(u32(2)); out.push_le(u16(65535))
+    out.extend(gguf_str("i16")); out.push_le(u32(3)); out.push_le(i16(-32768))
+    out.extend(gguf_str("i32")); out.push_le(u32(5)); out.push_le(i32(-7))
+    out.extend(gguf_str("f32")); out.push_le(u32(6)); out.push_le(f32(0.5))
+    out.extend(gguf_str("yes")); out.push_le(u32(7)); out.push(1)
+    out.extend(gguf_str("u64")); out.push_le(u32(10)); out.push_le(u64.MAX)
+    out.extend(gguf_str("i64")); out.push_le(u32(11)); out.push_le(int.MIN)
+    out.extend(gguf_str("f64")); out.push_le(u32(12)); out.push_le(f64(0.1))
+
+    mut rng = Rng(seed: 3)
+    mut d0: List<u8> = []
+    for i in 0..12 { d0.push_le(f32(i) / 4.0) }
+    mut d1: List<u8> = []
+    for x in [1.0, -2.0, 0.5, 0.0] { d1.push_le(f16(x)) }
+    mut d2: List<u8> = []
+    for _ in 0..68 { d2.push(u8(rng.range(0..256))) }
+    mut d3: List<u8> = []
+    for _ in 0..144 { d3.push(u8(rng.range(0..256))) }
+    mut d4: List<u8> = []
+    for _ in 0..40 { d4.push(u8(rng.range(0..256))) }
+    let d5: List<u8> = []
+
+    let specs: [(str, [int], u32, str, List<u8>)] = [
+        ("token_embd.weight", [4, 3], 0, "f32", d0),
+        ("half", [2, 2], 1, "f16", d1),
+        ("q8", [32, 2], 8, "q8_0", d2),
+        ("q4", [256, 1], 12, "q4_k", d3),
+        ("strange", [3, 2], 17, "other", d4),
+        ("none", [5, 0], 0, "f32", d5),
+    ]
+    mut data: List<u8> = []
+    mut meta: List<(String, String, String, List<u8>)> = []
+    for (name, rev_shape, kind, kname, raw) in specs {
+        out.extend(gguf_tinfo(name, rev_shape, kind, u64(data.len())))
+        mut padded = List.from(raw)
+        while padded.len() % 32 != 0 { padded.push(0) }
+        data.extend(padded)
+        mut shape_str = ""
+        if rev_shape.len() == 2 {
+            shape_str = f"[{rev_shape[1]}, {rev_shape[0]}]"
+        }
+        meta.push((String.from(name), String.from(kname), shape_str, raw))
+    }
+    while out.len() % 32 != 0 { out.push(0) }
+    out.extend(data)
+    (out, meta)
+}
+
+fn reading() -> String ! Error {
+    let (f, _) = make_sample_gguf()
+    let prog = f"""fn show(w: weights.Weights) {{
+    for k in w.keys() {{ print(f"{{k}} {{w.metadata(k) ?? Json()}}") }}
+    for t in w.tensors() {{ print(f"{{t.name}} {{t.kind.text()}} {{t.shape}} {{hex.encode(t.data)}}") }}
+}}
+fn main() {{
+    let w = gguf.decode({bytes_expr(f)}).unwrap()
+    show(w)
+    print(hex.encode(gguf.encode(w)))
+}}
+"""
+    let lines = run_rush(prog, "read_gguf")?
+    let want_hex = hex.encode(f)
+    if lines.is_empty() || lines[^1] != want_hex {
+        return Err(Error("gguf: the file written again differs"))
+    }
+    let st_head = "{\"__metadata__\":{\"format\":\"pt\"},\"a.b\":{\"dtype\":\"F32\",\"shape\":[2,2],\"data_offsets\":[0,16]}}"
+    mut st_bytes: List<u8> = []
+    mut h = List.from(st_head.bytes())
+    while h.len() % 8 != 0 { h.push(' ') }
+    st_bytes.push_le(u64(h.len()))
+    st_bytes.extend(h)
+    for x in [1.0, 2.0, 3.0, 4.0] { st_bytes.push_le(f32(x)) }
+    let st_prog = f"""fn main() {{
+    let w = safetensors.decode({bytes_expr(st_bytes)}).unwrap()
+    for t in w.tensors() {{ print(f"{{t.name}} {{t.kind.text()}} {{t.shape}}") }}
+}}
+"""
+    let sl = run_rush(st_prog, "read_st")?
+    if sl.len() != 1 || sl[0] != "a.b f32 [2, 2]" {
+        return Err(Error(f"safetensors mismatch: {sl}"))
+    }
+    String.from("12 types of values, 5 kinds of tensors, both formats read and written")
+}
+
+fn damage() -> String ! Error {
+    let (good, _) = make_sample_gguf()
+    let step = if is_onmodel() { 7 } else { 1 }
+    let changes = if is_onmodel() { "[old ^ 0x80]" } else { "[old ^ 1, old ^ 0x80, 255]" }
+    let mut_bad: List<(str, List<u8>)> = [
+        ("endless list", { mut b = gguf_head(0, 1); b.extend(gguf_str("k")); b.push_le(u32(9)); b.push_le(u32(0)); b.push_le(u64(1) << 63); b }),
+        ("endless text", { mut b = gguf_head(0, 1); b.push_le(u64.MAX); b }),
+        ("many values", gguf_head(0, u64(1) << 60)),
+        ("many tensors", gguf_head(u64.MAX, 0)),
+        ("version 1", { mut b = List.from("GGUF".bytes()); b.push_le(u32(1)); b.push_le(u64(0)); b.push_le(u64(0)); b }),
+        ("bool 2", { mut b = gguf_head(0, 1); b.extend(gguf_str("k")); b.push_le(u32(7)); b.push(2); b }),
+    ]
+    mut src = f"""fn inside(w: weights.Weights, n: int) -> bool {{
+    w.tensors().all(|t| t.data.len() <= n && (t.kind.bytes(t.shape.product()) ?? t.data.len()) == t.data.len()) && w.keys().all(|k| w.metadata(k) != None)
+}}
+fn attack(name: str, good: [u8]) {{
+    mut accepted = 0
+    mut n = 0
+    while n < good.len() {{
+        if n + 32 < good.len() {{ assert gguf.decode(good[0..n]).is_err(), f"{{name}} cut at {{n}}" }} else {{ let _ = gguf.decode(good[0..n]) }}
+        n += {step}
+    }}
+    mut b = List.from(good)
+    for i in 0..b.len() {{
+        let old = b[i]
+        for new in {changes} {{
+            b[i] = new
+            if let Ok(w) = gguf.decode(b) {{ accepted += 1; assert inside(w, b.len()), f"{{name}}: byte {{i}} is {{new}}" }}
+        }}
+        b[i] = old
+    }}
+    print(f"{{name}}: {{accepted}} accepted")
+}}
+fn main() {{
+"""
+    for (k, b) in mut_bad {
+        src += f"    print(f\"{k}: {{gguf.decode({bytes_expr(b)}).err().unwrap().text}}\")\n"
+    }
+    src += f"    attack(\"gguf\", {bytes_expr(good)})\n}}\n"
+    let lines = run_rush(src, "damage")?
+    if lines.len() != mut_bad.len() + 1 {
+        return Err(Error(f"expected {mut_bad.len() + 1} lines, got {lines.len()}"))
+    }
+    f"{mut_bad.len()} wrong files refused, cut & flipped files without a trap"
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let parts = if args.is_empty() { ["reading", "damage"] } else { args }
+    mut said: List<String> = []
+    for p in parts {
+        let msg = if p == "reading" { reading()? } else { damage()? }
+        said.push(f"{p} {msg}")
+    }
+    print(f"files: {said.join(\"; \")}")
+}

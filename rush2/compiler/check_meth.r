@@ -370,8 +370,16 @@ fn bin_trait(mut f: Front, mut c: Check, n: int, op: int, a: int, b: int, want: 
         let any = op_args(f, n, td, a, 0)
         if any != 0 {
             let w = ty_head(f.ty, tl_at(f.ty, any, 0))
-            if right_fits(f, c, n, b, w) { return op_done(f, c, n, td, a, any) }
+            if f.ty.kind.d[w] != K_VAR() && right_fits(f, c, n, b, w) { return op_done(f, c, n, td, a, any) }
             vars_drop(f, any, 0)
+        }
+        // A Vec3 whose impl stands at f32 with 1.0f64 on the right (among several impls of the trait)
+        if b == TY_F64() {
+            let narrowed = op_args(f, n, td, a, TY_F32())
+            if narrowed != 0 {
+                convert(f, c, f.ast.c.d[n], b, TY_F32(), WHY_OPERAND(), n)
+                return op_done(f, c, n, td, a, narrowed)
+            }
         }
         // 1.0f64 on the left of a Vec3 whose impl stands at f32
         if a == TY_F64() && f.ast.k.d[n] == N_BIN() {

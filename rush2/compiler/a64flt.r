@@ -282,6 +282,126 @@ fn sl_records(mut c: A64, m: Ir, v: int) {
     if !load { for q in irange(0, n) { touch(c, c.l.src.d[from + q], i) } }
 }
 
+// Returns the table byte offset (0, 16, 32, 48) if v is a splat of a repeated byte value, or -1
+fn tbl_splat_off(m: Ir, v: int) -> int {
+    if v < 0 || m.ins.op[v] != O_VSPLAT() { return 0 - 1 }
+    let a = m.ins.a[v]
+    if !is_const(m, a) { return 0 - 1 }
+    let sh = m.ins.k[v] & 3
+    let val = const_of(m, a)
+    if sh == 0 {
+        let b = val & 255
+        if b == 16 || b == 32 || b == 48 { return b }
+    } else if sh == 3 {
+        if val == 0x1010101010101010 { return 16 }
+        if val == 0x2020202020202020 { return 32 }
+        if val == 0x3030303030303030 { return 48 }
+    }
+    return 0 - 1
+}
+
+// If node is vtbl(tbl, idx) or vtbl(tbl, vsub(idx, splat(16*i))), returns table slot 0..3 and records base idx in c.sel
+// Uses a small helper returning offset (0, 16, 32, 48) or -1
+fn tbl_leaf_off(m: Ir, v: int, idx: int) -> int {
+    if v < 0 || m.ins.op[v] != O_VTBL() || (m.ins.k[v] & 3) != 0 { return 0 - 1 }
+    let ix = m.ins.b[v]
+    if ix == idx { return 0 }
+    if m.ins.op[ix] == O_VSUB() && (m.ins.k[ix] & 3) == 0 && m.ins.a[ix] == idx {
+        return tbl_splat_off(m, m.ins.b[ix])
+    }
+    return 0 - 1
+}
+
+fn tbl_leaf_idx(m: Ir, v: int) -> int {
+    if v < 0 || m.ins.op[v] != O_VTBL() || (m.ins.k[v] & 3) != 0 { return 0 - 1 }
+    let ix = m.ins.b[v]
+    if m.ins.op[ix] == O_VSUB() && (m.ins.k[ix] & 3) == 0 {
+        if tbl_splat_off(m, m.ins.b[ix]) > 0 { return m.ins.a[ix] }
+    }
+    return ix
+}
+
+// Matches vor-chain of 2..4 vtbl.16b lookups with consecutive 16-byte offsets on the same index
+fn sl_tbl_chain(mut c: A64, m: Ir, v: int, d: int) -> bool {
+    mut t0 = 0 - 1
+    mut t1 = 0 - 1
+    mut t2 = 0 - 1
+    mut t3 = 0 - 1
+    mut idx = 0 - 1
+    mut cur = v
+    mut n = 0
+    while true {
+        let a = m.ins.a[cur]
+        let b = m.ins.b[cur]
+        if m.ins.op[a] == O_VTBL() && m.ins.op[b] == O_VTBL() {
+            if c.v.uses[a] != 1 || c.v.uses[b] != 1 || c.v.vr[a] != 0 || c.v.vr[b] != 0 { return false }
+            if idx < 0 {
+                let ia = tbl_leaf_idx(m, a)
+                if ia >= 0 && tbl_leaf_off(m, a, ia) == 0 { idx = ia }
+                else {
+                    let ib = tbl_leaf_idx(m, b)
+                    if ib < 0 { return false }
+                    idx = ib
+                }
+            }
+            let oa = tbl_leaf_off(m, a, idx)
+            let ob = tbl_leaf_off(m, b, idx)
+            if oa < 0 || ob < 0 { return false }
+            if oa == 0 { if t0 >= 0 { return false } ; t0 = m.ins.a[a] }
+            else if oa == 16 { if t1 >= 0 { return false } ; t1 = m.ins.a[a] }
+            else if oa == 32 { if t2 >= 0 { return false } ; t2 = m.ins.a[a] }
+            else if oa == 48 { if t3 >= 0 { return false } ; t3 = m.ins.a[a] }
+            else { return false }
+            if ob == 0 { if t0 >= 0 { return false } ; t0 = m.ins.a[b] }
+            else if ob == 16 { if t1 >= 0 { return false } ; t1 = m.ins.a[b] }
+            else if ob == 32 { if t2 >= 0 { return false } ; t2 = m.ins.a[b] }
+            else if ob == 48 { if t3 >= 0 { return false } ; t3 = m.ins.a[b] }
+            else { return false }
+            n += 2
+            break
+        }
+        mut leaf = 0 - 1
+        mut next = 0 - 1
+        if m.ins.op[a] == O_VOR() && m.ins.op[b] == O_VTBL() { next = a ; leaf = b }
+        else if m.ins.op[b] == O_VOR() && m.ins.op[a] == O_VTBL() { next = b ; leaf = a }
+        else { return false }
+        if (m.ins.k[next] & 3) != 0 || c.v.uses[next] != 1 || c.v.uses[leaf] != 1 || c.v.vr[next] != 0 || c.v.vr[leaf] != 0 { return false }
+        if n >= 2 { return false }
+        if idx < 0 {
+            let il = tbl_leaf_idx(m, leaf)
+            if il < 0 { return false }
+            idx = il
+        }
+        let ol = tbl_leaf_off(m, leaf, idx)
+        if ol == 0 { if t0 >= 0 { return false } ; t0 = m.ins.a[leaf] }
+        else if ol == 16 { if t1 >= 0 { return false } ; t1 = m.ins.a[leaf] }
+        else if ol == 32 { if t2 >= 0 { return false } ; t2 = m.ins.a[leaf] }
+        else if ol == 48 { if t3 >= 0 { return false } ; t3 = m.ins.a[leaf] }
+        else { return false }
+        n += 1
+        cur = next
+    }
+    if t0 < 0 || t1 < 0 { return false }
+    if n == 3 && t2 < 0 { return false }
+    if n == 4 && (t2 < 0 || t3 < 0) { return false }
+    if n < 2 || n > 4 { return false }
+    let from = c.l.dst.n
+    let first = 48 + 4 * (from >> 2 & 3)
+    move_add(c.l, first, sl_reg(c, m, t0), T_V())
+    move_add(c.l, first + 1, sl_reg(c, m, t1), T_V())
+    if n >= 3 { move_add(c.l, first + 2, sl_reg(c, m, t2), T_V()) }
+    if n >= 4 { move_add(c.l, first + 3, sl_reg(c, m, t3), T_V()) }
+    let count = c.l.dst.n - from
+    while (c.l.dst.n & 3) != 0 { move_add(c.l, NONE(), NONE(), T_V()) }
+    let idx_reg = sl_reg(c, m, idx)
+    let w = W_TBL() + ((n - 1) << 13) + ((first - 32) << 5)
+    let i = em(c, w, RO_D() + RO_M() + (MK_TBLN() << KIND_SHIFT()), d, NONE(), idx_reg, NONE())
+    c.s.x[i] = from
+    c.s.y[i] = count
+    for q in irange(0, count) { touch(c, c.l.src.d[from + q], i) }
+    return true
+}
+
 fn sl_vector(mut c: A64, m: Ir, v: int, want: int) {
     let op = m.ins.op[v]
     let shape = m.ins.k[v] & 3
@@ -311,6 +431,9 @@ fn sl_vector(mut c: A64, m: Ir, v: int, want: int) {
         return
     }
     let d = if want == 0 { new_v(c) } else { want }
+    if op == O_VOR() && shape == 0 {
+        if sl_tbl_chain(c, m, v, d) { return }
+    }
     if op == O_VFMUL() {
         if sl_by_lane(c, m, v, d, a, b, 9) { return }
         if sl_by_lane(c, m, v, d, b, a, 9) { return }

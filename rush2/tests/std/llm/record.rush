@@ -1,0 +1,124 @@
+//! record.rush — tests compiler/record.r AD recording over structs, methods, lists, options, tuples,
+//! branches, loops, slices, and asserts that unrecordable expressions produce E0350 errors.
+
+fn repo_root() -> str {
+    let here = env.current_dir()
+    if fs.is_file(path.join(here, "tools/onmodel.rush")) { return here }
+    mut p = here
+    for _ in 0..5 {
+        p = path.parent(p)
+        if fs.is_file(path.join(p, "tools/onmodel.rush")) { return p }
+    }
+    here
+}
+
+fn is_onmodel() -> bool {
+    let env_run = env.get("RUSH_RUN") ?? ""
+    env_run.is_empty() || env_run.contains("onmodel")
+}
+
+fn run_rush(text: str, name: str) -> List<String> ! Error {
+    let env_run = env.get("RUSH_RUN") ?? ""
+    let timeout_s = env.get("RUSH_TIME") ?? "300"
+    let dir = path.join(fs.temp_dir()?, f"rush_llm_{name}_{time.now().unix()}")
+    fs.create_dir(dir)?
+    let p = path.join(dir, f"{name}.rush")
+    fs.write_text(p, text)?
+    let tmpl = if env_run.is_empty() {
+        f"{path.join(repo_root(), \"build/rush\")} --allow fs.read --allow fs.write --allow proc --allow env {path.join(repo_root(), \"tools/onmodel.rush\")} run {{}} --time {timeout_s}"
+    } else {
+        String.from(env_run)
+    }
+    let full = tmpl.replace("{}", p)
+    let parts: List<str> = full.split_whitespace().collect()
+    mut args: List<str> = []
+    for a in parts[1..] { args.push(a) }
+    let r = proc.run(parts[0], args, dir: dir, check: false)?
+    let _ = fs.remove(dir, all: true)
+    if r.status != 0 {
+        return Err(Error(f"{p}: status {r.status}\n{r.stdout}{r.stderr}"))
+    }
+    mut out: List<String> = []
+    for l in r.stdout.split('\n') { out.push(String.from(l)) }
+    if !out.is_empty() && out[^1].is_empty() { let _ = out.pop() }
+    out
+}
+
+fn main() ! Error {
+    if is_onmodel() {
+        print("record: programs left out: the reference model records without copies")
+        return
+    }
+    let net_src = """
+const SCALE: f32 = 0.5
+struct Layer { w: Tensor<f32, [_, _]>, bias: Tensor<f32, [_, _]>?, name: str, gain: f32 = 1.5 }
+struct Net { layers: List<Layer>, pair: (Tensor<f32, [_, _]>, Tensor<f32, [_, _]>), size: int }
+impl Layer {
+    fn run(self, x: Tensor<f32, [_, _]>, last: bool = false) -> Tensor<f32, [_, _]> {
+        let y = x.matmul(self.w) * self.gain
+        let y = match self.bias { Some(b) => y + b, None => y }
+        if last { return y }
+        nn.layer_norm(y).tanh()
+    }
+}
+fn size_of_weights(x: Tensor<f32, [_, _]>, share: f32) -> f32 { (x * x).sum() * share }
+fn both(a: Tensor<f32, [_, _]>, b: Tensor<f32, [_, _]>) -> (Tensor<f32, [_, _]>, f32) { (a - b, (a * b).mean()) }
+fn twice(x: f32, k: int) -> f32 { x * 2 + f32(k) }
+fn loss(net: Net, x: Tensor<f32, [_, _]>, targets: [int]) -> f32 {
+    mut h = x
+    mut extra: f32 = 0
+    for (i, l) in net.layers.enumerate() {
+        h = l.run(h, last: i == net.layers.len() - 1)
+        extra += size_of_weights(l.w, 0.01)
+    }
+    let (d, m) = both(net.pair.0, net.pair.1)
+    let part = d[0..1]
+    assert part.shape[0] == 1 && h.shape == [x.shape[0], net.size]
+    extra -= m * SCALE
+    nn.cross_entropy(h, targets) + twice(extra, 0) + part.exp().sum() / 7.0 - (-d[1..]).mean()
+}
+fn main() {
+    mut rng = Rng(seed: 4)
+    let x = Tensor<f32, [_, _]>.randn([5, 3], mut rng)
+    let layers = [Layer(w: Tensor<f32, [_, _]>.randn([3, 4], mut rng), bias: Some(Tensor<f32, [_, _]>.randn([5, 4], mut rng)), name: "a"), Layer(w: Tensor<f32, [_, _]>.randn([4, 3], mut rng), bias: None, name: "b", gain: 1)]
+    let net = Net(layers: layers, pair: (Tensor<f32, [_, _]>.randn([2, 2], mut rng), Tensor<f32, [_, _]>.randn([2, 2], mut rng)), size: 3)
+    let targets = [0, 1, 2, 1, 0]
+    let (l, g) = nn.value_and_grad(|n| loss(n, x, targets), net)
+    assert (l - loss(net, x, targets)).abs() < 1e-5, f"{l} {loss(net, x, targets)}"
+    assert g.layers.len() == 2 && g.layers[0].name == "a" && g.layers[1].bias is None && g.size == 3
+    print(nn.check_grad(|n| loss(n, x, targets), net, 1e-2))
+    print(nn.grad(sum_of, x.reshape([15])).flatten().all(|v| v == 3.0))
+    let (z, gz) = nn.value_and_grad(|_p: Tensor<f32, [_]>| 2.5, Tensor<f32, [_]>.full([2], 1.0))
+    print(f"{z} {gz}")
+}
+fn sum_of(x: Tensor<f32, [_]>) -> f32 { let three = Tensor<f32, [_]>.full([x.shape[0]], 3.0); (three * x).sum() }
+"""
+    let got = run_rush(net_src, "record")?
+    let check = f64.parse(got[0])?
+    if check > 0.02 || got.len() < 3 || got[1] != "true" || got[2] != "2.5 [0.0, 0.0]" {
+        return Err(Error(f"unexpected output: {got}"))
+    }
+    let refused: [(str, str)] = [
+        ("if x.sum() > 0 { x.sum() } else { 0 }", "x.sum() > 0"),
+        ("let y[i, j] = x[i, j] * 2.0; y.sum()", "let y[i, j] = x[i, j] * 2.0"),
+        ("x[0, 0]", "x[0, 0]"),
+        ("x.max()", "x.max()"),
+        ("(x * x.sum()).sum()", "x * x.sum()"),
+        ("print(f\"{x.sum()}\"); x.sum()", "{x.sum()}"),
+        ("x.flatten().sum()", "x.flatten()"),
+    ]
+    let re_e = Regex.new("error\\[E0350\\]: `(.*?)` cannot be recorded: (.*)")?
+    for (body, name) in refused {
+        let src = f"fn f(x: Tensor<f32, [_, _]>) -> f32 {{ {body} }}\nfn main() {{ print(nn.grad(f, Tensor<f32, [_, _]>.full([2, 2], 1.0))) }}\n"
+        match run_rush(src, "refused") {
+            Ok(_) => return Err(Error(f"{body} was not refused")),
+            Err(e) => {
+                let m = re_e.find(e.text) ?? return Err(Error(f"{body}: {e.text}"))
+                if (m.groups[0] ?? "") != name {
+                    return Err(Error(f"{body}: wrong expr {m.groups[0] ?? \"\"}, want {name}"))
+                }
+            }
+        }
+    }
+    print(f"record: programs one network of everything (check_grad {check:.1e}), {refused.len()} programs refused")
+}

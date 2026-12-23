@@ -1,0 +1,99 @@
+//! Check that no program does less work than it is asked for and that none keeps what it allocates.
+//!
+//!   tools/linear.rush          every program built by run.rush
+//!   tools/linear.rush v2       only those of one implementation
+
+fn find_bench_root() -> String {
+    let cwd = env.current_dir()
+    if fs.is_file(path.join(cwd, "implementations.json")) { return cwd }
+    if fs.is_file(path.join(cwd, "bench/implementations.json")) { return path.join(cwd, "bench") }
+    let p = path.parent(cwd)
+    if fs.is_file(path.join(p, "implementations.json")) { return p }
+    cwd
+}
+
+fn workloads() -> List<(str, str)> {
+    [
+        ("sum_i64", "10000 70000"), ("sum_f64", "10000 12000"), ("dot_f64", "10000 12000"),
+        ("dot_f32", "10000 15000"), ("saxpy", "10000 100000"), ("prefix_sum", "10000 25000"),
+        ("stencil", "256 5000"), ("minmax", "10000 35000"), ("histogram", "65536 2500"),
+        ("filter_count", "10000 40000"), ("particles", "2000 25000"), ("vec3_transform", "4096 20000"),
+        ("aos_sum", "1500 180000"), ("binary_trees", "14 300"), ("vec_growth", "50000 600"),
+        ("linked_list", "10000 500"), ("small_strings", "10000 220"), ("byte_count", "100000 5000"),
+        ("word_count", "50000 75"), ("parse_int", "20000 350"), ("format_int", "20000 500"),
+        ("format_float", "10000 30"), ("utf8_validate", "100000 700"), ("json_scan", "2000 400"),
+        ("base64", "50000 2900"), ("sort_i64", "1000000 4"), ("sort_f64", "1000000 4"),
+        ("hash_map", "190000 22"), ("binary_search", "100000 3500000"), ("matmul_f32", "256 45"),
+        ("matmul_f64", "256 25"), ("matvec_f32", "512 700"), ("softmax", "4096 9000"),
+        ("sha256", "65536 300"), ("par_sum", "4000000 200 4"), ("par_map", "1000000 70 4"),
+        ("nbody", "3000000"), ("spectral_norm", "2000 7"), ("popcount", "16384 25000"),
+    ]
+}
+
+fn parse_counter(stderr: str, needle: str) -> int? {
+    for line in stderr.lines() {
+        if line.contains(needle) {
+            let w = line.trim().split_whitespace().next() ?? ""
+            if let Ok(n) = int.parse(w) { return Some(n) }
+        }
+    }
+    None
+}
+
+fn run_counters(binary: str, args: [str]) -> (int, f64) ! Error {
+    mut cmd: List<str> = ["-l", binary, "20261222"]
+    for a in args { cmd.push(a) }
+    let r = proc.run("/usr/bin/time", cmd, timeout: Duration.from_secs(30), check: false)?
+    if r.status != 0 {
+        return Err(Error(f"{path.file_name(binary)} {args.join(" ")}: exit code {r.status}\n{r.stderr}", Status(r.status)))
+    }
+    let ins = parse_counter(r.stderr, "instructions retired") ?? 0
+    let mem = parse_counter(r.stderr, "peak memory footprint") ?? 0
+    Ok((ins, f64(mem) / 1048576.0))
+}
+
+fn main() ! Error {
+    let wanted = env.args()
+    let bin_dir = path.join(find_bench_root(), "build/bin")
+    mut entries = fs.read_dir(bin_dir)?
+    entries.sort_by(|a, b| a.name < b.name)
+    mut checked = 0
+    mut odd = 0
+    mut growing = 0
+    for (name, words) in workloads() {
+        let place = if name == "par_sum" || name == "par_map" { -2 } else { -1 }
+        for e in entries {
+            if e.is_dir { continue }
+            let nm = e.name
+            if !nm.starts_with(f"{name}.") && !nm.starts_with(f"{name}_") { continue }
+            if nm.ends_with(".stamp") || nm.ends_with(".s") { continue }
+            let dot = nm.rfind(".") ?? continue
+            let suffix = nm[dot + 1..]
+            if !wanted.is_empty() && !wanted.contains(suffix) { continue }
+            mut args = words.split_whitespace().collect()
+            let idx = if place < 0 { args.len() + place } else { place }
+            let k = (int.parse(args[idx]) ?? 0) / 4
+            mut found = List<(int, f64)>()
+            for reps in [0, k, 2 * k] {
+                args[idx] = f"{reps}"
+                found.push(run_counters(e.path, args)?)
+            }
+            let (none_i, _) = found[0]
+            let (once_i, mem1) = found[1]
+            let (twice_i, mem2) = found[2]
+            let denom = (once_i - none_i).max(1)
+            let ratio = f64(twice_i - once_i) / f64(denom)
+            checked += 1
+            if ratio <= 0.9 || ratio >= 1.1 {
+                odd += 1
+                print(f"{nm}: {none_i}, {once_i}, {twice_i} instructions, ratio {ratio:.2}")
+            }
+            if mem2 > mem1 + 1.0 {
+                growing += 1
+                print(f"{nm}: memory grows with the repetitions, {mem1:.1} to {mem2:.1} MB")
+            }
+        }
+    }
+    print(f"{checked} programs, {odd} with a ratio outside 0.9 to 1.1, {growing} with growing memory")
+
+}

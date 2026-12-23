@@ -1,0 +1,108 @@
+//! interp.rush FIRST COUNT [TOOL]: random programs through all passes of the optimiser and the reference interpreter, four at a time.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_file(path.join(d, "tools/loopgen.rush")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn replace_first(text: str, old: str, by: str) -> String {
+    match text.find(old) {
+        Some(idx) => {
+            mut out = String()
+            out += text[..idx]
+            out += by
+            out += text[(idx + old.len())..]
+            out
+        },
+        None => {
+            mut out = String()
+            out += text
+            out
+        },
+    }
+}
+
+fn run_part(root: str, dir: str, tool: str, from: int, part: int, j: int) ! Error {
+    let _ = proc.run(path.join(root, "build/rush"), ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", "tools/loopgen.rush", dir, f"{from}", f"{part}"], dir: root, check: false)?
+    mut cargs = List<str>()
+    cargs.push("compare")
+    for i in from..(from + part) {
+        let p = path.join(dir, f"{i}.rir")
+        let src = fs.read_text(p)?
+        let k = i % 9
+        let updated = replace_first(src, f"@main_{k}(", "@main(")
+        fs.write_text(p, updated)?
+        cargs.push(p)
+    }
+    let r = proc.run(tool, cargs, dir: root, check: false)?
+    fs.write_text(path.join(dir, f"log.{j}"), f"{r.stdout}{r.stderr}")?
+    if r.status != 0 {
+        print(f"part {j} ended with {r.status}")
+    }
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 {
+        eprint("usage: interp.rush FIRST COUNT [TOOL]")
+        exit(2)
+    }
+    let root = find_root()
+    let first = int.parse(args[0])?
+    let count = int.parse(args[1])?
+    let tool = if args.len() > 2 { args[2] } else { path.join(root, "build/opt") }
+    let show = match env.get("SHOW") {
+        Some(s) => int.parse(s) ?? 20,
+        None => 20,
+    }
+    let dir = path.join(root, f"build/interp.loops/{first}")
+    fs.create_dir(dir)?
+    let part = (count + 3) / 4
+    mut tasks = List<Task<() ! Error>>()
+    for j in 0..4 {
+        let from = first + j * part
+        let r = root
+        let d = dir
+        let t = tool
+        tasks.push(spawn run_part(r, d, t, from, part, j))
+    }
+    while let Some(t) = tasks.pop() {
+        t.join()?
+    }
+    mut n = 0
+    mut traps = 0
+    mut skipped = 0
+    mut wrong = 0
+    mut shown = 0
+    for j in 0..4 {
+        let text = fs.read_text(path.join(dir, f"log.{j}"))?
+        for l in text.lines() {
+            if l.contains("programs,") {
+                mut ws = List<str>()
+                for w in l.split_whitespace() { ws.push(w) }
+                if ws.len() >= 10 {
+                    n += int.parse(ws[0]) ?? 0
+                    traps += int.parse(ws[2]) ?? 0
+                    skipped += int.parse(ws[7]) ?? 0
+                    wrong += int.parse(ws[9]) ?? 0
+                }
+            } else if shown < show && !l.is_empty() {
+                print(l)
+                shown += 1
+            }
+        }
+    }
+    print(f"{n} programs, {traps} end with a trap, {skipped} skipped, {wrong} wrong")
+}

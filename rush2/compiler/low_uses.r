@@ -13,13 +13,14 @@ fn put_effect(mut o: Bytes, bit: int) {
     while i < len(s) && s[i] != 32 { put(o, s[i]) ; i += 1 }
 }
 
-// Has declaration d a bound with a place in it? Without one the checker knows everything: only kinds are named
+// Has declaration d a bound with a place in it, or `uses none`? Without one the checker knows everything: only kinds are named
 fn bounds_places(mut f: Front, d: int) -> bool {
     if d == 0 { return false }
     let cl = clause_uses(f, d)
     if cl == 0 { return false }
     mut out = ints_new(4)
     let list = f.ast.c.d[cl]
+    if list_len(f.ast, list) == 0 { return true }
     for i in irange(0, list_len(f.ast, list)) {
         let bit = right_named(f, d, list_at(f.ast, list, i), out)
         if outer_bit(bit) && out.d[0] == RT_TEXT() { return true }

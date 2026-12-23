@@ -1,0 +1,177 @@
+//! train.rush [optimisers|training] — checks nn.AdamW, nn.SGD, nn.clip_grad_norm, nn.named_parameters
+//! against f64 step-by-step reference math, and verifies training loss falls on digit addition.
+
+fn repo_root() -> str {
+    let here = env.current_dir()
+    if fs.is_file(path.join(here, "tools/onmodel.rush")) { return here }
+    mut p = here
+    for _ in 0..5 {
+        p = path.parent(p)
+        if fs.is_file(path.join(p, "tools/onmodel.rush")) { return p }
+    }
+    here
+}
+
+fn run_rush(text: str, name: str) -> List<String> ! Error {
+    let env_run = env.get("RUSH_RUN") ?? ""
+    let timeout_s = env.get("RUSH_TIME") ?? "300"
+    let dir = path.join(fs.temp_dir()?, f"rush_llm_{name}_{time.now().unix()}")
+    fs.create_dir(dir)?
+    let p = path.join(dir, f"{name}.rush")
+    fs.write_text(p, text)?
+    let tmpl = if env_run.is_empty() {
+        f"{path.join(repo_root(), \"build/rush\")} --allow fs.read --allow fs.write --allow proc --allow env {path.join(repo_root(), \"tools/onmodel.rush\")} run {{}} --time {timeout_s}"
+    } else {
+        String.from(env_run)
+    }
+    let full = tmpl.replace("{}", p)
+    let parts: List<str> = full.split_whitespace().collect()
+    mut args: List<str> = []
+    for a in parts[1..] { args.push(a) }
+    let r = proc.run(parts[0], args, dir: dir, check: false)?
+    let _ = fs.remove(dir, all: true)
+    if r.status != 0 {
+        return Err(Error(f"{p}: status {r.status}\n{r.stdout}{r.stderr}"))
+    }
+    mut out: List<String> = []
+    for l in r.stdout.split('\n') { out.push(String.from(l)) }
+    if !out.is_empty() && out[^1].is_empty() { let _ = out.pop() }
+    out
+}
+
+fn lit_xs(xs: [f64]) -> String {
+    "[" + xs.map(|x| f"{x}").join(", ") + "]"
+}
+
+fn net_expr(xs: [f64]) -> String {
+    f"Net(a: Tensor<f32, [_, _]>.from({lit_xs(xs[0..4])}, [2, 2]), b: [Tensor<f32, [_]>.from({lit_xs(xs[4..7])}, [3])], n: 4)"
+}
+
+fn parse_nums(line: str) -> List<f64> ! Error {
+    let clean = line.replace("[", " ").replace("]", " ").replace(",", " ")
+    mut out: List<f64> = []
+    for tok in clean.split_whitespace() {
+        out.push(f64.parse(tok)?)
+    }
+    out
+}
+
+fn optimisers() -> String ! Error {
+    mut rng = Rng(seed: 11)
+    mut w: List<f64> = []
+    for _ in 0..7 { w.push(f64(f32(rng.f64() * 2.0 - 1.0))) }
+    mut gs: List<List<f64>> = []
+    for _ in 0..3 {
+        mut g: List<f64> = []
+        for _ in 0..7 { g.push(f64(f32(rng.f64() * 4.0 - 2.0))) }
+        gs.push(g)
+    }
+    let lr = 0.01
+    let wd = 0.1
+    let b1 = 0.9
+    let b2 = 0.999
+    let eps = 1.0e-8
+    mut src = """struct Net { a: Tensor<f32, [_, _]>, b: List<Tensor<f32, [_]>>, n: int }
+fn show(x: Net) { print(f"{x.a.flatten()} {x.b[0].flatten()}") }
+fn main() {
+"""
+    src += f"    mut x = {net_expr(w)}\n    mut o = nn.AdamW<Net>(lr: {lr}, weight_decay: {wd})\n"
+    for g in gs { src += f"    o.step(mut x, {net_expr(g)})\n    show(x)\n" }
+    src += f"    mut y = {net_expr(w)}\n    mut s = nn.SGD<Net>(lr: 0.25, momentum: 0.75, weight_decay: 0.125)\n"
+    for g in gs { src += f"    s.step(mut y, {net_expr(g)})\n    show(y)\n" }
+    src += f"    mut c = {net_expr(gs[0])}\n    print(nn.clip_grad_norm(mut c, 0.5))\n    show(c)\n"
+    src += "    mut names = List<String>()\n    nn.named_parameters(mut c, |p, xs| names.push(f\"{p}:{xs.len()}\"))\n    print(names)\n}\n"
+
+    let lines = run_rush(src, "optim")?
+    mut want: List<List<f64>> = []
+    // AdamW
+    mut wa = List.from(w)
+    mut m: List<f64> = List.from([0.0; 7])
+    mut v: List<f64> = List.from([0.0; 7])
+    for step in 0..3 {
+        let t = f64(step + 1)
+        let c1 = 1.0 - b1.pow(t)
+        let c2 = 1.0 - b2.pow(t)
+        let sz = lr / c1
+        let rt = c2.sqrt()
+        let dec = 1.0 - lr * wd
+        for i in 0..7 {
+            let g = gs[step][i]
+            m[i] = b1 * m[i] + (1.0 - b1) * g
+            v[i] = b2 * v[i] + (1.0 - b2) * g * g
+            wa[i] = wa[i] * dec - sz * m[i] / (v[i].sqrt() / rt + eps)
+        }
+        want.push(List.from(wa))
+    }
+    // SGD
+    mut ws = List.from(w)
+    mut vs: List<f64> = List.from([0.0; 7])
+    for step in 0..3 {
+        for i in 0..7 {
+            let d = gs[step][i] + 0.125 * ws[i]
+            vs[i] = if step == 0 { d } else { 0.75 * vs[i] + d }
+            ws[i] = ws[i] - 0.25 * vs[i]
+        }
+        want.push(List.from(ws))
+    }
+    for k in 0..6 {
+        let got = parse_nums(lines[k])?
+        for i in 0..7 {
+            if (got[i] - want[k][i]).abs() > 1.0e-5 {
+                return Err(Error(f"step {k} elem {i}: got {got[i]}, want {want[k][i]}"))
+            }
+        }
+    }
+    if lines[8] != "[\"a:4\", \"b.0:3\"]" {
+        return Err(Error(f"named_parameters: {lines[8]}"))
+    }
+    String.from("AdamW and SGD match over 3 steps, clipping and names")
+}
+
+fn training() -> String ! Error {
+    mut rng = Rng(seed: 3)
+    mut text = ""
+    while text.len() < 24 {
+        let a = rng.range(0..10)
+        let b = rng.range(0..10)
+        text += f"{a}{b}{(a + b) % 10}"
+    }
+    text = text[0..24]
+    let prog = f"""struct Small {{ table: Tensor<f32, [_, _]>, out: Tensor<f32, [_, _]> }}
+fn loss(n: Small, x: [int], y: [int]) -> f32 {{ nn.cross_entropy(nn.rms_norm(nn.embedding(n.table, x)).matmul(n.out), y) }}
+fn main() {{
+    let text = "{text}"
+    let ids = text.bytes().map(|b| int(b) - 48).collect()
+    mut rng = Rng(seed: 5)
+    mut net = Small(table: Tensor<f32, [_, _]>.randn([11, 8], mut rng, scale: 0.5), out: Tensor<f32, [_, _]>.randn([8, 11], mut rng, scale: 0.5))
+    mut opt = nn.AdamW<Small>(lr: 0.05)
+    let (x, y) = (ids[0..ids.len() - 1], ids[1..])
+    print(nn.check_grad(|n| loss(n, x, y), net))
+    for step in 0..20 {{
+        let (l, mut g) = nn.value_and_grad(|n| loss(n, x, y), net)
+        nn.clip_grad_norm(mut g, 1)
+        opt.step(mut net, g)
+        if step % 5 == 0 {{ print(l) }}
+    }}
+    print(loss(net, x, y))
+}}
+"""
+    let lines = run_rush(prog, "train")?
+    let worst = f64.parse(lines[0])?
+    let first = f64.parse(lines[1])?
+    let last = f64.parse(lines[^1])?
+    if worst > 0.01 { return Err(Error(f"check_grad gives {worst}")) }
+    if !(last < 0.7 * first) { return Err(Error(f"loss did not fall: {first} -> {last}")) }
+    f"check_grad {worst:.1e}; loss falls from {first:.3} to {last:.3} in 20 steps"
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let parts = if args.is_empty() { ["optimisers", "training"] } else { args }
+    mut said: List<String> = []
+    for p in parts {
+        let msg = if p == "optimisers" { optimisers()? } else { training()? }
+        said.push(f"{p} {msg}")
+    }
+    print(f"train: {said.join(\"; \")}")
+}

@@ -1,0 +1,673 @@
+//! whole.rush tables PART/PARTS | containers PART/PARTS | random SEED N | files LIST   [-k]
+//! Whole programs: the tables (tables.rush) and random programs of the model machine in Rush, with containers made of raw memory besides List.
+
+struct Tr {
+    guard: bool,
+    structs: Map<str, List<(str, str)>>,
+    fns: Map<str, (List<(str, str)>, str)>,
+    n: int,
+    lines: List<String>,
+}
+
+struct ProgItem {
+    title: String,
+    src: String,
+}
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "tests/flow")) && fs.is_dir(path.join(d, "std/core")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn copy_tree(src: str, dst: str) ! Error {
+    fs.create_dir(dst)?
+    mut entries = fs.read_dir(src)?
+    for e in entries {
+        let target = path.join(dst, e.name)
+        if e.is_dir {
+            copy_tree(e.path, target)?
+        } else {
+            fs.copy(e.path, target)?
+        }
+    }
+}
+
+fn tokenize(s: str) -> List<str> {
+    let tok_re = re("\\s+|\"[^\"]*\"|[A-Za-z_]\\w*|\\d+|\\.\\.|->|\\+=|.")
+    mut out = List<str>()
+    for m in tok_re.find_all(s) {
+        if !m.text.trim().is_empty() { out.push(m.text) }
+    }
+    out
+}
+
+fn split_commas(s: str) -> List<String> {
+    mut out = List<String>()
+    mut d = 0
+    mut b = String()
+    for c in s.chars() {
+        if c == '<' || c == '[' || c == '(' { d += 1 }
+        if c == '>' || c == ']' || c == ')' { d -= 1 }
+        if c == ',' && d == 0 {
+            let t = b.trim()
+            if !t.is_empty() { out.push(t.to_string()) }
+            b = String()
+        } else {
+            b.push(c)
+        }
+    }
+    let t = b.trim()
+    if !t.is_empty() { out.push(t.to_string()) }
+    out
+}
+
+fn split_params(s: str) -> List<(str, str)> {
+    mut out = List<(str, str)>()
+    for p in split_commas(s) {
+        if let Some((a, b)) = p.split_once(": ") {
+            out.push((a.to_string(), b.to_string()))
+        }
+    }
+    out
+}
+
+fn is_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for c in s.chars() {
+        if !c.is_digit() { return false }
+    }
+    true
+}
+
+impl Tr {
+    fn new(text: str, guard: bool) -> Tr {
+        let com_re = re("\\s*//.*$")
+        let st_re = re("^struct (\\w+) \\{ (.*) \\}$")
+        let fn_re = re("^(?:closed )?fn (\\w+)\\((.*)\\)(?: -> (.*?))? \\{")
+        mut ls = List<String>()
+        mut structs = Map<str, List<(str, str)>>()
+        mut fns = Map<str, (List<(str, str)>, str)>()
+        for raw_l in text.split('\n') {
+            let l = com_re.replace_all(raw_l, "")
+            ls.push(l)
+            if let Some(m) = st_re.find(l) {
+                let nm = m.groups[0] ?? ""
+                let fs_str = m.groups[1] ?? ""
+                structs[nm] = split_params(fs_str)
+            }
+            if let Some(m) = fn_re.find(l) {
+                let nm = m.groups[0] ?? ""
+                let ps_str = m.groups[1] ?? ""
+                let rt = m.groups[2] ?? ""
+                fns[nm] = (split_params(ps_str), rt.to_string())
+            }
+        }
+        Tr(guard: guard, structs: structs, fns: fns, n: 0, lines: ls)
+    }
+
+    fn empty(self, t: str) -> String {
+        if t == "str" || t == "String" { return "\"\"".to_string() }
+        if t == "int" { return "0".to_string() }
+        if t.starts_with("[") || t.starts_with("List") { return "[]".to_string() }
+        let fs_list = self.structs[t]
+        mut parts = List<String>()
+        for (f, x) in fs_list {
+            parts.push(f"{f}: {self.empty(x)}")
+        }
+        f"{t}({parts.join(", ")})"
+    }
+
+    fn fn_name(f: str) -> str {
+        if f != "main" { f } else { "start" }
+    }
+
+    fn place(mut self, w: [str], start: int, mut pre: List<(String, String)>, mut need: List<String>) -> (String, int) {
+        mut s = w[start].to_string()
+        mut i = start + 1
+        while i < w.len() && (w[i] == "." || w[i] == "[") {
+            if w[i] == "." {
+                if w[i + 1] == "pop" {
+                    need.push(s)
+                    return (f"{s}.pop().unwrap()", i + 4)
+                }
+                if w[i + 1] == "push" || w[i + 1] == "clear" {
+                    return (s, i)
+                }
+                s += f".{w[i + 1]}"
+                i += 2
+            } else if w[i + 1] == ".." {
+                s += "[..]"
+                i += 3
+            } else {
+                need.push(s)
+                if w[i + 1] == "?" {
+                    self.n += 1
+                    let idx_name = f"i{self.n}"
+                    pre.push((f"let {idx_name} = pick(mut k, {s}.len())", s))
+                    s += f"[{idx_name}]"
+                } else {
+                    s += f"[{w[i + 1]}]"
+                }
+                i += 3
+            }
+        }
+        (s, i)
+    }
+
+    fn expr(mut self, w: [str], start: int, mut pre: List<(String, String)>, mut need: List<String>) -> (String, int) {
+        let t = w[start]
+        if t == "mut" {
+            let (s, i) = self.place(w, start + 1, mut pre, mut need)
+            return (f"mut {s}", i)
+        }
+        if t.starts_with("\"") || is_digits(t) {
+            return (t.to_string(), start + 1)
+        }
+        if t == "[" {
+            mut parts = List<String>()
+            mut i = start + 1
+            while w[i] != "]" {
+                if w[i] == "," { i += 1 }
+                let (s, next_i) = self.expr(w, i, mut pre, mut need)
+                parts.push(s)
+                i = next_i
+            }
+            return (f"[{parts.join(", ")}]", i + 1)
+        }
+        if t == "fmt" {
+            let (s, i) = self.place(w, start + 2, mut pre, mut need)
+            return (f"f\"{{{s}}}\"", i + 1)
+        }
+        if start + 1 < w.len() && w[start + 1] == "{" && self.structs.contains(t) {
+            mut parts = List<String>()
+            mut i = start + 2
+            while w[i] != "}" {
+                if w[i] == "," { i += 1 }
+                let f = w[i]
+                let (s, next_i) = self.expr(w, i + 2, mut pre, mut need)
+                parts.push(f"{f}: {s}")
+                i = next_i
+            }
+            return (f"{t}({parts.join(", ")})", i + 1)
+        }
+        if start + 1 < w.len() && w[start + 1] == "(" && self.fns.contains(t) {
+            mut parts = List<String>()
+            parts.push("mut k".to_string())
+            parts.push("d + 1".to_string())
+            mut i = start + 2
+            while w[i] != ")" {
+                if w[i] == "," { i += 1 }
+                let (s, next_i) = self.expr(w, i, mut pre, mut need)
+                parts.push(s)
+                i = next_i
+            }
+            return (f"{Tr.fn_name(t)}({parts.join(", ")})", i + 1)
+        }
+        self.place(w, start, mut pre, mut need)
+    }
+
+    fn guarded(ind: str, pre: [(String, String)], need: [String], body: str, first: [String]) -> List<String> {
+        mut out = List<String>()
+        for f in first { out.push(f"{ind}{f}") }
+        mut d = 0
+        mut done = Set<str>()
+        mut left_idx = 0
+        for q in need {
+            if done.contains(q) { continue }
+            done.insert(q)
+            out.push(f"{ind}{"    ".repeat(d)}if {q}.len() > 0 {{")
+            d += 1
+            while left_idx < pre.len() && pre[left_idx].1 == q {
+                out.push(f"{ind}{"    ".repeat(d)}{pre[left_idx].0}")
+                left_idx += 1
+            }
+        }
+        while left_idx < pre.len() {
+            out.push(f"{ind}{"    ".repeat(d)}{pre[left_idx].0}")
+            left_idx += 1
+        }
+        out.push(f"{ind}{"    ".repeat(d)}{body}")
+        mut x = d - 1
+        while x >= 0 {
+            out.push(f"{ind}{"    ".repeat(x)}}}")
+            x -= 1
+        }
+        out
+    }
+
+    fn one(mut self, l: str) -> List<String> {
+        let trimmed = l.trim_start()
+        let ind = l[..(l.len() - trimmed.len())]
+        let s = l.trim().replace(" by address", "")
+        mut pre = List<(String, String)>()
+        mut need = List<String>()
+        if s.is_empty() { return [] }
+        if s == "}" || s == "} else {" || s == "break" || s == "continue" || s == "return" || s == "region {" {
+            return [l.to_string()]
+        }
+        if s == "while ? {" { return [f"{ind}while coin(mut k) {{"] }
+        if s == "if ? {" { return [f"{ind}if coin(mut k) {{"] }
+        let let_re = re("^(let|mut) (\\w+): (.*?) = (.*)$")
+        if let Some(m) = let_re.find(s) {
+            let kw = m.groups[0] ?? ""
+            let nm = m.groups[1] ?? ""
+            let ty = m.groups[2] ?? ""
+            let rhs = m.groups[3] ?? ""
+            let ws = tokenize(rhs)
+            let (e, _) = self.expr(ws, 0, mut pre, mut need)
+            if self.guard && !need.is_empty() {
+                return Tr.guarded(ind, pre, need, f"{nm} = {e}", [f"mut {nm}: {ty} = {self.empty(ty)}"])
+            }
+            mut out = List<String>()
+            for (p, _) in pre { out.push(f"{ind}{p}") }
+            out.push(f"{ind}{kw} {nm}: {ty} = {e}")
+            return out
+        }
+        let mut_re = re("^let (\\w+) = mut (.*)$")
+        if let Some(m) = mut_re.find(s) {
+            let nm = m.groups[0] ?? ""
+            let rhs = m.groups[1] ?? ""
+            let ws = tokenize(rhs)
+            let (e, _) = self.place(ws, 0, mut pre, mut need)
+            mut out = List<String>()
+            for (p, _) in pre { out.push(f"{ind}{p}") }
+            out.push(f"{ind}let {nm} = mut {e}")
+            return out
+        }
+        let for_re = re("^for (\\w+) in (mut )?(.*) \\{$")
+        if let Some(m) = for_re.find(s) {
+            let nm = m.groups[0] ?? ""
+            let mp = m.groups[1] ?? ""
+            let rhs = m.groups[2] ?? ""
+            let ws = tokenize(rhs)
+            let (e, _) = self.place(ws, 0, mut pre, mut need)
+            mut out = List<String>()
+            for (p, _) in pre { out.push(f"{ind}{p}") }
+            out.push(f"{ind}for {nm} in {mp}{e} {{")
+            return out
+        }
+        let w = tokenize(s)
+        mut body = String()
+        if w[0] == "return" {
+            let (e, _) = self.expr(w, 1, mut pre, mut need)
+            body = f"return {e}"
+        } else if w[0] == "print" {
+            let (e, _) = self.place(w, 2, mut pre, mut need)
+            body = f"print({e})"
+        } else if self.fns.contains(w[0]) {
+            let (e, _) = self.expr(w, 0, mut pre, mut need)
+            body = if !self.fns[w[0]].1.is_empty() { f"let _ = {e}" } else { e }
+        } else {
+            let (p, i) = self.place(w, 0, mut pre, mut need)
+            if i < w.len() && w[i] == "." && w[i + 1] == "push" {
+                let (e, _) = self.expr(w, i + 3, mut pre, mut need)
+                body = f"{p}.push({e})"
+            } else if i < w.len() && w[i] == "." {
+                body = f"{p}.clear()"
+            } else {
+                let (e, _) = self.expr(w, i + 1, mut pre, mut need)
+                body = f"{p} {w[i]} {e}"
+            }
+        }
+        if self.guard && !need.is_empty() {
+            return Tr.guarded(ind, pre, need, body, [])
+        }
+        mut out = List<String>()
+        for (p, _) in pre { out.push(f"{ind}{p}") }
+        out.push(f"{ind}{body}")
+        out
+    }
+
+    fn program(mut self) -> String {
+        let chance = "fn coin(mut k: int) -> bool { k = (k * 1103515245 + 12345) % 2147483648; (k / 65536) % 16 < 9 }\nfn pick(mut k: int, n: int) -> int { k = (k * 1103515245 + 12345) % 2147483648; (k / 65536) % n }\n"
+        let fn_re = re("^(?:closed )?fn (\\w+)\\((.*)\\)(?: -> (.*?))? \\{")
+        mut out = List<String>()
+        mut ret = ""
+        for l in self.lines {
+            if l.starts_with("struct ") {
+                out.push(l)
+                continue
+            }
+            if let Some(m) = fn_re.find(l) {
+                let nm = m.groups[0] ?? ""
+                let ps = m.groups[1] ?? ""
+                ret = (m.groups[2] ?? "").to_string()
+                let tail = if ps.is_empty() { "" } else { f", {ps}" }
+                let rty = if !ret.is_empty() { f" -> {ret}" } else { "" }
+                out.push(f"fn {Tr.fn_name(nm)}(mut k: int, d: int{tail}){rty} {{")
+                let er = if !ret.is_empty() { self.empty(ret) } else { "".to_string() }
+                out.push(f"    if d > 6 {{ return {er} }}")
+                continue
+            }
+            if l == "}" {
+                if !ret.is_empty() && !out.is_empty() && !out[out.len() - 1].starts_with("    return") {
+                    out.push(f"    return {self.empty(ret)}")
+                }
+                out.push("}".to_string())
+                continue
+            }
+            for x in self.one(l) { out.push(x) }
+        }
+        f"{chance}{out.join("\n")}\nfn main() {{ for i in 1..5 {{ mut k = i * 7919; start(mut k, 0) }} }}\n"
+    }
+}
+
+fn blocks(text: str) -> List<(String, String)> {
+    mut out = List<(String, String)>()
+    mut title = String()
+    mut body = List<str>()
+    mut started = false
+    for l in text.split('\n') {
+        if l.starts_with("# ") {
+            if started {
+                out.push((title, body.join("\n").trim_end().to_string()))
+            }
+            title = l[2..].to_string()
+            body = List<str>()
+            started = true
+        } else if started {
+            body.push(l)
+        }
+    }
+    if started {
+        out.push((title, body.join("\n").trim_end().to_string()))
+    }
+    out
+}
+
+fn collect_rush(dir: str, rel_prefix: str, mut out: List<str>) ! Error {
+    mut entries = fs.read_dir(dir)?
+    for e in entries {
+        let rel = f"{rel_prefix}/{e.name}"
+        if e.is_dir {
+            collect_rush(e.path, rel, mut out)?
+        } else if e.name.ends_with(".rush") {
+            out.push(rel)
+        }
+    }
+}
+
+fn run_one_mode(prog: str, args: [str], cwd: str, timeout_s: int) -> (bool, String) {
+    match proc.run(prog, args, dir: cwd, timeout: Duration.from_secs(timeout_s), check: false) {
+        Ok(r) => (r.status == 0, f"{r.stdout}{r.stderr}"),
+        Err(_) => (false, "too slow".to_string()),
+    }
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let rushc = env.get("RUSHC") ?? path.join(root, "build/rushc")
+    let interp = env.get("INTERP") ?? path.join(root, "build/interp")
+    let model = env.get("MODEL") ?? path.join(root, "build/flowmodel")
+    let rush_env = env.get("RUSH")
+    let raw = env.args()
+    mut keep = false
+    mut a = List<str>()
+    for x in raw {
+        if x == "-k" { keep = true } else { a.push(x) }
+    }
+    if a.len() < 2 {
+        eprint("usage: whole.rush tables PART/PARTS | random SEED N | files LIST [-k]")
+        exit(2)
+    }
+
+    mut progs = List<ProgItem>()
+    if a[0] == "files" {
+        let list_text = fs.read_text(a[1])?
+        for l in list_text.lines() {
+            let p = l.trim()
+            if p.is_empty() { continue }
+            let title = p.replace(f"{root}/", "")
+            progs.push(ProgItem(title: title, src: fs.read_text(p)?))
+        }
+    } else if a[0] == "tables" {
+        let rush_bin = rush_env ?? path.join(root, "build/rush")
+        let r = proc.run(rush_bin, ["run", "--allow", "env", path.join(root, "tests/flow/tables.rush"), a[1]], dir: root, check: false)?
+        let par_re = re("\\b(task|spawn|scope|join|par)\\b")
+        for (t, p) in blocks(r.stdout) {
+            if par_re.is_match(p) { continue }
+            mut tr = Tr.new(p, false)
+            progs.push(ProgItem(title: t, src: tr.program()))
+        }
+    } else if a[0] == "random" {
+        if a.len() < 3 {
+            eprint("usage: whole.rush random SEED N [-k]")
+            exit(2)
+        }
+        let seed0 = int.parse(a[1])?
+        let n = int.parse(a[2])?
+        let par_re = re("\\b(task|spawn|scope|join|par)\\b")
+        for s in seed0..(seed0 + n) {
+            let r = proc.run(model, ["show", f"{s}"], dir: root, check: false)?
+            let p = r.stdout.trim_end()
+            if par_re.is_match(p) { continue }
+            mut tr = Tr.new(p, true)
+            progs.push(ProgItem(title: f"{s}", src: tr.program()))
+        }
+    } else if a[0] == "containers" {
+        let (part_i, part_n) = match a[1].split_once("/") {
+            Some((x, y)) => (int.parse(x)?, int.parse(y)?),
+            None => (0, 1),
+        }
+        let chance = "fn coin(mut k: int) -> bool { k = (k * 1103515245 + 12345) % 2147483648; (k / 65536) % 16 < 9 }\nfn pick(mut k: int, n: int) -> int { k = (k * 1103515245 + 12345) % 2147483648; (k / 65536) % n }\n"
+        let node_decl = "struct Node { m: Map<str, List<String>>, d: Deque<String> }\nfn node() -> Node { mut n = Node(m: Map(), d: Deque()); n.m[\"a\"] = [\"ab\", \"abc\"]; n.m[\"b\"] = []; n.d.push_back(\"abcd\"); n }\n"
+        let srcs: [(str, str, str, [(str, str, str)], [(str, [str])], str)] = [
+            ("map", "Map<str, List<String>>", "fn fresh() -> Map<str, List<String>> { mut c: Map<str, List<String>> = Map(); c[\"a\"] = [\"ab\", \"abc\"]; c[\"b\"] = [\"abcd\"]; c[\"c\"] = []; c }\n",
+                [("value", "Map<str, List<String>>", "o"), ("element", "List<String>", "o[\"a\"]"), ("run", "[String]", "o[\"a\"][..]"), ("text", "str", "o[\"b\"][0][..]"), ("got", "List<String>", "o.get(\"a\").unwrap()"), ("entries", "List<(str, List<String>)>", "o.iter().to_list()")],
+                [("append", ["o[\"a\"].push(\"x\")", "o[\"a\"].push(\"y\")", "o[\"d\"] = [\"z\"]"]), ("element", ["o[\"a\"][0] += \"xy\"", "o[\"b\"][0] += \"zzz\""]), ("put", ["o[\"a\"] = [\"q\"]", "o[\"a\"][0] += \"abc\""]), ("clear", ["o.clear()", "o[\"a\"] = [\"abcd\", \"a\"]", "o[\"b\"] = [\"w\"]"]),
+                 ("remove", ["mut m = o.remove(\"a\").unwrap()", "m.push(\"x\")", "print(m)", "o[\"a\"] = [\"u\", \"v\"]"]), ("move", ["mut m = o", "m[\"a\"].push(\"x\")", "m[\"b\"][0] += \"abc\"", "print(m)", "o = fresh()"]),
+                 ("each", ["for (q, e) in mut o { e.push(q); e[0] += \"ab\" }"]), ("grow", ["for i in 0..30 { o.insert(f\"{i}\", [f\"{i}{i}\"]) }", "for i in 0..29 { o.remove(f\"{i}\") }"]), ("entry", ["o.entry(\"a\", []).push(\"x\")", "o.entry(\"n\", [\"new\"]).push(\"y\")"]), ("call", ["alter(mut o)"])],
+                "o[\"a\"].push(\"x\"); o[\"b\"][0] += \"abc\"; o[\"k\"] = [\"l\"]"),
+            ("deque", "Deque<List<String>>", "fn fresh() -> Deque<List<String>> { mut c: Deque<List<String>> = Deque(); c.push_back([\"ab\"]); c.push_back([\"abc\", \"abcd\"]); c.push_front([\"a\"]); c }\n",
+                [("value", "Deque<List<String>>", "o"), ("element", "List<String>", "o[1]"), ("run", "[String]", "o[2][..]"), ("text", "str", "o[1][0][..]"), ("front", "List<String>", "o.front().unwrap()")],
+                [("append", ["o.push_back([\"x\"])", "o.push_front([\"y\", \"z\"])", "o.push_back([\"w\"])"]), ("element", ["o[1].push(\"xy\")", "o[1][0] += \"abc\""]), ("put", ["o[1] = [\"q\"]", "o[1][0] += \"abc\""]), ("clear", ["o.clear()", "for i in 0..4 { o.push_back([f\"{i}\", \"a\"]) }"]),
+                 ("pop", ["mut m = o.pop_front().unwrap()", "m.push(\"x\")", "print(m)", "o.push_back([\"new\"])"]), ("move", ["mut m = o", "m[1].push(\"x\")", "print(m)", "o = fresh()"]), ("each", ["for e in mut o { e.push(\"x\"); e[0] += \"ab\" }"]), ("round", ["for i in 0..20 { o.push_back([f\"{i}\"]); o.pop_front() }"]), ("call", ["alter(mut o)"])],
+                "o[1].push(\"x\"); o.push_back([\"y\"]); o[0][0] += \"abc\""),
+            ("pool", "Pool<List<String>>", "fn fresh() -> Pool<List<String>> { mut c: Pool<List<String>> = Pool(); c.insert([\"ab\", \"abc\"]); c.insert([\"abcd\"]); c }\nfn at(o: Pool<List<String>>, n: int) -> Handle<List<String>> { mut i = n; for (h, _) in o { if i == 0 { return h }; i -= 1 }; panic(\"no element\") }\n",
+                [("value", "Pool<List<String>>", "o"), ("element", "List<String>", "o[at(o, 0)]"), ("run", "[String]", "o[at(o, 0)][..]"), ("text", "str", "o[at(o, 1)][0][..]")],
+                [("append", ["o.insert([\"x\"])", "o.insert([\"y\", \"z\"])", "o.insert([\"w\"])"]), ("element", ["let h = at(o, 0)", "o[h].push(\"xy\")", "o[h][0] += \"abc\""]), ("put", ["let h = at(o, 1)", "o[h] = [\"q\"]", "o[h][0] += \"abc\""]), ("remove", ["let h = at(o, 0)", "mut m = o.remove(h).unwrap()", "m.push(\"x\")", "print(m)", "o.insert([\"new\", \"n\"])"]),
+                 ("move", ["mut m = o", "let h = at(m, 0)", "m[h].push(\"x\")", "print(m)", "o = fresh()"]), ("each", ["for (_, e) in mut o { e.push(\"x\"); e[0] += \"ab\" }"]), ("call", ["alter(mut o)"])],
+                "let h = at(o, 0); o[h].push(\"x\"); o.insert([\"y\"]); o[h][0] += \"abc\""),
+            ("node", "Node", f"{node_decl}fn fresh() -> Node {{ node() }}\n",
+                [("value", "Node", "o"), ("map", "Map<str, List<String>>", "o.m"), ("deque", "Deque<String>", "o.d"), ("element", "List<String>", "o.m[\"a\"]"), ("text", "str", "o.d[0][..]")],
+                [("append", ["o.m[\"a\"].push(\"x\")", "o.d.push_back(\"y\")", "o.d.push_back(\"z\")"]), ("element", ["o.m[\"a\"][0] += \"xy\"", "o.d[0] += \"abc\""]), ("put", ["o.m = Map()", "o.m[\"a\"] = [\"q\", \"r\"]", "o.d = Deque()", "o.d.push_back(\"s\")"]), ("move", ["mut m = o", "m.m[\"a\"].push(\"x\")", "m.d[0] += \"abc\"", "print(m)", "o = fresh()"]),
+                 ("part", ["mut m = o.m", "m[\"a\"].push(\"x\")", "print(m)", "o.m = Map()", "o.m[\"a\"] = [\"t\"]"]), ("call", ["alter(mut o)"])],
+                "o.m[\"a\"].push(\"x\"); o.d[0] += \"abc\"; o.m[\"k\"] = [\"l\"]"),
+            ("nodes", "List<Node>", f"{node_decl}fn fresh() -> List<Node> {{ [node(), node()] }}\n",
+                [("value", "List<Node>", "o"), ("element", "Node", "o[0]"), ("map", "Map<str, List<String>>", "o[0].m"), ("inner", "List<String>", "o[1].m[\"a\"]"), ("run", "[Node]", "o[..]")],
+                [("append", ["o.push(node())", "o[0].m[\"a\"].push(\"x\")"]), ("element", ["o[0].m[\"a\"][0] += \"xy\"", "o[1].d[0] += \"abc\""]), ("put", ["o[0] = node()", "o[0].d.push_back(\"s\")"]), ("pop", ["mut m = o.pop().unwrap()", "m.m[\"a\"].push(\"x\")", "print(m)", "o.push(node())"]), ("move", ["mut m = o", "m[0].m[\"a\"].push(\"x\")", "print(m)", "o = fresh()"]),
+                 ("each", ["for e in mut o { e.m[\"a\"].push(\"x\"); e.d[0] += \"ab\" }"]), ("call", ["alter(mut o)"])],
+                "o[0].m[\"a\"].push(\"x\"); o[1].d[0] += \"abc\"; o.push(node())"),
+        ]
+        mut c_idx = 0
+        for (k, t, fdecl, views, changes, alter) in srcs {
+            for (vn, vt, mk) in views {
+                let empty_v = match vt {
+                    "str" => "\"\"".to_string(),
+                    "Node" => "node()".to_string(),
+                    "Map<str, List<String>>" => "Map()".to_string(),
+                    "Deque<String>" => "Deque()".to_string(),
+                    _ => if vt.starts_with("[") || vt.starts_with("List") {
+                        "[]".to_string()
+                    } else {
+                        let base = match vt.split_once("<") {
+                            Some((lhs, _)) => lhs,
+                            None => vt,
+                        }
+                        f"{base}()"
+                    },
+                }
+                for (cn, ch) in changes {
+                    let alt_fn = if cn == "call" { f"fn alter(mut o: {t}) {{ {alter} }}\n" } else { "".to_string() }
+                    let ch_ind = ch.map(|l| f"    {l}").join("\n")
+                    let ch_ind2 = ch.map(|l| f"        {l}").join("\n")
+                    let ch_plain = ch.join("\n    ")
+                    let surrounds: [(str, String, String)] = [
+                        ("straight", "".to_string(), f"    mut o: {t} = fresh()\n    let v: {vt} = {mk}\n    {ch_plain}\n    print(v)\n    print(o)\n"),
+                        ("before", "".to_string(), f"    mut o: {t} = fresh()\n    let v: {vt} = {mk}\n    print(v)\n    {ch_plain}\n    print(o)\n"),
+                        ("branch", "".to_string(), f"    mut o: {t} = fresh()\n    let v: {vt} = {mk}\n    if coin(mut k) {{\n{ch_ind}\n    }}\n    print(v)\n    print(o)\n"),
+                        ("one path", "".to_string(), f"    mut o: {t} = fresh()\n    mut v: {vt} = {empty_v}\n    if coin(mut k) {{\n        v = {mk}\n    }}\n    {ch_plain}\n    print(v)\n    print(o)\n"),
+                        ("rounds", "".to_string(), f"    mut o: {t} = fresh()\n    mut v: {vt} = {empty_v}\n    while coin(mut k) {{\n        print(v)\n        v = {mk}\n{ch_ind}\n    }}\n    print(v)\n    print(o)\n"),
+                        ("around", "".to_string(), f"    mut o: {t} = fresh()\n    let v: {vt} = {mk}\n    while coin(mut k) {{\n{ch_ind}\n        print(v)\n    }}\n    print(v)\n    print(o)\n"),
+                        ("exits", "".to_string(), f"    mut o: {t} = fresh()\n    mut v: {vt} = {empty_v}\n    while coin(mut k) {{\n        v = {mk}\n        if coin(mut k) {{\n{ch_ind2}\n            break\n        }}\n        print(v)\n        if coin(mut k) {{\n            continue\n        }}\n{ch_ind}\n    }}\n    print(v)\n    print(o)\n"),
+                        ("returns", f"fn go(mut k: int, mut o: {t}) -> {vt} {{\n    let v: {vt} = {mk}\n{ch_ind}\n    if coin(mut k) {{\n        return v\n    }}\n{ch_ind}\n    return v\n}}\n",
+                            f"    mut o: {t} = fresh()\n    let v: {vt} = go(mut k, mut o)\n    {ch_plain}\n    print(v)\n    print(o)\n"),
+                        ("leaves", f"fn go(mut k: int) -> {vt} {{\n    mut o: {t} = fresh()\n    let v: {vt} = {mk}\n{ch_ind}\n    return v\n}}\n",
+                            f"    mut l: List<{vt}> = []\n    while coin(mut k) {{\n        l.push(go(mut k))\n    }}\n    print(l)\n"),
+                        ("inside", f"fn go(mut k: int, mut o: {t}, v: {vt}) {{\n{ch_ind}\n    print(v)\n}}\n",
+                            f"    mut o: {t} = fresh()\n    let v: {vt} = {mk}\n    go(mut k, mut o, v)\n    print(v)\n    go(mut k, mut o, {mk})\n    print(v)\n    print(o)\n"),
+                        ("closure", f"struct C {{ v: {vt}, n: int }}\nfn go(mut k: int, c: C) {{\n    print(c.v)\n}}\n",
+                            f"    mut o: {t} = fresh()\n    let c: C = C(v: {mk}, n: 1)\n    {ch_plain}\n    go(mut k, c)\n    {ch_plain}\n    go(mut k, c)\n    print(o)\n"),
+                        ("stored", "".to_string(), f"    mut o: {t} = fresh()\n    mut l: List<{vt}> = []\n    while coin(mut k) {{\n        l.push({mk})\n{ch_ind}\n    }}\n    print(l)\n    print(o)\n"),
+                        ("ends", "".to_string(), f"    mut v: {vt} = {empty_v}\n    while coin(mut k) {{\n        mut o: {t} = fresh()\n        v = {mk}\n{ch_ind}\n    }}\n    print(v)\n"),
+                        ("region", "".to_string(), f"    mut v: {vt} = {empty_v}\n    region {{\n        mut o: {t} = fresh()\n        v = {mk}\n{ch_ind}\n    }}\n    print(v)\n"),
+                    ]
+                    for (xn, gf, mb) in surrounds {
+                        if c_idx % part_n == part_i {
+                            let src = f"{chance}{fdecl}{alt_fn}{gf}fn start(mut k: int) {{\n{mb}}}\nfn main() {{ for i in 1..5 {{ mut k = i * 7919; start(mut k) }} }}\n"
+                            progs.push(ProgItem(title: f"{k}, {vn}, {cn}, {xn}", src: src))
+                        }
+                        c_idx += 1
+                    }
+                }
+            }
+        }
+    } else {
+        eprint(f"whole.rush: unknown mode '{a[0]}'")
+        exit(2)
+    }
+
+    let tmp = fs.temp_dir()?
+    copy_tree(path.join(root, "std/core"), path.join(tmp, "std/core"))?
+    mut lib = List<str>()
+    collect_rush(path.join(tmp, "std/core"), "std/core", mut lib)?
+    lib.sort()
+    let keep_dir = path.join(root, "build/whole")
+    if keep {
+        if fs.exists(keep_dir) { fs.remove(keep_dir, all: true)? }
+        fs.create_dir(keep_dir)?
+    }
+
+    mut counts = Map<str, int>()
+    mut why = Map<str, int>()
+    mut shown = 0
+    for (i, item) in progs.enumerate() {
+        let fbase = path.join(tmp, f"p{i}")
+        let rush_f = f"{fbase}.rush"
+        let rir_f = f"{fbase}.rir"
+        fs.write_text(rush_f, item.src)?
+
+        mut ok_c = false
+        mut out_c = String()
+        mut compiled_c = true
+        mut args_c = List<str>()
+        args_c.push("-c")
+        for l in lib { args_c.push(l) }
+        args_c.push(rush_f)
+        let rc_c = proc.run(rushc, args_c, dir: tmp, check: false)?
+        if rc_c.status != 0 {
+            compiled_c = false
+            out_c = rc_c.stderr
+        } else {
+            fs.write_text(rir_f, rc_c.stdout)?
+            let (_, o) = run_one_mode(interp, ["run", rir_f, "--strict"], tmp, 60)
+            ok_c = o.contains("= 0")
+            out_c = o
+        }
+
+        mut ok_m = false
+        mut out_m = String()
+        mut compiled_m = true
+        mut args_m = List<str>()
+        args_m.push("-m")
+        for l in lib { args_m.push(l) }
+        args_m.push(rush_f)
+        let rc_m = proc.run(rushc, args_m, dir: tmp, check: false)?
+        if rc_m.status != 0 {
+            compiled_m = false
+            out_m = rc_m.stderr
+        } else {
+            fs.write_text(rir_f, rc_m.stdout)?
+            let (_, o) = run_one_mode(interp, ["run", rir_f, "--strict"], tmp, 60)
+            ok_m = o.contains("= 0")
+            out_m = o
+        }
+
+        if let Some(rb) = rush_env {
+            if compiled_c || a[0] == "files" {
+                let bin_f = f"{fbase}.bin"
+                let r1 = proc.run("env", ["RUSH_MEMORY_MB=512", rb, "build", "--copies", rush_f, "-o", bin_f], dir: tmp, timeout: Duration.from_secs(60), check: false)?
+                let r2 = proc.run("env", ["RUSH_MEMORY_MB=512", rb, "build", "-m", rush_f, "-o", bin_f], dir: tmp, timeout: Duration.from_secs(60), check: false)?
+                let nkind = if r1.status != 0 || r2.status != 0 {
+                    if r1.status != 0 && r2.status != 0 { "not built" } else { "BUILT DIFFERENTLY" }
+                } else {
+                    "native same"
+                }
+                counts.entry(nkind, 0) += 1
+                if nkind == "not built" {
+                    let first_l = r1.stderr.split('\n').next() ?? ""
+                    let cut = if first_l.len() > 110 { first_l[..110] } else { first_l }
+                    why.entry(cut.to_string(), 0) += 1
+                }
+                if fs.exists(bin_f) { fs.remove(bin_f)? }
+            }
+        }
+
+        if fs.exists(rush_f) { fs.remove(rush_f)? }
+        if fs.exists(rir_f) { fs.remove(rir_f)? }
+
+        if !compiled_c && !compiled_m {
+            counts.entry("not compiled", 0) += 1
+            let first_l = out_c.split('\n').next() ?? ""
+            let cut = if first_l.len() > 110 { first_l[..110] } else { first_l }
+            why.entry(cut.to_string(), 0) += 1
+            continue
+        }
+        let k = if !compiled_c || !compiled_m || out_c != out_m {
+            "DIFFERENT"
+        } else if ok_c {
+            "same"
+        } else {
+            "same, ends early"
+        }
+        counts.entry(k, 0) += 1
+        if k == "DIFFERENT" {
+            shown += 1
+            if shown <= 12 {
+                print(f"{item.title}: DIFFERENT")
+                let c_tail = if out_c.len() > 160 { out_c[(out_c.len() - 160)..] } else { out_c }
+                let m_head = if out_m.len() > 200 { out_m[..200] } else { out_m }
+                print(f"   -c {c_tail}")
+                print(f"   -m {m_head}")
+            }
+            if keep {
+                let safe = re("\\W+").replace_all(item.title, "_")
+                fs.write_text(path.join(keep_dir, f"{safe}.rush"), f"// {item.title}\n{item.src}")?
+            }
+        }
+    }
+    mut summary = List<String>()
+    for k in counts.keys().sorted() {
+        summary.push(f"{counts[k]} {k}")
+    }
+    print(f"whole programs: {summary.join(", ")}")
+    mut bad = false
+    for k in counts.keys() {
+        if k == "DIFFERENT" || k == "BUILT DIFFERENTLY" || k == "NATIVE DIFFERENT" || k == "NATIVE NOT AS INTERPRETED" {
+            bad = true
+        }
+    }
+    if bad || (counts.get("same") ?? 0) == 0 { exit(1) }
+}

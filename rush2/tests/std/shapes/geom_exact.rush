@@ -1,0 +1,322 @@
+//! geom_exact.rush [-v] COMMAND...
+//! Compares std/geom.rush with f64/exact reference arithmetic. Random f32 numbers go through a generated Rush program,
+//! its answers come back as u32 bit patterns, and error is checked in units of 2^-24 of the scale.
+
+fn f32r(x: f64) -> f64 { f64(f32(x)) }
+fn bits32(x: f64) -> u32 { u32.from_bits(f32(x)) }
+fn num(x: f64) -> String { f"f32.from_bits({bits32(x)})" }
+
+fn rand_v(mut rng: Rng, n: int, k: f64) -> List<f64> {
+    mut out: List<f64> = []
+    for _ in 0..n { out.push(f32r((rng.f64() * 2.0 - 1.0) * k)) }
+    out
+}
+
+fn rand_unit(mut rng: Rng, n: int) -> List<f64> {
+    loop {
+        mut a: List<f64> = []
+        mut s = 0.0
+        for _ in 0..n {
+            let x = rng.normal()
+            a.push(x)
+            s += x * x
+        }
+        let d = s.sqrt()
+        if d > 0.1 { return a.map(|x| f32r(x / d)).collect() }
+    }
+}
+
+fn vec_expr(a: [f64]) -> String {
+    let t = match a.len() { 2 => "Vec2", 3 => "Vec3", _ => "Vec4" }
+    f"{t}({a.map(num).join(\", \")})"
+}
+fn quat_expr(q: [f64]) -> String { f"Quat({q.map(num).join(\", \")})" }
+fn mat_expr(t: str, cols: [[f64]]) -> String { f"{t}({cols.map(vec_expr).join(\", \")})" }
+
+fn dot(a: [f64], b: [f64]) -> f64 {
+    mut s = 0.0
+    for i in 0..a.len() { s += a[i] * b[i] }
+    s
+}
+fn size_dot(a: [f64], b: [f64]) -> f64 {
+    mut s = 0.0
+    for i in 0..a.len() { s += (a[i] * b[i]).abs() }
+    s
+}
+fn cross(a: [f64], b: [f64]) -> [f64] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn length(a: [f64]) -> f64 { dot(a, a).sqrt() }
+fn mulmv(m: [[f64]], a: [f64]) -> List<f64> {
+    let rows = m[0].len()
+    mut out: List<f64> = []
+    for i in 0..rows {
+        mut s = 0.0
+        for j in 0..m.len() { s += m[j][i] * a[j] }
+        out.push(s)
+    }
+    out
+}
+fn mulqq(a: [f64], b: [f64]) -> [f64] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] + a[1] * b[3] + a[2] * b[0] - a[0] * b[2],
+        a[3] * b[2] + a[2] * b[3] + a[0] * b[1] - a[1] * b[0],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+fn turn(q: [f64], a: [f64]) -> [f64] {
+    let r = mulqq(mulqq(q, [a[0], a[1], a[2], 0.0]), [-q[0], -q[1], -q[2], q[3]])
+    [r[0], r[1], r[2]]
+}
+fn axis_q(a: [f64], t: f64) -> [f64] {
+    let n = length(a)
+    let s = (t / 2.0).sin()
+    [a[0] / n * s, a[1] / n * s, a[2] / n * s, (t / 2.0).cos()]
+}
+fn det3(m: [[f64]]) -> f64 { dot(m[0], cross(m[1], m[2])) }
+
+fn invert_cols(m: [[f64]]) -> List<List<f64>> {
+    let n = m.len()
+    mut a: List<List<f64>> = []
+    for i in 0..n {
+        mut row: List<f64> = []
+        for j in 0..n { row.push(m[j][i]) }
+        for j in 0..n { row.push(if i == j { 1.0 } else { 0.0 }) }
+        a.push(row)
+    }
+    for c in 0..n {
+        mut p = c
+        for r in c + 1..n {
+            if a[r][c].abs() > a[p][c].abs() { p = r }
+        }
+        let tmp = a[c]
+        a[c] = a[p]
+        a[p] = tmp
+        let piv = a[c][c]
+        for j in 0..2 * n { a[c][j] /= piv }
+        for r in 0..n {
+            if r != c {
+                let f = a[r][c]
+                for j in 0..2 * n { a[r][j] -= f * a[c][j] }
+            }
+        }
+    }
+    mut out: List<List<f64>> = []
+    for j in 0..n {
+        mut col: List<f64> = []
+        for i in 0..n { col.push(a[i][n + j]) }
+        out.push(col)
+    }
+    out
+}
+
+fn flat_cols(cols: [[f64]]) -> List<f64> {
+    mut out: List<f64> = []
+    for c in cols {
+        for x in c { out.push(x) }
+    }
+    out
+}
+
+struct Case { name: String, expr: String, want: List<f64>, scale: List<f64>, bound: f64 }
+
+fn main() ! Error {
+    mut verbose = false
+    mut cmd: List<str> = []
+    for a in env.args() {
+        if a == "-v" { verbose = true } else { cmd.push(a) }
+    }
+    if cmd.is_empty() {
+        eprint("usage: geom_exact.rush [-v] COMMAND...")
+        exit(2)
+    }
+    mut rng = Rng(seed: 7)
+    mut cases: List<Case> = []
+    let push_case = |name: str, expr: str, want: [f64], scale: [f64], bound: f64| {
+        cases.push(Case(name: String.from(name), expr: String.from(expr), want: List.from(want), scale: List.from(scale), bound: bound))
+    }
+
+    for _ in 0..24 {
+        let k = (10.0).pow(rng.f64() * 6.0 - 3.0)
+        let a = rand_v(mut rng, 3, k)
+        let b = rand_v(mut rng, 3, k)
+        let c = rand_v(mut rng, 3, 1.0)
+        let t = f32r(rng.f64())
+        for n in [2, 3, 4] {
+            let p = rand_v(mut rng, n, k)
+            let q = rand_v(mut rng, n, k)
+            let pe = vec_expr(p)
+            let qe = vec_expr(q)
+            push_case("dot", f"[{pe}.dot({qe})]", [dot(p, q)], [size_dot(p, q)], 3.0)
+            let lp = length(p)
+            push_case("length", f"[{pe}.length()]", [lp], [lp], 3.0)
+            mut d: List<f64> = []
+            for j in 0..n { d.push(q[j] - p[j]) }
+            let ld = length(d)
+            push_case("distance", f"[{pe}.distance({qe})]", [ld], [ld], 5.0)
+            push_case("normalize", f"parts{n}({pe}.normalize())", p.map(|x| x / lp).collect(), [1.0; n], 2.0)
+            mut lr: List<f64> = []
+            mut ls: List<f64> = []
+            for j in 0..n {
+                lr.push(p[j] + (q[j] - p[j]) * t)
+                ls.push(p[j].abs() + q[j].abs())
+            }
+            push_case("lerp", f"parts{n}({pe}.lerp({qe}, {num(t)}))", lr, ls, 3.0)
+            let u = rand_unit(mut rng, n)
+            let dp = dot(p, u)
+            mut rf: List<f64> = []
+            for j in 0..n { rf.push(p[j] - 2.0 * dp * u[j]) }
+            push_case("reflect", f"parts{n}({pe}.reflect({vec_expr(u)}))", rf, [lp; n], 8.0)
+            let cc = (dot(p, q) / lp / length(q)).clamp(-1.0, 1.0)
+            push_case("angle_between", f"[{pe}.angle_between({qe})]", [cc.acos()], [1.0], 8.0)
+            push_case("any_orthogonal", f"[{pe}.any_orthogonal().dot({pe}), {pe}.any_orthogonal().length()]", [0.0, 1.0], [lp, 1.0], 4.0)
+            mut op: List<f64> = []
+            mut os: List<f64> = []
+            for j in 0..n {
+                let term = (p[j] + q[j]) * p[j] / q[j]
+                op.push(term - q[j])
+                os.push(term.abs() + q[j].abs())
+            }
+            push_case("operators", f"parts{n}(({pe} + {qe}) * {pe} / {qe} - {qe})", op, os, 4.0)
+        }
+        push_case("cross", f"parts3({vec_expr(a)}.cross({vec_expr(b)}))", cross(a, b), [
+            (a[1] * b[2]).abs() + (a[2] * b[1]).abs(),
+            (a[2] * b[0]).abs() + (a[0] * b[2]).abs(),
+            (a[0] * b[1]).abs() + (a[1] * b[0]).abs(),
+        ], 2.0)
+        let q = rand_unit(mut rng, 4)
+        let r = rand_unit(mut rng, 4)
+        let w = f32r((rng.f64() * 2.0 - 1.0) * 3.0)
+        push_case("quat * vec", f"parts3({quat_expr(q)} * {vec_expr(a)})", turn(q, a), [length(a); 3], 10.0)
+        push_case("quat * quat", f"partsq({quat_expr(q)} * {quat_expr(r)})", mulqq(q, r), [1.0; 4], 5.0)
+        let mcols: List<List<f64>> = [List.from(turn(q, [1.0, 0.0, 0.0])), List.from(turn(q, [0.0, 1.0, 0.0])), List.from(turn(q, [0.0, 0.0, 1.0]))]
+        push_case("to_mat3", f"partsm({quat_expr(q)}.to_mat3())", flat_cols(mcols), [1.0; 9], 6.0)
+        push_case("from_axis_angle", f"partsq(Quat.from_axis_angle({vec_expr(a)}, {num(w)}))", axis_q(a, w), [1.0; 4], 4.0)
+        let yaw = f32r((rng.f64() * 2.0 - 1.0) * 3.0)
+        let pit = f32r((rng.f64() * 2.0 - 1.0) * 3.0)
+        let rol = f32r((rng.f64() * 2.0 - 1.0) * 3.0)
+        let eu = mulqq(mulqq(axis_q([0.0, 1.0, 0.0], yaw), axis_q([1.0, 0.0, 0.0], pit)), axis_q([0.0, 0.0, 1.0], rol))
+        push_case("from_euler", f"partsq(Quat.from_euler(yaw: {num(yaw)}, pitch: {num(pit)}, roll: {num(rol)}))", eu, [1.0; 4], 8.0)
+        let lb = length(b)
+        push_case("from_rotation_arc", f"parts3(Quat.from_rotation_arc({vec_expr(a)}, {vec_expr(b)}) * {vec_expr(a)}.normalize())", b.map(|x| x / lb).collect(), [1.0; 3], 12.0)
+        let sqr = dot(q, r)
+        let r2 = if sqr >= 0.0 { r } else { r.map(|x| -x).collect() }
+        let an = sqr.abs().min(1.0).acos()
+        let sa = an.sin()
+        if sa > 1.0e-5 {
+            mut sl: List<f64> = []
+            for j in 0..4 { sl.push((((1.0 - t) * an).sin() * q[j] + (t * an).sin() * r2[j]) / sa) }
+            let lsl = length(sl)
+            push_case("slerp", f"partsq({quat_expr(q)}.slerp({quat_expr(r)}, {num(t)}))", sl.map(|x| x / lsl).collect(), [1.0; 4], 10.0)
+        }
+        let ql = length(q[0..3])
+        if ql > 1.0e-4 {
+            let sg = if q[3] >= 0.0 { 1.0 } else { -1.0 }
+            let ax = [sg * q[0] / ql, sg * q[1] / ql, sg * q[2] / ql, 2.0 * ql.atan2(q[3].abs())]
+            push_case("to_axis_angle", f"axis_angle({quat_expr(q)})", ax, [1.0 / ql, 1.0 / ql, 1.0 / ql, 1.0], 5.0)
+        }
+        let m3: List<List<f64>> = [rand_v(mut rng, 3, 2.0), rand_v(mut rng, 3, 2.0), rand_v(mut rng, 3, 2.0)]
+        if det3(m3).abs() > 0.5 {
+            let inv = invert_cols(m3)
+            mut big = 0.0
+            for col in inv { for x in col { big = big.max(x.abs()) } }
+            let maxc = length(m3[0]).max(length(m3[1])).max(length(m3[2]))
+            let cond = 1.0 + big * maxc
+            push_case("Mat3.inverse", f"partsm({mat_expr(\"Mat3\", m3)}.inverse().unwrap())", flat_cols(inv), [big; 9], 8.0 * cond)
+            push_case("Mat3.determinant", f"[{mat_expr(\"Mat3\", m3)}.determinant()]", [det3(m3)], [length(m3[0]) * length(m3[1]) * length(m3[2])], 4.0)
+            let ae = mat_expr("Affine3", [m3[0], m3[1], m3[2], c])
+            let ma = mulmv(m3, a)
+            mut tp: List<f64> = []
+            mut ts: List<f64> = []
+            for i in 0..3 {
+                tp.push(ma[i] + c[i])
+                ts.push((m3[0][i] * a[0]).abs() + (m3[1][i] * a[1]).abs() + (m3[2][i] * a[2]).abs() + c[i].abs())
+            }
+            push_case("Affine3.transform_point", f"parts3({ae}.transform_point({vec_expr(a)}))", tp, ts, 4.0)
+            let ac = [a[0] - c[0], a[1] - c[1], a[2] - c[2]]
+            push_case("Affine3.inverse", f"parts3({ae}.inverse().unwrap().transform_point({vec_expr(a)}))", mulmv(inv, ac), [big * (length(a) + length(c)) * 2.0; 3], 12.0 * cond)
+        }
+        let m4: List<List<f64>> = [rand_v(mut rng, 4, 2.0), rand_v(mut rng, 4, 2.0), rand_v(mut rng, 4, 2.0), rand_v(mut rng, 4, 2.0)]
+        push_case("Mat4 * Vec4", f"parts4({mat_expr(\"Mat4\", m4)} * {vec_expr(m4[1])})", mulmv(m4, m4[1]), [16.0; 4], 3.0)
+        let lo = rand_v(mut rng, 3, 2.0)
+        let hi = lo.map(|x| f32r(x + rng.f64() * 2.9 + 0.1)).collect()
+        let og = rand_v(mut rng, 3, 6.0)
+        let to = [lo[0] + rng.f64() * (hi[0] - lo[0]), lo[1] + rng.f64() * (hi[1] - lo[1]), lo[2] + rng.f64() * (hi[2] - lo[2])]
+        let di = [f32r(to[0] - og[0]), f32r(to[1] - og[1]), f32r(to[2] - og[2])]
+        mut tnear = 0.0
+        mut tfar = 1.0e30
+        for i in 0..3 {
+            let t0 = (lo[i] - og[i]) / di[i]
+            let t1 = (hi[i] - og[i]) / di[i]
+            tnear = tnear.max(t0.min(t1))
+            tfar = tfar.min(t0.max(t1))
+        }
+        if tfar - tnear > 0.001 {
+            push_case("Aabb.intersect_ray", f"pair(Aabb({vec_expr(lo)}, {vec_expr(hi)}).intersect_ray(Ray({vec_expr(og)}, {vec_expr(di)})).unwrap())", [tnear, tfar], [tnear + 0.01, tfar + 0.01], 6.0)
+        }
+    }
+    mut degs: List<f64> = []
+    mut d = -720
+    while d <= 720 { degs.push(f32r(f64(d))); d += 7 }
+    for x in [90.0, 180.0, 360.0, 45.0, 30.0, 60.0] { degs.push(x) }
+    for _ in 0..60 { degs.push(f32r((rng.f64() * 2.0 - 1.0) * 1000.0)) }
+    for dv in degs {
+        let want = dv * 3.141592653589793 / 180.0
+        push_case("radians", f"[geom.radians({num(dv)})]", [want], [want.abs()], 1.0001)
+    }
+
+    mut prog = """fn parts2(v: Vec2) -> List<f32> { [v.x, v.y] }
+fn parts3(v: Vec3) -> List<f32> { [v.x, v.y, v.z] }
+fn parts4(v: Vec4) -> List<f32> { [v.x, v.y, v.z, v.w] }
+fn partsq(v: Quat) -> List<f32> { [v.x, v.y, v.z, v.w] }
+fn partsm(m: Mat3) -> List<f32> { [m.x.x, m.x.y, m.x.z, m.y.x, m.y.y, m.y.z, m.z.x, m.z.y, m.z.z] }
+fn axis_angle(q: Quat) -> List<f32> { let (v, a) = q.to_axis_angle(); [v.x, v.y, v.z, a] }
+fn pair(p: (f32, f32)) -> List<f32> { [p.0, p.1] }
+fn show(xs: List<f32>) { print(xs.map(|x| f"{u32.from_bits(x)}").join(" ")) }
+fn main() {
+"""
+    for c in cases { prog += f"    show({c.expr})\n" }
+    prog += "}\n"
+
+    let tmp = path.join(fs.temp_dir()?, f"rush_geom_exact_{time.now().unix()}.rush")
+    fs.write_text(tmp, prog)?
+    mut args: List<str> = []
+    for a in cmd[1..] { args.push(a) }
+    args.push(tmp)
+    let r = proc.run(cmd[0], args, timeout: Duration.from_secs(100), check: false)?
+    let _ = fs.remove(tmp)
+    mut lines: List<String> = []
+    for l in r.stdout.split('\n') {
+        if !l.is_empty() && l.byte_at(0) >= '0' && l.byte_at(0) <= '9' { lines.push(String.from(l)) }
+    }
+    if lines.len() != cases.len() {
+        print(f"geom: {lines.len()} of {cases.len()} results: {r.stderr}")
+        exit(1)
+    }
+    mut worst = Map<str, f64>()
+    mut failed = 0
+    for i in 0..cases.len() {
+        let c = cases[i]
+        let toks: List<str> = lines[i].split_whitespace().collect()
+        mut err = 0.0
+        for j in 0..c.want.len() {
+            let g = f64(f32.from_bits(u32.parse(toks[j])?))
+            let sc = c.scale[j].max(1.0e-30)
+            err = err.max((g - c.want[j]).abs() / sc)
+        }
+        err *= 16777216.0
+        if !(err <= c.bound) {
+            failed += 1
+            if failed < 9 { print(f"{c.name}: {c.expr} err {err:.1} units, allowed {c.bound:.1}") }
+        }
+        let ratio = err / c.bound
+        let prev = worst.get(c.name) ?? 0.0
+        worst[c.name] = prev.max(ratio)
+    }
+    if verbose {
+        for (k, x) in worst { print(f"{k:<28} {x:.2} of the bound") }
+    }
+    print(f"geom: {cases.len()} results of {worst.len()} functions against exact arithmetic, {failed} wrong")
+    if failed > 0 { exit(1) }
+}

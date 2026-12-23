@@ -1,0 +1,466 @@
+//! rings.rush COUNT [SEED] [--tool 'COMMAND'] [--write DIR] [-v]
+//! Random loops that add to 32 lanes in memory, as RIR.
+
+struct Prog {
+    text: String,
+    kind: String,
+    odd: str,
+}
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_dir(path.join(d, "build")) && fs.is_dir(path.join(d, "tests/lanes")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn ri(mut rng: Rng, lo: int, hi: int) -> int {
+    lo + int(rng.u64() % u64(hi - lo))
+}
+
+fn uniform(mut rng: Rng, lo: f64, hi: f64) -> f64 {
+    lo + (hi - lo) * rng.f64()
+}
+
+fn push_le32(mut out: List<u8>, v: u32) {
+    out.push(u8(v & 0xff))
+    out.push(u8((v >> 8) & 0xff))
+    out.push(u8((v >> 16) & 0xff))
+    out.push(u8((v >> 24) & 0xff))
+}
+
+fn push_le64(mut out: List<u8>, v: u64) {
+    for s in 0..8 {
+        out.push(u8((v >> (s * 8)) & 0xff))
+    }
+}
+
+fn to_hex_bytes(bs: [u8]) -> String {
+    let digits = "0123456789abcdef"
+    mut out = String()
+    for b in bs {
+        let hi = int((b >> 4) & 0xf)
+        let lo = int(b & 0xf)
+        out.push(char(digits.byte_at(hi)))
+        out.push(char(digits.byte_at(lo)))
+    }
+    out
+}
+
+fn floats_hex(ty: str, xs: [f64]) -> String {
+    mut bs = List<u8>()
+    for x in xs {
+        if ty == "f32" {
+            push_le32(mut bs, u32.from_bits(f32(x)))
+        } else {
+            push_le64(mut bs, u64.from_bits(x))
+        }
+    }
+    to_hex_bytes(bs)
+}
+
+fn i64_hex(x: int) -> String {
+    mut bs = List<u8>()
+    push_le64(mut bs, u64.from_bits(x))
+    to_hex_bytes(bs)
+}
+
+fn pack_ints_hex(code: str, xs: [int]) -> String {
+    mut bs = List<u8>()
+    for x in xs {
+        if code == "u8" {
+            bs.push(u8(x & 0xff))
+        } else if code == "i32" {
+            push_le32(mut bs, u32.wrapping(x))
+        } else {
+            push_le64(mut bs, u64.from_bits(x))
+        }
+    }
+    to_hex_bytes(bs)
+}
+
+fn gen_float_prog(mut rng: Rng, odd: str) -> Prog {
+    let ty = if ri(mut rng, 0, 2) == 0 { "f32" } else { "f64" }
+    let size = if ty == "f32" { 4 } else { 8 }
+    let w = 8 * size
+    let forms: [str] = ["fadd", "fadd2", "fsub", "fmul", "fma", "fnma"]
+    let form = forms[ri(mut rng, 0, forms.len())]
+    let guards: [str] = ["", "", "less", "index"]
+    let guard = guards[ri(mut rng, 0, guards.len())]
+    let checks = rng.f64() < 0.4
+    let parts = rng.f64() < 0.4
+    let also = rng.f64() < 0.3
+    let n_pick = ri(mut rng, 0, 3)
+    let n = if n_pick == 0 { ri(mut rng, 0, 70) } else if n_pick == 1 { ri(mut rng, 0, 700) } else { 32 * ri(mut rng, 1, 9) }
+    let starts: [int] = [0, 0, 32, 64]
+    let start = if odd != "skew" { starts[ri(mut rng, 0, starts.len())] } else { ri(mut rng, 1, 32) }
+    let mask = if odd != "mask" { 31 } else { 15 }
+
+    mut a = List<f64>()
+    mut b = List<f64>()
+    let len = n.max(1)
+    for _ in 0..(len * 2) {
+        let v = if rng.f64() < 0.02 {
+            let sp = ri(mut rng, 0, 4)
+            if sp == 0 { f64.INFINITY } else if sp == 1 { -0.0 } else if sp == 2 { 0.0 } else if ty == "f32" { 1e-40 } else { 5e-324 }
+        } else if form == "fmul" {
+            uniform(mut rng, -1.5, 1.5)
+        } else {
+            uniform(mut rng, -1.0, 1.0) * 10.0.pow(f64(ri(mut rng, -6, 7)))
+        }
+        if a.len() < len { a.push(v) } else { b.push(v) }
+    }
+
+    let init_bits = if ty == "f32" {
+        u64(u32.from_bits(f32(if form == "fmul" { 1.0 } else { -0.0 })))
+    } else {
+        u64.from_bits(if form == "fmul" { 1.0 } else { -0.0 })
+    }
+
+    mut o = List<String>()
+    o.push(f"data @a align 16 x\"{floats_hex(ty, a)}\"")
+    o.push(f"data @b align 16 x\"{floats_hex(ty, b)}\"")
+    o.push("data @known align 8 rw zero 8")
+    o.push(f"data @many align 8 rw x\"{i64_hex(n)}\"")
+    o.push("func @sum(i64, i64, i64, i64) -> (i64) noinline {")
+    o.push("b0:")
+    o.push("  %0 = param.i64 0")
+    o.push("  %1 = param.i64 1")
+    o.push("  %2 = param.i64 2")
+    o.push("  %3 = param.i64 3")
+    o.push(f"  %4 = slot.i64 {32 * size} align 16")
+    o.push(f"  %5 = const.{ty} {init_bits}")
+    for i in 0..32 {
+        o.push(f"  store.{ty} %5, %4[+{i * size}]")
+    }
+    if odd == "escape" {
+        o.push("  %7 = addr.i64 @known")
+        o.push("  store.i64 %4, %7[+0]")
+    }
+    if parts {
+        o.push("  %6 = icmp.lt.i64 0, %2")
+        o.push("  br %6, b20, b9")
+        o.push("b20:")
+        o.push("  %60 = phi.i64 [b0 0] [b5 %40]")
+        o.push("  %61 = phi.i64 [b0 0] [b5 %42]")
+        o.push("  %62 = sub.i64 %2, %60")
+        o.push("  %63 = smin.i64 %62, 64")
+        o.push("  %64 = add.i64 %60, %63")
+        o.push("  jmp b1")
+        o.push("b1:")
+        o.push("  %10 = phi.i64 [b20 %60] [b4 %40]")
+        o.push("  %11 = phi.i64 [b20 %3] [b4 %41]")
+        o.push("  %12 = phi.i64 [b20 %61] [b4 %42]")
+    } else {
+        o.push("  %6 = icmp.lt.i64 0, %2")
+        o.push("  br %6, b1, b9")
+        o.push("b1:")
+        o.push("  %10 = phi.i64 [b0 0] [b4 %40]")
+        o.push("  %11 = phi.i64 [b0 %3] [b4 %41]")
+        o.push("  %12 = phi.i64 [b0 0] [b4 %42]")
+    }
+    if checks { o.push("  chkidx %10, %2, site 3") }
+    o.push(f"  %13 = load.{ty} %0[%10*{size}+0] ro")
+    o.push(f"  %14 = load.{ty} %1[%10*{size}+0] ro")
+    o.push(f"  %15 = and.i64 %11, {mask}")
+    if guard == "less" {
+        o.push(f"  %16 = fcmp.lt.{ty} %13, %14")
+        o.push("  br %16, b2, b4")
+    } else if guard == "index" {
+        o.push("  %16 = icmp.gt.i64 %10, 5")
+        o.push("  br %16, b2, b4")
+    } else {
+        o.push("  jmp b2")
+    }
+    o.push("b2:")
+    if form == "fadd2" {
+        o.push(f"  %17 = fsub.{ty} %13, %14")
+        o.push(f"  %18 = fmul.{ty} %17, %13")
+    }
+    o.push(f"  %20 = load.{ty} %4[%15*{size}+0]")
+    let stmt = match form {
+        "fadd" => if ri(mut rng, 0, 2) == 0 { f"%21 = fadd.{ty} %20, %13" } else { f"%21 = fadd.{ty} %13, %20" },
+        "fadd2" => f"%21 = fadd.{ty} %20, %18",
+        "fsub" => f"%21 = fsub.{ty} %20, %13",
+        "fmul" => f"%21 = fmul.{ty} %13, %20",
+        "fma" => f"%21 = fma.{ty} %13, %14, %20",
+        _ => f"%21 = fnma.{ty} %13, %14, %20",
+    }
+    o.push(f"  {stmt}")
+    o.push(f"  store.{ty} %21, %4[%15*{size}+0]")
+    o.push("  jmp b4")
+    o.push("b4:")
+    if odd == "peek" {
+        let bt = if w == 32 { "i32" } else { "i64" }
+        o.push(f"  %30 = load.{ty} %4[+{size * ri(mut rng, 0, 32)}]")
+        o.push(f"  %31 = bits.{bt}.{ty} %30")
+        if w == 32 { o.push("  %32 = zext.i64 %31") }
+    }
+    let add_arg = if odd == "peek" { if w == 32 { "%32" } else { "%31" } } else if also { "%10" } else { "0" }
+    o.push(f"  %42 = add.i64 %12, {add_arg}")
+    o.push("  %40 = add.i64 %10, 1")
+    o.push("  %41 = add.i64 %11, 1")
+    let bound = if parts { "%64" } else { "%2" }
+    let done_lbl = if parts { "b5" } else { "b9" }
+    o.push(f"  %43 = icmp.lt.i64 %40, {bound}")
+    o.push(f"  br %43, b1, {done_lbl}")
+    if parts {
+        o.push("b5:")
+        o.push("  %65 = icmp.lt.i64 %40, %2")
+        o.push("  br %65, b20, b9")
+    }
+    let prev = if parts { "b5" } else { "b4" }
+    let lt = if w == 32 { "u32" } else { "i64" }
+    o.push("b9:")
+    o.push(f"  %50 = phi.i64 [b0 0] [{prev} %42]")
+    o.push("  jmp b10")
+    o.push("b10:")
+    o.push("  %51 = phi.i64 [b9 0] [b10 %56]")
+    o.push("  %52 = phi.i64 [b9 %50] [b10 %55]")
+    o.push(f"  %53 = load.{lt} %4[%51*{size}+0]")
+    o.push("  %57 = mul.i64 %52, 1000003")
+    o.push("  %55 = add.i64 %57, %53")
+    o.push("  %56 = add.i64 %51, 1")
+    o.push("  %58 = icmp.lt.i64 %56, 32")
+    o.push("  br %58, b10, b11")
+    o.push("b11:")
+    o.push("  ret %55")
+    o.push("}")
+    o.push("func @main() -> (i64) {")
+    o.push("b0:")
+    o.push("  %0 = addr.i64 @a")
+    o.push("  %1 = addr.i64 @b")
+    o.push("  %3 = addr.i64 @many")
+    o.push("  %4 = load.i64 %3[+0]")
+    o.push(f"  %2 = call.i64 @sum(%0, %1, %4, {start})")
+    o.push("  ret %2")
+    o.push("}")
+    mut txt = String()
+    for l in o { txt += f"{l}\n" }
+    let gname = if guard.is_empty() { "plain" } else { guard }
+    let ps = if parts { " parts" } else { "" }
+    Prog(text: txt, kind: f"{ty} {form} {gname}{ps}", odd: odd)
+}
+
+fn gen_total_prog(mut rng: Rng) -> Prog {
+    let n_pick = ri(mut rng, 0, 3)
+    let n = if n_pick == 0 { ri(mut rng, 0, 70) } else if n_pick == 1 { ri(mut rng, 0, 700) } else { 32 * ri(mut rng, 1, 9) }
+    let kinds: [str] = ["small", "small", "large", "same", "edge", "u8", "i32", "late"]
+    let kind = kinds[ri(mut rng, 0, kinds.len())]
+    let top = int.MAX
+    let fmt = if kind == "u8" { "u8.i64" } else if kind == "i32" { "i32.i64" } else { "i64" }
+    let size = if kind == "u8" { 1 } else if kind == "i32" { 4 } else { 8 }
+    let code = if kind == "u8" { "u8" } else if kind == "i32" { "i32" } else { "i64" }
+    let len = n.max(1)
+    mut a = List<int>()
+    for i in 0..len {
+        let v = match kind {
+            "small" => ri(mut rng, -1000, 1000),
+            "large" => int.from_bits(rng.u64()),
+            "same" => top,
+            "edge" => {
+                let es: [int] = [top, int.MIN, 0, -1, 1]
+                es[ri(mut rng, 0, es.len())]
+            },
+            "u8" => ri(mut rng, 0, 256),
+            "i32" => ri(mut rng, -2147483648, 2147483648),
+            "late" => if i + 20 < n { 1 } else { top },
+            _ => 0,
+        }
+        a.push(v)
+    }
+    let lo = if ri(mut rng, 0, 2) == 0 { 0 } else { int.from_bits(rng.u64() & 0x7fff_ffff_ffff_ffff) }
+    let hi = if lo == 0 { 0 } else { ri(mut rng, -5, 5) }
+    let both = rng.f64() < 0.3
+    let ord_op = if ri(mut rng, 0, 2) == 0 { "ult" } else { "ugt" }
+    let ord_args = if ord_op == "ult" { "%21, %13" } else { "%13, %21" }
+    let ro = if rng.f64() < 0.5 { " ro" } else { "" }
+
+    mut o = List<String>()
+    o.push(f"data @a align 16 x\"{pack_ints_hex(code, a)}\"")
+    o.push(f"data @many align 8 rw x\"{i64_hex(n)}\"")
+    o.push("func @sum(i64, i64) -> (i64) noinline {")
+    o.push("b0:")
+    o.push("  %0 = param.i64 0")
+    o.push("  %2 = param.i64 1")
+    o.push("  %6 = icmp.lt.i64 0, %2")
+    o.push("  br %6, b1, b9")
+    o.push("b1:")
+    o.push("  %10 = phi.i64 [b0 0] [b1 %40]")
+    o.push(f"  %11 = phi.i64 [b0 {lo}] [b1 %21]")
+    o.push(f"  %12 = phi.i64 [b0 {hi}] [b1 %25]")
+    if both {
+        o.push("  %14 = phi.i64 [b0 0] [b1 %31]")
+        o.push("  %15 = phi.i64 [b0 0] [b1 %35]")
+    }
+    o.push(f"  %13 = load.{fmt} %0[%10*{size}+0]{ro}")
+    let add_pair = if ri(mut rng, 0, 2) == 0 { "%11, %13" } else { "%13, %11" }
+    o.push(f"  %21 = add.i64 {add_pair}")
+    o.push("  %22 = sar.i64 %13, 63")
+    o.push(f"  %23 = icmp.{ord_op}.i64 {ord_args}")
+    o.push("  %24 = zext.i64 %23")
+    if ri(mut rng, 0, 2) == 0 {
+        o.push("  %26 = add.i64 %12, %22")
+        o.push("  %25 = add.i64 %26, %24")
+    } else {
+        o.push("  %26 = add.i64 %22, %24")
+        o.push("  %25 = add.i64 %12, %26")
+    }
+    if both {
+        o.push("  %30 = and.i64 %13, 1048575")
+        o.push("  %31 = add.i64 %14, %30")
+        o.push("  %32 = sar.i64 %30, 63")
+        o.push("  %33 = icmp.ult.i64 %31, %30")
+        o.push("  %34 = zext.i64 %33")
+        o.push("  %36 = add.i64 %15, %32")
+        o.push("  %35 = add.i64 %36, %34")
+    }
+    o.push("  %40 = add.i64 %10, 1")
+    o.push("  %43 = icmp.lt.i64 %40, %2")
+    o.push("  br %43, b1, b9")
+    o.push("b9:")
+    o.push(f"  %50 = phi.i64 [b0 {lo}] [b1 %21]")
+    o.push(f"  %51 = phi.i64 [b0 {hi}] [b1 %25]")
+    let phi52 = if both { "[b1 %31]" } else { "[b1 0]" }
+    o.push(f"  %52 = phi.i64 [b0 0] {phi52}")
+    o.push("  %53 = mul.i64 %50, 1000003")
+    o.push("  %54 = add.i64 %53, %51")
+    o.push("  %55 = mul.i64 %54, 1000003")
+    o.push("  %56 = add.i64 %55, %52")
+    o.push("  ret %56")
+    o.push("}")
+    o.push("func @main() -> (i64) {")
+    o.push("b0:")
+    o.push("  %0 = addr.i64 @a")
+    o.push("  %3 = addr.i64 @many")
+    o.push("  %4 = load.i64 %3[+0]")
+    o.push("  %2 = call.i64 @sum(%0, %4)")
+    o.push("  ret %2")
+    o.push("}")
+    mut txt = String()
+    for l in o { txt += f"{l}\n" }
+    Prog(text: txt, kind: f"total {kind}", odd: "")
+}
+
+fn any_program(seed: int) -> Prog {
+    mut rng = Rng(seed: seed)
+    if rng.f64() < 0.3 { return gen_total_prog(mut rng) }
+    let odds: [str] = ["skew", "mask", "peek", "escape"]
+    let odd = if rng.f64() < 0.25 { odds[ri(mut rng, 0, odds.len())] } else { "" }
+    gen_float_prog(mut rng, odd)
+}
+
+fn run_cmd(cmd: [str]) -> String ! Error {
+    let r = proc.run(cmd[0], cmd[1..], timeout: Duration.from_secs(60), check: false)?
+    f"{r.stdout}{r.stderr}"
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let raw = env.args()
+    mut tool = [path.join(root, "build/opt")]
+    mut write_dir = ""
+    mut verbose = false
+    mut pos = List<str>()
+    mut i = 0
+    while i < raw.len() {
+        let a = raw[i]
+        if a == "--tool" && i + 1 < raw.len() {
+            mut ts = List<String>()
+            for w in raw[i + 1].split_whitespace() { ts.push(w) }
+            tool = ts
+            i += 2
+        } else if a == "--write" && i + 1 < raw.len() {
+            write_dir = raw[i + 1]
+            i += 2
+        } else if a == "-v" {
+            verbose = true
+            i += 1
+        } else {
+            pos.push(a)
+            i += 1
+        }
+    }
+    if pos.len() < 1 {
+        eprint("usage: rings.rush COUNT [SEED] [--tool 'COMMAND'] [--write DIR]")
+        exit(2)
+    }
+    let count = int.parse(pos[0])?
+    let seed = if pos.len() > 1 { int.parse(pos[1])? } else { 1 }
+    if !write_dir.is_empty() {
+        fs.create_dir(write_dir)?
+        for s in seed..(seed + count) {
+            let p = any_program(s)
+            fs.write_text(path.join(write_dir, f"{s}.rir"), p.text)?
+        }
+        return Ok(())
+    }
+    let room = path.join(root, "build/rings")
+    fs.create_dir(room)?
+    let interp = path.join(root, "build/interp")
+    mut bad = 0
+    mut became = 0
+    mut could = 0
+    for s in seed..(seed + count) {
+        let p = any_program(s)
+        let fpath = path.join(room, f"{s}.rir")
+        fs.write_text(fpath, p.text)?
+        let want = run_cmd([interp, "run", fpath, "--strict"])?
+        mut run_tool = List<str>()
+        for t in tool { run_tool.push(t) }
+        run_tool.push("run")
+        run_tool.push(fpath)
+        let got = run_cmd(run_tool)?
+        mut pr_tool = List<str>()
+        for t in tool { pr_tool.push(t) }
+        pr_tool.push("print")
+        pr_tool.push(fpath)
+        let full_sum = run_cmd(pr_tool)?
+        let after_sum = match full_sum.split_once("func @sum") {
+            Some((_, rhs)) => rhs,
+            None => full_sum,
+        }
+        let sum_body = match after_sum.split_once("\n}") {
+            Some((lhs, _)) => lhs,
+            None => after_sum,
+        }
+        let vector = sum_body.contains("phi.v")
+        if p.odd.is_empty() {
+            could += 1
+            if vector { became += 1 }
+            if verbose {
+                let kind_lbl = if vector { "vector" } else { "scalar" }
+                print(f"{kind_lbl} {p.kind}")
+            }
+        }
+        let wrong = if got != want || !want.starts_with("= ") {
+            "results differ"
+        } else if !p.odd.is_empty() && vector {
+            "must stay as it is"
+        } else {
+            ""
+        }
+        if !wrong.is_empty() {
+            bad += 1
+            let wt = want.trim()
+            let gt = got.trim()
+            let wc = if wt.len() > 90 { wt[..90] } else { wt }
+            let gc = if gt.len() > 90 { gt[..90] } else { gt }
+            print(f"{fpath}: {wrong} ({p.odd}) {wc} | {gc}")
+        } else {
+            fs.remove(fpath)?
+        }
+    }
+    print(f"rings: {count} loops, {bad} wrong, {became} of {could} became vectors")
+    if bad > 0 || became * 3 < could { exit(1) }
+}

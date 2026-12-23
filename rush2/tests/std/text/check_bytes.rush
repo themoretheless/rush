@@ -1,0 +1,138 @@
+//! check_bytes.rush [COUNT] [SEED] — std/bytes.rush number reading and writing in LE and BE byte orders.
+
+fn bytes_of(b: [u8]) -> String {
+    mut out = "b\""
+    for c in b { out += f"\\x{c:02x}" }
+    out += "\""
+    out
+}
+
+fn read_uint_order(b: [u8], size: int, be: bool) -> u64 {
+    mut v: u64 = 0
+    if be {
+        for i in 0..size { v = (v << 8) | u64(b[i]) }
+    } else {
+        for i in (0..size).rev() { v = (v << 8) | u64(b[i]) }
+    }
+    v
+}
+
+fn write_uint_hex(v: u64, size: int, be: bool) -> String {
+    mut out: List<u8> = []
+    if be {
+        for i in (0..size).rev() { out.push(u8((v >> (8 * i)) & 255)) }
+    } else {
+        for i in 0..size { out.push(u8((v >> (8 * i)) & 255)) }
+    }
+    hex.encode(out)
+}
+
+fn repo_root() -> str {
+    let here = env.current_dir()
+    if fs.is_file(path.join(here, "tools/onmodel.rush")) { return here }
+    mut p = here
+    for _ in 0..5 {
+        p = path.parent(p)
+        if fs.is_file(path.join(p, "tools/onmodel.rush")) { return p }
+    }
+    here
+}
+
+fn run_prog(program: str) -> (List<String>, String) ! Error {
+    let tmp = path.join(fs.temp_dir()?, f"rush_bytes_{time.now().unix()}.rush")
+    fs.write_text(tmp, program)?
+    let env_cmd = env.get("RUSH") ?? ""
+    mut cmd = path.join(repo_root(), "build/rush")
+    mut args: List<str> = []
+    if env_cmd.is_empty() {
+        args = ["--allow", "fs.read", "--allow", "fs.write", "--allow", "proc", "--allow", "env", path.join(repo_root(), "tools/onmodel.rush"), "run", tmp, "--time", "300"]
+    } else {
+        let parts: List<str> = env_cmd.split_whitespace().collect()
+        cmd = parts[0]
+        for p in parts[1..] { args.push(p) }
+        args.push(tmp)
+    }
+    let r = proc.run(cmd, args, check: false)?
+    let _ = fs.remove(tmp)
+    mut lines: List<String> = []
+    for l in r.stdout.split('\n') {
+        if !l.is_empty() && !l.starts_with("= ") { lines.push(String.from(l)) }
+    }
+    (lines, r.stderr)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    let n = if args.len() > 0 { int.parse(args[0]) ?? 150 } else { 150 }
+    let seed = if args.len() > 1 { int.parse(args[1]) ?? 1 } else { 1 }
+    mut rng = Rng(seed: seed)
+    let types: [(str, int, str)] = [
+        ("u8", 1, "u8"), ("i8", 1, "u8"),
+        ("u16", 2, "u16"), ("i16", 2, "u16"),
+        ("u32", 4, "u32"), ("i32", 4, "u32"),
+        ("u64", 8, "u64"), ("int", 8, "u64"),
+        ("f16", 2, "u16"), ("f32", 4, "u32"), ("f64", 8, "u64"),
+    ]
+    mut head = ""
+    for (t, _, u) in types {
+        for end in ["le", "be"] {
+            head += f"""
+fn {t}_{end}(b: [u8], w: {u}) {{
+    mut r = bytes.Reader(b)
+    let x = match r.read_{end}<{t}>() {{ Ok(x) => x, Err(_) => {{ print("Err"); return }} }}
+    mut out: List<u8> = []
+    out.push_{end}({t}.from_bits(w))
+    print(f"{{{u}.from_bits(x)}} {{r.remaining().len()}} {{hex.encode(out)}}")
+}}"""
+        }
+    }
+    mut cases: List<(String, String)> = []
+    for _ in 0..n {
+        let (t, size, _) = types[rng.range(0..types.len())]
+        let be = rng.bool()
+        let end = if be { "be" } else { "le" }
+        let blen = rng.range(0..12)
+        mut b: List<u8> = []
+        for _ in 0..blen { b.push(u8(rng.range(0..256))) }
+        mut w: List<u8> = []
+        for _ in 0..size { w.push(u8(rng.range(0..256))) }
+        if t == "f16" && blen >= 2 {
+            let bits = read_uint_order(b, 2, be)
+            if (bits & 0x7c00) == 0x7c00 && (bits & 0x03ff) != 0 {
+                b[0] = 0; b[1] = 0
+            }
+        }
+        if t == "f16" {
+            let wb = read_uint_order(w, 2, false)
+            if (wb & 0x7c00) == 0x7c00 && (wb & 0x03ff) != 0 {
+                w[0] = 0; w[1] = 0
+            }
+        }
+        let wval = read_uint_order(w, size, false)
+        let want = if blen >= size {
+            f"{read_uint_order(b, size, be)} {blen - size} {write_uint_hex(wval, size, be)}"
+        } else {
+            String.from("Err")
+        }
+        let call = if size < 8 {
+            f"{t}_{end}({bytes_of(b)}, {wval})"
+        } else {
+            f"{t}_{end}({bytes_of(b)}, u64(0x{wval:x}))"
+        }
+        cases.push((call, want))
+    }
+    mut body = ""
+    for (stmt, _) in cases { body += f"    {stmt}\n" }
+    let (got, err) = run_prog(f"{head}\nfn main() {{\n{body}}}\n")?
+    mut wrong = 0
+    for i in 0..got.len().min(cases.len()) {
+        if got[i] != cases[i].1 {
+            if wrong < 12 { print(f"{cases[i].0}\n   gave {got[i]}\n   not  {cases[i].1}") }
+            wrong += 1
+        }
+    }
+    if got.len() != cases.len() { print(f"bytes: {got.len()} answers of {cases.len()}; {err}") }
+    let total = wrong + (cases.len() - got.len()).abs()
+    print(f"bytes: {cases.len()} cases, {total} wrong")
+    if total > 0 { exit(1) }
+}

@@ -1,0 +1,322 @@
+//! Compares compiler/schema.r with a JSON Schema validator on values made from agent/tools.json,
+//! good and damaged, in both builds. schema_check.rush BUILD TOOLS
+
+fn is_obj(v: Json) -> bool {
+    json.stringify(v).starts_with("{")
+}
+
+fn check_schema(s: Json, v: Json, p: str = "$") -> String? {
+    if let Some(en) = s.get("enum") {
+        if let Some(arr) = en.as_array() {
+            if !arr.any(|x| x == v) { return Some(f"{p}: {v} is not in {en}") }
+        }
+    }
+    if let Some(t_j) = s.get("type") {
+        if let Some(t) = t_j.as_str() {
+            if t == "object" {
+                if !is_obj(v) { return Some(f"{p}: object expected") }
+                if let Some(req) = s.get("required") {
+                    if let Some(arr) = req.as_array() {
+                        for k_j in arr {
+                            if let Some(k) = k_j.as_str() {
+                                if v.get(k).is_none() { return Some(f"{p}: {k} is missing") }
+                            }
+                        }
+                    }
+                }
+                let props = s.get("properties")
+                let disallow_extra = match s.get("additionalProperties") {
+                    Some(ap) => ap.as_bool() == Some(false)
+                    None => false
+                }
+                for (k, x) in v.items() {
+                    let sub = match props {
+                        Some(pr) => pr.get(k)
+                        None => None
+                    }
+                    match sub {
+                        Some(ps) => {
+                            if let Some(err) = check_schema(ps, x, f"{p}.{k}") { return Some(err) }
+                        }
+                        None => {
+                            if disallow_extra { return Some(f"{p}: unknown field {k}") }
+                        }
+                    }
+                }
+            } else if t == "array" {
+                let Some(arr) = v.as_array() else { return Some(f"{p}: array expected") }
+                let item_s = match s.get("items") {
+                    Some(it) => it
+                    None => Json.from(Map<str, int>())
+                }
+                for (i, x) in arr.enumerate() {
+                    if let Some(err) = check_schema(item_s, x, f"{p}[{i}]") { return Some(err) }
+                }
+            } else if t == "string" {
+                if v.as_str().is_none() { return Some(f"{p}: string expected") }
+            } else if t == "boolean" {
+                if v.as_bool().is_none() { return Some(f"{p}: boolean expected") }
+            } else if t == "integer" {
+                if v.as_bool().is_some() || v.as_int().is_none() || json.stringify(v).contains(".") || json.stringify(v).contains("e") || json.stringify(v).contains("E") {
+                    return Some(f"{p}: integer expected")
+                }
+            } else if t == "number" {
+                if v.as_bool().is_some() || v.as_f64().is_none() {
+                    return Some(f"{p}: number expected")
+                }
+            }
+        }
+    }
+    None
+}
+
+fn expand_refs(s: Json, defs: Json) -> Json {
+    if let Some(r_j) = s.get("$ref") {
+        if let Some(r) = r_j.as_str() {
+            let parts = r.split("/").collect()
+            if !parts.is_empty() {
+                if let Some(target) = defs.get(parts[parts.len() - 1]) {
+                    return expand_refs(target, defs)
+                }
+            }
+        }
+    }
+    if let Some(arr) = s.as_array() {
+        let out = arr.map(|x| json.stringify(expand_refs(x, defs))).collect().join(",")
+        return json.parse<Json>("[" + out + "]").unwrap()
+    }
+    if is_obj(s) {
+        mut parts = List<String>()
+        for (k, v) in s.items() {
+            parts.push(json.stringify(k) + ":" + json.stringify(expand_refs(v, defs)))
+        }
+        return json.parse<Json>("{" + parts.join(",") + "}").unwrap()
+    }
+    s
+}
+
+fn gen_val(s: Json, mut rng: Rng, depth: int = 0) -> String {
+    if let Some(en) = s.get("enum") {
+        if let Some(arr) = en.as_array() {
+            if !arr.is_empty() { return json.stringify(arr[rng.range(0..arr.len())]) }
+        }
+    }
+    if let Some(ao) = s.get("anyOf") {
+        if let Some(arr) = ao.as_array() {
+            if !arr.is_empty() { return gen_val(arr[rng.range(0..arr.len())], mut rng, depth) }
+        }
+    }
+    mut t = ""
+    if let Some(tj) = s.get("type") {
+        if let Some(ts) = tj.as_str() {
+            t = ts
+        } else if let Some(arr) = tj.as_array() {
+            if !arr.is_empty() {
+                t = arr[rng.range(0..arr.len())].as_str() ?? ""
+            }
+        }
+    }
+    if t == "object" {
+        mut must = Set<String>()
+        if let Some(rq) = s.get("required") {
+            if let Some(arr) = rq.as_array() {
+                for k_j in arr {
+                    if let Some(k) = k_j.as_str() { must.insert(k) }
+                }
+            }
+        }
+        mut parts = List<String>()
+        if let Some(props) = s.get("properties") {
+            for (k, ps) in props.items() {
+                let p_keep = 0.5 / (1.0 + f64(depth) / 3.0)
+                if must.contains(k) || rng.f64() < p_keep {
+                    parts.push(json.stringify(k) + ":" + gen_val(ps, mut rng, depth + 1))
+                }
+            }
+        }
+        return "{" + parts.join(",") + "}"
+    }
+    if t == "array" {
+        let len = rng.range(0..3)
+        let it = match s.get("items") {
+            Some(x) => x
+            None => Json.from(Map<str, int>())
+        }
+        mut parts = List<String>()
+        for _ in 0..len { parts.push(gen_val(it, mut rng, depth + 1)) }
+        return "[" + parts.join(",") + "]"
+    }
+    if t == "string" {
+        let opts = ["", "a", "geo.area", "x\ny", "\u{00e9}\u{20ac}", "0".repeat(40)]
+        return json.stringify(opts[rng.range(0..opts.len())])
+    }
+    if t == "integer" {
+        let opts = ["0", "1", "10000", "9007199254740991", "-1"]
+        return opts[rng.range(0..opts.len())]
+    }
+    if t == "number" {
+        let opts = ["0", "1.5", "-2000000000.0"]
+        return opts[rng.range(0..opts.len())]
+    }
+    if t == "boolean" {
+        return if rng.f64() < 0.5 { "true" } else { "false" }
+    }
+    let any_opts = ["null", "1", "\"a\"", "[1,{\"b\":2}]", "{\"a\":[true]}"]
+    any_opts[rng.range(0..any_opts.len())]
+}
+
+struct ValNode {
+    raw: String,
+    is_obj: bool,
+    is_arr: bool,
+    keys: List<String> = [],
+    vals: List<ValNode> = [],
+}
+
+fn to_node(j: Json) -> ValNode {
+    if is_obj(j) {
+        mut ks = List<String>()
+        mut vs = List<ValNode>()
+        for (k, v) in j.items() {
+            ks.push(k)
+            vs.push(to_node(v))
+        }
+        return ValNode(raw: "", is_obj: true, is_arr: false, keys: ks, vals: vs)
+    }
+    if let Some(arr) = j.as_array() {
+        mut vs = List<ValNode>()
+        for x in arr { vs.push(to_node(x)) }
+        return ValNode(raw: "", is_obj: false, is_arr: true, vals: vs)
+    }
+    ValNode(raw: json.stringify(j), is_obj: false, is_arr: false)
+}
+
+fn node_json(n: ValNode) -> String {
+    if n.is_obj {
+        mut parts = List<String>()
+        for i in 0..n.keys.len() {
+            parts.push(json.stringify(n.keys[i]) + ":" + node_json(n.vals[i]))
+        }
+        return "{" + parts.join(",") + "}"
+    }
+    if n.is_arr {
+        mut parts = List<String>()
+        for x in n.vals { parts.push(node_json(x)) }
+        return "[" + parts.join(",") + "]"
+    }
+    n.raw
+}
+
+fn collect_paths(n: ValNode, prefix: [int], mut out: List<List<int>>) {
+    if n.is_obj || n.is_arr {
+        for i in 0..n.vals.len() {
+            mut p = List.from(prefix)
+            p.push(i)
+            out.push(p)
+            collect_paths(n.vals[i], p, mut out)
+        }
+    }
+}
+
+fn apply_damage(mut n: ValNode, p: [int], depth: int, how: int, mut rng: Rng) {
+    let idx = p[depth]
+    if depth + 1 == p.len() {
+        if how == 0 {
+            let reps = ["null", "1", "\"nix\"", "[]", "{}", "true", "1.5", "[1]"]
+            let r = reps[rng.range(0..reps.len())]
+            n.vals[idx] = to_node(json.parse<Json>(r).unwrap())
+        } else if how == 1 {
+            if n.is_obj { n.keys.remove(idx) }
+            n.vals.remove(idx)
+        } else if n.is_obj {
+            let nk = if rng.range(0..2) == 0 { "zz" } else { f"{n.keys[idx]}x" }
+            n.keys.push(nk)
+            n.vals.push(ValNode(raw: "1", is_obj: false, is_arr: false))
+        } else {
+            let extra = ["1", "null", "\"a\""][rng.range(0..3)]
+            n.vals.push(to_node(json.parse<Json>(extra).unwrap()))
+        }
+    } else {
+        apply_damage(mut n.vals[idx], p, depth + 1, how, mut rng)
+    }
+}
+
+fn damage_val(text: str, mut rng: Rng) -> String {
+    mut n = to_node(json.parse<Json>(text).unwrap())
+    mut spots = List<List<int>>()
+    collect_paths(n, [], mut spots)
+    if spots.is_empty() { return "{\"zz\":1}" }
+    let p = spots[rng.range(0..spots.len())]
+    let how = rng.range(0..3)
+    apply_damage(mut n, p, 0, how, mut rng)
+    node_json(n)
+}
+
+fn main() ! Error {
+    let args = env.args()
+    if args.len() < 2 { return Err("usage: schema_check.rush BUILD TOOLS") }
+    let build = args[0]
+    let tools_path = args[1]
+    mut rng = Rng(seed: 5)
+    let tools_doc = json.parse<Json>(fs.read_text(tools_path)?)?
+    let defs = tools_doc.get("$defs") ?? Json.from(Map<str, int>())
+    let tools = tools_doc.get("tools").unwrap().as_array().unwrap()
+
+    mut lines = List<String>()
+    mut want_ok = List<bool>()
+    mut want_val = List<Json>()
+    for t in tools {
+        let tname = t.get("name").unwrap().as_str().unwrap()
+        let in_s = expand_refs(t.get("inputSchema").unwrap(), defs)
+        let out_s = expand_refs(t.get("outputSchema").unwrap(), defs)
+        for (side, s) in [("in", in_s), ("out", out_s)] {
+            for n in 0..150 {
+                mut txt = gen_val(s, mut rng, 0)
+                if n % 3 != 0 { txt = damage_val(txt, mut rng) }
+                let v = json.parse<Json>(txt)?
+                let ok = check_schema(s, v).is_none()
+                lines.push(f"{tname}\t{side}\t{txt}")
+                want_ok.push(ok)
+                want_val.push(v)
+            }
+        }
+    }
+
+    let in_path = path.join(build, "schema_lines.txt")
+    fs.write_text(in_path, lines.join("\n") + "\n")?
+
+    mut bad = 0
+    for exe in ["schematest", "schematest.dbg"] {
+        let exe_path = path.join(build, exe)
+        let res = proc.run(exe_path, [tools_path, in_path], check: false)?
+        let got = res.stdout.split("\n").collect()
+        let count = if !got.is_empty() && got[got.len() - 1].is_empty() { got.len() - 1 } else { got.len() }
+        if res.status != 0 || count != want_ok.len() {
+            return Err(f"{exe}: status {res.status}, {count} answers for {want_ok.len()} lines {res.stderr}")
+        }
+        for i in 0..want_ok.len() {
+            let g = got[i]
+            let ok = want_ok[i]
+            let v = want_val[i]
+            let g_ok = g.starts_with("ok ")
+            mut same = g_ok == ok
+            if same && ok {
+                let parsed = json.parse<Json>(g[3..])
+                same = match parsed {
+                    Ok(pv) => pv == v
+                    Err(_) => false
+                }
+            }
+            if !same {
+                bad += 1
+                if bad < 8 {
+                    print(f"{exe} expected {ok} {lines[i]} | {g}")
+                }
+            }
+        }
+    }
+    let good_count = want_ok.filter(|x| x).count()
+    print(f"schema: {want_ok.len()} values, {good_count} good ones, {bad} differences")
+    if bad > 0 { return Err("schema check failed") }
+
+}

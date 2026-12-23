@@ -1,0 +1,281 @@
+//! whole.rush [NAME...]: the nine programs of tests/programs and the sixty of tests/models as machine code,
+//! with and without --copies, and their test blocks.
+
+fn find_root() -> String {
+    mut d = String()
+    d += env.current_dir()
+    for _ in 0..10 {
+        if fs.is_file(path.join(d, "tests/whole.waits")) {
+            return d
+        }
+        let p = path.parent(d)
+        if p == d || p.is_empty() { break }
+        d = String()
+        d += p
+    }
+    mut cur = String()
+    cur += env.current_dir()
+    cur
+}
+
+fn allow_for(name: str) -> List<str> {
+    match name {
+        "a7" | "b7" => ["fs.write:averages.json"]
+        "a9" | "b9" => ["fs.write:triangle.ppm"]
+        "c16" => ["fs.write:weights.json"]
+        "d18" => ["fs.write:dups_sample/", "fs.write:dups.json"]
+        "c18" => ["fs.write:duplicates.json"]
+        "d13" => ["fs.write:phone_stand.stl", "fs.write:phone_stand.png", "fs.write:phone_stand.glb"]
+        "1-cad" => ["fs.write:bracket.stl", "fs.write:bracket.glb", "fs.write:bracket.png"]
+        _ => []
+    }
+}
+
+fn status_for(name: str) -> int {
+    if name == "d2" { return 101 }
+    0
+}
+
+fn refused_for(name: str) -> str? {
+    match name {
+        "a6" => Some("MinHeap")
+        "b6" => Some("MinHeap")
+        "a12" => Some("softmax")
+        "b12" => Some("softmax")
+        "c14" => Some("`Camera` has no part `from`")
+        "c17" => Some("does not become an `ApiError`")
+        "d14" => Some("add_light")
+        "d16" => Some("`Rng` has no method `float`")
+        "d17" => Some("found `Method`")
+        _ => None
+    }
+}
+
+fn is_only(name: str) -> bool {
+    match name {
+        "2-game" | "3a-chat" | "3b-train" | "5-api" | "4-images" | "6-search" | "7-compiler" | "8-agent" | "c15" | "d15" => true
+        _ => false
+    }
+}
+
+struct RunOut {
+    timed_out: bool,
+    status: int,
+    stdout: String,
+    stderr: String,
+}
+
+fn run_rush(rush: str, args: [str], cwd: str, limit_secs: int = 60) -> RunOut {
+    let mem = env.get("RUSH_MEMORY_MB") ?? "1024"
+    mut cmd: List<str> = ["NO_COLOR=1", "LC_ALL=C.UTF-8", f"RUSH_MEMORY_MB={mem}", rush]
+    for a in args { cmd.push(a) }
+    match proc.run("env", cmd, dir: cwd, timeout: Duration.from_secs(limit_secs), check: false) {
+        Ok(r) => RunOut(timed_out: false, status: r.status, stdout: r.stdout, stderr: r.stderr)
+        Err(_) => RunOut(timed_out: true, status: -1, stdout: "", stderr: "")
+    }
+}
+
+fn first_err(err: str) -> String {
+    for l in err.split('\n') {
+        if l.starts_with("error") || l.starts_with("fatal") || l.starts_with("cannot") {
+            return if l.len() > 150 { l[..150].to_string() } else { l.to_string() }
+        }
+    }
+    let t = err.trim()
+    let line = match t.find('\n') {
+        Some(i) => t[..i]
+        None => t
+    }
+    if line.len() > 150 { line[..150].to_string() } else { line.to_string() }
+}
+
+fn natural_cmp(a: str, b: str) -> int {
+    let ab = a.bytes()
+    let bb = b.bytes()
+    mut i = 0
+    mut j = 0
+    while i < ab.len() && j < bb.len() {
+        let ca = ab[i]
+        let cb = bb[j]
+        let da = ca >= '0' && ca <= '9'
+        let db = cb >= '0' && cb <= '9'
+        if da && db {
+            mut va = 0
+            mut vb = 0
+            while i < ab.len() && ab[i] >= '0' && ab[i] <= '9' {
+                va = va * 10 + int(ab[i] - '0')
+                i += 1
+            }
+            while j < bb.len() && bb[j] >= '0' && bb[j] <= '9' {
+                vb = vb * 10 + int(bb[j] - '0')
+                j += 1
+            }
+            if va != vb { return if va < vb { -1 } else { 1 } }
+        } else {
+            if ca != cb { return if ca < cb { -1 } else { 1 } }
+            i += 1
+            j += 1
+        }
+    }
+    if ab.len() != bb.len() { return if ab.len() < bb.len() { -1 } else { 1 } }
+    0
+}
+
+fn prepare_folder(work: str, name: str, src_path: str) -> String ! Error {
+    let d = path.join(work, name)
+    if fs.exists(d) { fs.remove(d, all: true)? }
+    fs.create_dir(d)?
+    fs.copy(src_path, path.join(d, path.file_name(src_path)))?
+    Ok(d)
+}
+
+fn has_test_block(text: str) -> bool {
+    for l in text.split('\n') {
+        if l.trim_start().starts_with("test \"") { return true }
+    }
+    false
+}
+
+fn judge(rush: str, work: str, name: str, src_path: str) -> String? ! Error {
+    let f = path.file_name(src_path)
+    let text = fs.read_text(src_path)?
+    if has_test_block(text) {
+        let d = prepare_folder(work, name, src_path)?
+        let r = run_rush(rush, ["test", f], d, 120)
+        if r.timed_out || r.status != 0 {
+            let st_s = if r.timed_out { "no end" } else { f"{r.status}" }
+            return Ok(Some(f"its tests: status {st_s}, {first_err(r.stderr + r.stdout)}"))
+        }
+    }
+    if is_only(name) {
+        let d = prepare_folder(work, name, src_path)?
+        let r = run_rush(rush, ["check", f], d, 60)
+        if !r.timed_out && r.status == 0 { return Ok(None) }
+        let st_s = if r.timed_out { "no end" } else { f"{r.status}" }
+        return Ok(Some(f"check: status {st_s}, {first_err(r.stderr + r.stdout)}"))
+    }
+    let want_path = src_path[..src_path.len() - 5] + ".out"
+    let has_want = fs.exists(want_path)
+    let want = if has_want { fs.read_text(want_path)? } else { "" }
+    let ref_msg = refused_for(name)
+    let allow = allow_for(name)
+    let want_status = status_for(name)
+    mut seen = List<String>()
+    for use_copies in [false, true] {
+        let d = prepare_folder(work, name, src_path)?
+        mut args = List<str>()
+        args.push("run")
+        if use_copies { args.push("--copies") }
+        for a in allow {
+            args.push("--allow")
+            args.push(a)
+        }
+        args.push(f)
+        let how = if use_copies { "run --copies" } else { "run" }
+        let r = run_rush(rush, args, d, 60)
+        let st_s = if r.timed_out { "no end" } else { f"{r.status}" }
+        match ref_msg {
+            Some(msg) => {
+                if r.timed_out || r.status != 1 || !r.stderr.contains(msg) {
+                    return Ok(Some(f"{how}: it has to be refused with '{msg}' in the message; status {st_s}, {first_err(r.stderr)}"))
+                }
+                continue
+            }
+            None => {}
+        }
+        if r.timed_out || r.status != want_status {
+            return Ok(Some(f"{how}: status {st_s}, {first_err(r.stderr)}"))
+        }
+        if has_want && r.stdout != want {
+            let a = r.stdout.split('\n')
+            let b = want.split('\n')
+            let mx = a.len().max(b.len())
+            mut diff_i = 0
+            for i in 0..mx {
+                let av = if i < a.len() { a[i] } else { "" }
+                let bv = if i < b.len() { b[i] } else { "" }
+                if av != bv { diff_i = i; break }
+            }
+            let av = if diff_i < a.len() { a[diff_i] } else { "" }
+            let bv = if diff_i < b.len() { b[diff_i] } else { "" }
+            return Ok(Some(f"{how}: line {diff_i + 1} is '{av}', expected '{bv}'"))
+        }
+        seen.push(r.stdout)
+    }
+    if seen.len() == 2 && seen[0] != seen[1] {
+        return Ok(Some("with and without --copies it prints different lines"))
+    }
+    Ok(None)
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let raw_rush = env.get("RUSH") ?? "build/rush"
+    let rush = if path.is_absolute(raw_rush) { raw_rush } else { path.join(root, raw_rush) }
+    if !fs.is_file(rush) {
+        print(f"whole: no compiler at {raw_rush}")
+        exit(1)
+    }
+    let work = fs.temp_dir()?
+    let args = env.args()
+    mut want_names = Set<String>()
+    for a in args { want_names.insert(a) }
+
+    mut waits = Map<String, String>()
+    let waits_text = fs.read_text(path.join(root, "tests/whole.waits"))?
+    for l in waits_text.split('\n') {
+        if l.trim().is_empty() || l.starts_with("#") { continue }
+        match l.find(' ') {
+            Some(sp) => {
+                waits[l[..sp]] = l[sp + 1..]
+            }
+            None => {}
+        }
+    }
+
+    mut ps = List<(String, String)>()
+    for d in ["programs", "models"] {
+        let dir = path.join(root, f"tests/{d}")
+        mut files = List<String>()
+        for e in fs.read_dir(dir)? {
+            if !e.is_dir && e.name.ends_with(".rush") {
+                files.push(e.name)
+            }
+        }
+        files.sort_by(|a, b| natural_cmp(a, b) < 0)
+        for fn_name in files {
+            let nm = fn_name[..fn_name.len() - 5]
+            ps.push((nm, path.join(dir, fn_name)))
+        }
+    }
+
+    mut right = 0
+    mut wait = 0
+    mut bad = 0
+    for (name, p) in ps {
+        if !want_names.is_empty() && !want_names.contains(name) { continue }
+        match judge(rush, work, name, p)? {
+            None => {
+                right += 1
+                if waits.contains(name) {
+                    print(f"{name} is right now: take it out of tests/whole.waits")
+                }
+            }
+            Some(why) => {
+                match waits.get(name) {
+                    Some(reason) if why.contains(reason) => {
+                        wait += 1
+                        print(f"waits  {name:<10} {why}")
+                    }
+                    _ => {
+                        bad += 1
+                        print(f"FAILED {name:<10} {why}")
+                    }
+                }
+            }
+        }
+    }
+    _ = fs.remove(work, all: true)
+    print(f"whole: {right + wait + bad} programs, {right} passed, {wait} wait for the compiler, {bad} FAILED")
+    if bad > 0 { exit(1) }
+}

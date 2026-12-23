@@ -1,0 +1,215 @@
+//! Layers and stages of the map: a module may mention only types of lower layers or of modules listed before it in its own layer;
+//! something of stage 1 may not need a type of stage 2 or 3. Also prints the stage that each program needs.
+
+fn find_root() -> String {
+    mut d = env.current_dir()
+    for _ in 0..6 {
+        if fs.is_file(path.join(d, "spec/api/aliases.txt")) { return d }
+        let p = path.parent(d)
+        if p == d { break }
+        d = p
+    }
+    env.current_dir()
+}
+
+struct LineRec {
+    file: String
+    line: int
+    mod_name: String
+    layer: int
+    stage: int
+    code: String
+}
+
+fn main() ! Error {
+    let root = find_root()
+    let api_dir = path.join(root, "spec/api")
+    let entries = fs.read_dir(api_dir)?
+    mut files = List<String>()
+    for e in entries {
+        if e.name.ends_with(".rush") { files.push(e.name) }
+    }
+    files.sort()
+
+    let mod_re = re("^// module (\\w+)( additions)?: layer (\\d)(.*)$")
+    let decl_re = re("^\\s*(struct|enum|trait|type)\\s+(\\w+)")
+    let item_re = re("^\\s*(fn|struct|enum|trait|type)")
+    let impl_owner_re = re("^impl(<[^>]*>)?\\s+(?:\\w+(?:<\\w+>)? for )?(?:([\\w]+)|\\[)")
+    let fn_re = re("\\bfn (\\w+)")
+    let cap_re = re("\\b([A-Z]\\w+)\\b")
+    let str_re = re("\"[^\"]*\"|'[^']*'")
+    let paren_re = re("\\(([^()]*)\\)")
+
+    mut mods = Map<String, int>()
+    mut order = List<String>()
+    mut order_idx = Map<String, int>()
+    mut decl_mod = Map<String, String>()
+    mut decl_stage = Map<String, int>()
+    mut lines = List<LineRec>()
+
+    for f in files {
+        let content = fs.read_text(path.join(api_dir, f))?
+        mut cur_mod = ""
+        mut layer = 0
+        mut stage = 1
+        mut block = 1
+        mut i = 0
+        for l in content.split("\n") {
+            i += 1
+            if let Some(m) = mod_re.find(l) {
+                cur_mod = m.groups[0] ?? ""
+                layer = int.parse(m.groups[2] ?? "0") ?? 0
+                let rest = m.groups[3] ?? ""
+                stage = if rest.contains("[3]") { 3 } else if rest.contains("[2]") { 2 } else { 1 }
+                if !mods.contains(cur_mod) {
+                    mods[cur_mod] = layer
+                    order_idx[cur_mod] = order.len()
+                    order.push(cur_mod)
+                }
+                block = stage
+                continue
+            }
+            if l.trim().is_empty() || cur_mod.is_empty() { continue }
+            let (code, com) = match l.split_once("//") {
+                Some((a, b)) => (a, b)
+                None => (l, "")
+            }
+            let s = if com.contains("[3]") { 3 } else if com.contains("[2]") { 2 } else { stage }
+            if code.starts_with("impl") { block = s }
+            let eff_s = if code.starts_with("    ") { s.max(block) } else { s }
+            if !code.starts_with("    ") && !code.starts_with("impl") {
+                block = if !code.trim_end().ends_with("{") { stage } else { s }
+            }
+            if let Some(dm) = decl_re.find(code) {
+                let dname = dm.groups[1] ?? ""
+                if !decl_mod.contains(dname) {
+                    decl_mod[dname] = cur_mod
+                    decl_stage[dname] = eff_s
+                }
+            }
+            lines.push(LineRec(file: f, line: i, mod_name: cur_mod, layer: layer, stage: eff_s, code: code))
+        }
+    }
+    decl_mod["Tensor"] = "tensor"
+    decl_stage["Tensor"] = 1
+    decl_mod["Rng"] = "rand"
+    decl_stage["Rng"] = 1
+
+    mut bad = 0
+    for rec in lines {
+        let scan = if rec.code.trim_start().starts_with("enum") {
+            mut parts = List<String>()
+            for pm in paren_re.find_all(rec.code) {
+                parts.push(pm.groups[0] ?? "")
+            }
+            parts.join(" ")
+        } else {
+            rec.code
+        }
+        let clean = str_re.replace_all(scan, "")
+        mut seen_t = Set<String>()
+        for tm in cap_re.find_all(clean) {
+            let t = tm.groups[0] ?? ""
+            if seen_t.contains(t) { continue }
+            seen_t.insert(t)
+            if let Some(m2) = decl_mod.get(t) {
+                let s2 = decl_stage.get(t) ?? 1
+                if m2 != rec.mod_name {
+                    let l2 = mods.get(m2) ?? 0
+                    let oi2 = order_idx.get(m2) ?? 0
+                    let oi1 = order_idx.get(rec.mod_name) ?? 0
+                    if l2 > rec.layer || (l2 == rec.layer && oi2 > oi1) {
+                        bad += 1
+                        print(f"{rec.file}:{rec.line}: {rec.mod_name} (layer {rec.layer}) uses {t} of {m2} (layer {l2})")
+                    }
+                }
+                if s2 > rec.stage {
+                    bad += 1
+                    print(f"{rec.file}:{rec.line}: stage {rec.stage} uses {t} of stage {s2}")
+                }
+            }
+        }
+    }
+
+    print("modules by layer:")
+    for k in 0..6 {
+        mut ms = List<String>()
+        for m in order {
+            if (mods.get(m) ?? -1) == k { ms.push(m) }
+        }
+        print(f"  {k}: {ms.join(\" \")}")
+    }
+
+    mut decl_counts = Map<int, int>()
+    for rec in lines {
+        if item_re.is_match(rec.code) {
+            decl_counts.entry(rec.stage, 0) += 1
+        }
+    }
+    mut dc_parts = List<String>()
+    for k in [1, 2, 3] {
+        if let Some(v) = decl_counts.get(k) { dc_parts.push(f"{k}: {v}") }
+    }
+    print(f"declared lines by stage: {{{dc_parts.join(\", \")}}} | {bad} violations")
+
+    mut st = Map<String, int>()
+    mut owner = ""
+    for rec in lines {
+        if let Some(im) = impl_owner_re.find(rec.code) {
+            owner = im.groups[1] ?? ""
+        }
+        if !rec.code.starts_with("    ") && !rec.code.starts_with("impl") && !rec.code.starts_with("}") {
+            owner = ""
+        }
+        let clean = rec.code.replace("fn(", "FN(")
+        let prefix = if !owner.is_empty() { owner } else { rec.mod_name }
+        for fm in fn_re.find_all(clean) {
+            let fn_name = fm.groups[0] ?? ""
+            st[f"{prefix}.{fn_name}"] = rec.stage
+        }
+    }
+    mut st_counts = Map<int, int>()
+    for (_, v) in st {
+        st_counts.entry(v, 0) += 1
+    }
+    mut sc_parts = List<String>()
+    for k in [1, 2, 3] {
+        if let Some(v) = st_counts.get(k) { sc_parts.push(f"{k}: {v}") }
+    }
+    print(f"functions by stage: {{{sc_parts.join(\", \")}}} of {st.len()}")
+
+    let rush_bin = path.join(root, "build/rush")
+    let check_script = path.join(root, "tools/api/check.rush")
+    let r = proc.run(rush_bin, ["--allow", "fs.read", "--allow", "env", check_script, "--dump-used"], dir: root, check: false)?
+    if r.status != 0 {
+        eprint(r.stderr, end: "")
+        eprint(r.stdout, end: "")
+        return Err(f"check.rush --dump-used failed with status {r.status}")
+    }
+    let used_map = json.parse<Map<String, List<String>>>(r.stdout)?
+    mut pnames = List<String>()
+    for (p, _) in used_map { pnames.push(p) }
+    pnames.sort()
+    for p in pnames {
+        let arr = used_map[p]
+        mut count = 0
+        mut later = List<String>()
+        for k in arr {
+            if !k.is_empty() {
+                count += 1
+                let fn_st = st.get(k) ?? 1
+                let ty_st = decl_stage.get(k) ?? 1
+                if fn_st > 1 || ty_st > 1 {
+                    later.push(k)
+                }
+            }
+        }
+        later.sort()
+        if later.is_empty() {
+            print(f"{p:<16} {count:>3} library names; stage 1")
+        } else {
+            print(f"{p:<16} {count:>3} library names; stage 2 because of: {later.join(\" \")}")
+        }
+    }
+    if bad > 0 { exit(1) }
+}
