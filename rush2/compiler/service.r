@@ -160,6 +160,22 @@ fn files_read(mut s: Service) {
 }
 
 // ---- names ------------------------------------------------------------------------------------------------
+// Does the project keep its modules in files that end with .r?
+fn svc_dotr(s: Service) -> bool {
+    mut name = bytes_new(8)
+    put_str(name, "main.r")
+    return file_row(s, 1, name) >= 0
+}
+
+// A module of the project as a path: shop.bank is shop/bank.rush, or shop/bank.r when that is there
+fn svc_path(s: Service, name: Bytes) -> Bytes {
+    mut p = bytes_new(name.n + 8)
+    for i in irange(0, name.n) { put(p, if name.d[i] == 46 { 47 } else { name.d[i] }) }
+    put_str(p, ".r")
+    if file_row(s, 1, p) < 0 { put_str(p, "ush") }
+    return p
+}
+
 // geo/mesh.rush is the module geo.mesh; std/fs.rush is fs
 fn put_home(s: Service, r: int, mut o: Bytes) {
     mut p = bytes_new(128)
@@ -167,7 +183,7 @@ fn put_home(s: Service, r: int, mut o: Bytes) {
     mut from = 0
     if run_is(p.d, 0, p.n, "std/") || run_is(p.d, 0, p.n, "mcp:") || run_is(p.d, 0, p.n, "src/") { from = 4 }
     mut z = p.n
-    if run_is(p.d, max2(p.n - 5, 0), p.n, ".rush") { z = p.n - 5 }
+    z = p.n - source_end(p.d, 0, p.n)
     if tb(s.files, r, 0) == 4 { put_str(o, "mcp.") }
     for i in irange(from, z) { if p.d[i] == 47 { put(o, 46) } else { put(o, p.d[i]) } }
 }

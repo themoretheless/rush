@@ -865,7 +865,11 @@ fn svc_outline(mut v: Worker, args: int) {
     svc_ready(v)
     mut path = bytes_new(64)
     js_text(v.j, js_get(v.j, args, "path"), path)
-    if path.n > 0 && !run_is(path.d, max2(path.n - 5, 0), path.n, ".rush") { for i in irange(0, path.n) { if path.d[i] == 46 { path.d[i] = 47 } } ; put_str(path, ".rush") }
+    if path.n > 0 && source_end(path.d, 0, path.n) == 0 {
+        let p = svc_path(v.svc, path)
+        path.n = 0
+        put_slice(path, p.d, 0, p.n)
+    }
     let row = if path.n > 0 { file_row(v.svc, 1, path) } else { 0 - 1 }
     mut o = bytes_new(1024)
     if path.n > 0 && row < 0 { put_str(o, "No file of the project has this path.") } else {

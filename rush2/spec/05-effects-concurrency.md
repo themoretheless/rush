@@ -17,7 +17,7 @@ An **effect** is something a function does outside of its values. The compiler i
 | `proc("git")` | `proc:git` | start this program, which then can do everything the user can do |
 | `env("HOME")` | `env:HOME` | read this variable |
 | `mcp.github.list_issues` | `mcp:github.list_issues` | call this tool of an imported server |
-| `edit` | `edit` | change `*.rush` files of the project through `dev` |
+| `edit` | `edit` | change `*.rush` files (and `*.r` in a project with `main.r`) of the project through `dev` |
 | `deps` | `deps` | add, update, remove a package |
 
 - A **path** is relative to the project, absolute, or begins with `~/`. With `/` at the end it means the folder and everything below, otherwise one file. No `..`, no patterns.

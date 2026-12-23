@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """work.py PROGRAM   changes of a project and proofs on the real compiler: an edit adds no mistakes, repairs by number, tests that depend on it,
 goals and lines that are tried."""
+import os
 import sys
 
 from world import World, write
@@ -149,6 +150,30 @@ bench "total 1000" { total([f32(1.0); 1000]) }
         w.ok("a loop", r["verdict"] in ("open", "proved"), r)
         w.ok("no function", "error" in s.tool("prove", {"target": "bad.nothing", "mode": "auto"}))
         w.ok("the end", s.close()[0] == 0)
+        # ---- a project whose files end with .r; without main.r such a file is not made
+        s = w.start(real=True, limit=90)
+        s.grant = "for this session"
+        r = edit(("create", "side.r", "pub fn one() -> int { 1 }"))
+        w.ok("no .r beside .rush", "main.r" in str(r) and not os.path.exists(f"{w.proj}/side.r"), r)
+        w.ok("the end of the first", s.close()[0] == 0)
+        for f in os.listdir(w.proj):
+            if f.endswith(".rush"):
+                os.remove(f"{w.proj}/{f}")
+        write(f"{w.proj}/main.r", "fn main() { print(yard.area(3)) }\n")
+        write(f"{w.proj}/yard.r", 'pub fn area(s: int) -> int { s * s }\n\ntest "area" { assert area(3) == 9 }\n')
+        s = w.start(real=True, limit=90)
+        s.grant = "for this session"
+        r = edit(("replace", "yard.area", "pub fn area(s: int) -> int { s * s + 0 }"))
+        w.ok("an edit of a .r file", r["status"] == "applied" and "+ 0" in text("yard.r") and r["tests"] == {"passed": 1, "failed": 0}, r)
+        r = edit(("insert", "yard", "pub fn cube(s: int) -> int { s * area(s) }"))
+        w.ok("a .r file without its ending", r["status"] == "applied" and "cube" in text("yard.r"), r)
+        r = edit(("create", "gate.r", "pub fn wide() -> int { 2 }"))
+        w.ok("a new .r file", r["status"] == "applied" and "wide" in text("gate.r"), r)
+        t = text_of('dev.outline("yard")')
+        w.ok("outline of a .r file", "yard.cube: " in t, t)
+        t = text_of("yard.cube(3) + gate.wide()")
+        w.ok("a cell uses .r files", "29" in t, t)
+        w.ok("the end of the second", s.close()[0] == 0)
     finally:
         bad = w.end()
     return bad

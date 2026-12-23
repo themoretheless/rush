@@ -26,7 +26,7 @@ A test says what it expects in comments at its top:
   //! note: N1 at 7                         a note that the specification promises
   //! status: 1   //! stderr: piece         otherwise 0, 101 after a trap, not 0 after an error
   //! allow: net:127.0.0.1:18423            a right that the program gets: --allow in front of the file; without this line it gets none
-  //! refused: --allow proc:echo            status 1, no output, and this piece in the message
+  //! refused: --allow proc:echo            status 1 (or that of `status:`), no output, and this piece in the message
   //! nonote: N1                            no note of this family appears
   //! mode: test                            run its tests (`//! failed: NAME`), not main; `check`: only the messages
   //! open: Q7                              the specification does not decide this yet (spec/critique): shown apart
@@ -49,7 +49,7 @@ class Test:
     def __init__(self, path):
         self.path = path
         rel = os.path.relpath(path, HERE)
-        self.name = rel[:-len("/main.rush")] if rel.endswith("/main.rush") else rel[:-5]
+        self.name = re.sub(r"(/main)?\.(rush|r)$", "", rel)
         self.section = self.name.split("/")[0]
         self.file = os.path.basename(path)
         self.lines = open(path, encoding="utf-8").read().split("\n")
@@ -116,19 +116,20 @@ def tests():
         ds.sort()
         if d == HERE and "tools" in ds:
             ds.remove("tools")
-        if d != HERE and "main.rush" in fs:
-            out.append(Test(os.path.join(d, "main.rush")))
+        main = next((m for m in ("main.rush", "main.r") if m in fs), None)
+        if d != HERE and main:
+            out.append(Test(os.path.join(d, main)))
             ds.clear()
             continue
         if d != HERE:
-            out += [Test(os.path.join(d, f)) for f in sorted(fs) if f.endswith(".rush")]
+            out += [Test(os.path.join(d, f)) for f in sorted(fs) if f.endswith((".rush", ".r"))]
     return sorted(out, key=lambda t: t.name)
 
 
 def chosen(t, sel, sections):
     for s in sel:
         s = re.sub(r"^(?:.*/)?tests/lang/", "", s)
-        s = re.sub(r"(/main)?\.rush$", "", s).rstrip("/")
+        s = re.sub(r"(/main)?\.(rush|r)$", "", s).rstrip("/")
         m = re.fullmatch(r"s(\d[\d.]*)", s)
         if m and any(x == m.group(1) or x.startswith(m.group(1) + ".") for x in re.findall(r"\d+(?:\.\d+)*", t.spec.split(" ")[0] if t.spec else "")):
             return True
@@ -252,7 +253,7 @@ def judge(t, o):
         why.append("crash: status %s" % st)
         why += show(err.strip().split("\n")[-8:])
     elif t.refused is not None:
-        if st != 1 or out.strip() or t.refused not in err:
+        if st != (t.status or 1) or out.strip() or t.refused not in err:
             why.append("it has to be refused before it runs, with %r in the message; status %s, output %r" % (t.refused, st, out[:80]))
             why += show(err.strip().split("\n"))
     elif t.errors:

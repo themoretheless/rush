@@ -33,6 +33,13 @@ fn right_word(k: int) -> str {
 }
 
 // The bytes from `at` begin with s
+// Bytes of the ending of a source file, .rush or .r; 0 = it is none
+fn source_end(d: u8_buf, at: int, last: int) -> int {
+    if last - at > 5 { if run_is(d, last - 5, last, ".rush") { return 5 } }
+    if last - at > 2 { if run_is(d, last - 2, last, ".r") { return 2 } }
+    return 0
+}
+
 fn run_is(d: u8_buf, at: int, last: int, s: str) -> bool {
     let n = len(s)
     if at + n > last { return false }
@@ -201,6 +208,7 @@ fn place_never(p: RightPlaces, d: u8_buf, at: int, last: int, write: bool) -> in
     while k > 0 && t.d[k - 1] != 47 { k -= 1 }
     let n = t.n - k
     if n >= 5 { if run_is(t.d, t.n - 5, t.n, ".rush") { return 4 } }
+    if n >= 2 { if run_is(t.d, t.n - 2, t.n, ".r") { return 4 } }
     if n == 9 { if run_is(t.d, k, t.n, "rush.toml") || run_is(t.d, k, t.n, "rush.lock") { return 5 } }
     return 0
 }

@@ -229,16 +229,10 @@ fn rush_program(r: Rush, mut j: Job) -> bool {
         return true
     }
     if r.files.n > 0 { return job_open(j, arg_bytes(r.files.d[0])) }
-    if job_package(j, name) { return job_folder(j, copy_of(j.root), copy_of(j.root), 0) }
+    if job_package(j, name) { j.dotr = job_dotr(j, copy_of(j.root)) ; return job_folder(j, copy_of(j.root), copy_of(j.root), 0) }
     j.msg.n = 0
     put_str(j.msg, "error: there is no rush.toml in this folder or above it; name a file")
     return false
-}
-
-fn copy_of(b: Bytes) -> Bytes {
-    mut c = bytes_new(b.n)
-    put_slice(c, b.d, 0, b.n)
-    return c
 }
 
 // Writes the messages; true when nothing may run
@@ -437,6 +431,7 @@ fn rush_fmt(r: Rush, mut j: Job) -> int {
         if kind == 2 {
             mut d = copy_of(path)
             if d.d[d.n - 1] != 47 { put(d, 47) }
+            j.dotr = job_dotr(j, d)
             if !job_folder(j, d, d, 0) { return job_refused(j) }
         } else if job_read_file(j, path, path) < 0 { return job_refused(j) }
     }
@@ -735,13 +730,13 @@ fn rush_output(r: Rush, mut j: Job) -> int {
         rush_times(r, j)
         return 0
     }
-    // The name without .rush, in the working directory
+    // The name without .rush or .r, in the working directory
     mut out = arg_bytes(r.out)
     if out.n == 0 {
         let whole = folder_of(arg_bytes(if r.files.n > 0 { r.files.d[0] } else { 0 - 1 }))
         let path = arg_bytes(if r.files.n > 0 { r.files.d[0] } else { 0 - 1 })
         put_slice(out, path.d, whole.n, path.n - whole.n)
-        if ends_with(out, ".rush") { out.n -= 5 }
+        if ends_with(out, ".rush") { out.n -= 5 } else if ends_with(out, ".r") { out.n -= 2 }
         if out.n == 0 { put_str(out, "a.out") }
     }
     mut l = link_new(j.h)

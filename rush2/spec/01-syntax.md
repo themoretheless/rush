@@ -2,7 +2,7 @@
 
 ## 1.1 Text and tokens
 
-Source is UTF-8, extension `.rush`; anything else is an error at its position, and so are control characters (except tabs and line ends, which are `\n` and `\r\n`; a lone `\r` is an error) and characters that change the direction of text, unless they are written as an escape. Comments `// line`, `/* nested */`; `/// text` documents the next declaration, `//! text`
+Source is UTF-8, extension `.rush` or `.r` (7.2); anything else is an error at its position, and so are control characters (except tabs and line ends, which are `\n` and `\r\n`; a lone `\r` is an error) and characters that change the direction of text, unless they are written as an escape. Comments `// line`, `/* nested */`; `/// text` documents the next declaration, `//! text`
 the file. Names: letter or `_`, then letters, digits, `_` (ASCII; other letters are an error with position).
 Types, traits, type parameters, variants and constants begin with a capital letter, except the built-in types; a name that does not is repaired everywhere. Lower-case names in generic parameters are numbers or shapes (2.4).
 

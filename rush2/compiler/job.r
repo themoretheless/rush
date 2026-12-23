@@ -26,6 +26,7 @@ struct Job {
     sname: Bytes, sfrom: Ints, scpu: Ints, sins: Ints, // steps: name, nanoseconds of work, instructions
     cpu: int, ins: int,                         // at the last call of job_step
     tab: int,
+    dotr: bool,                                 // files that end with .r are read too (job_dotr)
     target: int,                                // Vars.target of the checker: 0 = this machine, 2 = Linux on ARM64
     cases: int, seed: int,                      // inputs of a test, the seed of all: rush test --cases, --seed
     kept: Bytes                                 // values of the constants of the library that lies inside of this program, empty for any other library
@@ -36,7 +37,7 @@ fn job_new() -> Job {
     return Job { h: host_new(), name: bytes_new(4096), nfrom: ints_new(64), nsize: ints_new(64), text: bytes_new(65536), tfrom: ints_new(64), tsize: ints_new(64),
                  afrom: ints_new(64), asize: ints_new(64), lib: 0, main: 0 - 1, home: bytes_new(16), root: bytes_new(16), rounds: 0, rec: 0, rows: ints_new(16), edits: ints_new(64),
                  path: bytes_new(1024), info: i64_buf(64), msg: bytes_new(200),
-                 sname: bytes_new(200), sfrom: ints_new(32), scpu: ints_new(32), sins: ints_new(32), cpu: 0, ins: 0, tab: 0, target: 0, cases: 256, seed: 20250101, kept: bytes_new(8) }
+                 sname: bytes_new(200), sfrom: ints_new(32), scpu: ints_new(32), sins: ints_new(32), cpu: 0, ins: 0, tab: 0, dotr: false, target: 0, cases: 256, seed: 20250101, kept: bytes_new(8) }
 }
 
 // ---- files of the system ------------------------------------------------------------------------------------------------------
@@ -107,6 +108,12 @@ fn put_error(mut b: Bytes, mut h: Host, code: int) {
     mut t = bytes_new(200)
     let n = host_c(h, "rt_error_text", 0 - code, host_addr(t.d), 200, 0)
     if n > 0 { t.n = n ; put_slice(b, t.d, 0, n) } else { put_str(b, "error ") ; put_int(b, 0 - code) }
+}
+
+fn copy_of(b: Bytes) -> Bytes {
+    mut c = bytes_new(b.n)
+    put_slice(c, b.d, 0, b.n)
+    return c
 }
 
 fn ends_with(b: Bytes, s: str) -> bool {
@@ -185,7 +192,7 @@ fn job_read_file(mut j: Job, path: Bytes, name: Bytes) -> int {
     return job_file(j, name, text)
 }
 
-// All *.rush below a folder, in the order of their names. dir ends with a slash or is empty; prefix stands in front of the names.
+// All *.rush below a folder, and *.r when dotr is set, in the order of their names. dir ends with a slash or is empty; prefix stands in front of the names.
 // A folder with a rush.toml of its own is another package
 fn job_folder(mut j: Job, dir: Bytes, prefix: Bytes, depth: int) -> bool {
     mut names = bytes_new(4096)
@@ -205,8 +212,32 @@ fn job_folder(mut j: Job, dir: Bytes, prefix: Bytes, depth: int) -> bool {
             if !job_folder(j, p, q, depth + 1) { return false }
         }
         else if ends_with(p, ".rush") { if job_read_file(j, p, q) < 0 { return false } }
+        else if j.dotr && ends_with(p, ".r") {
+            put_str(p, "ush")
+            let two = file_kind(j.h, p, j.info) == 1
+            p.n -= 3
+            if two {
+                j.msg.n = 0
+                put_str(j.msg, "error: ")
+                put_slice(j.msg, p.d, 0, p.n)
+                put_str(j.msg, " stands beside a file of the same name that ends with .rush; a module is one file")
+                return false
+            }
+            if job_read_file(j, p, q) < 0 { return false }
+        }
     }
     return true
+}
+
+// A program whose main file is main.r has its modules in files that end with .r or .rush. With main.rush, files that end with .r are left alone:
+// they may be old ones, or of another language
+fn job_dotr(mut j: Job, dir: Bytes) -> bool { return job_has(j, dir, "main.r") && !job_has(j, dir, "main.rush") }
+
+fn is_main(path: Bytes, name: str) -> bool {
+    if !ends_with(path, name) { return false }
+    let n = path.n - len(name)
+    if n == 0 { return true }
+    return path.d[n - 1] == 47
 }
 
 // The numbers of names in the order of their bytes
@@ -351,7 +382,7 @@ fn job_open(mut j: Job, path: Bytes) -> bool {
         if dir.d[dir.n - 1] != 47 { put(dir, 47) }
         if dir.n == 2 && dir.d[0] == 46 { dir.n = 0 }
     } else { dir = folder_of(path) }
-    let whole = kind == 2 || ends_with(path, "/main.rush") || (path.n == 9 && ends_with(path, "main.rush"))
+    let whole = kind == 2 || is_main(path, "main.rush") || is_main(path, "main.r")
     let found = job_package(j, dir)
     j.home.n = 0
     if found { put_slice(j.home, j.root.d, 0, j.root.n) } else { put_slice(j.home, dir.d, 0, dir.n) }
@@ -362,10 +393,11 @@ fn job_open(mut j: Job, path: Bytes) -> bool {
     if !found { j.root.n = 0 ; put_slice(j.root, dir.d, 0, dir.n) }
     mut root = bytes_new(j.root.n + 1)
     put_slice(root, j.root.d, 0, j.root.n)
+    j.dotr = (kind == 1 && is_main(path, "main.r")) || job_dotr(j, root)
     if !job_folder(j, root, root, 0) { return false }
-    // The file that was named, or main.rush
+    // The file that was named, or main.rush, or main.r
     mut want = bytes_new(path.n + 16)
-    if kind == 2 { put_slice(want, dir.d, 0, dir.n) ; put_str(want, "main.rush") } else { put_slice(want, path.d, 0, path.n) }
+    if kind == 2 { put_slice(want, dir.d, 0, dir.n) ; put_str(want, if job_dotr(j, dir) { "main.r" } else { "main.rush" }) } else { put_slice(want, path.d, 0, path.n) }
     for i in irange(j.lib, j.nfrom.n) { if j.nsize.d[i] == want.n { if same_part(j.name, j.nfrom.d[i], want) { j.main = i } } }
     if kind == 1 && j.main < 0 { j.main = job_read_file(j, path, path) }
     return true

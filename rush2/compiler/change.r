@@ -1178,17 +1178,16 @@ fn edit_one(mut v: Worker, e: int, mut touched: Ints, mut why: Bytes, mut contra
     if row < 0 && !js_is(v.j, op, "undo") && !js_is(v.j, op, "keep") && !js_is(v.j, op, "rename") {
         mut near0 = bytes_new(16)
         mut it0 = ints_new(8)
-        mut full = bytes_new(name.n + 8)
-        for i in irange(0, name.n) { put(full, if name.d[i] == 46 { 47 } else { name.d[i] }) }
-        put_str(full, ".rush")
-        if name.n > 0 && !(name.n > 5 && run_is(name.d, name.n - 5, name.n, ".rush")) {
+        let full = svc_path(v.svc, name)
+        if name.n > 0 && source_end(name.d, 0, name.n) == 0 {
             if file_row(v.svc, 1, full) >= 0 || js_is(v.j, op, "create") { if def_find(v.svc, name, 1, it0, near0) == 0 { name.n = 0 ; put_slice(name, full.d, 0, full.n) ; row = file_row(v.svc, 1, name) } }
         }
     }
     if js_is(v.j, op, "fmt") { return edit_fmt(v, name, row, touched, why) }
     // Something for a file that is not there yet makes it
-    if js_is(v.j, op, "create") || (js_is(v.j, op, "insert") && row < 0 && name.n > 5 && run_is(name.d, max2(name.n - 5, 0), name.n, ".rush")) {
+    if js_is(v.j, op, "create") || (js_is(v.j, op, "insert") && row < 0 && source_end(name.d, 0, name.n) > 0) {
         if !pj_path_ok(name) { put_str(why, "a file is named by its path from the project folder and ends with .rush") ; return 1 }
+        if source_end(name.d, 0, name.n) == 2 && !svc_dotr(v.svc) && !name_is_main_r(name) { put_str(why, "files that end with .r belong to a project whose main file is main.r; here a file ends with .rush") ; return 1 }
         if row >= 0 { put_str(why, "this file exists: use replace, insert or within") ; return 1 }
         file_put(v.svc, 1, name, text)
         file_again(v.svc, file_row(v.svc, 1, name), text, touched)
@@ -1397,3 +1396,5 @@ fn svc_prove(mut v: Worker, args: int) {
     j_kstr(v.o, "note", "The prover is not connected to this server yet: nothing was tried.")
     j_end(v.o)
 }
+
+fn name_is_main_r(name: Bytes) -> bool { return name.n == 6 && run_is(name.d, 0, name.n, "main.r") }

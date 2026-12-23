@@ -18,7 +18,7 @@ library functions made with this; there are no macros. Details: docs/consts.md.
 
 ## 7.2 Modules and packages
 
-A file is a module; its path is its name: `world/terrain.rush` is `world.terrain`. A single file without `rush.toml` sees the files beside it and below: only modules that it names are read, and mistakes in others do not stop it. Everything in a package sees everything else in it: own module directly, other modules as `terrain.area(m)` or `world.terrain.area(m)`.
+A file is a module; its path is its name: `world/terrain.rush` is `world.terrain`. A single file without `rush.toml` sees the files beside it and below: only modules that it names are read, and mistakes in others do not stop it. A source file ends with `.rush` or `.r`; the language is the same. The main file decides: beside `main.r` the modules may have either ending, beside `main.rush` files with `.r` are no part of the program, because they may be of Rush 1 or of another language. A file with `.r` that is named runs in any case. Two files of one module (`geo.r` and `geo.rush`) are an error. Everything in a package sees everything else in it: own module directly, other modules as `terrain.area(m)` or `world.terrain.area(m)`.
 **A bare name** is the first of these:
 
 1. a variable, parameter or name from a pattern, the innermost block first; a new `let` hides what was there;

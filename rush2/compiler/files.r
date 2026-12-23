@@ -2,7 +2,7 @@
 // The server does not understand them.
 
 // on: there is a project. stamp grows with every change that was seen; sum: XOR of the digests of all files, the revision is made of it
-struct Project { on: int, st: Store, f: Rows, h: Rows, r: Rows, stamp: int, sum: int, mark: int, rev: Bytes, list: Bytes, over: int, read: int }
+struct Project { on: int, st: Store, f: Rows, h: Rows, r: Rows, stamp: int, sum: int, mark: int, rev: Bytes, list: Bytes, over: int, read: int, dotr: bool }
 
 fn P_PATH() -> int { return 1 }     // text: from the project folder
 fn P_TEXT() -> int { return 2 }
@@ -16,7 +16,7 @@ fn P_SUM() -> int { return 8 }
 // h: old contents: 0 state, 1 file, 2 text (0 = there was no file), 3 the stamp at which this content ended
 // r: revisions: 0 state, 1 text, 2 stamp; an edit also has 3 stamp before, 4 its own stamp
 fn project_new() -> Project {
-    return Project { on: 0, st: store_new(65536), f: tb_new(9), h: tb_new(4), r: tb_new(5), stamp: 1, sum: 0, mark: 0, rev: bytes_new(32), list: bytes_new(4096), over: 0, read: 0 - 1 }
+    return Project { on: 0, st: store_new(65536), f: tb_new(9), h: tb_new(4), r: tb_new(5), stamp: 1, sum: 0, mark: 0, rev: bytes_new(32), list: bytes_new(4096), over: 0, read: 0 - 1, dotr: false }
 }
 
 fn name_eq(b: Bytes, s: str) -> bool { return b.n == len(s) && run_is(b.d, 0, b.n, s) }
@@ -87,6 +87,8 @@ fn pj_scan(mut sv: Server, force: bool) {
     sv.pj.read = sv.net.reads
     sv.pj.mark += 1
     mut changes = 0
+    // Files that end with .r belong to the project when its main file is main.r, as in job.r
+    sv.pj.dotr = pj_root_has(sv, "/main.r") && !pj_root_has(sv, "/main.rush")
     // Folders that are still to be read: paths with a zero byte behind each
     mut todo = bytes_new(1024)
     mut names = bytes_new(4096)
@@ -112,7 +114,8 @@ fn pj_scan(mut sv: Server, force: bool) {
                 if z > at { put_slice(path, todo.d, at, z - at) ; put(path, 47) }
                 put_slice(path, names.d, from + 1, size)
                 if kind == 100 && !dir_skipped(names.d, from + 1, size) && path.n < 800 { put_slice(todo, path.d, 0, path.n) ; put(todo, 0) }
-                if kind == 102 && size > 5 && names.d[from + 1] != 46 && run_is(names.d, i - 5, i, ".rush") {
+                let end = if kind == 102 && names.d[from + 1] != 46 { source_end(names.d, from + 1, i) } else { 0 }
+                if end == 5 || (end == 2 && sv.pj.dotr) {
                     seen += 1
                     if pj_file(sv, path) { changes += 1 }
                 }
@@ -128,6 +131,14 @@ fn pj_scan(mut sv: Server, force: bool) {
         }
     }
     if changes > 0 || sv.pj.rev.n == 0 { pj_revision(sv) }
+}
+
+fn pj_root_has(mut sv: Server, name: str) -> bool {
+    mut full = bytes_new(sv.pl.root.n + 16)
+    put_slice(full, sv.pl.root.d, 0, sv.pl.root.n)
+    put_str(full, name)
+    if !name_stat(sv.s, 0 - 2, full) { return false }
+    return sv.s.w[0] == 1
 }
 
 fn pj_row(sv: Server, path: Bytes) -> int {
@@ -281,10 +292,12 @@ fn pj_text_at(sv: Server, f: int, s: int) -> int {
 }
 
 // ---- writing ------------------------------------------------------------------------------------------
-// Is this the path of a source file that `edit` may write? Relative, no dots in front of names, ends with .rush
+// Is this the path of a source file that `edit` may write? Relative, no dots in front of names, ends with .rush or .r
 fn pj_path_ok(p: Bytes) -> bool {
-    if p.n < 6 || p.n > 800 || p.d[0] == 47 { return false }
-    if !run_is(p.d, p.n - 5, p.n, ".rush") || p.d[p.n - 6] == 47 { return false }
+    if p.n < 3 || p.n > 800 || p.d[0] == 47 { return false }
+    let end = source_end(p.d, 0, p.n)
+    if end == 0 { return false }
+    if p.d[p.n - end - 1] == 47 { return false }
     if has_dot_name(p.d, 0, p.n) { return false }
     for i in irange(0, p.n) {
         if p.d[i] < 32 || p.d[i] == 127 || p.d[i] == 92 { return false }
